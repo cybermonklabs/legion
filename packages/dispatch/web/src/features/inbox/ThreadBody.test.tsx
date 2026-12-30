@@ -967,6 +967,35 @@ test("a thread card in the list draws its reply count and thread order, as the p
   expect(within(head).getByRole("button", { name: "Thread order: Oldest first" })).toBeTruthy();
 });
 
+test("a thread card in the list draws its row's subject in the first message's place while the thread is read, over the error and Retry when it cannot be, and adds no heading", async () => {
+  await warmMarkdownRenderer();
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const subject = "Which server should be restarted?";
+  const refused = Promise.withResolvers<never>();
+  const read = spyOn(api, "getComment").mockReturnValueOnce(refused.promise);
+  restores.push(read);
+  renderCard(commentRow({ subject }));
+
+  const body = await screen.findByTestId("inbox-thread-comment");
+  const words = await within(body).findByText(subject);
+  expect(words.closest("[data-inbox-thread-turn]")).not.toBeNull();
+  expect(within(body).getByRole("status", { name: "Opening the thread" })).toBeVisible();
+  await act(async () => refused.reject(new ApiError(503, {})));
+  const failure = await within(body).findByRole("alert");
+  expect(failure).toHaveTextContent("Could not load this thread.");
+  expect(within(body).getAllByText(subject)).toEqual([words]);
+
+  read.mockResolvedValue({
+    comment: comment("comment-1", subject),
+    replies: [comment("comment-2", "Agreed.", { reply_to: "comment-1" })],
+  });
+  await userEvent.setup().click(within(failure).getByRole("button", { name: "Retry" }));
+  expect(await within(body).findByText("Agreed.")).toBeVisible();
+  expect(within(body).queryByRole("alert")).toBeNull();
+  expect(within(body).getAllByText(subject)).toEqual([words]);
+  expect(within(body).queryAllByRole("heading")).toHaveLength(0);
+});
+
 function turnHeads(body: HTMLElement): string[] {
   return [...body.querySelectorAll("[data-inbox-thread-turn]")].map(
     (turn) => turn.querySelector("[data-reply-byline]")?.textContent ?? ""

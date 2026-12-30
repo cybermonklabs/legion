@@ -33,7 +33,7 @@ import {
   shutDisplayMenu,
 } from "./filters";
 import { nextFrames } from "./frames";
-import { openCardMore, openFootConversation } from "./inbox-pane";
+import { firstWordPlace, openCardMore, openFootConversation } from "./inbox-pane";
 import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -1725,6 +1725,60 @@ test("a load of the Threads tab records its first screen from its first row, fro
         `the load records ${what} as its first screen`
       ).toEqual({ missing: false, readable: true });
       expect(load.first_screen_ms, what).not.toBeNull();
+      await page.close();
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): one thread read four times at two widths, two of the reads refused through the client's own retries.
+test("a thread opened in the Threads tab draws its first line while its read is held, over the error and Retry when it is refused, and in the drawn conversation, at one place", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const line = "Which server should be restarted?";
+  const root = await createComment(issue.key, {
+    body: `${line}\n\n1. The primary, which holds the lease.\n2. The spare.`,
+  });
+  await createComment(issue.key, { body: "Restart the spare.", reply_to: root.id }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      const page = await alice.newPage();
+      let answered = Promise.withResolvers<"refused" | "read">();
+      await page.route(
+        (url) => url.pathname === `/api/v1/comments/${root.id}`,
+        async (route) =>
+          (await answered.promise) === "refused"
+            ? route.fulfill({ json: { code: "OVERLOADED", error: "unavailable" }, status: 503 })
+            : route.fallback()
+      );
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(issue.key, root.id));
+      const shown = pane(page);
+      const heading = shown.getByRole("heading", { level: 2 });
+      await expect(shown.getByRole("status", { name: "Opening the thread" })).toBeVisible();
+      await expect(heading, `${width} px, held`).toHaveText([line]);
+      const held = await firstWordPlace(shown, line);
+
+      answered.resolve("refused");
+      const failure = shown.getByRole("alert").filter({ hasText: "Could not load this thread." });
+      await expect(failure).toBeVisible({ timeout: 30_000 });
+      await expect(heading, `${width} px, refused`).toHaveText([line]);
+      expect(await firstWordPlace(shown, line), `${width} px, refused`).toEqual(held);
+
+      answered = Promise.withResolvers();
+      answered.resolve("read");
+      await failure.getByRole("button", { name: "Retry" }).click();
+      await expect(shown.getByText("Restart the spare.", { exact: true })).toBeVisible();
+      await expect(failure).toHaveCount(0);
+      await expect(heading, `${width} px, drawn`).toHaveText([line]);
+      expect(await firstWordPlace(shown, line), `${width} px, drawn`).toEqual(held);
       await page.close();
     }
   } finally {

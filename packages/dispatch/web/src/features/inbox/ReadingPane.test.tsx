@@ -3683,7 +3683,7 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
   }
 });
 
-test("a thread draws no subject line, and its root turn reads as deleted for a deleted root and marks an edited one", async () => {
+test("a read thread shows no subject line beside its root turn, which reads as deleted for a deleted root and marks an edited one", async () => {
   const rootTurn = async (overrides: Partial<Comment>) => {
     const getComment = mockCommentThreadReads([
       { comment: { ...rootComment("comment-1", "CORE-1"), ...overrides }, replies: [] },
@@ -3692,11 +3692,11 @@ test("a thread draws no subject line, and its root turn reads as deleted for a d
     try {
       const body = await paneBody();
       const turnText = await waitFor(() => {
-        const turn = body.querySelector("[data-inbox-thread-turn]");
+        const turn = body.querySelector("[data-inbox-thread-turn]:has([data-reply-byline] time)");
         if (turn === null) throw new Error("the thread drew no root turn");
         return turn.textContent ?? "";
       });
-      expect(within(body).queryByText("The retry budget")).toBeNull();
+      expect(within(body).queryByText("The retry budget", { ignore: ".sr-only" })).toBeNull();
       return turnText;
     } finally {
       view.unmount();

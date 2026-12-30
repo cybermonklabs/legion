@@ -98,6 +98,7 @@ import {
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
 import { HeldFoot, HeldFootBox, ReplySent, useReplySent } from "./held-foot";
+import { useQuestionHeading } from "./question-heading";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
@@ -856,6 +857,7 @@ export function AskBody({
       />
     );
 
+  const questionHeading = useQuestionHeading(displayedAsk.id);
   const byline = framed ? (
     <AskByline
       agentNames={agentNames}
@@ -1135,6 +1137,7 @@ export function AskBody({
         data-ask-question=""
         data-ask-wording={onCard ? (ownWording === undefined ? "saved" : "shown") : undefined}
         ref={onCard ? questionBox : undefined}
+        {...questionHeading}
       >
         {onCard ? <div className="flow-root">{questionText}</div> : questionText}
       </div>
