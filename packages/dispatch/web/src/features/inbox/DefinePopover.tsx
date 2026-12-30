@@ -31,6 +31,7 @@ import {
   buildReferencePath,
   type DispatchReferenceRoute,
   type PagedReferenceRoute,
+  pagedRoute,
   parseNodeReference,
   shortForm,
 } from "../refs/routes";
@@ -135,10 +136,11 @@ function useCitationName(route: PagedReferenceRoute): string {
 
 function DefinitionLink({ href, onFollow }: { href: string; onFollow: () => void }): ReactNode {
   const route = parseNodeReference(href);
-  return route === undefined || route.kind === "person" ? (
+  const paged = route === undefined ? undefined : pagedRoute(route);
+  return paged === undefined ? (
     <WebDefinitionLink href={href} />
   ) : (
-    <ReferenceDefinitionLink onFollow={onFollow} route={route} />
+    <ReferenceDefinitionLink onFollow={onFollow} route={paged} />
   );
 }
 
@@ -269,7 +271,7 @@ export function DefinePopover({
   close.current = onClose;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
       close.current();
