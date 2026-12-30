@@ -9,6 +9,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -47,7 +48,6 @@ import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/liv
 import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
-import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
@@ -331,6 +331,7 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
 }
 
 function SignInPage(): ReactNode {
+  const notKeptWordsId = useId();
   const queryClient = useQueryClient();
   const { pathname, search, state } = useLocation();
   const query = copyAddress();
@@ -340,21 +341,18 @@ function SignInPage(): ReactNode {
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
         Sign in to review your team&apos;s open decisions.
       </p>
-      <KeptWrites>
-        {(describedBy) => (
-          <a
-            aria-describedby={describedBy}
-            className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-            href={addressPath("/auth/start", query)}
-            onClick={(event) => {
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-              writesOf(queryClient).leavingToSignIn();
-            }}
-          >
-            Sign in with Google
-          </a>
-        )}
-      </KeptWrites>
+      <a
+        aria-describedby={notKeptWordsId}
+        className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
+        href={addressPath("/auth/start", query)}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          writesOf(queryClient).leavingToSignIn();
+        }}
+      >
+        Sign in with Google
+      </a>
+      <KeptWrites notKeptWordsId={notKeptWordsId} />
     </ShellMessagePage>
   );
 }
@@ -578,20 +576,6 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   ) : (
     <Link {...badge} to="/">
       {label}
-    </Link>
-  );
-}
-
-function CompactUnreadReplies(): ReactNode {
-  const unread =
-    useQuery({ ...userAgentStateQuery(), refetchOnMount: false, select: totalUnreadReplies })
-      .data ?? 0;
-  return unread === 0 ? null : (
-    <Link
-      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-      to="/agents"
-    >
-      {unreadRepliesLabel(unread)}
     </Link>
   );
 }
@@ -1046,7 +1030,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
-                <CompactUnreadReplies />
               </span>
             </div>
             <div className="flex shrink-0 items-center">

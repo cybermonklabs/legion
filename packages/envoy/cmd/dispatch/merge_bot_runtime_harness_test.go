@@ -23,10 +23,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -158,7 +158,7 @@ type mergeBotRuntime struct {
 	database                                                         *store.Store
 	process                                                          *dispatchProcess
 	worker                                                           *cmdtest.Process
-	broker                                                           *accountsessiontest.Rig
+	broker                                                           *ciphertest.AccountSessionRig
 	publisher                                                        *envoybustest.Client
 	ci                                                               *cirecordtest.Store
 	processes                                                        []*dispatchProcess
@@ -407,7 +407,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
-	h.broker = accountsessiontest.NewProcessRig(t, brokertokens.Account)
+	h.broker = ciphertest.NewProcessAccountSessionRig(t, brokertokens.Account)
 	h.broker.Upstream(github.Listener.Addr().String(), github.Config.Handler)
 	worker, declared := runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_WORKER", "")
 	if !declared || *mergeBotRuntimeControl != "" {
