@@ -22,7 +22,7 @@ const deployReceiptReaderCensus = `select coalesce(string_agg(name, ', ' order b
 func TestTheReadRoleReadsEveryDeployReceiptColumn(t *testing.T) {
 	t.Parallel()
 	st := openEmptyTestStore(t)
-	if err := st.MigrateForServing(t.Context()); err != nil {
+	if err := st.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if got := readText(t, st, deployReceiptReaderCensus); got != "" {
