@@ -379,7 +379,7 @@ type installingTx struct {
 	run     func()
 }
 
-func (tx installingTx) QueryRow(ctx context.Context, statement string, args ...any) pgx.Row {
+func (tx *installingTx) QueryRow(ctx context.Context, statement string, args ...any) pgx.Row {
 	if strings.Contains(statement, "v.artifact_id = $1::uuid and v.number = $2") && args[1] == tx.version {
 		tx.install.Do(tx.run)
 	}
@@ -395,7 +395,7 @@ func installAtRead(t *testing.T, version int, install func()) func(tx pgx.Tx) pg
 		}
 	})
 	return func(tx pgx.Tx) pgx.Tx {
-		return installingTx{Tx: tx, version: version, install: new(sync.Once), run: func() { installed = true; install() }}
+		return &installingTx{Tx: tx, version: version, install: new(sync.Once), run: func() { installed = true; install() }}
 	}
 }
 
