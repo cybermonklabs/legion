@@ -1077,6 +1077,29 @@ test("a key still held from the press does nothing where the focus lands, also a
   });
 });
 
+test("a repeated Enter that an input method takes passes where the focus lands, and a plain repeat stays refused", async () => {
+  await inMain([], async (main) => {
+    const heard: string[] = [];
+    const box = main.appendChild(document.createElement("textarea"));
+    box.addEventListener("keydown", (event) =>
+      heard.push(`composing ${event.isComposing}, code ${event.keyCode}`)
+    );
+    focusNoScroll(box);
+    for (const init of [{ isComposing: true }, { keyCode: 229 }, {}]) {
+      box.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Enter",
+          repeat: true,
+          ...init,
+        })
+      );
+    }
+    expect(heard).toEqual(["composing true, code 0", "composing false, code 229"]);
+  });
+});
+
 test("an armed press whose write is held hands the focus on when the write lands and takes its control away", async () => {
   const landed: Record<string, string | null> = {};
   for (const way of ["its control held", "a hold on what answers it"] as const) {
