@@ -72,6 +72,30 @@ module wayALossNear {
 
   val keptSignSeen: bool = bkt.sign and ghost.signPlace >= 0 and bkt.owner != "" and rsKeptOther(nodes.get(bkt.owner))
     and not(rsLookTakes(nodes.get(bkt.owner)).exists(n => rsReadOther(nodes.get(bkt.owner), n)))
+
+
+  action formerLearns: bool = nondet r = REPLICAS.oneOf() rsFormerLearns(r)
+
+
+  action workWide: bool = any {
+    work,
+    all { bkt.owner != "", readList(bkt.owner, false) },
+    all { bkt.owner != "", nondet s = SESSIONS.oneOf() resend(bkt.owner, s) },
+    all { wire != Set(), nondet w = wire.oneOf() storeApply(w, false, false, false) },
+  }
+  action stepTwice = any {
+    workWide, workWide, workWide, workWide, formerLearns, newEntry, loses, timePasses,
+    nondet r = REPLICAS.oneOf() takeover(r),
+  }
+  action workRestoredWide: bool = any { all { bkt.plog == log.id, workWide }, placeFirst }
+  action stepRestoredTwice = any {
+    workRestoredWide, workRestoredWide, workRestoredWide, workRestoredWide, formerLearns, comesBack,
+    newEntry, losesRestored, restores, timePasses, nondet r = REPLICAS.oneOf() takeover(r),
+  }
+  val gapWrittenSeen: bool = mbox.copies.exists(c => c.reason == RSNOCOPY)
+  val secondTakeoverSeen: bool = bkt.rev >= 3
+  val copySignSeen: bool =
+    bkt.sign and ghost.signPlace >= 0 and bkt.owner != "" and rsUnsaid(nodes.get(bkt.owner))
   val restoredSeen: bool = log.id > 1
   val restoredLossSeen: bool = log.id > 1 and rs.cutTo >= 0
 }

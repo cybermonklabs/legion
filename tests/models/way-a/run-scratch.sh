@@ -287,9 +287,9 @@ topfault() { local mo tag want a="rsTakeoverThenLossUnseenSwitch rsTakeoverThenL
   WHY=60 why kept-batch; WHY=60 why kept-single-own; return 1; }
 # The search near one loss under a form of the look: VALUE:MODE:STEP:RULES:SEED, with a comma between two rules.
 nearkept_one() { local v mo st inv seed out e bad=""; IFS=: read -r v mo st inv seed <<< "$1"; out="$work/nk/$v.$mo.$st.$inv.$seed"
-  timeout -k 10 "$LIMIT" "$q" run "$work/nk/$v-$mo/way_a_loss_near.qnt" --main wayALossNear --init 'initProfile("cutCases")' --step "$st" --invariants ${inv//,/ } --witnesses lossHiddenSeen numbersSignSeen placeSignSeen keptSignSeen restoredSeen restoredLossSeen --max-steps 50 --max-samples 20000 --seed "$seed" --mbt --out-itf "$out.itf.json" --verbosity 2 > "$out" 2>&1; e=$?
-  [ $e = 1 ] && bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE 'AtLeastOnce|SignOnlyAfterLoss' | sort -u | tr '\n' ' ')
-  echo "NEARKEPT $v $mo $st rules=$inv seed=$seed exit=$e broken=[${bad% }] states=$(grep -c '^\[State' "$out") $(grep -oE '(lossHidden|numbersSign|placeSign|keptSign|restored|restoredLoss)Seen was observed in [0-9]+' "$out" | sort -u | sed 's/ was observed in /=/' | tr '\n' ' ')"
+  timeout -k 10 "$LIMIT" "$q" run "$work/nk/$v-$mo/way_a_loss_near.qnt" --main wayALossNear --init 'initProfile("cutCases")' --step "$st" --invariants ${inv//,/ } --witnesses lossHiddenSeen numbersSignSeen placeSignSeen keptSignSeen restoredSeen restoredLossSeen gapWrittenSeen secondTakeoverSeen copySignSeen --max-steps 50 --max-samples 20000 --seed "$seed" --mbt --out-itf "$out.itf.json" --verbosity 2 > "$out" 2>&1; e=$?
+  [ $e = 1 ] && bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE '\b(AtLeastOnce|SignOnlyAfterLoss|GapEntryCaused|GapOnce|NoRepeat)\b' | sort -u | tr '\n' ' ')
+  echo "NEARKEPT $v $mo $st rules=$inv seed=$seed exit=$e broken=[${bad% }] states=$(grep -c '^\[State' "$out") $(grep -oE '(lossHidden|numbersSign|placeSign|keptSign|restored|restoredLoss|gapWritten|secondTakeover|copySign)Seen was observed in [0-9]+' "$out" | sort -u | sed 's/ was observed in /=/' | tr '\n' ' ')"
   [ $e -gt 1 ] && tail -4 "$out" | cut -c1-300
   [ $e = 1 ] && { echo "##### $v $mo $st $inv seed=$seed"; node $d/itf.cjs "$out.itf.json" 200 | grep -vE 'log\.ents\[[0-9]+\]\.(before|built|count|ended|firstWrite|fw|fwr|gen|ofSeq|ofWrite|ro|sees|since|stay|topics|write):|pend\[|^  wire|ghost\.(due|topic)|env\.(wid|stored)'; } > "$out.brief"; return 0; }
 export -f nearkept_one
@@ -319,6 +319,79 @@ markplace() { local rule want s bad=0 a src=$d/way_a_mark_place.qnt; mkdir -p "$
   while read -r rule want; do echo "mark.$rule $want $a"; done <<< "$MARKTABLE" | judge_table "$work/mark.got" || { bad=1; while read -r rule want; do echo "## $rule"; WHY=60 why "mark.$rule"; done <<< "$MARKTABLE"; }
   while read -r rule want; do for s in 0x91 0x5e1707 0xc0ffee; do echo "$rule:$s"; done; done <<< "$MARKTABLE" | xargs -d '\n' -P 6 -I{} bash -c 'mark_one "$1"' _ {} | sort | tee "$work/marksearch.out"
   cat "$work"/mk/*.brief 2>/dev/null; grep -qE 'exit=([2-9]|[0-9]{2,})' "$work/marksearch.out" && bad=1; return $bad; }
+# gap-copy stands beside the 290 original rows, whose five variants must keep their old colours.
+GAPGREEN="$common,$nostop,rsTakeoverOwnCopySwitch,rsTakeoverOnTheWayOwnCopySwitch,rsTakeoverRefusedSignedSwitch,rsTakeoverThenLossSignedSwitch"
+GAPTOPTABLE="$TOPTABLE
+gap-copy batch $GAPGREEN
+gap-copy single-own $GAPGREEN"
+gaplook() { local old="$TOPTABLE" e; TOPTABLE="$GAPTOPTABLE"; toplook; e=$?; TOPTABLE="$old"; return $e; }
+gap_orders() { awk '/^module /{on = ($2 == "wayAReadService")} on && /^ +run rs[A-Za-z]+GapOrder /{print $2}' "$m"; }
+GAPTOLD=rsTakeoverToldGapOrder,rsTakeoverNoLostCopyToldGapOrder,rsTakeoverOnTheWayToldGapOrder,rsTakeoverThenLossToldGapOrder,rsClosedOlderListGapOrder,rsNoLostCopyOnTheWayToldGapOrder,rsGapThenTakeoverGapOrder,rsTwoOwnersGapOrder,rsGapAnswerLostGapOrder,rsGapNeverLandsGapOrder,rsCopyAfterGapOrder,rsCopyBeforeGapOrder
+# GAPTABS: variant mode comma-separated green runs. All other new orders must be red.
+GAPTABS="old-lead batch rsHalfRoundNoGapOrder,rsNoLostCopyOnTheWayUnseenGapOrder,rsHalfRoundThenLossUnseenGapOrder,rsBatchHalfThereTwiceGapOrder
+each-copy batch rsHalfRoundNoGapOrder,rsNoLostCopyOnTheWayUnseenGapOrder,rsHalfRoundThenLossUnseenGapOrder,rsBatchHalfThereTwiceGapOrder
+own-copy batch rsHalfRoundNoGapOrder,rsTakeoverToldGapOrder,rsTakeoverOnTheWayToldGapOrder,rsTakeoverThenLossToldGapOrder,rsNoLostCopyOnTheWaySignedGapOrder,rsHalfRoundThenLossSignedGapOrder,rsBatchHalfThereTwiceGapOrder
+top-copy batch rsHalfRoundNoGapOrder,rsTakeoverOnTheWayToldGapOrder,rsTakeoverThenLossToldGapOrder,rsNoLostCopyOnTheWayUnseenGapOrder,rsHalfRoundThenLossSignedGapOrder,rsBatchHalfThereTwiceGapOrder
+top-copy-once batch rsHalfRoundNoGapOrder,rsTakeoverThenLossToldGapOrder,rsNoLostCopyOnTheWayUnseenGapOrder,rsHalfRoundThenLossSignedGapOrder,rsBatchHalfThereTwiceGapOrder
+gap-copy batch $GAPTOLD,rsHalfRoundNoGapOrder,rsHalfRoundThenLossSignedGapOrder,rsBatchHalfThereOnceGapOrder
+old-lead single-own rsHalfRoundNoGapOrder,rsNoLostCopyOnTheWayUnseenGapOrder,rsHalfRoundThenLossUnseenGapOrder,rsPastMBoundUnseenGapOrder,rsRecordBoundUnseenGapOrder,rsBatchHalfThereOnceGapOrder
+each-copy single-own rsHalfRoundNoGapOrder,rsNoLostCopyOnTheWayUnseenGapOrder,rsHalfRoundThenLossUnseenGapOrder,rsPastMBoundUnseenGapOrder,rsRecordBoundUnseenGapOrder,rsBatchHalfThereOnceGapOrder
+own-copy single-own rsHalfRoundNoGapOrder,rsTakeoverToldGapOrder,rsTakeoverOnTheWayToldGapOrder,rsTakeoverThenLossToldGapOrder,rsNoLostCopyOnTheWaySignedGapOrder,rsHalfRoundThenLossSignedGapOrder,rsPastMBoundSignedGapOrder,rsRecordBoundSignedGapOrder,rsBatchHalfThereOnceGapOrder
+top-copy single-own rsHalfRoundNoGapOrder,rsTakeoverOnTheWayToldGapOrder,rsTakeoverThenLossToldGapOrder,rsNoLostCopyOnTheWayUnseenGapOrder,rsHalfRoundThenLossSignedGapOrder,rsPastMBoundUnseenGapOrder,rsRecordBoundSignedGapOrder,rsBatchHalfThereOnceGapOrder
+top-copy-once single-own rsHalfRoundNoGapOrder,rsTakeoverThenLossToldGapOrder,rsNoLostCopyOnTheWayUnseenGapOrder,rsHalfRoundThenLossSignedGapOrder,rsPastMBoundUnseenGapOrder,rsRecordBoundSignedGapOrder,rsBatchHalfThereOnceGapOrder
+gap-copy single-own $GAPTOLD,rsHalfRoundNoGapOrder,rsHalfRoundThenLossSignedGapOrder,rsPastMBoundSignedGapOrder,rsRecordBoundSignedGapOrder,rsBatchHalfThereOnceGapOrder"
+gaporders() { local v mo want run a; a=$(gap_orders | tr '\n' ' ')
+  while read -r v mo want; do for run in ${want//,/ }; do [[ " $a " == *" $run "* ]] || { echo "BAD $run stands in no source"; return 1; }; done; done <<< "$GAPTABS"
+  while read -r v mo want; do lead_copy "$v" true "$mo" >&2; gap_orders | xargs -n 15 | while read -r names; do printf '%s\t%s\t%s\t%s\n' "$d/lead-$v-true-$mo.qnt" wayAReadService "$v.$mo" "${names// /|}"; done; done <<< "$GAPTABS" | work_off > "$work/gaporders.got" 2>&1
+  while read -r v mo want; do echo "$v.$mo $want $a"; done <<< "$GAPTABS" | judge_table "$work/gaporders.got" && return 0
+  while read -r v mo want; do WHY=35 why "$v.$mo"; done <<< "$GAPTABS"; return 1; }
+# An order in which the mailbox place never runs ahead keeps its colour under both faults of that place.
+GAPSIGNED=rsTakeoverOwnCopySwitch,rsTakeoverOnTheWayOwnCopySwitch,rsTakeoverRefusedSignedSwitch,rsTakeoverThenLossSignedSwitch
+GAPSILENT=rsTakeoverNoLostCopyUnseenSwitch,rsNoLostCopyOnTheWayUnseenGapOrder,rsTakeoverToldGapOrder,rsTakeoverOnTheWayToldGapOrder,rsTakeoverThenLossToldGapOrder,rsHalfRoundNoGapOrder,rsHalfRoundThenLossSignedGapOrder,$GAPSIGNED
+GAPFAULTS="gap-silent batch $GAPSILENT,rsBatchHalfThereOnceGapOrder
+mailbox-ahead batch $GAPTOLD,$GAPSIGNED,rsHalfRoundNeedlessGapOrder,rsHalfRoundThenLossToldGapOrder,rsBatchHalfThereOnceGapOrder
+mailbox-ahead-row-trusted batch $GAPTOLD,$GAPSIGNED,rsHalfRoundNoGapOrder,rsHalfRoundThenLossUnseenGapOrder,rsBatchHalfThereOnceGapOrder
+gap-silent single-own $GAPSILENT,rsPastMBoundSignedGapOrder,rsRecordBoundSignedGapOrder,rsBatchHalfThereOnceGapOrder
+mailbox-ahead single-own $GAPTOLD,$GAPSIGNED,rsHalfRoundNeedlessGapOrder,rsHalfRoundThenLossToldGapOrder,rsBatchHalfThereOnceGapOrder
+mailbox-ahead-row-trusted single-own $GAPTOLD,$GAPSIGNED,rsHalfRoundNoGapOrder,rsHalfRoundThenLossUnseenGapOrder,rsPastMBoundUnseenGapOrder,rsRecordBoundUnseenGapOrder,rsBatchHalfThereOnceGapOrder"
+gapfault() { local f mo want a
+  a="$(gap_orders | tr '\n' ' ') rsTakeoverNoLostCopyUnseenSwitch rsTakeoverOwnCopySwitch rsTakeoverOnTheWayOwnCopySwitch rsTakeoverRefusedSignedSwitch rsTakeoverThenLossSignedSwitch"
+  while read -r f mo want; do lead_copy gap-copy true "$mo" >&2; variant "gap-$f-$mo" "s/^  pure val FAULT = \"none\"\$/  pure val FAULT = \"$f\"/" "$d/lead-gap-copy-true-$mo.qnt" || return 1; done <<< "$GAPFAULTS"
+  while read -r f mo want; do xargs -n 15 <<< "$a" | while read -r names; do printf '%s\t%s\t%s\t%s\n' "$work/v/gap-$f-$mo/way_a.qnt" wayAReadService "$f.$mo" "${names// /|}"; done; done <<< "$GAPFAULTS" | work_off > "$work/gapfault.got" 2>&1
+  while read -r f mo want; do echo "$f.$mo $want $a"; done <<< "$GAPFAULTS" | judge_table "$work/gapfault.got" && return 0
+  while read -r f mo want; do WHY=35 why "$f.$mo"; done <<< "$GAPFAULTS"; return 1; }
+# Each joint invariant set stops on its first violation. Exit 0 is a bounded search result, never a proof.
+near_gap_copies() { local f mo v; near_copies gap-copy own-copy || return 1
+  for f in gap-silent mailbox-ahead; do for mo in batch single-own; do
+    v="gap-copy-$f"; mkdir -p "$work/nk/$v-$mo"
+    variant "near-$f-$mo" "s/^  pure val FAULT = \"none\"\$/  pure val FAULT = \"$f\"/" "$work/nk/gap-copy-$mo/way_a.qnt" || return 1
+    cp "$work/v/near-$f-$mo/way_a.qnt" "$work/nk/$v-$mo/way_a.qnt"; cp "$d/way_a_loss_near.qnt" "$work/nk/$v-$mo/"
+  done; done; }
+# gap_holds NAME: no search of "gap-copy" broke a rule, and of those with two takeovers at least one reached a second
+# takeover, one a gap and one a sign. A search that reached none of an order says nothing about it, so zero fails.
+gap_holds() { local bad=0 w n all; grep -E '^NEARKEPT gap-copy .* exit=1 ' "$work/$1.out" && { echo "BROKEN: the rows above"; bad=1; }
+  all=$(grep -E '^NEARKEPT gap-copy \S+ step(Restored)?Twice ' "$work/$1.out")
+  for w in secondTakeover gapWritten copySign; do n=$(grep -cE " ${w}Seen=[1-9]" <<< "$all"); echo "$w reached by $n of $(grep -c . <<< "$all") searches"; [ "$n" -gt 0 ] || { echo "NOT REACHED: $w"; bad=1; }; done; return $bad; }
+gapnearkept() { local mo s r; near_gap_copies || return 1
+  { for s in 0x91 0x5e1707 0xc0ffee; do for mo in batch single-own; do
+      echo "gap-copy:$mo:stepTaken:AtLeastOnce,SignOnlyAfterLoss,GapEntryCaused,GapOnce,NoRepeat:$s"
+      echo "gap-copy:$mo:stepTwice:AtLeastOnce,SignOnlyAfterLoss,GapEntryCaused,GapOnce,NoRepeat:$s"
+      echo "own-copy:$mo:stepTwice:AtLeastOnce,NoRepeat:$s"
+    done; done; } | near_rows gapnearkept; r=$?; gap_holds gapnearkept || r=1; traces "$work"/nk/gap-copy.*.brief "$work"/nk/own-copy.*.stepTwice.*.0x91.brief; return $r; }
+gapnearrestored() { local mo s r; near_copies gap-copy own-copy || return 1
+  { for s in 0x91 0x5e1707 0xc0ffee; do for mo in batch single-own; do
+      echo "gap-copy:$mo:stepRestoredTwice:AtLeastOnce,SignOnlyAfterLoss,GapEntryCaused,GapOnce:$s"
+      echo "own-copy:$mo:stepRestoredTwice:AtLeastOnce:$s"
+      echo "own-copy:$mo:stepRestoredTwice:SignOnlyAfterLoss:$s"
+    done; done; } | near_rows gapnearrestored; r=$?; gap_holds gapnearrestored || r=1; traces "$work"/nk/gap-copy.*.stepRestoredTwice.*.brief; return $r; }
+gapnearcontrols() { local mo s r; near_gap_copies || return 1
+  { for s in 0x91 0x5e1707 0xc0ffee; do for mo in batch single-own; do
+      echo "gap-copy-gap-silent:$mo:stepTwice:AtLeastOnce:$s"
+      echo "gap-copy-mailbox-ahead:$mo:stepTwice:GapEntryCaused:$s"
+    done; done; } | near_rows gapnearcontrols; r=$?
+  echo "controls that broke their rule: $(grep -cE ' exit=1 broken=\[(AtLeastOnce|GapEntryCaused)\] ' "$work/gapnearcontrols.out") of 12"
+  [ "$(grep -cE ' exit=1 broken=\[(AtLeastOnce|GapEntryCaused)\] ' "$work/gapnearcontrols.out")" = 12 ] || r=1
+  traces "$work"/nk/gap-copy-*.batch.*.0x91.brief; return $r; }
 # The lost message on the form of the shared part's author, in both modes, with the states of one run.
 theirs() { local mode bad=0 t
   for mode in single-own batch; do t="$work/theirs-$mode"; mkdir -p "$t" && cp $d/way_a_loss_in_round.qnt "$t/" && sed "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" $d/working.qnt > "$t/way_a.qnt"
@@ -395,6 +468,12 @@ for want in "$@"; do
     leadlook) step leadlook leadlook || rc=1 ;;
     markplace) step markplace markplace || rc=1 ;;
     toplook) step toplook toplook || rc=1 ;;
+    gaplook) step gaplook gaplook || rc=1 ;;
+    gaporders) step gaporders gaporders || rc=1 ;;
+    gapfault) step gapfault gapfault || rc=1 ;;
+    gapnearkept) step gapnearkept gapnearkept || rc=1 ;;
+    gapnearrestored) step gapnearrestored gapnearrestored || rc=1 ;;
+    gapnearcontrols) step gapnearcontrols gapnearcontrols || rc=1 ;;
     topfault) step topfault topfault || rc=1 ;;
     nearkept) step nearkept nearkept || rc=1 ;;
     nearrestored) step nearrestored nearrestored || rc=1 ;;
