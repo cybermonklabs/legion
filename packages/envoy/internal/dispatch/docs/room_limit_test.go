@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -332,19 +333,27 @@ func TestAPageThatLeavesWhileItWaitsForSpaceIsNotRefused(t *testing.T) {
 		}
 	}
 
-	page, leave := context.WithCancel(testwait.Context(t))
-	defer leave()
-	dialer, left := documentDialer(t), make(chan error, 1)
+	// The dialer reads its context's deadline and not its end, so the page leaves by its connection.
+	dialer, connected, left := documentDialer(t), make(chan net.Conn, 1), make(chan error, 1)
+	dialer.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		connection, err := new(net.Dialer).DialContext(ctx, network, address)
+		if err == nil {
+			connected <- connection
+		}
+		return connection, err
+	}
 	go func() {
-		connection, _, err := dialer.DialContext(page, socketURL(server.URL, ids[1]), http.Header{"X-Dispatch-User": []string{"alice"}})
+		connection, _, err := dialer.Dial(socketURL(server.URL, ids[1]), http.Header{"X-Dispatch-User": []string{"alice"}})
 		if err == nil {
 			_ = connection.Close()
 		}
 		left <- err
 	}()
+	waiting := testwait.Receive(t, "the waiting page to connect", connected)
+	testcleanup.Add(t, func() { _ = waiting.Close() })
 	testwait.Until(t, "the waiting page to take its connection's place", connections(2))
 	admitSocket(t, server.URL, ids[0], "a page of the open document while another waits for space")
-	leave()
+	_ = waiting.Close()
 	if err := testwait.Receive(t, "the waiting page to leave", left); err == nil {
 		t.Error("the page that waits for space opened, want it to wait until it left")
 	}
