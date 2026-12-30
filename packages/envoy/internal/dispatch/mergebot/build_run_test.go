@@ -273,6 +273,13 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			r.mgr.remove(r.jobName(r.jobsOf(BuildRolePlan)[0]))
 			return r.read()
 		}},
+		{"job_marked_for_deletion", "marked for deletion", func(r *buildRig) BuildRead {
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			r.run(plan, jobRun{objects: r.planObjects()})
+			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.job.DeletionAt = r.now })
+			return r.read()
+		}},
 		{"part_missing_no_result", "no Job with its run token", func(r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
 			r.completeServiceJob(parts[0], r.partObjects(1, 0, nil))

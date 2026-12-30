@@ -19,6 +19,7 @@ type BuildJob struct {
 	Labels           map[string]string
 	CreatedAt        time.Time
 	CompletedAt      time.Time
+	DeletionAt       time.Time
 	Complete, Failed bool
 	FailedReason     string
 }

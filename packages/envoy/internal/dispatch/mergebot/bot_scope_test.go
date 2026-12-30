@@ -101,6 +101,9 @@ func forkLeftOut(t *testing.T, mode string) {
 	r := newStagingRig(t)
 	useIssueTeller(t, r)
 	r.b.Modes[stagingRepo] = mode
+	if mode == mergebot.ModeLand {
+		useBuildTesterForLanding(t, r)
+	}
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 4}
 	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 		return mergebot.IssueResults{Read: true}, nil
@@ -156,12 +159,42 @@ func forkLeftOut(t *testing.T, mode string) {
 			t.Fatalf("staging %s holds #2 from a fork: %+v", s.ID, s.Members)
 		}
 	}
+	if mode == mergebot.ModeLand {
+		requireBuildJobsLeaveOutTheFork(t, r)
+	}
 	r.builder.mu.Lock()
 	defer r.builder.mu.Unlock()
 	for _, push := range r.builder.sent {
 		if slices.ContainsFunc(push.Members, func(m conflicts.StageMember) bool { return m.Number == 2 }) {
 			t.Fatalf("a staging push holds #2 from a fork: %+v", push)
 		}
+	}
+}
+
+func requireBuildJobsLeaveOutTheFork(t *testing.T, r *stagingRig) {
+	t.Helper()
+	var tested []int
+	for _, s := range r.all(t) {
+		for _, push := range s.Pushes {
+			events, err := r.s.BuildEvents(t.Context(), stagingRepo, s.ID, push.N)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range events {
+				if e.Kind != mergebot.BuildJobCreated {
+					continue
+				}
+				if ref, _ := mergebot.BuildPlanCheckoutForTest(t, r.b.BuildTester, e.Name); s.Tester != mergebot.TesterBuild || ref != s.SHA {
+					t.Fatalf("build Job %s of staging %+v checks out %q; want the staging's commit under the build tester", e.Name, s, ref)
+				}
+				for _, m := range s.Members {
+					tested = append(tested, m.Number)
+				}
+			}
+		}
+	}
+	if !slices.Contains(tested, 1) || slices.Contains(tested, 2) {
+		t.Fatalf("the build Jobs test the members %v; want #1 from the repository and never #2 from a fork; logs=%s", tested, r.logs.String())
 	}
 }
 
@@ -199,6 +232,10 @@ func forkStagingEndsUnpushed(t *testing.T, mode string) {
 	r := newStagingRig(t)
 	useIssueTeller(t, r)
 	r.b.Modes[stagingRepo] = mode
+	build := mode == mergebot.ModeLand
+	if build {
+		useBuildTesterForLanding(t, r)
+	}
 	if r.group.Mode != mode {
 		r.group.Mode = mode
 		r.recordGroup(t)
@@ -212,6 +249,9 @@ func forkStagingEndsUnpushed(t *testing.T, mode string) {
 	}
 	staging := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA,
 		Members: members, StartedMode: mode}
+	if build {
+		staging.Tester = mergebot.TesterBuild
+	}
 	if ok, err := r.s.StartStaging(t.Context(), staging, nil); err != nil || !ok {
 		t.Fatalf("start the staging = %t %v", ok, err)
 	}
@@ -229,6 +269,11 @@ func forkStagingEndsUnpushed(t *testing.T, mode string) {
 	r.builder.mu.Unlock()
 	if calls != 0 || pushes != 0 {
 		t.Fatalf("%s: the staging that holds #2 from a fork built %d times and pushed %d times; want neither", mode, calls, pushes)
+	}
+	if build {
+		if events, err := r.s.BuildEvents(t.Context(), stagingRepo, staging.ID, 1); err != nil || len(events) != 0 {
+			t.Fatalf("%s: the build staging that holds #2 from a fork journaled %+v, %v; want no build Job", mode, events, err)
+		}
 	}
 	ended, found, err := r.s.Staging(t.Context(), stagingRepo, staging.ID)
 	if err != nil || !found || ended.Verdict != mergebot.StagingNotReady {

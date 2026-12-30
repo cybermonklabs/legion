@@ -36,6 +36,7 @@ type fakeManager struct {
 	deletes          []string
 	reads            int
 	noAnswer, refuse bool
+	silent           bool
 	beforeDelete     func()
 	beforeWorkload   func()
 	getError         error
@@ -95,8 +96,9 @@ func (m *fakeManager) CreateJob(_ context.Context, raw json.RawMessage) (string,
 	m.mu.Lock()
 	name, uid, err := m.createLocked(raw)
 	job, created := m.jobs[name]
+	silent := m.silent
 	m.mu.Unlock()
-	if created {
+	if created && !silent {
 		m.changed(job.job, false)
 	}
 	if err != nil {
@@ -278,15 +280,20 @@ func (b *fakeBucket) Read(_ context.Context, object string, generation, limit in
 }
 
 type memJournal struct {
-	mu       sync.Mutex
-	events   []BuildEvent
-	readFail bool
+	mu          sync.Mutex
+	events      []BuildEvent
+	readFail    bool
+	afterAppend func(BuildEvent)
 }
 
 func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 	j.mu.Lock()
-	defer j.mu.Unlock()
 	j.events = append(j.events, e)
+	after := j.afterAppend
+	j.mu.Unlock()
+	if after != nil {
+		after(e)
+	}
 	return nil
 }
 
@@ -311,14 +318,15 @@ type fakeWatchEvent struct {
 }
 
 type fakeWatchStream struct {
-	events     []fakeWatchEvent
-	starts     []int
-	ack        int
-	lists      int
-	listErrors []error
-	endEmpty   int
-	lose       bool
-	active     int
+	events        []fakeWatchEvent
+	starts        []int
+	ack           int
+	lists         int
+	listErrors    []error
+	endEmpty      int
+	lose          bool
+	active        int
+	expiresBefore int
 }
 
 type fakeWatch struct {
@@ -384,6 +392,11 @@ func (w *fakeWatch) Watch(ctx context.Context, q BuildWatchQuery, version string
 	w.mu.Lock()
 	s := w.stream(q.Resource)
 	s.starts = append(s.starts, cursor)
+	if cursor < s.expiresBefore {
+		w.notify()
+		w.mu.Unlock()
+		return ErrBuildWatchExpired
+	}
 	s.ack = max(s.ack, cursor)
 	s.active++
 	w.notify()
@@ -708,6 +721,32 @@ func RestartBuildTesterForTest(t *testing.T, tester *BuildTester) *BuildTester {
 	return r.tester
 }
 
+// BuildWatchForTest gives how many run tokens the watch of tester, which a landing fixture
+// returned, reads, and how many wakes it gave.
+func BuildWatchForTest(t *testing.T, tester *BuildTester) (tokens int, wakes int64) {
+	t.Helper()
+	rig, ok := landingRigs.Load(tester)
+	if !ok {
+		t.Fatal("the tester is not one that a landing fixture returned")
+	}
+	tester.mu.Lock()
+	defer tester.mu.Unlock()
+	return len(tester.watched.tokens), rig.(*buildRig).wakes.Load()
+}
+
+// RemoveBuildJobsForTest deletes each Job on the manager of tester, which a landing fixture
+// returned, as a person would.
+func RemoveBuildJobsForTest(t *testing.T, tester *BuildTester) {
+	t.Helper()
+	m := tester.Manager.(*fakeManager)
+	m.mu.Lock()
+	names := slices.Sorted(maps.Keys(m.jobs))
+	m.mu.Unlock()
+	for _, name := range names {
+		m.remove(name)
+	}
+}
+
 func NewBuildLandingRigWithoutTestOutputForTest(t *testing.T, journal BuildJournal, label, output string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
 	t.Helper()
 	return newBuildLandingRig(t, journal, nil, output, label)
@@ -1010,6 +1049,17 @@ func (r *buildRig) requireWorkerWitness(run string) {
 		!strings.Contains(end.Pod.Ended[0].Message, "LEGION_REMOTE_TEST_MANIFEST_SHA256=") {
 		r.t.Fatalf("worker pod of %s: end %+v", run, end.Pod)
 	}
+}
+
+func (r *buildRig) publishedEnd(run, phase string) BuildPod {
+	r.t.Helper()
+	object, found, err := r.bkt.Read(r.t.Context(), r.tester.Settings.object(run, BuildManifestObject), 0, maxBuildManifestBytes)
+	if err != nil || !found {
+		r.t.Fatalf("manifest of %s: present = %t, error = %v", run, found, err)
+	}
+	name := run + "-pod-1"
+	return BuildPod{Name: name, UID: "uid-" + name, OwnerUID: "uid-worker-" + run, Phase: phase,
+		Ended: []BuildContainerEnd{{Name: "test", Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + sha256Hex(object.Data) + "\n"}}}
 }
 
 func (r *buildRig) completeServiceJob(run string, objects map[string][]byte) {

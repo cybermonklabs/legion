@@ -40,6 +40,35 @@ func TestStagingDropsMembersHeldOrDraftAtTheNextStep(t *testing.T) {
 	}
 }
 
+func TestBuildWatchForgetsAStagingThatEndsWhileItsBuildRuns(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	tester, _ := mergebot.NewBuildLandingRigForTest(t, r.s, nil, "//pkg:core_test")
+	r.b.BuildTester, r.b.NewStagingTester = tester, mergebot.TesterBuild
+	r.step(t)
+	if s := r.first(t); s.Tester != mergebot.TesterBuild || s.Verdict != "" || len(s.Pushes) != 1 {
+		t.Fatalf("control: the staging = %+v; want a build staging in flight; logs %s", s, r.logs.String())
+	}
+	if tokens, _ := mergebot.BuildWatchForTest(t, tester); tokens == 0 {
+		t.Fatalf("control: the build watch reads no run token of the staging in flight; logs %s", r.logs.String())
+	}
+	r.group.Members = r.group.Members[1:]
+	r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Reason: mergebot.LeftOutHeld}}
+	r.recordGroup(t)
+	r.step(t)
+	if s := r.first(t); s.Verdict != mergebot.StagingNotReady || s.EndedAt.IsZero() {
+		t.Fatalf("the staging after its member was held = %+v; want it ended not_ready; logs %s", s, r.logs.String())
+	}
+	tokens, wakes := mergebot.BuildWatchForTest(t, tester)
+	if tokens != 0 {
+		t.Fatalf("after its staging ended, the build watch still reads %d run tokens; want none", tokens)
+	}
+	mergebot.RemoveBuildJobsForTest(t, tester)
+	if _, after := mergebot.BuildWatchForTest(t, tester); after != wakes {
+		t.Fatalf("deleting the Job of an ended staging woke the bot %d times; want none", after-wakes)
+	}
+}
+
 func TestStagingAllHeldMembersNeverReceiveAPass(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)

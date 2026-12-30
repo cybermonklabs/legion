@@ -163,6 +163,32 @@ func TestBuildKubeUsesTheCompleteTransitionTimeWhenCompletionTimeIsAbsent(t *tes
 	}
 }
 
+func TestBuildKubeReadsTheJobsDeletionTime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, metadata, want string
+	}{
+		{name: "marked_for_deletion", metadata: `"deletionTimestamp":"2026-12-25T12:30:00Z",`, want: "2026-12-25T12:30:00Z"},
+		{name: "not_marked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, `{"metadata":{`+tc.metadata+`"name":"test-job","uid":"job-uid"},
+"status":{"conditions":[{"type":"Complete","status":"True"}],"completionTime":"2026-12-25T12:00:00Z"}}`)
+			})
+			job, found, err := k.GetJob(t.Context(), "test-job")
+			var got string
+			if !job.DeletionAt.IsZero() {
+				got = job.DeletionAt.Format(time.RFC3339)
+			}
+			if err != nil || !found || !job.Complete || got != tc.want {
+				t.Fatalf("GetJob = %+v, %t, %v; want deletion time %q", job, found, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuildWorkersListPodSnapshotAndContainerEnds(t *testing.T) {
 	t.Parallel()
 	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
