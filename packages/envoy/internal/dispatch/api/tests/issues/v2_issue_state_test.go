@@ -814,7 +814,7 @@ func judgePendingVerification(t *testing.T, stamped bool, refused string) {
 	initial := apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)
 	apitest.CloseCheckDocument(t, rig.Handler, child, initial)
 	head := apitest.CloseCheckStoredMerge(t, rig.Database, child)
-	testserver.CloseCheckResult(t, rig.Handler, child, "k1", "pass", head)
+	testserver.CloseCheckResult(t, rig.Daemon, child, "k1", "pass", head)
 	apitest.SettleIssue(t, documents, child)
 	read := apitest.ReadResults(t, rig.Handler, child)
 	if stands := apitest.CheckOf(t, read, "k1").PassStands; stands.Answer != "yes" {
