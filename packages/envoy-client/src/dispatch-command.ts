@@ -113,6 +113,7 @@ const STDIN_PATHS: ReadonlySet<string> = new Set([
   "/dev/fd/0",
   "/proc/self/fd/0",
 ]);
+const QUESTION_FIELD = "question";
 const FILE_BYTES_RULE = "Use UTF-8. Invalid UTF-8 prevents the Dispatch request.";
 const OPTION_SEPARATOR = ": ";
 
@@ -513,7 +514,7 @@ export function parseCommand(
     if (!positionalRefused) problems.push(reason);
     positionalRefused = true;
   };
-  const bareDashes = new Set<string>();
+  const stdinLiterals = new Set<string>();
   let help = false;
   let dryRun = false;
   let stdinReader: string | undefined;
@@ -585,7 +586,7 @@ export function parseCommand(
         if (sawFlag || field === undefined) {
           refusePositional(surface.positional.refusal);
         } else if (token === "-") {
-          bareDashes.add(`<${field}>`);
+          stdinLiterals.add(`<${field}>`);
           problems.push(literalDashRefusal(`<${field}>`));
         } else {
           args[field] = token;
@@ -663,12 +664,17 @@ export function parseCommand(
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
         if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
-        if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
-          bareDashes.add(flag);
+        if (info.kind === "string" && value === STDIN && !isLocalFile && !stdinLiterals.has(flag)) {
+          stdinLiterals.add(flag);
           problems.push(
             surface.positional?.literalFlags.includes(field)
               ? literalDashRefusal(flag)
               : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
+          );
+        } else if (field === QUESTION_FIELD && STDIN_PATHS.has(value) && !stdinLiterals.has(flag)) {
+          stdinLiterals.add(flag);
+          problems.push(
+            `${flag} ${value} sends the text "${value}" as the question, not what stdin holds. ${flag}-file - reads the question from stdin.`
           );
         }
         break;
@@ -736,7 +742,7 @@ export function parseCommand(
   }
   if (help) return { kind: "help", tool };
   if (problems.length > 0) {
-    return problems.length === bareDashes.size
+    return problems.length === stdinLiterals.size
       ? { kind: "refused", tool, problems, aboutAFlag: false }
       : { kind: "refused", tool, problems };
   }
