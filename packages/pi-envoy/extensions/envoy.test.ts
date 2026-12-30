@@ -8491,6 +8491,118 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
+  describe("Oh My Pi's ask tool", () => {
+    restoreEnvironment([
+      "DISPATCH_BROKER_TOKEN_FILE",
+      "DISPATCH_BROKER_DPOP_KEY_FILE",
+      "DISPATCH_SESSION_ID",
+    ]);
+    const ASK_OFF =
+      "Dispatch is set up in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that cannot post the question, ask the person in your reply.";
+    const askCall = { toolName: "ask", toolCallId: "call-ask", input: { question: "Which?" } };
+    const otherCalls = [
+      { toolName: "read", toolCallId: "call-read", input: { path: "x" } },
+      { toolName: "task", toolCallId: "call-task", input: { tasks: [] } },
+      { toolName: "Ask", toolCallId: "call-other-ask", input: { question: "Which?" } },
+      {
+        toolName: "bash",
+        toolCallId: "call-dispatch-ask",
+        input: { command: "dispatch ask --issue DSP-1 --question 'Rotate the token?'" },
+      },
+    ];
+    const agentContext = (sessionID: string, kind: "main" | "sub"): SessionContext => ({
+      ...sessionContext(sessionID),
+      agent: { kind },
+    });
+    const started = async (query: string) => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = agentContext("ses_ask", "main");
+      await fixture.handlers.get("session_start")?.({}, context);
+      const toolCall = fixture.handlers.get("tool_call");
+      if (toolCall === undefined) throw new Error("tool_call was not registered");
+      return { envoyExtension, context, toolCall };
+    };
+    const dispatchFile = (dispatch: Record<string, unknown>): void =>
+      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", JSON.stringify({ dispatch }));
+
+    test("with Dispatch on, the main agent's and a subagent's ask calls are refused, and other calls pass", async () => {
+      process.env.DISPATCH_URL = "http://dispatch.test";
+      process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+      const { envoyExtension, context, toolCall } = await started("native-ask-on");
+      const child = createPi();
+      await envoyExtension(child.pi);
+      const childToolCall = child.handlers.get("tool_call");
+      if (childToolCall === undefined)
+        throw new Error("the subagent's tool_call was not registered");
+      const childContext = agentContext("ses_ask_sub", "sub");
+
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+      expect(await childToolCall(askCall, childContext)).toEqual({ block: true, reason: ASK_OFF });
+      for (const call of otherCalls) {
+        expect(await toolCall(call, context)).toBeUndefined();
+        expect(await childToolCall(call, childContext)).toBeUndefined();
+      }
+    });
+
+    test("with the dispatch command's token files alone, an ask call is refused, and the files are not read", async () => {
+      process.env.DISPATCH_URL = "http://dispatch.dispatch.svc.cluster.local";
+      process.env.DISPATCH_BROKER_TOKEN_FILE = join(configDirectory, "no-token-file");
+      process.env.DISPATCH_BROKER_DPOP_KEY_FILE = join(configDirectory, "no-key-file");
+      const { context, toolCall } = await started("native-ask-token-files");
+
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+    });
+
+    test("an ask call passes once the session's envoy.json turns Dispatch off after the start", async () => {
+      process.env.DISPATCH_URL = "http://dispatch.test";
+      process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+      const { context, toolCall } = await started("native-ask-turned-off");
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+
+      dispatchFile({ enabled: false });
+
+      expect(await toolCall(askCall, context)).toBeUndefined();
+    });
+
+    test("an ask call is refused when Dispatch is set up and its credential command fails", async () => {
+      const { context, toolCall } = await started("native-ask-credential-fails");
+      dispatchFile({ enabled: true, serverUrl: "https://dispatch.example", token: "!exit 1" });
+
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+    });
+
+    test("an ask call passes while the session's id is empty, as the dispatch command cannot run then", async () => {
+      process.env.DISPATCH_URL = "http://dispatch.test";
+      process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+      const { context, toolCall } = await started("native-ask-empty-session");
+      process.env.DISPATCH_SESSION_ID = "";
+
+      expect(await toolCall(askCall, context)).toBeUndefined();
+    });
+
+    test("an ask call is refused once the session's envoy.json turns Dispatch on after the start, and no other call reads the file", async () => {
+      const { context, toolCall } = await started("native-ask-turned-on");
+      expect(await toolCall(askCall, context)).toBeUndefined();
+      const tokenRan = join(configDirectory, "token-command-ran");
+
+      dispatchFile({
+        enabled: true,
+        serverUrl: "https://dispatch.example",
+        token: `!touch ${shellQuote(tokenRan)} && echo dispatch-file-token`,
+      });
+      for (const call of otherCalls) expect(await toolCall(call, context)).toBeUndefined();
+      expect(existsSync(tokenRan)).toBe(false);
+
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+      expect(existsSync(tokenRan)).toBe(true);
+    });
+  });
+
   describe("the session's envoy.json", () => {
     const notifying = (sessionID: string, notifications: string[]): SessionContext => ({
       ...sessionContext(sessionID),
@@ -17403,6 +17515,44 @@ describe("envoy OMP extension", () => {
         ]);
       });
     }
+
+    test("sends a bash call with its kind and command, then again with the time it started", async () => {
+      const { context, fixture } = await bootDirectSession("tool-kinds-stream");
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+      await settle();
+      const message = {
+        content: [{ arguments: { command: "ls" }, id: "call-ls", name: "bash", type: "toolCall" }],
+        role: "assistant",
+        timestamp: 10,
+      };
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      const before = Date.now();
+      await fixture.handlers.get("tool_execution_start")?.(
+        { args: { command: "ls" }, toolCallId: "call-ls", toolName: "bash" },
+        context
+      );
+      const toolParts = () =>
+        natsState.published
+          .filter((published) => published.subject === "agentstream.ses_delivery.frames")
+          .map((published) => JSON.parse(new TextDecoder().decode(published.data)))
+          .filter((frame) => frame.kind === "message")
+          .map((frame) => frame.message.parts[0]);
+      await until("the call sent again with its start", () =>
+        toolParts().some((part) => part?.startedAt !== undefined)
+      );
+      const parts = toolParts();
+      expect(parts.at(-2)).toMatchObject({
+        kind: "execute",
+        toolCallId: "call-ls",
+        view: { command: "ls", kind: "execute" },
+      });
+      expect(parts.at(-2)?.startedAt).toBeUndefined();
+      expect(parts.at(-1)).toMatchObject({ kind: "execute", status: "in_progress" });
+      expect(parts.at(-1)?.startedAt).toBeGreaterThanOrEqual(before);
+    });
 
     const cardFrames = () =>
       natsState.published
