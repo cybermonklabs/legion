@@ -34,7 +34,7 @@ type pushSettings struct {
 
 func collectPushSettings(env settingValues, problems *settingProblems) pushSettings {
 	var settings pushSettings
-	rawKey, err := fileSetting(env, pushVAPIDSetting)
+	rawKey, _, err := fileSetting(env, pushVAPIDSetting)
 	if err != nil {
 		problems.file(err)
 	} else if rawKey != "" {
