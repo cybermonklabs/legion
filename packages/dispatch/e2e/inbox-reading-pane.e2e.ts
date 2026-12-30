@@ -994,7 +994,7 @@ test("on a phone the reading view answers a decision block, steps and approves a
 });
 
 // SLOW(>=2s): a question asked through the server, then drawn once in the column.
-test("a finger presses Assign to me in the column head over 44 px of height, and no part of the link above it", async ({
+test("at 2560 px a finger presses Assign to me on the column head's one line over 44 px of height, and no part of the issue's link beside it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1006,7 +1006,7 @@ test("a finger presses Assign to me in the column head over 44 px of height, and
   await sql(`UPDATE issues SET assignee = '', priority = 1 WHERE key = ${sqlLiteral(issue.key)}`);
   const context = await asUser(browser, "alice", {
     hasTouch: true,
-    viewport: { height: 900, width: 1440 },
+    viewport: { height: 900, width: 2560 },
   });
   const page = await context.newPage();
   try {
@@ -1025,6 +1025,16 @@ test("a finger presses Assign to me in the column head over 44 px of height, and
     });
     expect(reach, "the height Assign to me takes").toBeGreaterThanOrEqual(44);
     const link = head.getByRole("link", { name: issue.title });
+    const middles = await Promise.all(
+      [assign, link].map(async (part) => {
+        const box = await part.boundingBox();
+        return box === null ? Number.NaN : box.y + box.height / 2;
+      })
+    );
+    expect(
+      Math.abs((middles[0] ?? 0) - (middles[1] ?? 0)),
+      "Assign to me on the issue's line"
+    ).toBeLessThanOrEqual(4);
     const elsewhere = await link.evaluate((node) => {
       const box = node.getBoundingClientRect();
       let points = 0;

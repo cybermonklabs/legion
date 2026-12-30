@@ -150,38 +150,32 @@ async function seedApproval({
   return { id: ask.id };
 }
 
-// SLOW(>=2s): one question seeded, its card read at 1440 with the sidebar shown, then hidden.
-test("the card head names the issue first, then priority, urgency, status and actions, with the kind at its top right, and keeps its controls on their own line when the card is wide", async ({
+// SLOW(>=2s): one question seeded, its card read at 1440 with the sidebar shown, then hidden with the list dragged away.
+test("the card head is one line from 768 px: the priority, urgency, status, issue and actions, with the kind last at its right edge", async ({
   page,
 }) => {
   const { id } = await seedQuestion();
   const card = await openCard(page, 1440, id);
   const head = card.locator("[data-ask-card-head]");
   const line = card.locator("[data-pane-head-line]");
-  const second = card.locator("[data-pane-head-second]");
-  const parts = {
-    issue: head.locator("[data-ask-head-issue]"),
-    kind: head.locator("[data-ask-kind]"),
-    more: head.locator("[data-ask-more]"),
-    priority: head.locator("[data-ask-head-priority]"),
-    snooze: head.locator("[data-inbox-snooze]"),
-    status: head.locator("[data-ask-head-status]"),
-    urgency: head.locator("[data-ask-head-urgency]"),
-  };
-  const order = ["issue", "priority", "urgency", "status", "snooze", "more"] as const;
-  const inDocument = await head.evaluate((root) =>
-    [
-      "[data-ask-head-issue]",
-      "[data-ask-head-priority]",
-      "[data-ask-head-urgency]",
-      "[data-ask-head-status]",
-      "[data-inbox-snooze]",
-      "[data-ask-more]",
-    ].map((selector) => {
-      const all = [...root.querySelectorAll("*")];
-      const found = root.querySelector(selector);
-      return found === null ? -1 : all.indexOf(found);
-    })
+  const selectors = {
+    priority: "[data-ask-head-priority]",
+    urgency: "[data-ask-head-urgency]",
+    status: "[data-ask-head-status]",
+    issue: "[data-ask-head-issue]",
+    snooze: "[data-inbox-snooze]",
+    more: "[data-ask-more]",
+    kind: "[data-ask-kind]",
+  } as const;
+  const order = Object.keys(selectors) as (keyof typeof selectors)[];
+  const inDocument = await head.evaluate(
+    (root, wanted) =>
+      wanted.map((selector) => {
+        const all = [...root.querySelectorAll("*")];
+        const found = root.querySelector(selector);
+        return found === null ? -1 : all.indexOf(found);
+      }),
+    order.filter((name) => name !== "kind").map((name) => selectors[name])
   );
   expect(
     inDocument.every((at) => at >= 0),
@@ -192,71 +186,78 @@ test("the card head names the issue first, then priority, urgency, status and ac
     "the head's reading order"
   ).toEqual(inDocument);
 
-  const measure = async () => {
-    const boxes: Record<string, Box> = {};
-    for (const [name, part] of Object.entries(parts)) boxes[name] = await boxOf(part, name);
-    return { boxes, head: await boxOf(line, "the head's first line") };
+  const read = async (at: string): Promise<Box> => {
+    const drawn = await boxOf(line, `${at}: the head's line`);
+    await expect(card.locator("[data-pane-head-second]"), `${at}: no second line`).toHaveCount(0);
+    expect(drawn.height, `${at}: the head's one line`).toBe(44);
+    const pad = await line.evaluate((root) => {
+      const style = getComputedStyle(root.firstElementChild ?? root);
+      return {
+        left: Number.parseFloat(style.paddingLeft),
+        right: Number.parseFloat(style.paddingRight),
+      };
+    });
+    const boxes = new Map<string, Box>();
+    for (const name of order) {
+      const box = await boxOf(head.locator(selectors[name]).first(), `${at}: the ${name}`);
+      expect(box.top, `${at}: the ${name} on the head's line`).toBeGreaterThanOrEqual(drawn.top);
+      expect(box.bottom, `${at}: the ${name} on the head's line`).toBeLessThanOrEqual(drawn.bottom);
+      boxes.set(name, box);
+    }
+    for (let index = 1; index < order.length; index++) {
+      const before = boxes.get(order[index - 1] ?? "");
+      const after = boxes.get(order[index] ?? "");
+      if (before === undefined || after === undefined) throw new Error("the head lost a part");
+      expect(
+        after.left,
+        `${at}: the ${order[index]} after the ${order[index - 1]}`
+      ).toBeGreaterThanOrEqual(before.right - 1);
+    }
+    const priority = boxes.get("priority");
+    const kind = boxes.get("kind");
+    if (priority === undefined || kind === undefined) throw new Error("the head lost a part");
+    expect(priority.left, `${at}: the priority at the head's left edge`).toBeLessThanOrEqual(
+      drawn.left + pad.left
+    );
+    expect(
+      Math.abs(drawn.right - pad.right - kind.right),
+      `${at}: the kind at the right edge`
+    ).toBeLessThanOrEqual(1);
+    return drawn;
   };
-  const narrow = await measure();
-  const padRight = await line.evaluate((root) =>
-    Number.parseFloat(getComputedStyle(root.firstElementChild ?? root).paddingRight)
-  );
-  const kind = narrow.boxes.kind;
-  const issue = narrow.boxes.issue;
-  if (kind === undefined || issue === undefined) throw new Error("the head lost a part");
-  expect(
-    Math.abs(narrow.head.right - padRight - kind.right),
-    "the kind at the right edge"
-  ).toBeLessThanOrEqual(1);
-  expect(
-    Math.abs(kind.top + kind.height / 2 - (issue.top + issue.height / 2)),
-    "the kind on the issue's line"
-  ).toBeLessThanOrEqual(2);
-  for (let at = 1; at < order.length - 1; at++) {
-    const before = narrow.boxes[order[at] ?? ""];
-    const after = narrow.boxes[order[at + 1] ?? ""];
-    if (before === undefined || after === undefined) throw new Error("the head lost a part");
-    expect(after.left, `${order[at + 1]} after ${order[at]}`).toBeGreaterThan(before.left);
-  }
+  const narrow = await read("at 1440 px");
 
   await page.getByRole("button", { name: "Hide sidebar" }).click();
   await dragDividerTo(page, 0);
   await expect
-    .poll(async () => (await boxOf(line, "the head's first line")).left, {
+    .poll(async () => (await boxOf(line, "the head's line")).left, {
       message: "the card is wider",
     })
-    .toBeLessThan(narrow.head.left);
-  const wide = await measure();
-  const under = await boxOf(second, "the head's second line");
-  expect([wide.head.height, under.height], "the two lines' heights").toEqual([44, 36]);
-  for (const [name, box] of Object.entries(wide.boxes)) {
-    const of = name === "issue" || name === "kind" ? wide.head : under;
-    expect(box.top, `${name} on its line`).toBeGreaterThanOrEqual(of.top);
-    expect(box.bottom, `${name} on its line`).toBeLessThanOrEqual(of.bottom);
-  }
+    .toBeLessThan(narrow.left);
+  await read("at 1440 px with the list dragged away");
 });
 
 for (const name of ["Priority", "Snooze", "More"] as const) {
-  // SLOW(>=2s): one question seeded, its column in the issue's Threads tab taken across 44 rem and back with a head control focused, then open.
-  test(`in an issue's Threads tab the head's ${name} keeps the focus and its open menu while the column crosses the width of a one-line head`, async ({
+  // SLOW(>=2s): one question seeded, its issue's Threads tab taken from 1728 to 1024 px and back with a head control focused, then open.
+  test(`in an issue's Threads tab the head's ${name} keeps the focus and its open menu while the head crosses its width steps between 1728 and 1024 px on its one line`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
     await page.setViewportSize({ height: 900, width: 1728 });
     await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
-    const card = inboxPane(page).locator("article[data-ask-card]");
+    const card = page.locator(`article[data-ask-card="${id}"]`).filter({ visible: true });
     const head = card.locator("[data-ask-card-head]");
     const control = {
       More: head.locator("[data-ask-more]"),
       Priority: listTrigger(head, `Priority of ${key}`),
       Snooze: listTrigger(head, new RegExp(`^Snooze ${key}\\b`)),
     }[name];
-    const cross = async (width: number, lines: number) => {
+    const cross = async (width: number) => {
       await page.setViewportSize({ height: 900, width });
       await expect(
         card.locator("[data-pane-head-second]"),
-        `at ${width} px the head stands on ${lines} line(s)`
-      ).toHaveCount(lines - 1);
+        `at ${width} px the head stands on one line`
+      ).toHaveCount(0);
       await twoFrames(page);
       const line = await boxOf(card.locator("[data-pane-head-line]"), "the head's first line");
       expect(line.height, `at ${width} px the first line's height`).toBe(44);
@@ -264,27 +265,21 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
       expect(line.top - frame.top, `at ${width} px the first line opens the card`).toBe(1);
       const stands = await boxOf(control, `${name} at ${width} px`);
       const over = (stands.top + stands.bottom) / 2 < line.bottom;
-      expect(over, `at ${width} px ${name} stands on the first line`).toBe(lines === 1);
+      expect(over, `at ${width} px ${name} stands on the head's line`).toBe(true);
     };
-    await cross(1728, 1);
+    await cross(1728);
 
     await control.focus();
-    for (const [width, lines] of [
-      [1024, 2],
-      [1728, 1],
-    ] as const) {
-      await cross(width, lines);
+    for (const width of [1024, 1728]) {
+      await cross(width);
       await expect.soft(control, `${name} keeps the focus at ${width} px`).toBeFocused();
     }
 
     await control.click();
     const menu = name === "More" ? head.locator("[data-ask-more-menu]") : listOf(control).first();
     await expect(menu, `${name} opens`).toBeVisible();
-    for (const [width, lines] of [
-      [1024, 2],
-      [1728, 1],
-    ] as const) {
-      await cross(width, lines);
+    for (const width of [1024, 1728]) {
+      await cross(width);
       await expect(menu, `${name} is open at ${width} px`).toBeVisible();
       const under = await boxOf(menu, `${name}'s menu at ${width} px`);
       const from = await boxOf(control, `${name} at ${width} px`);
@@ -302,8 +297,8 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
   });
 }
 
-// SLOW(>=2s): two approvals seeded, and the head of each read at 1024 px.
-test("at 1024 px an approval's head keeps its kind in words beside a short issue title, and leaves half the head to a long one", async ({
+// SLOW(>=2s): two approvals seeded, and the head of each read at 1024 and 1920 px.
+test("an approval's head draws its kind in words or as the icon by the head's width alone, whatever the title, and the issue keeps at least 30% of the head", async ({
   page,
 }) => {
   await createProject({ key: "LEDGER", name: "Ledger" });
@@ -319,44 +314,44 @@ test("at 1024 px an approval's head keeps its kind in words beside a short issue
   };
   const short = "Dry-run flag spec";
   const long = "Move the ledger cluster to the mirror before the export window closes on Sunday";
-  const shortId = await approvalOf(short);
-  const longId = await approvalOf(long);
-  const head = async (id: string) => {
-    const band = (await openCard(page, 1024, id)).locator("[data-ask-card-head]");
-    return {
-      band,
-      title: band.locator("[data-card-issue-title]"),
-      word: band.locator("[data-ask-kind-word]"),
-    };
-  };
-
-  const beside = await head(shortId);
-  await expect(beside.title, "the short title is whole").toHaveText(short);
-  await expect(beside.word).toHaveText("Approval request");
-  await expect
-    .poll(async () => (await boxOf(beside.word, "the kind's word")).height, {
-      message: "the kind's word is drawn beside the short title",
-    })
-    .toBeGreaterThan(10);
-
-  const under = await head(longId);
-  await expect(under.title, "the long title is cut after a whole word").toHaveText(/ \S+…$/u);
-  await expect
-    .poll(async () => (await boxOf(under.word, "the kind's word")).height, {
-      message: "the kind gives its word's room to the long title",
-    })
-    .toBeLessThanOrEqual(1);
-  await expect
-    .poll(
-      () =>
-        under.band.evaluate((band) => {
-          const wide = (part: string) =>
-            band.querySelector(part)?.getBoundingClientRect().width ?? Number.NaN;
-          return wide("[data-card-issue-title]") / wide("[data-pane-head-line]");
-        }),
-      { message: "the long title keeps at least half the head" }
-    )
-    .toBeGreaterThanOrEqual(0.5);
+  const ids = new Map([
+    [long, await approvalOf(long)],
+    [short, await approvalOf(short)],
+  ]);
+  for (const width of [1024, 1920]) {
+    for (const title of [short, long]) {
+      const at = `at ${width} px with ${title === short ? "a short" : "a long"} title`;
+      const band = (await openCard(page, width, ids.get(title) ?? "")).locator(
+        "[data-ask-card-head]"
+      );
+      const word = band.locator("[data-ask-kind-word]");
+      await expect(word, at).toHaveText("Approval request");
+      const wordHeight = async () => (await boxOf(word, `${at}: the kind's word`)).height;
+      if (width === 1920) {
+        await expect
+          .poll(wordHeight, { message: `${at}: the kind's word is drawn` })
+          .toBeGreaterThan(10);
+      } else {
+        await expect
+          .poll(wordHeight, { message: `${at}: the kind's word is left to its tooltip` })
+          .toBeLessThanOrEqual(1);
+      }
+      const drawn = band.locator("[data-card-issue-title]");
+      if (title === short && width === 1920) await expect(drawn, at).toHaveText(short);
+      if (title === long && width === 1024) await expect(drawn, at).toHaveText(/ \S+…$/u);
+      await expect
+        .poll(
+          () =>
+            band.evaluate((head) => {
+              const wide = (part: string) =>
+                head.querySelector(part)?.getBoundingClientRect().width ?? Number.NaN;
+              return wide("[data-ask-head-issue]") / wide("[data-pane-head-line]");
+            }),
+          { message: `${at}: the issue's share of the head` }
+        )
+        .toBeGreaterThanOrEqual(0.3);
+    }
+  }
 });
 
 // SLOW(>=2s): one question seeded and its head read at two widths of the page and three of the drawer.
@@ -526,7 +521,7 @@ for (const width of [1440, 1024]) {
   });
 }
 
-for (const width of [1440, 1024, 390]) {
+for (const width of [2560, 1440, 1024, 390]) {
   // SLOW(>=2s): one question seeded on an issue nobody holds, its assign write refused once, and More opened over the refusal.
   test(`at ${width} px a refused Assign to me lies over the head band, moves nothing and leaves More's Copy reference to the press`, async ({
     page,
@@ -545,7 +540,7 @@ for (const width of [1440, 1024, 390]) {
     const still = await questionAndFirstControl(card, at);
     const name = `Assign ${key} to me`;
     const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
-    if (width < 768) {
+    if (width < 2560) {
       await more.click();
       await card.getByRole("menuitem", { exact: true, name }).click();
     } else await card.getByRole("button", { exact: true, name }).click();
@@ -559,36 +554,40 @@ for (const width of [1440, 1024, 390]) {
   });
 }
 
-for (const { fits, urgency } of [
-  { fits: true, urgency: "high" },
-  { fits: false, urgency: "blocking" },
+for (const { fits, width } of [
+  { fits: true, width: 2560 },
+  { fits: false, width: 1440 },
 ] as const) {
   // SLOW(>=2s): one question seeded on an issue nobody holds, then taken from the keyboard.
-  test(`at 1440 px Assign to me ${fits ? "stands beside Snooze" : "is a row of More where the head's second line has no room for it"}, once for a screen reader, and the keyboard takes the issue with it`, async ({
+  test(`at ${width} px Assign to me ${fits ? "stands on the head's line after the issue" : "is a row of More"} beside a Blocking question, once for a screen reader, and the keyboard takes the issue with it`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
-    if (!fits) await patchIssue(key, { priority: null });
+    await patchIssue(key, { priority: null });
     await sql(
       `UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`,
-      `UPDATE asks SET urgency = ${sqlLiteral(urgency)} WHERE id = ${sqlLiteral(id)}`
+      `UPDATE asks SET urgency = 'blocking' WHERE id = ${sqlLiteral(id)}`
     );
-    const card = await openCard(page, 1440, id);
+    const card = await openCard(page, width, id);
     const head = card.locator("[data-ask-card-head]");
     const more = head.locator("[data-ask-more]");
     const name = { exact: true, name: `Assign ${key} to me` };
     const inHead = head.getByRole("button", name);
     const inMenu = head.getByRole("menuitem", name);
-    await expect(inHead, "the button on the head's second line").toHaveCount(fits ? 1 : 0);
+    await expect(inHead, "the button in the head").toHaveCount(fits ? 1 : 0);
     await openCardMore(card);
     await expect(inMenu, "the row of More").toHaveCount(fits ? 0 : 1);
     await page.keyboard.press("Escape");
     await expect(more, "Escape shuts More").toBeFocused();
 
     if (fits) {
-      await listTrigger(head, `Priority of ${key}`).focus();
+      const line = await boxOf(card.locator("[data-pane-head-line]"), "the head's line");
+      const button = await boxOf(inHead, "Assign to me");
+      expect(button.top, "Assign to me on the head's line").toBeGreaterThanOrEqual(line.top);
+      expect(button.bottom, "Assign to me on the head's line").toBeLessThanOrEqual(line.bottom);
+      await head.locator(`[data-issue-unit="${key}"]`).focus();
       await page.keyboard.press("Tab");
-      await expect(inHead, "Tab goes from the priority to Assign to me").toBeFocused();
+      await expect(inHead, "Tab goes from the issue to Assign to me").toBeFocused();
     } else {
       await page.keyboard.press("Enter");
       await page.keyboard.press("Tab");
@@ -610,18 +609,47 @@ test("a window that narrows until Assign to me moves into More gives More the fo
     `UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`,
     `UPDATE asks SET urgency = 'blocking' WHERE id = ${sqlLiteral(id)}`
   );
-  const card = await openCard(page, 1920, id);
+  const card = await openCard(page, 2560, id);
   const head = card.locator("[data-ask-card-head]");
   const more = head.locator("[data-ask-more]");
   const name = { exact: true, name: `Assign ${key} to me` };
   const inHead = head.getByRole("button", name);
   await inHead.focus();
-  await expect(inHead, "the button on the head's second line").toBeFocused();
+  await expect(inHead, "the button in the head").toBeFocused();
+  const line = await boxOf(card.locator("[data-pane-head-line]"), "the head's line");
+  const button = await boxOf(inHead, "Assign to me");
+  expect(button.bottom, "Assign to me on the head's line").toBeLessThanOrEqual(line.bottom);
   await page.setViewportSize({ height: 900, width: 1440 });
-  await expect(inHead, "the head's second line has no room for the button").toHaveCount(0);
+  await expect(inHead, "the head has no room for the button").toHaveCount(0);
   await expect(more, "the focus follows Assign to me to More").toBeFocused();
   await page.keyboard.press("Enter");
   await expect(head.getByRole("menuitem", name), "Assign to me is a row of More").toBeVisible();
+});
+
+// SLOW(>=2s): one question seeded and opened in its issue's Threads tab at 1728 px, then the window narrowed under its focused Pin.
+test("in an issue's Threads tab a window that narrows until Pin moves into More gives More the focus, and the next key opens it with Pin as a row", async ({
+  page,
+}) => {
+  const { id, key } = await seedQuestion();
+  await page.setViewportSize({ height: 900, width: 1728 });
+  await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
+  const head = page
+    .locator(`article[data-ask-card="${id}"]`)
+    .filter({ visible: true })
+    .locator("[data-ask-card-head]");
+  const pin = head.locator("[data-card-pin]");
+  const more = head.locator("[data-ask-more]");
+  await expect(pin, "Pin in a head of 37 rem or more").toBeVisible();
+  await pin.focus();
+  await expect(pin, "Pin in the head").toBeFocused();
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await expect(pin, "a head under 37 rem has no room for Pin").toBeHidden();
+  await expect(more, "the focus follows Pin to More").toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    head.getByRole("menuitem", { exact: true, name: "Pin" }),
+    "Pin is a row of More"
+  ).toBeVisible();
 });
 
 // SLOW(>=2s): one question opened at 390 px three times: not snoozed, snoozed until a time, and snoozed until cleared.
@@ -1513,8 +1541,17 @@ async function holdsByline(card: Locator, before: BylineSpots, what: string): Pr
   );
 }
 
+async function expectOneHeadLine(card: Locator, width: number, at: string): Promise<void> {
+  if (width < 1024) return;
+  await expect(card.locator("[data-pane-head-second]"), `${at}: no second head line`).toHaveCount(
+    0
+  );
+  const line = await boxOf(card.locator("[data-pane-head-line]"), `${at}: the head's line`);
+  expect(line.height, `${at}: the head's one line`).toBe(44);
+}
+
 // SLOW(>=2s): six questions seeded, each read at 390, 1024 or 1440 through a held rewrite
-test("while a card is rewriting, rewritten or failed, its byline keeps asked and the time, and the question and first control stay where they were, at 390, 1024 and 1440 px", async ({
+test("while a card is rewriting, rewritten or failed, its byline keeps asked and the time, the question and first control stay where they were, and from 1024 px its head keeps one line, at 390, 1024 and 1440 px", async ({
   page,
 }) => {
   await setLiveSessions([LONG_ASKER]);
@@ -1549,15 +1586,18 @@ test("while a card is rewriting, rewritten or failed, its byline keeps asked and
     await rewriteAsk(ids.kept);
     await expect(badgeOf(kept)).toHaveText("Rewriting…");
     await holdsByline(kept, before, `${width} px rewriting`);
+    await expectOneHeadLine(kept, width, `${width} px rewriting`);
     await expect.poll(releaseModelCalls).toBeGreaterThan(0);
     await expect(badgeOf(kept)).toHaveText("Rewritten", { timeout: 20_000 });
     await holdsByline(kept, before, `${width} px rewritten`);
+    await expectOneHeadLine(kept, width, `${width} px rewritten`);
 
     const broken = await openCard(page, width, ids.broken);
     const unbroken = await bylineSpots(broken, `${width} px before a failed rewrite`);
     await rewriteAsk(ids.broken);
     await expect(badgeOf(broken)).toHaveText("Rewrite failed", { timeout: 20_000 });
     await holdsByline(broken, unbroken, `${width} px failed`);
+    await expectOneHeadLine(broken, width, `${width} px failed`);
   }
 });
 

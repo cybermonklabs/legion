@@ -1,6 +1,7 @@
 import { type ReactNode, useContext, useRef, useState } from "react";
 
 import { dsCardHead } from "../../theme/classes";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useHeadNote } from "./head-note";
 import {
   type DrawnHead,
@@ -9,6 +10,7 @@ import {
   HeadKindPlace,
   type HeadPlaces,
   HeadRefusalPlace,
+  type MovedPart,
 } from "./head-parts";
 import { useCompactKind } from "./kind-fit";
 import { PaneItemHead, usePaneItemHead } from "./pane-item-nav";
@@ -26,20 +28,23 @@ export function CardHead({
   const band = useRef<HTMLDivElement>(null);
   const [controls, setControls] = useState<HTMLSpanElement | null>(null);
   const [refusalHost, setRefusalHost] = useState<HTMLSpanElement | null>(null);
+  const moved = useRef<MovedPart | null>(null);
   useHeadNote(band, refusalHost);
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const stacked = phone && head.issue !== undefined;
   const drawn: DrawnHead = {
-    compactKind: useCompactKind(band, controls, head),
+    compactKind: useCompactKind(band, phone ? controls : null, head),
     controlsRef: setControls,
     head,
+    moved,
     onRefusalHost: setRefusalHost,
+    phone,
     refusalHost,
+    stacked,
   };
   if (inPaneHead) return <PaneItemHead copy={copy} drawn={drawn} frame={band} />;
   const wrap = head.flow === "wrap";
-  const lines =
-    head.issue === undefined
-      ? ""
-      : `gap-y-1 ${wrap ? "pointer-coarse:pt-1 pointer-coarse:pb-0" : ""}`;
+  const lines = stacked ? `gap-y-1 ${wrap ? "pointer-coarse:pt-1 pointer-coarse:pb-0" : ""}` : "";
   const reading = inReadingView ? "min-h-9 max-md:py-0" : "";
   return (
     <div className="relative @container/askhead">
@@ -50,7 +55,7 @@ export function CardHead({
         data-ask-copy={copy}
         ref={band}
       >
-        <HeadIssuePlace drawn={drawn} />
+        {stacked ? <HeadIssuePlace drawn={drawn} /> : null}
         <HeadControlsPlace drawn={drawn} />
         <HeadKindPlace drawn={drawn} />
         <HeadRefusalPlace drawn={drawn} />

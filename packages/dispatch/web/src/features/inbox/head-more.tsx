@@ -37,7 +37,7 @@ function answerControlNear(
 }
 
 export function AskMoreMenu({
-  actsOf,
+  acts,
   askId,
   assign,
   label,
@@ -51,7 +51,7 @@ export function AskMoreMenu({
   reviews,
   sessionAuthor,
 }: {
-  actsOf?: string;
+  acts?: { readonly className: string; readonly of: string } | undefined;
   askId?: string;
   assign?: { readonly className: string; readonly facts: AssignFacts } | undefined;
   label: string;
@@ -121,7 +121,7 @@ export function AskMoreMenu({
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={name}
-        className={`${tooltips ? dsGhostControl : dsPageGhostControl} @max-[14rem]/askhead:pointer-fine:px-1`}
+        className={`${tooltips ? dsGhostControl : dsPageGhostControl} @min-[14rem]/askhead:ask-tight:px-1.5 @max-[14rem]/askhead:pointer-fine:px-1`}
         data-ask-more=""
         onClick={(event) => {
           if (!open) event.currentTarget.focus({ preventScroll: true });
@@ -159,7 +159,11 @@ export function AskMoreMenu({
             </RefusalHost.Provider>
           </span>
         )}
-        {actsOf === undefined ? null : headActs(actsOf, () => shutAndHandOn(undefined))}
+        {acts === undefined ? null : (
+          <span className={`flex flex-col empty:hidden ${acts.className}`}>
+            {headActs(acts.of, () => shutAndHandOn(undefined))}
+          </span>
+        )}
         {onSkipToAnswer === undefined ? null : (
           // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
           <button

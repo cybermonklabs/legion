@@ -252,19 +252,14 @@ function DesignPriorityFace({
         <PriorityBars priority={priority} />
       )}
       {priority === null ? (
-        <span
-          className={compact ? "max-md:hidden @max-[26rem]/askhead:hidden" : undefined}
-          {...page?.pageChrome}
-        >
+        <span className={compact ? "hidden" : undefined} {...page?.pageChrome}>
           No priority
         </span>
       ) : (
         <span {...page?.authorText}>{label}</span>
       )}
       {chevron ? (
-        <ChevronDownIcon
-          className={compact ? "max-md:hidden @max-[26rem]/askhead:hidden" : undefined}
-        />
+        <ChevronDownIcon className={compact ? "-mr-1 max-md:hidden ask-tight:hidden" : undefined} />
       ) : null}
     </span>
   );

@@ -30,39 +30,17 @@ const ROW_SNOOZE_ATTRIBUTE = "data-inbox-snooze";
 const ROW_SNOOZE_MARKS: ListMarks = { trigger: { [ROW_SNOOZE_ATTRIBUTE]: "" } };
 export const ROW_SNOOZE_SELECTOR = `[${ROW_SNOOZE_ATTRIBUTE}]`;
 
-const UNTIL_FIT = {
-  cleared: {
-    short: "hidden @max-[16.75rem]/snooze:inline",
-    whole: "@max-[16.75rem]/snooze:sr-only",
-  },
-  timed: {
-    short: "hidden @max-[14.25rem]/snooze:inline",
-    whole: "@max-[14.25rem]/snooze:sr-only",
-  },
-} as const;
-
 function SnoozedUntil({ until }: { until: string }): ReactNode {
-  const tooltips = useTooltips();
-  const cleared = isIndefinite(until);
-  const fit = UNTIL_FIT[cleared ? "cleared" : "timed"];
-  const sentence = cleared
-    ? "Snoozed until you clear it"
-    : `Snoozed until ${timeTitle(new Date(until))}`;
   return (
-    <>
-      <span className={fit.whole}>
-        {cleared ? (
-          sentence
-        ) : (
-          <>
-            Back <Timestamp at={until} />
-          </>
-        )}
-      </span>
-      <span aria-hidden="true" className={fit.short} title={tooltips ? sentence : undefined}>
-        Snoozed
-      </span>
-    </>
+    <span className="@max-[36rem]/askhead:sr-only">
+      {isIndefinite(until) ? (
+        "Snoozed until you clear it"
+      ) : (
+        <>
+          Back <Timestamp at={until} />
+        </>
+      )}
+    </span>
   );
 }
 
@@ -112,16 +90,18 @@ export function SnoozePick({
         optionLabel={(id) => SNOOZE_PRESETS.find((preset) => preset.id === id)?.label}
         options={PRESET_IDS}
         searchLabel="Search snooze times"
-        triggerClassName={look === "design" ? dsGhostTrigger : badgeSelectTrigger}
+        triggerClassName={
+          look === "design" ? `${dsGhostTrigger} ask-tight:px-1.5` : badgeSelectTrigger
+        }
         triggerTextClassName={look === "design" ? dsGhostTriggerFace : undefined}
       >
         {look === "design" ? (
           <span className="inline-flex items-center gap-1">
             <ClockIcon />
-            <span aria-hidden="true" className="max-md:sr-only @max-[26rem]/askhead:sr-only">
+            <span aria-hidden="true" className="max-md:sr-only @max-[40rem]/askhead:sr-only">
               {badge}
             </span>
-            <ChevronDownIcon className="max-md:hidden @max-[26rem]/askhead:hidden" />
+            <ChevronDownIcon className="max-md:hidden ask-tight:hidden" />
           </span>
         ) : (
           <span
@@ -188,6 +168,12 @@ export function SnoozeControl({
       {going === undefined ? null : `${going} ${label}…`}
     </span>
   );
+  const snoozedWords =
+    snoozedUntil === null
+      ? ""
+      : isIndefinite(snoozedUntil)
+        ? ". Snoozed until you clear it"
+        : `. Snoozed until ${timeTitle(new Date(snoozedUntil))}`;
 
   const returnTime =
     snoozedUntil === null ? null : (
@@ -216,11 +202,12 @@ export function SnoozeControl({
           aria-label={`${pendingLabel ?? "Un-snooze"} ${label}`}
           className={
             look === "design"
-              ? dsGhostControl
+              ? `${dsGhostControl} ask-tight:px-1.5`
               : `${secondaryButtonCompact} xl:any-pointer-coarse:min-h-11`
           }
+          data-inbox-unsnooze=""
           {...heldPress(held, () => write.submit(null))}
-          title={look === "design" && tooltips ? `Un-snooze ${label}` : undefined}
+          title={look === "design" && tooltips ? `Un-snooze ${label}${snoozedWords}` : undefined}
           type="button"
         >
           {look === "design" ? (
@@ -228,9 +215,7 @@ export function SnoozeControl({
           ) : null}
           <span
             className={
-              look === "design"
-                ? "max-md:sr-only @max-[26rem]/askhead:sr-only @max-[10.25rem]/snooze:sr-only"
-                : undefined
+              look === "design" ? "max-md:sr-only @max-[40rem]/askhead:sr-only" : undefined
             }
           >
             {pendingLabel ?? "Un-snooze"}
