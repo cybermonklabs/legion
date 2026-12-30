@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -9,13 +10,18 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/alonetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const privateLaneEvent = "private.PRIV." + privEvent
+const (
+	privateLaneEvent = "private.PRIV." + privEvent
+	issueKeyWild     = "notifications.dispatch.issue.*.comment.created"
+	issueKeyWildElse = "notifications.dispatch.issue.*.comment.deleted"
+)
 
 func requireNothingInPublic(t *testing.T, harness listenerDeliveryHarness, handle func()) {
 	t.Helper()
@@ -92,6 +98,56 @@ func TestAPrivateEventWakesNoFollowerAndIsCounted(t *testing.T) {
 		if !slices.ContainsFunc(heard, func(wake followedWakeOnWire) bool { return wake.Session == follower && wake.Topic == privEvent }) {
 			t.Errorf("a public event woke %+v, want a wake of %s that names %s", heard, follower, privEvent)
 		}
+	}
+}
+
+func TestAPrivateEventCountsTheAbsentFollowersWhoseTopicNamesNoProject(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	putWakeFollower(t, harness, "ses_stopped_key_wildcard", issueKeyWild, true)
+	putWakeFollower(t, harness, "ses_gone_key_wildcard", issueKeyWild, false)
+	putWakeFollower(t, harness, "ses_stopped_other_type", issueKeyWildElse, true)
+	handler := durableTestHandler(t, wireTestRoleForwarder(t, harness.config))
+	stored := storeOnSubject(t, harness, privateLaneEvent, listenerTestEnvelope(privateLaneEvent, "private-key-wildcard"))
+	requireNothingInPublic(t, harness, func() { handFollowedMessage(t, harness.client, handler, stored) })
+	body := metricsBody(t, harness)
+	for _, reason := range []string{privateWakeStopped, privateWakeGone} {
+		if got := counterValue(t, body, privateWakesUnsentMetric+`{reason="`+reason+`"}`); got != 1 {
+			t.Errorf("%s{reason=%q} = %d after one event on %s, want 1 for the follower of %s", privateWakesUnsentMetric, reason, got, privateLaneEvent, issueKeyWild)
+		}
+	}
+}
+
+const (
+	privateWakeAllocsChildEnv   = "ENVOY_TEST_PRIVATE_WAKE_ALLOCS_CHILD"
+	privateWakeFollowers        = 64
+	privateWakeAllocsAFollower  = 4
+	privateWakeAllocsFewSubject = "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	privateWakeAllocsAllSubject = "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
+)
+
+//nolint:paralleltest // its run alone counts allocations with testing.AllocsPerRun, which panics during a parallel test.
+func TestAPrivateEventIsDecodedOnceForAllItsStoppedFollowers(t *testing.T) {
+	if !alonetest.Child(privateWakeAllocsChildEnv) {
+		alonetest.Run(t, privateWakeAllocsChildEnv, 1)
+		return
+	}
+	harness := newListenerDeliveryHarness(t)
+	putWakeFollower(t, harness, "ses_stopped_alone", "notifications.dispatch.issue.PRIV.PRIV-1.>", true)
+	for i := range privateWakeFollowers {
+		putWakeFollower(t, harness, fmt.Sprintf("ses_stopped_among_%d", i), "notifications.dispatch.issue.PRIV.PRIV-2.>", true)
+	}
+	cfg := harness.config
+	now := time.Now()
+	cfg.now = func() time.Time { return now }
+	allocations := func(subject string) float64 {
+		message := deliveryMessage{data: marshalListenerEnvelope(t, listenerTestEnvelope(subject, subject)), subject: subject}
+		return testing.AllocsPerRun(10, func() { countPrivateWakes(cfg, message, subject) })
+	}
+	one, all := allocations(privateWakeAllocsFewSubject), allocations(privateWakeAllocsAllSubject)
+	alonetest.Measured(t, "%v allocations for an event with 1 stopped follower, %v for one with %d", one, all, privateWakeFollowers)
+	if most := one + privateWakeAllocsAFollower*privateWakeFollowers; all > most {
+		t.Errorf("the count of an event with %d stopped followers makes %v allocations and that of one with 1 makes %v; want at most %v, since the event is decoded once", privateWakeFollowers, all, one, most)
 	}
 }
 

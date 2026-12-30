@@ -194,9 +194,13 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 		}
 	} else {
 		shared := m.expiryCandidate("", streamID, stored)
-		known.MatchEach(contracts.PublicForm(stored.Subject), func(record session.KnownSession) {
-			add(record, m.recipientCandidate(record.SessionID, shared, stored))
-		})
+		matched := map[string]session.KnownSession{}
+		for _, spelling := range contracts.PublicSpellings(stored.Subject) {
+			known.MatchEach(spelling, func(record session.KnownSession) { matched[record.SessionID] = record })
+		}
+		for sessionID, record := range matched {
+			add(record, m.recipientCandidate(sessionID, shared, stored))
+		}
 	}
 	if err := known.ReadErr(); err != nil {
 		return nil, err
@@ -226,11 +230,17 @@ func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
 	if named, underForm := formSession(stored.Subject); underForm {
 		return named == r.record.SessionID
 	}
-	subject := strings.Split(contracts.PublicForm(stored.Subject), ".")
+	spellings := contracts.PublicSpellings(stored.Subject)
+	subjects := make([][]string, len(spellings))
+	for i, spelling := range spellings {
+		subjects[i] = strings.Split(spelling, ".")
+	}
+	follows := func(form []string) bool {
+		return slices.ContainsFunc(subjects, func(subject []string) bool { return bus.TokensContain(form, subject) })
+	}
 	var topics []string
 	for i, topic := range r.record.Topics {
-		if slices.ContainsFunc(r.forms[i], func(form []string) bool { return bus.TokensContain(form, subject) }) &&
-			r.record.Expiry.Followed(streamID, topic, stored.Sequence) {
+		if slices.ContainsFunc(r.forms[i], follows) && r.record.Expiry.Followed(streamID, topic, stored.Sequence) {
 			topics = append(topics, topic)
 		}
 	}
