@@ -25,6 +25,9 @@ const (
 	failoverExitFailed    = 3
 	failoverExitNotJudged = 4
 
+	// A healthy run can leave a rarer route short, as when its one-time targets run out.
+	failoverRouteRequests = 1000
+
 	failoverNoIntakeMerge = "none"
 	failoverIntakeWarning = "The server of this run does not hold %s. GitHub events that Dispatch's delivery intake took during the failover could be lost, and this run does not measure that."
 )
@@ -41,6 +44,119 @@ type failoverLoad struct {
 
 	Asked  time.Time    `json:"asked_to_end,omitzero"`
 	Window windowRecord `json:"window"`
+
+	Schedule *failoverSchedule `json:"schedule,omitempty"`
+}
+
+type failoverSchedule struct {
+	Name          string              `json:"name"`
+	SHA256        string              `json:"sha256"`
+	Hour          time.Time           `json:"hour"`
+	StartMinute   int                 `json:"start_minute"`
+	PlannedMinute int                 `json:"planned_failover_minute"`
+	Planned       time.Duration       `json:"planned_ns"`
+	WindowStart   time.Time           `json:"window_start,omitzero"`
+	MinutesSent   int                 `json:"minutes_sent"`
+	WriteShare    float64             `json:"write_share"`
+	ProbeNonce    int64               `json:"probe_nonce"`
+	Failover      *failoverMinute     `json:"failover_minute,omitempty"`
+	Minutes       []mixScheduleMinute `json:"minutes,omitempty"`
+	Unmeasured    []shortEntry        `json:"unmeasured_routes,omitempty"`
+	Rare          rareRoutes          `json:"rare_routes"`
+}
+
+type rareRoutes struct {
+	Offered       int64 `json:"offered"`
+	Sent          int64 `json:"sent"`
+	WritesOffered int64 `json:"writes_offered"`
+	WritesSent    int64 `json:"writes_sent"`
+}
+
+type failoverMinute struct {
+	Minute             int     `json:"minute"`
+	Factor             float64 `json:"factor"`
+	OfferedPerS        float64 `json:"offered_per_s"`
+	AcknowledgedWrites float64 `json:"acknowledged_writes_per_s"`
+}
+
+func (s *failoverSchedule) lasted(window windowRecord) time.Duration {
+	return max(0, window.End.Sub(s.WindowStart))
+}
+
+func (s *failoverSchedule) ran(window windowRecord) string {
+	part := s.lasted(window).Round(time.Second).String()
+	if window.End.IsZero() {
+		part = "an unknown part"
+	}
+	return fmt.Sprintf("%s of the %s planned", part, s.Planned)
+}
+
+func (s *failoverSchedule) index(at time.Time) (int, bool) {
+	i := int(at.Sub(s.WindowStart) / time.Minute)
+	return i, !at.Before(s.WindowStart) && i < len(s.Minutes)
+}
+
+func (s *failoverSchedule) minuteOf(started time.Time, writes []journalWrite) *failoverMinute {
+	i, ok := s.index(started)
+	if !ok {
+		return nil
+	}
+	acknowledged := 0
+	for _, w := range writes {
+		if at, in := s.index(w.Answered); in && at == i && w.acknowledged() && !s.probed(w) {
+			acknowledged++
+		}
+	}
+	row := s.Minutes[i]
+	return &failoverMinute{Minute: row.Minute, Factor: row.Factor, OfferedPerS: float64(row.Offered) / row.Seconds, AcknowledgedWrites: float64(acknowledged) / row.Seconds}
+}
+
+func (s *failoverSchedule) probed(w journalWrite) bool {
+	_, probe := parseMarker(w.Marker, s.ProbeNonce)
+	return probe
+}
+
+func (s *failoverSchedule) during(i int, from, to time.Time) bool {
+	first, ok := s.index(from)
+	return ok && i >= first && !s.WindowStart.Add(time.Duration(i)*time.Minute).After(to)
+}
+
+func (s *failoverSchedule) withoutWrites(from, to time.Time) (minutes []string) {
+	for i, row := range s.Minutes {
+		if s.during(i, from, to) && float64(row.Offered)*s.WriteShare < 1 {
+			minutes = append(minutes, fmt.Sprintf("%d (factor %g)", row.Minute, row.Factor))
+		}
+	}
+	return minutes
+}
+
+type failoverSent struct {
+	short, during, spared []string
+	offered, sent         int64
+}
+
+func (s *failoverSchedule) sent(from, to time.Time) (l failoverSent) {
+	var all int64
+	for i, row := range s.Minutes {
+		all += row.Offered
+		switch {
+		case s.during(i, from, to):
+			l.offered, l.sent = l.offered+row.Offered, l.sent+row.Sent
+			l.during = append(l.during, fmt.Sprintf("%d: %d of %d", row.Minute, row.Sent, row.Offered))
+		case float64(row.Sent) < mixUnmeasuredBelow*float64(row.Offered):
+			l.short = append(l.short, fmt.Sprintf("source minute %d sent %d of %d", row.Minute, row.Sent, row.Offered))
+		}
+	}
+	for _, e := range s.Unmeasured {
+		// The summary counts a route over the whole window, so the failover's minutes alone can leave it short, by its share of them at most.
+		excused := min(float64(l.offered-l.sent), float64(e.Offered)*float64(l.offered)/float64(all))
+		if e.Offered >= failoverRouteRequests && float64(e.Sent)+excused < mixUnmeasuredBelow*float64(e.Offered) {
+			l.short = append(l.short, fmt.Sprintf("%s sent %d of %d", e.Entry, e.Sent, e.Offered))
+		} else {
+			l.spared = append(l.spared, fmt.Sprintf("`%s`: %d of %d, not judged", e.Entry, e.Sent, e.Offered))
+		}
+	}
+	return l
 }
 
 type failoverMoments struct {
@@ -48,6 +164,7 @@ type failoverMoments struct {
 	LastSeconds int `json:"last_seconds_before"`
 	During      int `json:"during"`
 	After       int `json:"after"`
+	Probes      int `json:"probe_writes,omitempty"`
 }
 
 type earlierControl struct {
@@ -72,6 +189,7 @@ type failoverRecord struct {
 	Times         failoverTimes   `json:"times"`
 	Waited        time.Duration   `json:"waited_ns"`
 	Interrupted   string          `json:"interrupted,omitempty"`
+	Later         []laterFailure  `json:"later_failures,omitempty"`
 	JournalCut    int             `json:"journal_cut_lines"`
 	JournalError  string          `json:"journal_error,omitempty"`
 	Moments       failoverMoments `json:"moments"`
@@ -87,7 +205,11 @@ type failoverRecord struct {
 func (r *failoverRecord) moments(writes []journalWrite) {
 	r.Moments = failoverMoments{}
 	end, known := r.Times.end()
+	s := r.Load.Schedule
 	for _, w := range writes {
+		if s != nil && w.acknowledged() && s.probed(w) {
+			r.Moments.Probes++
+		}
 		switch {
 		case !w.acknowledged():
 		case !w.Answered.After(r.Times.lost()):
@@ -101,6 +223,14 @@ func (r *failoverRecord) moments(writes []journalWrite) {
 			r.Moments.After++
 		}
 	}
+	if s != nil {
+		s.Failover = s.minuteOf(r.Times.Started, writes)
+	}
+}
+
+// A run that was cut short has no end of the load after the servers' return, so its window's end stands for it.
+func (r *failoverRecord) loadAfterEnded() time.Time {
+	return cmp.Or(r.Load.Asked, r.Load.Window.End)
 }
 
 func (r *failoverRecord) restarted() string {
@@ -147,10 +277,13 @@ func (r *failoverRecord) judge() {
 		unjudged("no new connection reached a server that started after the failover did, so the run saw no failover")
 	case !ended:
 		unjudged("the end of the failover is not known")
-	case !served && r.Interrupted != "":
+	case !served && r.Interrupted != "" && (r.Load.Schedule == nil || r.Load.Asked.IsZero()):
 		unjudged("web server %s had not served a read and acknowledged a write after its last failed probe when the run was cut short", slowest.server.Name)
 	case !served:
 		fail("web server %s served no read or acknowledged no write after its last failed probe, in the %s that the run waited and the load after it", slowest.server.Name, r.Waited.Round(time.Millisecond))
+	case slowest.least > failoverLimit && slowest.server.Returned != nil:
+		fail("web server %s served a read and acknowledged a write after its last failed probe only at %s, after the %s that the run waited and the load after it",
+			slowest.server.Name, clockText(*slowest.server.Returned), r.Waited.Round(time.Millisecond))
 	case slowest.least > failoverLimit:
 		fail("web server %s served again %s or more after the failover's end, and the limit is %s", slowest.server.Name, tenths(slowest.least), failoverLimit)
 	case slowest.atMost > failoverLimit:
@@ -174,6 +307,20 @@ func (r *failoverRecord) judge() {
 	case r.Interrupted == "" && (r.Load.Asked.IsZero() || r.Load.Window.End.Before(r.Load.Asked)):
 		unjudged("the load offered requests until %s, and the servers' return and the load after it lasted until %s", clockText(r.Load.Window.End), clockText(r.Load.Asked))
 	}
+	if s := r.Load.Schedule; s != nil {
+		if r.Load.Window.EndedBy != windowEndedByDuration {
+			unjudged("the load ran for %s", s.ran(r.Load.Window))
+		}
+		if minutes := s.withoutWrites(r.Times.Started, r.Load.Asked); len(minutes) > 0 {
+			unjudged("the schedule offered less than one write in source minutes %s, so no write load ran through the failover and the load after it, whatever the server did", strings.Join(minutes, ", "))
+		}
+		if sent := s.sent(r.Times.Started, r.loadAfterEnded()); len(sent.short) > 0 {
+			unjudged("the load sent under %.0f%% of the requests that it offered: %s", mixUnmeasuredBelow*100, strings.Join(sent.short, "; "))
+		}
+	}
+	for _, f := range r.Later {
+		unjudged("%s failed %d probes from %s to %s, after the wait for the failover had ended or %s or more after the failover's end", f.Name, f.Failed, clockText(f.First), clockText(f.Last), failoverLimit)
+	}
 	if r.Interrupted != "" {
 		unjudged("%s", r.Interrupted)
 	}
@@ -190,7 +337,7 @@ func (r *failoverRecord) judge() {
 		unjudged("no write was acknowledged after the failover")
 	}
 	if r.Match == nil {
-		unjudged("the journal was not matched with the database: %s", cmp.Or(r.MatchError, "the run ended before the match"))
+		unjudged("the journal was not matched with the database: %s", cmp.Or(withheld(r.MatchError, "match_error"), "the run ended before the match"))
 	} else {
 		if n := r.Match.Total.Missing; n > 0 {
 			if gates := len(r.Match.LostGates); gates > 0 {
@@ -213,7 +360,7 @@ func (r *failoverRecord) judge() {
 	}
 	switch {
 	case r.Earlier == nil:
-		unjudged("the control on the earlier copy did not run: %s", cmp.Or(r.EarlierError, "no earlier copy was read"))
+		unjudged("the control on the earlier copy did not run: %s", cmp.Or(withheld(r.EarlierError, "earlier_control_error"), "no earlier copy was read"))
 	case r.Earlier.Total.Missing == 0:
 		unjudged("the control on the earlier copy shows no missing write, so the match is not shown to find one")
 	case len(r.Earlier.Blind) > 0:
@@ -221,7 +368,7 @@ func (r *failoverRecord) judge() {
 	}
 	switch {
 	case r.Double == nil:
-		unjudged("the control with a write added twice did not run: %s", cmp.Or(r.DoubleError, "nothing was matched"))
+		unjudged("the control with a write added twice did not run: %s", cmp.Or(withheld(r.DoubleError, "double_control_error"), "nothing was matched"))
 	case !r.Double.shown():
 		unjudged("the control with a write added twice counts %d doubled writes and not one more than %d", r.Double.After.Doubled, r.Double.Before.Doubled)
 	}
@@ -294,10 +441,32 @@ func (r *failoverRecord) markdown() string {
 	line("| Server | commit `%s`, %d web servers, %d workers, Auth Proxy `%s` |", r.ServerCommit, len(r.Times.Servers), r.Workers, r.ProxyImage)
 	line("| Harness | commit `%s` |", r.HarnessCommit)
 	line("| Load | rate multiple %s, %.1f requests/s offered until %s, %.1f sent |", r.Load.Multiple, r.Load.OfferedPerS, clockText(r.Load.Window.End), r.Load.SentPerS)
+	if s := r.Load.Schedule; s != nil {
+		line("| Schedule | `%s` from its minute %d: the load ran for %s, and sent requests in %d of the %d minutes |", s.Name, s.StartMinute,
+			s.ran(r.Load.Window), s.MinutesSent, len(s.Minutes))
+		if at := s.Failover; at != nil {
+			line("| Load in the failover's minute | source minute %d, planned for source minute %d, factor %.4g: %.1f requests/s offered, %.2f writes/s acknowledged, without the run's own probes |",
+				at.Minute, s.PlannedMinute, at.Factor, at.OfferedPerS, at.AcknowledgedWrites)
+		} else {
+			line("| Load in the failover's minute | not known, planned for source minute %d |", s.PlannedMinute)
+		}
+		sent := s.sent(r.Times.Started, r.loadAfterEnded())
+		if len(sent.during) > 0 {
+			line("| Requests sent from the failover's minute to the end of the load after it, not judged | %d of %d offered in all |", sent.sent, sent.offered)
+			line("| Requests sent in each of those minutes | source minute %s offered |", strings.Join(sent.during, ", "))
+		}
+		if len(sent.spared) > 0 {
+			line("| Routes that sent under %.0f%%, too rare or short by no more than their share of what those minutes left unsent | %s |", mixUnmeasuredBelow*100, strings.Join(sent.spared, "; "))
+		}
+		if rare := s.Rare; rare.Offered > 0 {
+			line("| Routes of under %d requests each, not judged | %d of %d requests sent, and %d of %d of the writes among them |", failoverRouteRequests,
+				rare.Sent, rare.Offered, rare.WritesSent, rare.WritesOffered)
+		}
+	}
 	line("| Instance | %s |", instanceText(r.Instance))
 	line("| Databases | %s |", strings.Join(r.Databases, ", "))
 	if r.Load.Error != "" {
-		line("\nThe load's own judgement of its step, which this verdict does not use: %s", strings.ReplaceAll(r.Load.Error, "\n", " "))
+		line("\nThe load's own judgement of its step, which this verdict does not use: %s.", withheld(r.Load.Error, "load.error"))
 	}
 	if r.IntakeMerge == failoverNoIntakeMerge {
 		line("\n"+failoverIntakeWarning, r.IntakeRule)
@@ -348,6 +517,9 @@ func (r *failoverRecord) timesTable(line func(string, ...any)) {
 		at(s.Name+": last probe that failed", s.LastFailed, "")
 		at(s.Name+": first read served after it", answeredAt(s.Served), probe)
 		at(s.Name+": first write acknowledged after it", answeredAt(s.Acknowledged), fmt.Sprintf("a new attempt each %s", t.WriteProbeEvery))
+		if s.Returned != nil {
+			at(s.Name+": read served and write acknowledged, after the load that follows", s.Returned, probe)
+		}
 	}
 	line("")
 }
@@ -359,8 +531,12 @@ func (r *failoverRecord) countsTable(line func(string, ...any)) {
 	c := r.Match.Total
 	line("| Writes | Count |")
 	line("| --- | --- |")
-	line("| Acknowledged | %d: %d before the database went away (%d in the last %s of that), %d until the failover's end, %d after it |",
-		c.Acknowledged, r.Moments.Before, r.Moments.LastSeconds, failoverLastSeconds, r.Moments.During, r.Moments.After)
+	probes := ""
+	if r.Load.Schedule != nil {
+		probes = fmt.Sprintf("; %d of them from the run's own probes", r.Moments.Probes)
+	}
+	line("| Acknowledged | %d: %d before the database went away (%d in the last %s of that), %d until the failover's end, %d after it%s |",
+		c.Acknowledged, r.Moments.Before, r.Moments.LastSeconds, failoverLastSeconds, r.Moments.During, r.Moments.After, probes)
 	line("| Matched: the row is there once | %d |", c.Matched)
 	line("| Matched: the row is there, and a later write replaced the value | %d |", c.Replaced)
 	line("| Acknowledged and stores no row by design | %d |", c.StoredNothing)
@@ -452,6 +628,14 @@ func whyText(why map[string]int) string {
 		parts = append(parts, fmt.Sprintf("%s (%d)", text, why[text]))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// The report is made to be posted, and a connection's error names the database's address and user.
+func withheld(text, field string) string {
+	if text == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s gives the error under `%s`", failoverRecordFile, field)
 }
 
 func clockText(t time.Time) string { return t.UTC().Format("15:04:05.000") }
