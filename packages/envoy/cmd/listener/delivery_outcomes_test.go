@@ -2526,6 +2526,26 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	})
 }
 
+// An acknowledgement whose call returns after the relay started again puts its message back among
+// the done ones, behind the floor that this start learned. A consumer made lower hands the message
+// out again, and only the done ranges then keep it from being counted a second time.
+func TestAMessageAcknowledgedBehindALearnedFloorCountsOnceWhenAConsumerStartsLower(t *testing.T) {
+	t.Parallel()
+	created := presenceStart.Add(-time.Hour)
+	rig := newFloorRig(created)
+	first := rig.frame(floorStream, 5)
+	rig.reply(first, bus.RelayReplyReceived)
+	held := rig.relays.messageHeld(rig.run, floorStream, 5)
+	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created, AckFloor: 5, LastSeq: 5})
+	rig.relays.acknowledged(held)
+	rig.reply(first, bus.RelayReplyDone)
+	want := outcomeCounts{outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1}
+	requireCounts(t, rig.met, want)
+	makes(rig.relays, rig.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created.Add(time.Hour), Created: true, StartSeq: 4, AckFloor: 3, LastSeq: 5})
+	rig.complete(floorStream, 5)
+	requireCounts(t, rig.met, want)
+}
+
 // A start that has messages put back can bring the relay what another relay framed, up to the
 // later of the stream's end and the consumer's delivered position. A start that makes the consumer
 // again after the stream lost messages reads a delivered position past the stream's end, and what

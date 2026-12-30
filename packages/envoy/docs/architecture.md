@@ -1413,7 +1413,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 - **What counts as answered:** the host's `done`, and a repeat of it that the listener answers from memory, each from before the write that records it (`sessionRelays.answeredLocked`).
   A stop keeps these answers, also of a relay that has ended since, and they count whatever comes later.
   A message that the listener refused, or that the session's socket withheld, counts too, but only once the listener's `Ack()` of it has returned no error, and only as long as its relay stands and still remembers it as settled (`sessionRelays.withheldLocked`).
-  A relay that starts again or learns the consumer's floor forgets what lies behind that floor, and an acknowledgement that ends later brings none of it back.
+  A relay that starts again or learns the consumer's floor forgets which messages at or behind that floor were withheld, and marks none of them again when an acknowledgement ends later (`relayRecord.floorLearned`).
   Such a message does not count while a running relay here has been handed the message again and waits for its answer (`sessionRelays.answeredExpiry`).
   Where that acknowledgement failed or was lost, the server delivers the message again and the session may see it by then.
   So a message that the relay which started last here waits for is owed, unless the session has answered it.
@@ -1429,7 +1429,9 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 - **What bounds the memory of answers:** a relay's record keeps the answers and the withheld messages beside the done ranges, each as ranges of its own (`settledRanges`).
   The done ranges, the settled entries and the dropped unacknowledged messages ask together for a read of the consumer's floor (`sessionRelays.floorReadDueLocked`).
   The answers and the withheld messages ask for none, and what prunes the done ranges prunes these two in the same step.
-  A message is marked as withheld only while the done ranges hold it.
+  A message is marked as withheld only while the done ranges hold it, and only above the highest floor that the relay has learned on that stream.
+  A consumer that starts lower does not lower that floor, since it can start below a message that has already expired.
+  The cost is a notice too many, where a message is handed out again from below that floor, is withheld again, and the withholding's own write fails.
   So the withheld messages are always a part of the done ranges, and a withholding counts no longer than its message counts as done.
   One read puts off the next by `relayFloorReadInterval` at most, and until a read learns the floor, a withholding whose acknowledgement was lost can hide the loss of a message that the floor has passed: the first of the three losses above.
   The answers and the withheld messages each take no new range once they hold 256 (`relayDoneRangesBound`), and a message that extends a range is still kept.

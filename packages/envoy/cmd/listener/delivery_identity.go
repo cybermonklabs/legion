@@ -49,6 +49,8 @@ type relayRecord struct {
 	gapStream     string
 	gaps          []relayStartGap
 	pending       relayConsumerFloor
+	floorStream   string
+	floor         uint64
 	floorReadAt   time.Time
 	endFloorRead  context.CancelFunc
 	open          int
@@ -296,6 +298,7 @@ func (m *sessionRelays) recordRelayStart(run *relayRun, start bus.SessionConsume
 	record.consumer, record.pending = relayConsumer{created: start.CreatedAt, streamID: start.StreamID}, relayConsumerFloor{}
 	if start.StreamID != "" {
 		m.streamLeftLocked(record, start.StreamID)
+		record.floorLearned(start.StreamID, start.AckFloor)
 	}
 	m.streamStartedLocked(start.StreamID)
 	for streamID, done := range record.done {
@@ -412,6 +415,7 @@ func (m *sessionRelays) floorPassedLocked(record *relayRecord, key relayIdentity
 	if floor.created.IsZero() || key.streamID != floor.streamID || key.seq <= max(floor.delivered, floor.ackFloor) {
 		return
 	}
+	record.floorLearned(key.streamID, floor.ackFloor)
 	if done := record.done[key.streamID]; done != nil {
 		done.dropThrough(floor.ackFloor)
 	}
@@ -424,6 +428,13 @@ func (m *sessionRelays) floorPassedLocked(record *relayRecord, key relayIdentity
 		return dropped.streamID == key.streamID && dropped.seq <= floor.ackFloor
 	})
 	record.pending = relayConsumerFloor{}
+}
+
+func (r *relayRecord) floorLearned(streamID string, floor uint64) {
+	if streamID != r.floorStream {
+		r.floorStream, r.floor = streamID, 0
+	}
+	r.floor = max(r.floor, floor)
 }
 
 func floorDrops(identity *relayIdentity) bool {
@@ -671,7 +682,7 @@ func (m *sessionRelays) answeredLocked(sessionID string, key session.ExpiryKey, 
 }
 
 func (m *sessionRelays) withheldLocked(record *relayRecord, streamID string, seq uint64) {
-	if record == nil || record.ended {
+	if record == nil || record.ended || streamID == record.floorStream && seq <= record.floor {
 		return
 	}
 	if done := record.done[streamID]; done != nil && done.all.contains(seq) {
