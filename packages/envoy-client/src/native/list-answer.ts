@@ -169,7 +169,7 @@ export function afterList(state: Follows, taken: TakenList, addsBack: boolean): 
   const news = {
     answered: endedBy(state, removals),
     ...differences(state, list, { told, removals, addsBack }),
-    ...listNews(state, told, list),
+    ...listNews(state, { told, removals }, list),
   };
   const isAddedBack = news.takenOn.some(({ topic }) => !list.topics.includes(topic));
   const isOtherLog = state.base !== undefined && state.base.log_id !== list.log_id;
@@ -217,7 +217,7 @@ function takeStored(
   const removals = newRemovals(told, list.taken_off);
   const adopted = tell(adopt(state, list, true), told, removals, list, call);
   const { changes, answered, made } = settle(state, call, answer, now, random);
-  const news = listNews(state, told, list);
+  const news = listNews(state, { told, removals }, list);
   return queueListNews(
     projectsBack(
       {
@@ -386,14 +386,15 @@ function differences(
   };
 }
 
-/** The list as the host saves it. An older one that still has a topic of which it heard since is saved without it. */
+/** The list as the host saves it: without each topic that it hears was taken off, also where this very list has it. */
 function listNews(
   state: Follows,
-  told: ToldRemovals,
+  { told, removals }: { readonly told: ToldRemovals; readonly removals: readonly TakenOff[] },
   list: SessionList
 ): Pick<SessionNews, "list"> {
   const { topics, leaves_out: leavesOut } = list;
-  const next = withTopics({ topics, leavesOut, at: listAt(list) }, (topic) => !told.has(topic));
+  const off = new Set([...told.keys(), ...removals.map(({ topic }) => topic)]);
+  const next = withTopics({ topics, leavesOut, at: listAt(list) }, (topic) => !off.has(topic));
   return isSameList(listOnceSaved(state), next) ? {} : { list: next };
 }
 

@@ -437,6 +437,20 @@ describe("rule 10: a removal is told once", () => {
           expect(words(back).at(-1)).toEqual(BACK);
         });
 
+  for (const isStored of [true, false])
+    test(`a list whose answer is the first to name the removal is saved without the topic that it still has, and the next one brings it back: ${isStored ? "stored" : "changed"}`, () => {
+      const word = without(12, isStored ? ["T", "X"] : ["T"]);
+      const heard = answer(
+        change(following(), [follow("x", "X")]),
+        (isStored ? stored : changed)(word)
+      );
+      expect(words(heard)).toEqual([OFF]);
+      expect(heard.news[0]?.news.list?.topics).toEqual(isStored ? ["X"] : []);
+      const back = answer(change(saved(heard), [follow("y", "Y")]), changed(list(13, word.topics)));
+      expect(words(back)).toEqual([BACK]);
+      expect(saved(back).savedList?.topics).toEqual(word.topics);
+    });
+
   test("a list that names the removal once more does not bring the topic back, whenever its try went out", () => {
     const { state, call } = send(change(tell(following(), 12), [follow("x", "X")]));
     const next = takeAnswer(state, call, stored(without(3, ["X"])), 0, () => 0);
