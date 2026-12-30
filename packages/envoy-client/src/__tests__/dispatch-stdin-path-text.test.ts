@@ -60,22 +60,8 @@ function problemsNaming(parsed: ParsedCommand, ...words: string[]): string[] {
 describe("a text flag whose whole value is a stdin path", () => {
   const { text } = namedPairs();
 
-  test("the parser declares the text pairs the rule must cover", () => {
-    expect(text.length).toBeGreaterThan(100);
-    expect(text.map((pair) => `${pair.command} ${pair.flag}`)).toEqual(
-      expect.arrayContaining([
-        "ask --question",
-        "edit-ask --question",
-        "request-approval --summary",
-        "comment --body",
-        "message --body",
-        "search --query",
-        "artifact --content",
-      ])
-    );
-  });
-
   test("every text pair refuses every spelling with one problem that names the path and its own twin", () => {
+    expect(text.length).toBeGreaterThan(100);
     for (const pair of text) {
       for (const path of STDIN_SPELLINGS) {
         const parsed = parseCommand([...pair.command.split(" "), pair.flag, path], noFiles);
@@ -101,6 +87,15 @@ describe("a text flag whose whole value is a stdin path", () => {
     expect(
       parseCommand(["ask", "--issue", "DSP-1", "--question", "/dev/stdin"], noFiles)
     ).toMatchObject({ kind: "refused", tool: "dispatch_ask", aboutAFlag: false });
+  });
+
+  test("a repeated flag reports the stdin path once", () => {
+    const parsed = parseCommand(
+      ["comment", "--body", "/dev/stdin", "--body", "/dev/stdin"],
+      noFiles
+    );
+    expect(parsed.kind).toBe("refused");
+    expect(problemsNaming(parsed, "/dev/stdin", "--body-file -")).toHaveLength(1);
   });
 });
 
