@@ -77,16 +77,16 @@ alter table pull_requests drop column if exists forward_read;`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			changes, err := changesInMigration(tc.sql)
+			result, err := classifyMigration(tc.sql)
 			if err != nil {
 				t.Fatal(err)
 			}
-			reads, err := previousReads(sources, changes)
+			reads, err := previousReads(sources, result.changes)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var got []string
-			for _, change := range changes {
+			for _, change := range result.changes {
 				if reads[change.column] != "" {
 					got = append(got, change.column.String())
 				}
@@ -101,7 +101,7 @@ alter table pull_requests drop column if exists forward_read;`,
 func TestMalformedMigrationIsAnError(t *testing.T) {
 	t.Parallel()
 	const sql = "alter table claims drop column"
-	if _, err := changesInMigration(sql); err == nil || !strings.Contains(err.Error(), "syntax error") || !strings.Contains(err.Error(), sql) {
+	if _, err := classifyMigration(sql); err == nil || !strings.Contains(err.Error(), "syntax error") || !strings.Contains(err.Error(), sql) {
 		t.Fatalf("expected a PostgreSQL syntax error naming %q, got %v", sql, err)
 	}
 }
@@ -126,6 +126,10 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"check constraint", "alter table claims add constraint enough check (length(session_agent) > 2) not valid;", "adds a CHECK constraint to public.claims"},
 		{"unique constraint", "alter table claims add constraint single_agent unique (session_agent);", "adds a UNIQUE constraint to public.claims"},
 		{"unique index", "create unique index single_agent on claims (session_agent);", "adds a UNIQUE index to public.claims"},
+		{"partial expression index rejects pause resume", "create index rollback_probe on project_pauses ((split_part(reason, ':', 2)::integer)) where ended_at is not null and reason like 'Incident:%';", "index rollback_probe on public.project_pauses has a WHERE predicate"},
+		{"expression index", "create index rollback_probe on project_pauses ((split_part(reason, ':', 2)::integer));", "index rollback_probe on public.project_pauses has an expression key"},
+		{"partial index with executable predicate", "create index rollback_probe on project_pauses (id) where case when ended_at is not null then split_part(reason, ':', 2)::integer > 0 else false end;", "index rollback_probe on public.project_pauses has a WHERE predicate"},
+		{"whole row index expression", "create index rollback_probe on project_pauses ((project_pauses));", "index rollback_probe on public.project_pauses has an expression key"},
 		{"inline check", "alter table claims add column counter integer default 0 check (counter > 0);", "adds a CHECK constraint to public.claims"},
 		{"new table inline foreign key", "create table claim_notes (token text references claims(token));", "adds a FOREIGN KEY referencing public.claims"},
 		{"new table foreign key constraint", "create table claim_notes (token text, foreign key (token) references claims(token));", "adds a FOREIGN KEY referencing public.claims"},
@@ -138,17 +142,45 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"add-only migration", "alter table outbox add column refusals integer not null default 0; alter table answer_questions add column forward_refusals integer not null default 0;", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			changes, err := changesInMigration(tc.sql)
+			result, err := classifyMigration(tc.sql)
 			var diagnostics []string
 			if err != nil {
 				diagnostics = append(diagnostics, err.Error())
 			}
-			for _, change := range changes {
+			for _, change := range result.changes {
 				diagnostics = append(diagnostics, change.description())
 			}
 			got := strings.Join(diagnostics, "\n")
 			if tc.want == "" && got != "" || tc.want != "" && !strings.Contains(got, tc.want) {
 				t.Errorf("diagnostics = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPlainIndexesCarryAllBtreeColumnsIntoReplay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		sql     string
+		columns []string
+	}{
+		{"implicit B-tree", "create index rollback_probe on project_pauses (reason);", []string{"reason"}},
+		{"explicit B-tree on parenthesized column", "create index rollback_probe on project_pauses using btree ((reason));", []string{"reason"}},
+		{"B-tree with included column", "create index rollback_probe on project_pauses ((id)) include (reason);", []string{"id", "reason"}},
+		{"hash index", "create index rollback_probe on project_pauses using hash (reason);", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := classifyMigration(tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []btreeIndex
+			if tc.columns != nil {
+				want = []btreeIndex{{SQL: tc.sql, Table: "project_pauses", Name: "rollback_probe", Columns: tc.columns}}
+			}
+			if !reflect.DeepEqual(result.indexes, want) || len(result.changes) != 0 {
+				t.Fatalf("migration = %+v, want only B-tree checks %+v", result, want)
 			}
 		})
 	}

@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
@@ -34,6 +35,34 @@ type columnChange struct {
 	risk     string
 }
 
+type btreeIndex struct {
+	Migration string
+	SQL       string
+	Schema    string
+	Table     string
+	Name      string
+	Columns   []string
+}
+
+func (index btreeIndex) table() column {
+	schema := index.Schema
+	if schema == "" {
+		schema = "public"
+	}
+	return column{relation: relation{schema: schema, table: index.Table}}
+}
+
+func (index btreeIndex) label() string {
+	if index.Name == "" {
+		return fmt.Sprintf("index on %s", index.table())
+	}
+	return fmt.Sprintf("index %s on %s", index.Name, index.table())
+}
+
+func (index btreeIndex) refusal(problem string) error {
+	return fmt.Errorf("migration %s: B-tree %s %s: %s", index.Migration, index.label(), problem, index.SQL)
+}
+
 func (change columnChange) description() string {
 	if change.risk != "" {
 		return change.risk
@@ -52,29 +81,49 @@ func tableOf(node *pgquery.RangeVar) relation {
 	return relation{schema: schema, table: node.GetRelname()}
 }
 
-func changesInMigration(sql string) ([]columnChange, error) {
+func classifyMigration(sql string) (migration, error) {
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
-		return nil, fmt.Errorf("cannot parse migration SQL: %w\n%s", err, strings.TrimSpace(sql))
+		return migration{}, fmt.Errorf("cannot parse migration SQL: %w\n%s", err, strings.TrimSpace(sql))
 	}
-	var changes []columnChange
+	var result migration
 	var problems []error
 	for _, statement := range parsed.GetStmts() {
-		part, known := classifyDDL(statement.GetStmt())
-		changes = append(changes, part...)
-		if !known {
-			start := int(statement.GetStmtLocation())
-			end := start + int(statement.GetStmtLen())
-			if end <= start || end > len(sql) {
-				end = len(sql)
-			}
-			if end < len(sql) && sql[end] == ';' {
-				end++
-			}
-			problems = append(problems, fmt.Errorf("cannot classify migration statement: %s", strings.TrimSpace(sql[start:end])))
+		part, refusal := classifyStatement(statement.GetStmt())
+		result.changes = append(result.changes, part.changes...)
+		if refusal == nil && len(part.indexes) == 0 {
+			continue
+		}
+		start := int(statement.GetStmtLocation())
+		end := start + int(statement.GetStmtLen())
+		if end <= start || end > len(sql) {
+			end = len(sql)
+		}
+		if end < len(sql) && sql[end] == ';' {
+			end++
+		}
+		text := strings.TrimSpace(sql[start:end])
+		if refusal != nil {
+			problems = append(problems, fmt.Errorf("%w: %s", refusal, text))
+		}
+		for _, index := range part.indexes {
+			index.SQL = text
+			result.indexes = append(result.indexes, index)
 		}
 	}
-	return changes, errors.Join(problems...)
+	return result, errors.Join(problems...)
+}
+
+func classifyStatement(node *pgquery.Node) (migration, error) {
+	if index := node.GetIndexStmt(); index != nil {
+		return classifyIndex(index)
+	}
+	changes, known := classifyDDL(node)
+	result := migration{changes: changes}
+	if !known {
+		return result, errors.New("cannot classify migration statement")
+	}
+	return result, nil
 }
 
 func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
@@ -121,13 +170,6 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 		case pgquery.ObjectType_OBJECT_TABLE, pgquery.ObjectType_OBJECT_VIEW, pgquery.ObjectType_OBJECT_MATVIEW:
 			return []columnChange{{column: c, risk: fmt.Sprintf("renames %s to %q", c, rename.GetNewname())}}, true
 		}
-	case *pgquery.Node_IndexStmt:
-		index := typed.IndexStmt
-		if index.GetUnique() {
-			c := column{relation: tableOf(index.GetRelation())}
-			return []columnChange{{column: c, risk: "adds a UNIQUE index to " + c.String()}}, true
-		}
-		return nil, true
 	case *pgquery.Node_CreateStmt:
 		return classifyCreatedTable(typed.CreateStmt)
 	case *pgquery.Node_ViewStmt:
@@ -139,6 +181,37 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 	}
 	// The replay migrates before tests seed rows, so it cannot certify writes to retained data.
 	return nil, false
+}
+
+func classifyIndex(index *pgquery.IndexStmt) (migration, error) {
+	rel := index.GetRelation()
+	info := btreeIndex{Schema: rel.GetSchemaname(), Table: rel.GetRelname(), Name: index.GetIdxname()}
+	if index.GetWhereClause() != nil {
+		return migration{}, fmt.Errorf("%s has a WHERE predicate", info.label())
+	}
+	for _, key := range slices.Concat(index.GetIndexParams(), index.GetIndexIncludingParams()) {
+		elem := key.GetIndexElem()
+		name := elem.GetName()
+		if expr := elem.GetExpr(); expr != nil {
+			fields := expr.GetColumnRef().GetFields()
+			if len(fields) != 1 || fields[0].GetString_() == nil {
+				return migration{}, fmt.Errorf("%s has an expression key", info.label())
+			}
+			name = fields[0].GetString_().GetSval()
+			if name == info.Table {
+				return migration{}, fmt.Errorf("%s has an expression key", info.label())
+			}
+		}
+		info.Columns = append(info.Columns, name)
+	}
+	if index.GetUnique() {
+		table := info.table()
+		return migration{changes: []columnChange{{column: table, risk: "adds a UNIQUE index to " + table.String()}}}, nil
+	}
+	if method := index.GetAccessMethod(); method == "" || method == "btree" {
+		return migration{indexes: []btreeIndex{info}}, nil
+	}
+	return migration{}, nil
 }
 
 func classifyCreatedTable(create *pgquery.CreateStmt) ([]columnChange, bool) {

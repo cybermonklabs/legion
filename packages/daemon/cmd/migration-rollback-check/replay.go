@@ -27,6 +27,7 @@ const replayClone = "rollback replay used a candidate-migrated clone"
 const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
+const replayIndexManifest = ".rollback-btree-indexes.json"
 
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
 	dsn := os.Getenv(replayDSN)
@@ -46,6 +47,9 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 		return fmt.Errorf("open rollback test template: %w", err)
 	}
 	defer pool.Close()
+	if err := checkReplayIndexes(ctx, pool, dir); err != nil {
+		return err
+	}
 	applied, err := pool.Migrate(ctx, all)
 	if err != nil {
 		return err
@@ -57,7 +61,95 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	return nil
 }
 
-func replayMigrations(out io.Writer, previous, release, candidate string, pending int) error {
+func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
+	data, err := os.ReadFile(filepath.Join(dir, replayIndexManifest))
+	if err != nil {
+		return fmt.Errorf("read B-tree checks for rollback replay: %w", err)
+	}
+	var indexes []btreeIndex
+	if err := json.Unmarshal(data, &indexes); err != nil {
+		return fmt.Errorf("read B-tree checks for rollback replay: %w", err)
+	}
+	if len(indexes) == 0 {
+		return nil
+	}
+	return pool.Read(pg.InClass(ctx, pg.ClassBoot), pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+		var blockSize int64
+		if err := tx.QueryRow(ctx, pg.Read("select pg_catalog.current_setting('block_size')::bigint")).Scan(&blockSize); err != nil {
+			return fmt.Errorf("read PostgreSQL block size for rollback replay: %w", err)
+		}
+		const pageOverhead = 56
+		const itemAlignment = 8
+		const heapTIDSize = 8
+		limit := (blockSize-pageOverhead)/3/itemAlignment*itemAlignment - heapTIDSize
+		var problems []error
+		for _, index := range indexes {
+			if err := checkIndexWidth(ctx, tx, index, limit); err != nil {
+				problems = append(problems, err)
+			}
+		}
+		return errors.Join(problems...)
+	})
+}
+
+func checkIndexWidth(ctx context.Context, tx pg.Tx, index btreeIndex, limit int64) error {
+	rows, err := tx.Query(ctx, pg.Read(`
+		select target.oid is not null, key.name,
+		       coalesce(pg_catalog.format_type(a.atttypid, a.atttypmod), 'absent'),
+		       case
+		         when a.attlen > 0 then a.attlen::bigint
+		         when a.atttypid in ('pg_catalog.varchar'::regtype, 'pg_catalog.bpchar'::regtype)
+		              and a.atttypmod >= 4 then 4 + 4 * (a.atttypmod::bigint - 4)
+		         else 0
+		       end
+		from unnest($3::text[]) as key(name)
+		cross join (
+			select pg_catalog.to_regclass(case when $1::text = ''
+				then pg_catalog.format('%I', $2::text)
+				else pg_catalog.format('%I.%I', $1::text, $2::text)
+				end) as oid
+		) target
+		left join pg_catalog.pg_attribute a
+		     on a.attrelid = target.oid and a.attname = key.name
+		    and a.attnum > 0 and not a.attisdropped
+	`, index.Schema, index.Table, index.Columns))
+	if err != nil {
+		return index.refusal(fmt.Sprintf("could not read column bounds in the previous release: %v", err))
+	}
+	defer rows.Close()
+	const tupleHeader = 16
+	const alignment = 8
+	var total int64 = tupleHeader
+	var seen int
+	for rows.Next() {
+		var tableExists bool
+		var name, typ string
+		var width int64
+		if err := rows.Scan(&tableExists, &name, &typ, &width); err != nil {
+			return index.refusal(fmt.Sprintf("could not read column bounds in the previous release: %v", err))
+		}
+		seen++
+		if !tableExists {
+			continue
+		}
+		if width == 0 {
+			return index.refusal(fmt.Sprintf("cannot prove a byte bound for column %s.%s (%s) in the previous release", index.table(), name, typ))
+		}
+		total += (width + alignment - 1) / alignment * alignment
+	}
+	if err := rows.Err(); err != nil {
+		return index.refusal(fmt.Sprintf("could not read column bounds in the previous release: %v", err))
+	}
+	if seen == 0 || seen != len(index.Columns) {
+		return index.refusal("could not read every indexed column")
+	}
+	if total > limit {
+		return index.refusal(fmt.Sprintf("can form a %d-byte index row, exceeding the %d-byte limit", total, limit))
+	}
+	return nil
+}
+
+func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []btreeIndex) error {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		return errors.New("rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN")
 	}
@@ -75,6 +167,18 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 		return err
 	}
 	migrationsDir := filepath.Join(candidateTree, migrationPath)
+	manifest, err := json.Marshal(indexes)
+	if err != nil {
+		return err
+	}
+	checks, err := os.OpenFile(filepath.Join(migrationsDir, replayIndexManifest), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create B-tree checks for rollback replay: %w", err)
+	}
+	_, err = checks.Write(manifest)
+	if err := errors.Join(err, checks.Close()); err != nil {
+		return fmt.Errorf("write B-tree checks for rollback replay: %w", err)
+	}
 	previousTree := filepath.Join(base, "previous")
 	if err := os.Mkdir(previousTree, 0o700); err != nil {
 		return err

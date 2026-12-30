@@ -86,6 +86,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	}
 	var loaded []migration
 	var targets []columnChange
+	var indexes []btreeIndex
 	var problems []error
 	for filename := range strings.SplitSeq(string(bytes.TrimSuffix(paths, []byte{0})), "\x00") {
 		if filename == "" {
@@ -95,12 +96,17 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		if err != nil {
 			return err
 		}
-		changes, err := changesInMigration(string(sql))
+		part, err := classifyMigration(string(sql))
 		if err != nil {
 			problems = append(problems, fmt.Errorf("migration %s: %w", filename, err))
 		}
-		loaded = append(loaded, migration{filename, changes})
-		targets = append(targets, changes...)
+		part.path = filename
+		loaded = append(loaded, part)
+		targets = append(targets, part.changes...)
+		for _, index := range part.indexes {
+			index.Migration = filename
+			indexes = append(indexes, index)
+		}
 	}
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
 	if len(targets) > 0 {
@@ -108,7 +114,11 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	}
 	if replay && len(loaded) > 0 {
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		problems = append(problems, replayMigrations(out, previous, release, candidate, len(loaded)))
+		problems = append(problems, replayMigrations(out, previous, release, candidate, len(loaded), indexes))
+	} else {
+		for _, index := range indexes {
+			problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
+		}
 	}
 	return errors.Join(problems...)
 }
@@ -116,6 +126,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 type migration struct {
 	path    string
 	changes []columnChange
+	indexes []btreeIndex
 }
 
 func checkReferences(previous string, loaded []migration, targets []columnChange) error {
