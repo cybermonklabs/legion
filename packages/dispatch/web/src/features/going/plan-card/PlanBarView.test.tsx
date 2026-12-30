@@ -398,7 +398,7 @@ test("a row that Dispatch changes counts as not yet in view again, and the perso
     await showPlan(
       bar,
       changePlan(
-        rows.map((row) => (row.row === 3 ? { ...row, after: { priority: 2 } } : row)),
+        rows.map((row) => (row.row === 4 ? { ...row, after: { priority: 2 } } : row)),
         { version: "v2" }
       )
     );
@@ -408,7 +408,7 @@ test("a row that Dispatch changes counts as not yet in view again, and the perso
     box().focus();
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
-    expect(runView().scrollTop).toBe(480);
+    expect(runView().scrollTop).toBe(630);
   } finally {
     place.restore();
     bar.restore();
