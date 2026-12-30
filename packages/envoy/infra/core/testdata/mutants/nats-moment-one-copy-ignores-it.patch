@@ -1,0 +1,13 @@
+# nats-moment-one-copy-ignores-it: one of two copies of the auth service places a kind by its name alone and not by its moment.
+# package: ./infra/core/
+# must fail: TestAKindChangesOverAtItsMomentWithinSeconds/back
+--- a/packages/envoy/infra/core/layout_moment_live_test.go
++++ b/packages/envoy/infra/core/layout_moment_live_test.go
+@@ -65,6 +65,7 @@
+ 			at := way.mark + moment.UTC().Format(time.RFC3339)
+ 			h.changed = []string{natslayout.KindSession, natsgrant.KindDispatch + at, natsgrant.KindListener + at}
+ 			h.startCallout(t, c.urls(), "")
++			h.changed = []string{natslayout.KindSession, natsgrant.KindDispatch, natsgrant.KindListener}
+ 			h.startCallout(t, c.urls(), "")
+ 
+ 			var programs []*momentProgram
