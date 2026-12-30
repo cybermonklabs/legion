@@ -87,7 +87,10 @@ type dispatchEvent struct {
 	Notify   *bool `json:"notify"`
 	Quiet    *bool `json:"quiet"`
 	Delivery *struct {
-		Attempt int `json:"attempt"`
+		Attempt int    `json:"attempt"`
+		Mode    string `json:"mode"`
+		Comment string `json:"comment_id"`
+		Target  string `json:"target"`
 	} `json:"delivery"`
 	Payload struct {
 		ID          string   `json:"id"`
@@ -97,6 +100,8 @@ type dispatchEvent struct {
 		Truncated   bool     `json:"body_truncated"`
 		Omitted     bool     `json:"payload_omitted"`
 		AskID       *string  `json:"ask_id"`
+		Artifact    *string  `json:"artifact_id"`
+		Direct      *string  `json:"direct_session_id"`
 		AskQuestion string   `json:"ask_question"`
 		Question    string   `json:"question"`
 		Answer      *struct {

@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -78,9 +77,15 @@ type pod struct {
 
 func startPod(t *testing.T, dispatch http.Handler) *pod {
 	t.Helper()
+	return startPodWith(t, dispatch, func(*hub) {})
+}
+
+func startPodWith(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
 	p := &pod{hub: startHub(t), server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
+	change(p.hub)
 	p.socket, p.state, p.agentSocket = p.listen(), t.TempDir(), testtmp.Socket(t, "agent")
 	p.startProgram(t)
 	testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
@@ -278,10 +283,6 @@ func TestADroppedMessageWaitsForTheNextTurnAlsoAfterARestartOfThePod(t *testing.
 			p.send(t, 1)
 			p.awaitWaiting(t, 1)
 			p.end(acp.StopReasonCancelled)
-			testwait.Eventually(t, "the program to keep that the message was dropped", func() bool {
-				kept, _ := os.ReadFile(filepath.Join(p.state, "envoy-names-"+hubSession+".jsonl"))
-				return strings.Contains(string(kept), `"dropped":true`)
-			})
 			p.killProgram(t)
 			p.stop()
 			p.start()

@@ -31,8 +31,8 @@ const (
 	longestReply = 16 << 20
 )
 
-// abilities is what a sender can ask of the agent: a message after its turn, one into it, and a view of
-// the agent through acprelay. A side question ("btw") goes over such a view.
+// abilities is what a sender can ask of every agent: a message after its turn, one into it, and a view of
+// the agent through acprelay. An agent that can copy its conversation takes a side question ("btw") too.
 var abilities = []string{"aside", "steer", "acp"}
 
 // Settings is what the program knows before it joins the agent.
@@ -83,7 +83,7 @@ func Run(ctx context.Context, s Settings) error {
 		return err
 	}
 	l := &link{
-		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, instance: id.New(), changed: make(chan struct{}, 1),
+		Settings: s, session: session, dial: dial, sources: conversation.Sources, forks: conversation.Forks, put: conversation.Put, instance: id.New(), changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	if l.asked, err = readAsked(s.askedFile()); err != nil {
@@ -95,6 +95,7 @@ func Run(ctx context.Context, s Settings) error {
 			return l.reported(ctx, message, attempt, refused)
 		},
 		Refused: func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
+		Run:     func(errand Errand) bool { return l.run(ctx, errand) },
 		Reply: func(subject, word string) {
 			if err := l.hub.Publish(subject, []byte(word)); err != nil {
 				s.Log.Warn("an answer to the listener was not sent", "error", err)
@@ -140,7 +141,9 @@ type link struct {
 	hub      *nats.Conn
 	http     *http.Client
 	mail     *Mail
+	dial     func(context.Context) (io.ReadWriteCloser, error)
 	sources  func() json.RawMessage
+	forks    func() bool
 	put      func(Message, func(refused string))
 	changed  chan struct{}
 
@@ -232,7 +235,7 @@ func (l *link) registerNow(ctx context.Context, asking []string) (warnings []str
 	}
 	var answer listenerwire.SubscribeResponse
 	err = l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
-		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(l.wants().Topics), Capabilities: abilities,
+		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(l.wants().Topics), Capabilities: l.abilities(),
 		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.instance, Delivery: l.mail.Registration(),
 	}}, &answer)
 	if err != nil && l.refusedTopics(err, asking) {
