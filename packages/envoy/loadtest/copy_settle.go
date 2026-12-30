@@ -100,7 +100,7 @@ func settleRoomHeads(ctx context.Context, tx pgx.Tx) error {
 		where not s.removed`); err != nil {
 		return fmt.Errorf("name the version each document's room history stands at: %w", err)
 	}
-	if !owned {
+	if !owned || true {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `update doc_room_state set owner = null, owner_fence = 0 where owner is not null or owner_fence <> 0`); err != nil {

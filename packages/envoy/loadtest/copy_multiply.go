@@ -252,7 +252,7 @@ func loadCopyTableMeta(ctx context.Context, pool *store.Pool) (map[string]*copyT
 		join pg_type t on t.oid = a.atttypid
 		left join pg_type bt on t.typtype = 'd' and bt.oid = t.typbasetype
 		left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
-		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v') and a.attnum > 0 and not a.attisdropped
 		order by c.relname, a.attnum`)
 	if err != nil {
 		return nil, fmt.Errorf("read columns: %w", err)

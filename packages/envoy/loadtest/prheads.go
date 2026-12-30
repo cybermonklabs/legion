@@ -324,8 +324,8 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 				}
 				replicaKey = source.project + "-" + strconv.Itoa(source.issueNumber+r*span)
 			}
-			repo := strings.ToLower(source.head.Repo)
-			largest[repo]++
+			repo := source.head.Repo
+			largest[repo] = max(largest[repo], source.head.Number) + 1
 			number := largest[repo]
 			sha := githubfake.HeadSHA(source.head.Repo, number)
 			row := make(map[string]any, len(source.row))
@@ -468,7 +468,7 @@ func runPRHeads(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, dsnWithSetting(pg, copySessionSetting))
+	conn, err := pgx.Connect(ctx, pg)
 	if err != nil {
 		return fmt.Errorf("connect to the copy's database: %w", err)
 	}

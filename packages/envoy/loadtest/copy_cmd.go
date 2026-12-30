@@ -87,7 +87,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 	if existing := target.existingStore(); existing != nil {
 		database = existing
 	} else if opts.Probe == nil {
-		opened, err := store.Open(ctx, dsnWithSetting(target.targetDSN(), copySessionSetting))
+		opened, err := store.Open(ctx, target.targetDSN())
 		if err != nil {
 			return nil, fmt.Errorf("open target database: %w", err)
 		}

@@ -28,7 +28,7 @@ type copyNameForm struct {
 var copyRepoNameForm = copyNameForm{
 	before:    `(^|[^A-Za-z0-9_.-])`,
 	after:     `(?=$|[^A-Za-z0-9_.-]|\.(?:git)?(?:$|[^A-Za-z0-9_.-]))`,
-	fold:      true,
+	fold:      false,
 	name:      func(c byte) bool { return copyAlnum(c) || c == '_' || c == '.' || c == '-' },
 	gitSuffix: true,
 }
