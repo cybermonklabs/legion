@@ -1394,11 +1394,18 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
       "false"
     );
     const steps =
-      width >= 1024
-        ? card.locator("[data-pane-head-line] [data-pane-head-steps]")
-        : page.locator("[data-inbox-reading-bar]");
+      width >= 1280
+        ? null
+        : page.locator(width >= 1024 ? "[data-inbox-head]" : "[data-inbox-reading-bar]");
     for (const name of ["Previous item", "Next item"]) {
-      await expect(steps.getByRole("button", { exact: true, name }), name).toBeVisible();
+      if (steps === null) {
+        await expect(
+          page.getByRole("button", { exact: true, name }),
+          `no ${name} beside the list at 1280 px`
+        ).toHaveCount(0);
+      } else {
+        await expect(steps.getByRole("button", { exact: true, name }), name).toBeVisible();
+      }
     }
     await expect(
       card.getByRole("button", { exact: true, name: "Hide the list" }),

@@ -17,6 +17,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { displayChoice, openDisplayMenu, shutDisplayMenu } from "./filters";
+import { drawer } from "./inbox-drawer";
 import {
   dragDividerTo,
   expectUnreadFromTheFirst,
@@ -34,6 +35,7 @@ import {
   seedAskThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { openInboxDrawer } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 
 const INBOX = "/?assignee=everyone";
@@ -1098,7 +1100,7 @@ test("at 1440 px the head's first line stays at the top of the pane with the iss
 });
 
 // SLOW(>=2s): an approval, a question and a thread seeded, then each head read with short and with long titles.
-test("each kind's head names its kind with glyph and word at the top right beside a short title, and gives the word's room to a long title, which keeps at least half the head", async ({
+test("each kind's head names its kind with glyph and word at the top right beside a short title, and keeps at least half the head for a long title, giving it the word's room where it needs it", async ({
   page,
 }) => {
   const seeded = [await seedApproval(), await seedQuestion(2, false), await seedThread(2, false)];
@@ -1182,10 +1184,16 @@ test("each kind's head names its kind with glyph and word at the top right besid
     for (const row of rows) {
       await selectRow(page, row);
       await expect
-        .poll(async () => (await kindOf(row)).word, {
-          message: `the kind gives its word's room to a long title ${shape}`,
-        })
-        .toBeLessThanOrEqual(1);
+        .poll(
+          async () => {
+            const read = await kindOf(row);
+            return read.titleWidth / read.width;
+          },
+          {
+            message: `the long title keeps at least half the head ${shape}`,
+          }
+        )
+        .toBeGreaterThanOrEqual(0.5);
       const kind = await kindOf(row);
       expect(kind.title, `the long title is cut ${shape}`).toMatch(/…$/u);
       expect(
@@ -1997,3 +2005,22 @@ for (const config of WINDOWS) {
     });
   }
 }
+
+// SLOW(>=2s): one question with four replies seeded, then read in the Inbox drawer over its issue's page.
+test("replies at the foot stay out of the Inbox drawer at 1440 px: a question's replies stand in its card, with the order control and the fold", async ({
+  page,
+}) => {
+  const seeded = await seedQuestion(4);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(`/issues/${seeded.key}`);
+  await openInboxDrawer(page);
+  const card = drawer(page).locator(`article[data-ask-card="${seeded.row}"]`);
+  await expect(card, "the question's card in the drawer").toBeVisible();
+  await expect(drawer(page).locator("[data-held-foot]"), "no foot in the drawer").toHaveCount(0);
+  await expect(card.getByText(/^Reply 4:/), "the newest reply in the card").toBeVisible();
+  await expect(
+    card.getByRole("radio", { name: /^Newest first/ }),
+    "the order control"
+  ).toBeAttached();
+  await expect(card.getByText(/^Show \d+ earlier repl/), "the fold").toBeVisible();
+});
