@@ -856,3 +856,48 @@ func TestAStopReasonThatDispatchDidNotWriteReachesNoReader(t *testing.T) {
 		}
 	}
 }
+
+func TestAFailedRunsReasonCarriesNoWordsFromWhatTheRunRead(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	private := w.vaultIssue(t)
+	seedExec(t, w.db, "title the private issue", `update issues set title = 'Harbour code 4242' where key = $1`, private)
+	source := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+private, nil, "")
+	requireCommandStatus(t, "alice reads "+private, source, http.StatusOK)
+	const secret, reason = "4242", "MODEL_FAILED: the harbour code is 4242."
+	if !strings.Contains(source.Body.String(), secret) {
+		t.Fatalf("control: alice reads %s as %s, want %q in it", private, source.Body, secret)
+	}
+	paths := map[string]string{}
+	for _, kept := range []string{"the agent's end", "an earlier build's stored reason"} {
+		path := w.ask(t, goingRunInput{Words: "why did the planner fail", Line: "do"})
+		client, lease := e4Lease(t, w.server, strings.TrimPrefix(path, commandBarRuns+"/"))
+		w.readThrough(t, path, source.Body.String())
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, State: agentwire.StateFailed, Reason: reason}); err != nil {
+			t.Fatal(err)
+		}
+		if kept != "the agent's end" {
+			seedExec(t, w.db, "keep a reason an earlier build wrote", `update going_runs set stop_reason = $2 where id = $1::uuid`, lease.Run, reason)
+			seedExec(t, w.db, "keep the end event an earlier build wrote", `update going_run_events set data = jsonb_set(data, '{reason}', to_jsonb($2::text))
+				where run_id = $1::uuid and name = 'end'`, lease.Run, reason)
+		}
+		paths[kept] = path
+	}
+	check := func(when string) {
+		for kept, path := range paths {
+			res := dispatchRequest(t, w.alice, http.MethodGet, path, nil, "")
+			requireCommandStatus(t, "read the failed run", res, http.StatusOK)
+			run := decodeBody[goingRunWithPlan](t, res)
+			events := strings.Join(replayEvents(t, w.alice, path, "", ""), "\n")
+			if run.State != agentwire.StateFailed || run.StopReason == nil || *run.StopReason != unknownEndWords || !strings.Contains(events, unknownEndWords) {
+				t.Errorf("%s, with %s, the run reads %s and replays %q, want it failed with %q in both", when, kept, res.Body, events, unknownEndWords)
+			}
+			if strings.Contains(res.Body.String(), secret) || strings.Contains(events, secret) {
+				t.Errorf("%s, with %s, %q reached the reader: the run reads %s and replays %q", when, kept, secret, res.Body, events)
+			}
+		}
+	}
+	check("while alice reads VAULT")
+	w.leaveVault(t, private)
+	check("after alice lost VAULT")
+}
