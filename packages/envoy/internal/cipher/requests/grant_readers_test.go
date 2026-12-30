@@ -372,6 +372,7 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	if err != nil || linked.RowsAffected() != 1 {
 		t.Fatalf("link a live grant to the managed request enrollment: %d rows, error %v", linked.RowsAffected(), err)
 	}
+	recordEveryOtherRequest(t, ctx, pool, managedPod, other, fixtureOperator)
 	if _, err := pool.Exec(ctx, `update requests set decision_detail = 'fixture denial detail' where state = 'denied'`); err != nil {
 		t.Fatalf("seed denial detail: %v", err)
 	}
