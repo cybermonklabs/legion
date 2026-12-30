@@ -191,8 +191,8 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 	t.Run("shared mint", testOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds)
 	t.Run("Google reservation", testLegacyCutoffReleasesTheUnsentGoogleReservation)
 	const (
-		issuer = "https://central.issuer.example"
-		roster = "engineering@example.com"
+		issuer   = "https://central.issuer.example"
+		roster   = "engineering@example.com"
 		first  = "FIRST_LOGIN"
 		second = "SECOND_LOGIN"
 	)
@@ -283,9 +283,9 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 func testLegacyPodReleaseStopsBeforeANewProviderSend(t *testing.T) {
 	t.Parallel()
 	const (
-		issuer  = "https://central.issuer.example"
-		roster  = "engineering@example.com"
-		name    = "APP_KEY"
+		issuer   = "https://central.issuer.example"
+		roster   = "engineering@example.com"
+		name     = "APP_KEY"
 		listing = "GET /app/installations"
 		first   = "POST /app/installations/41/access_tokens"
 		revoke  = "DELETE /installation/token"
@@ -619,7 +619,7 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 	var state atomic.Int32
 	var reads atomic.Int32
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer fixture-worker-reader" {
+		if r.Header.Get("Authorization") != "Bearer " + "fixture-worker-reader" {
 			t.Error("worker request did not use the broker's existing reader")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
