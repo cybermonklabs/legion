@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -38,8 +39,8 @@ const maxRecordedSends = 32
 func (d Delivery) promptReason(role claim.Role) string {
 	reason := string(role) + " start"
 	switch {
-	case d.Reason != "":
-		reason = d.Reason
+	case d.Reason != "" && d.WaitID == "":
+		reason, _, _ = strings.Cut(d.Reason, ":")
 	case d.Relaunch():
 		reason = "relaunch after process end"
 	case d.RetroWake():

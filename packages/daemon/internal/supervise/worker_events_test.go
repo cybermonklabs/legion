@@ -65,12 +65,19 @@ func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
 		role claim.Role
 		want string
 	}{
-		{"a wake's reason", Delivery{Reason: "wake checks: head1 failed build"}, claim.RoleImplementer, "wake checks: head1 failed build"},
+		{"a wake", Delivery{Reason: "wake checks: head1 failed build"}, claim.RoleImplementer, "wake checks"},
+		{"a wake with no detail", Delivery{Reason: "wake backstop"}, claim.RoleImplementer, "wake backstop"},
+		{"a wake sent again", Delivery{Reason: "wake followed_topic: notifications.a-document.>", Prompted: true},
+			claim.RoleImplementer, "retry of wake followed_topic"},
+		{"an interrupted wake", Delivery{Reason: "wake checks: head1 failed build", Interrupted: true, Prompted: true},
+			claim.RoleImplementer, "interrupted wake checks"},
+		{"a wake after a provider's error", Delivery{Reason: "wake checks: head1 failed build", ProviderErrorRetries: 1, Interrupted: true, Prompted: true},
+			claim.RoleImplementer, "provider-error retry of wake checks"},
 		{"a relaunch", Delivery{ID: relaunchTaskID()}, claim.RoleImplementer, "relaunch after process end"},
 		{"a retro's wake", Delivery{ID: RetroWakeTaskID("outbox:7")}, claim.RoleArchitect, "retro finding"},
 		{"a wait's time", Delivery{WaitID: "wait-3"}, claim.RoleImplementer, "wait due: wait-3"},
-		{"a released pod's wake for a wait's time", Delivery{Reason: "wake wait_time: wait-3", WaitID: "wait-3"}, claim.RoleImplementer,
-			"wake wait_time: wait-3"},
+		{"a wait's time stored with the agent's words as its reason", Delivery{Reason: "wake wait_time: the agent's words", WaitID: "wait-3"},
+			claim.RoleImplementer, "wait due: wait-3"},
 		{"a wait's task sent again", Delivery{WaitID: "wait-3", Prompted: true}, claim.RoleImplementer, "retry of wait due: wait-3"},
 		{"news alone", Delivery{NewsOnly: true, Phase: phase.Implementing}, claim.RoleImplementer, "approved design news"},
 		{"a person's answer", Delivery{Resume: []byte(`{}`)}, claim.RoleArchitect, "answer to a person's decision"},

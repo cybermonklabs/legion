@@ -8,10 +8,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -64,5 +68,84 @@ func TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck(t *testing
 	}
 	if got := r.machine(token).Claim(); got.Session != session || got.Role != claim.RoleImplementer {
 		t.Fatalf("the relaunched claim records session %q, role %s; want %s, the session it waited in", got.Session, got.Role, session)
+	}
+}
+
+func TestTheReportOfAWaitsWakeNamesTheWaitAndNotTheAgentsWords(t *testing.T) {
+	t.Parallel()
+	const waitingOn = "the remote check with the marked words"
+	for _, tc := range []struct {
+		name     string
+		released bool
+	}{
+		{name: "an agent whose pod was released", released: true},
+		{name: "an agent that is live"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPauseDaemonRig(t, nil)
+			issue := r.issue(1)
+			worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+			if tc.released {
+				worker = r.released(issue, claim.RoleImplementer)
+			}
+			r.seed(r.root(issue, phase.Implementing), worker)
+			if tc.released {
+				if _, err := r.pool.Exec(r.ctx, `insert into pod_releases (project, issue, generation, roles, at)
+					values ($1, $2, 1, 'implementer', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
+					t.Fatalf("record a release of %s's pod: %v", issue, err)
+				}
+				if _, err := r.pool.Exec(r.ctx, `insert into claim_launches (claim, generation, role_profile)
+					values ($1, $2, 'rebuilt')`, worker.Token, worker.Generation); err != nil {
+					t.Fatalf("record the role profile of %s's launch: %v", worker.Token, err)
+				}
+			}
+			r.boot()
+			var sh *shim
+			if !tc.released {
+				sh = r.dialShim(pauseRigBootToken(worker.Token))
+			}
+			run := r.runOf(issue, worker.Token)
+			before := len(r.rt.launches())
+			declared := r.clock.Now().UTC().Add(-time.Minute)
+			r.applyFact("api", "wait-declared:marked-wait", intake.WaitDeclared{Run: run.Ref, Claim: worker.Token, Session: worker.Session,
+				ID: "marked-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(time.Minute), TakenEntry: run.Entry.Entry})
+			if tc.released {
+				for made := 1; len(r.rt.launchesOf(worker.Token)) == 0; made++ {
+					r.runPacing(before, made, func(waveLaunch) {}, func(api.State) {})
+				}
+				sh = r.dialShim(lastLaunch(t, r.rt.Runtime, worker.Token).BootToken)
+				c := r.awaitState(worker.Token, supervise.StateShimConnected, "the woken implementer's shim said hello")
+				r.handle(worker.Token, supervise.RequestRegister{Claim: worker.Token, Generation: c.Generation, Session: worker.Session,
+					SessionFile: worker.SessionFile, PluginContract: api.DaemonAPIVersion()})
+				r.handle(worker.Token, supervise.RequestReady{Claim: worker.Token, Generation: c.Generation, Session: worker.Session})
+			}
+
+			prompt := sh.prompt()
+			sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+
+			if !strings.Contains(prompt.Message, "The time of your wait marked-wait came.") || !strings.Contains(prompt.Message, waitingOn) {
+				t.Fatalf("the implementer was prompted %q, want its wait's time task with its own words %q", prompt.Message, waitingOn)
+			}
+			workerTopic, stateTopic := notify.WorkerTopic(r.project), notify.StateTopic(r.project)
+			r.eventually("the reports of the wait's prompt and of its answer, and the end of each queued report", func() bool {
+				return strings.Count(strings.Join(r.envoy.payloadsOn(workerTopic), "\n"), `"delivery":"`+prompt.DeliveryID+`"`) == 2 &&
+					r.count(`select count(*) from outbox where kind = 'worker_event' or kind like 'state%'`) == 0
+			})
+			if reports := strings.Join(r.envoy.payloadsOn(workerTopic), "\n"); !strings.Contains(reports, `"reason":"wait due: marked-wait"`) {
+				t.Errorf("the worker reports name no prompt for the wait marked-wait: %s", reports)
+			}
+			for _, topic := range []string{workerTopic, stateTopic} {
+				reports := r.envoy.payloadsOn(topic)
+				if len(reports) == 0 {
+					t.Errorf("the daemon published no report on %s, so this check proves nothing", topic)
+				}
+				for _, report := range reports {
+					if strings.Contains(report, waitingOn) {
+						t.Errorf("a report on %s holds the agent's own words: %s", topic, report)
+					}
+				}
+			}
+		})
 	}
 }

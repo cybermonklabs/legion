@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The event that reports a prompt to a woken role names the kind of the wake alone, as `wake checks` or
+  `wake followed_topic`. It no longer repeats the names of checks, commit statuses and documents. The role's own task
+  and the daemon's log keep them.
+time: 2026-12-30T14:02:00Z
+custom:
+    Issue: INFRA-8526

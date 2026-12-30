@@ -397,7 +397,7 @@ func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.Intake
 	dispatch := dispatchConsumerName(spec.Project)
 	var issues []string
 	for _, failure := range given {
-		issue, _, ok := subjectforms.IssueEventKey(failure.Subject)
+		issue, _, ok := subjectforms.IssueEventKey(intakeSubject(spec.Project, failure.Subject))
 		if ok && failure.Consumer == dispatch && !slices.Contains(issues, issue) {
 			issues = append(issues, issue)
 		}
