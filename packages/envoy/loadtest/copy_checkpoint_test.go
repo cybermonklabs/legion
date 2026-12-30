@@ -334,8 +334,29 @@ func TestPrivateIdentifierAllocationReportsExhaustion(t *testing.T) {
 			ids.taken[strings.ToLower(candidate)] = true
 		}
 	}
-	if image, err := ids.image("Q0"); err == nil {
+	if image, err := ids.image("Q0", 0); err == nil {
 		t.Fatalf("exhausted private identifier allocation returned %q without an error", image)
+	}
+}
+
+func TestAMadeUpWordIsLongEnoughAndIsACommitIDOnlyForACommitID(t *testing.T) {
+	t.Parallel()
+	for _, word := range []string{"be", "Be", "a1", "x1", "R7", "Xy12345", "abcdefa"} {
+		for draw := range uint64(128) {
+			seed, letters := draw/2, int(draw%2)*(copyRedrawnLetters+1)
+			ids := &copyPrivateIDs{seed: seed, taken: map[string]bool{strings.ToLower(word): true}}
+			image, err := ids.image(word, letters)
+			if err != nil {
+				t.Errorf("%s of %d letters, seed %d: %v", word, letters, seed, err)
+				continue
+			}
+			if len(image) != max(letters, len(word)) {
+				t.Errorf("%s of %d letters, seed %d, is drawn as %s", word, letters, seed, image)
+			}
+			if copyIDHex.MatchString(strings.ToLower(image)) != copyIDHex.MatchString(word) {
+				t.Errorf("%s of %d letters, seed %d, is drawn as %s, want a commit id for a commit id alone", word, letters, seed, image)
+			}
+		}
 	}
 }
 
