@@ -237,7 +237,8 @@ func (o githubOptions) tellCIFollowers(ctx context.Context, w http.ResponseWrite
 		// stream refuses it, answer 503 as the listener answered a refused copy before, with no
 		// reference to the fields: a host drops a second reference to the same delivery, so a
 		// reference to the fields would keep the follower from the whole body. That store is a
-		// write: the lookup above stays the one read for the delivery's followers.
+		// write: the lookup above stays the one read for the delivery's followers, so the whole
+		// body's receipt names the epoch read after the fields' acknowledgement.
 		whole, err := stored.whole(ctx)
 		if err != nil {
 			failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, contracts.GitHubCICopyReferenceStreamSubject(stored.delivery.Topic)})

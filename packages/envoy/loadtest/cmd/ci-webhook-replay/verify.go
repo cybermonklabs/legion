@@ -86,8 +86,8 @@ func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs ma
 		// A copy holds the fields of the body sent (copy_sha256) or the whole body (sha256), which the
 		// listener stores where a ci follower may match the delivery or a full stream refuses the
 		// fields. Beside the fields it stores the whole body for a follower that registered before
-		// its registry view applied the registration, so a delivery can have two copies, one of them
-		// whole.
+		// its registry view applied the registration, or on a later attempt, so a delivery can have
+		// two copies, one of them whole.
 		whole := 0
 		for _, c := range stored[id] {
 			if c.SHA256 == s.SHA256 {
