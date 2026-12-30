@@ -1,9 +1,12 @@
 /** @stack real answers an ask in the drawer */
+import { setLiveSessions } from "./agents";
 import {
   createAsk,
+  createComment,
   createIssue,
   createProject,
   getAsk,
+  getInbox,
   getIssue,
   patchIssue,
   setAgentStreamResponder,
@@ -12,6 +15,14 @@ import { listOf, listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
+import {
+  agentRowId,
+  asSession,
+  replyRowId,
+  seedAgentThread,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import {
   detailRead,
   expectReadWhileHeld,
@@ -27,6 +38,8 @@ import {
   watchShown,
   watchText,
 } from "./pick-writes";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -430,6 +443,119 @@ for (const targetRows of [1, 2] as const) {
       expect(left.bands, "the target band after focus leaves the removed row").toEqual(
         withoutDrawerRows(seed.bands, [seed.targetId, seed.signalId])
       );
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+const HEAD_PARTS = [
+  "[data-ask-head-issue]",
+  "[data-ask-head-priority]",
+  "[data-ask-head-status]",
+  "[data-inbox-dismiss]",
+  "[data-ask-more]",
+  "[data-ask-kind]",
+  "[data-ask-head-refusal]",
+];
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): an open question nobody has with the reader's reply, a comment thread and an agent message seeded, each head read in the drawer, then the question snoozed and taken.
+  test(`at ${width} px the drawer's card of an open question the reader replied to offers Snooze and Assign to me in its one head, which stands still when the question's read lands, and no other thread's card does${width < 1024 ? " @phone" : ""}`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Lease mirror" });
+    await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(issue.key)}`);
+    const ask = await createAsk(
+      issue.key,
+      { options: [{ label: "Yes" }, { label: "No" }], question: "Hand the lease back?" },
+      asSession()
+    );
+    await createComment(issue.key, { ask_id: ask.id, body: "Is it measured?" }, { login: "alice" });
+    await createComment(issue.key, { ask_id: ask.id, body: "Yes, 23 minutes." }, asSession());
+    const other = await createIssue({ project: "CORE", title: "Replay budget" });
+    const comment = await seedCommentThread(other.key, "How far back?", "One hour.");
+    const message = await seedAgentThread({ body: "Ready?", replies: ["Ready."] });
+
+    const context = await asUser(browser, "alice", { viewport: { height: 900, width } });
+    try {
+      const page = await context.newPage();
+      const gate = Promise.withResolvers<void>();
+      await page.route(
+        (url) => url.pathname === `/api/v1/asks/${ask.id}`,
+        async (route) => {
+          await gate.promise;
+          await route.fallback();
+        }
+      );
+      await page.goto("/agents");
+      await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
+      await openInboxDrawer(page);
+      const card = (row: string) =>
+        drawer(page).locator(`[data-inbox-row="${row}"] [data-inbox-thread-card]`);
+      const thread = card(replyRowId(ask.id));
+      const head = thread.locator("[data-ask-card-head]");
+      const boxes = () =>
+        head.evaluate((element, parts) => {
+          const drawn: Record<string, number[]> = {};
+          const card = element.closest("article")?.getBoundingClientRect();
+          if (card === undefined) throw new Error("the head stands in no card");
+          for (const part of parts) {
+            const box = element.querySelector(part)?.getBoundingClientRect();
+            if (box === undefined || box.width === 0) continue;
+            drawn[part] = [Math.round(box.left - card.left), Math.round(box.top - card.top)];
+          }
+          drawn.head = [element.getBoundingClientRect().height];
+          return drawn;
+        }, HEAD_PARTS);
+      const opening = thread.getByRole("status", { name: "Opening the thread" });
+      await expect(opening).toBeVisible();
+      await expect(head).toHaveCount(1);
+      await thread.locator("[data-ask-more]").focus();
+      const before = await boxes();
+      gate.resolve();
+      await expect(opening).toHaveCount(0);
+
+      const snooze = listTrigger(head, new RegExp(`^Snooze ${issue.key}\\b`));
+      const name = `Assign ${issue.key} to me`;
+      const assign =
+        width < 768
+          ? thread.getByRole("menuitem", { exact: true, name })
+          : head.getByRole("button", { exact: true, name });
+      await expect(snooze, "the question's Snooze").toBeVisible();
+      if (width >= 768) await expect(assign, "the question's Assign to me").toBeVisible();
+      await expect(thread.locator("[data-ask-more]"), "More keeps the focus").toBeFocused();
+      const after = await boxes();
+      expect(
+        Object.fromEntries(Object.entries(after).filter(([part]) => part in before)),
+        "what the head drew before the read lands"
+      ).toEqual(before);
+      for (const [what, row] of [
+        ["the comment thread", replyRowId(comment)],
+        ["the agent message", agentRowId(message)],
+      ] as const) {
+        const its = card(row).locator("[data-ask-card-head]");
+        await expect(its.locator("[data-inbox-dismiss]"), `${what}'s head`).toBeVisible();
+        await expect(its.locator("[data-inbox-snooze]"), `${what} has no Snooze`).toHaveCount(0);
+        await expect(its.locator("[data-inbox-assign]"), `${what} has no Assign`).toHaveCount(0);
+      }
+
+      await pickFromList(snooze, "Tomorrow");
+      await expect
+        .poll(
+          async () =>
+            (await getInbox({ login: "alice" })).find((row) => row.id === ask.id)?.snoozed_until
+        )
+        .toEqual(expect.any(String));
+      await expect(
+        head.getByRole("button", { name: new RegExp(`^Un-snooze ${issue.key}\\b`) }),
+        "the thread's row stays, and its head brings the question back"
+      ).toBeVisible();
+      if (width < 768) await thread.locator("[data-ask-more]").click();
+      await assign.click();
+      await expect.poll(async () => (await getIssue(issue.key)).assignee).toBe("alice");
     } finally {
       await context.close();
     }

@@ -2,11 +2,12 @@ import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { askThreadQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
+import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import type { Ask, MyReplyRow } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
 import { blockFragment } from "../refs/block-reference";
-import { ThreadHead, type ThreadHeadAsk, type ThreadHeadProps } from "../threads/ThreadHead";
+import { ThreadHead, type ThreadHeadProps } from "../threads/ThreadHead";
+import type { AskCardHead } from "./AskFrameHead";
 import { threadOwner, threadReferenceRoute, threadType } from "./list-row";
 
 function threadPagePath({
@@ -27,17 +28,26 @@ interface ThreadPaneHeadProps {
   thread: MyReplyRow;
 }
 
+export function useReplyAskActs(
+  ask: Pick<Ask, "state"> | undefined
+): Pick<NonNullable<AskCardHead["actions"]>, "assigns" | "snoozes" | "viewer"> {
+  const viewer = useQuery(whoAmIQuery()).data?.login;
+  return { assigns: ask?.state === "open", snoozes: true, viewer };
+}
+
 function RowThreadHead({
   ask,
+  askActs,
   mark,
   opening = false,
   sectionBlockId,
   thread,
-}: ThreadPaneHeadProps & { ask?: ThreadHeadAsk; opening?: boolean }): ReactNode {
+}: ThreadPaneHeadProps & Pick<ThreadHeadProps, "ask" | "askActs" | "opening">): ReactNode {
   const row = inboxThreadRow(thread);
   return (
     <ThreadHead
       ask={ask}
+      askActs={askActs}
       dismissThread={thread}
       issueStatus={row.kind === "agent" ? undefined : row.issue_status}
       key={thread.thread_id}
@@ -55,7 +65,9 @@ function RowThreadHead({
 
 function AskRowThreadHead(props: ThreadPaneHeadProps): ReactNode {
   const read = useQuery({ ...askThreadQuery(props.thread.thread_id), enabled: false });
-  return <RowThreadHead {...props} ask={read.data?.ask} opening={read.isPending} />;
+  const ask = read.data?.ask;
+  const askActs = useReplyAskActs(ask);
+  return <RowThreadHead {...props} ask={ask} askActs={askActs} opening={read.isPending} />;
 }
 
 export function ThreadPaneHead(props: ThreadPaneHeadProps): ReactNode {
