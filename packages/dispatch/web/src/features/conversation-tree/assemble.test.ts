@@ -470,6 +470,29 @@ test("only a requirement or a check has an address: the tree finds no post, ques
   expect(tree.rows.get(R1)?.address).toBe(`dispatch://requirement/${IDS.r1}`);
 });
 
+test("each entry of the map stands one step in from the entry above it; a post that is no entry adds no step", () => {
+  const post = treeNode({ id: "c-top", kind: "comment", text: "A first thought." });
+  const first = treeNode({ id: "a-first", kind: "ask", text: "Which store first?" }, post);
+  const reply = treeNode({ id: "c-reply", kind: "comment", text: "The log, I think." }, first);
+  const second = treeNode({ id: "a-second", kind: "ask", text: "Which log?" }, reply);
+  const third = treeNode({ id: "a-third", kind: "ask", text: "Kept where?" }, second);
+  const beside = treeNode({ id: "a-beside", kind: "ask", text: "And the order?" }, post);
+  const other = treeNode({ id: "c-other", kind: "comment", text: "Another thought." });
+  const map = treeMap(
+    assembleTree([post, first, reply, second, third, beside, other]),
+    true,
+    READER.id
+  );
+  expect(Object.fromEntries(map.map((entry) => [entry.id, entry.depth]))).toEqual({
+    [rowIdOf("ask", "a-beside")]: 1,
+    [rowIdOf("ask", "a-first")]: 1,
+    [rowIdOf("ask", "a-second")]: 2,
+    [rowIdOf("ask", "a-third")]: 3,
+    [rowIdOf("comment", "c-other")]: 0,
+    [rowIdOf("comment", "c-top")]: 0,
+  });
+});
+
 test("the answer row of a live question is live, and the answer row of a question that is gone or deleted is removed with it", () => {
   expect(assembleTree(sampleNodes()).rows.get(ANSWER)?.state).toBe("live");
   for (const state of ["gone", "deleted"] as const) {

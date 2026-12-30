@@ -38,6 +38,8 @@ export interface MapEntry {
   readonly requirements: number;
   readonly waiting: boolean;
   readonly sub: boolean;
+  /** How many entries stand above this one: a post the map does not list adds no step. */
+  readonly depth: number;
 }
 
 export interface AssembledTree {
@@ -296,11 +298,14 @@ export function treeMap(
   reader: string | undefined
 ): readonly MapEntry[] {
   const entries: MapEntry[] = [];
+  const listed = new Set<string>();
   for (const root of tree.roots) {
     const top = tree.rows.get(root);
     if (top === undefined) continue;
     const all = subtree(tree, root);
+    listed.add(root);
     entries.push({
+      depth: 0,
       id: root,
       kind: top.kind,
       person: top.person,
@@ -317,7 +322,13 @@ export function treeMap(
       }).length;
       const question = row.kind === "question" && !isRemoved(row.state);
       if (requirements === 0 && !question) continue;
+      let depth = 0;
+      for (let up = row.parent; up != null; up = tree.rows.get(up)?.parent ?? null) {
+        if (listed.has(up)) depth += 1;
+      }
+      listed.add(row.id);
       entries.push({
+        depth,
         id: row.id,
         kind: row.kind,
         person: row.person,
