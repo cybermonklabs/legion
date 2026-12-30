@@ -290,7 +290,7 @@ func TestSessionLockSenderLiftsBeforeColdLegacyRoomParse(t *testing.T) {
 	exited := make(chan struct{})
 	go func() {
 		defer close(exited)
-		waited <- ExecSessionLockWait(waitCtx, conn, sessionLegacyRoomSQL, room)
+		waited <- ExecSessionLockWait(waitCtx, conn.Conn(), sessionLegacyRoomSQL, room)
 	}()
 	defer func() {
 		cancel()
@@ -407,7 +407,7 @@ func TestSessionLockSenderBindsArgumentsWithoutPreprepare(t *testing.T) {
 			for range 2 {
 				*trace = sessionSenderTrace{}
 				wire.reset()
-				if err := ExecSessionLockWait(t.Context(), conn, row.sql, row.args...); err != nil {
+				if err := ExecSessionLockWait(t.Context(), conn.Conn(), row.sql, row.args...); err != nil {
 					t.Fatal(err)
 				}
 				requireSessionLockPipeline(t, wire, row.sql, row.text...)
@@ -436,7 +436,7 @@ func TestSessionLockSenderRefusesQueryRewritersWithoutCallingThem(t *testing.T) 
 	defer func() { _ = conn.Conn().Close(context.Background()) }()
 	pid := conn.Conn().PgConn().PID()
 	rewriter := &sessionLockRewriter{}
-	err := ExecSessionLockWait(t.Context(), conn, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, rewriter, int64(7287473))
+	err := ExecSessionLockWait(t.Context(), conn.Conn(), `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, rewriter, int64(7287473))
 	if err == nil || rewriter.called || len(wire.snapshot()) != 0 || conn.Conn().IsClosed() {
 		t.Fatalf("query rewriter refusal: error=%v, called=%t, wire=%x, closed=%t", err, rewriter.called, wire.snapshot(), conn.Conn().IsClosed())
 	}
@@ -462,7 +462,7 @@ func TestSessionLockSenderEndsEncodingFailureOnceWithoutSending(t *testing.T) {
 	config.ConnConfig.Tracer = trace
 	conn, wire := openSessionSenderPool(t, config)
 	failure := errors.New("session lock argument encoding failed")
-	err := ExecSessionLockWait(t.Context(), conn, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, sessionLockEncodingFailure{failure})
+	err := ExecSessionLockWait(t.Context(), conn.Conn(), `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, sessionLockEncodingFailure{failure})
 	if !errors.Is(err, failure) || !conn.Conn().IsClosed() {
 		t.Fatalf("encoding failure=%v, closed=%t, want the first error and retirement", err, conn.Conn().IsClosed())
 	}
@@ -502,7 +502,7 @@ func TestSessionLockSenderTracesRealServerFailures(t *testing.T) {
 				config.ConnConfig.OnPgError = func(*pgconn.PgConn, *pgconn.PgError) bool { return false }
 			}
 			conn, _ := openSessionSenderPool(t, config)
-			err := ExecSessionLockWait(t.Context(), conn, lockSQL, int64(7287474))
+			err := ExecSessionLockWait(t.Context(), conn.Conn(), lockSQL, int64(7287474))
 			if !ReadSQLState(err).Is(row.state) || !conn.Conn().IsClosed() {
 				t.Fatalf("server failure=%v, closed=%t, want SQLSTATE %s and retirement", err, conn.Conn().IsClosed(), row.state)
 			}
@@ -536,7 +536,7 @@ func TestSessionLockSenderTracesTransportFailuresOnce(t *testing.T) {
 				wire.drainErr = failure
 			}
 			wire.mu.Unlock()
-			err := ExecSessionLockWait(t.Context(), conn, lockSQL, int64(7287475))
+			err := ExecSessionLockWait(t.Context(), conn.Conn(), lockSQL, int64(7287475))
 			if !errors.Is(err, failure) || !conn.Conn().IsClosed() {
 				t.Fatalf("transport failure=%v, closed=%t, want the original failure and retirement", err, conn.Conn().IsClosed())
 			}
@@ -555,7 +555,7 @@ func TestSessionLockSocketObserverDetectsAnUncheckedRawBatch(t *testing.T) {
 	conn, wire := openSessionSenderPool(t, s.Pool.Config())
 	defer func() { _ = conn.Conn().Close(context.Background()) }()
 	const unchecked = `select pg_catalog.pg_advisory_lock(k) from (values (7287476::pg_catalog.int8)) as v(k)`
-	if err := ExecSessionLockWait(t.Context(), conn, unchecked); err == nil || len(wire.snapshot()) != 0 {
+	if err := ExecSessionLockWait(t.Context(), conn.Conn(), unchecked); err == nil || len(wire.snapshot()) != 0 {
 		t.Fatalf("the unknown SQL must refuse before the observer control: error=%v, wire=%x", err, wire.snapshot())
 	}
 	batch := &pgconn.Batch{}
@@ -607,7 +607,7 @@ func TestSessionLockSenderKeepsTheCallersOwnBound(t *testing.T) {
 			waited, exited := make(chan error, 1), make(chan struct{})
 			go func() {
 				defer close(exited)
-				waited <- ExecSessionLockWait(waitCtx, conn, lockSQL, row.key)
+				waited <- ExecSessionLockWait(waitCtx, conn.Conn(), lockSQL, row.key)
 			}()
 			defer func() {
 				cancel()

@@ -613,9 +613,9 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 // A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
 // among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
 // returns the *store.BeforeCommitError that holds the step's error, the live writes are dropped, and
-// no room fails. Where COMMIT itself fails without proof that it was never sent
-// (store.CommitWasNotSent), the write may be stored, and a room that went on without it would
-// contradict the stored history, so its rooms fail and load again.
+// no room fails. Where COMMIT itself fails without proof that nothing is stored
+// (store.CommitStoredNothing), a room that went on without the write could contradict the stored
+// history, so its rooms fail and load again.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -681,7 +681,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	l.versions = nil
 	if err != nil {
-		if store.CommitWasNotSent(err) {
+		if store.CommitStoredNothing(err) {
 			l.release()
 		} else {
 			l.fail(err)

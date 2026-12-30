@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -71,14 +72,12 @@ type Pool struct {
 	// so that each separate pool reports under its own name (ConfigNamed).
 	onPgError        pgconn.PgErrorHandler
 	idleSessionEnded func(EndedSession)
-	// cancels counts, by the name each pool's configuration has (ConfigNamed), what a client's end and a foreign cancel did
-	// to the pool's statements. A pool that keeps pgx's close (closeWhenContextEnds) has no count.
-	cancels        *poolCancels
-	mu             sync.Mutex
-	rooms          *pgxpool.Pool
-	documentChecks *pgxpool.Pool
-	roomAppends    *pgxpool.Pool
-	health         *pgxpool.Pool
+	cancels          *poolCancels
+	mu               sync.Mutex
+	rooms            *pgxpool.Pool
+	documentChecks   *pgxpool.Pool
+	roomAppends      *pgxpool.Pool
+	health           *pgxpool.Pool
 	// healthRetirements is how many failed health connections are finishing cleanup outside the
 	// health pool (finishHealthRetirement), never more than healthRetirementAllowance.
 	// healthRetirementsDone counts the same retirements: releaseOrRetireHealthConn adds each one
@@ -1197,15 +1196,19 @@ const HealthRetirementConnections = healthRetirementAllowance
 // DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes). The server's
 // start check multiplies ConnectionsFor of its roles at its pool sizes by
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
-// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Two kinds of connection are
-// not in it. While a migration runs, the migration runner's lock watch (pgmigrate's
-// Locking.watchExec) dials a connection of its own beside the migration's, to read what the
-// migration's backend waits for, and closes it when the migration's statement returns. And a
-// concurrent index build that a stopping worker process leaves running keeps its backend past the
-// process (buildOutlivingContext): one for each of the search, meaning-vector and owed index
-// builds, each kept to one at a time by the key the backend holds. So the infra component's
-// connection budget counts each kind as a process kind of its own, beside the server's processes:
-// the lock watch once, since one migration runs at a time, and the outlived builds three times.
+// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Four kinds of connection are
+// not in it. One whose statement still runs 15 s after its connection closes leaves its pool then,
+// so the pool can open another. A connection whose session-level advisory lock could not be taken
+// or released (duty.FreeSessionLock), or whose room append could not be rolled back, leaves its
+// pool and is closed within 15 s, and until then the pool can open another. While a migration
+// runs, the migration runner's lock watch (pgmigrate's Locking.watchExec) dials a connection of
+// its own beside the migration's, to read what the migration's backend waits for, and closes it
+// when the migration's statement returns. And a concurrent index build that a stopping worker
+// process leaves running keeps its backend past the process (buildOutlivingContext): one for each
+// of the search, meaning-vector and owed index builds, each kept to one at a time by the key the
+// backend holds. So a deployment declares the last two to the infra component's connection budget
+// as process kinds of their own (otherProcesses): the lock watch once, since one migration runs at
+// a time, and the outlived builds three times.
 const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
@@ -1703,7 +1706,7 @@ func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk boo
 		return nil, err
 	}
 	index := p.trackGraphQLConnection(lane, installation)
-	if err := ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
+	if err := ExecSessionLockWait(ctx, conn.Conn(), `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
 		p.forgetGraphQLConnection(lane, index)
 		conn.Release()
 		return nil, err
@@ -2380,7 +2383,7 @@ type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 // back and its COMMIT was never sent, so nothing it wrote is stored. Err is the step's own failure,
 // which errors.Is and errors.As reach and whose message it keeps. A step the caller's deadline
 // ended is still a COMMIT that never ran, though pgx reports the step's statement as sent. A caller
-// that must tell a write that may have landed from one that did not asks CommitWasNotSent.
+// that must tell a write that may have landed from one that did not asks CommitStoredNothing.
 type BeforeCommitError struct {
 	Err error
 }
@@ -2399,15 +2402,28 @@ func (e *CommitNotSentError) Error() string { return e.Err.Error() }
 
 func (e *CommitNotSentError) Unwrap() error { return e.Err }
 
-// CommitWasNotSent reports whether a Commit error proves that COMMIT was never sent.
-// Use it only on a returned COMMIT error, not an arbitrary statement error: a BeforeCommit
-// step can send SQL and still fail before COMMIT. Cancellation alone proves nothing about
-// whether COMMIT reached the server, and this proof does not authorize a retry. A COMMIT that
-// PostgreSQL received and refused stores nothing either, and is not reported here.
-func CommitWasNotSent(err error) bool {
+// CommitStoredNothing reports whether a Commit error proves that nothing of its transaction is
+// stored: COMMIT was never sent, or PostgreSQL answered it with an ERROR that can only come before it
+// records the commit: a deferred constraint or trigger that refuses the transaction, a serialization
+// failure, a deadlock, a lock_timeout or a cancel. A cancel proves it only because Commit answers no
+// error once PostgreSQL has answered COMMIT, since PostgreSQL can raise one after that answer. Every
+// other error leaves the outcome unknown, since this list names only errors that are known to come
+// before the commit's record: a session ended while it waits for a synchronous standby has committed
+// already, and a cancellation without PostgreSQL's answer says nothing.
+// Use it only on an error of Commit, or of a COMMIT whose tag was read the same way (AnsweredCommit),
+// not on an arbitrary statement error, whose transaction can still commit. The proof does not
+// authorize a retry.
+func CommitStoredNothing(err error) bool {
 	var notSent *CommitNotSentError
 	var stepFailed *BeforeCommitError
-	return errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err)
+	if errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err) {
+		return true
+	}
+	state := ReadSQLState(err)
+	refused := state.PgError()
+	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
+		(state.IntegrityConstraintViolation() || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
+			pgerrcode.IsPLpgSQLError(refused.Code) || state.Is(pgerrcode.QueryCanceled))
 }
 
 type beforeCommitKey struct{}
@@ -2482,11 +2498,6 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
 }
 
-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
-// release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is. An ended one no longer reads its connection,
-// which another caller may hold by then.
 type trackedTx struct {
 	pgx.Tx
 	release      func()
@@ -2519,8 +2530,7 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 }
 
 func storedNothing(err error) bool {
-	var refused *pgconn.PgError
-	return errors.As(err, &refused) || CommitWasNotSent(err) || errors.Is(err, pgx.ErrTxCommitRollback)
+	return CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback)
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
@@ -2528,7 +2538,6 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 	return Rollback(ctx, t.Tx)
 }
 
-// end clears the caller's mark, when the pool tracks one.
 func (t *trackedTx) end() {
 	t.ended = true
 	if t.release != nil {

@@ -19,6 +19,7 @@ go_library(
         "large_arguments.go",
         "later_release.go",
         "leases.go",
+        "legacy_locks.go",
         "linked.go",
         "locks.go",
         "locks_testhooks.go",

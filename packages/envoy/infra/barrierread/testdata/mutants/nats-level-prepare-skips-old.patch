@@ -4,7 +4,7 @@
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
 @@ -173,7 +173,7 @@
- 		if err := checkHubLevel(in, authConf, needed); err != nil {
+ 		if err := checkHubLevel(object, authConf, needed); err != nil {
  			return Result{}, err
  		}
 -		if reading.Hold == nil || reading.Hold.Phase != heldPhase {

@@ -119,7 +119,10 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 			}
 		}
 		opening := r.openings[r.opened[block]]
-		payload := opening.Event.Payload.(model.AskEventPayload)
+		payload, err := model.AskOpened.Payload(opening.Event)
+		if err != nil {
+			return err
+		}
 		named := model.ReferenceChanges{Targets: payload.ReferencesChanged, TruncatedKinds: payload.ReferencesChangedTruncatedKinds}
 		payload.ReferenceChangesPayload = model.NewReferenceChangesPayload(refs.MergeChanges(named, own))
 		opening.Event.Payload = payload
@@ -429,7 +432,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		}
 		delete(rows, invalid.id)
 		if reconciled.repair(invalid.node, invalid.id, askInvalidAttribute(reason)) {
-			reconciled.events = append(reconciled.events, settlementEvent{event: documentOwnerEvent(owner, artifactID, "block.invalid", actor, model.BlockInvalidEventPayload{
+			reconciled.events = append(reconciled.events, settlementEvent{event: documentOwnerEvent(model.BlockInvalid, owner, artifactID, actor, model.BlockInvalidEventPayload{
 				BlockID:     invalid.id,
 				Reason:      reason,
 				DisturbedBy: actor,
@@ -539,7 +542,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			}
 			reconciled.events = append(reconciled.events, settlementEvent{ask: edited})
 		}
-		repaired := documentOwnerEvent(owner, artifactID, "block.repaired", actor, model.BlockRepairedEventPayload{BlockID: block.id, DisturbedBy: actor})
+		repaired := documentOwnerEvent(model.BlockRepaired, owner, artifactID, actor, model.BlockRepairedEventPayload{BlockID: block.id, DisturbedBy: actor})
 		kept := ask
 		// kept for one release: stored-ask-state
 		if !stated {
@@ -855,10 +858,10 @@ func unindexedAskWrite(node *pmdoc.Node) bool {
 	return withoutStoredAskAttributes(node) || changed
 }
 
-func documentOwnerEvent(owner artifactOwner, artifactID, eventType string, actor model.Actor, payload any) model.Event {
-	event := model.Event{IssueKey: owner.IssueKey, Type: eventType, Actor: actor, Payload: payload}
+func documentOwnerEvent[T any](kind model.EventPayload[T], owner artifactOwner, artifactID string, actor model.Actor, payload T) model.Event {
+	on := model.Event{IssueKey: owner.IssueKey}
 	if owner.IssueKey == nil {
-		event.ArtifactID = &artifactID
+		on.ArtifactID = &artifactID
 	}
-	return event
+	return kind.New(on, actor, payload)
 }

@@ -31,11 +31,11 @@ type Following struct {
 
 // Event returns the event of the change, for a caller that appends none which causes it.
 func (f Following) Event() *Event {
-	eventType := "ask.follower_added"
+	kind := model.AskFollowerAdded
 	if !f.follows {
-		eventType = "ask.follower_removed"
+		kind = model.AskFollowerRemoved
 	}
-	return f.unsent.handOut(f.ask, eventType, f.who, model.AskFollowerEventPayload{
+	return handOut(f.unsent, f.ask, kind, f.who, model.AskFollowerEventPayload{
 		AskID: f.ask.ID, SessionID: f.session, By: f.who, ScopeArtifactID: f.scope,
 	}, Event{facts: []*graphstore.Uncaused{f.facts}})
 }
