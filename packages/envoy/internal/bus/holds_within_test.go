@@ -1,10 +1,13 @@
 package bus
 
 import (
+	"bytes"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -58,5 +61,32 @@ func TestHoldsWithinFindsAStoredEnvelopeByItsIDInItsSpanAlone(t *testing.T) {
 		if err != nil || got != row.want {
 			t.Errorf("%s: HoldsWithin = %t, %v; want %t", row.name, got, err, row.want)
 		}
+	}
+}
+
+func TestAHeldPublishReadsTheStoredEnvelopeByItsExactKeys(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	key := uuid.NewString()
+	item := contracts.Envelope{EventID: "stored-" + key, Source: "github", SourceEventID: key, Topic: "notifications.github.held-" + key[:8] + ".repo.body",
+		DedupeKey: "github." + key, IssuedAt: contracts.NowMillis(), PayloadSummary: "a body copy", TraceID: "trace-" + key}
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	stored := append(bytes.TrimSuffix(data, []byte("}")), `,"Dedupe_Key":"another"}`...)
+	if _, err := client.JS().Publish(item.Topic, stored, nats.MsgId(StoredMsgID(item)), nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	again := item
+	again.EventID = "again-" + key
+	held, err := client.PublishHeldWithin(ctx, again, nil)
+	if err != nil || held.EventID != item.EventID || held.DedupeKey != item.DedupeKey {
+		t.Fatalf("the duplicate of a message stored with a second dedupe key read as %q with key %q, %v; want %q with key %q", held.EventID, held.DedupeKey, err, item.EventID, item.DedupeKey)
 	}
 }
