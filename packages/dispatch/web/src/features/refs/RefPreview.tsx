@@ -28,6 +28,7 @@ import {
 } from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
 import { statusText } from "../project/board-model";
+import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
 import { focusedCopyOf } from "./focus-copies";
@@ -725,6 +726,9 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     const onKeyDown = (event: KeyboardEvent) => {
       if (inputMethodKey(event)) return;
       if (event.key === "Escape" && state?.phase === "open") {
+        const part = document.activeElement?.closest(`[${PANEL_ATTRIBUTE}]`) ?? null;
+        if (part !== null && !part.contains(state.target.anchor)) return;
+        event.preventDefault();
         event.stopPropagation();
         const anchor = state.target.anchor;
         closeRefPreview();
