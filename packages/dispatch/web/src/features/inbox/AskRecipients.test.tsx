@@ -911,6 +911,10 @@ test("the card's closed Reaches keeps no count of an earlier read of the subscri
       within(reopened).getByRole("button", { expanded: false, name: "Recipients" }).textContent,
       "the item closed and opened again within 30 s: no number"
     ).toBe("Recipients");
+    expect(
+      page.getIssueSubscribers,
+      "opening again reads the subscribers again: a refused read leaves no fresh answer"
+    ).toHaveBeenCalledTimes(3);
 
     page.getIssueSubscribers.mockResolvedValue([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]);
     await act(async () => {

@@ -746,8 +746,8 @@ for (const width of [1440, 1024, 390, 360]) {
     );
   });
 
-  // SLOW(>=2s): four open questions the reader replied to, each opened with its read held, then let go.
-  test(`at ${width} px the head of an open question's thread stands still when its read lands, at each urgency${phone}`, async ({
+  // SLOW(>=2s): four open questions that wait on another person and that the reader replied to, each opened with its read held, then let go.
+  test(`at ${width} px the head of the thread of an open question that waits on another person stands still when its read lands and offers no Snooze, at each urgency${phone}`, async ({
     page,
   }) => {
     if (width < 1024) await drawInAppTypeface(page);
@@ -772,7 +772,10 @@ for (const width of [1440, 1024, 390, 360]) {
         expectThreadHeadStill(page, width, ask.id, async (pane) => {
           const head = pane.locator("[data-ask-card-head]").first();
           await expect(head.locator("[data-ask-head-urgency]")).toHaveText(word);
-          await expect(head.locator("[data-inbox-snooze]")).toBeVisible();
+          await expect(
+            head.locator("[data-inbox-snooze]"),
+            `${word}: a question that waits on bob offers alice no Snooze`
+          ).toHaveCount(0);
         })
       );
     }

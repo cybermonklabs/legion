@@ -1373,34 +1373,38 @@ for (const outcome of ["holds the ask", "fails"] as const) {
       commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
     );
 
-    const head = within(await waitFor(() => threadCardHead(ask.id)));
-    await head.findByRole("button", { name: /^More for CORE-1/u });
-    expect(getMyInbox).toHaveBeenCalledTimes(1);
-    expect(head.queryAllByRole("button", { name: /Snooze/u })).toEqual([]);
-    await act(async () => {
-      if (outcome === "fails") {
-        list.reject(new ApiError(503, { code: "OVERLOADED", error: "unavailable" }));
-      } else {
-        list.resolve({
-          answer: {
-            counts: { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 },
-            items: [{ ask, at: ask.created_at, kind: "ask", type: "question" }],
-            total: 1,
-          },
-          asOf: ask.created_at,
-        } as unknown as MyInboxRead);
-      }
-      await list.promise.catch(() => undefined);
-    });
-    await waitFor(() =>
-      expect(client.getQueryState(inboxQuery().queryKey)?.status).toBe(
-        outcome === "fails" ? "error" : "success"
-      )
-    );
-    if (outcome === "fails") {
+    try {
+      const head = within(await waitFor(() => threadCardHead(ask.id)));
+      await head.findByRole("button", { name: /^More for CORE-1/u });
+      expect(getMyInbox).toHaveBeenCalledTimes(1);
       expect(head.queryAllByRole("button", { name: /Snooze/u })).toEqual([]);
-    } else {
-      expect(await head.findAllByLabelText(/^Snooze CORE-1: /u)).toHaveLength(1);
+      await act(async () => {
+        if (outcome === "fails") {
+          list.reject(new ApiError(503, { code: "OVERLOADED", error: "unavailable" }));
+        } else {
+          list.resolve({
+            answer: {
+              counts: { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 },
+              items: [{ ask, at: ask.created_at, kind: "ask", type: "question" }],
+              total: 1,
+            },
+            asOf: ask.created_at,
+          } as unknown as MyInboxRead);
+        }
+        await list.promise.catch(() => undefined);
+      });
+      await waitFor(() =>
+        expect(client.getQueryState(inboxQuery().queryKey)?.status).toBe(
+          outcome === "fails" ? "error" : "success"
+        )
+      );
+      if (outcome === "fails") {
+        expect(head.queryAllByRole("button", { name: /Snooze/u })).toEqual([]);
+      } else {
+        expect(await head.findAllByLabelText(/^Snooze CORE-1: /u)).toHaveLength(1);
+      }
+    } finally {
+      list.reject(new Error("the test ended with the read still out"));
     }
   });
 }

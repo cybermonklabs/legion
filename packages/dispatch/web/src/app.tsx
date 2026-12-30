@@ -1288,13 +1288,8 @@ export function AuthGate(): ReactNode {
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
-  const readsFor = useRef<string>(undefined);
   useEffect(() => {
     if (!known) return;
-    if (readsFor.current !== undefined && login !== undefined && login !== readsFor.current) {
-      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
-    }
-    if (login !== undefined) readsFor.current = login;
     writesOf(queryClient).signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);

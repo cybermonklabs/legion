@@ -913,61 +913,6 @@ test("a whoami 401 drops every other read the page holds", async () => {
   }
 });
 
-test("another person signed in from another tab finds none of the reads the person before left here", async () => {
-  const sockets = installFakeLiveSockets();
-  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  });
-  const spies = [
-    spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-  ];
-  const originalMatchMedia = window.matchMedia;
-  window.matchMedia = (() =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: false,
-      media: "",
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
-  const otherTab = new BroadcastChannel("dispatch-sign-in");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={["/"]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await screen.findByText(wholeText("Signed in as alice"));
-    queryClient.setQueryData(["subscribers", "CORE-1"], [{ session_id: "a1a1a1a1a1a1a1a1" }]);
-    whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login: "bob" });
-    act(() => otherTab.postMessage("bob"));
-    await screen.findByText(wholeText("Signed in as bob"));
-    expect(
-      queryClient.getQueryData(["subscribers", "CORE-1"]),
-      "alice's read of CORE-1's subscribers"
-    ).toBeUndefined();
-  } finally {
-    otherTab.close();
-    view.unmount();
-    liveSocketFor(queryClient).close();
-    sockets.restore();
-    whoAmI.mockRestore();
-    for (const spy of spies) spy.mockRestore();
-    window.matchMedia = originalMatchMedia;
-  }
-});
-
 test("a page identity change at an unchanged location leaves the focus on the body, while navigation focuses main", async () => {
   const user = userEvent.setup();
   const storageKey = userPreferenceStorageKey("alice", "issue.page");
