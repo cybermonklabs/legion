@@ -1,108 +1,314 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Role) bool {
 	return slices.ContainsFunc(notices, func(notice record.Notice) bool { return notice.Kind == kind && notice.Role == role })
 }
 
-// This test fails on main and is kept failing on purpose.
-// It fails at "the supervisor holds no planner claim": the test expects a
-// planner to run in the child's planning phase, so it never reaches the architect retry it is
-// named for.
-// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
-// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
-// that move the child to planning: it would then test the old admission path, not a child that the
-// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
-func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t *testing.T) {
+const (
+	childRetrySession = "ses-child-architect"
+	childRetryRefusal = "the pod did not start"
+)
+
+func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAfterItsRetryDelay(t *testing.T) {
 	t.Parallel()
-	rig := newChildArchitectRig(t)
-	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
-	rig.drain()
-	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
-	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
-	rig.drain()
-	booted := machine.Claim()
-	if booted.State != supervise.StateReady || booted.Session != "ses-child-architect" || booted.Locator == nil {
-		t.Fatalf("the child's architect after its boot = %+v, want it ready on the session it registered", booted)
-	}
+	rig := newTaskNativeChildArchitectRig(t)
+	clock := &childArchitectRetryClock{microClock()}
+	rig.sup.deps.Clock = clock
+	machine := admitChildForArchitectRetry(rig)
+	before, calls := failChildArchitect(rig, machine, clock.Now())
+	due := clock.Now().Add(time.Hour)
 
-	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
-	if err := machine.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, At: time.Now()}}); err == nil {
-		t.Fatal("the death whose relaunch the runtime refused answered nil, want the refusal")
-	}
-	failed := machine.Claim()
-	if failed.State != supervise.StateFailed || failed.Budgets.LaunchFailures == 0 || failed.Session != booted.Session || failed.SessionFile != booted.SessionFile {
-		t.Fatalf("the child's architect after its relaunches ran out = %+v, want it failed with launch failures counted and its session kept", failed)
-	}
 	rig.drain()
-	if root := rig.noticesTo(doorRoot); !holdsNotice(root, "worker-died", claim.RoleArchitect) {
-		t.Fatalf("the root's architect was published %+v, want the worker-died of the child's architect", root)
-	}
-	if child := rig.noticesTo(doorChild); holdsNotice(child, "worker-died", claim.RoleArchitect) {
-		t.Fatalf("the child's own failed architect was published %+v, want its worker-died to go to the architect above it", child)
-	}
+	wantChildArchitectFailureNotice(rig)
 
-	rig.apply("planner-session-lost", intake.SessionLost{Issue: doorChild, Role: claim.RolePlanner, Detail: "the session file is gone"})
-	if starts := rig.architectStarts(doorChild); starts != 0 {
-		t.Fatalf("the child holds %d architect starts before its next phase start, want none: no notice of the child revives its architect; the workflow does at the child's next phase start, and an operator's retry can", starts)
-	}
-	rig.drain()
-	if root := rig.noticesTo(doorRoot); !holdsNotice(root, "session-lost", claim.RolePlanner) {
-		t.Fatalf("the root's architect was published %+v, want the child's later notice while its architect is down", root)
-	}
-	if child := rig.noticesTo(doorChild); holdsNotice(child, "session-lost", claim.RolePlanner) {
-		t.Fatalf("the child's own failed architect was published %+v, want the child's later notice to go above it", child)
-	}
-	if again := machine.Claim(); again.State != supervise.StateFailed {
-		t.Fatalf("the child's architect before its child's next phase start = %s, want still failed", again.State)
-	}
+	drainChildArchitectRetry(rig, clock, due.Add(-time.Microsecond))
+	wantNoChildArchitectLaunch(rig, before.Token, calls)
 
-	rig.sup.deps.Clock.(*hourClock).pass(time.Hour)
-	called := len(rig.rt.Calls())
-	child := readIssue(t, rig.pool, doorChild)
-	rig.complete("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
-		Generation: child.Generation, Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1})
-	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Implementing {
-		t.Fatalf("the child = %s after its planner's completion, want implementing", got.Phase)
-	}
-	if starts := rig.architectStarts(doorChild); starts != 1 {
-		t.Fatalf("the child's move into implementing queued %d architect starts, want one", starts)
-	}
-	rig.drain()
+	drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
+	wantChildArchitectResume(rig, before, calls)
 	if again := rig.machine(doorChild, claim.RoleArchitect); again != machine {
-		t.Fatal("the child's next phase start made its architect a new claim, want the claim that failed")
-	}
-	launches := launchesSince(rig.rt, token, called)
-	if len(launches) != 1 || launches[0].Method != "Resume" || launches[0].Spec.ResumeSessionFile != booted.SessionFile {
-		t.Fatalf("the child's next phase start launched its architect %+v, want one resume of the session file %s", launches, booted.SessionFile)
+		t.Fatal("the daemon made a new architect claim, want the claim that failed")
 	}
 	retried := machine.Claim()
-	if retried.State == supervise.StateFailed || retried.Budgets != (supervise.Budgets{}) || retried.Session != booted.Session ||
-		retried.SessionFile != booted.SessionFile || retried.Failure != "" {
-		t.Fatalf("the child's architect after its child's next phase start = %+v, want it relaunched on its session %s with fresh budgets and no failure",
-			retried, booted.Session)
+	if retried.State != supervise.StateLaunching || retried.Locator == nil ||
+		retried.Budgets != (supervise.Budgets{}) || retried.Failure != "" ||
+		retried.Session != before.Session || retried.SessionFile != before.SessionFile {
+		t.Fatalf("the child's architect after retry = %+v, want a process on the same session with fresh budgets and no failure", retried)
 	}
-
-	rig.boot(doorChild, claim.RoleArchitect, booted.Session)
+	rig.boot(doorChild, claim.RoleArchitect, childRetrySession)
 	rig.drain()
 	if ready := machine.Claim(); ready.State != supervise.StateReady || ready.Budgets != (supervise.Budgets{}) {
-		t.Fatalf("the child's architect after its relaunch's boot = %s with budgets %+v, want ready with fresh budgets", ready.State, ready.Budgets)
+		t.Fatalf("the child's architect after registration is %s with budgets %+v, want ready with fresh budgets", ready.State, ready.Budgets)
 	}
+	wantChildArchitectFailureNotice(rig)
+}
+
+func TestAFailedChildArchitectKeepsItsRetryWhileItsTreeLingers(t *testing.T) {
+	t.Parallel()
+	rig := newTaskNativeChildArchitectRig(t)
+	clock := &childArchitectRetryClock{microClock()}
+	rig.sup.deps.Clock = clock
+	rig.sup.deps.ChildArchitectRetryHolds = func(ctx context.Context, c supervise.Claim, generation uint64) error {
+		return childArchitectRetryHolds(ctx, rig.sup.store, c, generation)
+	}
+	machine := admitChildForArchitectRetry(rig)
+	before, calls := failChildArchitect(rig, machine, clock.Now())
+	due := clock.Now().Add(time.Hour)
+	starts := roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
+	if len(starts) != 1 {
+		t.Fatalf("the child's failure left %d architect starts, want one queued retry", len(starts))
+	}
+	retry := starts[0].row.ID
+	generation := readIssue(t, rig.pool, doorChild).Generation
+
+	closeRigRoot(rig, doorRoot, "root", "U")
+	if err := childArchitectRetryHolds(rig.ctx, rig.sup.store, machine.Claim(), generation); !wait.OnlyRoutine(err) {
+		t.Errorf("the final launch check during the root's linger answered %v, want a retryable wait", err)
+	}
+	drainChildArchitectRetry(rig, clock, due.Add(-time.Minute))
+	wantNoChildArchitectLaunch(rig, before.Token, calls)
+	if got := machine.Claim(); got.State != supervise.StateFailed {
+		t.Fatalf("the child's architect during the root's linger is %s, want its saved failure", got.State)
+	}
+	starts = roleStartRows(t, rig.pool, doorChild, claim.RoleArchitect)
+	if len(starts) != 1 || starts[0].row.ID != retry {
+		t.Errorf("the linger left architect starts %+v, want the original retry row %d still queued", starts, retry)
+	}
+
+	reopenTheRoot(rig)
+	if got := readIssue(t, rig.pool, doorChild).Generation; got != generation {
+		t.Fatalf("reopening the root changed the child's generation to %d, want it kept at %d", got, generation)
+	}
+	drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
+	wantChildArchitectResume(rig, before, calls)
+}
+
+func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {
+	t.Parallel()
+	rig := newTaskNativeChildArchitectRig(t)
+	clock := &childArchitectRetryClock{microClock()}
+	rig.sup.deps.Clock = clock
+	machine := admitChildForArchitectRetry(rig)
+	rig.personMoves("release-grandchild", dispatch.Issue{
+		Key: doorGrandchild, Status: "todo", Title: doorGrandchild, Parent: new(doorChild), Rank: "W",
+		ResolvedRepo: "acme/widgets", LastSeq: 2, HandedOver: true, Labels: []string{dispatch.LegionLabel},
+	}, dispatch.Actor{Kind: "session", ID: childRetrySession})
+	rig.drain()
+	grandchild := readIssue(t, rig.pool, doorGrandchild)
+	if grandchild == nil || grandchild.Status != "in_progress" || grandchild.Phase != phase.Admitted ||
+		grandchild.Parent == nil || *grandchild.Parent != doorChild {
+		t.Fatalf("the grandchild after admission = %+v, want it in progress under %s", grandchild, doorChild)
+	}
+	wantChildStillInNativeAdmission(rig)
+	before, calls := failChildArchitect(rig, machine, clock.Now())
+	due := clock.Now().Add(time.Hour)
+
+	hints := commitGrandchildClose(rig)
+	deliverClose := func() {
+		for _, hint := range hints {
+			if err := rig.queue.reconcile(rig.admissionCtx(rig.ctx), hint); err != nil {
+				t.Fatalf("reconcile %s of %s at revision %d: %v", hint.Kind, hint.Issue, hint.Revision, err)
+			}
+		}
+		rig.drain()
+	}
+	deliverClose()
+	if closed := readIssue(t, rig.pool, doorGrandchild); closed == nil || closed.Status != record.DoneStatus ||
+		closed.Phase != phase.Done || closed.LastDispatchSeq < hints[0].Revision {
+		t.Fatalf("the grandchild after its verified close = %+v, want done at revision %d", closed, hints[0].Revision)
+	}
+	wantChildStillInNativeAdmission(rig)
+	drainChildArchitectRetry(rig, clock, due.Add(-time.Microsecond))
+	wantNoChildArchitectLaunch(rig, before.Token, calls)
+
+	drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
+	wantChildArchitectResume(rig, before, calls)
+	rig.boot(doorChild, claim.RoleArchitect, childRetrySession)
+	generation := machine.Claim().Generation
+	deliverClose()
+	drainChildArchitectRetry(rig, clock, due.Add(2*time.Minute))
+	wantChildArchitectResume(rig, before, calls)
+	wantChildStillInNativeAdmission(rig)
+	if got := machine.Claim(); got.State != supervise.StateReady || got.Generation != generation {
+		t.Fatalf("after the close was replayed, the child's architect is %s at generation %d, want ready at generation %d",
+			got.State, got.Generation, generation)
+	}
+}
+
+type childArchitectRetryClock struct{ *heldClock }
+
+func (c *childArchitectRetryClock) AfterFuncKind(kind supervise.TimerKind, delay time.Duration, f func()) supervise.Cancel {
+	return c.AtKind(kind, c.Now().Add(delay), f)
+}
+
+func admitChildForArchitectRetry(rig *childArchitectRig) *supervise.Machine {
+	rig.t.Helper()
+	_, release, found, err := rig.sup.MachineOf(rig.ctx, mustClaimToken(rig.t, doorRoot, claim.RoleArchitect))
+	if err != nil || !found {
+		rig.t.Fatalf("load the running parent architect: found=%v, error=%v", found, err)
+	}
+	rig.t.Cleanup(release)
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
+	rig.drain()
+	wantChildStillInNativeAdmission(rig)
+	machine := rig.boot(doorChild, claim.RoleArchitect, childRetrySession)
+	rig.drain()
+	return machine
+}
+
+func wantChildStillInNativeAdmission(rig *childArchitectRig) {
+	rig.t.Helper()
+	child := readIssue(rig.t, rig.pool, doorChild)
+	if child == nil || child.Status != "in_progress" || child.Phase != phase.Admitted ||
+		child.ChildrenWait != nil || child.ChildrenWaitedAt != nil {
+		rig.t.Fatalf("the task-native child = %+v, want it in progress without entering a retained child wait", child)
+	}
+}
+
+func failChildArchitect(rig *childArchitectRig, machine *supervise.Machine, at time.Time) (supervise.Claim, int) {
+	rig.t.Helper()
+	before := machine.Claim()
+	if before.State != supervise.StateReady || before.Session != childRetrySession || before.Locator == nil {
+		rig.t.Fatalf("the child's architect after registration = %+v, want it ready on its registered session", before)
+	}
+	calls := len(rig.rt.Calls())
+	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New(childRetryRefusal)})
+	err := machine.Handle(rig.ctx, supervise.RuntimeObservation{
+		Observation: runtime.Observation{Locator: *before.Locator, Kind: runtime.Gone, At: at},
+	})
+	if err == nil {
+		rig.t.Fatal("the relaunch whose runtime refused it answered nil, want the refusal")
+	}
+	testwait.Returns(rig.t, "the architect's terminal failure to settle", machine.Wait)
+	failed := machine.Claim()
+	if failed.State != supervise.StateFailed || failed.Budgets.LaunchFailures == 0 ||
+		len(failed.LaunchFailureTimes) != 2 || failed.Session != before.Session || failed.SessionFile != before.SessionFile {
+		rig.t.Fatalf("the child's architect after the process died and its relaunch failed = %+v, want the launch budget spent and its session kept", failed)
+	}
+	if got := launchesSince(rig.rt, before.Token, calls); len(got) != 1 || got[0].Method != "Resume" {
+		rig.t.Fatalf("the architect's process death reached the runtime with %+v, want the one refused resume", got)
+	}
+	return before, len(rig.rt.Calls())
+}
+
+func drainChildArchitectRetry(rig *childArchitectRig, clock *childArchitectRetryClock, at time.Time) {
+	rig.t.Helper()
+	clock.advance(at.Sub(clock.Now()))
+	wallClock := rig.runner.now
+	rig.runner.now = clock.Now
+	defer func() { rig.runner.now = wallClock }()
+	if drained, _ := rig.runner.drain(rig.ctx, doorChild, record.LaneKinds(record.LaneLifecycle)); !drained {
+		rig.t.Fatalf("the child's lifecycle outbox could not drain at %s", at)
+	}
+	clock.run(func(timer *heldTimer) bool {
+		return timer.kind == supervise.TimerRelaunch && !timer.moment.After(at)
+	})
+	testwait.Returns(rig.t, "the architect's retry decisions to settle", rig.machine(doorChild, claim.RoleArchitect).Wait)
+}
+
+func wantNoChildArchitectLaunch(rig *childArchitectRig, token claim.Token, calls int) {
+	rig.t.Helper()
+	if got := launchesSince(rig.rt, token, calls); len(got) != 0 {
+		rig.t.Fatalf("before the failed launches aged out the runtime saw %+v, want no architect launch", got)
+	}
+}
+
+func wantChildArchitectResume(rig *childArchitectRig, before supervise.Claim, calls int) {
+	rig.t.Helper()
+	if got := launchesSince(rig.rt, before.Token, calls); len(got) != 1 || got[0].Method != "Resume" ||
+		got[0].Spec.ResumeSessionFile != before.SessionFile {
+		rig.t.Fatalf("after the retry became due the runtime saw %+v, want one automatic resume of %s", got, before.SessionFile)
+	}
+}
+
+func wantChildArchitectFailureNotice(rig *childArchitectRig) {
+	rig.t.Helper()
+	parent := rig.noticesTo(doorRoot)
+	var failures []record.Notice
+	for _, notice := range parent {
+		if notice.Kind == "worker-died" && notice.Role == claim.RoleArchitect {
+			failures = append(failures, notice)
+		}
+	}
+	if len(failures) != 1 {
+		rig.t.Errorf("the parent's architect received %d architect failure notices, want one for %s: %+v", len(failures), doorChild, parent)
+		return
+	}
+	notice := failures[0]
+	reason := strings.ToLower(notice.Reason)
+	if !strings.Contains(notice.Reason, doorChild) || notice.Failure == nil ||
+		!strings.Contains(notice.Failure.StartFailure, childRetryRefusal) || strings.Contains(reason, "phase start") {
+		rig.t.Errorf("the parent's notice = %+v with failure %+v, want the child's actual failure", notice, notice.Failure)
+	}
+	if child := rig.noticesTo(doorChild); holdsNotice(child, "worker-died", claim.RoleArchitect) {
+		rig.t.Errorf("the child's failed architect received its own failure notice: %+v", child)
+	}
+}
+
+type childArchitectCloseBoard struct {
+	*childArchitectBoard
+	close lateFailEvent
+}
+
+func (b childArchitectCloseBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	snapshot, err := b.childArchitectBoard.WorkflowSnapshot(ctx, key)
+	if err != nil || key != b.close.IssueKey {
+		return snapshot, err
+	}
+	snapshot.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{
+		Value: record.DoneStatus, IssueRevision: snapshot.Revision,
+		Changed: &dispatch.WorkflowPeopleSource{
+			EventID: b.close.ID, Sequence: b.close.Seq, Actor: b.close.Actor, At: b.close.CreatedAt,
+		},
+	}}
+	return snapshot, nil
+}
+
+func commitGrandchildClose(rig *childArchitectRig) []intake.IssueHint {
+	rig.t.Helper()
+	closed := lateFailVerifiedClose(doorGrandchild, doorChild, time.Now().UTC())
+	hints := rig.board.commit(intake.DispatchIssue{
+		Key: doorGrandchild, Parent: doorChild, Type: "issue.closed", Status: record.DoneStatus,
+		Title: doorGrandchild, ResolvedRepo: "acme/widgets", Rank: "W",
+		Seq: rig.board.revision(doorGrandchild) + 1, ActorSession: closed.Actor.ID, StatusChanged: true,
+	})
+	if len(hints) != 2 || hints[1].Issue != doorChild || hints[1].Kind != "child.status" {
+		rig.t.Fatalf("the grandchild's close produced %+v, want the close and the notification of its parent", hints)
+	}
+	hints[0].Lifecycle = false
+	closed.ID, closed.Seq = hints[0].Event, hints[0].Revision
+	closed.Payload["rank"], closed.Payload["resolved_repo"] = "W", "acme/widgets"
+	raw, err := json.Marshal(closed)
+	if err != nil {
+		rig.t.Fatalf("encode the verified close of %s: %v", doorGrandchild, err)
+	}
+	rig.board.mu.Lock()
+	events := rig.board.events[doorGrandchild]
+	events[len(events)-1] = raw
+	rig.board.mu.Unlock()
+	rig.queue.client = childArchitectCloseBoard{childArchitectBoard: rig.board, close: closed}
+	return hints
 }
 
 func TestFailedMergerNotifiesTheTasksOwnArchitect(t *testing.T) {

@@ -577,6 +577,9 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 			c.State, c.LaunchFailureTimes)
 	}
 	rig.drain()
+	if starts := rig.architectStarts(doorChild); starts != 1 {
+		t.Fatalf("the failure queued %d starts of the child's architect, want one retry", starts)
+	}
 
 	called := len(rig.rt.Calls())
 	rig.complete("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
@@ -585,16 +588,150 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 		t.Fatalf("the child after its planner's completion stands %s at generation %d, want implementing at generation %d", got.Phase, got.Generation, child.Generation)
 	}
 	if starts := rig.architectStarts(doorChild); starts != 1 {
-		t.Fatalf("the child's move into implementing queued %d starts of its failed architect, want the revive's one", starts)
+		t.Fatalf("the child's move into implementing left %d starts of its failed architect, want the retry already queued", starts)
 	}
 	rig.drain()
 
 	if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
-		t.Fatalf("the revive launched the child's architect %+v, want nothing: the re-admission it names reset the hour once, before the failures that fill it", launches)
+		t.Fatalf("the retry launched the child's architect %+v, want nothing while its two failed launches still fill the window", launches)
 	}
-	wantHeld(t, architect)
-	if c := architect.Claim(); len(c.LaunchFailureTimes) != 2 || !c.Readmissions.Took(supervise.Readmission{Issue: readmitted.Issue, Seq: readmitted.Seq}) {
-		t.Fatalf("the child's architect counts the failed launches %v and took the re-admissions %v, want the 2 since the move and %+v taken",
-			c.LaunchFailureTimes, c.Readmissions, *readmitted)
+	if c := architect.Claim(); c.State != supervise.StateFailed || c.Session != running.Session || len(c.LaunchFailureTimes) != 2 ||
+		!c.Readmissions.Took(supervise.Readmission{Issue: readmitted.Issue, Seq: readmitted.Seq}) {
+		t.Fatalf("the child's architect is %s on session %q, counts the failed launches %v and took the re-admissions %v, want failed on %q with the 2 failures since the move and %+v taken",
+			c.State, c.Session, c.LaunchFailureTimes, c.Readmissions, running.Session, *readmitted)
+	}
+}
+
+func TestAFailedChildArchitectHasOneRetryAcrossEarlierStarts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		retries bool
+		task    string
+	}{
+		{name: "the original row finishes"},
+		{name: "the original row backs off", retries: true},
+		{name: "the original row still owes its task", retries: true, task: "Check the child's open test cases."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION",
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Admitted, Status: "in_progress", Rank: "U", Generation: 1}
+			child := root
+			child.Key, child.Parent, child.Rank = "LEGION-2", new(root.Key), "V"
+			rig := newTodoMoveRig(t, root, child).onTheStore()
+			outboxTreeStore(t, rig.pool, child.Key)
+			planner := mustClaimToken(t, child.Key, claim.RolePlanner)
+			locator, err := rig.rt.Spawn(rig.ctx, runtime.SpawnSpec{
+				Claim: planner, Tree: child.Key, Issue: child.Key, Role: claim.RolePlanner, Generation: 1, TaskScope: true,
+			})
+			if err != nil {
+				t.Fatalf("launch the child task's planner: %v", err)
+			}
+			turn := time.Now().UTC().Truncate(time.Microsecond)
+			worker, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{
+				Token: planner, Project: "legion", Tree: child.Key, Issue: child.Key, Role: claim.RolePlanner,
+				State: supervise.StateWorking, Generation: 1, Session: "ses-child-planner", Locator: &locator, LastTurnStart: turn,
+			})
+			if err != nil {
+				t.Fatalf("record the planner working in its own tree: %v", err)
+			}
+			clock := &heldClock{at: time.Now().UTC().Add(10 * time.Second).Truncate(time.Microsecond)}
+			rig.runner.now, rig.sup.deps.Clock = clock.Now, clock
+			rig.sup.deps.Limits.LaunchFailures = 2
+			firstRefusal := clock.Now().Add(-2 * time.Minute)
+			due := firstRefusal.Add(time.Hour)
+			start := record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: child.Generation, Task: tc.task}
+			original := leasedOutboxRow(t, rig.pool, rig.records, mustOutboxRow(t, child.Key, start, time.Now().Add(-time.Minute)))
+			failed := supervise.Claim{Token: mustClaimToken(t, child.Key, claim.RoleArchitect), Project: "legion", Tree: root.Key,
+				Issue: child.Key, Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 2, LastStartRow: original.ID,
+				Failure: "the launcher refused the process", FailureCause: supervise.CauseLaunchRefused, FailedAt: clock.Now(),
+				Budgets: supervise.Budgets{LaunchFailures: 2}, LaunchFailureTimes: []time.Time{firstRefusal, firstRefusal.Add(time.Minute)}}
+			machine, _, err := createPinnedForTest(t, rig.sup, rig.ctx, failed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			factID := terminalEventID(failed, failed.State)
+			fact := intake.ClaimFailedOf(failed, rig.sup.deps.Limits)
+			applyFact(t, rig.pool, terminalSource, factID, fact, rig.engine)
+			var replacement int64
+			if err := rig.pool.QueryRow(rig.ctx, `select id from outbox where issue = $1 and kind = 'supervise'
+				and payload->>'op' = 'start' and (payload->>'retryFailedLaunch')::bigint = $2`,
+				child.Key, int64(failed.Generation)).Scan(&replacement); err != nil {
+				t.Fatalf("find the start for the failed launch: %v", err)
+			}
+			drain := func() {
+				t.Helper()
+				if drained, _ := rig.runner.drain(rig.ctx, child.Key, record.LaneKinds(record.LaneLifecycle)); !drained {
+					t.Fatal("the child's lifecycle lane did not drain")
+				}
+			}
+			drain()
+			if got := machine.Claim().Generation; got != failed.Generation {
+				t.Fatalf("the retry started generation %d while the original row was leased, want failed generation %d", got, failed.Generation)
+			}
+			if tc.retries {
+				err = rig.runner.retry(rig.ctx, original, errors.New("the launcher refused the process"))
+			} else {
+				err = rig.runner.finish(rig.ctx, original, nil)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			clock.advance(due.Sub(clock.Now()) - time.Millisecond)
+			drain()
+			if got := machine.Claim(); got.State != supervise.StateFailed || got.Generation != failed.Generation ||
+				len(launchesSince(rig.rt, failed.Token, 0)) != 0 {
+				t.Fatalf("the architect before its launch window expires = %+v, want the same failed launch and no process", got)
+			}
+			var nextAt time.Time
+			if err := rig.pool.QueryRow(rig.ctx, `select next_at from outbox where id = $1`, replacement).Scan(&nextAt); err != nil || !nextAt.Equal(due) {
+				t.Fatalf("the saved retry schedules row %d at %s before release, want %s: %v", replacement, nextAt, due, err)
+			}
+			clock.advance(due.Sub(clock.Now()))
+			drain()
+			got := machine.Claim()
+			if got.Generation != failed.Generation+1 || got.Locator == nil || got.State != supervise.StateLaunching {
+				t.Fatalf("the claim after the retry deadline = %+v, want a process in generation %d", got, failed.Generation+1)
+			}
+			if got.LastStartRow != replacement {
+				t.Fatalf("row %d launched the replacement; want only the retry row %d to launch it", got.LastStartRow, replacement)
+			}
+			applyFact(t, rig.pool, terminalSource, factID, fact, rig.engine)
+			// An earlier row may still need to deliver the work it carried.
+			var lastDue *time.Time
+			if err := rig.pool.QueryRow(rig.ctx, `select max(next_at) from outbox
+				where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, child.Key).Scan(&lastDue); err != nil {
+				t.Fatalf("read when the remaining start is due: %v", err)
+			}
+			if lastDue != nil {
+				clock.advance(max(0, lastDue.Sub(clock.Now())))
+				drain()
+			}
+			pending := machine.Claim().Pending
+			if tc.task != "" && (pending == nil || pending.Task != tc.task || pending.Generation != child.Generation) {
+				t.Fatalf("the recovered architect holds %+v, want the original task on workflow generation %d", pending, child.Generation)
+			}
+			if got := launchesSince(rig.rt, failed.Token, 0); len(got) != 1 || got[0].Method != "Spawn" {
+				t.Fatalf("the original start and its successor launched the architect %+v, want one spawn", got)
+			}
+			got = worker.Claim()
+			openTurn, open := got.OpenTurn()
+			if got.State != supervise.StateWorking || got.Locator == nil || got.Locator.Incarnation != locator.Incarnation ||
+				got.Generation != 1 || got.Session != "ses-child-planner" || !open || !openTurn.Equal(turn) {
+				t.Fatalf("the planner after its architect's retry = %+v, want the same session and process still in its turn", got)
+			}
+			for _, call := range rig.rt.CallsOf("Stop") {
+				if call.Locator.Claim == planner {
+					t.Fatalf("the architect's retry stopped the planner's process: %+v", call)
+				}
+			}
+			if got := launchesSince(rig.rt, planner, 1); len(got) != 0 {
+				t.Fatalf("the architect's retry relaunched the planner: %+v", got)
+			}
+			if left := startRowsOf(t, rig.pool, child.Key); len(left) != 0 {
+				t.Fatalf("start rows after the replacement = %v, want none", left)
+			}
+		})
 	}
 }

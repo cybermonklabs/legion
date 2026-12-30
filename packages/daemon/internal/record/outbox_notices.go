@@ -58,6 +58,15 @@ type Notice struct {
 	GiveUps          []NoticeGiveUp   `json:"giveUps,omitempty"`
 	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
 	HeldSince        *time.Time       `json:"heldSince,omitempty"`
+
+	ChildArchitectFailure *ChildArchitectFailure `json:"childArchitectFailure,omitempty"`
+}
+
+// ChildArchitectFailure identifies the failed launch and the issue run it served.
+type ChildArchitectFailure struct {
+	Generation     uint64      `json:"generation"`
+	Launch         uint64      `json:"launch"`
+	PreviousParent claim.Token `json:"previousParent,omitempty"`
 }
 
 type ClosedChildNoticeProof struct {
@@ -82,8 +91,9 @@ func (n Notice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Claim != "" && n.Kind != RefreshHeldNotice {
-		return fmt.Errorf("a %s notice names a claim; only a held refresh notice does", n.Kind)
+	if n.Claim != "" && n.Kind != RefreshHeldNotice &&
+		(n.Kind != "worker-died" || n.Role != claim.RoleArchitect || n.ChildArchitectFailure != nil) {
+		return fmt.Errorf("a %s notice can name a claim only for a held refresh or a named architect worker failure", n.Kind)
 	}
 	return nil
 }
@@ -344,6 +354,7 @@ func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 func (n Notice) Published(id int64) (Notice, string) {
 	n = n.WithPacingOf(Notice{})
+	n.ChildArchitectFailure = nil
 	if n.ResendOf == 0 {
 		return n, OutboxKey(id)
 	}

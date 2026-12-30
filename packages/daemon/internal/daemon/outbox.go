@@ -409,7 +409,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	}
 	var finished *finishedWith
 	if errors.As(err, &finished) {
-		if err := r.finish(ctx, row, &finished.successor); err != nil {
+		if err := r.finish(ctx, row, finished); err != nil {
 			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
@@ -484,7 +484,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 	return true
 }
 
-func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *record.OutboxRow) error {
+func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *finishedWith) error {
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -505,8 +505,12 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *re
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		if successor != nil {
-			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, *successor); err != nil {
+		if finished != nil && finished.freshID {
+			if err := r.records.Enqueue(ctx, tx, finished.successor); err != nil {
+				return err
+			}
+		} else if finished != nil {
+			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
 				return err
 			}
 		}
@@ -1287,10 +1291,11 @@ const closedOutcome = "closed"
 
 type finishedWith struct {
 	successor record.OutboxRow
+	freshID   bool
 }
 
 func (f *finishedWith) Error() string {
-	return fmt.Sprintf("the row's run is done, and its finish queues a %s row under its id", f.successor.Kind)
+	return fmt.Sprintf("the row's run is done, and its finish queues a %s row", f.successor.Kind)
 }
 
 func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
@@ -2121,6 +2126,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "opening", payload.GoalCheck.Opening)
 		return nil
 	}
+	if errors.Is(err, errChildArchitectFailureEnded) {
+		r.log.Info("outbox child architect failure notice finished without publishing", "row", row.ID, "issue", row.Issue)
+		return nil
+	}
 	var superseded changesSuperseded
 	if errors.As(err, &superseded) {
 		r.log.Info("outbox changes request finished without publishing: the person's approval followed it", "row", row.ID, "issue", row.Issue,
@@ -2137,6 +2146,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	architect, err := noticeArchitect(tree.project, tree.issues, issue, payload, r.ownerRuns(tree.coming))
 	if err != nil {
 		return fmt.Errorf("the architect of %s: %w", row.Issue, err)
+	}
+	if payload.ChildArchitectFailure != nil {
+		parent, _ := architect.IssueKey()
+		if architect == "" || !record.InWorkflow(tree.issues[parent]) || !r.ownerRuns(tree.coming)(architect) {
+			return wait.Routine(fmt.Errorf("%w: the child architect's failure waits for its current parent", errNoticeWaits))
+		}
 	}
 	var withheld *bool
 	if payload.CatchUp != nil {
@@ -2304,16 +2319,40 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		notice.Reason = payload.Reason
 	}
 	topic := notify.RoleTopicPrefix + string(architect)
+	var firstTopic string
+	if failure := payload.ChildArchitectFailure; failure != nil {
+		firstTopic = topic
+		if (row.FirstPublish != nil && row.FirstPublish.Topic != topic) ||
+			(failure.PreviousParent != "" && failure.PreviousParent != architect) {
+			fresh := *failure
+			fresh.PreviousParent = ""
+			payload.ChildArchitectFailure, payload.ResendOf = &fresh, 0
+			next, err := record.NewOutboxRow(row.Issue, payload, r.now())
+			if err != nil {
+				return err
+			}
+			return &finishedWith{successor: next, freshID: true}
+		}
+	}
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return r.noticeAnswered(ctx, row, payload, tree, architect, dedupeKey, notify.Published{}, err)
 	}
-	first, sent, err := r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}, notice, withholding)
+	first, sent, err := r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey, Topic: firstTopic}, notice, withholding)
 	if err != nil {
 		return err
 	}
 	dedupeKey = first.DedupeKey
-	if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {
+	if err := r.keepNoticePublication(ctx, row.Issue, dedupeKey, payload); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
+	}
+	if failure := payload.ChildArchitectFailure; failure != nil {
+		parent, _ := architect.IssueKey()
+		if err := r.recheckChildArchitectParent(ctx, row.Issue, parent, failure); err != nil {
+			if errors.Is(err, errChildArchitectFailureEnded) {
+				return nil
+			}
+			return err
+		}
 	}
 	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
 	if published == nil && payload.OwnerStep != nil {
@@ -2882,7 +2921,7 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 // or the controller's stop still refuses it when the row was written before the stop (spec R36).
 func startRetry(token claim.Token, payload record.SuperviseRequest, work supervise.StartWork, row int64) supervise.RequestRetry {
 	return supervise.RequestRetry{Claim: token, FreshSession: payload.FreshSession,
-		Readmission: readmissionOf(payload), Start: work, Row: row}
+		Readmission: readmissionOf(payload), Start: work, Row: row, FailedLaunch: payload.RetryFailedLaunch}
 }
 
 func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
@@ -3024,6 +3063,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
 		return err
+	}
+	if payload.RetryFailedLaunch != nil &&
+		(payload.Tree != issue.Tree || payload.Generation != issue.Generation || !record.WantsChildArchitect(issue)) {
+		return nil
 	}
 	var check *record.ProductionCheck
 	var whyLookEnded string
@@ -3235,12 +3278,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 			first := !found && childArchitectFirstStart(issue, payload)
-			root, waitsFor, err := r.startRoot(ctx, issue, first)
+			retry := payload.RetryFailedLaunch != nil
+			root, waitsFor, err := r.startRoot(ctx, issue, first || retry)
 			if err != nil {
 				return err
 			}
+			if retry && (root == nil || root.StoppedBy != "" || waitsFor == "" && record.Stopped(*root)) {
+				return nil
+			}
 			if waitsFor != "" {
-				return wait.Routine(wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor))
+				return wait.Routine(wait.Errorf("the start of %s's own architect waits for %s", issue.Key, waitsFor))
 			}
 			if root != nil && root.Lingers() {
 				r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
@@ -3270,7 +3317,32 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				payload = started
 			}
 		}
-		if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
+		establishedChildStart := found && payload.RetryFailedLaunch == nil && payload.Role == claim.RoleArchitect && payload.Claim == "" &&
+			payload.Readmission == nil && !payload.FreshSession && !payload.RuleResume &&
+			workflowStart(payload) && !claim.IsTreeRoot(issue.Key, issue.Tree) && machine.Claim().Tree == issue.Tree
+		if establishedChildStart {
+			if deferred, err := r.childStartAfterRetry(ctx, row.ID, issue, payload, machine.Claim()); deferred {
+				return err
+			}
+		}
+		recoverRetry := false
+		if payload.RetryFailedLaunch != nil {
+			if !found {
+				return nil
+			}
+			held := machine.Claim()
+			if held.Tree != issue.Tree {
+				return nil
+			}
+			if childArchitectRetryOwesProcess(held, row.ID, payload.Generation) {
+				if held.State != supervise.StateQueued || machine.WaitingWake() != nil {
+					return wait.Routine(wait.New("the child architect's retry has not recorded its process yet"))
+				}
+				recoverRetry = true
+			} else if retry, err := r.failedChildArchitectStart(held, *payload.RetryFailedLaunch); err != nil || !retry {
+				return err
+			}
+		} else if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
 			return err
 		}
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRun, machine, found, token)
@@ -3280,12 +3352,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
-		if err := r.stopElsewhere(ctx, issue); err != nil {
-			return err
-		}
-		if found && machine.Claim().Tree != issue.Tree {
-			if err := machine.Retree(ctx, issue.Tree); err != nil {
+		// A same-tree child architect and its native task workers have separate custody.
+		if payload.RetryFailedLaunch == nil {
+			if err := r.stopElsewhere(ctx, issue, establishedChildStart); err != nil {
 				return err
+			}
+			if found && machine.Claim().Tree != issue.Tree {
+				if err := machine.Retree(ctx, issue.Tree); err != nil {
+					return err
+				}
 			}
 		}
 		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
@@ -3380,8 +3455,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				task.Entry = 0
 			}
 		}
-		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
-			return fmt.Errorf("record the start of claim %s: %w", token, err)
+		if payload.RetryFailedLaunch == nil {
+			if err := machine.StartedBy(ctx, row.ID, task); err != nil {
+				return fmt.Errorf("record the start of claim %s: %w", token, err)
+			}
 		}
 		if kind := payload.WakeKind; !payload.RuleResume && (kind == pods.WakeRoleMessage || kind == pods.WakeAgentMessage || kind == pods.WakeFollowedTopic) {
 			mark, err := store.MarkClaimMessage(ctx, r.pool, token, row.CreatedAt.UTC())
@@ -3406,10 +3483,23 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		current := machine.Claim()
 		state := current.State
+		if establishedChildStart {
+			if deferred, err := r.childStartAfterRetry(ctx, row.ID, issue, payload, current); deferred {
+				return err
+			}
+		}
 		var brought error
 		releasedHold := false
-		switch state {
-		case supervise.StateQueued:
+		switch {
+		case recoverRetry:
+			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Unfinished: true, ChildRetryRow: row.ID}); err != nil {
+				brought = fmt.Errorf("resume the unfinished retry of %s: %w", token, err)
+			}
+		case payload.RetryFailedLaunch != nil:
+			if err := machine.Handle(ctx, startRetry(token, payload, work, row.ID)); err != nil {
+				brought = fmt.Errorf("retry claim %s: %w", token, err)
+			}
+		case state == supervise.StateQueued:
 			if current.Session != "" {
 				if err := r.provisionWorkspace(ctx, issue); err != nil {
 					return err
@@ -3422,7 +3512,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload)}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
-		case supervise.StateLaunching:
+		case state == supervise.StateLaunching:
 			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
 				break
 			}
@@ -3431,7 +3521,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			readmission := readmissionOf(payload)
 			releasedHold = !current.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
-		case supervise.StateFailed:
+		case state == supervise.StateFailed:
 			if payload.RuleResume {
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
@@ -3504,6 +3594,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("deliver to claim %s: %w", token, err)
 			}
 			gave = true
+		}
+		if payload.RetryFailedLaunch != nil && childArchitectRetryOwesProcess(held, row.ID, payload.Generation) {
+			return wait.Routine(wait.New("the child architect's retry has not recorded its process yet"))
 		}
 		if payload.OwedEffect != 0 && (gave || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
 			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect), r.coreTime()); err != nil {
@@ -3605,6 +3698,52 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	default:
 		return fmt.Errorf("outbox row %d has unknown supervise operation %q", row.ID, payload.Op)
 	}
+}
+
+func childArchitectRetryOwesProcess(held supervise.Claim, row int64, generation uint64) bool {
+	return (held.State == supervise.StateLaunching || held.State == supervise.StateQueued) && held.Locator == nil &&
+		held.NativeTaskStartBinding == "" && held.LastStartRow == row && held.Start.Generation == generation && !held.StopHolds()
+}
+
+// An ordinary start can still owe delivery when the architect's failure is recovered.
+func (r *outbox) childStartAfterRetry(ctx context.Context, row int64, issue record.Issue, start record.SuperviseRequest, held supervise.Claim) (bool, error) {
+	if held.Tree != issue.Tree {
+		return false, nil
+	}
+	recovering := held.State == supervise.StateFailed
+	if !recovering && held.LastStartRow > row && childArchitectRetryOwesProcess(held, held.LastStartRow, issue.Generation) {
+		queued, err := store.ReadOnly(ctx, r.pool, "read the child architect's newer retry", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return queuedChildArchitectRetry(ctx, tx, r.records, issue, held)
+		})
+		if err != nil {
+			return true, err
+		}
+		recovering = queued
+	}
+	if !recovering {
+		return false, nil
+	}
+	if !record.WantsChildArchitect(issue) || held.StopHolds() {
+		return true, r.owedRowDropped(ctx, issue.Key, start)
+	}
+	if start == (record.SuperviseRequest{Op: "start", Role: claim.RoleArchitect, Tree: issue.Tree,
+		Generation: start.Generation, NeedsSlot: start.NeedsSlot}) {
+		return true, nil
+	}
+	return true, wait.Routine(wait.New("the child architect's start waits for its failed claim to recover"))
+}
+
+func (r *outbox) failedChildArchitectStart(held supervise.Claim, launch uint64) (bool, error) {
+	if held.State != supervise.StateFailed || held.Generation != launch || held.StopHolds() {
+		return false, nil
+	}
+	if until, waits := supervise.LaunchRetryAt(&r.supervisor.deps, held); waits {
+		return false, wait.Routine(wait.Until(until, "the child architect's launch failures still fill its retry window"))
+	}
+	if held.Pending != nil && held.Pending.TaskLaunch != nil {
+		return false, wait.Routine(wait.Errorf("the child architect's retry waits for its ended task launch to settle"))
+	}
+	return true, nil
 }
 
 func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {
@@ -3711,12 +3850,12 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 	return payload.Task == ""
 }
 
-func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
+func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue, keepsTaskTree bool) error {
 	var running []string
 	var left []string
 	for _, machine := range r.claimsOfIssue(issue.Key) {
 		tree := machine.View().Claim.Tree
-		if tree == issue.Tree {
+		if tree == issue.Tree || keepsTaskTree && tree == issue.Key {
 			continue
 		}
 		still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{})
@@ -3888,12 +4027,12 @@ func (r *outbox) root(ctx context.Context, issue record.Issue) (*record.Issue, e
 	return root, nil
 }
 
-func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) (*record.Issue, string, error) {
+func (r *outbox) startRoot(ctx context.Context, issue record.Issue, waitForTree bool) (*record.Issue, string, error) {
 	var root *record.Issue
 	waitsFor := ""
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil || !first {
+		if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil || !waitForTree {
 			return err
 		}
 		waits := root.Lingers()

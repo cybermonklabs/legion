@@ -1,9 +1,13 @@
 package daemon
 
 import (
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -84,6 +88,76 @@ func TestAWakeAboutAnArchitectReachesTheArchitectAboveIt(t *testing.T) {
 			})
 			if want := mustClaimToken(t, tc.owner, claim.RoleArchitect); err != nil || got != want {
 				t.Fatalf("owner = %s, %v; want %s", got, err, want)
+			}
+		})
+	}
+}
+
+func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
+	t.Parallel()
+	const root, parent, otherParent, child = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4"
+	for _, tc := range []struct {
+		name          string
+		parentState   supervise.ClaimState
+		newParent     string
+		childRecovers bool
+		want          string
+		mayWait       bool
+	}{
+		{name: "the available parent", parentState: supervise.StateReady, want: parent},
+		{name: "the unavailable parent", parentState: supervise.StateFailed, want: parent, mayWait: true},
+		{name: "the new parent", parentState: supervise.StateReady, newParent: otherParent, want: otherParent},
+		{name: "the child recovered", parentState: supervise.StateReady, childRecovers: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			issue := func(key string, parent *string) record.Issue {
+				return record.Issue{Key: key, Tree: root, Parent: parent, Phase: phase.Admitted,
+					Generation: 1, Status: "in_progress", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "V"}
+			}
+			rig := newTodoMoveRig(t, issue(root, nil), issue(parent, new(root)), issue(otherParent, new(root)), issue(child, new(parent)))
+			architectClaimOn(t, rig.sup, root, supervise.StateReady, "ses_grandparent")
+			architectClaimOn(t, rig.sup, parent, tc.parentState, "ses_parent")
+			architectClaimOn(t, rig.sup, otherParent, supervise.StateReady, "ses_other_parent")
+			st := openOutboxStore(t, rig.pool)
+			rig.sup.store = st
+			failed := supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Role: claim.RoleArchitect,
+				Issue: child, Tree: root, Project: "legion", State: supervise.StateFailed, Generation: 7,
+				Failure: "the launch was repeatedly refused", FailureCause: supervise.CauseLaunchRefused, FailedAt: time.Now()}
+			if _, err := st.PutClaim(ctx, failed); err != nil {
+				t.Fatal(err)
+			}
+			applyFact(t, rig.pool, "supervise", terminalEventID(failed, failed.State),
+				intake.ClaimFailedOf(failed, rig.sup.deps.Limits), rig.engine)
+			if n := len(queuedNotices(t, rig.pool)); n != 1 {
+				t.Fatalf("the failed child queued %d notices, want one failure notice", n)
+			}
+			if tc.newParent != "" {
+				if _, err := rig.pool.Exec(ctx, `update issues set parent = $2 where key = $1`, child, tc.newParent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.childRecovers {
+				recovered := failed
+				recovered.State, recovered.Generation = supervise.StateReady, failed.Generation+1
+				recovered.Failure, recovered.FailureCause, recovered.FailedAt = "", "", time.Time{}
+				if _, err := st.PutClaim(ctx, recovered); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			publisher := &outboxPublisher{}
+			rig.runner.notices = publisher
+			if drained, _ := rig.runner.drain(ctx, child, record.LaneKinds(record.LaneBoard)); !drained {
+				t.Fatal("the child's notice lane did not drain")
+			}
+			var want []string
+			if tc.want != "" {
+				want = []string{architectTopic(t, tc.want)}
+			}
+			if got := publisher.topics(); !slices.Equal(got, want) && !(tc.mayWait && len(got) == 0) {
+				t.Fatalf("the failure notice was sent to %v, want %v", got, want)
 			}
 		})
 	}

@@ -195,6 +195,11 @@ func launchFailuresFullAt(times []time.Time, limit int, now time.Time) (time.Tim
 	return within[len(within)-limit].Add(launchFailureWindow), true
 }
 
+// LaunchRetryAt reports when the oldest launch still holding this claim's failure window expires.
+func LaunchRetryAt(deps *Deps, c Claim) (time.Time, bool) {
+	return launchFailuresFullAt(c.LaunchFailureTimes, deps.Limits.LaunchFailures, deps.Clock.Now())
+}
+
 func LaunchHeldForFailures(deps *Deps, c *Claim, charging bool) bool {
 	times, now := c.LaunchFailureTimes, deps.Clock.Now()
 	if charging {

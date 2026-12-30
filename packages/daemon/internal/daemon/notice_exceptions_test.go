@@ -715,6 +715,50 @@ func TestARoleLaneExceptionOnNATSQueuesTheNoticeAgain(t *testing.T) {
 	}
 }
 
+func TestARootArchitectFailureReceiptCanBeReheldForAWeek(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		days int
+		want int
+	}{
+		{days: 4, want: 1},
+		{days: 8, want: 0},
+	} {
+		t.Run(fmt.Sprintf("%d days after publication", tc.days), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
+				supervisor: sup, project: "legion", now: time.Now}
+
+			const root = "LEGION-1"
+			published := time.Now().Add(-time.Duration(tc.days) * 24 * time.Hour)
+			key := record.OutboxPublishKey(9, published)
+			if err := store.KeepPublishedNoticeKey(ctx, pool, key); err != nil {
+				t.Fatal(err)
+			}
+			tag, err := pool.Exec(ctx, `update processed_events set processed_at = $1
+				where source = 'outbox-notice-published' and event_id = $2`, published, key)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("age the root architect's receipt: %s, %v", tag, err)
+			}
+			sent := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect}
+			report := laneReport{"root-failure-receipt", "receipt_timeout", architectTopic(t, root),
+				noticeSummary(sent.Kind, root), sent, key, "ses_root"}
+			if err := runner.rehold(ctx, report.envelope(t)); err != nil {
+				t.Fatalf("re-hold the root's failure notice: %v", err)
+			}
+			got := noticesIn(t, pool, "outbox", root, sent.Kind)
+			if len(got) != tc.want || (tc.want != 0 && (got[0].Role != sent.Role || got[0].ResendOf != 9 || got[0].Resends != 1)) {
+				t.Fatalf("queued root failure notices = %+v, want %d copies of row 9", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestANoticeReachesAnArchitectThatTakesMinutesToRelaunch(t *testing.T) {
 	t.Parallel()
 	for _, relaunch := range []time.Duration{4 * time.Minute, 7 * time.Minute} {
