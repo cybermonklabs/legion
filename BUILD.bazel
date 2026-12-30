@@ -849,7 +849,6 @@ _RELEASE_WORKFLOW_DATA = [
         tags = ["block-network"],
         tools = [
             "bun",
-            "bun_checkout",
             "git",
             "jq",
             "pyyaml",

@@ -24,8 +24,7 @@ codex_dir="$isolated/$package_dir"
 
 # The pack-decision stamps version and repository.url in the codex
 # package.json (the pack root).  Stamp the remaining manifests the
-# publisher touches, mirroring release-claude-envoy-version.sh and
-# release-claude-envoy-manifest-repository.sh.
+# publisher touches.
 url=$("$isolated/.github/scripts/repo-paths.sh" repository_url)
 for host in "$claude_dir/.claude-plugin/plugin.json" \
             "$claude_dir/.omp-plugin/plugin.json" \
