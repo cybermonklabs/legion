@@ -159,9 +159,9 @@ func watchWait(q any, sql string) {
 
 type queuedLocks struct{ owners []Owner }
 
-func (l *queuedLocks) add(owner Owner) {
+func (l *queuedLocks) add(owners ...Owner) {
 	if watchedTurns.Load() != nil {
-		l.owners = append(l.owners, owner)
+		l.owners = append(l.owners, owners...)
 	}
 }
 

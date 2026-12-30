@@ -44,7 +44,7 @@ union all select w.n, case when a.issue_key is not null then 'issue' else 'artif
 // ItemOwners answers, for each search item of kinds and ids in order, the owner whose lock a write
 // of that item holds: an issue's own key, and for a window the issue, or else the document, that
 // holds its document, comment, message or ask. An item with no such owner answers the zero Owner.
-func ItemOwners(ctx context.Context, q store.OwnerLocker, kinds, ids []string) ([]store.Owner, error) {
+func ItemOwners(ctx context.Context, q store.Queryer, kinds, ids []string) ([]store.Owner, error) {
 	owners := make([]store.Owner, len(kinds))
 	windows := false
 	for i, kind := range kinds {
@@ -80,7 +80,7 @@ func ItemOwners(ctx context.Context, q store.OwnerLocker, kinds, ids []string) (
 // ItemOwners), and answers the indices of the items a write may touch: each item whose owner it took
 // and each item that has no owner. On a pool each try's lock ends with its statement, so there it
 // only reads which owners another writer holds.
-func TakeItemOwners(ctx context.Context, q store.OwnerLocker, kinds, ids []string) ([]int, error) {
+func TakeItemOwners(ctx context.Context, q store.Queryer, kinds, ids []string) ([]int, error) {
 	owners, err := ItemOwners(ctx, q, kinds, ids)
 	if err != nil {
 		return nil, err

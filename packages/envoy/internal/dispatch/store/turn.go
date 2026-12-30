@@ -431,19 +431,19 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 	if len(alone) > 0 && len(shared) > 0 {
 		statement, args = mixedOwnersStatement(alone, shared)
 	}
-	batch := &pgx.Batch{}
+	batch := &LockBatch{}
 	left, limited := w.left()
 	if limited {
 		if left <= 0 {
 			return errLineUnnamed
 		}
-		restore := QueueStatementTimeout(batch, left)
+		restore := QueueStatementTimeout(&batch.batch, left)
 		batch.Queue(statement, args...)
 		restore()
 	} else {
 		QueueLockWait(batch, "", statement, args...)
 	}
-	err := tx.SendBatch(ctx, batch).Close()
+	err := SendBatch(ctx, tx, batch)
 	switch {
 	case err == nil:
 		return nil
@@ -600,7 +600,7 @@ func HoldTurn(tx pgx.Tx) (release func()) {
 	return sync.OnceFunc(func() { turn.writer.queue.release(turn.writer.turn) })
 }
 
-func (t *turnTx) take(ctx context.Context, q OwnerLocker, locks []turnLock, mode turnMode, read *guardedRead) error {
+func (t *turnTx) take(ctx context.Context, q pgx.Tx, locks []turnLock, mode turnMode, read *guardedRead) error {
 	if t.busy {
 		return errTurnBusy
 	}
@@ -627,7 +627,7 @@ func (t *turnTx) tryKnown(ctx context.Context, tx pgx.Tx, wants []turnWant) erro
 	return nil
 }
 
-func (t *turnTx) tryAndRead(ctx context.Context, q OwnerLocker, locks []turnLock, mode turnMode, read *guardedRead) error {
+func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mode turnMode, read *guardedRead) error {
 	statement, args := turnTryStatement(locks, mode)
 	batch := &pgx.Batch{}
 	batch.Queue(statement, args...)

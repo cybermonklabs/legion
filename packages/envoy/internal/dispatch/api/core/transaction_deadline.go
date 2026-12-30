@@ -90,7 +90,7 @@ func (e *CommitUnknownError) Unwrap() error { return e.Err }
 
 func CommitMarkingUnknown(ctx context.Context, tx Committer) error {
 	err := tx.Commit(ctx)
-	if err == nil || store.CommitWasNotSent(err) {
+	if err == nil || store.CommitStoredNothing(err) {
 		return err
 	}
 	return &CommitUnknownError{Err: err}
