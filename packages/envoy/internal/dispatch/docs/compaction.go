@@ -123,9 +123,7 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 		}
 		defer p.giveUpUnlessOpen(pool, room)
 	}
-	if p.duringCompactionFold != nil {
-		p.duringCompactionFold(room)
-	}
+	p.persistenceSeams.onCompactionFold(room)
 	if folded.misread != nil {
 		p.recordUnfoldable(room, folded.point(), folded.misread)
 		return folded.unfoldable(), p.passRoomLock(ctx, pool, room, wait)
@@ -255,9 +253,7 @@ func (p *PgVersioned) mergeDeleted(state []byte, readBack *crdt.Doc) ([]byte, er
 	if err != nil {
 		return nil, fmt.Errorf("read the state: %w", err)
 	}
-	if p.duringHistoryMerge != nil {
-		readBack = p.duringHistoryMerge(readBack)
-	}
+	readBack = p.persistenceSeams.onHistoryMerge(readBack)
 	crdt.RunGC(readBack)
 	merged := crdt.EncodeStateAsUpdateV1(readBack, nil)
 	readBack.Destroy()

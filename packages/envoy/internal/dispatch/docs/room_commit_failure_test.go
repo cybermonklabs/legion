@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -148,12 +150,6 @@ func watchFailedCommits(t *testing.T, service *Service, room string) (failed <-c
 	return causes, release
 }
 
-func inFlightVersions(cursor *roomCursor) []int64 {
-	cursor.mu.Lock()
-	defer cursor.mu.Unlock()
-	return slices.Clone(cursor.inFlight)
-}
-
 func loadReservations(t *testing.T, service *Service, room string) (appended, reserved []int64) {
 	t.Helper()
 	value, ok := service.roomLoads.Load(room)
@@ -206,43 +202,6 @@ func requireNoFailedVersionHeld(t *testing.T, cursor *roomCursor, failedAt int64
 	}
 }
 
-func holdFirst(t *testing.T, room string) (hook func(name string), entered <-chan struct{}, release func()) {
-	t.Helper()
-	held, at := make(chan struct{}), make(chan struct{})
-	var once, closed sync.Once
-	release = func() { closed.Do(func() { close(held) }) }
-	testcleanup.Add(t, release)
-	hook = func(name string) {
-		first := false
-		if name == room {
-			once.Do(func() { first = true })
-		}
-		if !first {
-			return
-		}
-		close(at)
-		<-held
-	}
-	return hook, at, release
-}
-
-func holdFailedEviction(t *testing.T, service *Service, room string) (evicting <-chan struct{}, release func()) {
-	t.Helper()
-	service.beforeFailedEviction, evicting, release = holdFirst(t, room)
-	return evicting, release
-}
-
-func watchRoomFailed(t *testing.T, service *Service, room string) func() bool {
-	t.Helper()
-	var evicted atomic.Bool
-	service.beforeFailedEviction = func(name string) {
-		if name == room {
-			evicted.Store(true)
-		}
-	}
-	return func() bool { return service.roomFailure(room) != nil || evicted.Load() }
-}
-
 func holdAppendRelease(t *testing.T, service *Service, room string) (gaveBack <-chan struct{}, release func()) {
 	t.Helper()
 	appends, ok := service.persistence.(*PgVersioned)
@@ -251,12 +210,6 @@ func holdAppendRelease(t *testing.T, service *Service, room string) (gaveBack <-
 	}
 	appends.afterAppendRelease, gaveBack, release = holdFirst(t, room)
 	return gaveBack, release
-}
-
-func holdFailedSettlement(t *testing.T, service *Service, room string) (failing <-chan struct{}, release func()) {
-	t.Helper()
-	service.afterSettleCommitFailed, failing, release = holdFirst(t, room)
-	return failing, release
 }
 
 func requireCommitFailed(t *testing.T, what string, failed <-chan error) {
