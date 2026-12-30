@@ -184,7 +184,7 @@ func TestAGreenStagingInFlightAcrossARestartLandsOnTheStoredWindowViews(t *testi
 			t.Fatal(err)
 		}
 		if _, err := r.p.Exec(ctx, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
-			values ($1, $2, 'alice', $2, 'APPROVED', $3, now(), true)`, stagingRepo, m.Number, m.Head); err != nil {
+			values ($1, $2, 'alice', $4, 'APPROVED', $3, now(), true)`, stagingRepo, m.Number, m.Head, int64(m.Number)); err != nil {
 			t.Fatalf("store alice's approval of #%d at %s: %v", m.Number, m.Head, err)
 		}
 		payload, err := json.Marshal(map[string]any{"kind": "pr", "action": "synchronize", "repo": stagingRepo, "number": fmt.Sprint(m.Number),

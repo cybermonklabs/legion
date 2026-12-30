@@ -591,11 +591,13 @@ func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecks(t *testing.T
 }
 
 // TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeads: c1 is read at #70 of
-// acme/widgets and #9 of acme/infra, where Dispatch's CI record holds a pass of go-checks at each.
-// The version of acme/widgets's map its head row names gives merge-window an App, which Parse
-// refuses, so that repository's map fails alone (cichecks.RepositoryErrors): c1 is unread for
-// read_failed at #70, and passes at #9, whose repository's map is read as before. Mutant: ReadHeads
-// fails the whole read on that version (#9 reads read_failed too; fails).
+// acme/widgets, where Dispatch's CI record holds a failure of go-checks, and #9 of acme/infra,
+// where it holds a pass. The version of acme/widgets's map its head row names gives merge-window an
+// App, which Parse refuses, so that repository's map fails alone (cichecks.RepositoryErrors): c1 is
+// unread for read_failed at #70, and passes at #9, whose repository's map is read as before. The
+// read orders #70 before #9. Mutants: ReadHeads fails the whole read on that version (#9 reads
+// read_failed too; fails); the record read asks for #70 too, so #9 is given #70's record (#9 reads
+// the failure; fails).
 func TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeads(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
@@ -604,7 +606,7 @@ func TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeads(t *testing
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	apitest.WriteHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	apitest.WriteHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
-	github.Deliver(t, "acme/widgets", ciEachHeadH1, apitest.CompletedRun(95, "go-checks", "success"))
+	github.Deliver(t, "acme/widgets", ciEachHeadH1, apitest.CompletedRun(95, "go-checks", "failure"))
 	github.Deliver(t, "acme/infra", ciEachHeadH3, apitest.CompletedRun(96, "go-checks", "success"))
 	storeSelfPostedCIChecksMap(t, database)
 
