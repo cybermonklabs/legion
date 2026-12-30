@@ -2,33 +2,24 @@ package api
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"net/http"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const limitedRunEnding = 5 * time.Second
 
-func (s *server) outlivingFor(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
-	return runlimit.OutlivingFor(ctx, s.clock(), bound)
-}
-
-func detachedFrom(ctx context.Context) (context.Context, context.CancelFunc) {
-	return runlimit.Outliving(accesslog.Detached(ctx))
-}
-
-func (route apiRoute) streamsEvents() bool {
+func streamsEvents(route core.ApiRoute) bool {
 	return slices.Contains(route.Shape.OpaqueContentTypes, "text/event-stream")
 }
 
-func (s *server) limitRun(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.streamsEvents() {
+func (s *server) limitRun(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if streamsEvents(route) {
 		return handler
 	}
 	return s.limitRequest(handler)
@@ -40,13 +31,13 @@ func (s *server) limitRequest(handler http.HandlerFunc) http.HandlerFunc {
 			handler(w, r)
 			return
 		}
-		limits := cmp.Or[clock.Clock](s.deps.RunLimitClock, clock.Real())
+		limits := cmp.Or[clock.Clock](s.Deps.RunLimitClock, clock.Real())
 		limit := runlimit.Limit{Clock: limits, Until: limits.Now().Add(s.keyedRunLimit())}
 		connection := http.NewResponseController(w)
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			s.limitConnection(connection.SetWriteDeadline, limit.Until)
 		} else {
-			s.limitConnection(connection.SetWriteDeadline, limit.Until.Add(keyedBookkeeping))
+			s.limitConnection(connection.SetWriteDeadline, limit.Until.Add(core.KeyedBookkeeping))
 			if r.Body != nil && r.Body != http.NoBody {
 				s.limitConnection(connection.SetReadDeadline, limit.Until)
 			}
@@ -59,6 +50,6 @@ func (s *server) limitRequest(handler http.HandlerFunc) http.HandlerFunc {
 
 func (s *server) limitConnection(set func(time.Time) error, until time.Time) {
 	if err := set(until); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		s.log().Warn("dispatch: a request could not set its connection's deadline", "error", err)
+		s.Log().Warn("dispatch: a request could not set its connection's deadline", "error", err)
 	}
 }
