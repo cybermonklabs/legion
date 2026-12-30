@@ -68,7 +68,7 @@ func parseFromDir(t *testing.T, dir string, env map[string]string, text string) 
 // 9999. For each chart output, natslayout.PrepareConf takes it with the check's allowance, and
 // nats-server reads what PrepareConf returns, from an empty directory with the pod's variables set
 // to other values, as it reads the chart's nats.conf beside its auth.conf with those variables set
-// to the allowance's literals.
+// to the allowance's literals. An auth.conf with accounts names itself, by the ConfigMap that holds it.
 //
 //nolint:paralleltest // parseFromDir's t.Chdir and t.Setenv change the test binary's directory and environment.
 func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
@@ -109,6 +109,8 @@ func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
 		t.Run(variant.name, func(t *testing.T) {
 			r := renderClusteredHubArgs(t, keys, variant.args())
 			require.NoError(t, closedLimitCheck(t, r.release, r.one(t, "ConfigMap", r.release+"-config")), "nats.conf:\n%s\nauth.conf:\n%s", r.natsConf, r.authConf)
+			entry, _ := natslayout.FileEntryOf([]byte(r.authConf))
+			require.Equal(t, strings.Contains(r.authConf, "accounts {\n"), strings.HasPrefix(entry, r.release+"-config "), "%q", entry)
 
 			values := chartValues(t, runClusteredHub(t, variant.args()))
 			values["config"].(map[string]any)["merge"].(map[string]any)["max_closed_clients"] = 9999

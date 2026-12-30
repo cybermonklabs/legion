@@ -445,6 +445,8 @@ The three share one module, which pins their dependency versions, and one image;
   The declared-graph digest reads rendered configuration through it with nothing allowed.
   It leaves out the declaration's closed per-stack crossing kinds, and also users, default permissions, the authorization block, `no_auth_user`, the ping settings and the server tags, so an equal digest does not show that grants are equal.
   `infra/core`'s closed-limit check reads generated hub configuration through it with the chart's `auth.conf` include and its three route and server-name variables allowed.
+  It also writes and reads the entry `envoy-file`, by which a hub's `auth.conf` names itself: the name of its ConfigMap and the hash of the file without the entry, in `server_metadata`, which every server reports.
+  The servers of one hub have configurations that differ around that file, so nats-server's own digest of its configuration cannot name it.
 
 - `natslayout/reviewed` holds the reviewed data that judges a declaration: the placements, the family table and its classification, the closed lists and the fixture writer grants.
   It is written apart from the code it judges and imports nothing of `natslayout`, so a change to that code cannot move the expectation with it.
@@ -454,6 +456,12 @@ The three share one module, which pins their dependency versions, and one image;
   At the containment step it judges `reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
+  It reads the accounts alone for `natsproof`, with what each server said of itself before its first answer and after its last.
+
+- `natsproof` compares the accounts that every server of a hub runs with those of the hub's file, and writes the proof of a full match.
+  It loads the file with nats-server's own code, in a server of its process that nothing can reach, so the entries that a server adds, its default values and its sums of weights are on both sides and stand in no list here.
+  `natslayout` and the grant packages may not link nats-server, so the comparison stands apart from them.
+  Its caller gives it a reader of the servers, a reader of the file and the access to the ConfigMap of the proof, so it finds no cluster by itself.
 
 - `natslevel` names the login levels of a clustered hub and holds their records, one file for each level above 0: a list of subjects, with the grants that are exempt from each.
   No client that signs in at that level can publish on a subject of the list, except one with an exempt grant.
@@ -688,6 +696,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It asks for a queue that no level uses too: only a hub without a level accepts that one, and there the service answers at level 0.
   Such a hub gives a sign-in request to each queue that stands, so the service leaves every other queue before it says that it is ready.
   Silence is no refusal, so a hub that is down stops no rollout for longer than 10 seconds.
+
+- A proof of a hub's accounts stands only where the last comparison of every server with the hub's file passed.
+  A server can lag behind the file, and nats-server drops an error that it meets while it takes accounts in at a reload, so neither the file nor a server's word for it is enough.
+  `natsproof` removes the proof before it reads anything, because an old file can come back after one that a server never took, and its hash with it.
+  The same write puts a random value of the run beside the proof: Kubernetes keeps an object's version where a write changes nothing, and an older run could else write its proof after a newer one had failed.
+  No answer of a server shows an export's `response_threshold`, the `leafnodes` block or who may sign in, so for these only the server's `envoy-file` speaks.
+  A file with any other setting that no answer shows is refused, not passed over.
 
 - A level's record on `main` never changes, because a hub that runs the level relies on what the record says.
   A test compares each record with the pull request's base (`natslevel/records_base_test.go`).

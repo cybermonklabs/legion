@@ -1951,6 +1951,31 @@ Without `heldRender` the hub writes the release render: no marker line, and ever
 It refuses a user whose kind it does not know, naming `heldRender` and the user, since it cannot tell whether that user has a stop path; every user the hub builds carries its kind.
 With a layout step, the verifier judges the held grants.
 
+### The file that each server runs
+
+A clustered hub's `auth.conf` names itself where it has a login level or a layout step.
+Its `server_metadata` line then holds the entry `envoy-file`: the name of the ConfigMap that holds the file, and the SHA-256 of the file without the entry.
+Each server reports the entry at `/varz`, as `metadata."envoy-file"`, and in its answers to the system account.
+So a server that has not taken the file of now names another one.
+The entry changes with every change of the file and rolls no pod.
+A program that changes the text of the file writes the entry anew with `natslayout.RenewFileEntry`, which keeps the name.
+
+**Before the component writes the entry on a stack,** run a release that knows it everywhere the hub's file is read: `barrier-read`, `step-read` and the legacy-subjects gate.
+An older release refuses a file with the entry.
+
+**To show that every server runs the accounts of the file,** a program calls `natsproof.Compare`, or `natsproof.Prove` to keep the result.
+`Prove` keeps it in the ConfigMap `envoy-deny-proofs`, under the key `layout`: the digest of the file's accounts.
+The key stands only while the last comparison passed.
+A refusal names each server, each account and the kind of what differs:
+
+- A server that names another file until the caller's time ends has not taken the file.
+  Read its log for the refused reload.
+- A server that names the file and runs other accounts met an error while it took them in.
+  Restart it.
+  nats-server also keeps the top-level `mappings` of a file on the server when the next file has no such block.
+- The comparison refuses a file with a setting that no server reports, such as a limit of an account.
+  An export's `response_threshold`, the `leafnodes` block and the users are left out of it: for these, only the entry `envoy-file` speaks.
+
 ### The login level
 
 `loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this

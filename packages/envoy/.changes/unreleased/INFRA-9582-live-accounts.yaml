@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The auth.conf of a `gcp.ClusteredNatsHub` with a login level or an account layout step names itself:
+  `server_metadata` holds the entry `envoy-file`, with the name of the hub's ConfigMap and the hash of
+  the file, and every server reports it. A file with neither is unchanged. The entry reloads the
+  servers once and rolls no pod. **Update every reader of the hub's file first:** `envoy-infra
+  barrier-read`, `envoy-infra step-read` and the legacy-subjects gate of an older release refuse a file
+  with the entry.
+  `natsproof.Compare` shows that every server of a hub runs exactly the accounts, crossings and
+  mappings of the hub's file, and `natsproof.Prove` keeps the result in the ConfigMap
+  `envoy-deny-proofs`. `natscensus.ReadAccounts` reads the servers for it.
+  `natslayout.WithFileEntry`, `RenewFileEntry` and `FileEntryOf` write and read the entry.
+time: 2026-12-30T00:20:00Z
+custom:
+    Issue: INFRA-9582

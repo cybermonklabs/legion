@@ -49,6 +49,11 @@ func TestLoginLevelClusteredHubRendersCoresText(t *testing.T) {
 				LoginLevel: level,
 			}.Render([]string{strings.TrimPrefix(header, "# ")})
 			require.NoError(t, err)
+			if level != nil {
+				named, err := natslayout.WithFileEntry(hub.Name+"-config", []byte(want))
+				require.NoError(t, err)
+				want = string(named)
+			}
 			require.Equal(t, want, hub.AuthConf)
 		})
 	}
@@ -73,6 +78,13 @@ func TestLoginLevelClusteredHubReachesEachRender(t *testing.T) {
 						require.Equal(t, level != nil, set)
 						if set {
 							require.Equal(t, *level, got)
+						}
+						entry, err := natslayout.FileEntryOf([]byte(hub.AuthConf))
+						if level == nil && step == natslayout.StepNone {
+							require.NotContains(t, hub.AuthConf, natslayout.FileEntryKey)
+						} else {
+							require.NoError(t, err)
+							require.True(t, strings.HasPrefix(entry, hub.Name+"-config "), "%s", entry)
 						}
 						texts = append(texts, hub.AuthConf)
 					}
