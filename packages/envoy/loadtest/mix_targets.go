@@ -54,7 +54,7 @@ const (
 			where artifact_id = a.id and ` + docs.CurrentReviewAuthoritySQL + ` order by ` + docs.ReviewOrder + ` limit 1) newest
 		where newest.kind = '` + docs.ReviewKindPerson + `' and newest.state = 'approved' and newest.version = ` + mixNewestNumber + `)`
 	mixOpenApprovalAsk = `exists (select 1 from (select a.id::text as artifact) document, public.asks a
-		where a.kind = 'approval' and a.state = 'open' and ` + docs.ApprovalDocumentsJSONPath + ` ? document.artifact)`
+		where a.kind = 'approval' and a.state = 'open' and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ? document.artifact)`
 )
 
 var (
