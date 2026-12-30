@@ -9,10 +9,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -55,28 +53,24 @@ func (r *durableReceiver) overdue(take *durableTake, reason string) {
 	}
 }
 
-func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, info *nats.ConsumerInfo) (name, subject string, err error) {
+func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, info *nats.ConsumerInfo) (string, error) {
 	if info.PushBound {
-		return info.Name, info.Config.DeliverSubject, nil
+		return info.Config.DeliverSubject, nil
 	}
-	foreign, err := anotherBuildsDurable(r.client, r.consumer, info)
-	if err != nil {
-		return "", "", fmt.Errorf("%w: %w", errListenerDurableRefused, err)
-	}
-	if !foreign {
-		return info.Name, info.Config.DeliverSubject, nil
+	if !anotherBuildsDurable(info) {
+		return info.Config.DeliverSubject, nil
 	}
 	if !take.refused.IsZero() && time.Since(take.refused) >= r.timing.moveRetry {
 		corrected, err := r.prepare(ctx, durableReceivable, nil)
 		if err != nil {
-			return "", "", err
+			return "", err
 		}
 		if corrected.PushBound {
 			take.bound()
-			return "", "", nil
+			return "", nil
 		}
 		r.logger.Warn(durableUnmovedLine, slog.String("consumer", r.consumer), slog.String("deliver_subject", corrected.Config.DeliverSubject))
-		return corrected.Name, corrected.Config.DeliverSubject, nil
+		return corrected.Config.DeliverSubject, nil
 	}
 	if info.NumAckPending > 0 {
 		now := time.Now()
@@ -87,32 +81,25 @@ func (r *durableReceiver) takeSubject(ctx context.Context, take *durableTake, in
 		}
 		if left := listenerConsumerAckWait() - now.Sub(take.outstanding); left > 0 {
 			r.overdue(take, "another build's messages are outstanding on the durable")
-			return "", "", clock.Real().Sleep(ctx, min(r.timing.durablePoll, left))
+			return "", clock.Real().Sleep(ctx, min(r.timing.durablePoll, left))
 		}
 	}
-	return info.Name, r.client.Connection().NewInbox(), nil
+	return r.client.Connection().NewInbox(), nil
 }
 
-func (r *durableReceiver) claimDurable(ctx context.Context, name, subject string) error {
+func (r *durableReceiver) claimDurable(ctx context.Context, subject string) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	info, err := r.durableNow(ctx)
 	if err != nil {
 		return err
 	}
-	if info.Name != name {
-		return &durableClaimHeld{subject: info.Config.DeliverSubject, unbound: !info.PushBound}
-	}
 	if info.Config.DeliverSubject != subject {
 		if info, err = r.moveDurable(ctx, info, subject); err != nil {
 			return err
 		}
 	}
-	foreign, err := anotherBuildsDurable(r.client, r.consumer, info)
-	if err != nil {
-		return err
-	}
-	if foreign || info.Name != name || info.Config.DeliverSubject != subject {
+	if anotherBuildsDurable(info) || info.Config.DeliverSubject != subject {
 		return &durableClaimHeld{subject: info.Config.DeliverSubject, unbound: !info.PushBound}
 	}
 	return nil
@@ -130,7 +117,7 @@ func (r *durableReceiver) durableNow(ctx context.Context) (*nats.ConsumerInfo, e
 }
 
 func (r *durableReceiver) moveDurable(ctx context.Context, info *nats.ConsumerInfo, subject string) (*nats.ConsumerInfo, error) {
-	moved, err := moveListenerDurable(ctx, r.client, r.consumer, info, subject)
+	moved, err := moveListenerDurable(ctx, r.client, info, subject)
 	if err != nil || moved.Config.DeliverSubject != subject {
 		read, readErr := r.durableNow(ctx)
 		if readErr != nil {
@@ -149,23 +136,7 @@ func (r *durableReceiver) moveDurable(ctx context.Context, info *nats.ConsumerIn
 	return moved, nil
 }
 
-func moveListenerDurable(ctx context.Context, client *bus.Client, consumer string, info *nats.ConsumerInfo, subject string) (*nats.ConsumerInfo, error) {
-	if err := client.MarkerUnread(); err != nil {
-		return nil, err
-	}
-	if client.ConsumerNames() == consumernames.ModeFresh {
-		own, _, err := freshDurableUnderPolicy(client, consumer, info)
-		if err != nil {
-			return nil, err
-		}
-		own.DeliverSubject = subject
-		if err := client.UpdateConsumer(ctx, own); err != nil {
-			return nil, err
-		}
-		moved, err := client.JS().ConsumerInfo(bus.Stream, info.Name, nats.Context(ctx))
-		eventline.APIError("moveListenerDurable", "CONSUMER.INFO", err)
-		return moved, err
-	}
+func moveListenerDurable(ctx context.Context, client *bus.Client, info *nats.ConsumerInfo, subject string) (*nats.ConsumerInfo, error) {
 	own := info.Config
 	applyListenerConsumerPolicy(&own)
 	own.DeliverSubject = subject
@@ -175,38 +146,17 @@ func moveListenerDurable(ctx context.Context, client *bus.Client, consumer strin
 }
 
 func durableRefusalCode(err error) (nats.ErrorCode, bool) {
-	var legacy *nats.APIError
-	if errors.As(err, &legacy) {
-		return legacy.ErrorCode, true
-	}
-	var current *jetstream.APIError
-	if errors.As(err, &current) {
-		return nats.ErrorCode(current.ErrorCode), true
+	var answered *nats.APIError
+	if errors.As(err, &answered) {
+		return answered.ErrorCode, true
 	}
 	return 0, false
 }
 
-func anotherBuildsDurable(client *bus.Client, consumer string, info *nats.ConsumerInfo) (bool, error) {
-	if client.ConsumerNames() == consumernames.ModeFresh {
-		_, foreign, err := freshDurableUnderPolicy(client, consumer, info)
-		return foreign, err
-	}
+func anotherBuildsDurable(info *nats.ConsumerInfo) bool {
 	own := info.Config
 	applyListenerConsumerPolicy(&own)
-	return !reflect.DeepEqual(own, info.Config), nil
-}
-
-func freshDurableUnderPolicy(client *bus.Client, consumer string, info *nats.ConsumerInfo) (jetstream.ConsumerConfig, bool, error) {
-	current, err := jetstreamConfig(info.Config)
-	if err != nil {
-		return jetstream.ConsumerConfig{}, false, err
-	}
-	create, err := jetstreamConfig(durableCreateConfig(client, info.Config.Durable, consumer))
-	if err != nil {
-		return jetstream.ConsumerConfig{}, false, err
-	}
-	own, foreign := bus.CorrectedConfig(current, create)
-	return own, foreign, nil
+	return !reflect.DeepEqual(own, info.Config)
 }
 
 func receiveReconnects(ctx context.Context, conn *nats.Conn) (uint64, error) {
@@ -222,18 +172,17 @@ func (r *durableReceiver) judged(t *receiveTerm, conn *nats.Conn, reconnects uin
 	return t.judgedOn == conn && t.judgedReconnects == reconnects
 }
 
-func (r *durableReceiver) keepsDurable(t *receiveTerm, conn *nats.Conn, reconnects uint64, info *nats.ConsumerInfo) (bool, error) {
+func (r *durableReceiver) keepsDurable(t *receiveTerm, conn *nats.Conn, reconnects uint64, info *nats.ConsumerInfo) bool {
 	r.mu.Lock()
 	own := info.Config.DeliverSubject == t.subject
 	r.mu.Unlock()
 	switch {
 	case info.PushBound && !own:
-		return false, nil
+		return false
 	case info.PushBound && r.judged(t, conn, reconnects):
-		return true, nil
+		return true
 	}
-	foreign, err := anotherBuildsDurable(r.client, r.consumer, info)
-	return !foreign, err
+	return !anotherBuildsDurable(info)
 }
 
 func (r *durableReceiver) judgeReconnect(ctx context.Context, t *receiveTerm, conn *nats.Conn) error {
@@ -248,10 +197,6 @@ func (r *durableReceiver) judgeReconnect(ctx context.Context, t *receiveTerm, co
 	if err != nil {
 		return err
 	}
-	foreign, err := anotherBuildsDurable(r.client, r.consumer, info)
-	if err != nil {
-		return err
-	}
 	after, err := receiveReconnects(ctx, conn)
 	if err != nil {
 		return err
@@ -261,7 +206,7 @@ func (r *durableReceiver) judgeReconnect(ctx context.Context, t *receiveTerm, co
 	}
 	r.mu.Lock()
 	current := r.term == t && t.conn == conn
-	keep := !foreign && info.Config.DeliverSubject == t.subject
+	keep := !anotherBuildsDurable(info) && info.Config.DeliverSubject == t.subject
 	if current && keep {
 		t.judgedOn, t.judgedReconnects = conn, reconnects
 	}
@@ -305,7 +250,7 @@ func (r *durableReceiver) correctReceived(ctx context.Context, t *receiveTerm, c
 }
 
 func (r *durableReceiver) correctJudged(ctx context.Context, t *receiveTerm, conn *nats.Conn, before uint64, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
-	corrected, err := correctListenerDurable(ctx, r.client, r.consumer, info)
+	corrected, err := correctListenerDurable(ctx, r.client, info)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -322,7 +267,7 @@ func (r *durableReceiver) correctJudged(ctx context.Context, t *receiveTerm, con
 
 func durableUpdateRefused(err error) bool {
 	_, answered := durableRefusalCode(err)
-	return answered || errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, nats.ErrPermissionViolation) || errors.Is(err, bus.ErrMarkerUnread)
+	return answered || errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, nats.ErrPermissionViolation)
 }
 
 func (r *durableReceiver) leaveDurable(t *receiveTerm) {

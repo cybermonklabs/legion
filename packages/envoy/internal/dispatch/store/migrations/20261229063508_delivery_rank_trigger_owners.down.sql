@@ -1,5 +1,6 @@
 -- Run by hand. The writes that fire these triggers then need the right of their login on each table that the functions
--- read and write, and pass over the projects that it does not see.
+-- read and write, and pass over the projects that it does not see. The six stay closed to PUBLIC,
+-- as 20261229060000 left them, so that nobody binds one to a table of its own before this migration runs again.
 alter function public.delivery_rank_issue_revision() security invoker;
 alter function public.delivery_rank_issue_revision() reset search_path;
 alter function public.delivery_rank_link_revision() security invoker;

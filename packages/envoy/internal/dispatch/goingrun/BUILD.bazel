@@ -25,6 +25,7 @@ go_test(
     name = "goingrun_test",
     srcs = [
         "goingrun_test.go",
+        "grant_owner_rule_test.go",
         "lock_waits_test.go",
         "shape_sources_test.go",
     ],

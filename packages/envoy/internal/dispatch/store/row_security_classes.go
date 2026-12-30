@@ -1112,6 +1112,7 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_receipt_uncovered":               {Class: RowSecurityServer, View: true},
 	"ci_repair_needs":                    {Class: RowSecurityOwned, View: true},
 	"document_block_history":             {Class: RowSecurityOwned, View: true},
+	"document_block_text_store":          {Class: RowSecurityOwned, View: true},
 	"graph_edges":                        {Class: RowSecurityLink, View: true},
 	"merge_window_current_file_lists":    {Class: RowSecurityLink, View: true},
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},

@@ -552,6 +552,16 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/artifacts/_test/room-faults"],
+      ["PUT", "/api/v2/_test/artifacts/room-faults"],
+    ]),
+    fields: exclusions([
+      "drop_legacy.[] drop_received.[] drop_sent.[] hold.[]",
+      "test-only control input",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/artifacts/{id}/_test/delete-mark"],
       ["POST", "/api/v2/_test/artifacts/{id}/delete-mark"],
     ]),

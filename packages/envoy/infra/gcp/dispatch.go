@@ -2273,7 +2273,7 @@ func newDispatchDrain(args *DispatchArgs) (preStop, grace int, err error) {
 		preStop = *args.PreStopSeconds
 		switch {
 		case preStop < 1:
-			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d is below 1: envoy-dispatch keeps answering for this wait while its pod's removal from routing reaches every proxy, and with none a request still sent there finds the server gone; leave it unset for %d", preStop, defaultDispatchPreStopSeconds)
+			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d is below 1: envoy-dispatch keeps answering for this wait while its pod's removal from routing reaches every proxy, and with none a request still sent there gets 503 NOT_READY, or no answer once the server has exited; leave it unset for %d", preStop, defaultDispatchPreStopSeconds)
 		case preStop > math.MaxInt-dispatchStopGraceSeconds:
 			return 0, 0, core.InputErrorf("preStopSeconds", "preStopSeconds %d overflows a count of seconds once the %d seconds envoy-dispatch's shutdown takes are added to it, so no grace period could hold it; leave it unset for %d", preStop, dispatchStopGraceSeconds, defaultDispatchPreStopSeconds)
 		}
