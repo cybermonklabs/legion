@@ -220,6 +220,8 @@ func TestAHoldersOwnProjectAndOwnerCountBesideItsStoredRow(t *testing.T) {
 	t.Parallel()
 	w := newAgentWorld(t, func(*agentWorld) {})
 	apitest.SeedExec(t, w.Rig.Database, "an agent with its own row alone", `insert into agent_sessions (id, project_key) values ($1, $2)`, ownRowOnly, apitest.SightHidden)
+	w.placeApart(t, storedApart, apitest.SightHidden, apitest.SightSeen)
+	w.placeApart(t, workedApart, apitest.SightSeen, apitest.SightHidden)
 	for _, row := range []struct {
 		name, session, project, owner, reader string
 		named                                 bool
@@ -232,6 +234,9 @@ func TestAHoldersOwnProjectAndOwnerCountBesideItsStoredRow(t *testing.T) {
 		{"no stored row and a hidden project, for the limited reader", unplaced, apitest.SightHidden, apitest.SightRestricted, apitest.SightRestricted, false},
 		{"a stored row in a hidden project, for the limited reader", secretAgent, "", apitest.SightRestricted, apitest.SightRestricted, false},
 		{"its own row alone in a hidden project, for the limited reader", ownRowOnly, "", apitest.SightRestricted, apitest.SightRestricted, false},
+		{"a hidden stored project and work in a seen one", storedApart, "", "", apitest.SightOutsider, false},
+		{"a hidden stored project and work in a seen one, for the limited reader", storedApart, "", "", apitest.SightRestricted, false},
+		{"a seen stored project and work in a hidden one", workedApart, "", "", apitest.SightOutsider, false},
 	} {
 		title := agentTitles[row.session]
 		holder := map[string]any{"kind": "session", "id": row.session, "origin": agentOrigin(title)}
@@ -885,6 +890,39 @@ func TestARepeatNamesTheHolderThatTheRoleHasNow(t *testing.T) {
 			}
 			if len(got.Items) == 0 || got.Items[0].ID != openRole || core.Deref(got.Items[0].SessionID) != named(holder) {
 				t.Errorf("a role that went from %s, %s: %s, want its holder %q", row.name, what, encoded, named(holder))
+			}
+		}
+	}
+}
+
+func TestTheStoredProjectHidesAnAgentBesideTheProjectsThatItWorkedIn(t *testing.T) {
+	t.Parallel()
+	w := newAgentWorld(t, func(*agentWorld) {})
+	for session, project := range map[string]struct{ stored, worked string }{
+		storedApart: {apitest.SightHidden, apitest.SightSeen},
+		workedApart: {apitest.SightSeen, apitest.SightHidden},
+	} {
+		w.placeApart(t, session, project.stored, project.worked)
+		w.followedBy(session)
+		follower := []model.WriteRecipient{{Kind: "session", ID: session, State: "subscribed"}}
+		for login, want := range map[string][]model.WriteRecipient{apitest.SightControl: follower, apitest.SightOutsider: {}, apitest.SightRestricted: {}} {
+			if got := recipientsOf(t, w.commented(t, login, "", "")).Items; !reflect.DeepEqual(got, want) {
+				t.Errorf("a comment of %s with a follower stored in %s that worked in %s names %+v, want %+v", login, project.stored, project.worked, got, want)
+			}
+		}
+		for caller, told := range map[string]bool{session: true, seenAgent: false} {
+			viewer := model.Viewer{Session: caller, Sees: []string{apitest.SightSeen}, AnyPrivate: true}
+			seen, err := core.VisibleSessions(t.Context(), w.Rig.Database.Pool, viewer, []string{session})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sight, err := core.ReadAgentSight(t.Context(), w.Rig.Database.Pool, viewer, []string{session})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seen[session] != told || sight.Hides(session) == told {
+				t.Errorf("%s is told of the agent stored in %s that worked in %s: %t in a list and %t in an answer, want %t",
+					caller, project.stored, project.worked, seen[session], !sight.Hides(session), told)
 			}
 		}
 	}

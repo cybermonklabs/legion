@@ -1510,6 +1510,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An answer of Dispatch's API names an agent only to a caller who may see it, in the refusal of a claim or a release, in a delivery attempt or a mention, and in `write_recipients` (`internal/dispatch/api/core/agent_sight.go`).
   An agent of a project that the caller may not see reads as an id that names no session, and a role that it holds as a role that nobody holds.
+  The project that is stored for an agent (`agent_sessions.project_key`) hides it as each project that it worked in does, and no project hides an agent from itself.
   An agent that the caller sees but whose conversation it may not read keeps its id, and loses its title and the place where it runs.
   Where an answer has the whole actor of an agent, which is the holder of a claim (`issues.claimed_by`), the project and the owner on it count too (`AgentSight.HidesActor`): a holder whose own project the caller may not see is hidden whatever is stored of its session, and one of which nothing is stored is shown to the person it acts for.
   One statement asks this for all agents of an answer, and a caller who sees every row costs none.

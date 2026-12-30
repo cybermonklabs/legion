@@ -31,17 +31,22 @@ const (
 	noAgent     = "session-of-NOBODY-0001"
 	unplaced    = "session-of-NOWHERE-0001"
 	ownRowOnly  = "session-of-OWNROW-0001"
+	storedApart = "session-of-STORED-APART-0001"
+	workedApart = "session-of-WORKED-APART-0001"
 	secretTitle = "harbour rebuild"
 	seenTitle   = "lighthouse repair"
 	strayTitle  = "quarry survey"
 	ownRowTitle = "granary repaint"
+	storedTitle = "orchard census"
+	workedTitle = "tannery audit"
 	secretRole  = "legion-hidden-tester"
 	openRole    = "reviewer"
 	noSuchRole  = "legion-nosuch-tester"
 	emptyRole   = "unheld-role"
 )
 
-var agentTitles = map[string]string{secretAgent: secretTitle, seenAgent: seenTitle, unplaced: strayTitle, ownRowOnly: ownRowTitle}
+var agentTitles = map[string]string{secretAgent: secretTitle, seenAgent: seenTitle, unplaced: strayTitle, ownRowOnly: ownRowTitle,
+	storedApart: storedTitle, workedApart: workedTitle}
 
 type agentListener struct {
 	mu        sync.Mutex
@@ -205,14 +210,19 @@ func (w *agentWorld) heldBy(role, session string) {
 
 func (w *agentWorld) place(t *testing.T, session, project string) {
 	t.Helper()
-	apitest.SeedExec(t, w.Rig.Database, "place "+session+" in "+project, `
+	w.placeApart(t, session, project, project)
+}
+
+func (w *agentWorld) placeApart(t *testing.T, session, stored, worked string) {
+	t.Helper()
+	apitest.SeedExec(t, w.Rig.Database, "store "+session+" in "+stored+" with work in "+worked, `
 		with own as (
 			insert into agent_sessions (id, project_key) values ($1, $2)
 			on conflict (id) do update set project_key = excluded.project_key
 		), filled as (
 			insert into session_projects_filled (filled_at) select now() where not exists (select from session_projects_filled)
 		)
-		insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
+		insert into session_projects (session_id, project_key) values ($1, $3)`, session, stored, worked)
 }
 
 func (w *agentWorld) tie(t *testing.T, session, person string) {
