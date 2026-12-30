@@ -74,7 +74,7 @@ class TableMenu {
     private readonly box: HTMLElement,
     ctx: Ctx
   ) {
-    this.button = insertControl(box, "Edit table", "M3 4h14v12H3zM3 8h14M8 4v12M12 4v12");
+    this.button = insertControl(box, "Edit table", "table");
     this.button.addEventListener("click", this.open);
     this.unregisterShortcut = registerMenuShortcut(view, this.open);
     for (const [item, label] of Object.entries(LABELS) as [TableItem, string][]) {

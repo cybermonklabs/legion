@@ -34,6 +34,7 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
 ]
 
+# A group holds at most four faults: ci's runner has four processors, and a fifth would need a second round.
 _SUSPENDED_MARKS_LEGS = {
     "suspended-marks/checks": ["cpu:2"],
     "suspended-marks/answer-faults": ["cpu:4"],
@@ -46,6 +47,7 @@ _SUSPENDED_MARKS_LEGS = {
     "suspended-marks-small/end-faults": ["cpu:4"],
     "suspended-marks-small/loss-faults": ["cpu:4"],
     "suspended-marks-small/order-faults": ["cpu:4"],
+    "suspended-marks-small/owed-end-faults": ["cpu:4"],
 }
 
 # keep
