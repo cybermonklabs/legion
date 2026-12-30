@@ -2270,9 +2270,9 @@ test("Approve sends the note typed in the card's foot", async () => {
 });
 
 const NOT_SENT =
-  "Your question back was not sent, or Dispatch has not confirmed it. Retry it, or change the words to send them as your answer.";
+  "Your reply was not sent, or Dispatch has not confirmed it. Retry it, or change the words before you send them.";
 const MAYBE_NOT_SENT =
-  "Your question back may not have been sent. Ask back to send it again, or change the words to send them as your answer.";
+  "Your reply may not have been sent. Reply to send it again, or change the words before you send them.";
 
 for (const { error, leaves, name, why } of [
   {

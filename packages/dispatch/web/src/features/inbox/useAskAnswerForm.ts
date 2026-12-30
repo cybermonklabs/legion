@@ -735,10 +735,11 @@ export function useAskAnswerForm({
       draftQuestionBack !== "" &&
       text.trim() === draftQuestionBack.trim()
   );
+  const refused = isApproval ? ASK_APPROVAL_WORDS.refused : ASK_FORM_WORDS.refused;
   const questionBackRefusal = holdsFailedQuestionBack
-    ? ASK_FORM_WORDS.refused.question_back
+    ? refused.question_back
     : holdsDraftQuestionBack
-      ? ASK_FORM_WORDS.refused.question_back_no_retry
+      ? refused.question_back_no_retry
       : null;
   const answerRefusal =
     questionBackRefusal ?? submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
