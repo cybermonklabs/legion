@@ -544,7 +544,8 @@ The store's bound (`Store.LargeTableBytes`, 64 MiB by default, `store.LargeTable
 `searchIndexes` lists the cheapest index first and the bm25 index over every kind last, because a search of the present on a database that already ranks with BM25 gets the indexes back in that order, in a process that has not yet found them all built.
 pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so `pg_cancel_backend` and `pg_terminate_backend` can wait for that scan to finish before aborting the build and leaving an INVALID index.
 A stop, restart or failover of the server, a lock wait past the build's bound and the build's own error can also leave an INVALID index, which the next try drops and builds again.
-Small-table boot and migrate call `Store.BuildSearchIndexesInStep`, which leaves an INVALID leftover untouched and defers to the background task, because its concurrent drop can wait behind the transaction that held the cancelled build.
+Small-table boot and migrate call `Store.BuildSearchIndexesInStep`, which drops no index, because a concurrent drop can wait behind any open transaction that read the table.
+It leaves an INVALID leftover and each change of a definition, whose swap ends in a drop, to the background task.
 Once a search index CREATE has been sent, process shutdown leaves its backend to finish rather than cancelling it, and the lock and the keys the build took stay held on its own connection until the backend finishes the index and ends, so every other process's try finds them held until then.
 Break no read of that statement, because pgx then sends a cancel request, which stops the build and can leave its index INVALID.
 Keep `client_connection_check_interval = 0` and `client_min_messages = error` on that build's session: a backend that detects its departed client by polling or sending a notice aborts before commit.
@@ -555,10 +556,11 @@ Before its first build or drop it tries, on that session, the keys that [Backgro
 There it also reads whether another session of the database builds a partial or expression index, whose table scan the build's last wait would wait for, and reads it again right before the build's statement, once the runner has set the session up and dropped any leftover (`pgmigrate.ExecOptions.Before`).
 Where any of these tries or reads finds such a session, it builds and drops nothing more and answers `store.ErrIndexBuildDeferred`.
 It frees its lock, `store.SearchIndexLockKey`, and the keys it took before it closes the connection: a close frees them only once Postgres has ended the backend, which pgx's close does not wait for, so a retirement or a meaning-vector build that the same process starts next would find them held.
-Its session carries `dispatch-index-build` for each non-`bm25` build and every INVALID-leftover drop, so a migration that needs the table cancels that work and the next pass starts it again.
+Its session carries `dispatch-index-build` for each non-`bm25` build and every drop, so a migration that needs the table cancels that work and the next pass starts it again.
 Before each `bm25` statement it sets `dispatch-search-bm25-build` and reads the migration run's shared session key: a run keeps that key through its retry pauses, so no next `bm25` build starts while it tries.
 A failed migration that still meets a `bm25` build names that build and the other `bm25` builds still owed; [Background index builds](background-index-builds.md), "The other tasks give way, except each BM25 scan", describes the retry.
 Before checking keys or other builds, each pass records its missing indexes' first tries in `index_build_declarations`; the overdue check counts from that time across retries and restarts, and the row goes once its index is valid or neither the process's ranking nor the database's installed `pg_textsearch` needs it.
+The first try of a changed definition stands under `<name>_next`, since the index under `<name>` serves meanwhile, and goes in the transaction that swaps the names.
 
 Where the builds would wait behind another session's index build (`store.ErrIndexBuildDeferred`), or another session holds `store.SearchIndexLockKey` (`store.ErrSearchIndexBuildHeld`), a step-off boot logs `dispatch: the search index builds would wait behind another session's index build; building them in the background while this process serves` at INFO, with why, serves at once, and leaves them to the background task (`api.RunSearchIndexBuild`).
 A process whose roles do not include `worker` runs no such task: the line reads `a worker process builds` in place of `building`, and a worker process's task builds the indexes (`buildSearchIndexesAtBoot` in `cmd/dispatch/startup_search_indexes.go`).
@@ -572,7 +574,7 @@ The drop of the old index runs under `store.SearchIndexLockKey`, because a `DROP
 Between the new `bm25` index's build and the swap's commit two valid `bm25` indexes stand on one column, and pg_textsearch refuses a read whose planner chose the other one (SQLSTATE 42809).
 So put nothing that can defer between that build, the swap and the drop: the builder takes the keys and reads the other builds before the first of them, and where it finds `<name>_next` already built, it swaps the names before it takes a key.
 Two cases can still refuse a read for longer, so check them before you change a `bm25` definition.
-The swap does not end the refusal where the replaced index has a narrower predicate than the new one, so a drop of `<name>_old` that defers prolongs it.
+The swap does not end the refusal where the replaced index has a narrower predicate than the new one, so a drop of `<name>_old` that defers, or that gives way to a migration of the table, prolongs it.
 A swap waits for a later pass where an earlier index of the list defers.
 Keep `fastupdate` off on `search_items_search`, because a search would read its pending list, and a batch of the worker would pay to empty it.
 

@@ -91,6 +91,7 @@ A database migrated from empty therefore declares none of them; file-by-file rep
 **Search and meaning-vector builds record their first try.**
 Before reading a key or another build, a pass records each missing index it would build, with version zero and `owed_since` at that first try.
 A later pass leaves that time unchanged, including one held back by another build or migration.
+A search index whose definition changes is recorded under the name its replacement is built by, `<name>_next`, and the swap of the names deletes that row in its own transaction.
 The task and each process's overdue check delete the row once the catalog reads its index valid; a try after a later drop starts its own time.
 A task also deletes a row it no longer needs, such as a BM25 index when neither the process's ranking nor the database's installed `pg_textsearch` needs it, or a partition that is gone.
 A worker clears settled search rows at start even when it needs no build pass.
@@ -104,7 +105,7 @@ A delayed answer counts toward that elapsed time, so it can make an early cancel
 Each BM25 statement sets `dispatch-search-bm25-build` after its leftover's drop and before reading the migration-run key, then restores the job's name after the statement.
 A run holds that shared key on a connection outside the pool through every retry pause, renews it every 20 seconds, and sets a 60-second idle timeout.
 The search session reads that key and lock waits on `search_items` before every BM25 statement, starting none while either stands.
-A migration that uses up its tries behind a BM25 build names the build, its backend and the other BM25 builds still owed; the running version keeps serving.
+A migration that uses up its tries behind a BM25 build names the build, its backend and the other BM25 builds still owed, a change of a definition among them; the running version keeps serving.
 
 **An operator reads a build's progress, and stops it, by its backend.**
 This read-only query shows each build or drop of the job in the database:
@@ -119,6 +120,7 @@ where a.application_name = 'dispatch-index-build' and a.datname = current_databa
 To see what holds a build up, read its `dispatch: a session holds up an owed index build` lines, whose `holder` names the session's pid, user, application, state and the age of its transaction: the build goes on by itself once that transaction ends.
 
 To stop a build, cancel its backend (`select pg_cancel_backend(<pid>)`): the job builds the index again at its next round, its WARN line and, past six hours, the overdue line show it, and only a release that retires the index ends it for good.
+Do not stop a build because of the line `dispatch: meaning vector owner repair stalled`, even where its `blocking_pid` is the build's backend: the repair goes on by itself once the build ends, and a stopped build starts again from its first row.
 
 A roll back to a release that has no background index build stops the job and the overdue check: no process builds the owed indexes, and none reports them.
 The next release that has both goes on with them, and an index's age still counts from the first record of its version (`owed_since`).

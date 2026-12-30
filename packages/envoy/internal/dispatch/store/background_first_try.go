@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -27,11 +27,11 @@ func (s *Store) searchFirstTries(ctx context.Context, indexes []SearchIndex) err
 	if err != nil {
 		return err
 	}
-	names := make([]string, 0, len(indexes))
-	for _, index := range ranking.needs(indexes) {
-		names = append(names, index.Name)
-	}
 	if err := s.clearSearchFirstTries(ctx, ranking); err != nil {
+		return err
+	}
+	names, err := searchBuildNames(ctx, s.Pool, ranking.needs(indexes))
+	if err != nil {
 		return err
 	}
 	_, err = s.Pool.Exec(ctx, `insert into public.index_build_declarations
@@ -46,8 +46,26 @@ func (s *Store) searchFirstTries(ctx context.Context, indexes []SearchIndex) err
 	return nil
 }
 
-// ClearSearchIndexFirstTries removes the first-try rows of valid search indexes, and of bm25 indexes
-// when this process ranks with the built-in read and the database does not hold pg_textsearch, so a
+func searchBuildNames(ctx context.Context, q Queryer, indexes []SearchIndex) ([]string, error) {
+	names := make([]string, 0, len(indexes))
+	for _, index := range indexes {
+		catalog, err := searchIndexCatalogOn(ctx, q, index)
+		if err != nil {
+			return nil, err
+		}
+		if catalog.replaced() || catalog.next != searchIndexMissing {
+			names = append(names, searchIndexNext(index.Name))
+		}
+		if !catalog.replaced() {
+			names = append(names, index.Name)
+		}
+	}
+	return names, nil
+}
+
+// ClearSearchIndexFirstTries removes the first-try rows of valid search indexes, of replacements
+// (searchIndexNext) that no definition change needs any longer, and of bm25 indexes when this process
+// ranks with the built-in read and the database does not hold pg_textsearch, so a
 // newer process that ranks with BM25 keeps its rows. A worker calls it at start even when it needs
 // no build pass.
 func (s *Store) ClearSearchIndexFirstTries(ctx context.Context) error {
@@ -59,16 +77,20 @@ func (s *Store) ClearSearchIndexFirstTries(ctx context.Context) error {
 }
 
 func (s *Store) clearSearchFirstTries(ctx context.Context, ranking SearchRanking) error {
-	var names, bm25Names []string
-	for _, index := range ranking.needs(searchIndexes) {
-		names = append(names, index.Name)
+	needed := ranking.needs(searchIndexes)
+	names, err := searchBuildNames(ctx, s.Pool, needed)
+	if err != nil {
+		return err
 	}
-	for _, index := range searchIndexes {
-		if index.bm25() {
-			bm25Names = append(bm25Names, index.Name)
+	var bm25Names []string
+	if len(needed) != len(searchIndexes) {
+		for _, index := range searchIndexes {
+			if index.bm25() {
+				bm25Names = append(bm25Names, index.Name, searchIndexNext(index.Name))
+			}
 		}
 	}
-	_, err := s.Pool.Exec(ctx, `delete from public.index_build_declarations d
+	_, err = s.Pool.Exec(ctx, `delete from public.index_build_declarations d
 		where d.version = 0 and d.schema = 'public' and d.table_name = 'search_items'
 		and (not (d.index_name = any($1::text[]) or (d.index_name = any($2::text[])
 			and exists (select from pg_extension where extname = 'pg_textsearch')))
@@ -104,7 +126,9 @@ func (s *Store) meaningVectorFirstTries(ctx context.Context, record bool) error 
 	return nil
 }
 
-func deleteFirstTry(ctx context.Context, conn *pgx.Conn, schema, index string) error {
-	_, err := conn.Exec(ctx, `delete from public.index_build_declarations where version = 0 and schema = $1 and index_name = $2`, schema, index)
+func deleteFirstTry(ctx context.Context, session interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}, schema, index string) error {
+	_, err := session.Exec(ctx, `delete from public.index_build_declarations where version = 0 and schema = $1 and index_name = $2`, schema, index)
 	return err
 }
