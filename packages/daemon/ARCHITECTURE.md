@@ -492,12 +492,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A kept approval can outlast the run of the tree that was told it.
   A settlement of an earlier run forgets it only while its own row claims it.
   An admission decides on the approval of each step that has a gate, and marks that it did (`admit.KeepStaleApproval`).
-  Without a gate it decides nothing, so what the earlier run owed goes on, also once nobody read it.
+  For a step without a gate it decides nothing, so what the earlier run owed goes on, also once nobody read it.
+  In a deployment with no gated step it decides on every step, and drops the approval.
   At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
   A late report of the listener about it queues no copy either.
   An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
-- An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role, and no error of a side does either.
+- An answer that does not come, cannot be read, says `unavailable` or is an error of the side never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
   Where the role service gave it, one alert opens once a message has waited 15 minutes for an answer that decides something.
   A refusal of the role service for a fault of the daemon's setup says nothing about the message either, so the message waits, and one alert for that fault opens once a message has waited an hour.
@@ -505,9 +506,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   An answer can name the time before which it wants no other attempt.
   The row keeps that time beside what it waits for, and nothing that makes a waiting row due earlier goes below it, also after a restart (`ExpediteOutbox` in `internal/record/store_outbox_leases.go`).
 
-- A message about an agent's work, which is a hook prompt, a phase-ended message or a kept prompt to an agent of a task, waits an hour for a session (`OutboxKind.KeptForRole`).
+- A message about an agent's work, which is a hook prompt, a phase-ended message or a kept prompt to an agent of a task, waits an hour for a session (`KeptForRole` in `internal/record/outbox.go`).
   The daemon tests that hour on the answer, with the listener as with the role service.
-  Past it, a refusal of the message or a hold of the daemon's own ends the message, and an answer that decides nothing never does: the time with one side would else end a message that the other side was never asked about.
+  Past it, a refusal of the message ends it, and so does a hold of the daemon's own.
+  An answer that decides nothing never ends it: after a change of the side, the message would else end though the new side was never asked.
   With the listener, such a message that is past its hour and has no decision opens the alert `role_send_overdue`, one for all of them.
 
   - Before a send, such a message ends only where its role's claim failed or is over, or where the work that it is about has ended (`keptRoleMessageWorkOver` in `internal/daemon/kept_role_message.go`).

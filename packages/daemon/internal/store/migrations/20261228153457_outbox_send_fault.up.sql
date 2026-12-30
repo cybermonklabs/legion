@@ -1,10 +1,13 @@
 -- 20261228153457_outbox_send_fault.up.sql — what a queued role message waits for, where it is not the role's holder.
 --
 -- The role service can refuse a send for a fault of the daemon's setup and not of the message, and it
--- can decide nothing about a send or about who holds a role. The message then waits, and the outbox
--- keeps which of the two it was here, with the role, the last answer that decided nothing, and the
--- time of the first such outcome (record.Store.SettleSendFault). So one alert for each can say how
--- many roles wait and since when, also after a restart. It is null on every other row.
+-- can decide nothing about a send or about who holds a role. The Envoy listener can decide nothing
+-- about a message that is past the hour it waits for a session. The message then waits, and the outbox
+-- keeps which of the three it was here, with the role, the last answer that decided nothing, and the
+-- time of the first such outcome, or of the message itself where it is past its hour
+-- (record.Store.SettleSendFault). So one alert for each can say how many roles wait and since when,
+-- also after a restart. undecided_before says that an attempt of the message got no decision, so that
+-- no text about its end says that nobody received it. The column is null on every other row.
 --
 -- A release before this one names each column of outbox that it reads and writes, so it would leave
 -- the column as it finds it. The way back drops it for the ways back of earlier migrations: one
