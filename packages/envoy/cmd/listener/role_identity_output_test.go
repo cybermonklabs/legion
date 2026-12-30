@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,7 +30,9 @@ func TestACallersMintedLookingKeyEndsDistinctKeptMailWithAConflict(t *testing.T)
 	} {
 		t.Run(judgment.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newPassRig(t)
+			rig, counted := newPassRig(t), metrics.New()
+			outcomes := newDeliveryOutcomes(counted)
+			rig.deps.delivery.outcomes = outcomes
 			rig.claimed(t, passHolder, passRole, "INFRA")
 			keys := []string{
 				"agent." + passHolder + ".0123456789abcdef0123456789abcdef",
@@ -59,7 +62,7 @@ func TestACallersMintedLookingKeyEndsDistinctKeptMailWithAConflict(t *testing.T)
 				second := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, rig.url))
 				claimRoleFor(t, second.registry, second.sessions, passHolder, passRole, nil)
 				delivery = second.config
-				delivery.logger = rig.deps.delivery.logger
+				delivery.logger, delivery.outcomes = rig.deps.delivery.logger, outcomes
 			} else {
 				rig.comesBack(t)
 			}
@@ -73,6 +76,8 @@ func TestACallersMintedLookingKeyEndsDistinctKeptMailWithAConflict(t *testing.T)
 					t.Fatalf("the terminal conflict has %d stored-notice outcomes, want one key_conflict", len(lines))
 				}
 			}
+			once := outcomeCounts{outcomeSeries(outcomeDeadLetter): float64(len(conflict))}
+			requireCounts(t, counted, once)
 			want := append(first, following)
 			requireInOrder(t, "the holder, without either conflicting message,", rig.forwards(t, passHolder), want...)
 			cursor, err := delivery.client.ReadKeptRoleCursor(testwait.Context(t), passRole)
@@ -85,6 +90,7 @@ func TestACallersMintedLookingKeyEndsDistinctKeptMailWithAConflict(t *testing.T)
 			for _, item := range conflict {
 				rig.requireDeadLetters(t, item, 1)
 			}
+			requireCounts(t, counted, once)
 		})
 	}
 }
