@@ -2,7 +2,6 @@ package accesslog
 
 import (
 	"io"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -13,7 +12,7 @@ import (
 // outcome: LineWritten, LineDropped, LineFailed or LineAbandoned.
 const LinesMetric = "envoy_dispatch_access_lines_total"
 
-// The outcomes of LinesMetric: the label values of its `outcome`.
+// The outcomes of a counter of lines (NewLineCounter): the label values of its `outcome`.
 const (
 	// LineWritten is a line the writer's output took whole.
 	LineWritten = "written"
@@ -33,18 +32,16 @@ var outcomeLabels = map[string][][2]string{
 	LineAbandoned: {{"outcome", LineAbandoned}},
 }
 
-const abandonedMessage = "dispatch: access lines abandoned at shutdown"
-
 type slot struct {
 	line []byte
 }
 
-// Lines is the io.Writer the request line is encoded into (SetOutput), which moves the write of
-// each line off the request's goroutine: Write copies the line into a queue bounded in lines and
-// in bytes and returns at once, whatever its output does, and one goroutine writes each queued
-// line to the output with one Write, so a line never interleaves with another writer's line on a
-// file. A line that would pass either bound is dropped. Each line gets exactly one outcome in
-// LinesMetric: counting a completed Write and retiring its in-flight slot hold the same lock as
+// Lines is an io.Writer that moves the write of each line off its writer's goroutine, as the
+// request line's (SetOutput) off the request's: Write copies the line into a queue bounded in
+// lines and in bytes and returns at once, whatever its output does, and one goroutine writes each
+// queued line to the output with one Write, so a line never interleaves with another writer's line
+// on a file. A line that would pass either bound is dropped. Each line gets exactly one outcome in
+// the counter: counting a completed Write and retiring its in-flight slot hold the same lock as
 // Close's abandonment, so Close cannot return before that outcome is counted. A Write that
 // returns after its slot was abandoned counts nothing.
 type Lines struct {
@@ -52,6 +49,7 @@ type Lines struct {
 	outcomes *metrics.Counter
 	maxLines int
 	maxBytes int
+	maxKept  int
 
 	mu       sync.Mutex
 	ring     []*slot
@@ -67,24 +65,32 @@ type Lines struct {
 	closeOnce sync.Once
 }
 
+// NewLineCounter registers the counter name of the outcomes of lines, which its help names. Every
+// outcome is served from the start, at 0 until its first line, so a reader of a rise between two
+// scrapes counts the first line dropped, failed or abandoned.
+func NewLineCounter(registry *metrics.Registry, name, lines string) *metrics.Counter {
+	outcomes := registry.NewCounter(name, lines+" offered to the writer, by outcome: written, dropped (the queue was full or closed), failed (the output's write failed) and abandoned (still queued, or in a write that had not returned, when the shutdown's bound ran out)")
+	for _, labels := range outcomeLabels {
+		outcomes.Declare(labels...)
+	}
+	return outcomes
+}
+
 // NewLines is a writer to out that queues at most maxLines lines and maxBytes bytes of them,
-// counting each line's outcome in registry's LinesMetric, and starts the goroutine that writes
-// them. Every outcome is served from the start, at 0 until its first line, so a reader of a rise
-// between two scrapes counts the first line dropped, failed or abandoned. A nil registry counts
-// nothing. The caller closes it (Close).
-func NewLines(out io.Writer, registry *metrics.Registry, maxLines, maxBytes int) *Lines {
+// counting each line's outcome in outcomes (NewLineCounter), which more than one Lines may share,
+// and starts the goroutine that writes them. A nil outcomes counts nothing. For positive bounds,
+// the capacities of all buffers it holds, including queued, in-flight and recycled buffers, add
+// up to at most 3*maxBytes, and to at most maxBytes+maxBytes/maxLines while no line is queued or
+// in a Write: it keeps no buffer larger than maxBytes/maxLines. The caller closes it (Close).
+func NewLines(out io.Writer, outcomes *metrics.Counter, maxLines, maxBytes int) *Lines {
 	l := &Lines{
 		out:      out,
+		outcomes: outcomes,
 		maxLines: maxLines,
 		maxBytes: maxBytes,
+		maxKept:  maxBytes / max(maxLines, 1),
 		wake:     make(chan struct{}, 1),
 		stopped:  make(chan struct{}),
-	}
-	if registry != nil {
-		l.outcomes = registry.NewCounter(LinesMetric, "Access lines offered to the writer, by outcome: written, dropped (the queue was full or closed), failed (the output's write failed) and abandoned (still queued, or in a write that had not returned, when the shutdown's bound ran out)")
-		for _, labels := range outcomeLabels {
-			l.outcomes.Declare(labels...)
-		}
 	}
 	go l.run()
 	return l
@@ -92,7 +98,8 @@ func NewLines(out io.Writer, registry *metrics.Registry, maxLines, maxBytes int)
 
 // Write queues a copy of line and returns len(line) and nil, whatever the output is doing: it
 // waits on nothing but the queue's own lock, which no write to the output holds. A line the queue
-// has no room for, or one offered after Close, is counted dropped.
+// has no room for, or one offered after Close, is counted dropped. One Write may hold several
+// lines, which are queued, written or dropped together, and take one place and count as one.
 func (l *Lines) Write(line []byte) (int, error) {
 	l.mu.Lock()
 	if l.closed || l.count >= l.maxLines || l.bytes+len(line) > l.maxBytes {
@@ -102,9 +109,14 @@ func (l *Lines) Write(line []byte) (int, error) {
 	}
 	var queued *slot
 	if n := len(l.free); n > 0 {
-		queued, l.free = l.free[n-1], l.free[:n-1]
+		queued = l.free[n-1]
+		l.free[n-1] = nil
+		l.free = l.free[:n-1]
 	} else {
 		queued = new(slot)
+	}
+	if cap(queued.line) < len(line) {
+		queued.line = make([]byte, 0, len(line))
 	}
 	queued.line = append(queued.line[:0], line...)
 	l.push(queued)
@@ -167,6 +179,9 @@ func (l *Lines) run() {
 			l.add(outcome, 1)
 			l.inflight = nil
 		}
+		if cap(s.line) > l.maxKept {
+			s.line = nil
+		}
 		l.free = append(l.free, s)
 		l.mu.Unlock()
 	}
@@ -174,15 +189,12 @@ func (l *Lines) run() {
 
 // Close stops taking lines (a line offered after it is dropped), waits for the writer to write
 // the queued ones for at most bound, then counts each line still queued or held in a Write
-// abandoned and returns, whatever the output is doing: a blocked output is left blocked, in a
-// goroutine nothing waits for, and a Write that returns after the bound counts nothing. When it
-// abandoned any line it hands one WARN line, naming the count, to a goroutine of its own, which
-// writes it on the default logger whenever that logger's output takes it; Close does not wait for
-// that write. A second Close waits for the first and does nothing more. Close of a nil *Lines
-// does nothing.
-func (l *Lines) Close(bound time.Duration) {
+// abandoned and returns their number, whatever the output is doing: a blocked output is left
+// blocked, in a goroutine nothing waits for, and a Write that returns after the bound counts
+// nothing. A second Close waits for the first and returns 0. Close of a nil *Lines does nothing.
+func (l *Lines) Close(bound time.Duration) (abandoned int) {
 	if l == nil {
-		return
+		return 0
 	}
 	l.closeOnce.Do(func() {
 		l.mu.Lock()
@@ -196,16 +208,11 @@ func (l *Lines) Close(bound time.Duration) {
 		defer timer.Stop()
 		select {
 		case <-l.stopped:
-			return
 		case <-timer.C:
+			abandoned = l.abandon()
 		}
-		abandoned := l.abandon()
-		if abandoned == 0 {
-			return
-		}
-		logger := slog.Default()
-		go logger.Warn(abandonedMessage, "lines", abandoned, "bound", bound.String())
 	})
+	return abandoned
 }
 
 func (l *Lines) abandon() int {

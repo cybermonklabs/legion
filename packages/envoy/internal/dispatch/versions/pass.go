@@ -10,8 +10,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 // DemoteStatement turns the whole row $1 (its artifact_versions id) into a delta on version $2:
@@ -256,8 +259,7 @@ func sweep(ctx context.Context, db DB) (marked int, finished bool, err error) {
 }
 
 func sweepError(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+	if sqlstate.Read(err).Is(pgerrcode.LockNotAvailable) {
 		return nil
 	}
 	return fmt.Errorf("run the version pass's sweep: %w", err)

@@ -93,6 +93,7 @@
           "dispatch/example-dispatch/*",
           "listener/example-listener/*",
           "webhook-listener/example-webhook/*",
+          "broker-wake/-/*",
           "daemon/-/*",
           "measure/-/*",
           "jsread/-/*",
