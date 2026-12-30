@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -67,7 +68,7 @@ func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 }
 
 func HeldV2(ctx context.Context, q Queryer, id, what, exists string, more ...any) (held bool, err error) {
-	if _, err := uuid.Parse(id); err != nil || HidesID(ctx, id) {
+	if _, err := uuid.Parse(id); err != nil || access.HidesID(ctx, id) {
 		return false, nil
 	}
 	if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
