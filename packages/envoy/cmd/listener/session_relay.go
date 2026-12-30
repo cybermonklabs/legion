@@ -1024,6 +1024,7 @@ func (m *sessionRelays) waitReplyWrites(ctx context.Context) bool {
 	m.framesMu.Lock()
 	m.repliesClosed = true
 	m.framesMu.Unlock()
+	m.retryHeldAnswers()
 	m.lines.wait(ctx)
 	m.retryHeldAnswers()
 	return m.lines.wait(ctx)

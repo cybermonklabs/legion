@@ -854,3 +854,59 @@ func TestACleanStopDoesNotDuplicateAHeldAnswerWhoseRetryIsInFlight(t *testing.T)
 		t.Fatalf("the listener could not acknowledge the held answer after its retry: %v", warnings)
 	}
 }
+
+func TestAStopAcknowledgesAHeldAnswerWhileAnotherSessionsReceiptBlocks(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_stop_receipt_beside_held", "stop-receipt-beside-held", "legion-outbox:1241"
+	rig := newToldRig(t, answerSettings{})
+	answered := answerPaths[0].handOver(t, rig)
+	rig.failWrites(1)
+	rig.standIn.reply(answered, bus.RelayReplyDone)
+	rig.awaitFailed(t, 1)
+	rig.requireHeld(t, 1, answered.seq)
+
+	writing, resume := make(chan struct{}), make(chan struct{})
+	entered := sync.OnceFunc(func() { close(writing) })
+	finish := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	next := rig.relays.cfg.publishDeadLetter
+	rig.relays.cfg.publishDeadLetter = func(ctx context.Context, topic string, item contracts.Envelope, id string) error {
+		entered()
+		<-resume
+		return next(ctx, topic, item, id)
+	}
+	standIn := startSessionStandIn(t, rig.url, holder, nil)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig.relayRig, holder, item, header)
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, item)
+	standIn.reply(frame, bus.RelayReplyDone)
+	testwait.Receive(t, "the other session's role receipt to block", writing)
+
+	stopped := make(chan struct{})
+	ctx := testwait.Context(t)
+	go func() {
+		defer close(stopped)
+		rig.relays.stop(ctx)
+	}()
+	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
+		t.Fatalf("%s into the stop the held answer to the message at %d waits for the receipt of %s", answerSoon, answered.seq, holder)
+	}
+	rig.awaitAnsweredByTheListener(t, answered.seq)
+	if rig.marked(t) {
+		t.Fatal("the stop left the session marked as told after its held answer")
+	}
+	select {
+	case <-stopped:
+		t.Fatal("the stop returned with the other session's receipt still blocked")
+	default:
+	}
+	finish()
+	testwait.Receive(t, "the stop to return after the receipt", stopped)
+	awaitAcked(t, rig.consumers, holder, seq)
+	requireReceipt(t, rig.relayRig, item, id, key, holder, role)
+	if want, got := []string{fmt.Sprintf("message %d as delivery 1", answered.seq)}, rig.acknowledged(t); !slices.Equal(got, want) {
+		t.Fatalf("the server received acknowledgements %v, want %v", got, want)
+	}
+}
