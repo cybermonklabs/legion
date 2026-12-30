@@ -67,6 +67,7 @@ import {
 } from "./inbox-pane-scroll";
 import { holdReadMarks } from "./inbox-threads";
 import { holdMermaidWorkers } from "./mermaid-helpers";
+import { pauseClock } from "./page-clock";
 import { resetDatabase } from "./reset";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";
@@ -565,7 +566,7 @@ test("Next change moves the column to the next changed block", async ({ browser 
 });
 
 // SLOW(>=2s): seeds the questions, holds the diagram undrawn, and waits for another session's
-test("Show in the document pressed while the placement runs leaves the column at the decision", async ({
+test("Show in the document pressed while the placement runs leaves the column at the decision, and Skip to the answer pressed after it leaves the column at the answer", async ({
   browser,
 }) => {
   const seed = await seedQuestions();
@@ -581,16 +582,18 @@ test("Show in the document pressed while the placement runs leaves the column at
     await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
       QUESTION
     );
-    const head = (await headControls(page)).locator("[data-ask-card-head]").first();
+    const card = await headControls(page);
+    const head = card.locator("[data-ask-card-head]").first();
     const more = head.locator("[data-ask-more]");
-    await more.dispatchEvent("click");
-    await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
-    const show = head
-      .locator("[data-ask-more-menu]")
-      .getByRole("menuitem", { name: "Show in the document" });
-    await expect(show).toBeVisible();
-    await show.dispatchEvent("click");
-    await expect(more, "Show in the document shuts More").toHaveAttribute("aria-expanded", "false");
+    const pressInMore = async (name: string) => {
+      await more.dispatchEvent("click");
+      await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
+      const entry = head.locator("[data-ask-more-menu]").getByRole("menuitem", { name });
+      await expect(entry).toBeVisible();
+      await entry.dispatchEvent("click");
+      await expect(more, `${name} shuts More`).toHaveAttribute("aria-expanded", "false");
+    };
+    await pressInMore("Show in the document");
 
     await rewordBelow(seed.artifactId);
     await expect(pane.getByText(REWORDED_BUDGET)).toHaveCount(1);
@@ -600,6 +603,21 @@ test("Show in the document pressed while the placement runs leaves the column at
     await runOutPlacement(page);
     expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
     expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
+
+    const option = card.getByRole("radio").first();
+    await pauseClock(page);
+    await pressInMore("Show in the document");
+    await expect(option).not.toBeInViewport();
+    await pressInMore("Skip to the answer");
+    await expect(option).toBeInViewport({ ratio: 1 });
+    await page.clock.resume();
+    await page.evaluate(() => window.__releaseMermaid?.());
+    await expect(
+      pane.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toHaveCount(1);
+    await runOutPlacement(page);
+    await restingColumn(page);
+    await expect(option).toBeInViewport({ ratio: 1 });
   } finally {
     await alice.close();
   }
