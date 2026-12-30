@@ -1369,8 +1369,14 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		if p.Attempt != stage.PendingRun || p.Issue != issue || p.Generation != p.Launch {
 			return ErrTaskWorkflowImportSourceChanged
 		}
-		if err := bindImportedTaskProcess(ctx, tx, *p); err != nil {
+		ended, err := importEndedTaskProcess(ctx, tx, *p)
+		if err != nil {
 			return err
+		}
+		if !ended {
+			if err := bindImportedTaskProcess(ctx, tx, *p); err != nil {
+				return err
+			}
 		}
 		if p.ReleasedAt != nil {
 			return bindImportedTaskDelivery(ctx, tx, *p)
