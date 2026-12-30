@@ -1781,7 +1781,7 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 `envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer at its last restart (`sessionRelays.looked`), until a restart, a repair or a registration's consumer call gives them one, or the relay leaves this listener.
 The last look of a restart decides: one that finds none puts the session in the gauge, also where the restart meant to make the consumer again and could not, as where the server refuses each create, and one that finds a consumer takes it out, also where the restart then fails for another reason.
 A restart whose first update of `AckWait` finds the consumer gone takes no look at what answers the second, so where another listener has made the consumer and the restart then fails before its create, the session stays in the gauge until the next restart or registration.
-A restart that deletes the consumer itself and then fails before its create is answered leaves the gauge as it was.
+A restart that had not found the consumer gone, deletes it itself and then fails before its create is answered leaves the gauge as it was.
 `envoy_session_consumer_missing_total` counts each session that enters the gauge.
 
 A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
@@ -1863,8 +1863,8 @@ The `reason` is one of these:
   A replacement that another process began and a call of this listener finished counts here too, since that call read no missing consumer, and where the call is a pass of the relay, the record names that pass.
 
 A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing, whether or not it had messages put back.
-Each time a restart makes the consumer again, one INFO line goes before its delete or its create, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`.
-A restart that begins again because another process wrote the session's resume record first writes that line again.
+Each restart that deletes and creates the consumer writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`.
+A restart that begins again because another process wrote the session's resume record first writes that line again where it again replaces a consumer that it read.
 
 The count is an estimate, because a listener knows only what it found.
 It is wrong in these cases:
