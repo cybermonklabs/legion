@@ -90,6 +90,11 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 	if _, err := admin.UpdateStream(&info.Config); err != nil {
 		t.Fatalf("give the stream interest retention: %v", err)
 	}
+	const bucket = "api_error_lines"
+	kv, err := EnsureKeyValue(ctx, conn, admin, &nats.KeyValueConfig{Bucket: bucket, History: 3, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
 	const absent = 4242
 	expiryStream := func() error {
 		_, err := client.ExpiryStream(ctx)
@@ -125,6 +130,23 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 			name: "the retention durable, which does not exist",
 			read: expiryStream,
 			want: eventlinetest.APIError{Family: "CONSUMER.INFO", Caller: "Client.keptToMaxAge", Code: 10014},
+		},
+		{
+			name:    "the newest value of a key that has none",
+			read:    func() error { _, err := kv.valueFromLeader(ctx, "absent", 0); return err },
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "KeyValue.askLeader", Code: 10037},
+		},
+		{
+			name: "the count of a key's values, with the bucket deleted", prepare: func() error { return admin.DeleteStream("KV_" + bucket) },
+			read: func() error {
+				var asks LeaderAsks
+				asks.unanswered.Store(true)
+				_, _, err := kv.valuesListed(asks.Share(ctx), "absent")
+				return err
+			},
+			refused: true,
+			want:    eventlinetest.APIError{Family: "STREAM.INFO", Caller: "KeyValue.subjectsPageAt", Code: 10059},
 		},
 		{
 			name: "the stream's settings, with the stream deleted", prepare: func() error { return admin.DeleteStream(Stream) },
