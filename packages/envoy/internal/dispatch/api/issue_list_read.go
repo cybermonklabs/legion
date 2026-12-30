@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -23,7 +24,7 @@ type issueListRead struct {
 
 func (s *server) takeIssueListRead(ctx context.Context) (context.Context, *issueListRead, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	snapshot, err := s.deps.Store.Pool.TakeReadSnapshot(ctx, issueListRollbackBound)
+	snapshot, err := s.Deps.Store.Pool.TakeReadSnapshot(ctx, issueListRollbackBound)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -59,7 +60,7 @@ func (s *server) readIssuePageByKeys(ctx context.Context, query string, argument
 	defer read.release(ctx)
 	var keys []string
 	if err := read.begin(ctx, func(batch *pgx.Batch) {
-		store.QueueExec(batch, "set the limits of an issue page's transaction", plainReadSettings+", "+preferIndexReads)
+		store.QueueExec(batch, "set the limits of an issue page's transaction", core.PlainReadSettings+", "+preferIndexReads)
 		queueIssueKeys(batch, &keys, query, arguments...)
 	}); err != nil {
 		return nil, err
