@@ -1,4 +1,4 @@
-import { Button, DisclosureButton, TextButton } from "@legion/design/ui";
+import { Button, CONTROL_ROW, DisclosureButton, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentToken } from "../../api/types";
@@ -248,7 +248,7 @@ function TokenRow({
       </TableCell>
       <TableCell align="right" wrap="nowrap">
         {}
-        <div className="flex items-center justify-end gap-2">
+        <div className={`${CONTROL_ROW} justify-end`}>
           <TokenButtons actions={actions} live={live} person={person} place="row" token={token} />
         </div>
       </TableCell>
@@ -273,7 +273,9 @@ function TokenCard({
   const held = heldScopes(token.scopes);
   const tight = useLineForm(line, `${tokenPrefix(token)} ${held.join(" ")}`, 2) === 1;
   return (
-    <li className={`border-b px-3 pb-3 last:border-0 xl:pt-3 ${borderDefault}`}>
+    <li
+      className={`border-b px-3 py-3 last:border-0 touch-floor:pt-0 ${borderDefault}`}
+    >
       <div className="flex items-center gap-4">
         <div className="flex w-20 flex-1">
           <TextButton
@@ -287,7 +289,7 @@ function TokenCard({
         <TokenButtons actions={actions} live={live} person={person} place="card" token={token} />
       </div>
       <div
-        className={`flex min-w-0 gap-2 text-xs xl:mt-2 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}
+        className={`mt-2 flex min-w-0 gap-2 text-xs touch-floor:mt-0 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}
         ref={line}
       >
         <code className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>

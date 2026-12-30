@@ -14,6 +14,7 @@ import {
 import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
+import { pressFaults } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
@@ -590,6 +591,72 @@ function nameRoom(card: Locator): Promise<number> {
     });
 }
 
+interface ScopeLabelDrawn {
+  readonly text: string;
+  readonly left: number;
+  readonly right: number;
+  readonly middle: number;
+  readonly whole: boolean;
+  readonly insideCard: boolean;
+  readonly insideWindow: boolean;
+}
+
+function scopeLabelsDrawn(
+  card: Locator,
+  name: string
+): Promise<{ readonly labels: ScopeLabelDrawn[]; readonly padding: string }> {
+  return card.evaluate((root, subject) => {
+    const style = getComputedStyle(root);
+    const box = root.getBoundingClientRect();
+    const left = box.left + Number.parseFloat(style.paddingLeft);
+    const right = box.right - Number.parseFloat(style.paddingRight);
+    const list = root.querySelector(`ul[aria-label="Scopes of ${subject}"]`);
+    const drawn = [...(list?.children ?? [])].map((item) => item.firstElementChild as HTMLElement);
+    if (drawn.length === 0) throw new Error(`the card of ${subject} draws no scope label`);
+    return {
+      labels: drawn.map((label) => {
+        const at = label.getBoundingClientRect();
+        return {
+          text: label.textContent ?? "",
+          left: at.left,
+          right: at.right,
+          middle: at.top + at.height / 2,
+          whole: label.scrollWidth <= label.clientWidth,
+          insideCard: at.left >= left - 0.5 && at.right <= right + 0.5,
+          insideWindow: at.left >= 0 && at.right <= window.innerWidth,
+        };
+      }),
+      padding: getComputedStyle(drawn[0]).paddingLeft,
+    };
+  }, name);
+}
+
+async function scopeBoxDrawn(box: Locator) {
+  await box.evaluate((button) => button.scrollIntoView({ block: "center" }));
+  const { left, top, right } = await pressArea(box);
+  return box.evaluate(
+    (button, tap) => {
+      const mark = button.getBoundingClientRect();
+      return {
+        tap,
+        onLabel: button.closest("label")?.contains(document.elementFromPoint(tap.x, tap.y)),
+        onMark:
+          tap.x >= mark.left && tap.x <= mark.right && tap.y >= mark.top && tap.y <= mark.bottom,
+      };
+    },
+    { x: (left + right) / 2, y: top + 1 }
+  );
+}
+
+async function spaceBetweenActs(row: Locator, name: string): Promise<number> {
+  const edit = await row.getByRole("button", { exact: true, name: `Edit ${name}` }).boundingBox();
+  const revoke = await row
+    .getByRole("button", { exact: true, name: `Revoke ${name}` })
+    .boundingBox();
+  if (edit === null || revoke === null) throw new Error(`${name}'s Edit or Revoke is not drawn`);
+  return revoke.x - (edit.x + edit.width);
+}
+
 async function mintExpiryNoticeTokens(shortLivedMs: number) {
   const now = Date.now();
   const shortLived = await mintAsAlice({
@@ -902,34 +969,16 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
     letterSpacing: "normal",
   });
 
-  const labels = await tokenCard(page, "Every scope").evaluate((card, name) => {
-    const style = getComputedStyle(card);
-    const box = card.getBoundingClientRect();
-    const left = box.left + Number.parseFloat(style.paddingLeft);
-    const right = box.right - Number.parseFloat(style.paddingRight);
-    const list = card.querySelector(`ul[aria-label="Scopes of ${name}"]`);
-    return [...(list?.children ?? [])].map((item) => {
-      const label = item.firstElementChild as HTMLElement;
-      const at = label.getBoundingClientRect();
-      return {
-        text: label.textContent ?? "",
-        insideCard: at.left >= left - 0.5 && at.right <= right + 0.5,
-        insideWindow: at.left >= 0 && at.right <= window.innerWidth,
-        whole: label.scrollWidth <= label.clientWidth,
-      };
-    });
-  }, "Every scope");
+  const { labels } = await scopeLabelsDrawn(tokenCard(page, "Every scope"), "Every scope");
   expect(
     labels.map((label) => label.text),
     "the every-scope card's labels"
   ).toEqual(WRITABLE_SCOPES.map((scope) => WRITABLE_SCOPE_LABELS[scope]));
-  for (const label of labels) {
-    expect(label, `the label ${label.text}, whole, inside the card and the window`).toEqual({
-      text: label.text,
-      insideCard: true,
-      insideWindow: true,
-      whole: true,
-    });
+  for (const { insideCard, insideWindow, text, whole } of labels) {
+    expect(
+      { insideCard, insideWindow, whole },
+      `the label ${text}, whole, inside the card and the window`
+    ).toEqual({ insideCard: true, insideWindow: true, whole: true });
   }
 
   const live = ["Six days left", "Eight days left", tokens.hundred, "Every scope"];
@@ -970,14 +1019,8 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
     ["Six days left", true],
     ["Every scope", false],
   ] as const) {
-    const pill = tokenCard(page, name)
-      .getByRole("list", { exact: true, name: `Scopes of ${name}` })
-      .getByRole("listitem")
-      .first()
-      .locator("span")
-      .first();
-    const side = await pill.evaluate((label) => getComputedStyle(label).paddingLeft);
-    expect(side !== "0px", `${name}'s pills keep their side padding (${side})`).toBe(padded);
+    const { padding } = await scopeLabelsDrawn(tokenCard(page, name), name);
+    expect(padding !== "0px", `${name}'s pills keep their side padding (${padding})`).toBe(padded);
   }
   const warning = await colourOf(page, inlineWarningText);
   const sixDays = tokenCard(page, "Six days left").getByText("in 6 days", {
@@ -1171,6 +1214,31 @@ test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card 
   await section.screenshot({ path: testInfo.outputPath("c-c-token-layout-1.png") });
 });
 
+test("in a 1,024 px window with a mouse alone a token's card keeps its space above its name and above its second line", async ({
+  page,
+}) => {
+  const minted = await mintSevenNames();
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.goto("/settings");
+  await setSettingsColumn(page, 700);
+  await expect(tokenCard(page, minted[0].name)).toHaveCount(1);
+  expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(false);
+  for (const token of minted) {
+    const card = tokenCard(page, token.name);
+    const outer = await card.boundingBox();
+    const first = await card.locator(":scope > div").first().boundingBox();
+    const second = await card.locator(":scope > div").nth(1).boundingBox();
+    if (outer === null || first === null || second === null) {
+      throw new Error(`${token.name}'s card is not drawn`);
+    }
+    expect(first.y - outer.y, `the space above ${token.name}'s name`).toBeCloseTo(12, 0);
+    expect(
+      second.y - (first.y + first.height),
+      `the space above ${token.name}'s second line`
+    ).toBeCloseTo(8, 0);
+  }
+});
+
 test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line of the table, the 40-character name whole and the 103-character one cut and titled whole, with Edit and Revoke in view at the row's end", async ({
   page,
 }, testInfo) => {
@@ -1254,10 +1322,47 @@ test("c-c-token-layout (2): at 1440 px with no width set by the test each token 
         `${label} at the row's end`
       ).toBeLessThanOrEqual(label.startsWith("Revoke") ? 24 : 96);
     }
+    expect(
+      await spaceBetweenActs(row, token.name),
+      `the space between Edit and Revoke of ${token.name} with a mouse alone`
+    ).toBeCloseTo(8, 0);
   }
   await page
     .getByRole("region", { name: "Agent tokens" })
     .screenshot({ path: testInfo.outputPath("c-c-token-layout-2-main-width.png") });
+});
+
+test.describe("with a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  // SLOW(>=2s): eight tokens are minted and one revoked before the table is read.
+  test("at 1440 px each row of the token table holds 44 px targets of Edit and Revoke that meet neither each other, the rows beside them nor Ended tokens", async ({
+    page,
+  }) => {
+    const minted = await mintSevenNames();
+    const ended = await mintAsAlice({ name: "Revoked before the read" });
+    await revokeAsAlice(ended.id);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/settings");
+    const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+    expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    const table = page.getByRole("table", { name: "Agent tokens" });
+    await expect(table.getByRole("button", { name: "Ended tokens (1)" })).toBeVisible();
+    const buttons = table.getByRole("button");
+    await expect(buttons).toHaveCount(2 * minted.length + 1);
+    await framesPassed(page);
+
+    for (const target of await buttons.all()) {
+      const what = (await target.getAttribute("aria-label")) ?? "Ended tokens";
+      expect(await pressFaults(target, "[data-token-list] button"), what).toEqual([]);
+    }
+    for (const { name } of minted) {
+      expect(
+        await spaceBetweenActs(tokenRow(page, name), name),
+        `the space between Edit and Revoke of ${name} with a touch screen`
+      ).toBeCloseTo(16, 0);
+    }
+  });
 });
 
 test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold these tokens' table, each token is a card and each 40-character name stands whole", async ({
@@ -1923,35 +2028,17 @@ async function tapLabelAwayFromMark(
   box: Locator,
   name: string
 ): Promise<() => Promise<number>> {
-  const at = await box.evaluate((button) => {
-    button.scrollIntoView({ block: "center" });
-    const label = button.closest("label");
-    if (label === null) throw new Error("a scope box needs its label");
-    const mark = button.getBoundingClientRect();
-    const face = label.getBoundingClientRect();
-    const before = getComputedStyle(label, "::before");
-    const top =
-      before.position === "absolute"
-        ? Math.min(face.top, face.top + face.height / 2 - Number.parseFloat(before.height) / 2)
-        : face.top;
-    const x = (mark.right + face.right) / 2;
-    const y = top + 1;
-    const hit = document.elementFromPoint(x, y);
+  await box.evaluate((button) => {
     const seen = { changes: 0 };
     new MutationObserver((records) => {
       seen.changes += records.filter((record) => record.attributeName === "aria-checked").length;
     }).observe(button, { attributes: true });
     Object.assign(button, { seenChanges: seen });
-    return {
-      x,
-      y,
-      onMark: x >= mark.left && x <= mark.right && y >= mark.top && y <= mark.bottom,
-      onLabel: hit !== null && label.contains(hit),
-    };
   });
-  expect(at.onMark, `${name}'s tap point off its mark`).toBe(false);
-  expect(at.onLabel, `${name}'s label takes input at the top of its target`).toBe(true);
-  await page.touchscreen.tap(at.x, at.y);
+  const { onLabel, onMark, tap } = await scopeBoxDrawn(box);
+  expect(onMark, `${name}'s tap point off its mark`).toBe(false);
+  expect(onLabel, `${name}'s label takes input at the top of its target`).toBe(true);
+  await page.touchscreen.tap(tap.x, tap.y);
   return () =>
     box.evaluate(
       (button) => (button as HTMLElement & { seenChanges: { changes: number } }).seenChanges.changes
@@ -2092,39 +2179,20 @@ interface LabelsDrawn {
   readonly outside: string[];
 }
 
-function labelsDrawn(card: Locator, name: string): Promise<LabelsDrawn> {
-  return card.evaluate((root, subject) => {
-    const style = getComputedStyle(root);
-    const box = root.getBoundingClientRect();
-    const left = box.left + Number.parseFloat(style.paddingLeft);
-    const right = box.right - Number.parseFloat(style.paddingRight);
-    const list = root.querySelector(`ul[aria-label="Scopes of ${subject}"]`);
-    const labels = [...(list?.children ?? [])].map((item) => {
-      const label = item.firstElementChild as HTMLElement;
-      const at = label.getBoundingClientRect();
-      return {
-        text: label.textContent ?? "",
-        left: at.left,
-        right: at.right,
-        middle: at.top + at.height / 2,
-      };
-    });
-    const first = list?.firstElementChild?.firstElementChild;
-    return {
-      texts: labels.map((label) => label.text),
-      padding: first ? getComputedStyle(first).paddingLeft : "",
-      gaps: labels.slice(1).flatMap((label, index) => {
-        const before = labels[index];
-        return Math.abs(label.middle - before.middle) < 1
-          ? [{ labels: `${before.text} and ${label.text}`, px: label.left - before.right }]
-          : [];
-      }),
-      labelLines: new Set(labels.map((label) => Math.round(label.middle))).size,
-      outside: labels
-        .filter((label) => label.left < left - 0.5 || label.right > right + 0.5)
-        .map((label) => label.text),
-    };
-  }, name);
+async function labelsDrawn(card: Locator, name: string): Promise<LabelsDrawn> {
+  const { labels, padding } = await scopeLabelsDrawn(card, name);
+  return {
+    texts: labels.map((label) => label.text),
+    padding,
+    gaps: labels.slice(1).flatMap((label, index) => {
+      const before = labels[index];
+      return Math.abs(label.middle - before.middle) < 1
+        ? [{ labels: `${before.text} and ${label.text}`, px: label.left - before.right }]
+        : [];
+    }),
+    labelLines: new Set(labels.map((label) => Math.round(label.middle))).size,
+    outside: labels.filter((label) => !label.insideCard).map((label) => label.text),
+  };
 }
 
 test("c-c-token-layout (4): at 1440 px with the 896 px column of (1), once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
