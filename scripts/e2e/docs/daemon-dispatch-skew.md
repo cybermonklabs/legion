@@ -26,7 +26,8 @@ In the `packages/daemon` of the daemon worktree it runs `go test ./internal/daem
 The daemon's test binary compiles against the `packages/envoy` of its own worktree, through `go.work` and the daemon module's `replace`.
 
 It needs git, go, python3, psql, curl, tar, sha256sum and a Docker that shares this machine's network, such as a rootful Docker on this Linux machine.
-It starts its own PostgreSQL from the pinned pgvector-textsearch image with a 1 GiB `/dev/shm`.
+It starts its own PostgreSQL from the pinned pgvector-textsearch image with `--cpus 2 --memory 2g`, its data directory on tmpfs and a 1 GiB `/dev/shm`, as [the overview](overview.md#running-the-proofs) gives every scratch Postgres.
+The server's password is one the script generates, which it gives Docker through an `--env-file` written under `umask 077`.
 The container publishes no host port, so Docker chooses none:
 the script names the server at its address on Docker's bridge network, port 5432, in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`.
 A `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket, a context whose endpoint cannot be read, or an address there that `psql` cannot reach, fails the run by name before any test starts; a build Job (`--job`, below) needs none of them.

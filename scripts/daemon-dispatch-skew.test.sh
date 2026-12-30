@@ -53,6 +53,14 @@ case $name in
     case $1 in
       run)
         [ "$2" = --detach ]
+        printf '%s\n' "$@" >"$FIXTURE_CASE/docker-run.args"
+        for ((at = 1; at < $#; at++)); do
+          if [ "${!at}" = --env-file ]; then
+            next=$((at + 1))
+            stat -c %a "${!next}" >"$FIXTURE_CASE/env-file.mode"
+            cut -d= -f1 "${!next}" >"$FIXTURE_CASE/env-file.keys"
+          fi
+        done
         while [ "$1" != --name ]; do shift; done
         echo "$2" >"$container"
         echo fixture-container ;;
@@ -120,6 +128,12 @@ expect_status() {
   if [ "$status" != "$1" ]; then printf '%s\n' "$output"; fi
 }
 row() { printf '%s\t%s\t%s\t%s\t%s\n' "$@"; }
+# has_args FILE ARG...: the arguments FILE holds one per line include ARG... in this order, side by side.
+has_args() {
+  local want
+  printf -v want '\n%s' "${@:2}"
+  [[ $'\n'$(<"$1")$'\n' == *"$want"$'\n'* ]] && echo true || echo false
+}
 
 case_name='current ref has no numeric declaration'
 run --daemon-ref current --dispatch-ref historical --group 1
@@ -133,6 +147,12 @@ expect_status 0
 check "$case_name: uses only the two exact names" "$(is "$(cat "$case_dir/out/verdict.tsv")" "$(row TestAlpha PASS 2 0 0; row TestBeta PASS 2 0 0)")"
 check "$case_name: passes the anchored pattern" "$(is "$(grep -Fx '^(TestAlpha|TestBeta)$' "$case_dir/go.args")" '^(TestAlpha|TestBeta)$')"
 check "$case_name: uses the two selected commits" "$(is "$(cat "$case_dir/refs")" $'historical\ncurrent')"
+check "$case_name: gives its Postgres 2 CPUs and 2 GiB" "$(has_args "$case_dir/docker-run.args" --cpus 2 --memory 2g)"
+check "$case_name: keeps its Postgres data directory on tmpfs" "$(has_args "$case_dir/docker-run.args" --mount type=tmpfs,destination=/var/lib/postgresql)"
+check "$case_name: keeps its Postgres /dev/shm at 1 GiB" "$(has_args "$case_dir/docker-run.args" --shm-size=1g)"
+check "$case_name: keeps its Postgres at 1039 connections" "$(has_args "$case_dir/docker-run.args" -c max_connections=1039)"
+check "$case_name: puts no Postgres password in Docker's arguments" "$(is "$(grep -c POSTGRES_PASSWORD "$case_dir/docker-run.args" || true)" 0)"
+check "$case_name: gives the Postgres password in a file only its user reads" "$(is "$(cat "$case_dir/env-file.mode" 2>/dev/null || true):$(cat "$case_dir/env-file.keys" 2>/dev/null || true)" 600:POSTGRES_PASSWORD)"
 
 case_name='a remote DOCKER_HOST beside a local DOCKER_CONTEXT'
 docker_host=tcp://fixture.invalid:2375 DOCKER_CONTEXT=local run --daemon-ref historical --dispatch-ref current --group 2

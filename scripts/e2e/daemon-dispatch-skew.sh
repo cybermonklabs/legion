@@ -190,7 +190,10 @@ echo "omp      $omp ($("$omp" --version 2>&1))"
 
 image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-docker run --detach --name "$pg" --network bridge --shm-size=1g -e POSTGRES_PASSWORD=ci "$image" \
+password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+(umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$password" >"$work/postgres.env")
+docker run --detach --name "$pg" --network bridge --cpus 2 --memory 2g --shm-size=1g \
+  --mount type=tmpfs,destination=/var/lib/postgresql --env-file "$work/postgres.env" "$image" \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
   -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg"
 ready=false
@@ -201,8 +204,8 @@ done
 [ "$ready" = true ] || { docker logs "$pg" >&2 || true; die "$pg did not accept connections within 300 s"; }
 address=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$pg") || die "could not inspect $pg"
 [ -n "$address" ] || die "$pg has no address on Docker's bridge network"
-dsn="postgres://postgres:ci@$address:5432/postgres?sslmode=disable"
-connections=$(PGPASSWORD=ci PGCONNECT_TIMEOUT=10 psql "postgres://postgres@$address:5432/postgres?sslmode=disable" -XAtq -c 'show max_connections') ||
+dsn="postgres://postgres:$password@$address:5432/postgres?sslmode=disable"
+connections=$(PGPASSWORD=$password PGCONNECT_TIMEOUT=10 psql "postgres://postgres@$address:5432/postgres?sslmode=disable" -XAtq -c 'show max_connections') ||
   die "$address:5432, $pg's address on Docker's bridge network, could not be reached from this process (above): the tests reach Postgres there, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine; run in a build Job with --job otherwise"
 [ "$connections" = 1039 ] || die "$pg allows $connections connections, want 1039"
 echo "postgres $pg on $address:5432, max_connections $connections"
