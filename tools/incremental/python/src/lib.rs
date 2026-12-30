@@ -373,7 +373,7 @@ impl Plugin for Inside {
             .into_iter()
             .map(|one| {
                 let took_ms = one.took.as_millis().try_into().unwrap_or(u64::MAX);
-                (ended(one.unit, one.end, one.restored), took_ms)
+                (ended(one.unit, one.end, one.restored, None), took_ms)
             })
             .collect();
         Python::attach(|py| {
@@ -544,6 +544,9 @@ struct Asked {
     loaded: (Instant, SystemTime, Vec<Question>),
     /// Other stores whose results serve too, and to which nothing is written ([`Store::also_from`]).
     keep_from: Vec<PathBuf>,
+    /// The units that take over a result of one of those stores in place of a run, with the own questions of the host whose
+    /// answers change by that ([`Engine::take_over`]).
+    take_over: BTreeMap<String, Vec<Question>>,
     /// With which the values of variables are hidden ([`World::hiding`]).
     key: Option<Key>,
     plain: Vec<String>,
@@ -572,6 +575,11 @@ enum Reason {
     /// An output that can not be put in its place, or whose place can not be read.
     Unplaced {
         unplaced: Unplaced,
+    },
+    /// The name of the result of another store that a unit took over in place of a run, and why it ran.
+    TakenOver {
+        taken_over: String,
+        why: String,
     },
 }
 
@@ -702,11 +710,13 @@ fn whole(
     };
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
+    engine.take_over(asked.take_over);
     let told = if asked.does_run {
         let ends = drive(&mut engine, &asked.wanted, asked.jobs)?;
         let told = |(unit, end): (String, End)| {
             let restores = engine.restored(&unit);
-            ended(unit, end, restores)
+            let taken = engine.took_over_from(&unit).map(str::to_owned);
+            ended(unit, end, restores, taken)
         };
         ends.into_iter().map(told).collect()
     } else {
@@ -790,9 +800,21 @@ fn whole(
 /// nothing; the store's own are then neither read nor written. A file that is not there, can not be read or is damaged is
 /// as none, and one that can not be written is not written: a stamp is only a reason not to read a file again.
 ///
+/// `take_over` names units that may take over a result of one of the stores of `keep_from` in place of a run, each with own
+/// questions of the host, as `{"own": [kind, text]}`. Each of them runs, as if it were forced. Where the result that would
+/// hold if it were not is one of another store and may be taken over ([`Engine::take_over`]), `host.run` gets the unit with
+/// `"take_over": {"record": name, "questions": [...]}`. The host then does not run it: it makes only what differs between
+/// the two stores, and its `ran` line says `"replaced": [[question, before, after], ...]` for each of those questions, and
+/// can say `"added": [[question, answer], ...]` for other own questions. Such a unit is told as `("ran", unit,
+/// {"taken_over": name, "why": text})`. Where something is not as the host was told, its record is not complete. A unit
+/// with no question is only forced. Each of them also gets `"found"` ([`Unforced`](incremental::message::Unforced)): how it
+/// would end if it were not forced, as `status` says it but without asking the host or the store, and the newest record
+/// whose answers hold in `store` (`"own"`) and in each store of `keep_from` (`"keep_from"`), each store by itself, as
+/// `{"record": name, "outputs": "in_place" | "put_back"}` or `None`.
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), take_over = None, key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -814,6 +836,7 @@ fn settle(
     loaded: Bound<PyAny>,
     loaded_since: (u64, u64),
     keep_from: Vec<PathBuf>,
+    take_over: Option<Bound<PyAny>>,
     key: Option<Vec<u8>>,
     plain: Vec<String>,
     saves: bool,
@@ -877,6 +900,10 @@ fn settle(
         version,
         loaded,
         keep_from,
+        take_over: take_over
+            .map(|take_over| depythonize(&take_over))
+            .transpose()?
+            .unwrap_or_default(),
         key: key_of(key)?,
         plain,
         checkouts,
@@ -1182,8 +1209,19 @@ fn told(how: &str, unit: String, why: String) -> Told {
     (how.to_owned(), unit, Reason::Text(why))
 }
 
-/// `restores` has the outputs that the run put back, where it did.
-fn ended(unit: String, end: End, restores: Vec<String>) -> Told {
+/// `restores` has the outputs that the run put back, where it did, and `taken` the result that it took over.
+fn ended(unit: String, end: End, restores: Vec<String>, taken: Option<String>) -> Told {
+    if let (End::Ran(why, word), Some(taken_over)) = (&end, taken) {
+        let unit = word
+            .as_ref()
+            .map_or(unit.clone(), |word| format!("{unit} ({word})"));
+        let why = because(why);
+        return (
+            "ran".to_owned(),
+            unit,
+            Reason::TakenOver { taken_over, why },
+        );
+    }
     match end {
         End::Kept(by) => told("kept", unit, seen(by).to_owned()),
         End::Restored(_) => ("restored".to_owned(), unit, Reason::Restores { restores }),

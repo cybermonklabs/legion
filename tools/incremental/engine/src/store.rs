@@ -238,6 +238,10 @@ pub struct Store {
     is_passed: bool,
     withdrawn: RefCell<Rc<Withdrawn>>,
     files: HashSet<String>,
+    /// The stores whose results serve here too, in the order in which they were given first ([`Store::also_from`]).
+    given: Vec<PathBuf>,
+    /// The store of each file of another store that was read, by its name.
+    other_files: HashMap<String, PathBuf>,
     /// For each file, the records in it that count by what a later file says of them, by [`Record::first`].
     stated_again: HashMap<String, HashSet<String>>,
     /// How often records were taken away while this store was open ([`Store::times_forgotten`]).
@@ -311,6 +315,8 @@ impl Store {
             is_passed: false,
             withdrawn: RefCell::default(),
             files: HashSet::new(),
+            given: Vec::new(),
+            other_files: HashMap::new(),
             stated_again: HashMap::new(),
             forgotten: 0,
             of_before: HashSet::new(),
@@ -474,6 +480,9 @@ impl Store {
     /// store is only read: what is written goes here. What was withdrawn there until now does not serve, and nothing does
     /// where that can't be told: the store is not there, or not all of it is.
     pub fn also_from(&mut self, dir: &Path) -> Result<()> {
+        if !self.given.iter().any(|given| given == dir) {
+            self.given.push(dir.to_owned());
+        }
         if !Self::is_whole(dir)? {
             return Ok(());
         }
@@ -557,6 +566,8 @@ impl Store {
                 }
                 if withdrawn.is_none() {
                     self.files.insert(name.to_owned());
+                } else {
+                    self.other_files.insert(name.to_owned(), dir.to_owned());
                 }
                 let one = Waiting { file, dir: dir.to_owned(), withdrawn: withdrawn.cloned() };
                 if self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
@@ -602,6 +613,23 @@ impl Store {
         }
         let place = of_unit.partition_point(|other| order(other) > order(&record));
         of_unit.insert(place, Rc::new(record));
+    }
+
+    /// Whether a record is of this store, and not of another one whose results serve here too ([`Store::also_from`]).
+    pub fn is_own(&self, record: &Record) -> bool {
+        self.files.contains(file_of(record))
+    }
+
+    /// The place of the store of a record in the order in which the stores whose results serve here too were given
+    /// ([`Store::also_from`]), where it is of one of them.
+    pub fn given_from(&self, record: &Record) -> Option<usize> {
+        let dir = self.other_files.get(file_of(record)).filter(|_| !self.is_own(record))?;
+        self.given.iter().position(|given| given == dir)
+    }
+
+    /// How many stores were given whose results serve here too ([`Store::also_from`]).
+    pub fn given(&self) -> usize {
+        self.given.len()
     }
 
     /// The newest records of a unit, the newest first.

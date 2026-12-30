@@ -408,6 +408,77 @@ pub struct Do {
     /// The outputs of its newest result, for work that can go on from there. That result need not be good any more.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, Before>,
+    /// A result of another store that the plug-in takes over in place of a run, where there is one ([`TakeOver`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_over: Option<TakeOver>,
+    /// Of a unit that may take over a result ([`Engine::take_over`](crate::engine::Engine::take_over)), what its decision
+    /// found as if it were not forced, also where it takes over nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<Unforced>,
+}
+
+/// A result of another store that a unit takes over in place of a run ([`Engine::take_over`](crate::engine::Engine::take_over)).
+/// The plug-in does not run the unit: it makes only what differs between the two stores, and says how the answers to these
+/// questions change by that ([`Ran::replaced`]). The record that the engine writes is that result with those answers, and
+/// with the outputs of the `ran` line. Where an output of the result is not there as it was, or where the answer before is
+/// not the one that the result has, the record is not complete, and the next run runs the unit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakeOver {
+    /// The name of that result's record.
+    pub record: String,
+    /// Own questions of the plug-in whose answers it changes.
+    pub questions: Vec<Question>,
+}
+
+/// What the decision of a unit found as if the unit were not forced ([`Do::found`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unforced {
+    /// How the unit would end, in the words of a status: `["holds", text]`, `["restores", {"restores": [names]}]` with the
+    /// outputs that are not in their places, `["runs", why]`, or `["unknown", text]` where the record rests on the load of
+    /// the project. The plug-in is not asked where outputs go back, nor the store whether it has them, so a restore can
+    /// still fail or run the unit.
+    pub end: (String, Words),
+    /// The newest record of this store whose answers hold, where one does.
+    pub own: Option<Holding>,
+    /// The same of each store whose results serve here too, in the order in which they were given, each by itself.
+    pub keep_from: Vec<Option<Holding>>,
+}
+
+/// Why a unit would end as it does ([`Unforced::end`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Words {
+    /// The outputs that would be put back.
+    Restores {
+        /// Their names.
+        restores: Vec<String>,
+    },
+    /// Why it would run.
+    Why(Why),
+    /// A text.
+    Text(String),
+}
+
+/// A record whose answers hold ([`Unforced`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Holding {
+    /// Its name.
+    pub record: String,
+    /// Whether its outputs are in their places.
+    pub outputs: Lying,
+}
+
+/// Where the outputs of a record are ([`Holding`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lying {
+    /// Each is in its place, with the content of the record.
+    InPlace,
+    /// One or more would have to be put back.
+    PutBack,
 }
 
 /// An output of an earlier run.
@@ -469,7 +540,7 @@ pub enum Reply {
         asked: Vec<Asked<Named>>,
     },
     /// A unit ended.
-    Ran(Ran<Named>),
+    Ran(Box<Ran<Named>>),
     /// Nothing more comes for the `run` with this number.
     Done(u64),
     /// The plug-in cannot do what it was asked.
@@ -721,6 +792,15 @@ pub struct Ran<Q = Question> {
     /// The names of the [`Reply::Shared`] lines that count for it, before or after this line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,
+    /// Of a unit that took over a result ([`Do::take_over`]): `[question, before, after]` for each of its questions, with the
+    /// answer before the plug-in made what it makes in place of the run, and the answer after that. Both are of one look.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<(Q, Answer, Answer)>,
+    /// Of such a unit: `[question, answer]` for own questions of the plug-in that its record has beside those of the result,
+    /// with the answer after the plug-in made what it makes. Where the result has the question with that answer already, it
+    /// stays as it is.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<(Q, Answer)>,
     /// Whether everything that this run used is noted, here or in the shared lines or in [`Asks::asks`]. Where this is left
     /// out, [`Asks::complete`] counts in its place. A record is never used where this says no.
     #[serde(default)]

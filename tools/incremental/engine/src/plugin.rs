@@ -288,6 +288,16 @@ impl Names {
             own: ran.own,
             sets: ran.sets.into_iter().map(|one| self.question(one)).collect::<Result<_>>()?,
             shared: ran.shared,
+            replaced: ran
+                .replaced
+                .into_iter()
+                .map(|(one, before, after)| Ok((self.question(one)?, before, after)))
+                .collect::<Result<_>>()?,
+            added: ran
+                .added
+                .into_iter()
+                .map(|(one, answer)| Ok((self.question(one)?, answer)))
+                .collect::<Result<_>>()?,
             complete: ran.complete,
             observed_by: ran.observed_by,
             took_ms: ran.took_ms,
@@ -502,7 +512,7 @@ impl Program {
                     return Err(self.wrong(&format!("it says that {} ended, which does not run", ran.unit)));
                 }
                 self.ended += 1;
-                let ran = self.said.ran(ran)?;
+                let ran = self.said.ran(*ran)?;
                 self.watched(ran)
             }
             Reply::Done(id) => match self.open.remove(&id) {
@@ -700,7 +710,7 @@ fn spawn(
     let mut process = starter.start(command, root).on(format_args!("the plug-in {}", program.display()))?;
     let (to, from) = process.pipes().ok_or_else(|| Error::new("the plug-in has no input or no output"))?;
     let ran: fn(&mut Reply) -> Option<&mut Ran<Named>> =
-        |reply| if let Reply::Ran(ran) = reply { Some(ran) } else { None };
+        |reply| if let Reply::Ran(ran) = reply { Some(&mut **ran) } else { None };
     Ok((process, BufWriter::new(to), read_lines(from, Arc::clone(clock), ran)))
 }
 
@@ -868,7 +878,7 @@ mod tests {
         crate::clock::settle(std::slice::from_ref(&out));
         let (mut to, from) = UnixStream::pair().unwrap();
         let ran: fn(&mut Reply) -> Option<&mut Ran<Named>> =
-            |reply| if let Reply::Ran(ran) = reply { Some(ran) } else { None };
+            |reply| if let Reply::Ran(ran) = reply { Some(&mut **ran) } else { None };
         let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
         let lines = read_lines(from, Arc::new(Mutex::new(Some(clock))), ran);
         writeln!(to, r#"{{"ran": {{"unit": "u", "ended": "done", "outputs": {{"o": {{"path": "out"}}}}}}}}"#).unwrap();

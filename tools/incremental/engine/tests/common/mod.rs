@@ -507,6 +507,8 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         own: None,
         sets: Vec::new(),
         shared: Vec::new(),
+        replaced: Vec::new(),
+        added: Vec::new(),
         complete: Complete::Yes,
         observed_by: Some(Observer::PlugIn),
         took_ms: 1,

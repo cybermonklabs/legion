@@ -8,8 +8,8 @@ use crate::left::{File, Left};
 use crate::load;
 use crate::makers::Makers;
 use crate::message::{
-    Answer, Asked, Asks, Before, Claim, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Own,
-    Part, PutAnswer, Question, Ran, ToPut, Unit, Unplaced, Use, Verdict, Why,
+    Answer, Asked, Asks, Before, Claim, Complete, Do, Ended, Fact, Full, Given, Holding, Kept, Load, Lying, Observer,
+    Output, Own, Part, PutAnswer, Question, Ran, TakeOver, ToPut, Unforced, Unit, Unplaced, Use, Verdict, Why, Words,
 };
 use crate::place::{Below, Search};
 use crate::plugin::{Event, OutOfDate, Plugin, Program, ReadInRun, StartsLater, WithoutRun};
@@ -17,6 +17,7 @@ use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
 use crate::reason::{Excluded, Gap, Missing, News, NotUsed};
+use crate::say;
 use crate::store::{Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
@@ -85,6 +86,12 @@ fn failed() -> Verdict {
     Verdict::Run(Why::Excluded(Excluded::failed()))
 }
 
+/// Why a unit runs whose record rests on the load of the project, where the load does not hold in this run.
+fn load_refused(why: String) -> Why {
+    let what = "it rests on the load of the project, which does not hold in this run";
+    Why::Excluded(Excluded::new(NotUsed::Load, format!("{what}: {why}")))
+}
+
 /// How many records are looked at that are not among the newest.
 const OLDER: usize = 4;
 
@@ -136,6 +143,17 @@ pub struct Engine<'a> {
     forced: BTreeSet<String>,
     /// Whether all do.
     forces_all: bool,
+    /// The units that take over a result of another store where one holds, each with the own questions of the plug-in whose
+    /// answers change by that ([`Engine::take_over`]).
+    take_over: BTreeMap<String, Vec<Question>>,
+    /// The result that each of them would take over, as [`Engine::hold`] found it last.
+    taking: BTreeMap<String, Rc<Record>>,
+    /// The result that each of them takes over, as the plug-in was told when the unit started ([`Do::take_over`]).
+    takes: BTreeMap<String, Rc<Record>>,
+    /// The name of the result that each unit took over ([`Engine::took_over_from`]).
+    taken: BTreeMap<String, String>,
+    /// What [`Engine::hold`] found last of each of them as if it were not forced ([`Do::found`]).
+    finding: BTreeMap<String, Unforced>,
     /// The units whose result was given out, each under a withdrawal number.
     out: BTreeMap<String, u64>,
     /// The outputs that were put back in their places as the result of a unit was given out ([`Engine::restored`]).
@@ -587,6 +605,11 @@ impl<'a> Engine<'a> {
             turn: 0,
             forced: BTreeSet::new(),
             forces_all: false,
+            take_over: BTreeMap::new(),
+            taking: BTreeMap::new(),
+            takes: BTreeMap::new(),
+            taken: BTreeMap::new(),
+            finding: BTreeMap::new(),
             out: BTreeMap::new(),
             restored: BTreeMap::new(),
             back: back::Back::default(),
@@ -1623,6 +1646,21 @@ impl<'a> Engine<'a> {
         self.forces_all = true;
     }
 
+    /// Makes these units run, also where a record holds, as [`Engine::force`] does. Where the record that would hold is one
+    /// of another store ([`Store::also_from`]), the plug-in takes it over in place of a run ([`Do::take_over`]), and changes
+    /// the answers to these own questions. It does so only where the unit has no asker and sees nothing in part, and where
+    /// that record is complete, has all of its outputs in their places, and has each of these questions in its first list
+    /// alone. It does not where this store has a newer good result of the unit with the same other answers and other outputs,
+    /// nor where no question is named: such a unit is only forced.
+    pub fn take_over(&mut self, units: BTreeMap<String, Vec<Question>>) {
+        self.take_over = units;
+    }
+
+    /// The name of the record of another store that this unit took over in this run, where it did ([`Engine::take_over`]).
+    pub fn took_over_from(&self, unit: &str) -> Option<&str> {
+        self.taken.get(unit).map(String::as_str)
+    }
+
     /// The record that [`Engine::hold`] found to hold.
     pub fn used(&self, unit: &str) -> Option<Rc<Record>> {
         self.held.get(unit)?.record.clone()
@@ -2175,9 +2213,7 @@ impl<'a> Engine<'a> {
             let mut lists = Map::default();
             for (candidate, (mut verdict, mut record)) in candidates.into_iter().zip(decided) {
                 if let Some(question) = record.as_ref().and_then(|record| self.first_of(&changed, &candidate, record)) {
-                    let why = format!("{} changed while it was decided", self.text(question));
-                    let kind = NotUsed::Moved { question: self.question(question) };
-                    verdict = Verdict::Run(Why::Excluded(Excluded::new(kind, why)));
+                    verdict = Verdict::Run(self.moved_why(question));
                     record = None;
                 }
                 // Of a unit that ran and stays, all counts that its run asked.
@@ -2186,10 +2222,7 @@ impl<'a> Engine<'a> {
                 let on_load = whole.is_some_and(|one| self.rests_on_load(&candidate, one));
                 // The record of one that ran here says itself whether it is good, and the next run asks anew what rests on the load.
                 let refused = self.load.as_ref().and_then(|state| state.refused.clone()).filter(|_| on_load && !is_own);
-                let refused = refused.map(|why| {
-                    let what = "it rests on the load of the project, which does not hold in this run";
-                    Why::Excluded(Excluded::new(NotUsed::Load, format!("{what}: {why}")))
-                });
+                let refused = refused.map(load_refused);
                 let mut waits = None;
                 match (refused, &candidate.own) {
                     (Some(why), _) => (verdict, record) = (Verdict::Run(why), None),
@@ -2215,6 +2248,17 @@ impl<'a> Engine<'a> {
                     let again = self.again(&candidate, record, &looks, &mut lists, at);
                     again.or_else(|| self.in_this_version(record))
                 });
+                // One that may take over a result of another store does so where that result would hold if it were not forced.
+                if self.take_over.contains_key(candidate.unit) {
+                    let found = self.unforced(&candidate, &looks, &changed);
+                    self.finding.insert(candidate.unit.to_owned(), found);
+                    let taking =
+                        matches!(verdict, Verdict::Run(_)).then(|| self.taken_over(&candidate, &looks, &changed));
+                    match taking.flatten() {
+                        Some(record) => drop(self.taking.insert(candidate.unit.to_owned(), record)),
+                        None => drop(self.taking.remove(candidate.unit)),
+                    }
+                }
                 let kept = match &verdict {
                     Verdict::Keep { observed_by, outputs } | Verdict::Restore { observed_by, outputs } => {
                         Some((*observed_by, outputs.clone()))
@@ -2855,7 +2899,9 @@ impl<'a> Engine<'a> {
         if is_own && record.ended != Ended::Done {
             return (failed(), Some(record.clone()));
         }
-        if !is_own && (self.forces_all || self.forced.contains(candidate.unit)) {
+        let is_forced =
+            self.forces_all || self.forced.contains(candidate.unit) || self.take_over.contains_key(candidate.unit);
+        if !is_own && is_forced {
             return (Verdict::Run(Why::Excluded(Excluded::new(NotUsed::Asked, "it was asked to run"))), None);
         }
         match self.not_given.get(candidate.unit) {
@@ -2864,30 +2910,159 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The record of another store that this unit takes over in place of a run ([`Engine::take_over`]): the one that would
+    /// hold if the unit were not forced, where it may be taken over. `changed` has what changed while the units were decided.
+    fn taken_over(
+        &self,
+        candidate: &Candidate,
+        looks: &Map<*const NoteNo, Look>,
+        changed: &Set<Key>,
+    ) -> Option<Rc<Record>> {
+        // With no question named, the record would keep the answers of its own run: such a unit is only forced.
+        let questions = self.take_over.get(candidate.unit).filter(|questions| !questions.is_empty())?;
+        let is_plain = candidate.asker.is_none() && candidate.sight.view.is_none() && candidate.own.is_none();
+        if !is_plain || self.not_given.contains_key(candidate.unit) {
+            return None;
+        }
+        let place = self.find_record(candidate, looks).ok()?;
+        let record = &candidate.records[place].0;
+        let is_whole = record.ended == Ended::Done && record.complete == Complete::Yes && record.sees.is_none();
+        if !is_whole || record.standpoint.is_some() || self.store.is_own(record) || candidate.is_own(record) {
+            return None;
+        }
+        if !matches!(self.in_place(record), Verdict::Keep { .. }) || self.first_of(changed, candidate, record).is_some()
+        {
+            return None;
+        }
+        let is_refused = self.load.as_ref().is_some_and(|state| state.refused.is_some());
+        if is_refused && self.rests_on_load(candidate, record) {
+            return None;
+        }
+        // Each of its questions is an own one of the plug-in, in the first list alone, which no other record shares.
+        let facts = &self.store.facts;
+        let has = |list: &Notes, question: &Question| list.iter().any(|note| facts.question(*note) == question);
+        let (first, rest) = record.notes.split_first()?;
+        let is_alone = |question: &Question| {
+            matches!(question, Question::Own(..))
+                && has(first, question)
+                && !rest.iter().any(|list| has(list, question))
+        };
+        if !questions.iter().all(is_alone) {
+            return None;
+        }
+        // A newer result of this store with the same other answers and other outputs says that the same can make another one.
+        let named: Set<QuestionNo> = questions.iter().filter_map(|question| facts.questions.find(question)).collect();
+        let others = |record: &Record| -> BTreeSet<(QuestionNo, Answer)> {
+            let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note));
+            notes
+                .filter(|note| !named.contains(&note.question))
+                .map(|note| (note.question, note.answer.clone()))
+                .collect()
+        };
+        let of = others(record);
+        let is_other = |(newer, _): &(Rc<Record>, Option<Excluded>)| {
+            self.store.is_own(newer)
+                && newer.ended == Ended::Done
+                && newer.outputs != record.outputs
+                && others(newer) == of
+        };
+        if candidate.records[..place].iter().any(is_other) {
+            return None;
+        }
+        Some(record.clone())
+    }
+
+    /// What the decision of a unit of [`Engine::take_over`] finds as if the unit were not forced ([`Do::found`]): how it
+    /// would end, and in each store, by itself, the newest record whose answers hold. `changed` is as for
+    /// [`Engine::taken_over`].
+    fn unforced(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>, changed: &Set<Key>) -> Unforced {
+        let refused = self.load.as_ref().and_then(|state| state.refused.clone());
+        let on_load = |record: &Record| self.rests_on_load(candidate, record);
+        let is_refused = |record: &Rc<Record>| refused.is_some() && !candidate.is_own(record) && on_load(record);
+        // As the decision has it, of the records of one store alone.
+        let holds = |(record, excluded): &(Rc<Record>, Option<Excluded>)| {
+            excluded.is_none()
+                && self.change(candidate, looks, record).is_none()
+                && self.first_of(changed, candidate, record).is_none()
+                && !is_refused(record)
+                && self.lacks(candidate, record).is_none()
+        };
+        let holding = |record: &Record| {
+            let outputs = match self.in_place(record) {
+                Verdict::Keep { .. } => Lying::InPlace,
+                Verdict::Restore { .. } => Lying::PutBack,
+                Verdict::Run(_) => return None,
+            };
+            (record.ended == Ended::Done).then(|| Holding { record: record.id.clone(), outputs })
+        };
+        // The first place is this store's, then one for each store given.
+        let mut stores: Vec<Option<Option<Holding>>> = vec![None; 1 + self.store.given()];
+        for entry in &candidate.records {
+            let record = &entry.0;
+            let place = match self.store.is_own(record) {
+                true => Some(0),
+                false => self.store.given_from(record).map(|place| place + 1),
+            };
+            if let Some(store) = place.and_then(|place| stores.get_mut(place)).filter(|store| store.is_none())
+                && holds(entry)
+            {
+                *store = Some(holding(record));
+            }
+        }
+        let mut stores = stores.into_iter().map(Option::flatten);
+        let own = stores.next().flatten();
+        let keep_from = stores.collect();
+        // The verdict of the decision, as [`Engine::decide`] and [`Engine::hold`] give it to one that is not forced.
+        let (verdict, record) = match self.find_record(candidate, looks) {
+            Err(why) => (Verdict::Run(*why), None),
+            Ok(place) => {
+                let record = &candidate.records[place].0;
+                let verdict = match self.first_of(changed, candidate, record) {
+                    Some(question) => Verdict::Run(self.moved_why(question)),
+                    None if candidate.is_own(record) && record.ended != Ended::Done => failed(),
+                    None => match (self.not_given.get(candidate.unit), &refused) {
+                        (Some(why), _) => Verdict::Run(why.clone()),
+                        (None, Some(why)) if is_refused(record) => Verdict::Run(load_refused(why.clone())),
+                        (None, _) => self.in_place(record),
+                    },
+                };
+                (verdict, Some(record))
+            }
+        };
+        let words = |how: &str, said: Words| (how.to_owned(), said);
+        let end = match verdict {
+            Verdict::Keep { .. } | Verdict::Restore { .. } if record.is_some_and(|record| on_load(record)) => {
+                words("unknown", Words::Text("it rests on the load of the project".to_owned()))
+            }
+            Verdict::Keep { observed_by, .. } => words("holds", Words::Text(say::seen(observed_by).to_owned())),
+            Verdict::Restore { outputs, .. } => {
+                let is_gone = |kept: &Kept| match kept {
+                    Kept::Path(path, content) => !matches!(self.world.has(path, content), Ok(true)),
+                    Kept::Text(_) => false,
+                };
+                let restores = outputs.iter().filter(|(_, kept)| is_gone(kept)).map(|(name, _)| name.clone()).collect();
+                words("restores", Words::Restores { restores })
+            }
+            Verdict::Run(why) => words("runs", Words::Why(why)),
+        };
+        Unforced { end, own, keep_from }
+    }
+
+    /// Why a unit runs whose record has an answer to this question that changed while the unit was decided.
+    fn moved_why(&self, question: QuestionNo) -> Why {
+        let why = format!("{} changed while it was decided", self.text(question));
+        Why::Excluded(Excluded::new(NotUsed::Moved { question: self.question(question) }, why))
+    }
+
     /// The place of the first record that holds, or what is wrong with the newest.
     fn find_record(
         &self,
         candidate: &Candidate,
         looks: &Map<*const NoteNo, Look>,
     ) -> std::result::Result<usize, Box<Why>> {
-        let Candidate { asker, records, .. } = candidate;
-        let changed = |record: &Record| {
-            let same = candidate.sees_the_same(record);
-            let changed = record.notes.iter().find_map(|list| {
-                let look = &looks[&list.as_ptr()];
-                let mut depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
-                let changed = depends.find(|(place, _)| {
-                    let note = self.store.facts.notes.get(list[*place]);
-                    !holds(&note.answer, self.answer(*asker, note.question))
-                });
-                changed.map(|(place, _)| *place).or(look.fails).map(|place| list[place])
-            });
-            // What it saw in part is in no question of its record.
-            changed.map(Ok).or_else(|| self.lists.fault(record, &candidate.sight).map(Err))
-        };
-        let entries = records.iter().map(|(record, excluded)| {
+        let entries = candidate.records.iter().map(|(record, excluded)| {
             // Whether it lacks something takes longer to find than whether something changed, and says less.
-            let changed = if excluded.is_none() { changed(record) } else { None };
+            let changed = if excluded.is_none() { self.change(candidate, looks, record) } else { None };
             let is_open = excluded.is_none() && changed.is_none();
             let lacks = if is_open { self.lacks(candidate, record) } else { None };
             Entry { excluded: excluded.clone().or(lacks), changed: move || changed }
@@ -2901,7 +3076,7 @@ impl<'a> Engine<'a> {
             Decision::Run(Some(Failure::Changed(Ok(note)))) => {
                 let facts = &self.store.facts;
                 let note = facts.notes.get(note);
-                let now = self.answer(*asker, note.question);
+                let now = self.answer(candidate.asker, note.question);
                 Why::Changed {
                     question: facts.questions.get(note.question).clone(),
                     then: note.answer.clone(),
@@ -2911,6 +3086,26 @@ impl<'a> Engine<'a> {
                 }
             }
         }))
+    }
+
+    /// The first answer of this record that does not hold now, or what it saw in part that is in no question of it.
+    fn change(
+        &self,
+        candidate: &Candidate,
+        looks: &Map<*const NoteNo, Look>,
+        record: &Record,
+    ) -> Option<std::result::Result<NoteNo, used::Fault>> {
+        let same = candidate.sees_the_same(record);
+        let changed = record.notes.iter().find_map(|list| {
+            let look = &looks[&list.as_ptr()];
+            let mut depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
+            let changed = depends.find(|(place, _)| {
+                let note = self.store.facts.notes.get(list[*place]);
+                !holds(&note.answer, self.answer(candidate.asker, note.question))
+            });
+            changed.map(|(place, _)| *place).or(look.fails).map(|place| list[place])
+        });
+        changed.map(Ok).or_else(|| self.lists.fault(record, &candidate.sight).map(Err))
     }
 
     fn in_place(&self, record: &Record) -> Verdict {
@@ -3711,7 +3906,22 @@ impl<'a> Engine<'a> {
         let names = units.iter().map(|(unit, _)| unit.clone()).collect();
         units.iter().for_each(|(unit, _)| self.races.starts(unit));
         let withdrawn = self.store.withdrawn()?;
-        let one = |(unit, why): (String, Why)| Do { outputs: self.before(&unit, &withdrawn), unit, why };
+        // What a unit takes over is what the plug-in is told now, whatever a later decision finds.
+        for (unit, _) in &units {
+            match self.taking.remove(unit) {
+                Some(record) => drop(self.takes.insert(unit.clone(), record)),
+                None => drop(self.takes.remove(unit)),
+            }
+        }
+        let mut found: BTreeMap<String, Unforced> =
+            units.iter().filter_map(|(unit, _)| Some((unit.clone(), self.finding.remove(unit)?))).collect();
+        let one = |(unit, why): (String, Why)| {
+            let questions = |record: &Rc<Record>| Some((record.id.clone(), self.take_over.get(&unit)?.clone()));
+            let take_over = self.takes.get(&unit).and_then(questions);
+            let take_over = take_over.map(|(record, questions)| TakeOver { record, questions });
+            let found = found.remove(&unit);
+            Do { outputs: self.before(&unit, &withdrawn), take_over, found, unit, why }
+        };
         let units = units.into_iter().map(one).collect();
         let plugin = self.plugin.as_deref_mut().ok_or_else(|| Error::new("there is no plug-in to run units"))?;
         plugin.start(id, units)?;
@@ -3748,10 +3958,13 @@ impl<'a> Engine<'a> {
     /// Writes the records of the units that ended, though their request did not. The plug-in cannot be asked again whether
     /// its own known questions have the same answers, so a record with one of them is not complete.
     pub fn rescue(&mut self) -> Result<()> {
-        for (_, (ran, outputs, used)) in std::mem::take(&mut self.ran) {
-            if !matches!(ran.ended, Ended::NotRun | Ended::Again)
-                && let Ok(record) = self.record(ran, outputs, used, &mut SharedLists::new(), None)
-            {
+        for (_, (mut ran, outputs, used)) in std::mem::take(&mut self.ran) {
+            if matches!(ran.ended, Ended::NotRun | Ended::Again) {
+                continue;
+            }
+            if let Some(record) = self.took_over_record(&mut ran, &outputs) {
+                self.keep_later(record);
+            } else if let Ok(record) = self.record(ran, outputs, used, &mut SharedLists::new(), None) {
                 self.keep_later(record);
             }
         }
@@ -4202,7 +4415,9 @@ impl<'a> Engine<'a> {
         let mut ran = Vec::with_capacity(units.len());
         for unit in units {
             let one = self.ran.remove(&unit).ok_or_else(|| Error::new(format!("nobody said how {unit} ended")))?;
-            if !matches!(one.0.ended, Ended::NotRun | Ended::Again) {
+            if matches!(one.0.ended, Ended::NotRun | Ended::Again) {
+                self.takes.remove(&unit);
+            } else {
                 ran.push(one);
             }
         }
@@ -4211,9 +4426,16 @@ impl<'a> Engine<'a> {
             let times: Option<Vec<SystemTime>> = ran.iter().map(|(ran, ..)| self.wrote_before(ran)).collect();
             self.begin_looks_after(times.and_then(|times| times.into_iter().max()))?;
         }
-        self.ask_again(ran.iter().map(|(ran, ..)| ran.unit.as_str()))?;
+        // The record of one that takes over a result rests on what that result's run asked, not on what is known now.
+        let asked: Vec<String> =
+            ran.iter().map(|(ran, ..)| ran.unit.clone()).filter(|unit| !self.takes.contains_key(unit)).collect();
+        self.ask_again(asked.iter().map(String::as_str))?;
         let mut seen = HashMap::new();
-        for (ran, outputs, used) in ran {
+        for (mut ran, outputs, used) in ran {
+            if let Some(record) = self.took_over_record(&mut ran, &outputs) {
+                self.keep_later(record);
+                continue;
+            }
             let changed = self.changed(&ran.unit, &mut seen);
             let mut short = is_cut.then(|| (ran.clone(), outputs.clone()));
             let record = match (self.record(ran, outputs, used, &mut lists, Some(&changed)), short.take()) {
@@ -4232,7 +4454,117 @@ impl<'a> Engine<'a> {
         if self.write_by().is_some_and(|by| by <= Instant::now()) { self.flush().map(drop) } else { Ok(()) }
     }
 
-    /// A time that all that this unit made is older than, where that is known ([`Said::after`]). It left [`Engine::hear_end`]
+    /// The record of a unit that took over a result of another store ([`Engine::take_over`]), where it did. Where something
+    /// is not as the plug-in was told, its run is not complete, and says why.
+    fn took_over_record(&mut self, ran: &mut Ran, outputs: &BTreeMap<String, Kept>) -> Option<Record> {
+        let of = self.takes.remove(&ran.unit)?;
+        match self.took_over(ran, outputs, &of) {
+            Ok(record) => {
+                self.taken.insert(ran.unit.clone(), of.id.clone());
+                Some(record)
+            }
+            Err(missing) => {
+                if !matches!(ran.complete, Complete::No(_)) {
+                    ran.complete = Complete::No(missing);
+                }
+                None
+            }
+        }
+    }
+
+    /// The record of a unit that took over this result ([`Do::take_over`]): that result's record with the answers that the
+    /// plug-in changed and those that it added, and with the outputs of the `ran` line. Why not, where the unit did not end
+    /// well, where an output of the result is not there as it was, or where an answer before is not the one that it has.
+    fn took_over(
+        &mut self,
+        ran: &Ran,
+        outputs: &BTreeMap<String, Kept>,
+        of: &Record,
+    ) -> std::result::Result<Record, Missing> {
+        let unit = &ran.unit;
+        if let Complete::No(missing) = &ran.complete {
+            return Err(missing.clone());
+        }
+        if ran.ended != Ended::Done {
+            return Err(Missing::from(format!("it did not end well, and was to take over the result {}", of.id)));
+        }
+        for (name, kept) in &of.outputs {
+            if outputs.get(name) != Some(kept) {
+                let why = format!("its output {name} is not as in the result {} that it took over", of.id);
+                return Err(Missing::new(Gap::OutputChanged { output: name.clone() }, why));
+            }
+        }
+        let questions = self.take_over.get(unit).cloned().unwrap_or_default();
+        if let Some((question, ..)) = ran.replaced.iter().find(|(one, ..)| !questions.contains(one)) {
+            let why = format!("the plug-in changed the answer to {}, which it was not to change", text(question));
+            return Err(Missing::new(Gap::NotForeseen { question: question.clone() }, why));
+        }
+        let (first, rest) = of.notes.split_first().ok_or_else(|| Missing::from(format!("{} has no notes", of.id)))?;
+        let mut first = first.to_vec();
+        for question in &questions {
+            let mut said = ran.replaced.iter().filter(|(one, ..)| one == question);
+            let no_answer = |why: &str| {
+                Missing::new(Gap::NoAnswer { question: question.clone() }, format!("{} {why}", text(question)))
+            };
+            let (Some((_, before, after)), None) = (said.next(), said.next()) else {
+                return Err(no_answer("was not said once with its answer before and after"));
+            };
+            // The list can have the question more than once, as asked before the run and said by it.
+            let facts = &self.store.facts;
+            let places: Vec<usize> =
+                (0..first.len()).filter(|place| facts.question(first[*place]) == question).collect();
+            if places.is_empty() {
+                return Err(no_answer("is not in the result"));
+            }
+            if places.iter().any(|place| !holds(&facts.notes.get(first[*place]).answer, before)) {
+                let why =
+                    format!("{} was another one before the result was taken over than in that result", text(question));
+                return Err(Missing::new(Gap::Changed { question: question.clone() }, why));
+            }
+            let note = self.store.facts.note(question.clone(), after.clone());
+            places.into_iter().for_each(|place| first[place] = note);
+        }
+        for (question, answer) in &ran.added {
+            if !matches!(question, Question::Own(..)) {
+                let why = format!("the plug-in added {}, which is none of its own", text(question));
+                return Err(Missing::new(Gap::NotForeseen { question: question.clone() }, why));
+            }
+            let facts = &self.store.facts;
+            match first
+                .iter()
+                .find(|note| facts.question(**note) == question)
+                .map(|note| &facts.notes.get(*note).answer)
+            {
+                Some(there) if there == answer => {}
+                Some(_) => {
+                    let why = format!("the plug-in added {} with another answer than the result has", text(question));
+                    return Err(Missing::new(Gap::Changed { question: question.clone() }, why));
+                }
+                None => first.push(self.store.facts.note(question.clone(), answer.clone())),
+            }
+        }
+        let under = self.held.get(unit).map_or(0, |held| held.number);
+        self.held.entry(unit.clone()).and_modify(|held| (held.ended, held.moved, held.meanwhile) = (true, false, None));
+        Ok(Record {
+            id: String::new(),
+            of: None,
+            unit: unit.clone(),
+            maker: self.maker.clone(),
+            at_ms: 0,
+            standpoint: None,
+            under,
+            took_ms: of.took_ms,
+            ended: Ended::Done,
+            complete: Complete::Yes,
+            observed_by: of.observed_by,
+            outputs: outputs.clone(),
+            notes: std::iter::once(first.into()).chain(rest.iter().cloned()).collect(),
+            sees: None,
+            carried: of.carried.clone(),
+        })
+    }
+
+    /// A time that all that this unit made is older than, where that is known ([`Words::after`]). It left [`Engine::hear_end`]
     /// with its times only where none of what it made was in doubt.
     fn wrote_before(&self, ran: &Ran) -> Option<SystemTime> {
         ran.said_at.as_ref()?.after(&self.clock().paths(&ran.wrote()))
