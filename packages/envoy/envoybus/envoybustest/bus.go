@@ -90,14 +90,6 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	return bus.Dial(name, urls, environment, options...)
 }
 
-func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
-	return bus.HoldFirstConnectForTest(gate)
-}
-
-func AfterSeverResetForTest(reset func()) (restore func()) {
-	return bus.AfterSeverResetForTest(reset)
-}
-
 func WithName(name string) ConnectOption {
 	return bus.WithName(name)
 }

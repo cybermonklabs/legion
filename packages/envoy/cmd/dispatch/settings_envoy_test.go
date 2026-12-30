@@ -75,6 +75,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"ENVOY_ACCOUNT_TOKEN_FILE": func(t *testing.T) {
+		t.Parallel()
 		tokenFile := writeFile(t, "listener-account-token", "account-token\n")
 		if got := listenerBearers(t, map[string]string{"ENVOY_ACCOUNT_TOKEN_FILE": " " + tokenFile + " "}, "Bearer account-token"); strings.Join(got, ",") != "Bearer account-token" {
 			t.Errorf("ENVOY_ACCOUNT_TOKEN_FILE: the listener received Authorization %q, want the file's token alone", got)
