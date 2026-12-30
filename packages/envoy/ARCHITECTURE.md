@@ -990,7 +990,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A hand-over of an item to a stopped agent's Legion daemon is a delivery as well, because the daemon answers from that agent's conversation: Dispatch judges it for the project of the agent's registry entry, and judges whether the writer of a post may see that agent.
   Such an agent holds no registration, so the listener asks with the one project of its registry entry, and an entry that places no project allows nothing private.
   A hand-over whose publish failed can be stored all the same, so no wake follows it, since the message would be answered twice.
-  One that was not judged published nothing: the durable's holder asks again every 30 s, and the message ends with a wake at the server's last delivery, or at once where 128 messages already wait.
+  One that was not judged published nothing: the durable's holder asks again every 30 s, and the message ends with a wake at the message's 200th delivery (`unjudgedHandoffMaxDeliver`), or at once where 128 messages already wait.
   Such a question ends with the receive term, and these waits are not among the 20 tries that a message gets.
 
 - A role's kept copy stays private until a current eligible holder can take it.
