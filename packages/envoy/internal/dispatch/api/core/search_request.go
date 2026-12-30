@@ -184,12 +184,6 @@ func (r searchReading) FirstTerm() string {
 	return r.words[0]
 }
 
-const (
-	searchKeyProjectForm = `[A-Za-z][A-Za-z0-9]{1,9}`
-	searchKeyGapForm     = `[-\s]`
-	searchKeyNumberForm  = `[0-9]{1,9}`
-)
-
 func searchKeyForms(q string) (keys []string, number int) {
 	if key, ok := text.WrittenIssueKey(q); ok {
 		return []string{key}, 0
@@ -203,8 +197,8 @@ func searchKeyForms(q string) (keys []string, number int) {
 func SearchKeyProjectsSQL(words string) string {
 	project, number := `left(`+words+`, cut.at)`, `substr(`+words+`, cut.at + 1)`
 	return `(select upper(` + project + `) from generate_series(2, 10) as cut (at)
-		where ` + number + ` ~ '^` + searchKeyGapForm + `*` + searchKeyNumberForm + `$' and ` + number + ` ~ '[1-9]'
-		  and ` + project + ` ~ '^` + searchKeyProjectForm + `$')`
+		where ` + number + ` ~ '^` + text.WrittenKeyGapShape + `*` + text.WrittenNumberShape + `$' and ` + number + ` ~ '[1-9]'
+		  and ` + project + ` ~ '^` + text.WrittenProjectShape + `$')`
 }
 
 func searchKeysIn(words []string) []string {

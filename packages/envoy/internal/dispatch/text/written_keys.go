@@ -8,12 +8,21 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
+const (
+	// WrittenKeyGapShape is one character that a person may write between a key's project and its number.
+	WrittenKeyGapShape = `[-\s]`
+	// WrittenNumberShape is the number of a key as a person writes it, leading zeros included.
+	WrittenNumberShape = `[0-9]{1,9}`
+)
+
+// WrittenProjectShape is the project of a key as a person writes it, in either case.
+var WrittenProjectShape = strings.ReplaceAll(keyshape.ProjectKeyShape, "A-Z", "A-Za-z")
+
 var (
-	writtenProjectShape = strings.ReplaceAll(keyshape.ProjectKeyShape, "A-Z", "A-Za-z")
-	writtenIssueKey     = regexp.MustCompile(`^(` + writtenProjectShape + `)[-\s]+([0-9]{1,9})$`)
-	compactIssueKey     = regexp.MustCompile(`^` + writtenProjectShape + `[0-9]{1,9}$`)
-	writtenIssueNumber  = regexp.MustCompile(`^[0-9]{1,9}$`)
-	writtenKeyInWord    = regexp.MustCompile(`(` + writtenProjectShape + `)-([0-9]{1,9})`)
+	writtenIssueKey    = regexp.MustCompile(`^(` + WrittenProjectShape + `)` + WrittenKeyGapShape + `+(` + WrittenNumberShape + `)$`)
+	compactIssueKey    = regexp.MustCompile(`^` + WrittenProjectShape + WrittenNumberShape + `$`)
+	writtenIssueNumber = regexp.MustCompile(`^` + WrittenNumberShape + `$`)
+	writtenKeyInWord   = regexp.MustCompile(`(` + WrittenProjectShape + `)-(` + WrittenNumberShape + `)`)
 )
 
 func WrittenIssueKey(q string) (string, bool) {
