@@ -15,9 +15,9 @@ import (
 
 const (
 	began   = "The program that runs you ended, and was started again."
-	ran     = "\n\nThese background jobs of yours still ran then. They ended with it, and their results are not known:\n"
+	ran     = "\n\nThese background jobs of yours still ran then. Their results are not known, and a command among them may still run:\n"
 	done    = "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n"
-	advice  = "\n\nLook at what each job did, or start it again if you still need it."
+	advice  = "\n\nLook at what each job did before you start it again."
 	promise = "Your background job One ended. Its result is still to come."
 )
 
@@ -29,7 +29,7 @@ func (r *rig) starts(names ...string) {
 		r.jobsRun(names...)
 		return turn.Reply("Started.")
 	}
-	r.turn("m-start", "Start them.").next()
+	r.turn("m-start-"+names[0], "Start them.").next()
 	pass(time.Minute)
 	r.agent.Play = play
 }
@@ -90,6 +90,41 @@ func TestASecondDeathBeforeTheAgentReadsOfTheFirstBringsTheSameMessage(t *testin
 			t.Fatalf("the conversation shows %q, want the message about the turn and then once %q", got, message)
 		}
 		wantHeld(t, r)
+	})
+}
+
+func TestASecondDeathInTheTurnThatReadsOfTheFirstDoesNotTellItAgain(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.starts("One")
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		r.dies()
+		pass(time.Millisecond)
+		r.agent.Play = nil
+		r.dies()
+		pass(time.Hour)
+		wantShown(t, r, began+ran+"\n- job One"+advice, 1)
+		wantHeld(t, r)
+	})
+}
+
+func TestTheNextDeathDoesNotNameTheJobsOfTheLastOne(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		died := map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}}
+		for _, name := range []string{"One", "Two"} {
+			r.starts(name)
+			r.agent.Send(died)
+			pass(time.Hour)
+		}
+		wantTexts(t, r, "Start them.", began+ran+"\n- job One"+advice, "Start them.", began+ran+"\n- job Two"+advice)
 	})
 }
 
