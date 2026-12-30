@@ -659,6 +659,11 @@ FAULTS = {
         '    blr x16\\n    ldp x29, x30, [sp], #16\\n    hint #29\\n    ret\\n"',
         "go_into_the_tables_of_loaded_libraries",
     ),
+    "syscall() on x86-64 makes clone from a frame of its own": (
+        '"    cmpq $56, %rdi\\n"',
+        '"    cmpq $4095, %rdi\\n"',
+        "syscall_clone",
+    ),
     "syscall() on arm64 makes clone from a frame of its own": (
         '"    cmp x0, #220\\n"',
         '"    cmp x0, #4095\\n"',
@@ -685,6 +690,10 @@ ONE_MACHINE = {
     "__secure_getenv of an old program notes no variable": (
         "x86_64",
         "glibc on arm64 begins at version 2.17 and has no __secure_getenv",
+    ),
+    "syscall() on x86-64 makes clone from a frame of its own": (
+        "x86_64",
+        "syscall is other machine code on arm64, with a fault of its own",
     ),
     **dict.fromkeys(
         (

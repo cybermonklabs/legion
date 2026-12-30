@@ -943,11 +943,11 @@ def test_syscall_with_another_number_goes_through(stage: Stage, programs, tmp_pa
 
 
 @uses("syscall")
-def test_syscall_clone_of_a_child_that_shares_the_stack_comes_back(
+def test_syscall_clone_of_a_child_on_a_stack_of_its_own_comes_back(
     stage: Stage, programs, tmp_path: pathlib.Path
 ):
-    """The library makes clone from no frame of its own: the child of CLONE_VM | CLONE_VFORK runs on the same stack, so a
-    frame that it overwrote would send the parent elsewhere."""
+    """The library makes clone from no frame of its own: the child of CLONE_VM, on a new and empty stack, comes back from
+    syscall() as from the C library's, and does not die in a frame of the library."""
     assert stage.run(programs["calls"], "syscall-clone", "-", cwd=tmp_path).stdout == "0 0\n"
 
 

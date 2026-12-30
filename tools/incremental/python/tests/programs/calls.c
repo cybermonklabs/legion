@@ -64,6 +64,53 @@ static int each_n64(const char *p, const struct stat64 *s, int flag, struct FTW 
     return (void)p, (void)s, (void)flag, (void)f, 0;
 }
 
+// clone_by_syscall(flags, top): syscall(SYS_clone, flags, the stack whose end is `top`, 0, 0, 0), as a C library's clone
+// does it. The child comes back from syscall() on that stack, which holds nothing, and ends at once with 3, by machine code
+// that needs no stack: where syscall() made clone from a frame of its own, the child would come back through that frame,
+// read from its empty stack, and die. On x86-64 syscall() comes back by the address on top of the stack, so the child's
+// stack begins with the address of the code that ends it; on arm64 by x30.
+long clone_by_syscall(long flags, char *top);
+#if defined(__x86_64__)
+__asm__(".text\n"
+        ".globl clone_by_syscall\n"
+        "clone_by_syscall:\n"
+        "    lea 2f(%rip), %rax\n"
+        "    mov %rax, -8(%rsi)\n"
+        "    lea -8(%rsi), %rdx\n"
+        "    mov %rdi, %rsi\n"
+        "    mov $56, %edi\n"  // SYS_clone
+        "    xor %ecx, %ecx\n"
+        "    xor %r8d, %r8d\n"
+        "    xor %r9d, %r9d\n"
+        "    sub $8, %rsp\n"
+        "    call syscall@PLT\n"
+        "    add $8, %rsp\n"
+        "    ret\n"
+        "2:  mov $60, %eax\n"  // the child: exit(3)
+        "    mov $3, %edi\n"
+        "    syscall\n");
+#elif defined(__aarch64__)
+__asm__(".text\n"
+        ".globl clone_by_syscall\n"
+        "clone_by_syscall:\n"
+        "    stp x29, x30, [sp, #-16]!\n"
+        "    mov x29, sp\n"
+        "    mov x2, x1\n"
+        "    mov x1, x0\n"
+        "    mov x0, #220\n"  // SYS_clone
+        "    mov x3, xzr\n"
+        "    mov x4, xzr\n"
+        "    mov x5, xzr\n"
+        "    bl syscall\n"
+        "    cbz x0, 2f\n"
+        "    ldp x29, x30, [sp], #16\n"
+        "    ret\n"
+        "2:  mov x8, #93\n"  // the child: exit(3)
+        "    mov x0, #3\n"
+        "    svc #0\n");
+#endif
+static char child_stack[65536] __attribute__((aligned(16)));
+
 // Starts the program by posix_spawn or posix_spawnp (`search`), or by its first version, with `actions`: what it answers,
 // as errno.
 static long spawned(int first, int search, const char *path, posix_spawn_file_actions_t *actions) {
@@ -240,9 +287,7 @@ int main(int count, char **a) {
     else if (IS("syscall-getdents64")) r = entries(p, 1);
     else if (IS("syscall-getpid")) r = syscall(SYS_getpid) == getpid() ? 0 : -1;
     else if (IS("syscall-clone")) {
-        // As vfork: the child shares the memory and the stack until it ends, and only then the parent goes on.
-        long child = syscall(SYS_clone, CLONE_VM | CLONE_VFORK | SIGCHLD, 0, 0, 0, 0);
-        if (child == 0) syscall(SYS_exit, 3);
+        long child = clone_by_syscall(CLONE_VM | SIGCHLD, child_stack + sizeof child_stack);
         int status = 0;
         r = child > 0 && waitpid((pid_t)child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 3 ? 0 : -1;
     }

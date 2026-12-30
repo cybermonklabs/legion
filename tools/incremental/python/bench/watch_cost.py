@@ -29,6 +29,7 @@ import ctypes
 import json
 import os
 import pathlib
+import platform
 import shlex
 import statistics
 import subprocess
@@ -38,6 +39,8 @@ import time
 
 CRATE = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = CRATE / "watch/watch.c"
+# The flags of watch/watch.c on this machine, as build.rs takes them.
+FLAGS = CRATE / ("watch/cflags-aarch64" if platform.machine() == "aarch64" else "watch/cflags")
 CAT = ["/usr/bin/cat", "/dev/null"]
 
 NO_HOOK = ("            look_at_libraries(0);\n            hook_python(0);\n", "            look_at_libraries(0);\n")
@@ -116,7 +119,7 @@ def patched(source: str, *changes: tuple[str, str]) -> str:
 
 
 def build(scratch: pathlib.Path, library: pathlib.Path | None) -> dict[str, pathlib.Path]:
-    flags = shlex.split((CRATE / "watch/cflags").read_text())
+    flags = shlex.split(FLAGS.read_text())
     source = SOURCE.read_text()
     variants = {
         "no-hook": patched(source, NO_HOOK),
