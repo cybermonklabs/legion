@@ -33,7 +33,8 @@ const (
 	sourceAsk      = "ask"
 	sourceMessage  = "message"
 	sourceSession  = "session"
-	sourcePeople   = "people"
+	sourceOpen     = "open"
+	sourceOwn      = "own"
 	sourceUnknown  = "unknown"
 )
 
@@ -66,37 +67,6 @@ func (g *goingSources) UnmarshalJSON(encoded []byte) error {
 	return nil
 }
 
-type goingReadRows struct {
-	kind, id, replies       string
-	nothing, events, unheld bool
-}
-
-var goingReadSources = map[string]goingReadRows{
-	"/api/v1/whoami":                           {nothing: true},
-	"/api/v2/me":                               {nothing: true},
-	"/api/v1/limits":                           {nothing: true},
-	"/api/v1/people":                           {kind: sourcePeople, unheld: true},
-	"/api/v1/agents":                           {kind: sourceSession, id: "session_id", unheld: true},
-	"/api/v2/projects":                         {nothing: true},
-	"/api/v2/projects/{key}/labels":            {},
-	"/api/v2/projects/{key}/architecture":      {},
-	"/api/v2/projects/{key}/issues":            {},
-	"/api/v2/projects/{key}/artifacts":         {kind: sourceDocument, id: "id"},
-	"/api/v2/priorities":                       {unheld: true},
-	"/api/v2/issues":                           {},
-	"/api/v2/issues/{key}":                     {},
-	"/api/v2/issues/{key}/artifacts":           {kind: sourceDocument, id: "id"},
-	"/api/v2/issues/{key}/asks":                {kind: sourceAsk, id: "id", replies: sourceComment},
-	"/api/v2/issues/{key}/comments":            {kind: sourceComment, id: "id"},
-	"/api/v2/issues/{key}/events":              {events: true},
-	"/api/v2/issues/{key}/handoffs":            {},
-	"/api/v2/issues/{key}/messages":            {kind: sourceMessage, id: "id"},
-	"/api/v2/asks":                             {kind: sourceAsk, id: "id", replies: sourceComment, unheld: true},
-	"/api/v2/artifacts/{id}":                   {kind: sourceDocument, id: "id"},
-	"/api/v2/artifacts/{id}/versions/{number}": {kind: sourceDocument, id: "artifact_id"},
-	"/api/v2/search-results":                   {id: "id"},
-}
-
 var goingFreeText = map[string]bool{"title": true, "name": true, "body": true, "question": true, "snippet": true,
 	"markdown": true, "text": true, "label": true, "labels": true}
 
@@ -107,7 +77,7 @@ func (g goingSources) add(kind, id string) {
 }
 
 func (g goingSources) readFrom(pattern, path string, body []byte) (everyProject bool) {
-	rows, listed := goingReadSources[pattern]
+	rows, listed := goingReadSources()[pattern]
 	asked, err := url.Parse(path)
 	if !listed || err != nil {
 		g.add(sourceUnknown, pattern)
@@ -116,22 +86,35 @@ func (g goingSources) readFrom(pattern, path string, body []byte) (everyProject 
 	if rows.nothing {
 		return false
 	}
-	if rows.kind == sourcePeople {
-		g.add(sourcePeople, "all")
-		return false
+	if rows.open {
+		g.add(sourceOpen, pattern)
 	}
 	named := strings.Split(asked.Path, "/")
 	addressed := false
-	for at, segment := range strings.Split(pattern, "/") {
-		switch segment {
-		case "{key}":
+	segments := strings.Split(pattern, "/")
+	for at, segment := range segments {
+		switch {
+		case segment == "{key}" && at > 0 && (segments[at-1] == "issues" || segments[at-1] == "projects"):
 			project, _, _ := strings.Cut(named[at], "-")
 			g.add(sourceProject, project)
 			addressed = true
-		case "{id}":
-			g.add(rows.kind, named[at])
+		case segment == "{id}" && rows.item != "":
+			g.add(rows.item, named[at])
+			addressed = true
+		case segment == "{session_id}":
+			g.add(sourceSession, named[at])
 			addressed = true
 		}
+	}
+	if rows.issueQuery != "" {
+		key := asked.Query().Get(rows.issueQuery)
+		if !text.IsIssueKey(key) {
+			g.add(sourceUnknown, pattern)
+			return false
+		}
+		project, _, _ := strings.Cut(key, "-")
+		g.add(sourceProject, project)
+		addressed = true
 	}
 	var answer any
 	if json.Unmarshal(body, &answer) != nil {
@@ -296,28 +279,37 @@ func (a *AgentListener) recordRead(ctx context.Context, sources *goingSourceList
 		return nil
 	}
 	read, pattern := make(goingSources), a.readPattern(ctx, path)
-	if read.readFrom(pattern, path, answer.Body) {
+	rows := goingReadSources()[pattern]
+	everyProject := read.readFrom(pattern, path, answer.Body)
+	if everyProject || rows.own {
 		viewer, err := a.s.viewerOf(ctx, reader)
 		if err != nil {
 			return err
 		}
-		for _, project := range viewer.Sees {
-			read.add(sourceProject, project)
+		if everyProject {
+			for _, project := range viewer.Sees {
+				read.add(sourceProject, project)
+			}
+		}
+		if rows.own {
+			read.add(sourceOwn, cmp.Or(viewer.Person, "nobody"))
 		}
 	}
-	if goingReadSources[pattern].kind == sourceSession {
+	if rows.kind == sourceSession {
 		projects, err := a.s.projectsOfSessions(ctx, read)
 		if err != nil {
 			return err
 		}
 		maps.Copy(read, projects)
 	}
-	if goingReadSources[pattern].unheld {
+	if rows.unheld {
 		hidden, err := a.s.hiddenSources(ctx, reader, read)
 		if err != nil {
 			return err
 		}
-		maps.DeleteFunc(read, func(source goingSource, _ bool) bool { return hidden[source] })
+		maps.DeleteFunc(read, func(source goingSource, _ bool) bool {
+			return hidden[source] && source.kind != sourceOpen && source.kind != sourceOwn && source.kind != sourceUnknown
+		})
 	}
 	sources.record(read)
 	return nil
@@ -551,15 +543,17 @@ func hiddenRows(ctx context.Context, q queryer, reader model.Actor, viewer model
 	asked := make(map[string][]string)
 	for source := range wanted {
 		asked[source.kind] = append(asked[source.kind], source.id)
-		if source.kind == sourceUnknown {
+		switch source.kind {
+		case sourceProject, sourceDocument, sourceComment, sourceAsk, sourceMessage, sourceSession:
+		case sourceOpen:
+			hidden[source] = viewer.Restricted
+		case sourceOwn:
+			hidden[source] = viewer.Person == "" || viewer.Person != source.id
+		default:
 			hidden[source] = true
 		}
 	}
-	for _, id := range asked[sourcePeople] {
-		if viewer.Restricted {
-			hidden.add(sourcePeople, id)
-		}
-	}
+	maps.DeleteFunc(hidden, func(_ goingSource, hides bool) bool { return !hides })
 	rows, err := q.Query(ctx, hiddenSourcesSQL, access.VisibilityArgument(viewer), refs.VisibilityArg(reader),
 		access.SeesEveryRow(viewer), asked[sourceProject], asked[sourceDocument], asked[sourceComment], asked[sourceAsk], asked[sourceMessage])
 	if err != nil {

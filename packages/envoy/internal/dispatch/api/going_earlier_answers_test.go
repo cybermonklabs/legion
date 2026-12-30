@@ -193,41 +193,90 @@ func TestAFollowUpThroughATokenIsGivenOnlyWhatTheTokenReads(t *testing.T) {
 
 func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 	t.Parallel()
-	// Every read whose answer is the same for each caller of the deployment, so that an answer
-	// from it is made from nothing a reader can lose. A route that keeps its rows to its caller,
-	// whatever its sight, is made from those rows and belongs in none of this list.
 	deploymentWide := map[string]bool{
 		"/api/v1/whoami":   true,
 		"/api/v2/me":       true,
-		"/api/v1/limits":   true,
 		"/api/v2/projects": true,
 	}
+	sources := goingReadSources()
 	bound := 0
 	for _, route := range (&server{}).routes() {
 		if route.Method != http.MethodGet || !goingAgentReadRoute(route.Pattern) {
 			continue
 		}
 		bound++
-		rows, listed := goingReadSources[route.Pattern]
-		open := route.Sight == sightUntilPrivate
+		rows, listed := sources[route.Pattern]
+		open := route.Sight == sightUntilPrivate || route.Sight == sightOpenOnly
+		wide := deploymentWide[route.Pattern] || route.Sight == sightDeployment
+		derived, decided := goingReadRowsOf(route)
+		hand, byHand := goingReadSourcesByHand[route.Pattern]
 		switch {
 		case !listed:
-			t.Errorf("the command bar reads %s, and goingReadSources does not say what an answer from it is made from", route.Pattern)
-		case rows.nothing && !deploymentWide[route.Pattern]:
+			t.Errorf("the command bar reads %s, and neither its declaration nor goingReadSourcesByHand says what an answer from it is made from", route.Pattern)
+		case byHand && decided && hand == derived:
+			t.Errorf("goingReadSourcesByHand repeats what the declaration of %s says", route.Pattern)
+		case rows.nothing && !wide:
 			t.Errorf("%s answers rows of its own caller, so an answer from it is made from them and not from nothing", route.Pattern)
-		case !rows.nothing && deploymentWide[route.Pattern]:
-			t.Errorf("%s answers the same rows to every caller, so goingReadSources should say an answer from it is made from nothing", route.Pattern)
-		case !rows.nothing && rows.unheld != open:
-			t.Errorf("%s is %s and goingReadSources says unheld = %t", route.Pattern, route.Sight, rows.unheld)
+		case !rows.nothing && wide:
+			t.Errorf("%s answers the same rows to every caller, so an answer from it should be made from nothing", route.Pattern)
+		case !rows.nothing && rows.unheld != (route.Sight == sightUntilPrivate):
+			t.Errorf("%s is %s and its rows say unheld = %t", route.Pattern, route.Sight, rows.unheld)
+		case !rows.nothing && rows.open != open:
+			t.Errorf("%s is %s, which answers a restricted member %t, and its rows say open = %t", route.Pattern, route.Sight, !open, rows.open)
 		}
 	}
 	for pattern := range deploymentWide {
-		if _, listed := goingReadSources[pattern]; !listed {
+		if _, listed := sources[pattern]; !listed {
 			t.Errorf("%s is named as a deployment-wide read, and the command bar reads no such route", pattern)
 		}
 	}
-	if bound != len(goingReadSources) {
-		t.Errorf("the command bar reads %d routes and goingReadSources lists %d", bound, len(goingReadSources))
+	if bound != len(sources) {
+		t.Errorf("the command bar reads %d routes and goingReadSources lists %d", bound, len(sources))
+	}
+}
+
+func TestAReadIsMadeFromWhatItsDeclarationNames(t *testing.T) {
+	t.Parallel()
+	routes := make(map[string]apiRoute)
+	for _, route := range (&server{}).routes() {
+		if route.Method == http.MethodGet {
+			routes[route.Pattern] = route
+		}
+	}
+	for pattern, want := range map[string]goingReadRows{
+		"/api/v2/artifacts/{id}/comments":          {item: sourceDocument, kind: sourceComment, id: "id"},
+		"/api/v2/issues/{key}/asks":                {kind: sourceAsk, replies: sourceComment, id: "id"},
+		"/api/v2/agents/{session_id}/messages":     {kind: sourceMessage, id: "id", unheld: true, open: true},
+		"/api/v2/agents":                           {kind: sourceSession, id: "session_id", unheld: true, open: true},
+		"/api/v2/me/inbox":                         {id: "id", unheld: true, open: true, own: true},
+		"/api/v2/me/definitions":                   {id: "id", own: true},
+		"/api/v2/members":                          {id: "email", open: true},
+		"/api/v2/search-records":                   {id: "id"},
+		"/api/v2/issues/{key}/events":              {events: true, id: "id"},
+		"/api/v2/limit-set":                        {nothing: true},
+		"/api/v2/settings/text-model":              {nothing: true},
+		"/api/v2/comments/{id}/corrections":        {item: sourceComment, id: "id"},
+		"/api/v2/projects/{key}/legion/board":      {id: "id"},
+		"/api/v2/artifacts/{id}/versions/{number}": {item: sourceDocument, id: "number"},
+	} {
+		route, declared := routes[pattern]
+		if !declared {
+			t.Errorf("no GET %s is declared", pattern)
+			continue
+		}
+		if got, decided := goingReadRowsOf(route); !decided || got != want {
+			t.Errorf("%s: its declaration says %+v (decided %t), want %+v", pattern, got, decided, want)
+		}
+	}
+	for _, undecided := range []apiRoute{
+		{routeRow: routeRow{Pattern: "/api/v2/results/{id}", Sight: sightPath, ProjectOf: projectPathResult, Kind: kindItem}},
+		{routeRow: routeRow{Pattern: "/api/v2/stamps", Sight: sightFiltered, Kind: kindSingleton}},
+		{routeRow: routeRow{Pattern: "/api/v2/files", Sight: sightFiltered, Kind: kindBytes}},
+		{routeRow: routeRow{Pattern: "/api/v2/unclassed", Sight: sightUnset, Kind: kindCollection}},
+	} {
+		if rows, decided := goingReadRowsOf(undecided); decided {
+			t.Errorf("%s decides its sources as %+v, want a row by hand", undecided.Pattern, rows)
+		}
 	}
 }
 
@@ -254,12 +303,23 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 		{name: "events, one of a comment deleted before the read", pattern: "/api/v2/issues/{key}/events", path: "/api/v2/issues/FERRY-1/events",
 			body: `{"items":[{"type":"comment.created","payload":{"id":"` + one + `","body":"Tides"}},{"type":"comment.created","payload":{"id":"` + two + `","deleted_at":"2026-11-02T09:00:00Z"}},{"type":"comment.deleted","payload":{"id":"` + two + `","deleted_at":"2026-11-02T09:00:00Z"}}]}`,
 			want: `{"comment":["` + one + `"],"project":["FERRY"]}`},
-		{name: "the list of people", pattern: "/api/v1/people", path: "/api/v1/people", body: `[{"name":"Ana","email":"ana@example.com"}]`, want: `{"people":["all"]}`},
+		{name: "the list of people", pattern: "/api/v1/people", path: "/api/v1/people", body: `[{"name":"Ana","email":"ana@example.com"}]`, want: `{"open":["/api/v1/people"]}`},
 		{name: "counts by project", pattern: "/api/v2/priorities", path: "/api/v2/priorities",
-			body: `{"items":[],"total":0,"work_under_no_priority":{"by_project":{"VAULT":3}}}`, want: `{"project":["VAULT"]}`},
+			body: `{"items":[],"total":0,"work_under_no_priority":{"by_project":{"VAULT":3}}}`, want: `{"open":["/api/v2/priorities"],"project":["VAULT"]}`},
 		{name: "the text of a file", pattern: "/api/v2/artifacts/{id}/versions/{number}", path: "/api/v2/artifacts/" + one + "/versions/1",
 			body: `The harbour code is 4242`, want: `{"artifact":["` + one + `"]}`},
 		{name: "a route that the list does not name", pattern: "/api/v2/nowhere", path: "/api/v2/nowhere", body: `{}`, want: `{"unknown":["/api/v2/nowhere"]}`},
+		{name: "the comments of a document", pattern: "/api/v2/artifacts/{id}/comments", path: "/api/v2/artifacts/" + one + "/comments",
+			body: `{"items":[{"id":"` + two + `","body":"Tides"}],"total":1}`, want: `{"artifact":["` + one + `"],"comment":["` + two + `"]}`},
+		{name: "a key that names no issue or project", pattern: "/api/v2/request-keys/{key}/received", path: "/api/v2/request-keys/VAULT-1/received",
+			body: `{"received":true}`, want: `{}`},
+		{name: "the issue a query names", pattern: "/api/v2/ci-verification", path: "/api/v2/ci-verification?issue=VAULT-1&owner=acme&repo=widgets&number=7&sha=" + strings.Repeat("a", 40),
+			body: `{"verified_rev":"1","verified_stream":"2"}`, want: `{"project":["VAULT"]}`},
+		{name: "a query that names no issue", pattern: "/api/v2/ci-verification", path: "/api/v2/ci-verification?issue=vault",
+			body: `{"verified_rev":"1","verified_stream":"2"}`, want: `{"unknown":["/api/v2/ci-verification"]}`},
+		{name: "a session's messages", pattern: "/api/v2/agents/{session_id}/messages", path: "/api/v2/agents/legion-ferry-1/messages",
+			body: `{"items":[{"id":"` + one + `"}],"total":1}`, want: `{"message":["` + one + `"],"open":["/api/v2/agents/{session_id}/messages"],"session":["legion-ferry-1"]}`},
+		{name: "a deployment-wide read", pattern: "/api/v2/limit-set", path: "/api/v2/limit-set", body: `{"project":"VAULT"}`, want: `{}`},
 	} {
 		sources := make(goingSources)
 		everyProject := sources.readFrom(tc.pattern, tc.path, []byte(tc.body))
