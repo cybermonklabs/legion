@@ -200,3 +200,40 @@ func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing
 		t.Fatalf("GET %s after the background build answered %d %s; want 200 unmarked", presentSearch, answer.status, answer.body)
 	}
 }
+
+// envoy-dispatch migrate on a small search_items whose search indexes are missing leaves them to
+// the worker processes, rather than wait, while another session holds the search index build's
+// key: with H holding store.SearchIndexLockKey through the whole run, migrate exits 0 within 2
+// minutes of its start, having logged at INFO that the builds would wait behind another session's
+// index build, with why naming the key, and having built no search index. The control is a migrate
+// that polls the key until it is free, which has not exited 2 minutes after its start.
+func TestMigrateLeavesTheSearchIndexesToTheWorkersWhileAnotherSessionHoldsTheirKey(t *testing.T) {
+	t.Parallel()
+	database := withoutSearchIndexesForBoot(t)
+	ctx := context.Background()
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", store.SearchIndexLockKey); err != nil {
+		t.Fatalf("hold the search index build's key: %v", err)
+	}
+	process := startReleaseCommand(t, stepEnvironment(t, database), "migrate")
+	const bound = 2 * time.Minute
+	select {
+	case <-process.Exited:
+	case <-time.After(bound):
+		t.Fatalf("migrate had not exited %s after its start while H held the search index build's key; want it to leave the indexes to the workers and exit 0:\n%s", bound, process.Output.String())
+	}
+	releaseProcessExit(t, process, 0)
+	output := process.Output.String()
+	deferred := logLine(searchIndexesMigrateDeferredLine).at("INFO").holding("why", "store.SearchIndexLockKey")
+	if !deferred.in(output) {
+		t.Fatalf("migrate beside H logged no line of %s:\n%s", deferred, output)
+	}
+	if strings.Contains(output, "dispatch: building a search index") {
+		t.Fatalf("migrate beside H started a search index build:\n%s", output)
+	}
+	requireBootSearchIndexesReady(t, database, false, "once migrate exited beside H")
+}
