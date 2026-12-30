@@ -137,6 +137,7 @@ type campaignConfig struct {
 	ScheduleStart       int               `json:"schedule_start_minute"`
 	ScheduleFullCount   string            `json:"schedule_full_count,omitempty"`
 	MixTopUpSHA256      string            `json:"mix_top_up_sha256,omitempty"`
+	SearchProfileSHA256 string            `json:"search_profile_sha256,omitempty"`
 	Rehearsal           string            `json:"rehearsal,omitempty"`
 	ScopeBytes          campaignPerShape  `json:"scope_bytes"`
 	ColdReadRate        campaignPerShape  `json:"cold_read_rate"`
@@ -5260,6 +5261,9 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 	if err := c.checkRunTopUp(j); err != nil {
 		return err
 	}
+	if err := c.checkRunSearchProfile(j); err != nil {
+		return err
+	}
 	if _, err := os.Stat(filepath.Join(j.Dir, judgeInputFile)); err == nil {
 		vcpus, ok := tierVCPUs(inst.Tier)
 		if !ok {
@@ -8429,6 +8433,16 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 			return err
 		}
 		cfg.MixTopUpSHA256 = top.sha256
+	}
+	if path := argAfterFlag(cfg.ReplayArgs, "--search-profile"); path != "" {
+		profile, err := readSearchProfile(path)
+		if err != nil {
+			return err
+		}
+		cfg.SearchProfileSHA256 = profile.SHA256
+	}
+	if err := configureCampaignSearchReplacement(&cfg); err != nil {
+		return err
 	}
 	if class := argAfterFlag(cfg.UpArgs, "--runner-compute-class"); cfg.SQLProxy != nil && (class == "" || class == "none") {
 		return errors.New("-up-args gives no --runner-compute-class: with the Auth Proxy the driving pod asks for more CPUs than Autopilot's default class takes, so every shape run would be refused")

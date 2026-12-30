@@ -2078,6 +2078,9 @@ case $verb in
           printf '%s loadgen seed-finish: %s\n' "$(date -u -d "@$((EPOCHSECONDS + ++i))" '+%Y/%m/%d %H:%M:%S.250000')" "$line"
         done
         ;;
+      "cat /work/logs/search-prepare-"*.log)
+        echo 'search text before any load: every: 0.0100 replaced, 0.0200 unsent'
+        ;;
       "cat /work/logs/"*) echo 'fake runner log' ;;
       "tail -n 40 -- /work/logs/"*.log) echo 'fake runner log tail' ;;
       "cat /work/seed.json") echo '{"projects": ["LGA"]}' ;;
@@ -6092,10 +6095,12 @@ local replay_kinds=$tmp/replay-graph-kinds.json
 printf '{"bounds":{"issue":{"key":"issue","column":"embedding_prefix","predicate":"kind = '"'"'issue'"'"'","bound":5100,"large_when":">="},"ask_part":{"key":"ask","column":"embedding_prefix","predicate":"kind = '"'"'ask_part'"'"'","bound":10000,"large_when":">"}}}\n' >"$replay_kinds"
 local top_up=$tmp/replay-top-up.json
 printf '{"schema":1,"source":{"day":"2026-12-26","hour":"2026-12-26T20:00:00Z"},"routes":[]}\n' >"$top_up"
+local search_profile=$tmp/replay-search-profile.json
+printf '{"version":3,"sample":1}\n' >"$search_profile"
 run_cluster probe-visibility --namespace "$ns" private
 ((RC == 0)) || fail "probe-visibility private before replay-mix --probe exited $RC: $(cat "$tmp/out")"
 run_cluster replay-mix --namespace "$ns" smoke --mix "$tmp/mix-mount/${replay_mix_file##*/}" "${embed_args[@]}" \
-  --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --mix-top-up "$top_up" --probe both --graph-bound 'issue>=5100' --graph-bound 'ask_part>10000' --graph-kinds "$replay_kinds"
+  --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --mix-top-up "$top_up" --search-profile "$search_profile" --probe both --graph-bound 'issue>=5100' --graph-bound 'ask_part>10000' --graph-kinds "$replay_kinds"
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
 runner_mix=$fake/runner/work/steps/smoke/${replay_mix_file##*/}
 if ! { [ -f "$runner_mix" ] && [ ! -L "$runner_mix" ] && cmp -s "$runner_mix" "$replay_mix_file"; }; then
@@ -6103,6 +6108,8 @@ if ! { [ -f "$runner_mix" ] && [ ! -L "$runner_mix" ] && cmp -s "$runner_mix" "$
 fi
 cmp -s "$top_up" "$fake/runner/work/steps/smoke/mix-top-up-${top_up##*/}" ||
   fail "replay-mix did not copy the top-up file's bytes into the runner"
+cmp -s "$search_profile" "$fake/runner/work/steps/smoke/search-profile-${search_profile##*/}" ||
+  fail "replay-mix did not copy the search profile's bytes into the runner"
 grep -q 'name: DISPATCH_FINAL_METRICS_LOG' "$fake/applied.yaml" || fail "the copy's Dispatch does not carry DISPATCH_FINAL_METRICS_LOG"
 grep -q 'name: dispatch-pods' "$fake/applied.yaml" || fail "replay-mix did not apply the headless Service dispatch-pods"
 grep -q -- 'logs dispatch-5d9c -c envoy-dispatch -f' "$fake/kubectl.log" || fail "replay-mix did not follow the Dispatch pod's log"
@@ -6118,6 +6125,11 @@ for v in svc scrape pgstart run_at pgstop scrapestop scale0 judge jobfiles; do
 done
 ((svc < scrape && scrape < pgstart && pgstart < run_at)) ||
   fail "replay-mix start order wrong (service $svc, sampler $scrape, pg-statements $pgstart, run $run_at)"
+in_order "sampler=$scrape" "search-prepare=$(rline 'loadgen search-prepare')" "pg-statements=$pgstart"
+grep -qE "^search-prepare-smoke /work/loadgen search-prepare -profile /work/steps/smoke/search-profile-${search_profile##*/} -copy /work/copy/copy.json -pg-file /work/secrets/search-prepare-smoke\.[0-9a-f]+/pg-url -out /work/search-pools.json -plan-dir /work/steps/smoke$" "$fake/runner-starts" ||
+  fail "replay-mix did not prepare its search text from the copy with no replacement: $(grep '^search-prepare-' "$fake/runner-starts")"
+grep -qF 'replay-mix smoke: search text before any load: every: 0.0100 replaced, 0.0200 unsent' "$tmp/out" ||
+  fail "replay-mix did not write the prepared search text's shares to the Job's log: $(grep -F 'search text' "$tmp/out")"
 ((run_at < pgstop && pgstop < scrapestop && scrapestop < scale0)) ||
   fail "replay-mix did not SIGTERM pg-statements at the window's end before the drain and the final lines (run $run_at, pgstop $pgstop, scrapestop $scrapestop, scale0 $scale0)"
 ((scale0 < judge && judge < jobfiles)) ||
@@ -6140,9 +6152,11 @@ grep -qE 'job-files .*bus-stream.json' "$fake/kubectl.log" || fail "job-files di
 start=$(grep '^replay-mix-smoke ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
 for want in "run -source mix" "-events 0 " "-requests 0 " "-mix /work/steps/smoke/mix-2026-11-30.json" \
   "-copy /work/copy/copy.json" "-mix-hour peak" "-rate-multiple 10" "-session-multiple 1" "-duration 2m" "-mix-top-up /work/steps/smoke/mix-top-up-${top_up##*/}" \
+  "-search-profile /work/steps/smoke/search-profile-${search_profile##*/}" "-search-pools /work/search-pools.json" \
   "-probe both" "-pg-file /work/secrets/replay-mix-smoke."; do
   [[ $start == *"$want"* ]] || fail "replay-mix's run is missing '$want': $start"
 done
+[[ $start != *-search-replace-missing* ]] || fail "replay-mix replaces the search text a copy lacks without --search-replace-missing: $start"
 grep -q 'mix-credentials.*-target cloudsql.*-pg-file.*-copy /work/copy/copy.json' "$fake/mix-credentials-runs" ||
   fail "replay credentials were not minted against the guarded copy"
 for want in -personal-token-file -service-token-file -broker-token-file -broker-key-file -daemon-broker-tokens-file; do
@@ -6177,6 +6191,10 @@ for bad in "--merges-per-day lots|--merges-per-day 'lots' is not a number above 
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "replay-mix took ${bad%%|*}: $(cat "$tmp/out")"
 done
 [ ! -d "$run_dir/steps/merges" ] || fail "a refused replay-mix made its step directory"
+FAKE_RC_FAIL_JOB=search-prepare-sp run_cluster replay-mix --namespace "$ns" sp --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --search-profile "$search_profile" --probe both
+{ ((RC != 0)) && grep -qF 'replay-mix sp: loadgen search-prepare ended with 1, so no load was started' "$tmp/out" && ! grep -qE '^(pg|replay-mix)-sp ' "$fake/runner-starts"; } ||
+  fail "replay-mix whose search text was not prepared exited $RC, or started its load: $(grep -- '-sp ' "$fake/runner-starts") $(tail -n 3 "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix exited $RC: $(cat "$tmp/out")"
 pass "replay-mix: the Service, the log followers, the sampler on port 8766, pg-statements -meaning-graphs, run -source mix, the SIGTERM to pg-statements before the drain, the final lines, judge-input and job-files, in that order, driving the mix with the copy's DSN; no db-cpu.json for a database outside the pod; malformed or unseeded merges refused by name"
@@ -6744,8 +6762,10 @@ local mixfile=$tmp/run-job-mix.json
 } >"$mixfile"
 local top_up=$tmp/run-job-top-up.json
 printf '{"schema":1,"routes":[]}\n' >"$top_up"
+local search_profile=$tmp/run-job-search-profile.json
+printf '{"version":3,"sample":1}\n' >"$search_profile"
 run_cluster run-job --name lt-20261203t010101-cd34 --namespace dispatch-scratch --image "$image" \
-  --active-deadline-seconds 14400 -- tenfold --mix "$mixfile" --mix-top-up "$top_up" --schedule "$replay_schedule_file" --schedule-start-minute 39 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
+  --active-deadline-seconds 14400 -- tenfold --mix "$mixfile" --mix-top-up "$top_up" --search-profile "$search_profile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
 ((RC == 0)) || fail "run-job -- tenfold --mix exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job -- tenfold --mix did not print valid YAML: $(cat "$tmp/out")"
 local cm; cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
@@ -6764,7 +6784,11 @@ jq -e --arg p "$mountdir/mix/${mixfile##*/}" '.spec.template.spec.containers[0].
   fail "the ConfigMap does not carry the top-up file's bytes"
 jq -e --arg p "$mountdir/mix-top-up/${top_up##*/}" '.spec.template.spec.containers[0].args | index("--mix-top-up") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's top-up path loses its base name"
-local problems="" file_flags=(mix schedule reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base github-fake-graphql-costs)
+[ "$(jq -r '.data["search-profile"]' <<<"$cm")" = "$(cat "$search_profile")" ] ||
+  fail "the ConfigMap does not carry the search profile's bytes"
+jq -e --arg p "$mountdir/search-profile/${search_profile##*/}" '.spec.template.spec.containers[0].args | index("--search-profile") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
+  fail "the Job's search-profile path loses its base name"
+local problems="" file_flags=(mix schedule search-profile reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base github-fake-graphql-costs)
 [ "$(jq -r '.data.schedule' <<<"$cm")" = "$(cat "$replay_schedule_file")" ] ||
   problems+="the ConfigMap does not carry the schedule's bytes"$'\n'
 jq -e --arg p "$mountdir/schedule/${replay_schedule_file##*/}" '.spec.template.spec.containers[0].args | index("--schedule") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
@@ -10154,7 +10178,8 @@ readonly prewarm_settings='DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PRE
 part_shape_prewarm_headroom() {
 
 local run_dir at f r s k batch own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
-shape_prewarm_run "$tmp/root-shape" 1.2,1.5 ""
+printf '{"version":3,"sample":1}\n' >"$tmp/shape-search-profile.json"
+shape_prewarm_run "$tmp/root-shape" 1.2,1.5 "" --search-profile "$tmp/shape-search-profile.json" --search-replace-missing
 [ "$(grep -cF -- '/work/loadgen copy -check-visibility public -target cloudsql ' "$fake/kubectl.log")" = 4 ] ||
   fail "shape did not hold its clone to no private project once before its servers and once before each of its three replays: $(grep -F -- '-check-visibility' "$fake/kubectl.log")"
 shape_prewarm_own "" "shape headroom-1.2 headroom-1.5" '["clone", "set"]' \
@@ -10185,6 +10210,12 @@ grep -qxF DSN_DBNAME=dispatch "$fake/graph-runs" || fail "graph-walkable did not
 in_order "hooks=$(kline 'DISPATCH_TEST_ROUTE_DELAY')" "graphs-warm=$(kline '-out /work/steps/shape/graphs-warm.json')" \
   "neighbour-start=$(kline 'neighbour-drive -dsn-file')" "pg-statements=$(kline 'pg-statements -step /work/steps/shape ')" \
   "replay=$(kline 'run -source mix -allow-foreign -name shape ')"
+in_order "graphs-warm=$(kline '-out /work/steps/shape/graphs-warm.json')" "search-prepare=$(kline 'loadgen search-prepare')" "neighbour-start=$(kline 'neighbour-drive -dsn-file')"
+for k in shape headroom-1.2 headroom-1.5; do
+  grep -qE "^search-prepare-$k .* -out /work/search-pools.json -plan-dir /work/steps/$k -replace-missing$" "$fake/runner-starts" &&
+    grep -qE "^replay-mix-$k .* -search-pools /work/search-pools.json .*-search-replace-missing( |$)" "$fake/runner-starts" ||
+    fail "the step $k did not take the shape run's --search-profile and --search-replace-missing: $(grep -E "^(search-prepare|replay-mix)-$k " "$fake/runner-starts")"
+done
 awk '/job-files -step/ && /graphs-warm.json/ { found = 1 } END { exit !found }' "$fake/kubectl.log" || fail "the step's job-files does not ship graphs-warm.json"
 shape_prewarm_logs shape headroom-1.2 headroom-1.5
 in_order "graphs-warm=$(kline '-out /work/steps/shape/graphs-warm.json')" "prewarm-rate=$(kline 'prewarm-rate -log /work/steps/shape/prewarm-log.txt')" \

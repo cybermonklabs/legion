@@ -530,6 +530,27 @@ func TestCampaignFileFlagsAreRunJobs(t *testing.T) {
 	}
 }
 
+func TestCampaignKeepsTheSearchProfileItsJobsCarry(t *testing.T) {
+	raw := `{"version":2,"sample":1,"counts":[1,2,3]}`
+	src := filepath.Join(t.TempDir(), "profile.json")
+	recordsTestWrite(t, src, raw, 0o600)
+	args := []string{"--search-profile", src}
+	into := t.TempDir()
+	if err := keepArgFiles(into, args); err != nil {
+		t.Fatal(err)
+	}
+	if args[1] == src || args[1] != filepath.Join(into, "search-profile", "profile.json") {
+		t.Fatalf("search profile was not kept under the campaign's inputs: %v", args)
+	}
+	got, err := os.ReadFile(args[1])
+	if err != nil || string(got) != raw {
+		t.Fatalf("kept search profile changed: %q %v", got, err)
+	}
+	if err := keepArgFiles(into, []string{"--search-profile", filepath.Join(t.TempDir(), "absent.json")}); err == nil {
+		t.Fatal("campaign silently lost its missing search profile")
+	}
+}
+
 const recordsChatSample = `{"day":"2026-11-30","source":"a test","lines":["time=2026-11-30T12:00:00Z msg=\"going: the short answer's steps\" steps=\"model 0-150 drew 7 spent 5\" question=PRIVATE_CANARY_SAMPLE"]}` + "\n"
 
 type stoppedSchemaTools struct {

@@ -397,6 +397,40 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      These are server request-counter counts, not request-log counts.
      An output name ending in `.gz` compresses the file for the run's ConfigMap.
 
+   - `--search-profile FILE` (`loadgen run` and `replay-plan`: `-search-profile FILE`) supplies aggregate search-text distributions from a dated production observation.
+     Plans, summaries and reports pin the file's SHA-256, version, interval, population and exclusions.
+     The named day's route rates, uniform rate multiple and recorded keyword/meaning scopes stay unchanged.
+     The profile sets form and kinds by scope, space-word count by form and scope, then one maximum lexeme document-frequency class for the whole query from `mix_joint_with_words`.
+     Every term and issue key comes from the copy.
+     Counts sum `search_word_counts` over all projects; absent or unfinished kept counts cause one bounded preparation count over `search_items.search`, using the same English tokenizer.
+     Preparation has a 45-minute total and statement bound, 64 MiB PostgreSQL work memory, progress for each step and an error naming the step.
+     A one-project search draws a project-size row by its search share, then the nearest positive copy project by item share; the small and empty groups match those groups in the copy.
+     Plans and reports list each group's wanted share, the selected project's actual share and its intended, offered and sent searches.
+     A copy with only one project states that every size group used the only project.
+     Key classes take priority over the key's project matching the search filter, so the independently drawn key can name another copy project.
+     Missing classes, forms or project groups stay unsent and are named with their production shares by default.
+     Explicit `--search-replace-missing` replaces unavailable classes by the nearest class number, ties heavier, and absent project groups by the nearest available size.
+     Replacement counts remain under the wanted form/class, separate from ordinary sent counts.
+     Campaigns add this switch only for dry runs and refuse it by name for counted runs.
+     `search-plan.json` and driver log lines give replaced and unsent share estimates before any request is sent.
+     Runner preparation precedes neighbour load and warm-up.
+     The driver reads a private copy/profile-pinned pool file outside the public step directory.
+     Later steps in the same runner reuse that file when both identities match, without rescanning.
+     Separate clone Jobs do not share private pool files.
+     Other-word class weights use scoped counts plus pooled rare classes split by the cell's scoped word totals, evenly if both are empty.
+     A profile without `other_word_classes` uses uniform eligible terms at or below the maximum and labels those weights modeled.
+     Comma-separated lexemes preserve the profile's space-word count when a token contains several lexemes.
+     The open-ended 16-word group uses 16 space words.
+     Reports give production shares and intended, offered and sent counts beside search timings, without a new verdict rule.
+     Without a profile the generator remains available for diagnostics, but the plan and report explicitly state that its search text is not production's and proves no representative search workload.
+     POST bodies, titles and other two-word consumers retain their title-word pools.
+     Probe projects are excluded from project and key draws, while their indexed items remain in the all-project frequency denominator.
+     Each capped key pool retains its full issue count, so larger projects keep their weight.
+     A generated query past the server's 1,000-character bound stays unsent and is named as unavailable.
+     Complete `search_word_projects` totals avoid recounting `search_items` when no project remains listed and any existing `search_items_fill` marker is done.
+     Preparation records elapsed time, retained pool payload and whether counts came from kept tables or a bounded vector count.
+     Pool payload is not process peak memory, and synthetic all-issue scaling bounds are not forecasts for a production-shaped copy.
+
    - Uploads to an issue, document edits, comments and issue changes take their content from the copy's writes of the mix's day (a seed's: its write-target window).
      An upload sends a file, a new document or a document's neighbouring version; comments preserve copied references and safe session replies, and redirect session mentions to registered sessions of the run.
      These uploads, edits and comments send a fresh `Idempotency-Key` for each request, as the client does.
