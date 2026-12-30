@@ -10,6 +10,7 @@ type ReturnedMessage = { words: string; delivery: Json; isUnnamed?: boolean };
 
 export interface ReturnAndBackOptions {
   readonly relay: Relay;
+  /** Where the evidence of the session goes. */
   readonly dir: string;
   readonly handle: (label: string, from: "session" | "person") => Promise<ReturnedMessage>;
   readonly changeBuild: (build: "base" | "head", between?: () => Promise<unknown>) => Promise<void>;
@@ -18,9 +19,13 @@ export interface ReturnAndBackOptions {
   readonly interests: () => Promise<readonly string[]>;
   readonly session: () => string;
   readonly shown: (words: string, expected: number) => Promise<unknown>;
+  /** How many rows of the conversation hold the words now, also while no build runs. */
   readonly rows: (words: string) => Promise<number>;
   readonly again: (sent: ReturnedMessage, expected: number) => Promise<void>;
+  /** The base release's own files go with each stop, so nothing names a person's message that it showed. */
   readonly losesFiles?: boolean;
+  /** Runs before the head first starts; the schedule ends there if it returns true. */
+  readonly boundary?: (sent: readonly ReturnedMessage[]) => Promise<boolean>;
 }
 
 export async function returnAndBack(options: ReturnAndBackOptions): Promise<void> {
@@ -55,6 +60,7 @@ export async function returnAndBack(options: ReturnAndBackOptions): Promise<void
 
   await follow(left);
   const sent = await both("base");
+  if (await options.boundary?.(sent)) return;
   await changeBuild("head");
   const [ofHead, personOfHead] = [
     await handle("head-session", "session"),
