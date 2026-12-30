@@ -52,7 +52,7 @@ func (d Delivery) promptReason(role claim.Role) string {
 	switch {
 	case d.Reason != "":
 		reason = d.Reason
-		if strings.HasPrefix(reason, "wake ") {
+		if strings.HasPrefix(reason, "no wake ") {
 			reason, _, _ = strings.Cut(reason, ": ")
 		}
 	case d.Relaunch():
