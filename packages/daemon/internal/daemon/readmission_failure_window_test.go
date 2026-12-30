@@ -599,6 +599,22 @@ func TestAChildArchitectRetryWaitsForItsFailedStartRow(t *testing.T) {
 			child := root
 			child.Key, child.Parent, child.Rank = "LEGION-2", new(root.Key), "V"
 			rig := newTodoMoveRig(t, root, child).onTheStore()
+			outboxTreeStore(t, rig.pool, child.Key)
+			planner := mustClaimToken(t, child.Key, claim.RolePlanner)
+			locator, err := rig.rt.Spawn(rig.ctx, runtime.SpawnSpec{
+				Claim: planner, Tree: child.Key, Issue: child.Key, Role: claim.RolePlanner, Generation: 1, TaskScope: true,
+			})
+			if err != nil {
+				t.Fatalf("launch the child task's planner: %v", err)
+			}
+			turn := time.Now().UTC().Truncate(time.Microsecond)
+			worker, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{
+				Token: planner, Project: "legion", Tree: child.Key, Issue: child.Key, Role: claim.RolePlanner,
+				State: supervise.StateWorking, Generation: 1, Session: "ses-child-planner", Locator: &locator, LastTurnStart: turn,
+			})
+			if err != nil {
+				t.Fatalf("record the planner working in its own tree: %v", err)
+			}
 			start := record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: child.Generation}
 			original := leasedOutboxRow(t, rig.pool, rig.records, mustOutboxRow(t, child.Key, start, time.Now().Add(-time.Minute)))
 			failed := supervise.Claim{Token: mustClaimToken(t, child.Key, claim.RoleArchitect), Project: "legion", Tree: root.Key,
@@ -644,8 +660,14 @@ func TestAChildArchitectRetryWaitsForItsFailedStartRow(t *testing.T) {
 				afterBackoff = afterBackoff.Add(max(0, lastDue.Sub(afterBackoff)))
 				drain()
 			}
-			if got := len(rig.rt.CallsOf("Spawn")); got != 1 {
-				t.Fatalf("the original start and its successor spawned %d processes, want one", got)
+			if got := launchesSince(rig.rt, failed.Token, 0); len(got) != 1 || got[0].Method != "Spawn" {
+				t.Fatalf("the original start and its successor launched the architect %+v, want one spawn", got)
+			}
+			got := worker.Claim()
+			openTurn, open := got.OpenTurn()
+			if got.State != supervise.StateWorking || got.Locator == nil || got.Locator.Incarnation != locator.Incarnation ||
+				got.Generation != 1 || got.Session != "ses-child-planner" || !open || !openTurn.Equal(turn) {
+				t.Fatalf("the planner after its architect's retry = %+v, want the same session and process still in its turn", got)
 			}
 			if left := startRowsOf(t, rig.pool, child.Key); len(left) != 0 {
 				t.Fatalf("start rows after the replacement = %v, want none", left)
