@@ -639,7 +639,7 @@ func TestAChildsFirstContainingMergeChangesItsEmptyAnswer(t *testing.T) {
 func TestACloseComparesTheContainingMergesItsStoredRunRead(t *testing.T) {
 	t.Parallel()
 	for _, moves := range []bool{false, true} {
-		t.Run(fmt.Sprintf("a joiner merges after the close's one statement %t", moves), func(t *testing.T) {
+		t.Run(fmt.Sprintf("a joiner merges before the close's last read %t", moves), func(t *testing.T) {
 			t.Parallel()
 			own, run, statement := &statementHook{text: ownMergesStatement, without: closeFactsStatement}, &statementHook{text: closeFactsStatement}, &statementHook{text: containingStatement}
 			child := newPassingContainedClose(t, apitest.MergeCommit, own, run, statement)
@@ -657,7 +657,7 @@ func TestACloseComparesTheContainingMergesItsStoredRunRead(t *testing.T) {
 			statement.then = joined
 			confirmations := child.confirmations(t, func() func() {
 				if moves {
-					statement.until.Store(1)
+					statement.until.Store(2)
 				}
 				return nil
 			})
