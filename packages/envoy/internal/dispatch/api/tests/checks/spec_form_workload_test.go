@@ -91,7 +91,7 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 			judge := func(count int) {
 				documents := []model.AskApprovalDocument{{ArtifactID: issues[count].PrimaryArtifactID, Name: "spec.md", Version: 1}}
 				counter := &countingQueryer{q: tree.Database.Pool}
-				result, err := core.SpecFormSpecFormOfForTest(served, core.AsServerForTest(context.Background()), counter, documents, specform.ActRequest)
+				result, err := core.SpecFormSpecFormOfForTest(served, core.AsServerForTest(context.Background()), counter, nil, documents, specform.ActRequest)
 				if err != nil {
 					t.Fatalf("judge %d statements: %v", count, err)
 				}
@@ -148,7 +148,7 @@ func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing
 			t.Fatalf("under a root of %d approved documents the judgment read the names %q, want %d", count, names, count)
 		}
 		counter := &countingQueryer{q: tree.Database.Pool}
-		if _, err := core.SpecFormSpecFormOfForTest(served, core.AsServerForTest(context.Background()), counter, documents, specform.ActRequest); err != nil {
+		if _, err := core.SpecFormSpecFormOfForTest(served, core.AsServerForTest(context.Background()), counter, nil, documents, specform.ActRequest); err != nil {
 			t.Fatalf("judge under a root of %d approved documents: %v", count, err)
 		}
 		sent[count] = counter.statements
