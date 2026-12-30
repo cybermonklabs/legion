@@ -1,14 +1,21 @@
 # Releasing a pod nothing uses
 
 The daemon ends no issue pod for idle time: the pod of an issue in the workflow stands from the issue's first role start until one of the ends in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), whether or not a claim of the issue is live, and no timer reads how long it has been quiet.
-Once a minute, on every runtime that runs a pod per issue, its pod pass (`tickIdle`, `internal/daemon/idle.go`) decides one kind of pod: the pod of a child that left the workflow while its tree runs on, which an operator's task or retry, or the controller's fresh session, built again after the child's own close.
+Once a minute, on every runtime that runs a pod per issue, its pod pass (`tickIdle`, `internal/daemon/idle.go`) decides two kinds of pod:
+
+- the pod of a child that left the workflow while its tree runs on;
+
+- the pod of an issue that closed as `done` in a tree that lingers, the root's own pod included.
+
+Such a pod stands because the issue's close left it to a retro that is a task in Dispatch, or because an operator's task or retry, or the controller's fresh session, built it again after the close.
 The pass finishes that close (`workflow.LeftPodClose`, `closeLeftPods`).
 A `legion.yaml` that still sets `runtime.kubernetes.idle_release` loads with a warning that the setting changes nothing, and the daemon reads nothing from the block.
 The pass takes no pod while the project is paused (`paused`, [Pausing a project](pausing-a-project.md#pausing-a-project)).
 
 **The close of a left pod.**
-The child's park or close was its one close: it stopped or closed each of its claims and deleted its Sandbox, and nothing of its running tree closes it again.
-Once a pod built again for it has no turn in progress, no delivery waiting for a role of it and no background work reported, the pass finishes that close:
+The issue's park or close was its one close: it stopped or closed each of its claims but the agent of such a retro, and deleted its Sandbox where no such agent kept it.
+Nothing else of its tree closes it again before the tree's cleanup: where a root leaves the workflow, its linger passes over each child that the daemon had recorded as closed (`beginLinger`, `internal/workflow/linger.go`).
+Once a pod that stands after the close has no turn in progress, no delivery waiting for a role of it and no background work reported, the pass finishes that close:
 it stops each live claim and suspends the issue's Sandbox, which deletes it with the pod and the disk.
 Where a live claim stands, the pass first queues the workspace check alone, through that role's shim:
 a clean read queues the stops and the suspension, and a read that finds work, or fails, records a decline and keeps the pod under `unpushed_work` or `workspace_unread`, with the role told once.
@@ -18,8 +25,10 @@ Such a decline holds the pod until a start or a turn of a claim of the issue aft
 The daemon pushes and saves nothing.
 The stops and the suspension carry the newest turn start the pass read, so a turn that starts after the read leaves them without acting, and the next pass decides the close again with a read of its own.
 While that check waits on the lane, the pass holds the pod as its own act under way (`releasing`), which no record counts.
-The close also keeps the pod while a role stop or a Sandbox suspension of the issue is still queued, or a look of the issue's production check or a retro after its close is open (`tree_not_live`);
-while the project is paused (`paused`); while a live claim is in a turn, starting or stopping (`in_turn`);
+The close also keeps the pod while a role stop or a Sandbox suspension of the issue is still queued, or a look of the issue's production check or a retro after its close is open (`tree_not_live`).
+A retro that is a task in Dispatch is open until it has reported, as long as its attempt is current and its team holds its plan.
+The pass asks Dispatch for it once nothing in the daemon's own rows holds the pod, and only where the pod exists; without an answer it keeps the pod and asks again a minute later (`retroOfClosedIssueStands`, `internal/daemon/idle.go`).
+The close keeps the pod too while the project is paused (`paused`); while a live claim is in a turn, starting or stopping (`in_turn`);
 while a stopped claim records a process (`unowned_claim_process`);
 while a delivery waits for a role of the pod (`delivery_waiting`);
 and while a live role has reported nothing since its last turn or reports background work of its own (`unreported`, `background_work`).
@@ -28,11 +37,11 @@ On Claude Code that is a backgrounded command or a background subagent, until th
 A turn that ends in a `StopFailure` or an operator's stop carries no task list, so a task owed there, and the background work that turn end keeps for a tool call it saw, hold until a later `Stop`, the task's notification, or two hours, the longest a backgrounded command may run in Claude Code 2.1.311 (`UNLISTED_TASK_SAFETY_BOUND_MS`).
 A background workflow or a remote subagent is not followed this way.
 On Oh My Pi it is any job, until the job manager no longer lists it among the results it owes (`delivery.pendingJobIds`).
-Every other pod of an issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running.
+The pod of any other issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running.
 When a tree starts lingering, it keeps a verifying member's production-check worker and any agent doing that member's retro.
 The member's last open check or retro queues teardown of its Sandbox when it ends and neither kind of work remains open.
 The pod does not wait for the tree's linger to end or for an idle timer.
-A child whose Sandbox the runtime does not hold, which is nearly every such child, is passed over with no line and no record.
+An issue whose Sandbox the runtime does not hold, which is nearly every such issue, is passed over with no line and no record.
 
 **What the read counts.**
 The read counts every commit under a working copy, a local bookmark, a local tag or a side head the clone made that no branch or tag on origin reaches, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).

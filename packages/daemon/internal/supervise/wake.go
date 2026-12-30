@@ -140,11 +140,10 @@ func (m *Machine) paceTaskStart() error {
 	return ErrTaskStartPaced
 }
 
-// taskStartPassed ends the hold of a retro whose turn started nothing, so that the machine of its closed
-// issue can go. A start that waits for a later turn keeps its hold.
 func (m *Machine) taskStartPassed() {
 	m.mu.Lock()
 	defer m.unlock()
+	// A start that already waits for a later turn keeps its hold.
 	if m.taskStartLet {
 		m.pacedRetro = false
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -175,6 +176,31 @@ func TestAMachineLeavesTheSupervisorOnlyOnceItsClaimIsOver(t *testing.T) {
 			t.Fatalf("the started claim is %s, over %t; want it launching", c.State, c.Over)
 		}
 	})
+}
+
+func TestOnlyTheRetroAfterTheCloseLeavesTheSessionOfAnOverClaim(t *testing.T) {
+	t.Parallel()
+	for start, leaves := range map[TaskStart]bool{EndsWithIssue: false, RetroOfIssue: false, RetroAfterClose: true} {
+		h := newBareHarness(t)
+		c := queuedClaim()
+		c.Session, c.Generation = session, 3
+		c.Locator = &runtime.Locator{Claim: c.Token, Incarnation: "ended"}
+		c.ProcessEnded = EndedProcess{At: h.clock.Now(), Generation: c.Generation, Incarnation: "ended"}
+		h.token = c.Token
+		h.store.leaveWorkflow(c.Issue)
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(h.store.load(c.Token))
+		over := h.claim()
+		if !ClaimOver(&over) {
+			t.Fatalf("fixture: the claim of the closed issue is %s, over %t", over.State, over.Over)
+		}
+		err := h.m.EndIncompatibleTaskSession(h.ctx, over, start, over.Role, "the confirmed task uses another model")
+		if after := h.claim(); (err == nil) != leaves || (after.Session == "") != leaves {
+			t.Errorf("start %d left session %q with error %v, want the session left: %t", start, after.Session, err, leaves)
+		}
+	}
 }
 
 func TestOverMovedTakesTheMarkItsRowHolds(t *testing.T) {

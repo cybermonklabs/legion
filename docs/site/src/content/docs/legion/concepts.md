@@ -396,6 +396,7 @@ root is admitted. An issue under a parent of another project is the top of a tre
 runs only with its own `legion` label, in its own project. Taking the label
 off a waiting root takes it out of line; a person or the controller taking it off a running tree
 stops the tree as a move to `backlog` does.
+The retro of a child that had already closed goes on.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
@@ -1018,11 +1019,14 @@ A live retro that has yet to report can stay open indefinitely and keep its agen
 `dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro step.
 
 The retro holds no other issue. The linger of a finished tree ends at its deadline, as it does
-with no retro: Legion hands over each child that waits and closes the rest of the tree. Only the
-retro's agent and its pod stay. When the last retro of a tree past its linger ends, the tree
-closes one hour later, so that a finding the retro sent at its end still wakes the root architect.
-A retro that is still queued when Legion begins to clean up its finished tree does not start: it is
-lost, and the daemon's log names its issue.
+with no retro: Legion hands over each child that waits and closes the rest of the tree.
+A retro that Legion opened itself after the close outlasts that: its agent and its pod stay. When the
+last such retro of a tree past its linger ends, the tree closes one hour later, so that a finding the
+retro sent at its end still wakes the root architect.
+A retro that is a task of the issue's workflow in Dispatch goes on after the close of its issue, and a
+child's also after its root closed, moved to `backlog` or lost its label. It does not outlast the
+linger: one that has yet to report when Legion cleans up the tree is lost. The daemon's log names the
+issue of one that was still queued.
 
 ## Supervision
 

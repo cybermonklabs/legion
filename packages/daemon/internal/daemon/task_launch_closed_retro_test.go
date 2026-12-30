@@ -371,7 +371,6 @@ type pacedTurn struct {
 	at      time.Time
 }
 
-// waitsItsTurn paces the retro's start, and tells its machine of a close as the daemon does: as the close commits.
 func (p *pacedLaunchRig) waitsItsTurn() pacedTurn {
 	p.t.Helper()
 	clock := &heldClock{at: time.Now().UTC()}
