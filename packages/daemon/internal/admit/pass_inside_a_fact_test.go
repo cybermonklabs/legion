@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -31,9 +32,9 @@ const (
 
 type passInsideAFact struct {
 	record.Store
-	root string
-	at   passPoint
-	pass func()
+	issue string
+	at    passPoint
+	pass  func()
 }
 
 func (p *passInsideAFact) reach(at passPoint) {
@@ -45,7 +46,7 @@ func (p *passInsideAFact) reach(at passPoint) {
 
 func (p *passInsideAFact) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
 	issue, err := p.Store.Issue(ctx, tx, key)
-	if key == p.root {
+	if key == p.issue {
 		p.reach(afterTheRead)
 	}
 	return issue, err
@@ -58,7 +59,7 @@ func (p *passInsideAFact) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, 
 }
 
 func (p *passInsideAFact) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {
-	if issue.Key == p.root {
+	if issue.Key == p.issue {
 		p.reach(beforeTheWrite)
 	}
 	return p.Store.PutStanding(ctx, tx, issue, stands)
@@ -72,12 +73,12 @@ type besideAPass struct {
 	pass      func()
 }
 
-func newBesideAPass(t *testing.T, root string, at passPoint, fact intake.Fact, pass func(context.Context, pgx.Tx, *Admission) error) besideAPass {
+func newBesideAPass(t *testing.T, key string, at passPoint, fact intake.Fact, pass func(context.Context, pgx.Tx, *Admission) error) besideAPass {
 	t.Helper()
 	pool := migratedPool(t)
 	seedNoRankRoute(t, pool)
 	admission := newAdmissionWithGate(t, 3, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	records := &passInsideAFact{Store: record.NewStore(), root: root, at: at}
+	records := &passInsideAFact{Store: record.NewStore(), issue: key, at: at}
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: admission.now}, admission.log, workflowtest.Core)
 	return besideAPass{pool: pool, admission: admission, records: records,
@@ -135,7 +136,7 @@ func expectOneOrder[L comparable](t *testing.T, begin func() besideAPass, left f
 	}
 }
 
-type rootAfterAPass struct {
+type issueAfterAPass struct {
 	Status          string
 	Phase           phase.Phase
 	Waits, Slot     bool
@@ -143,39 +144,47 @@ type rootAfterAPass struct {
 	Starts          int
 }
 
-// A fact writes a root's whole row from the copy that it read. Each case has a pass of admission commit between that read
-// and that write, and expects what the fact and the pass leave when one of them runs after the other. The stop locks the
-// root's lifecycle before it writes, so its pass runs right after the read.
+// A fact writes an issue's whole row from the copy that it read. Each case has a pass of admission commit between that read
+// and that write, and expects what the fact and the pass leave when one of them runs after the other. The stop of a root
+// locks its lifecycle, and the stop of a task writes the plan, before the issue's row, so their passes run right after the read.
 func TestAPassInsideAFactLosesNothing(t *testing.T) {
 	t.Parallel()
-	const queued, answered = "LEGION-168", "LEGION-100"
+	const queued, answered, tree, child = "LEGION-168", "LEGION-100", "LEGION-200", "LEGION-201"
 	seedQueued := func(t *testing.T, pool *pgxpool.Pool) { putIssue(t, pool, queuedRoot(queued, "", "A", 1)) }
 	seedAnswered := func(t *testing.T, pool *pgxpool.Pool) {
 		awaitingRoot(t, pool, record.Awaiting{Ask: "ask-old", Since: seqMark(10), AnsweredAt: new(fixedNow), AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-old"})
 		seedGate(t, pool, record.DesignGate{Issue: answered, ArtifactID: "artifact-root", LatestVersion: 3, Basis: &record.GateBasis{Issue: pendingAncestor,
 			ArtifactID: pendingAncestorDoc, Version: 4, Session: treeArchitect.ID, RegisteredAt: fixedNow, Pending: &record.PendingBasis{Ask: pendingAsk}}})
 	}
+	seedChild := func(t *testing.T, pool *pgxpool.Pool) {
+		p0Tree(t, pool, tree, "B", record.P1, true)
+		matrixMember(t, pool, tree, child, "B1", phase.Admitted, "todo", func(member *record.Issue) { member.HandedOver = true })
+	}
 	tick := func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
 		_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
 		return err
 	}
 	for _, tc := range []struct {
-		name, root string
-		seed       func(*testing.T, *pgxpool.Pool)
-		at         passPoint
-		fact       intake.Fact
+		name, issue string
+		seed        func(*testing.T, *pgxpool.Pool)
+		at          passPoint
+		fact        intake.Fact
 	}{
 		{
-			name: "another project's stop of a queued root", root: queued, seed: seedQueued, at: afterTheRead,
+			name: "another project's stop of a queued root", issue: queued, seed: seedQueued, at: afterTheRead,
 			fact: intake.StopReached{Issue: queued, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1},
 		},
 		{
-			name: "a registration that makes an answered root's spec a view", root: answered, seed: seedAnswered,
+			name: "the stop of the task of a child that waits for its first phase", issue: child, seed: seedChild, at: afterTheRead,
+			fact: intake.TaskStopped{Issue: child, Task: plan.DefaultTask, By: ownersArchitect(t, tree), Generation: 1},
+		},
+		{
+			name: "a registration that makes an answered root's spec a view", issue: answered, seed: seedAnswered,
 			fact: intake.GateRegistered{Issue: answered, Step: record.DesignStepSpec, ArtifactID: "artifact-root", Version: 3, DispatchVersion: 3,
 				ViewOf: pendingAncestor, Generation: 1},
 		},
 		{
-			name: "a review of an answered root's own document that ends its step's wait on an ancestor", root: answered, seed: seedAnswered,
+			name: "a review of an answered root's own document that ends its step's wait on an ancestor", issue: answered, seed: seedAnswered,
 			fact: intake.DispatchArtifact{Key: answered, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 3, Latest: 3,
 				Reason: "name the rollback path", Actor: alice, Mark: seqMark(20)},
 		},
@@ -183,15 +192,15 @@ func TestAPassInsideAFactLosesNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			expectOneOrder(t, func() besideAPass {
-				b := newBesideAPass(t, tc.root, tc.at, tc.fact, tick)
+				b := newBesideAPass(t, tc.issue, tc.at, tc.fact, tick)
 				tc.seed(t, b.pool)
 				return b
-			}, func(b besideAPass) rootAfterAPass {
+			}, func(b besideAPass) issueAfterAPass {
 				settleOwedPasses(t, b.pool, b.admission)
 				b.pass()
-				root := issue(t, b.pool, tc.root)
-				return rootAfterAPass{Status: root.Status, Phase: root.Phase, Waits: root.Awaiting != nil, Slot: holdsSlot(t, b.pool, tc.root),
-					StoppedBy: root.StoppedBy, View: root.ViewOf, Starts: architectStarts(t, b.pool, tc.root)}
+				stored := issue(t, b.pool, tc.issue)
+				return issueAfterAPass{Status: stored.Status, Phase: stored.Phase, Waits: stored.Awaiting != nil, Slot: holdsSlot(t, b.pool, tc.issue),
+					StoppedBy: stored.StoppedBy, View: stored.ViewOf, Starts: architectStarts(t, b.pool, tc.issue)}
 			})
 		})
 	}

@@ -42,7 +42,8 @@ func duringAPass(t *testing.T, pool *store.Pool, pass longPass, write func() err
 			t.Error("the write ended during the pass")
 		}
 		var writers int
-		if err := pool.QueryRow(t.Context(), "select count(*) from pg_stat_activity where datname = current_database() and backend_xid is not null").Scan(&writers); err != nil || writers != 0 {
+		if err := pool.QueryRow(t.Context(), `select count(distinct pid) from pg_locks join pg_stat_activity using (pid)
+			where datname = current_database() and backend_type = 'client backend' and mode in ('RowShareLock', 'RowExclusiveLock')`).Scan(&writers); err != nil || writers != 0 {
 			t.Errorf("%d transactions had written or locked a row while the write waited for the pass (%v), want none", writers, err)
 		}
 		return nil
