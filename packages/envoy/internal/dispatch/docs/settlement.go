@@ -473,7 +473,7 @@ func (s *Service) committedTree(ctx context.Context, tx pgx.Tx, artifactID strin
 	if err != nil {
 		return nil, err
 	}
-	doc, err := documentThrough(ctx, s.log(), artifactID, head, storedUpdates(ctx, tx, artifactID, head, cuts), s.maxPendingItems)
+	doc, err := documentThrough(ctx, s.log(), artifactID, head, storedUpdates(tx, artifactID, head, cuts), s.maxPendingItems)
 	if err != nil {
 		return nil, fmt.Errorf("read the stored document of %s: %w", artifactID, err)
 	}
@@ -481,15 +481,14 @@ func (s *Service) committedTree(ctx context.Context, tx pgx.Tx, artifactID strin
 		doc = newDocumentCopy()
 	}
 	for _, update := range queued {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
 			return nil, fmt.Errorf("apply the queued updates of %s to its stored document: %w", artifactID, err)
 		}
 	}
-	guarded, err := cuts.guarded()
-	if err != nil {
-		return nil, err
-	}
-	if err := restoreGuardedScratch(doc, guarded); err != nil {
+	if err := cuts.restore(ctx, doc); err != nil {
 		return nil, fmt.Errorf("judge the guarded part of the stored document of %s: %w", artifactID, err)
 	}
 	return treeOf(doc)
