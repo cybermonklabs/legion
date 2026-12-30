@@ -395,6 +395,8 @@ The three share one module, which pins their dependency versions, and one image;
   The resumption of owed settlements leaves a document that had no room alone for ten minutes, because each try opens the document's room, and an edit that must rebuild the history is refused while a room is open.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
+  A module's part of the boot configuration, its fields and the reading of its settings, is `cmd/dispatch/boot_config_<module>.go`; `boot_config_core.go` and `boot_config_features.go` call the parts in their order.
+  A boot stops at the first setting that it refuses, and only `config check` names every faulty one.
 
 - The stored settings for new issues can name a session that some callers may not see.
   Their read withholds the session from such a caller, as the list of agents does, and a save with no session by that caller keeps the stored one and does not say so.
@@ -593,6 +595,12 @@ The three share one module, which pins their dependency versions, and one image;
   A boot that finds the extension, or creates it, ranks with BM25 at once, and an answer is marked `indexes_building` while a search index other than `search_items_author`, whose lack leaves nothing out, is not built, unless the question holds stop words alone or the answer's meaning half already marked it.
   So a database moves from one ranking to the other with no state of its own: the mark says what an answer can miss, as in every other index build.
   Both rankings read one table, `search_items`, and differ in one statement, so a move copies no data; what follows the candidate read does not know which ranking ran.
+
+- Each search of the present turns `pg_textsearch`'s shared cache of an index's unwritten rows off for its whole transaction (`pg_textsearch.memtable_cache_enabled`), because a search that finds a row which the cache lacks waits there for every other search that reads the index.
+  The search then reads those rows from the index's own pages, with the same scores.
+  The setting stands in the lists that open the transaction (`searchKeywordScan` and `searchMeaningScan`) and not in the settings of the candidate read, whose reset gives the transaction the server's value back after that read.
+  A search at a past time leaves the setting out (`BeginSearchScan`): it reads no `bm25` index, and it sends each setting in a round trip of its own.
+  A release of `pg_textsearch` that drops the setting and keeps its prefix reserved makes PostgreSQL refuse every search of the present, so an update of the extension checks that the setting is still there.
 
 - The tables of personal tokens (`agent_tokens`, `agent_read_tokens`) hold every person's tokens, so the routes that list, make, change and revoke tokens touch only the rows of the acting person, each under an owner rule of its declaration.
   Where an answer needs a token's name or scopes that its own record lacks, `asks` reads them through `access` from the reader's own rows, under a rule that the route declares, so a record that names another person's token gives neither.

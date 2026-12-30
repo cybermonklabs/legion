@@ -27,7 +27,7 @@ import (
 
 // An approval request reads the document's approval twice inside its own transaction, once
 // before and once after it opens or renews the ask, each a batch on that transaction
-// (queueApprovals). Run in two concurrent waves, one on documents of their own
+// (QueueApprovals). Run in two concurrent waves, one on documents of their own
 // and one on a single document, every request finishes, none fails, each document is left
 // awaiting its one open request, and the transactions give every connection back. What one
 // request answers in sequence - 201 for the first, 200 for a repeat - is reviews_test.go's
