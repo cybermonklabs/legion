@@ -8,7 +8,9 @@ import { ApiError } from "./client";
 import { readState } from "./page-error";
 import {
   askThreadQuery,
+  issueListingQuery,
   issueQuery,
+  listingFirstPageQuery,
   membersQuery,
   prioritiesQuery,
   prioritySummaryQuery,
@@ -26,6 +28,11 @@ const pairs = [
     issueDecisionsQuery("CORE-1", true, "spec-marks"),
   ],
   ["the priorities and their summary", prioritiesQuery(), prioritySummaryQuery()],
+  [
+    "a priority's work and its first page",
+    issueListingQuery({ advances: "ship-it" }, true),
+    listingFirstPageQuery({ advances: "ship-it" }, true),
+  ],
   ["two pages of the members", membersQuery(100), membersQuery(100, 100)],
   [
     "a document by its address and by its id",

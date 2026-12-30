@@ -195,10 +195,7 @@ test("a refresh while the whole read is in flight reads it again after it lands,
   const { result } = renderPages(client);
   await waitFor(() => expect(result.current.data?.length).toBe(200));
   expect(asked().whole).toEqual([0]);
-  let refreshed = Promise.resolve();
-  act(() => {
-    refreshed = client.invalidateQueries({ queryKey: ["issues", "advances", "ship-it"] });
-  });
+  const refreshed = client.invalidateQueries({ queryKey: ["issues", "advances", "ship-it"] });
   expect(asked().whole).toEqual([0]);
   expect(result.current.allIn).toBe(false);
   await act(async () => first.resolve(rows.slice(0, 449)));

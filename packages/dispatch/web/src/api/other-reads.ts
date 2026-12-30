@@ -20,6 +20,11 @@ function otherKeyOf(query: Query): QueryKey | undefined {
     case "issue":
       if (form === undefined) return [kind, first, "full"];
       return form === "full" && more.length === 0 ? [kind, first] : undefined;
+    case "issues":
+      if (first !== "advances") return undefined;
+      return query.queryKey.at(-1) === "pages"
+        ? query.queryKey.slice(0, -1)
+        : [...query.queryKey, "pages"];
     case "priorities": {
       const projects = query.queryKey.slice(2);
       if (first === "full") return [kind, "summary", ...projects];
