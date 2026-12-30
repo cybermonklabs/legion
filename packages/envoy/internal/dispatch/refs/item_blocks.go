@@ -1387,11 +1387,10 @@ func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Locate
 
 // queueBlockRefs queues the reconciliation of the item's block mentions with the links its blocks
 // hold, matching on the columns of their key: the delete of the links the body dropped and the
-// insert of the ones that do not stand yet (unheldReference says why the others are left out, and
-// why both compare with `not in`). A link that survives keeps its created_at and source_seq; a new
-// one takes `at`, or at the item's first indexing the item's own refs row for that target's
-// created_at and source_seq, when one exists. At the first indexing the item holds no block
-// mention, so nothing is deleted. The targets the two statements move are already known
+// insert of the ones that do not stand yet. A link that survives keeps its created_at and
+// source_seq; a new one takes `at`, or at the item's first indexing the item's own refs row for
+// that target's created_at and source_seq, when one exists. At the first indexing the item holds
+// no block mention, so nothing is deleted. The targets the two statements move are already known
 // (PlanItemIndex), so neither returns its rows.
 func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	kind, tables, itemID, pairs := i.kind, i.tables, i.itemID, i.pairs

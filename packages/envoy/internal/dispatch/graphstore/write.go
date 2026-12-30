@@ -150,12 +150,9 @@ type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
 	KeepsCause      bool
-	// Cited is a link derived from the source's text, not a requested graph edit.
-	Cited bool
-	// ToActor is a fact stated in the name of its recorded party.
-	ToActor bool
-	// Withdraws takes back a link that the write ends, also one whose other end the writer may not read.
-	Withdraws bool
+	Cited           bool
+	ToActor         bool
+	Withdraws       bool
 }
 
 func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {

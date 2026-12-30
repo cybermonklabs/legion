@@ -128,8 +128,6 @@ type keptChecks struct {
 	noMarkCheck, noPendingCheck, noStorageCheck, noDefinitionCheck bool
 }
 
-// keptCountReader is true of the server's own work and of a reader of every project: a kept count
-// holds the references of all of them.
 const keptCountReader = `(not (select public.dispatch_request_role())
 				or ((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project())))`
 
