@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/id"
@@ -41,6 +43,39 @@ func (m *sessionDelivery) bindingHeld() bool {
 	return ok && relay.owned.Load()
 }
 
+const trustEndedReadWait = time.Second
+
+func (d *listenerDeps) hubAnswers(ctx context.Context, sessionID string) bool {
+	m := d.consumers
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sendRequestBound(trustEndedReadWait))
+	defer cancel()
+	for _, needed := range []struct {
+		store string
+		read  func() error
+	}{
+		{"the cutover marker", func() error { return m.consumers.OpenMarker(ctx) }},
+		{"the stream", func() error {
+			_, _, _, err := m.consumers.StreamIDAndSequences(ctx)
+			return err
+		}},
+		{"the session's interest row", func() error {
+			_, _, err := d.registry.RefreshAtLeader(ctx, sessionID)
+			return err
+		}},
+		{"the session's consumer", func() error {
+			_, err := m.consumers.Info(ctx, sessionID)
+			return err
+		}},
+	} {
+		if err := needed.read(); err != nil && (ctx.Err() != nil || unanswered(err) || clusterUnavailable(err) || errors.Is(err, context.DeadlineExceeded)) {
+			m.logger.Warn("listener keeps a registration past the end of its trust: the hub did not answer a read that a full registration needs; the session's next heartbeat reads again",
+				slog.String("session_id", sessionID), slog.String("store", needed.store), slog.String("error", err.Error()))
+			return false
+		}
+	}
+	return true
+}
+
 func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
@@ -54,7 +89,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	}
 	defer unlock()
 	kept, generation := m.registrations.get(body.SessionID)
-	if kept == nil || !kept.trusted(m.clk().Now()) || !m.bindingHeld() || !admission.Holds(projects, keyThumbprint) || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
+	if kept == nil || !m.bindingHeld() || !admission.Holds(projects, keyThumbprint) || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
 		kept.machineID != machineID || kept.principal != principal || !slices.Equal(kept.projects, projects) || kept.brokerToken != brokerToken || m.grantRefused() {
 		return registeredSession{}, nil, nil
 	}
@@ -80,6 +115,9 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		return registeredSession{}, nil, nil
 	}
 	if !maps.Equal(kept.uncaptured, m.heldUncaptured(body.SessionID, requested, plan)) {
+		return registeredSession{}, nil, nil
+	}
+	if !kept.trusted(m.clk().Now()) && d.hubAnswers(ctx, body.SessionID) {
 		return registeredSession{}, nil, nil
 	}
 	registered := kept.registered

@@ -97,8 +97,8 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "storedRowFilter, skipLeftOutInterest, carriedFor", reaches: reachRevision | reachDecision},
 	{cause: causeInterestRowHeld, what: "a rebuild of the session's consumer filter held over an interest row the bucket lost or this build cannot decode",
 		arises: "any listener's held rebuild (holdForMissingRow), which marks the session and asks for the entry's rewrite (filterUnconfirmed, sessionRewrites)", reaches: reachLocal | reachRevision},
-	{cause: causeTrustEnded, what: "a kept registration as old as registrationTrustedFor allows its session: a filter update that got no answer, on this listener or another, can change the consumer's filter late and move no revision",
-		arises: "the listener's clock (keptRegistration.trusted)", reaches: reachDecision},
+	{cause: causeTrustEnded, what: "a kept registration as old as registrationTrustedFor allows its session, once the hub answers the reads that a full registration needs: a filter update that got no answer, on this listener or another, can change the consumer's filter late and move no revision",
+		arises: "the listener's clock (keptRegistration.trusted) and the hub's answer (hubAnswers)", reaches: reachDecision},
 }
 
 type subscribeFieldClass int

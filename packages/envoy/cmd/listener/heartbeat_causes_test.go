@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -456,6 +457,31 @@ func TestAFilterThatALateUpdateMadeWrongIsRightAgainOnceTheRegistrationIsTrusted
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
+func TestASessionWhoseConsumerIsGoneHasItAgainOnceTheRegistrationIsTrustedNoMore(t *testing.T) {
+	t.Parallel()
+	s := newCauseSession(t, "gone_trusted", "notifications.team.gone-trusted")
+	c := newHeldPullCase(t, s, heartbeatWireSubject)
+	moment := c.trustClock()
+	c.keep(t, s)
+	followed := c.a.filters(t, s.id)
+	c.holdBetweenPulls(t, s)
+	if err := c.js(t).DeleteConsumer(bus.Stream, s.consumer); err != nil {
+		t.Fatalf("remove the consumer of %s: %v", s.id, err)
+	}
+	if _, err := c.a.consumers.Info(testwait.Context(t), s.id); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		t.Fatalf("the plant did not take: the consumer of %s reads %v after its removal, want none", s.id, err)
+	}
+	c.register(t, s, "the heartbeat before the end of the trust", wantUnchangedPath)
+
+	moment.Advance(registrationTrustedFor(s.id))
+	c.register(t, s, "the first heartbeat after the listener stops trusting the registration", wantFullPath)
+	if got := c.a.filters(t, s.id); !slices.Equal(got, followed) {
+		t.Fatalf("the consumer of %s filters on %v after that heartbeat, want %v as before its removal", s.id, got, followed)
+	}
+	c.wire.awaitPull(t, s.consumer, c.lastFrom)
+	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
+}
+
 func TestTwoSessionsRegisteredAtOneMomentAreTrustedToDifferentHeartbeats(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.team.spread"
@@ -477,6 +503,110 @@ func TestTwoSessionsRegisteredAtOneMomentAreTrustedToDifferentHeartbeats(t *test
 	moment.Advance(registrationTrustedFor(later.id) - registrationTrustedFor(sooner.id))
 	c.register(t, later, "the heartbeat of the session trusted for the longer time", wantFullPath)
 	c.register(t, sooner, "the first session's heartbeat at that moment", wantUnchangedPath)
+}
+
+func (c *causeCase) registerUnread(t *testing.T, s *causeSession, relay *testnats.UnansweredRelay, bounds *clocktest.Fake, what string) {
+	t.Helper()
+	relay.Arm(math.MaxInt)
+	wait := sendRequestBound(trustEndedReadWait)
+	limit := bounds.Now().Add(wait)
+	var answered atomic.Bool
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		unread := func() bool { return relay.Sent() > 0 && slices.ContainsFunc(bounds.Armed(), limit.Equal) }
+		_ = testwait.InHelper("registerUnread", "the heartbeat's read that the hub leaves unanswered", func() bool {
+			return answered.Load() || unread()
+		})
+		if !answered.Load() {
+			bounds.Advance(wait)
+		}
+	}()
+	func() {
+		defer answered.Store(true)
+		c.register(t, s, what, wantUnchangedPath)
+	}()
+	testwait.Receive(t, "the end of the unanswered read's wait", ended)
+	if relay.Sent() == 0 {
+		t.Fatalf("the plant did not take: %s of %s sent no request on %s", what, s.id, relay.Subject())
+	}
+}
+
+func TestAHeartbeatPastTheTrustIsAcceptedWhileTheHubDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	delivery := func(url string) causeRigConfig { return causeRigConfig{deliveryURL: url} }
+	interests := func(url string) causeRigConfig { return causeRigConfig{interestURL: url} }
+	for _, row := range []struct {
+		name   string
+		store  string
+		over   func(url string) causeRigConfig
+		unread func(s *causeSession) string
+	}{
+		{"TheReadOfTheStream", "the stream", delivery, func(*causeSession) string { return "$JS.API.STREAM.INFO." + bus.Stream }},
+		{"TheReadOfTheInterestRow", "the session's interest row", interests, func(*causeSession) string { return "$JS.API.STREAM.MSG.GET.KV_" + bus.InterestBucket }},
+		{"TheReadOfTheConsumer", "the session's consumer", delivery, func(s *causeSession) string { return causeInfoSubject(s.consumer) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newCauseSession(t, "silent_hub", "notifications.team.silent-hub")
+			url := testnats.URL(t)
+			relay := testnats.StartUnansweredRelayOn(t, url, row.unread(s))
+			c := newCauseCaseOn(t, url, row.over(relay.URL()), heartbeatWireSubject)
+			moment, bounds := c.trustClock(), heldToTheGiveUpOn(t, clocktest.New(time.Unix(0, 0)))
+			c.a.deps.consumers.clock = clocktest.WithNow(bounds, moment.Now)
+			c.keep(t, s)
+			entries := openSessionStore(t, url)
+			named := fmt.Sprintf(`"store":%q`, row.store)
+
+			moment.Advance(registrationTrustedFor(s.id))
+			for _, what := range []string{"the first heartbeat past the trust", "the second heartbeat past the trust"} {
+				before, warned := entries.entry(t, s.id).revision, c.a.logCount(named, s.id)
+				c.registerUnread(t, s, relay, bounds, what)
+				if c.a.logCount(named, s.id) <= warned {
+					t.Errorf("%s of %s wrote no warning that names %s as what did not answer", what, s.id, row.store)
+				}
+				if after := entries.entry(t, s.id).revision; after <= before {
+					t.Errorf("%s left the entry of %s at revision %d, want it written again: an entry that no heartbeat writes makes the session read unresponsive", what, s.id, after)
+				}
+			}
+			relay.Arm(0)
+			c.fullThenUnchanged(t, s, "the hub's return")
+		})
+	}
+}
+
+func TestAHeartbeatPastTheTrustFollowsTheErrorThatTheHubAnswers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		answer *jetstream.APIError
+		want   causeWant
+	}{
+		{
+			"NoLeaderIsNoAnswer",
+			&jetstream.APIError{Code: http.StatusServiceUnavailable, ErrorCode: jsClusterNotAvailable, Description: "JetStream system temporarily unavailable"},
+			wantUnchangedPath,
+		},
+		{
+			"ARefusalTakesTheFullPath",
+			&jetstream.APIError{Code: http.StatusInternalServerError, Description: "a consumer read the row planted the server to refuse"},
+			causeWant{path: causeFull, status: http.StatusServiceUnavailable, reason: string(refusedConsumerError)},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newHeartbeatCase(t, causeRigConfig{})
+			moment := c.trustClock()
+			s := newCauseSession(t, "answering_hub", "notifications.team.answering-hub")
+			c.keep(t, s)
+			consumers := c.a.deps.consumers.consumers
+			consumers.SetInfoFault(func(string) error { return row.answer })
+			moment.Advance(registrationTrustedFor(s.id))
+			c.register(t, s, "the heartbeat past the trust whose read is answered with the error", row.want)
+			consumers.SetInfoFault(nil)
+			c.fullThenUnchanged(t, s, "the end of that error")
+		})
+	}
 }
 
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
