@@ -19,7 +19,7 @@ func TestNoEventEnvelopeSaysAnythingAboutAReply(t *testing.T) {
 			name: "an answered ask, a receipt that stays silent",
 			event: model.Event{
 				ID: 1, IssueKey: new("T-1"), Type: "ask.answered", CreatedAt: fixtureTime,
-				Payload: map[string]any{"id": ask, "answer": "Approve", "urgency": "high"},
+				Payload: answeredPayload(model.Ask{ID: ask, Urgency: "high", Answer: &model.AskAnswer{Selected: []string{"Approve"}}}),
 			},
 		},
 		{
@@ -36,7 +36,7 @@ func TestNoEventEnvelopeSaysAnythingAboutAReply(t *testing.T) {
 			name: "an opened ask, which wants an answer the envelope does not name",
 			event: model.Event{
 				ID: 3, IssueKey: new("T-1"), Type: "ask.opened", CreatedAt: fixtureTime,
-				Payload: map[string]any{"id": ask, "question": "Which approach?", "urgency": "high"},
+				Payload: model.AskEventPayload{Ask: model.Ask{ID: ask, Question: "Which approach?", Urgency: "high"}},
 			},
 		},
 		{

@@ -39,9 +39,9 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, askID, encoded); err != nil {
 		t.Fatalf("answer ask: %v", err)
 	}
-	answered := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice, Payload: model.Ask{
+	answered := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice, Payload: answeredPayload(model.Ask{
 		ID: askID, IssueKey: new("T-1"), Question: "Which database backs the queue?", State: "answered", Answer: &answer,
-	}})
+	})})
 
 	// replyOnAsk writes a reply on the ask as author, and its comment.created event.
 	replyOnAsk := func(author model.Actor, body string) (string, model.Event) {

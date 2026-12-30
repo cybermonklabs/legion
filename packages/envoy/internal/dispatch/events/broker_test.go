@@ -114,11 +114,8 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			quiet: true,
 		},
 		{
-			name: "that ask edit as the outbox scanned it",
-			event: model.Event{Type: "ask.edited", Actor: person, Payload: map[string]any{
-				"id":    "ask-1",
-				"quiet": true,
-			}},
+			name:  "that ask edit as the outbox scanned it",
+			event: model.Event{Type: "ask.edited", Actor: person, Payload: scannedPayload(t, "ask.edited", `{"id":"ask-1","quiet":true}`)},
 			quiet: true,
 		},
 		{
@@ -227,9 +224,10 @@ func TestAQuietAskResolutionWakesNobody(t *testing.T) {
 		quiet   bool
 	}{
 		{name: "a closed ask's rewrite", payload: model.AskEventPayload{Ask: resolved, Quiet: true, ThreadLogins: []string{}}, quiet: true},
-		{name: "that rewrite as the outbox scanned it", payload: map[string]any{"id": "ask-1", "state": "resolved", "quiet": true, "thread_logins": []any{}}, quiet: true},
+		{name: "that rewrite as the outbox scanned it", payload: scannedPayload(t, "ask.resolved", `{"id":"ask-1","state":"resolved","quiet":true,"thread_logins":[]}`), quiet: true},
 		{name: "a person's close of an open ask", payload: model.AskEventPayload{Ask: resolved}, quiet: false},
-		{name: "that close as the outbox scanned it", payload: map[string]any{"id": "ask-1", "state": "resolved"}, quiet: false},
+		{name: "that close as the outbox scanned it", payload: scannedPayload(t, "ask.resolved", `{"id":"ask-1","state":"resolved"}`), quiet: false},
+		{name: "a rewrite that did not decode", payload: model.UndecodedEventPayload(`{"id":7,"state":"resolved","quiet":true}`), quiet: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			event := model.Event{Type: "ask.resolved", Actor: person, Payload: tc.payload}
@@ -955,19 +953,14 @@ func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testi
 
 	broker := NewBroker()
 	issue := "TT-1"
-	appendOne := func(actor model.Actor, payload map[string]any) model.Event {
+	appendOne := func(actor model.Actor, payload model.SubscriptionRemovedEventPayload) model.Event {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin tx: %v", err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		written, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: &issue,
-			Type:     "subscription.removed",
-			Actor:    actor,
-			Payload:  payload,
-		})
+		written, err := broker.Append(ctx, tx, model.SubscriptionRemoved.New(model.Event{IssueKey: &issue}, actor, payload))
 		if err != nil {
 			t.Fatalf("append event: %v", err)
 		}
@@ -980,10 +973,10 @@ func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testi
 	user := model.Actor{Kind: "user", ID: "alice"}
 	session := model.Actor{Kind: "session", ID: "s1"}
 	topics := []string{"notifications.dispatch.issue.TT-1.>"}
-	plain := appendOne(user, map[string]any{"session_id": "s1", "by": user, "topics": topics})
-	withRequestID := appendOne(user, map[string]any{"session_id": "s1", "by": user, "topics": topics, "request_event_id": plain.ID})
-	reportedFalse := appendOne(session, map[string]any{"session_id": "s1", "by": session, "topics": topics, "request_event_id": plain.ID, "reported": false})
-	report := appendOne(session, map[string]any{"session_id": "s1", "by": session, "topics": topics, "request_event_id": plain.ID, "reported": true})
+	plain := appendOne(user, model.SubscriptionRemovedEventPayload{SessionID: "s1", By: user, Topics: topics})
+	withRequestID := appendOne(user, model.SubscriptionRemovedEventPayload{SessionID: "s1", By: user, Topics: topics, RequestEventID: plain.ID})
+	notReported := appendOne(session, model.SubscriptionRemovedEventPayload{SessionID: "s1", By: session, Topics: topics, RequestEventID: plain.ID})
+	report := appendOne(session, model.SubscriptionRemovedEventPayload{SessionID: "s1", By: session, Topics: topics, RequestEventID: plain.ID, Reported: true})
 
 	pending := func(id int64) bool {
 		t.Helper()
@@ -999,9 +992,19 @@ func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testi
 	if pending(report.ID) {
 		t.Fatalf("report event %d is pending for the outbox, want published_at set in the insert", report.ID)
 	}
-	for _, id := range []int64{plain.ID, withRequestID.ID, reportedFalse.ID} {
+	for _, id := range []int64{plain.ID, withRequestID.ID, notReported.ID} {
 		if !pending(id) {
 			t.Fatalf("non-report subscription.removed event %d has published_at set, want pending for the outbox", id)
+		}
+	}
+	for raw, want := range map[string]bool{
+		`{"session_id":"s1","reported":true}`:  true,
+		`{"session_id":"s1","reported":false}`: false,
+		`{"session_id":"s1"}`:                  false,
+		`{"session_id":7,"reported":true}`:     false,
+	} {
+		if got := ReachesNobody("subscription.removed", []byte(raw)); got != want {
+			t.Errorf("a subscription.removed of %s reaches nobody: %t, want %t", raw, got, want)
 		}
 	}
 }

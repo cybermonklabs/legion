@@ -41,13 +41,11 @@ func EventPageAtTheCut(ctx context.Context, events []model.Event) error {
 			}
 			continue
 		}
-		var ask struct {
-			Options []struct{} `json:"options"`
-			Answer  *struct{}  `json:"answer"`
+		payload, err := model.DecodeEventPayload(kind, raw)
+		if err != nil {
+			continue
 		}
-		if err := json.Unmarshal(raw, &ask); err != nil {
-			return fmt.Errorf("decode %s payload: %w", kind, err)
-		}
+		ask, _ := model.AskOf(model.Event{Type: kind, Payload: payload})
 		asof.LeaveOut(ctx, place+"/"+model.ReferencedByCountKey)
 		asks.LeaveOutParts(ctx, place, len(ask.Options), ask.Answer != nil)
 	}

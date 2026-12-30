@@ -1109,7 +1109,7 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 		seedFollower(t, database, askID, fmt.Sprintf("follower-%d", index))
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
-			Payload: map[string]any{"id": askID, "question": "Ship it?"},
+			Payload: answeredPayload(model.Ask{ID: askID, Question: "Ship it?"}),
 		})
 		message := seedMessage(t, database, "T-1", model.Actor{Kind: "session", ID: fmt.Sprintf("sender-%d", index)}, "Status?", nil)
 		seeded = append(seeded, model.Event{
@@ -1342,7 +1342,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 			}
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
-				Payload: map[string]any{"id": askID, "question": "Ship it?"},
+				Payload: answeredPayload(model.Ask{ID: askID, Question: "Ship it?"}),
 			})
 		}},
 	} {

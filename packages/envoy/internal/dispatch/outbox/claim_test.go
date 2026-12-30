@@ -52,11 +52,11 @@ func TestAPendingEventIsNeverRead(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "subscription.remove_requested",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"session_id": "session-removed",
-			"by":         model.Actor{Kind: "user", ID: "alice"},
-			"topics":     []string{"notifications.dispatch.issue.T-1"},
-			"pending":    true,
+		Payload: model.SubscriptionRemovedEventPayload{
+			SessionID: "session-removed",
+			By:        model.Actor{Kind: "user", ID: "alice"},
+			Topics:    []string{"notifications.dispatch.issue.T-1"},
+			Pending:   true,
 		},
 	})
 	ready := seedUnpublishedEvents(t, database, broker, 1)

@@ -119,7 +119,10 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 			}
 		}
 		opening := r.openings[r.opened[block]]
-		payload := opening.Event.Payload.(model.AskEventPayload)
+		payload, err := model.AskOpened.Payload(opening.Event)
+		if err != nil {
+			return err
+		}
 		named := model.ReferenceChanges{Targets: payload.ReferencesChanged, TruncatedKinds: payload.ReferencesChangedTruncatedKinds}
 		payload.ReferenceChangesPayload = model.NewReferenceChangesPayload(refs.MergeChanges(named, own))
 		opening.Event.Payload = payload

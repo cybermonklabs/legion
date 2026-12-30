@@ -511,7 +511,18 @@ type writtenPost struct {
 }
 
 func writtenPostOf(event model.Event) writtenPost {
+	if ask, held := model.AskOf(event); held {
+		post := writtenPost{id: ask.ID}
+		if ask.Answer != nil && event.Type == model.AskAnswered.Type() {
+			post.answeredBy = ask.Answer.User
+		}
+		return post
+	}
 	switch payload := model.DecodedEventPayload(event).(type) {
+	case model.AskFollowerEventPayload:
+		return writtenPost{askID: payload.AskID}
+	case model.AskRewriteEventPayload:
+		return writtenPost{id: payload.ID}
 	case model.CommentEventPayload:
 		return writtenPost{id: payload.ID, askID: Deref(payload.AskID), replyTo: Deref(payload.ReplyTo)}
 	case model.CommentDeliveryEventPayload:
@@ -523,9 +534,6 @@ func writtenPostOf(event model.Event) writtenPost {
 		post.id, _ = payload["id"].(string)
 		post.askID, _ = payload["ask_id"].(string)
 		post.replyTo, _ = payload["reply_to"].(string)
-		if answer, ok := payload["answer"].(map[string]any); ok && event.Type == "ask.answered" {
-			post.answeredBy, _ = answer["user"].(string)
-		}
 		return post
 	}
 	return writtenPost{}

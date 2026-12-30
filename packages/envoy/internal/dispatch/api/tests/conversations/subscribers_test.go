@@ -707,8 +707,8 @@ func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
 		topics = append(topics, place.topic)
 		for _, session := range []string{"ses_leaving", "ses_registered", "ses_stopped", "ses_seen"} {
 			for at, topic := range map[time.Time]string{first: place.topic, newest: place.second} {
-				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
-					"session_id": session, "by": user, "topics": []string{topic},
+				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+					SessionID: session, By: user, Topics: []string{topic},
 				}, at)
 			}
 		}
@@ -921,8 +921,8 @@ func TestARemovalActsOnWhatEachReadAnswers(t *testing.T) {
 					var requested [][]string
 					if open {
 						requested = [][]string{{older}}
-						testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
-							"session_id": session, "by": user, "topics": requested[0],
+						testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+							SessionID: session, By: user, Topics: requested[0],
 						}, time.Time{})
 					}
 					ended := len(rig.listener.UnsubscribeCalls())
@@ -1004,12 +1004,12 @@ func TestAnUnsubscribeWithNoOpenRequestIsRefusedAsTheListenerAnswers(t *testing.
 		for index, place := range rig.places {
 			t.Run(state.name+"/"+place.name, func(t *testing.T) {
 				session := fmt.Sprintf("ses_without_%d_%d", at, index)
-				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
-					"session_id": session + "_other", "by": user, "topics": []string{place.topic},
+				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+					SessionID: session + "_other", By: user, Topics: []string{place.topic},
 				}, time.Time{})
 				elsewhere := rig.places[1-index%2]
-				testserver.SeedUnsubscribeEvent(t, rig.database, elsewhere.own, "subscription.remove_requested", user, map[string]any{
-					"session_id": session, "by": user, "topics": []string{elsewhere.topic},
+				testserver.SeedUnsubscribeEvent(t, rig.database, elsewhere.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+					SessionID: session, By: user, Topics: []string{elsewhere.topic},
 				}, time.Time{})
 				if state.topics != nil {
 					rig.Follow(session, state.topics(place)...)
@@ -1115,7 +1115,7 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 func (rig unsubscribeRig) appendReport(t *testing.T, tx pgx.Tx, place unsubscribePlace, session string, requestID int64) {
 	t.Helper()
 	program := model.Actor{Kind: "session", ID: session}
-	if _, err := rig.deps.Events.Append(context.Background(), tx, core.OwnerEventForTest(place.own, "subscription.removed", program, core.SubscriptionRemovedPayloadForTest{
+	if _, err := rig.deps.Events.Append(context.Background(), tx, model.SubscriptionRemoved.New(core.OwnerEventForTest(place.own, "", program, nil), program, model.SubscriptionRemovedEventPayload{
 		SessionID: session, By: program, Topics: []string{place.topic}, RequestEventID: requestID, Reported: true,
 	})); err != nil {
 		t.Fatalf("append the report: %v", err)
@@ -1267,8 +1267,8 @@ func TestAnUnsubscribeNamesTheTopicsOfTheListenerAndOfTheOpenRequests(t *testing
 			session := fmt.Sprintf("ses_topics_%d", index)
 			rig.Follow(session, place.topic, place.topic)
 			open := []string{place.second, place.topic}
-			testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
-				"session_id": session, "by": user, "topics": open,
+			testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+				SessionID: session, By: user, Topics: open,
 			}, time.Time{})
 
 			rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, rig.press(t, place, session))
@@ -1341,8 +1341,8 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	for _, place := range rig.places[:2] {
 		for _, session := range []string{"ses_working", "ses_listed", "ses_silent", "ses_away", "ses_wide", "ses_both", "ses_handed_over", "ses_unknown"} {
 			for _, requested := range [][]string{{place.topic}, {place.topic, place.second}} {
-				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
-					"session_id": session, "by": user, "topics": requested,
+				testserver.SeedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+					SessionID: session, By: user, Topics: requested,
 				}, time.Time{})
 			}
 		}
@@ -2437,16 +2437,16 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 		{core.IssueOwnerForTest(key), issueTopic},
 		{core.DocumentOwnerForTest(document.ID), docTopic},
 	} {
-		_ = testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", user, map[string]any{
-			"session_id": "open-session", "by": user, "topics": []string{item.topic},
+		_ = testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+			SessionID: "open-session", By: user, Topics: []string{item.topic},
 		}, time.Time{})
-		reportedReq := testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", user, map[string]any{
-			"session_id": "reported-session", "by": user, "topics": []string{item.topic},
+		reportedReq := testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+			SessionID: "reported-session", By: user, Topics: []string{item.topic},
 		}, time.Time{})
 		repActor := model.Actor{Kind: "session", ID: "reported-session"}
-		_ = testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", repActor, map[string]any{
-			"session_id": "reported-session", "by": repActor, "topics": []string{item.topic},
-			"request_event_id": reportedReq.ID, "reported": true,
+		_ = testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", repActor, model.SubscriptionRemovedEventPayload{
+			SessionID: "reported-session", By: repActor, Topics: []string{item.topic},
+			RequestEventID: reportedReq.ID, Reported: true,
 		}, time.Time{})
 	}
 

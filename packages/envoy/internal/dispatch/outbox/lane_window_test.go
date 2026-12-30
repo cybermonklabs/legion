@@ -569,7 +569,7 @@ func TestAnUnsubscribeRequestThatMayHaveBeenSentGoesAloneBesideTheLanesBatches(t
 	requests := make([]model.Event, 20)
 	for index := range requests {
 		actor := model.Actor{Kind: "session", ID: "planner"}
-		requests[index] = unsubscribeEvent("subscription.remove_requested", actor, map[string]any{"request": index})
+		requests[index] = unsubscribeEvent(model.SubscriptionRemoveRequested, actor)
 		requests[index].IssueKey = new("T-1")
 	}
 	written := appendEvents(t, scene.database, scene.broker, requests...)

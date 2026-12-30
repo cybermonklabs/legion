@@ -350,7 +350,7 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 	}
 	const forwarded, mentioned = 4, 5
 	lane[forwarded] = model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
-		Payload: map[string]any{"id": "00000000-0000-0000-000a-000000000005", "named_targets": []any{"role:" + role}}}
+		Payload: answeredPayload(model.Ask{ID: "00000000-0000-0000-000a-000000000005"}, "role:"+role)}
 	lane[mentioned] = model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, Mentions: []model.Mention{{Target: "session:" + laneReader, Delivery: "steer"}}}}}
 	written := appendEvents(t, scene.database, scene.broker, lane...)
 	seedDelivery(t, scene.database, comment, "session:"+laneReader, laneReader, "sent")

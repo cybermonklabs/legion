@@ -91,7 +91,18 @@ var retiredPayloadMembers = map[reflect.Type][]string{
 	reflect.TypeFor[CommentEventPayload](): {"suppressed_authors"},
 }
 
-var readOnlyPayloadMembers = []string{"anchor_block", "anchor_block_error"}
+var readOnlyPayloadMembers = map[reflect.Type][]string{
+	reflect.TypeFor[AskAnsweredEventPayload](): {
+		"anchor_block", "anchor_block_error", "quiet", "resolution", "rewrite", "waiting_on", "waiting_on_person",
+	},
+	reflect.TypeFor[AskEditEventPayload](): {
+		"anchor_block", "anchor_block_error", "resolution", "waiting_on", "waiting_on_person",
+	},
+	reflect.TypeFor[AskEventPayload](): {
+		"anchor_block", "anchor_block_error", "rewrite", "waiting_on", "waiting_on_person",
+	},
+	reflect.TypeFor[CommentEventPayload](): {"anchor_block", "anchor_block_error"},
+}
 
 func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	t.Parallel()
@@ -155,7 +166,7 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 				if slices.Contains(retiredPayloadMembers[shape], name) {
 					continue
 				}
-				if after, exists := roundTrip[name]; !exists || !reflect.DeepEqual(recordedJSON(t, before), recordedJSON(t, after)) {
+				if after, exists := roundTrip[name]; !exists || !keepsRecorded(recordedJSON(t, before), recordedJSON(t, after)) {
 					t.Errorf("%s (%s): declared payload lost or changed stored member %s", path, recorded.Type, name)
 				}
 			}
@@ -175,7 +186,7 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			if name == "" || name == "-" {
 				continue
 			}
-			if readOnly := slices.Contains(readOnlyPayloadMembers, name); readOnly == members[name] {
+			if readOnly := slices.Contains(readOnlyPayloadMembers[shape], name); readOnly == members[name] {
 				t.Errorf("%s: member %s: read-only %t, in a recording %t", shape.Name(), name, readOnly, members[name])
 			}
 		}
@@ -190,6 +201,25 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			t.Errorf("%s has no stored payload recording", kind)
 		}
 	}
+}
+
+func keepsRecorded(before, after any) bool {
+	stored, object := before.(map[string]any)
+	read, _ := after.(map[string]any)
+	if !object || read == nil {
+		return reflect.DeepEqual(before, after)
+	}
+	for name, value := range read {
+		if was, held := stored[name]; !held && value != nil || held && !keepsRecorded(was, value) {
+			return false
+		}
+	}
+	for name := range stored {
+		if _, kept := read[name]; !kept {
+			return false
+		}
+	}
+	return true
 }
 
 func recordedJSON(t *testing.T, raw []byte) any {

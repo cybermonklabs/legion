@@ -69,7 +69,7 @@ func SeedArtifactCreatedPayload(ctx context.Context, tx pgx.Tx, id string, chang
 	return docs.ArtifactCreatedEventPayload(artifact, changes), nil
 }
 
-func SeedAskAnsweredPayload(ask model.Ask, changes model.ReferenceChanges, scope string) any {
+func SeedAskAnsweredPayload(ask model.Ask, changes model.ReferenceChanges, scope string) model.AskAnsweredEventPayload {
 	return model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, changes, scope)}
 }
 

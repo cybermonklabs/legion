@@ -381,7 +381,7 @@ func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 		seedFollower(t, database, askID, twin)
 		event := appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
-			Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
+			Payload: answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"}),
 		})
 		publisher := &recordingPublisher{failTopic: twinTopic}
 		outbox := holding(t, Deps{Store: database, Publisher: publisher, Broker: broker})

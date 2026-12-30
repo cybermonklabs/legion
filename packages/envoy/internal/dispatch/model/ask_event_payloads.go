@@ -1,0 +1,52 @@
+package model
+
+// SubscriptionRemovedEventPayload is the payload of subscription.remove_requested and of
+// subscription.removed: the session whose subscription to the event's owner ends, who asked for it,
+// and the topics that the session leaves. A session's report that it left them is a
+// subscription.removed that is Reported and names the request it answers (RequestEventID). Pending
+// marks a request that was left half done, which goes to nobody; no writer sets it.
+type SubscriptionRemovedEventPayload struct {
+	SessionID      string   `json:"session_id"`
+	By             Actor    `json:"by"`
+	Topics         []string `json:"topics"`
+	RequestEventID int64    `json:"request_event_id,omitempty"`
+	Reported       bool     `json:"reported,omitempty"`
+	Pending        bool     `json:"pending,omitempty"`
+}
+
+// These declarations bind the ask.* writers and readers to their payload types.
+var (
+	AskAnchorRefreshed = declareEventPayload[AskEventPayload]("ask.anchor_refreshed")
+	AskAnswered        = declareEventPayload[AskAnsweredEventPayload]("ask.answered")
+	AskAskedOf         = declareEventPayload[AskEventPayload]("ask.asked_of")
+	AskEdited          = declareEventPayload[AskEditEventPayload]("ask.edited")
+	AskFollowerAdded   = declareEventPayload[AskFollowerEventPayload]("ask.follower_added")
+	AskFollowerRemoved = declareEventPayload[AskFollowerEventPayload]("ask.follower_removed")
+	AskHandedBack      = declareEventPayload[AskEventPayload]("ask.handed_back")
+	AskOpened          = declareEventPayload[AskEventPayload]("ask.opened")
+	AskResolved        = declareEventPayload[AskEventPayload]("ask.resolved")
+	AskRewriteFailed   = declareEventPayload[AskRewriteEventPayload]("ask.rewrite_failed")
+	AskRewriting       = declareEventPayload[AskRewriteEventPayload]("ask.rewriting")
+)
+
+// These declarations bind the subscription.* writers and readers to their payload type.
+var (
+	SubscriptionRemoved         = declareEventPayload[SubscriptionRemovedEventPayload]("subscription.removed")
+	SubscriptionRemoveRequested = declareEventPayload[SubscriptionRemovedEventPayload]("subscription.remove_requested")
+)
+
+// AskOf is the ask that an ask event's payload carries, for a reader that serves several ask event
+// types. It is false for a follower's event and for a rewording's, which carry no ask, and for a
+// payload that did not decode.
+func AskOf(event Event) (Ask, bool) {
+	switch payload := DecodedEventPayload(event).(type) {
+	case AskEventPayload:
+		return payload.Ask, true
+	case AskAnsweredEventPayload:
+		return payload.Ask, true
+	case AskEditEventPayload:
+		return payload.Ask, true
+	default:
+		return Ask{}, false
+	}
+}

@@ -50,9 +50,11 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	)
 	issue := new("T-1")
 	askEvent := func(eventType string, actor model.Actor, askID string) model.Event {
-		return model.Event{IssueKey: issue, Type: eventType, Actor: actor, Payload: model.Ask{
-			ID: askID, IssueKey: issue, Question: "Ship it?", State: "answered",
-		}}
+		ask := answeredPayload(model.Ask{ID: askID, IssueKey: issue, Question: "Ship it?", State: "answered"})
+		if eventType == model.AskAnswered.Type() {
+			return model.AskAnswered.New(model.Event{IssueKey: issue}, actor, ask)
+		}
+		return model.Event{IssueKey: issue, Type: eventType, Actor: actor, Payload: ask.AskEventPayload}
 	}
 	commentEvent := func(eventType string, actor model.Actor, comment model.Comment) model.Event {
 		comment.IssueKey = issue
@@ -534,7 +536,7 @@ func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Ship it?")
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
+		Payload: answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"}),
 	})
 	publisher := &recordingPublisher{failTopic: askerTopic}
 	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))

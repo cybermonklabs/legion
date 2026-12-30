@@ -144,10 +144,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		return fmt.Errorf("encode event payload: %w", err)
 	}
 	var opened model.AskEventPayload
-	if e.Type == "ask.opened" {
-		var ok bool
-		if opened, ok = e.Payload.(model.AskEventPayload); !ok {
-			return fmt.Errorf("ask.opened payload must be model.AskEventPayload")
+	if e.Type == model.AskOpened.Type() {
+		if opened, err = model.AskOpened.Payload(e); err != nil {
+			return err
 		}
 	}
 	event := &e
@@ -410,10 +409,12 @@ func ReachesNobody(eventType string, payload []byte) bool {
 	case "message.withdrawn":
 		return true
 	case "subscription.removed":
-		var removal struct {
-			Reported bool `json:"reported"`
+		stored, err := model.DecodeEventPayload(eventType, payload)
+		if err != nil {
+			return false
 		}
-		return json.Unmarshal(payload, &removal) == nil && removal.Reported
+		removal, err := model.SubscriptionRemoved.Payload(model.Event{Type: eventType, Payload: stored})
+		return err == nil && removal.Reported
 	}
 	return false
 }
@@ -452,13 +453,11 @@ func Quiet(e model.Event) bool {
 		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
 	case "ask.edited":
-		if quietAskEdit(e.Payload) {
-			return true
-		}
+		edit, _ := model.AskEdited.Payload(e)
+		return edit.Quiet
 	case "ask.resolved":
-		if quietAskResolution(e.Payload) {
-			return true
-		}
+		resolution, _ := model.AskResolved.Payload(e)
+		return resolution.Quiet
 	case model.CheckStateChangedEventType:
 		if quietCheckState(e.Payload) {
 			return true
@@ -506,30 +505,6 @@ func targetedMessage(payload any) bool {
 		return message.Target != nil
 	case model.UndecodedEventPayload:
 		return model.StoredPayloadString(message, "target") != ""
-	default:
-		return false
-	}
-}
-
-func quietAskEdit(payload any) bool {
-	switch edit := payload.(type) {
-	case model.AskEditEventPayload:
-		return edit.Quiet
-	case map[string]any:
-		quiet, _ := edit["quiet"].(bool)
-		return quiet
-	default:
-		return false
-	}
-}
-
-func quietAskResolution(payload any) bool {
-	switch resolution := payload.(type) {
-	case model.AskEventPayload:
-		return resolution.Quiet
-	case map[string]any:
-		quiet, _ := resolution["quiet"].(bool)
-		return quiet
 	default:
 		return false
 	}

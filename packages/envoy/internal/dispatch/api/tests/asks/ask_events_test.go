@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -82,6 +83,23 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 				t.Fatalf("%s opened_event_id=%d, want %d", row.Type, row.Payload.OpenedEventID, openedEventID)
 			}
 		}
+	}
+
+	apitest.SeedExec(t, database, "an ask.answered that does not decode",
+		`update events set payload = jsonb_set(payload, '{options}', '7') where type = 'ask.answered' and payload->>'id' = $1`, ask.ID)
+	events = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	if events.Code != http.StatusOK {
+		t.Fatalf("list events beside one that does not decode: status=%d body=%s", events.Code, events.Body.String())
+	}
+	served := map[string]string{}
+	for _, row := range apitest.DecodeBody[[]struct {
+		Payload map[string]json.RawMessage `json:"payload"`
+		Type    string                     `json:"type"`
+	}](t, events) {
+		served[row.Type] = string(row.Payload["options"])
+	}
+	if served["ask.answered"] != "7" || !strings.Contains(served["ask.opened"], "Ship") {
+		t.Errorf("the events were served with the options %q, want the undecodable ask.answered as it is stored, beside the ask.opened", served)
 	}
 }
 

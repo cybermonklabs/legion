@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -276,8 +277,8 @@ func TestUndecodedUnsubscribeRequestGoesOutAsTheRemovalToItsOwnerAlone(t *testin
 	database := storetest.Open(t)
 	seedIssue(t, database, "TT-1", new("session:router"))
 	request := appendEvent(t, database, events.NewBroker(), model.Event{IssueKey: new("TT-1"), Type: "subscription.remove_requested",
-		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"session_id": "planner"}})
-	if _, err := database.Pool.Exec(t.Context(), `update events set payload = payload || '{"future":1e400}'::jsonb where id = $1`, request.ID); err != nil {
+		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.SubscriptionRemovedEventPayload{SessionID: "planner"}})
+	if _, err := database.Pool.Exec(t.Context(), `update events set payload = payload || '{"topics":7}'::jsonb where id = $1`, request.ID); err != nil {
 		t.Fatal(err)
 	}
 	publisher := &recordingPublisher{}
@@ -412,17 +413,26 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		kind, id, delivered := deliveredItem(event)
+		_, id, delivered := deliveredItem(event)
 		comment, session, reached := mentionReached(event)
+		followed := newWanted()
+		if err := addFollowerRoutes(event, followed, &destinations{seen: map[string]struct{}{}}); err != nil {
+			t.Fatal(err)
+		}
 		return map[string]any{
+			"parties": namedTargets(event), "urgency": item.Urgency, "asks": slices.Sorted(maps.Keys(followed.asks)),
 			"roles": addressedRoles(event), "thread": eventThread(event), "document": commentedDocument(event),
 			"mentions": carriesMentionIntents(event), "summary": item.PayloadSummary, "reply": item.InReplyTo,
-			"follower": followerSession(event), "delivered": []any{kind, id, delivered}, "reached": []any{comment, session, reached},
+			"follower": followerSession(event), "delivered": []any{id, delivered}, "reached": []any{comment, session, reached},
 		}
 	}
+	asked := model.Ask{ID: "a-1", Question: "Ship it?", Urgency: "high"}
+	decided := asked
+	decided.Answer = &model.AskAnswer{User: "alice", Selected: []string{"Ship"}, Text: new("today")}
 	none := map[string]any{
+		"parties": []string(nil), "urgency": "", "asks": []string(nil),
 		"roles": []string(nil), "thread": "", "document": "", "mentions": false, "reply": "",
-		"follower": "", "delivered": []any{"", "", false}, "reached": []any{"", "", false},
+		"follower": "", "delivered": []any{"", false}, "reached": []any{"", "", false},
 	}
 	for _, tc := range []struct {
 		kind    string
@@ -434,13 +444,13 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 			Mentions: []model.Mention{{Target: "role:reviewer", Delivery: "steer"}},
 		}}, map[string]any{
 			"roles": []string{"reviewer"}, "thread": "c-0", "document": "doc-1", "mentions": true, "reply": "c-0",
-			"summary": "TEST-1 comment created: look", "delivered": []any{"comment", "c-1", true},
+			"summary": "TEST-1 comment created: look", "delivered": []any{"c-1", true},
 		}},
 		{"comment.answered", model.CommentEventPayload{Comment: model.Comment{ID: "c-2", Body: "yes", ReplyTo: new("c-1"), AskID: new("a-1")}}, map[string]any{
-			"reply": "a-1", "summary": "TEST-1 comment answered: yes", "delivered": []any{"comment", "c-2", true},
+			"reply": "a-1", "summary": "TEST-1 comment answered: yes", "delivered": []any{"c-2", true},
 		}},
 		{"comment.delivery", model.CommentDeliveryEventPayload{CommentID: "c-1", State: model.DeliveryStateSent, SessionID: new(" s-1 ")}, map[string]any{
-			"summary": "TEST-1 comment delivery", "delivered": []any{"comment", "", false}, "reached": []any{"c-1", "s-1", true},
+			"summary": "TEST-1 comment delivery", "reached": []any{"c-1", "s-1", true},
 		}},
 		{"message.created", model.MessageEventPayload{Message: model.Message{
 			ID: "m-1", Body: "go", Target: new("role:reviewer"), InReplyTo: new("m-0"),
@@ -449,6 +459,32 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 		}},
 		{"thread.follower_added", model.ThreadFollowerEventPayload{CommentID: "c-1", SessionID: "s-1", By: person}, map[string]any{
 			"follower": "s-1", "summary": "TEST-1 thread follower_added: s-1",
+		}},
+		{"ask.answered", answeredPayload(decided, "session:s-2", "role:reviewer"), map[string]any{
+			"roles": []string{"reviewer"}, "reply": "a-1", "summary": "TEST-1 ask answered: Ship - today",
+			"parties": []string{"session:s-2", "role:reviewer"}, "urgency": "high", "asks": []string{"a-1"},
+		}},
+		{"ask.edited", model.AskEditEventPayload{Ask: asked}, map[string]any{
+			"summary": "TEST-1 ask edited: Ship it?", "urgency": "high", "asks": []string{"a-1"},
+		}},
+		{"ask.edited", model.AskEditEventPayload{Ask: asked, Quiet: true}, map[string]any{
+			"summary": "TEST-1 ask edited: Ship it?", "urgency": "high",
+		}},
+		{"ask.resolved", model.AskEventPayload{Ask: asked}, map[string]any{
+			"reply": "a-1", "summary": "TEST-1 ask resolved: Ship it?", "urgency": "high", "asks": []string{"a-1"},
+		}},
+		{"ask.resolved", model.AskEventPayload{Ask: asked, Quiet: true}, map[string]any{
+			"reply": "a-1", "summary": "TEST-1 ask resolved: Ship it?", "urgency": "high",
+		}},
+		{"ask.handed_back", model.AskEventPayload{Ask: asked}, map[string]any{
+			"summary": "TEST-1 ask handed_back: Ship it?", "urgency": "high", "asks": []string{"a-1"},
+		}},
+		{"ask.follower_removed", model.AskFollowerEventPayload{AskID: "a-1", SessionID: "s-1", By: person}, map[string]any{
+			"follower": "s-1", "summary": "TEST-1 ask follower_removed: s-1",
+		}},
+		{"ask.rewriting", model.AskRewriteEventPayload{ID: "a-1"}, map[string]any{"summary": "TEST-1 ask rewriting"}},
+		{"subscription.removed", model.SubscriptionRemovedEventPayload{SessionID: "s-1", By: person}, map[string]any{
+			"follower": "s-1", "summary": "TEST-1 subscription removed: s-1",
 		}},
 	} {
 		want := maps.Clone(none)

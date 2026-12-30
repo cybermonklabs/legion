@@ -232,10 +232,18 @@ func PostEvent(key, eventType, id, body string, cut bool) model.Event {
 
 func (issue WrittenIssue) askEvent(eventType, id, question string, answer *model.AskAnswer) model.Event {
 	key := issue.Key
-	return model.Event{IssueKey: &key, Type: eventType, Actor: author, Payload: model.AskEventPayload{Ask: model.Ask{
+	ask := model.Ask{
 		ID: id, IssueKey: &key, Author: author, Kind: "question", Question: question, State: "open",
 		Options: []model.AskOption{{Label: "Rotate now"}, {Label: "Wait a week"}}, Answer: answer,
-	}}}
+	}
+	event := model.Event{IssueKey: &key, Type: eventType, Actor: author, Payload: model.AskEventPayload{Ask: ask}}
+	switch eventType {
+	case model.AskAnswered.Type():
+		event.Payload = model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: ask}}
+	case model.AskEdited.Type():
+		event.Payload = model.AskEditEventPayload{Ask: ask}
+	}
+	return event
 }
 
 func (issue WrittenIssue) InsertVersion(t Failer, tx pgx.Tx, number int, markdown string) model.Event {

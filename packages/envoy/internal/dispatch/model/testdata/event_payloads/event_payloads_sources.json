@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 94,
     "production_recordings": 249,
-    "additional_recordings": 171,
-    "total_recordings": 420
+    "additional_recordings": 172,
+    "total_recordings": 421
   },
   "copied_recordings": [
     {
@@ -1933,7 +1933,7 @@
       "construction": "manually_constructed_from_struct",
       "source_path": "packages/envoy/internal/dispatch/model/model.go",
       "source_symbol": "AskEventPayload",
-      "notes": "quiet is declared and read by events.quietAskResolution, but no current production writer assigns AskEventPayload.Quiet at base. This required optional-member example is not claimed as observed writer output."
+      "notes": "quiet is declared and read by events.Quiet, but no current production writer assigns AskEventPayload.Quiet at base. This required optional-member example is not claimed as observed writer output."
     },
     {
       "file": "ask.resolved-writer-reference-changes.json",
@@ -3480,6 +3480,14 @@
         }
       ],
       "notes": "The event writer does not read a plan document; plan_document remains null. answers preserves null versus []."
+    },
+    {
+      "file": "subscription.remove_requested-struct-pending.json",
+      "event_type": "subscription.remove_requested",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/internal/dispatch/model/ask_event_payloads.go",
+      "source_symbol": "SubscriptionRemovedEventPayload",
+      "notes": "pending is declared and read by outbox.asPublished, but no writer sets it. This optional-member example is not claimed as observed writer output."
     },
     {
       "file": "subscription.remove_requested-writer.json",
@@ -5645,10 +5653,12 @@
     {
       "event_type": "subscription.remove_requested",
       "files": [
+        "subscription.remove_requested-struct-pending.json",
         "subscription.remove_requested-writer.json"
       ],
       "payload_members": [
         "by",
+        "pending",
         "session_id",
         "topics"
       ]
@@ -5856,7 +5866,7 @@
       "event_type": "ask.resolved",
       "source_path": "packages/envoy/internal/dispatch/model/model.go",
       "source_symbol": "AskEventPayload",
-      "detail": "quiet=true is explicitly constructed from the declared struct. No current production writer sets AskEventPayload.Quiet at the base. The reader events.quietAskResolution still reads it."
+      "detail": "quiet=true is explicitly constructed from the declared struct. No current production writer sets AskEventPayload.Quiet at the base. The reader events.Quiet still reads it."
     },
     {
       "event_type": "controller.feed",

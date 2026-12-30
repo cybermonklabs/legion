@@ -161,7 +161,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	}
 	scope := refs.AskScopeOf(ask, new.Spec)
 	u.change(known{ask: ask, scope: scope})
-	return ask, u.handOut(ask, "ask.opened", ask.Author, model.NewAskEventPayload(ask, changes, scope), Event{
+	return ask, handOut(u, ask, model.AskOpened, ask.Author, model.NewAskEventPayload(ask, changes, scope), Event{
 		logins: events.ThreadLoginsOf(ask.ID), stamps: true, facts: []*graphstore.Uncaused{&node, &following},
 	}), nil
 }

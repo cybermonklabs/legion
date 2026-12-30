@@ -281,7 +281,7 @@ func addressedRoles(event model.Event) []string {
 			add(mention.Target)
 		}
 	case "ask.answered":
-		for _, target := range payloadStrings(event.Payload, "named_targets") {
+		for _, target := range namedTargets(event) {
 			add(target)
 		}
 	}

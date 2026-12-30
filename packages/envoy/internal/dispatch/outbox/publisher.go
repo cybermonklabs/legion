@@ -1810,7 +1810,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 			d.list[index].followsThread = d.followers[d.list[index].id]
 		}
 	}
-	if sessionID := payloadString(event.Payload, "session_id"); item.asksUnfollow && sessionID != "" {
+	if sessionID := followerSession(event); item.asksUnfollow && sessionID != "" {
 		d.addDirectSession(sessionID, "publish unsubscribe request to", sessionID)
 	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
@@ -1931,12 +1931,10 @@ func payloadPreviousClaimSession(payload any) string {
 func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	var askID string
 	switch event.Type {
-	case "ask.edited", "ask.resolved":
-		if !payloadBool(event.Payload, "quiet") {
-			askID = payloadString(event.Payload, "id")
+	case "ask.answered", "ask.edited", "ask.handed_back", "ask.resolved":
+		if ask, _ := model.AskOf(event); !events.Quiet(event) {
+			askID = ask.ID
 		}
-	case "ask.answered", "ask.handed_back":
-		askID = payloadString(event.Payload, "id")
 	case "comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted":
 		comment, _ := commentOf(event)
 		askID = textOf(comment.AskID)
@@ -1974,10 +1972,7 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 // does not parse names nobody, as it would have named nobody in the text: the answer route records
 // none such.
 func addAnswerParties(event model.Event, d *destinations) {
-	if event.Type != "ask.answered" {
-		return
-	}
-	for _, target := range payloadStrings(event.Payload, "named_targets") {
+	for _, target := range namedTargets(event) {
 		route, err := model.ParseRoute(target)
 		if err != nil {
 			continue
@@ -2384,7 +2379,10 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 }
 
 func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
-	if event.Type != "subscription.remove_requested" || payloadBool(event.Payload, "pending") {
+	if event.Type != "subscription.remove_requested" {
+		return event, false
+	}
+	if request, _ := model.SubscriptionRemoveRequested.Payload(event); request.Pending {
 		return event, false
 	}
 	event.Type = "subscription.removed"
@@ -2511,8 +2509,10 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	if event.Actor.Kind == "session" {
 		item.SourceSession = event.Actor.ID
 	}
+	ask, _ := model.AskOf(event)
+	item.Urgency = ask.Urgency
 	if event.Type == "ask.answered" || event.Type == "ask.resolved" {
-		item.InReplyTo = payloadString(event.Payload, "id")
+		item.InReplyTo = ask.ID
 	}
 	if event.Type == "comment.created" || event.Type == "comment.answered" {
 		comment, _ := commentOf(event)
@@ -2531,9 +2531,6 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 		if inReplyTo := textOf(message.InReplyTo); inReplyTo != "" {
 			item.InReplyTo = inReplyTo
 		}
-	}
-	if strings.HasPrefix(event.Type, "ask.") {
-		item.Urgency = payloadString(event.Payload, "urgency")
 	}
 	// An answered ask and an approved artifact are receipts: the event tells its reader what a
 	// person decided, and there is nothing to send back. The envelope leaves the field out all
@@ -2568,7 +2565,9 @@ func payloadSummary(event model.Event, slug string) string {
 	case undecoded:
 	case event.Type == "ask.answered":
 		// The answer, not the question: it is the first thing the asker should read.
-		detail = text.HeadRunes(askAnswerText(event.Payload), 120)
+		if ask, _ := model.AskOf(event); ask.Answer != nil {
+			detail = text.HeadRunes(ask.Answer.Line(), 120)
+		}
 	case event.Type == "subscription.removed", event.Type == "ask.follower_added", event.Type == "ask.follower_removed",
 		event.Type == "thread.follower_added", event.Type == "thread.follower_removed":
 		detail = followerSession(event)
@@ -2591,7 +2590,8 @@ func payloadSummary(event model.Event, slug string) string {
 			detail += fmt.Sprintf(" version %v", version)
 		}
 	case strings.HasPrefix(event.Type, "ask."):
-		detail = text.HeadRunes(payloadString(event.Payload, "question"), 120)
+		ask, _ := model.AskOf(event)
+		detail = text.HeadRunes(ask.Question, 120)
 	case event.Type == "message.created", event.Type == "message.answered",
 		event.Type == "message.edited", event.Type == "message.deleted":
 		message, _ := messageOf(event)
@@ -2664,11 +2664,23 @@ func messageOf(event model.Event) (model.MessageEventPayload, bool) {
 
 func followerSession(event model.Event) string {
 	switch payload := model.DecodedEventPayload(event).(type) {
+	case model.AskFollowerEventPayload:
+		return payload.SessionID
+	case model.SubscriptionRemovedEventPayload:
+		return payload.SessionID
 	case model.ThreadFollowerEventPayload:
 		return payload.SessionID
 	default:
-		return payloadString(payload, "session_id")
+		return ""
 	}
+}
+
+func namedTargets(event model.Event) []string {
+	if event.Type != model.AskAnswered.Type() {
+		return nil
+	}
+	answered, _ := model.AskAnswered.Payload(event)
+	return answered.NamedTargets
 }
 
 func textOf(value *string) string {
@@ -2687,15 +2699,6 @@ func payloadString(payload any, key string) string {
 	return value
 }
 
-func payloadBool(payload any, key string) bool {
-	values, ok := payload.(map[string]any)
-	if !ok {
-		return false
-	}
-	value, _ := values[key].(bool)
-	return value
-}
-
 func payloadStrings(payload any, key string) []string {
 	values, _ := payload.(map[string]any)
 	items, _ := values[key].([]any)
@@ -2706,16 +2709,4 @@ func payloadStrings(payload any, key string) []string {
 		}
 	}
 	return found
-}
-
-// askAnswerText is the answer an ask.answered event's payload carries, as its one line
-// (model.AskAnswer.Line): the labels it selected, then its text. The payload's answer is read
-// for those two fields alone, by the readers every payload field goes through (payloadStrings,
-// payloadString), so a label that is no string and a text that is none read as absent, as a
-// payload written before a field existed reads; Line reads an empty text as none.
-func askAnswerText(payload any) string {
-	values, _ := payload.(map[string]any)
-	answer := values["answer"]
-	written := payloadString(answer, "text")
-	return model.AskAnswer{Selected: payloadStrings(answer, "selected"), Text: &written}.Line()
 }

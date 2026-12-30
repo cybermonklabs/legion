@@ -499,7 +499,7 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	var made []int64
 	for range count {
 		made = append(made, testserver.SeedUnsubscribeEvent(t, issue.Database, core.IssueOwnerForTest(issue.Key), "subscription.remove_requested", person,
-			map[string]any{"session_id": program.Session, "by": person, "topics": []string{issue.Topic()}}, time.Time{}).ID)
+			model.SubscriptionRemovedEventPayload{SessionID: program.Session, By: person, Topics: []string{issue.Topic()}}, time.Time{}).ID)
 	}
 	first := program.AskPage(t, 0)
 	var page struct {

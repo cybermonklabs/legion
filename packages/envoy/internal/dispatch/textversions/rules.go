@@ -78,12 +78,6 @@ type postPayload struct {
 	BodyTruncated bool    `json:"body_truncated"`
 }
 
-type askPayload struct {
-	ID       *string `json:"id"`
-	IssueKey *string `json:"issue_key"`
-	Question *string `json:"question"`
-}
-
 func decodePayload(e event, payload any) error {
 	if err := json.Unmarshal(e.Payload, payload); err != nil {
 		return fmt.Errorf("%w: %v", errUnreadablePayload, err)
@@ -308,27 +302,30 @@ func decodePost(e event, kind string) (postPayload, *string, bool, error) {
 }
 
 func askVersion(e event, latest latestVersion) (version, bool, error) {
-	var p askPayload
-	if err := decodePayload(e, &p); err != nil {
-		return version{}, false, err
+	stored, err := model.DecodeEventPayload(e.Type, e.Payload)
+	if err != nil {
+		return version{}, false, fmt.Errorf("%w: %v", errUnreadablePayload, err)
 	}
-	if p.ID == nil || *p.ID == "" {
+	ask, _ := model.AskOf(model.Event{Payload: stored})
+	if ask.ID == "" {
 		return version{}, false, missing("id")
 	}
-	if p.Question == nil {
-		return version{}, false, missing("question")
+	if ask.Question == "" {
+		if question := model.StoredPayloadMembers(e.Payload)["question"]; question == nil || string(question) == "null" {
+			return version{}, false, missing("question")
+		}
 	}
 	if e.AskBody == nil {
-		return version{}, false, fmt.Errorf("the event of ask %s was read with no body, which readEventsQuery reads of every ask event (askBodySQL): a bug of the fill, not of the payload", *p.ID)
+		return version{}, false, fmt.Errorf("the event of ask %s was read with no body, which readEventsQuery reads of every ask event (askBodySQL): a bug of the fill, not of the payload", ask.ID)
 	}
-	if prior := latest(kindAsk, *p.ID); prior != nil && prior.Body == *e.AskBody {
+	if prior := latest(kindAsk, ask.ID); prior != nil && prior.Body == *e.AskBody {
 		return version{}, false, nil
 	}
-	issueKey := p.IssueKey
+	issueKey := ask.IssueKey
 	if issueKey == nil {
 		issueKey = e.IssueKey
 	}
-	v, err := newVersion(e, kindAsk, *p.ID, issueKey)
+	v, err := newVersion(e, kindAsk, ask.ID, issueKey)
 	if err != nil {
 		return version{}, false, err
 	}

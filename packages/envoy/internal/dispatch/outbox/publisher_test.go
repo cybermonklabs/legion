@@ -317,14 +317,14 @@ func TestRunPublishesAskAnswerEnvelope(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "ask.answered",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Ask{
+		Payload: answeredPayload(model.Ask{
 			ID:       askID,
 			IssueKey: new("T-1"),
 			Question: "Should the dispatcher publish this answer?",
 			Urgency:  "blocking",
 			State:    "answered",
 			Answer:   &model.AskAnswer{User: "alice", Selected: []string{"Keep the limits"}, Text: new("No, agents are stuffing too much text into asks.")},
-		},
+		}),
 	})
 	publisher := &recordingPublisher{}
 	stop := run(t, database, publisher, broker)
@@ -433,7 +433,7 @@ func TestRunRoutesAskEventsToEveryFollowerRegardlessOfNotify(t *testing.T) {
 			eventType: "ask.answered",
 			actor:     model.Actor{Kind: "user", ID: "alice"},
 			payload: func(askID string) any {
-				return model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"}
+				return answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"})
 			},
 			wantTopics: []string{
 				"notifications.dispatch.issue.T-1.ask.answered",
@@ -544,7 +544,7 @@ func TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly(t *testing.T) 
 			event := model.Event{
 				Type:    eventType,
 				Actor:   model.Actor{Kind: "user", ID: "alice"},
-				Payload: map[string]any{"ask_id": "5a660655-04ad-4ce0-8a9b-93dd03c412b7", "session_id": "session-asker"},
+				Payload: model.AskFollowerEventPayload{AskID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", SessionID: "session-asker"},
 			}
 			if got := routeTopics(t, database, event, addAuthorRoutes); !reflect.DeepEqual(got, []string{"notifications.agent.session-asker"}) {
 				t.Fatalf("%s routes = %#v, want the named session's own topic only", eventType, got)
@@ -1137,7 +1137,7 @@ func TestAddAuthorRoutesSkipsSubscriptionRemovedWithoutASessionID(t *testing.T) 
 	event := model.Event{
 		Type:    "subscription.removed",
 		Actor:   model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{"by": map[string]any{"kind": "user", "id": "alice"}, "topics": []any{}},
+		Payload: model.SubscriptionRemovedEventPayload{By: model.Actor{Kind: "user", ID: "alice"}, Topics: []string{}},
 	}
 	if got := routeTopics(t, database, event, addAuthorRoutes); len(got) != 0 {
 		t.Fatalf("added %d author route(s) with no session_id, want 0: %#v", len(got), got)
@@ -1153,10 +1153,10 @@ func TestRunPublishesSubscriptionRemovedAndRoutesItDirectlyToTheUnsubscribedSess
 		IssueKey: new("T-1"),
 		Type:     "subscription.removed",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"session_id": "planner",
-			"by":         map[string]any{"kind": "user", "id": "alice"},
-			"topics":     []any{"notifications.dispatch.issue.T-1.>"},
+		Payload: model.SubscriptionRemovedEventPayload{
+			SessionID: "planner",
+			By:        model.Actor{Kind: "user", ID: "alice"},
+			Topics:    []string{"notifications.dispatch.issue.T-1.>"},
 		},
 	})
 	publisher := &recordingPublisher{}
@@ -1184,10 +1184,10 @@ func TestRunRetriesSubscriptionRemovedWhenTheAuthorRoutePublishFails(t *testing.
 		IssueKey: new("T-1"),
 		Type:     "subscription.removed",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"session_id": "planner",
-			"by":         map[string]any{"kind": "user", "id": "alice"},
-			"topics":     []any{"notifications.dispatch.issue.T-1.>"},
+		Payload: model.SubscriptionRemovedEventPayload{
+			SessionID: "planner",
+			By:        model.Actor{Kind: "user", ID: "alice"},
+			Topics:    []string{"notifications.dispatch.issue.T-1.>"},
 		},
 	})
 	publisher := &recordingPublisher{failTopic: "notifications.agent.planner"}
@@ -1284,7 +1284,7 @@ func TestRunRoutesAskResolutionToTheAskerAndHumanResolutionToTheRoute(t *testing
 				IssueKey: new("T-1"),
 				Type:     "ask.resolved",
 				Actor:    tc.actor,
-				Payload:  model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "resolved"},
+				Payload:  model.AskEventPayload{Ask: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "resolved"}},
 			})
 			publisher := &recordingPublisher{}
 			stop := run(t, database, publisher, broker)
@@ -1345,8 +1345,7 @@ func TestAQuietAskResolutionReachesOnlyItsIssuesTopic(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode payload: %v", err)
 			}
-			event.Payload = nil
-			if err := json.Unmarshal(raw, &event.Payload); err != nil {
+			if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
 				t.Fatalf("decode payload: %v", err)
 			}
 			publisher := &recordingPublisher{}
@@ -1385,7 +1384,7 @@ func TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "ask.resolved",
 		Actor:    person,
-		Payload: model.Ask{
+		Payload: model.AskEventPayload{Ask: model.Ask{
 			ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "resolved",
 			Resolution: &model.AskResolution{
 				Kind:          "declined",
@@ -1394,7 +1393,7 @@ func TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords(t *testing.T) {
 				Actor:         person,
 				At:            time.Unix(1, 0).UTC(),
 			},
-		},
+		}},
 	})
 	wantTopics := []string{
 		"notifications.dispatch.issue.T-1.ask.resolved",
@@ -1511,7 +1510,7 @@ func TestRunPublishesQuietAnchorRefreshEventsOnlyToTheIssueTopic(t *testing.T) {
 		}),
 		appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "ask.anchor_refreshed", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": "ask-1", "question": "Now orphaned"},
+			Payload: model.AskEventPayload{Ask: model.Ask{ID: "ask-1", Question: "Now orphaned"}},
 		}),
 	}
 	publisher := &recordingPublisher{}
@@ -2078,6 +2077,12 @@ func notify(wake chan<- struct{}) func() {
 		case wake <- struct{}{}:
 		default:
 		}
+	}
+}
+
+func answeredPayload(ask model.Ask, named ...string) model.AskAnsweredEventPayload {
+	return model.AskAnsweredEventPayload{
+		AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""), NamedTargets: named,
 	}
 }
 
