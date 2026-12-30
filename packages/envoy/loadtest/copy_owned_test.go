@@ -176,37 +176,12 @@ func (s *ownedSchema) owned(table string) bool {
 	return s.ids.holdsPrivateRows(table, nil)
 }
 
-func (s *ownedSchema) privateWhere(table, alias string, depth int) string {
-	return s.privateWhereFrom(table, alias, depth, map[string]bool{})
-}
-
-func (s *ownedSchema) privateWhereFrom(table, alias string, depth int, seen map[string]bool) string {
-	switch col := s.owner[table]; {
-	case col != "" && s.issueOwner[table]:
-		return fmt.Sprintf("exists (select 1 from issues i%d where i%d.key = %s.%s and i%d.project_key = any($1::text[]))", depth, depth, alias, quoteIdent(col), depth)
-	case col != "":
-		return fmt.Sprintf("%s.%s = any($1::text[])", alias, quoteIdent(col))
-	case s.nodeOrTuples(table):
-		return s.ids.private(table, alias, 0, nil)
+func (s *ownedSchema) privateWhere(table, alias string, _ int) string {
+	where := s.ids.private(table, alias, 0, nil)
+	if where == "false" {
+		where += " and ($1::text[] is null or true)"
 	}
-	seen = maps.Clone(seen)
-	seen[table] = true
-	var paths []string
-	for i, f := range s.fks[table] {
-		if seen[f.Ref] || !s.owned(f.Ref) {
-			continue
-		}
-		next := fmt.Sprintf("p%d_%d", depth, i)
-		on := make([]string, len(f.Cols))
-		for j := range f.Cols {
-			on[j] = fmt.Sprintf("%s.%s = %s.%s", next, quoteIdent(f.Refs[j]), alias, quoteIdent(f.Cols[j]))
-		}
-		paths = append(paths, fmt.Sprintf("exists (select 1 from %s %s where %s and %s)", quoteIdent(f.Ref), next, strings.Join(on, " and "), s.privateWhereFrom(f.Ref, next, depth+1, seen)))
-	}
-	if len(paths) == 0 {
-		return "false"
-	}
-	return "(" + strings.Join(paths, " or ") + ")"
+	return where
 }
 
 func (s *ownedSchema) keptOwnedTables() []string {
