@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -19,7 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string) error {
@@ -82,6 +85,10 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 	if err := json.Unmarshal(stage.Payload, &input); err != nil {
 		return fmt.Errorf("decode saved import of %s: %w", issue, err)
 	}
+	processes := source.processes(issue, input)
+	if err := w.withTaskImportArchitect(ctx, issue, processes, nil); err != nil {
+		return err
+	}
 	var receiptBody json.RawMessage
 	if input.Plan != nil || input.PersonWait != nil {
 		client, ok := w.dispatch.(dispatch.TaskWorkflowImportClient)
@@ -107,11 +114,169 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 			return err
 		}
 	}
-	if err := store.CompleteTaskWorkflowImport(ctx, w.pool, issue, stage.ID, receiptBody, source.processes(issue, input),
-		source.openedUncountedRuns(issue, input)...); err != nil {
+	if err := w.withTaskImportArchitect(ctx, issue, processes, func() error {
+		return store.CompleteTaskWorkflowImport(ctx, w.pool, issue, stage.ID, receiptBody, processes, source.openedUncountedRuns(issue, input)...)
+	}); err != nil {
 		return err
 	}
 	return w.forwardTaskWorkflowReports(ctx, issue, stage.Payload)
+}
+
+func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue string, processes []store.ImportedTaskProcess,
+	complete func() error) error {
+	finish := func() error {
+		if complete == nil {
+			return nil
+		}
+		return complete()
+	}
+	sup := w.overSupervisor.Load()
+	if sup == nil || len(processes) == 0 {
+		return finish()
+	}
+	architect, err := claim.NewToken(sup.project, issue, claim.RoleArchitect)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(processes, func(p store.ImportedTaskProcess) bool { return p.Claim == string(architect) }) {
+		return finish()
+	}
+	machine, unpin, found, err := sup.MachineOf(ctx, architect)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return finish()
+	}
+	defer unpin()
+	return machine.ReserveTaskClaim(func(c supervise.Claim) error {
+		for i := range processes {
+			p := &processes[i]
+			if p.Claim != string(c.Token) || !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+				continue
+			}
+			if c.Session != p.Session || c.Generation != p.Generation {
+				return store.ErrTaskWorkflowImportSourceChanged
+			}
+			ended, err := w.releasedTaskImportEnd(ctx, c)
+			if err != nil {
+				return err
+			}
+			p.ReleasedAt = ended
+		}
+		return finish()
+	})
+}
+
+func (w *workflowRuntime) releasedTaskImportEnd(ctx context.Context, c supervise.Claim) (*time.Time, error) {
+	if !c.ProjectReleaseStopped && (c.State != supervise.StateQueued || c.Locator != nil) {
+		return nil, nil
+	}
+	waiting := fmt.Errorf("task import of %s waits for the end of released claim %s generation %d", c.Issue, c.Token, c.Generation)
+	var noProof error
+	if c.ProjectReleaseStopped {
+		noProof = waiting
+	}
+	return store.ReadOnly(ctx, w.pool, "read end evidence for the released task process", func(ctx context.Context, tx pgx.Tx) (*time.Time, error) {
+		release, found, err := w.bootStore.ReadProjectReleaseTx(ctx, tx, c.Project)
+		if err != nil {
+			return nil, err
+		}
+		if !found || release.EndedBy != store.ProjectReleaseEndedByBoot {
+			return nil, noProof
+		}
+		view, err := api.ProjectReleaseResponseOf(release)
+		if err != nil {
+			return nil, err
+		}
+		held := slices.IndexFunc(view.Result.Claims, func(held api.ReleasedClaim) bool {
+			return held.Token == c.Token && held.Issue == c.Issue && held.Role == c.Role && held.Session == c.Session
+		})
+		pod := slices.IndexFunc(view.Result.Sandboxes, func(pod api.ReleasedSandbox) bool {
+			return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == c.Issue
+		})
+		if held < 0 || pod < 0 {
+			return nil, noProof
+		}
+		var launchedBeforeRelease bool
+		err = tx.QueryRow(ctx, `select exists (select from processed_events
+			where source = $1 and event_id = $2 and processed_at <= $3)`,
+			terminalSource, launchEventID(c.Token, c.Generation), release.StartedAt).Scan(&launchedBeforeRelease)
+		if err != nil {
+			return nil, err
+		}
+		if !launchedBeforeRelease {
+			return nil, noProof
+		}
+		if release.FinishedAt.IsZero() || !c.ProjectReleased() || c.Locator != nil || supervise.ClaimOver(&c) ||
+			view.Result.Claims[held].Ended != api.ReleasedClaimStopped || !view.Result.Sandboxes[pod].Deleted() {
+			return nil, waiting
+		}
+		return &release.FinishedAt, nil
+	})
+}
+
+func pendingArchitectTaskImport(ctx context.Context, st *store.Store, c supervise.Claim) (bool, error) {
+	if c.Generation == 0 || c.Session == "" || !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+		return false, nil
+	}
+	stages, err := store.PendingTaskImportsForClaim(ctx, st.Pool(), c.Issue, c.Token, c.Session, c.Generation)
+	if err != nil {
+		return false, err
+	}
+	for _, stage := range stages {
+		processes, err := pendingImportProcesses(ctx, st, c, stage)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(processes, func(p store.ImportedTaskProcess) bool {
+			return p.Issue == c.Issue && p.Claim == string(c.Token) && p.Session == c.Session && p.Generation == c.Generation
+		}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func pendingImportProcesses(ctx context.Context, st *store.Store, c supervise.Claim, stage store.TaskWorkflowImportStage) ([]store.ImportedTaskProcess, error) {
+	issue := c.Issue
+	var source legacyTaskWorkflow
+	var err error
+	if stage.Imported {
+		err = json.Unmarshal(stage.Legacy, &source)
+	} else {
+		source, err = decodeTaskImportSource(issue, stage)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(source.Runs, func(run store.LegacyTaskRun) bool {
+		return run.Claim == string(c.Token) && run.State == "open" &&
+			(stage.PendingRun == "" || run.ID(issue) == stage.PendingRun)
+	}) {
+		return nil, nil
+	}
+	if stage.Imported {
+		next, input, err := readTaskImportContinuation(ctx, st, issue, source, stage)
+		if err != nil {
+			return nil, err
+		}
+		return continuedTaskProcesses(issue, source, input, next)
+	}
+	var input dispatch.TaskWorkflowImport
+	if stage.Payload == nil {
+		bindings, err := store.ReadLegacyTaskBindings(ctx, st.Pool(), issue)
+		if err != nil {
+			return nil, err
+		}
+		input, err = convertTaskWorkflow(issue, stage, "", source, bindings)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := json.Unmarshal(stage.Payload, &input); err != nil {
+		return nil, err
+	}
+	return source.processes(issue, input), nil
 }
 
 const uncountedRunGapLine = "legion task import opened no run of a step the release before left running; the import gives the step no attempt"
@@ -890,30 +1055,15 @@ func (w *workflowRuntime) continueImportedRun(ctx context.Context, issue string,
 		return fmt.Errorf("Dispatch cannot continue run %s on %s", stage.PendingRun, issue)
 	}
 	var source legacyTaskWorkflow
-	var imported dispatch.TaskWorkflowImport
 	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
 		return err
 	}
-	if err := json.Unmarshal(stage.Payload, &imported); err != nil {
+	next, imported, err := readTaskImportContinuation(ctx, w.bootStore, issue, source, stage)
+	if err != nil {
 		return err
 	}
-	if !stage.Imported || imported.ID != stage.ID || imported.Plan == nil || imported.Plan.Generation != stage.Generation {
-		return store.ErrTaskWorkflowImportSourceChanged
-	}
 	if stage.PendingRequest == nil {
-		bindings, err := store.ReadLegacyTaskBindings(ctx, w.pool, issue)
-		if err != nil {
-			return err
-		}
-		team, err := w.bootStore.TaskTeamRun(ctx, issue)
-		if err != nil {
-			return err
-		}
-		input, err := source.continuation(issue, team, stage, imported, bindings)
-		if err != nil {
-			return err
-		}
-		body, err := json.Marshal(input)
+		body, err := json.Marshal(next)
 		if err != nil {
 			return err
 		}
@@ -921,21 +1071,16 @@ func (w *workflowRuntime) continueImportedRun(ctx context.Context, issue string,
 		if err != nil {
 			return err
 		}
+		if next, err = decodeTaskImportContinuation(stage, imported); err != nil {
+			return err
+		}
 	}
-	var next dispatch.TaskImportContinuation
-	if err := json.Unmarshal(stage.PendingRequest, &next); err != nil {
+	processes, err := continuedTaskProcesses(issue, source, imported, next)
+	if err != nil {
 		return err
 	}
-	if next.ID != stage.ID || next.Plan != imported.Plan.ID || next.Attempt.ID != stage.PendingRun || next.Generation != stage.Generation {
-		return store.ErrTaskWorkflowImportSourceChanged
-	}
-	var process *store.ImportedTaskProcess
-	if next.Attempt.Report == nil {
-		processes := source.processes(issue, dispatch.TaskWorkflowImport{Plan: imported.Plan, Attempts: []dispatch.TaskImportAttempt{next.Attempt}})
-		if len(processes) != 1 {
-			return fmt.Errorf("%w: run %s of %s has %d matching processes", store.ErrRetainedTaskInput, stage.PendingRun, issue, len(processes))
-		}
-		process = &processes[0]
+	if err := w.withTaskImportArchitect(ctx, issue, processes, nil); err != nil {
+		return err
 	}
 	receipt, err := client.ContinueTaskWorkflow(ctx, issue, stage.PendingRequest)
 	if err != nil {
@@ -948,7 +1093,61 @@ func (w *workflowRuntime) continueImportedRun(ctx context.Context, issue string,
 	if err != nil {
 		return err
 	}
-	return store.CompleteTaskContinuation(ctx, w.pool, issue, stage, process, body)
+	return w.withTaskImportArchitect(ctx, issue, processes, func() error {
+		var process *store.ImportedTaskProcess
+		if len(processes) != 0 {
+			process = &processes[0]
+		}
+		return store.CompleteTaskContinuation(ctx, w.pool, issue, stage, process, body)
+	})
+}
+
+func readTaskImportContinuation(ctx context.Context, st *store.Store, issue string, source legacyTaskWorkflow,
+	stage store.TaskWorkflowImportStage) (dispatch.TaskImportContinuation, dispatch.TaskWorkflowImport, error) {
+	var next dispatch.TaskImportContinuation
+	var imported dispatch.TaskWorkflowImport
+	if err := json.Unmarshal(stage.Payload, &imported); err != nil {
+		return next, imported, err
+	}
+	if !stage.Imported || imported.ID != stage.ID || imported.Plan == nil || imported.Plan.Generation != stage.Generation {
+		return next, imported, store.ErrTaskWorkflowImportSourceChanged
+	}
+	if stage.PendingRequest != nil {
+		next, err := decodeTaskImportContinuation(stage, imported)
+		return next, imported, err
+	}
+	bindings, err := store.ReadLegacyTaskBindings(ctx, st.Pool(), issue)
+	if err != nil {
+		return next, imported, err
+	}
+	team, err := st.TaskTeamRun(ctx, issue)
+	if err != nil {
+		return next, imported, err
+	}
+	next, err = source.continuation(issue, team, stage, imported, bindings)
+	return next, imported, err
+}
+
+func decodeTaskImportContinuation(stage store.TaskWorkflowImportStage, imported dispatch.TaskWorkflowImport) (dispatch.TaskImportContinuation, error) {
+	var next dispatch.TaskImportContinuation
+	if err := json.Unmarshal(stage.PendingRequest, &next); err != nil {
+		return next, err
+	}
+	if next.ID != stage.ID || next.Plan != imported.Plan.ID || next.Attempt.ID != stage.PendingRun || next.Generation != stage.Generation {
+		return next, store.ErrTaskWorkflowImportSourceChanged
+	}
+	return next, nil
+}
+
+func continuedTaskProcesses(issue string, source legacyTaskWorkflow, imported dispatch.TaskWorkflowImport, next dispatch.TaskImportContinuation) ([]store.ImportedTaskProcess, error) {
+	if next.Attempt.Report != nil {
+		return nil, nil
+	}
+	processes := source.processes(issue, dispatch.TaskWorkflowImport{Plan: imported.Plan, Attempts: []dispatch.TaskImportAttempt{next.Attempt}})
+	if len(processes) != 1 {
+		return nil, fmt.Errorf("%w: run %s of %s has %d matching processes", store.ErrRetainedTaskInput, next.Attempt.ID, issue, len(processes))
+	}
+	return processes, nil
 }
 
 func (s legacyTaskWorkflow) continuation(issue, team string, stage store.TaskWorkflowImportStage, original dispatch.TaskWorkflowImport, bindings []store.LegacyTaskBinding) (dispatch.TaskImportContinuation, error) {

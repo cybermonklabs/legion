@@ -276,9 +276,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		TaskClaim:            st.HasTaskClaim,
 		BeforeStartCut:       p.beforeStartCut,
 		BeforeProcessStart:   p.beforeProcessStart,
-		TaskStartDue:         p.taskStartDue,
-		TaskProcessHeld:      st.TaskProcessHeld,
-		TaskSessionOwed:      st.TaskSessionOwed,
+		PendingTaskImport: func(ctx context.Context, c supervise.Claim) (bool, error) {
+			return pendingArchitectTaskImport(ctx, st, c)
+		},
+		TaskStartDue:    p.taskStartDue,
+		TaskProcessHeld: st.TaskProcessHeld,
+		TaskSessionOwed: st.TaskSessionOwed,
 		HeldRefreshPending: func(ctx context.Context, issue string) (bool, error) {
 			return store.ReadOnly(ctx, st.Pool(), "read the root's pending held refresh", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 				return record.NewStore().HeldRefreshPending(ctx, tx, issue)

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Restart a running tree's retained root architect on its kept session after an operator releases the project and the daemon boots again.
+time: 2026-12-30T13:09:23Z
+custom:
+  Issue: INFRA-10280

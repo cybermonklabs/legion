@@ -10,20 +10,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (e *Engine) resumeReleasedAcceptanceArchitects(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+func (e *Engine) resumeReleasedArchitects(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return err
+	}
+	released, err := e.store.ProjectReleasedClaims(ctx, tx, project)
+	if err != nil || len(released) == 0 {
+		return err
+	}
+	stopped := make(map[claim.Token]bool, len(released))
+	for _, c := range released {
+		stopped[c.Token] = true
+	}
 	var keys []record.RoleRunKey
 	roots := make(map[claim.Token]record.Issue)
 	for _, root := range owners.issues {
-		if _, runs := owners.running[root.Key]; !runs || root.Project != e.cfg.Project || !record.InWorkflow(root) ||
-			!record.HeldAcceptanceArchitect(root, claim.RoleArchitect) {
+		if _, runs := owners.running[root.Key]; !runs || root.Project != e.cfg.Project || !record.InWorkflow(root) || root.StoppedBy != "" {
 			continue
 		}
 		token, err := record.OwnerClaim(root)
 		if err != nil {
 			return err
+		}
+		if !stopped[token] {
+			continue
 		}
 		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(token) {
 			continue
@@ -44,12 +59,28 @@ func (e *Engine) resumeReleasedAcceptanceArchitects(ctx context.Context, tx pgx.
 			continue
 		}
 		root := roots[key.Token()]
+		start := record.ReleaseStoppedStart(root.Tree, claim.RoleArchitect, "", root.GenerationOf("start", claim.RoleArchitect))
+		if run.Claim.Session != "" && run.Claim.Launch != 0 {
+			start.ReleaseGeneration = run.Claim.Launch
+		} else if !record.HeldAcceptanceArchitect(root, claim.RoleArchitect) {
+			continue
+		}
+		held, err := store.TaskClaimHeldTx(ctx, tx, key.Token())
+		if err != nil {
+			return err
+		}
+		if held {
+			continue
+		}
 		if slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
-			return queued.ID > run.Claim.StoppedStartRow && queued.Request.CanStartReleasedAcceptanceArchitect(root)
+			restart := start
+			restart.Claim, restart.Generation = queued.Request.Claim, queued.Request.Generation
+			return queued.ID > run.Claim.StoppedStartRow && queued.ID >= run.Claim.LastStartRow &&
+				(queued.Request == restart || queued.Request.ReleaseGeneration == 0 &&
+					(queued.Request.BareRootRestart(root.Key) || queued.Request.CanStartReleasedAcceptanceArchitect(root)))
 		}) {
 			continue
 		}
-		start := record.ReleaseStoppedStart(root.Tree, claim.RoleArchitect, "", root.GenerationOf("start", claim.RoleArchitect))
 		if err := e.enqueue(ctx, tx, root.Key, start); err != nil {
 			return err
 		}

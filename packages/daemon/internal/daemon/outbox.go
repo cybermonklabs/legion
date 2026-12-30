@@ -89,6 +89,7 @@ type outbox struct {
 	readied               map[int64][]claim.Token
 	supervisor            *supervisor
 	trees                 outboxTrees
+	taskStore             *store.Store
 	tokens                appauth.Tokens
 	handlers              []intake.Handler
 	putProjectController  func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
@@ -3207,6 +3208,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if r.passedStartStop != nil {
 			r.passedStartStop(ctx, row)
 		}
+		releaseStart, starts, err := r.fenceReleaseStart(ctx, row.ID, issue, payload, machine, found)
+		if err != nil || !starts {
+			return err
+		}
 		if checkerStart(payload) && !record.CheckerStartsIn(issue) {
 			r.log.Info("outbox checker start of a stopped or parked issue; finished without acting", "row", row.ID,
 				"issue", issue.Key, "status", issue.Status, "stopped_by", issue.StoppedBy, "role", payload.Role, "look", payload.CheckLook)
@@ -3227,9 +3232,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					return r.owedRowDropped(ctx, issue.Key, payload)
 				}
 			}
-			if payload.CanStartReleasedAcceptanceArchitect(issue) &&
+			if releaseStart != nil && releaseStart.Generation != 0 || payload.CanStartReleasedAcceptanceArchitect(issue) &&
 				(!found && payload.RuleResume || found && machine.Claim().ProjectReleased()) {
-				active, err := acceptanceArchitectInWorkflow(ctx, r.dispatch, issue)
+				active, err := releasedArchitectInWorkflow(ctx, r.dispatch, issue)
 				if err != nil {
 					return err
 				}
@@ -3287,6 +3292,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					return err
 				}
 				payload = started
+				releaseStart, starts, err = r.fenceReleaseStart(ctx, row.ID, issue, payload, machine, found)
+				if err != nil || !starts {
+					return err
+				}
 			}
 		}
 		if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
@@ -3399,11 +3408,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				task.Entry = 0
 			}
 		}
-		if r.beforeStartRecord != nil {
-			r.beforeStartRecord(ctx, row)
-		}
-		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
-			return fmt.Errorf("record the start of claim %s: %w", token, err)
+		if releaseStart == nil {
+			if r.beforeStartRecord != nil {
+				r.beforeStartRecord(ctx, row)
+			}
+			if err := machine.StartedBy(ctx, row.ID, task); err != nil {
+				return fmt.Errorf("record the start of claim %s: %w", token, err)
+			}
 		}
 		if kind := payload.WakeKind; !payload.RuleResume && (kind == pods.WakeRoleMessage || kind == pods.WakeAgentMessage || kind == pods.WakeFollowedTopic) {
 			mark, err := store.MarkClaimMessage(ctx, r.pool, token, row.CreatedAt.UTC())
@@ -3441,8 +3452,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				if err := machine.Handle(ctx, startRetry(token, payload, work, row.ID)); err != nil {
 					brought = fmt.Errorf("retry claim %s: %w", token, err)
 				}
-			} else if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work, Readmission: readmissionOf(payload),
-				CallerRetriesAdmission: payload.RuleResume}); err != nil {
+			} else if err := machine.Handle(ctx, supervise.RequestSpawn{
+				Claim: token, Start: work, Readmission: readmissionOf(payload),
+				CallerRetriesAdmission: payload.RuleResume, ReleaseStart: releaseStart,
+			}); err != nil {
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateLaunching:
@@ -4585,26 +4598,34 @@ func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue, withR
 
 func (r *outbox) releaseStoppedStart(token claim.Token, payload record.SuperviseRequest, issue record.Issue, serves string,
 	fields ...any) (record.SuperviseRequest, bool) {
-	if !r.startsReleaseStopped(token, payload) {
+	held, stopped := r.releaseStoppedClaim(token, payload)
+	if !stopped {
 		r.log.Info("outbox start "+serves+"; finished without acting", fields...)
 		return payload, false
 	}
 	r.log.Info("outbox start "+serves+"; it starts the claim the project release stopped with no task", fields...)
-	return record.ReleaseStoppedStart(issue.Tree, payload.Role, payload.Claim, issue.GenerationOf("start", payload.Role)), true
+	start := record.ReleaseStoppedStart(issue.Tree, payload.Role, payload.Claim, issue.GenerationOf("start", payload.Role))
+	start.ReleaseGeneration = payload.ReleaseGeneration
+	if start.ReleaseGeneration == 0 && start.BareRootRestart(issue.Key) && held.Session != "" {
+		start.ReleaseGeneration = held.Generation
+	}
+	return start, true
 }
 
-func (r *outbox) startsReleaseStopped(token claim.Token, payload record.SuperviseRequest) bool {
-	if !payload.StartsWork() {
-		return false
+func (r *outbox) releaseStoppedClaim(token claim.Token, payload record.SuperviseRequest) (supervise.Claim, bool) {
+	if payload.StartsWork() {
+		if machine, found := r.supervisor.Machine(token); found {
+			held := machine.Claim()
+			return held, held.ProjectReleased()
+		}
 	}
-	machine, found := r.supervisor.Machine(token)
-	return found && machine.Claim().ProjectReleased()
+	return supervise.Claim{}, false
 }
 
 func (r *outbox) releaseStoppedInRun(ctx context.Context, token claim.Token, payload record.SuperviseRequest, issue record.Issue,
 	finished, serves string, fields ...any) (record.SuperviseRequest, bool, error) {
 	runs := false
-	if record.InWorkflow(issue) && r.startsReleaseStopped(token, payload) {
+	if _, stopped := r.releaseStoppedClaim(token, payload); record.InWorkflow(issue) && stopped {
 		var err error
 		if runs, err = r.inRunningTree(ctx, issue); err != nil {
 			return payload, false, fmt.Errorf("outbox start of the %s: %w", payload.Role, err)

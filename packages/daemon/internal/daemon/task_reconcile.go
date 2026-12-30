@@ -2396,7 +2396,11 @@ func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, 
 }
 
 func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue string) (taskIssueFacts, error) {
-	return store.ReadOnly(ctx, w.pool, "read task admission and stop source", func(ctx context.Context, tx pgx.Tx) (taskIssueFacts, error) {
+	return readLocalTaskIssueFacts(ctx, w.pool, issue)
+}
+
+func readLocalTaskIssueFacts(ctx context.Context, pool *store.Pool, issue string) (taskIssueFacts, error) {
+	return store.ReadOnly(ctx, pool, "read task admission and stop source", func(ctx context.Context, tx pgx.Tx) (taskIssueFacts, error) {
 		var local taskIssueFacts
 		err := tx.QueryRow(ctx, `
 			select exists (select 1 from slots where issue = target.key),
