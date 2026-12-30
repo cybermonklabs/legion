@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -155,9 +156,9 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 			Name: "respelledBlocks",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				respelled, err := respelledBlocks(ctx, tx, versions.HeadForm, document.ID, []respellCandidate{
-					{block: model.ArtifactBlock{ID: kept}, body: document.Item(3, 3), storedAt: 3},
-					{block: model.ArtifactBlock{ID: refstest.SeededList}, body: "Another text.", storedAt: 3},
-					{block: model.ArtifactBlock{ID: dropped}, body: "Another text.", storedAt: pin},
+					{block: pmdoc.BlockOffset{ID: kept}, body: document.Item(3, 3), storedAt: 3},
+					{block: pmdoc.BlockOffset{ID: refstest.SeededList}, body: "Another text.", storedAt: 3},
+					{block: pmdoc.BlockOffset{ID: dropped}, body: "Another text.", storedAt: pin},
 				})
 				var ids []string
 				for _, candidate := range respelled {
