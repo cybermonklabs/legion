@@ -2,6 +2,7 @@ package mergebotstore
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -115,7 +116,7 @@ func TestStartStagingCannotRaceANewUnitHold(t *testing.T) {
 	}
 	select {
 	case got := <-done:
-		if got.err != nil || got.ok {
+		if !errors.Is(got.err, mergebot.RefusedHeld) || got.ok {
 			t.Fatalf("a start crossed the newly committed unit hold: %v %v", got.ok, got.err)
 		}
 	case <-ctx.Done():

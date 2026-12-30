@@ -125,26 +125,29 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		return false, err
 	}
 	if staging.RequireCurrentGroup {
-		var current bool
-		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement
-			and coalesce(nullif(p.pending,''),p.completed) = d.input
+		var judged, current bool
+		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement,
+			coalesce(nullif(p.pending,''),p.completed) = d.input
 			from merge_window_decision_inputs d join merge_window_passes p on p.repo=d.repo
 			join merge_bot_judgements j on j.repo=d.repo
-			where d.repo=$1 for share of d,p,j`, staging.Repo).Scan(&current)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil || !current {
+			where d.repo=$1 for share of d,p,j`, staging.Repo).Scan(&judged, &current)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
+		}
+		if !judged {
+			return false, mergebot.RefusedNotJudged
+		}
+		if !current {
+			return false, mergebot.RefusedInputAhead
 		}
 		var latest uuid.UUID
 		err = tx.QueryRow(ctx, `select id from merge_bot_groups where repo=$1
 			order by judgement desc,pass_at desc,id desc limit 1`, staging.Repo).Scan(&latest)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil || latest != staging.Group {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
+		}
+		if latest != staging.Group {
+			return false, mergebot.RefusedNewerGroup
 		}
 	}
 	// An ending active row may publish a unit hold. Observe that ending before
@@ -152,7 +155,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	var active uuid.UUID
 	err = tx.QueryRow(ctx, `select id from merge_bot_stagings where repo=$1 and ended_at is null for update`, staging.Repo).Scan(&active)
 	if err == nil {
-		return false, nil
+		return false, mergebot.RefusedInFlight
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
@@ -166,7 +169,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		return false, err
 	}
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
-		return false, nil
+		return false, mergebot.RefusedHeld
 	}
 	members := memberRowsOf(staging.Members)
 	// The latest staging that ended on a result stands for the same contents at the same base,
@@ -182,12 +185,15 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		return false, err
 	}
 	if tag.RowsAffected() != 1 {
-		return false, nil
+		return false, mergebot.RefusedTested
 	}
 	if staging.HalfOf != uuid.Nil {
 		claimed, err := consumeStartedHalfTx(ctx, tx, staging, drops)
-		if err != nil || !claimed {
+		if err != nil {
 			return false, err
+		}
+		if !claimed {
+			return false, mergebot.RefusedHalfWasClosed
 		}
 	}
 	if err = tx.Commit(ctx); err != nil {

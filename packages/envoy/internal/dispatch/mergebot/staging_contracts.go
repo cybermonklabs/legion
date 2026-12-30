@@ -24,6 +24,22 @@ type StagingReads interface {
 	MainRunInputs(context.Context, string, string, int64) (json.RawMessage, error)
 }
 
+// StagingRefusedError is the reason why a staging may not start now. It is no failure: a later step
+// asks again.
+type StagingRefusedError string
+
+const (
+	RefusedNotJudged     StagingRefusedError = "the window's last decision is not of the bot's latest judgement"
+	RefusedInputAhead    StagingRefusedError = "the window took an input that it has not decided on"
+	RefusedNewerGroup    StagingRefusedError = "the group is not the latest one"
+	RefusedInFlight      StagingRefusedError = "another staging is in flight"
+	RefusedHeld          StagingRefusedError = "a hold covers one of the members"
+	RefusedTested        StagingRefusedError = "the last staging that ended on a result had the same members at the same base"
+	RefusedHalfWasClosed StagingRefusedError = "another start took the half of the split, or the split is gone"
+)
+
+func (e StagingRefusedError) Error() string { return "the staging may not start: " + string(e) }
+
 // StagingStore is the staging loop's conditional transitions and selection reads.
 type StagingStore interface {
 	StagingSelectionReader
@@ -37,6 +53,7 @@ type StagingStore interface {
 	StagingEvidenceNumbers(ctx context.Context, repo string) ([]int, error)
 	// StartStaging starts s; a half's start (s.HalfOf) consumes the half and records drops as
 	// departures of its split in the same transaction (StagingDrop). A start of no half takes none.
+	// Where s may not start now, the error is a StagingRefusedError.
 	StartStaging(ctx context.Context, s Staging, drops []StagingDrop) (bool, error)
 	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)
 	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error)

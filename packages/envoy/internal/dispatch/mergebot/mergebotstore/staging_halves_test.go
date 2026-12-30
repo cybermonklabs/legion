@@ -1,6 +1,7 @@
 package mergebotstore_test
 
 import (
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -57,7 +58,7 @@ func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
 	stale := child
 	stale.ID = newID(t)
 	stale.Members = g.Members[2:]
-	if ok, err := s.StartStaging(t.Context(), stale, nil); err != nil || ok {
+	if ok, err := s.StartStaging(t.Context(), stale, nil); !errors.Is(err, mergebot.RefusedHalfWasClosed) || ok {
 		t.Fatalf("a retired half started again: %v %v", ok, err)
 	}
 	if split, half, ok, err := s.NextHalf(t.Context(), g.Repo, nil); err != nil || ok {

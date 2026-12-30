@@ -37,6 +37,12 @@ type RunJob struct {
 type stagingLogState struct {
 	mu      sync.Mutex
 	refused map[string]time.Time
+	starts  map[string]startRefusal
+}
+
+type startRefusal struct {
+	group  uuid.UUID
+	reason StagingRefusedError
 }
 
 func (b *Bot) logTokenRefusal(repo, permission string, err error) {
@@ -54,20 +60,74 @@ func (b *Bot) logTokenRefusal(repo, permission string, err error) {
 	b.log().Warn("dispatch: merge bot: staging needs "+permission, "repo", repo, "error", err)
 }
 
+func (b *Bot) logStartRefusal(staging Staging, reason StagingRefusedError) {
+	b.stagingLogs.mu.Lock()
+	defer b.stagingLogs.mu.Unlock()
+	if b.stagingLogs.starts == nil {
+		b.stagingLogs.starts = map[string]startRefusal{}
+	}
+	refusal := startRefusal{group: staging.Group, reason: reason}
+	if b.stagingLogs.starts[staging.Repo] == refusal {
+		return
+	}
+	b.stagingLogs.starts[staging.Repo] = refusal
+	b.log().Info("dispatch: merge bot: a staging may not start", "repo", staging.Repo, "reason", string(reason),
+		"group", staging.Group, "members", len(staging.Members))
+}
+
 const workflowDir = ".github/workflows/"
 
 func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members []Member) (bool, error) {
+	for _, m := range members {
+		if changes, _, err := b.memberChangesWorkflows(ctx, repo, m); err != nil || changes {
+			return changes, err
+		}
+	}
+	return false, nil
+}
+
+func (b *Bot) memberChangesWorkflows(ctx context.Context, repo string, m Member) (changes, whole bool, err error) {
 	if b.StagingGitHub == nil {
-		return false, errors.New("the bot reads no member's changed files")
+		return false, false, errors.New("the bot reads no member's changed files")
+	}
+	change, err := b.StagingGitHub.Changes(ctx, repo, m.Number, m.Head)
+	if err != nil {
+		return false, false, fmt.Errorf("read #%d's changed files: %w", m.Number, err)
 	}
 	inWorkflowDir := func(path string) bool { return strings.HasPrefix(path, workflowDir) }
+	return change.Truncated || slices.ContainsFunc(change.Files, inWorkflowDir) ||
+		slices.ContainsFunc(change.Added, inWorkflowDir) || slices.ContainsFunc(change.Removed, inWorkflowDir), !change.Truncated, nil
+}
+
+func (b *Bot) startChangesWorkflows(ctx context.Context, repo string, members []Member) (bool, error) {
+	// GitHub's list can change at the same head, where the pull request gets another base. So an
+	// answer kept here decides only whether the bot asks for a start, and no build, push or merge.
+	kept := b.workflowChanges[repo]
+	current := make(map[headKey]bool, len(members))
 	for _, m := range members {
-		change, err := b.StagingGitHub.Changes(ctx, repo, m.Number, m.Head)
-		if err != nil {
-			return false, fmt.Errorf("read #%d's changed files: %w", m.Number, err)
+		key := headKey{m.Number, m.Head}
+		if changes, held := kept[key]; held {
+			current[key] = changes
 		}
-		if change.Truncated || slices.ContainsFunc(change.Files, inWorkflowDir) ||
-			slices.ContainsFunc(change.Added, inWorkflowDir) || slices.ContainsFunc(change.Removed, inWorkflowDir) {
+	}
+	if b.workflowChanges == nil {
+		b.workflowChanges = map[string]map[headKey]bool{}
+	}
+	b.workflowChanges[repo] = current
+	for _, m := range members {
+		key := headKey{m.Number, m.Head}
+		changes, held := current[key]
+		if !held {
+			read, whole, err := b.memberChangesWorkflows(ctx, repo, m)
+			if err != nil {
+				return false, err
+			}
+			if whole {
+				current[key] = read
+			}
+			changes = read
+		}
+		if changes {
 			return true, nil
 		}
 	}
@@ -228,7 +288,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if found && (mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
-		if _, ok := b.membersAccess(ctx, repo, members); !ok {
+		if _, ok := b.membersAccess(ctx, repo, members, b.startChangesWorkflows); !ok {
+			// A kept answer may be the cause of the refusal, so the next step reads it again.
+			maps.DeleteFunc(b.workflowChanges[repo], func(_ headKey, changes bool) bool { return changes })
 			return false, nil
 		}
 		id, err := uuid.NewV7()
@@ -241,7 +303,13 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			staging.HalfOf = split.ID
 			halfDrops = openDrops(drops)
 		}
-		return b.Stagings.StartStaging(ctx, staging, halfDrops)
+		started, err := b.Stagings.StartStaging(ctx, staging, halfDrops)
+		var refused StagingRefusedError
+		if errors.As(err, &refused) {
+			b.logStartRefusal(staging, refused)
+			return false, nil
+		}
+		return started, err
 	}
 	return false, ErrStagingHalfSelectionBudget
 }
@@ -258,8 +326,8 @@ func sameStagingMembers(a, b []Member) bool {
 	return slices.EqualFunc(a, b, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head })
 }
 
-func (b *Bot) membersAccess(ctx context.Context, repo string, members []Member) (StagingAccess, bool) {
-	workflows, err := b.membersChangeWorkflows(ctx, repo, members)
+func (b *Bot) membersAccess(ctx context.Context, repo string, members []Member, changeWorkflows func(context.Context, string, []Member) (bool, error)) (StagingAccess, bool) {
+	workflows, err := changeWorkflows(ctx, repo, members)
 	if err != nil {
 		b.logTokenRefusal(repo, "its members' changed files", err)
 		return StagingAccess{}, false
@@ -273,7 +341,7 @@ func (b *Bot) membersAccess(ctx context.Context, repo string, members []Member) 
 }
 
 func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
-	access, ok := b.membersAccess(ctx, s.Repo, s.Members)
+	access, ok := b.membersAccess(ctx, s.Repo, s.Members, b.membersChangeWorkflows)
 	if !ok {
 		return conflicts.StageRequest{}, false
 	}

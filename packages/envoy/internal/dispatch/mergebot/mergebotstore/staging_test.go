@@ -1,6 +1,7 @@
 package mergebotstore_test
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -63,8 +64,8 @@ func TestStartStagingAllowsOnlyOneInFlight(t *testing.T) {
 	t.Parallel()
 	s, _, g := stagingFixture(t)
 	g.ID = newID(t)
-	if ok, err := s.StartStaging(t.Context(), g, nil); ok || err != nil {
-		t.Fatalf("second staging = %v, %v", ok, err)
+	if ok, err := s.StartStaging(t.Context(), g, nil); ok || !errors.Is(err, mergebot.RefusedInFlight) {
+		t.Fatalf("second staging = %v, %v; want it refused, as one is in flight", ok, err)
 	}
 }
 func TestStagingRoundTripKeepsMembersAndDatabaseTime(t *testing.T) {
@@ -214,11 +215,11 @@ func TestLandStartsAgainWhatPassedInDrain(t *testing.T) {
 		verdict mergebot.StagingVerdict
 		ended   string
 		mode    string
-		starts  bool
+		refused error
 	}{
-		{"land after a pass in drain", mergebot.StagingPassed, mergebot.ModeDrain, mergebot.ModeLand, true},
-		{"stage after a pass in drain", mergebot.StagingPassed, mergebot.ModeDrain, mergebot.ModeStage, false},
-		{"land after a conflict in land", mergebot.StagingConflict, mergebot.ModeLand, mergebot.ModeLand, false},
+		{"land after a pass in drain", mergebot.StagingPassed, mergebot.ModeDrain, mergebot.ModeLand, nil},
+		{"stage after a pass in drain", mergebot.StagingPassed, mergebot.ModeDrain, mergebot.ModeStage, mergebot.RefusedTested},
+		{"land after a conflict in land", mergebot.StagingConflict, mergebot.ModeLand, mergebot.ModeLand, mergebot.RefusedTested},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -235,8 +236,8 @@ func TestLandStartsAgainWhatPassedInDrain(t *testing.T) {
 				t.Fatalf("the ended staging reads ended in %q (found %t, %v), want %q", got.EndedMode, found, err, row.ended)
 			}
 			again := mergebot.Staging{Repo: first.Repo, ID: newID(t), Group: newID(t), BaseSHA: first.BaseSHA, Members: members, StartedMode: row.mode}
-			if ok, err := s.StartStaging(t.Context(), again, nil); ok != row.starts || err != nil {
-				t.Fatalf("StartStaging = %v, %v; want %v", ok, err, row.starts)
+			if ok, err := s.StartStaging(t.Context(), again, nil); ok != (row.refused == nil) || !errors.Is(err, row.refused) {
+				t.Fatalf("StartStaging = %v, %v; want the refusal %v", ok, err, row.refused)
 			}
 		})
 	}

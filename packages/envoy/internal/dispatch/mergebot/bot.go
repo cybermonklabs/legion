@@ -151,6 +151,8 @@ type Bot struct {
 	outcomes map[string]*outcomeState
 	swept    map[string]bool
 	sweep    map[string]map[string]headSweep
+
+	workflowChanges map[string]map[headKey]bool
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.

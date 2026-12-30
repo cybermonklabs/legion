@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  While the store refuses to start a staging, the merge bot no longer reads each member's changed files from GitHub at every step. Each head is read once for the check before a start; the build, the push and the merge still read GitHub.
+  The bot logs why a staging may not start, once for each group and reason.
+time: 2026-12-30T09:30:00Z
+custom:
+  Issue: merge-bot-staging-check

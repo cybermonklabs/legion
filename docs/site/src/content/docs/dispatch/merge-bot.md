@@ -349,6 +349,14 @@ and `merge-group-entries.sh` reads the number at the subject's end. For a stacke
 checks that the upper head contains its recorded lower head, then merges using that lower head as
 the merge base.
 
+Before the bot asks the store for a start, it checks that the broker grants the access that the
+members need. For this check alone, the process keeps whether each member's head changes a file
+under `.github/workflows/`, so a start that the store refuses at each step costs one read of each
+head. It keeps no answer from a list that GitHub cut short. The build, each push and each merge read
+the lists from GitHub again. Where the store refuses the start, the bot logs `dispatch: merge bot: a
+staging may not start` at INFO with the `reason` and the `group`, once for each change of one of
+them, and asks again at its next staging step.
+
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
 rows. The ref is `<prefix><lowercase UUIDv7>/<positive push number>`, numbered from 1, with one
