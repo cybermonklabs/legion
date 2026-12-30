@@ -286,6 +286,22 @@ static void pay(u64 ns) {
   double until = now() + ns / 1e3; while (now() < until) __builtin_ia32_pause(); charged++;
   if (atomic_exchange(gate, 0) == 2) syscall(SYS_futex, gate, 1 /*WAKE*/, 1, 0, 0, 0);
 }
+/// Today's way, priced the same: a look that this unit asked before costs `known`, one that only another unit asked `again_charge`, a new one `charge`;
+/// all else `stop_charge`. Only the path is compared, so it errs to the cheap side.
+static u64 known_charge; static u64 *mine;
+static int is_first_ever(u64 h) { for (u32 i = 0; i < 64; i++) { _Atomic u64 *one = &asked[(h >> 8 ^ i) & (ASKED - 1)]; u64 none = 0; if (*one == h) return 0; if (atomic_compare_exchange_strong(one, &none, h)) { first_ever++; return 1; } if (none == h) return 0; } return 1; }
+static u64 stop_price(struct seccomp_notif *q) {
+  int nr = q->data.nr, at = -1;
+  switch (nr) { case SYS_newfstatat: case SYS_statx: case SYS_faccessat: case SYS_faccessat2: case SYS_readlinkat: at = 1; break;
+    case SYS_openat: at = q->data.args[2] & (O_ACCMODE | O_CREAT | O_TRUNC) ? -1 : 1; break; case SYS_open: at = q->data.args[1] & (O_ACCMODE | O_CREAT | O_TRUNC) ? -1 : 0; break;
+    case SYS_stat: case SYS_lstat: case SYS_access: case SYS_readlink: at = 0; break; case SYS_getdents64: case SYS_getcwd: case SYS_rt_sigaction: return known_charge; }
+  if (at < 0 || !asked) return stop_charge;
+  char path[512] = ""; struct iovec a = {path, 511}, b = {(void *)q->data.args[at], 511}; if (process_vm_readv(q->pid, &a, 1, &b, 1, 0) < 0) return stop_charge;
+  u64 h = 14695981039346656037ull; for (const char *p = path; *p && p < path + 511; p++) h = (h ^ (u8)*p) * 1099511628211ull; h = (h ^ (u64)nr) * 1099511628211ull; h ^= h >> 29; h |= 1;
+  if (!mine) mine = calloc(1 << 22, 8);
+  for (u32 i = 0; i < 64; i++) { u64 *one = &mine[(h ^ i) & ((1 << 22) - 1)]; if (*one == h) return known_charge; if (!*one) { *one = h; break; } }
+  return is_first_ever(h) ? charge : again_charge;
+}
 /// Whether nobody asked this before, in any unit that names the same file.
 static int is_first(const char *path, const struct note *n) {
   if (!asked) return 1;
@@ -407,7 +423,7 @@ static void *serve(void *_) {
       fprintf(stderr, "stopped: %s %s \"%s\"%s at %lx\n", programs[program[tid]].name, nr == SYS_openat ? "openat" : "newfstatat", path, is_sent ? " (sent by the page)" : "", ip & 4095);
     }
     if (mode == PAGE) { lapse(&q); if (stop_charge) pay(stop_charge); }
-    else if (mode == STOP && stop_charge) { int looks = 0; for (u32 i = 0; i < MANY(INSIDE); i++) looks |= INSIDE[i] == nr; if (nr == SYS_openat && q.data.args[2] & (O_ACCMODE | O_CREAT)) looks = 0; pay(looks ? again_charge : stop_charge); }
+    else if (mode == STOP && stop_charge) pay(stop_price(&q));
     __atomic_fetch_add(&S->writes, is_sent, __ATOMIC_RELEASE);
   answer:
     ioctl(listener, SECCOMP_IOCTL_NOTIF_SEND, &r);
@@ -416,10 +432,10 @@ static void *serve(void *_) {
 
 int main(int count, char **args) {
   int opt, nthreads = 4; const char *out = 0; S = 0; char own[256] = ""; int memo = 1;
-  while ((opt = getopt(count, args, "+m:o:t:w:c:k:s:g:ndleWG")) > 0) switch (opt) {
+  while ((opt = getopt(count, args, "+m:o:t:w:c:k:K:s:g:ndleWG")) > 0) switch (opt) {
     case 'm': mode = !strcmp(optarg, "plain") ? PLAINMODE : !strcmp(optarg, "filter") ? FILTER : !strcmp(optarg, "stop") ? STOP : PAGE; break;
     case 'o': out = optarg; break; case 't': nthreads = atoi(optarg); break; case 'w': { char *w = !strcmp(optarg, "@") ? getenv("TMPDIR") : optarg; char real[4096]; if (w && realpath(w, real)) snprintf(own, 256, "%.255s", real); break; }
-    case 'c': charge = atoll(optarg); if (!again_charge) again_charge = charge; break; case 'k': again_charge = atoll(optarg); break; case 's': stop_charge = atoll(optarg); break; case 'g': { int g = open(optarg, O_RDWR | O_CREAT | O_CLOEXEC, 0600); if (g < 0 || ftruncate(g, 4096 + 8ul * ASKED)) return 69; gate = mmap(0, 4096 + 8ul * ASKED, PROT_READ | PROT_WRITE, MAP_SHARED, g, 0); asked = (void *)((char *)gate + 4096); break; }
+    case 'c': charge = atoll(optarg); if (!again_charge) again_charge = charge; break; case 'k': again_charge = atoll(optarg); break; case 'K': known_charge = atoll(optarg); break; case 's': stop_charge = atoll(optarg); break; case 'g': { int g = open(optarg, O_RDWR | O_CREAT | O_CLOEXEC, 0600); if (g < 0 || ftruncate(g, 4096 + 8ul * ASKED)) return 69; gate = mmap(0, 4096 + 8ul * ASKED, PROT_READ | PROT_WRITE, MAP_SHARED, g, 0); asked = (void *)((char *)gate + 4096); break; }
     case 'G': own_lock = 1; break; case 'n': memo = 0; break; case 'd': door = 1; break; case 'e': lapses = 1; break; case 'W': watched = 1; break; case 'l': says = 1; break; default: return 64;
   }
   args += optind; if (own_lock) gate = &own_gate;
