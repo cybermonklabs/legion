@@ -65,9 +65,51 @@ git -C "$work" add -A
 git -C "$work" commit -q -m base
 base=$(git -C "$work" rev-parse HEAD)
 
+coproc selector {
+  cd "$work"
+  exec python3 -B -c '
+import runpy
+import sys
+from functools import cache
+
+script = sys.argv[1]
+main = runpy.run_path(script)["main"]
+selector = main.__globals__
+git = selector["git"]
+
+@cache
+def read_blob(oid):
+    return git("cat-file", "blob", oid)
+
+def fixture_git(*args):
+    if len(args) == 3 and args[:2] == ("cat-file", "blob"):
+        return read_blob(args[2])
+    return git(*args)
+
+selector["git"] = fixture_git
+selector["read_config"] = cache(selector["read_config"])
+selector["shell_scripts"] = cache(selector["shell_scripts"])
+for request in sys.stdin:
+    base, head = request.split()
+    sys.argv = [script, "shared", base, head]
+    main()
+    sys.stdout.write("\0")
+    sys.stdout.flush()
+' "$script"
+}
+selector_pid=$selector_PID
+selector_request=${selector[1]}
+selector_result=${selector[0]}
+exec {request_fd}>&"$selector_request" {result_fd}<&"$selector_result"
+exec {selector_request}>&- {selector_result}<&-
+
 shared_since_base() {
+  local head result
   git -C "$work" commit -q -am change
-  (cd "$work" && python3 -B "$script" shared "$base" HEAD)
+  head=$(git -C "$work" rev-parse HEAD)
+  printf '%s %s\n' "$base" "$head" >&"$request_fd"
+  IFS= read -r -d '' result <&"$result_fd"
+  printf '%s' "$result"
   git -C "$work" reset -q --hard "$base"
 }
 
@@ -258,4 +300,6 @@ check "an edit of the include names the include" \
 check "a module that does not parse selects every target" \
   "$(is "$(shared_after_module MODULE.bazel 's/^module(/module((/')" "//...")"
 
+exec {request_fd}>&- {result_fd}<&-
+wait "$selector_pid"
 summary "ci-selection-inputs.py shared"
