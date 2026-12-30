@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,11 +105,13 @@ func TestASnapshotReadKeepsItsConnectionWhenItsClientLeftBeforeItsCommit(t *test
 
 type slowRollback struct {
 	net.Conn
-	t *testing.T
+	t      *testing.T
+	slowed *atomic.Bool
 }
 
 func (c slowRollback) Write(sent []byte) (int, error) {
 	if bytes.Contains(sent, []byte("rollback")) {
+		c.slowed.Store(true)
 		testwait.Span(c.t, 1500*time.Millisecond, "the bound of a snapshot's rollback is a real deadline on its connection, which no fake clock moves and no state shows before it passes, so the rollback itself must take longer than a second")
 	}
 	return c.Conn.Write(sent)
@@ -117,6 +120,7 @@ func (c slowRollback) Write(sent []byte) (int, error) {
 //nolint:paralleltest // its rollback takes 1.5 s of the 3 s that AbortedStatementBound gives it, a wall-clock bound parallel tests' load could push past.
 func TestASnapshotKeepsItsConnectionWhenItsRollbackTakesLongerThanASecond(t *testing.T) {
 	database := openEmptyTestStore(t)
+	var slowed atomic.Bool
 	pool := abortPool(t, database, func(config *pgxpool.Config) {
 		config.MaxConns = 1
 		dial := config.ConnConfig.DialFunc
@@ -125,7 +129,7 @@ func TestASnapshotKeepsItsConnectionWhenItsRollbackTakesLongerThanASecond(t *tes
 			if err != nil {
 				return nil, err
 			}
-			return slowRollback{Conn: conn, t: t}, nil
+			return slowRollback{Conn: conn, t: t, slowed: &slowed}, nil
 		}
 	})
 	warmConnections(t, pool.pool, 1)
@@ -138,6 +142,9 @@ func TestASnapshotKeepsItsConnectionWhenItsRollbackTakesLongerThanASecond(t *tes
 		t.Fatalf("open the snapshot: %v", err)
 	}
 	snapshot.Rollback(t.Context())
+	if !slowed.Load() {
+		t.Fatal("no rollback was held for longer than a second, so this test reads nothing")
+	}
 	requireNextOutsideTheSnapshot(t, pool.pool, backend, before)
 }
 

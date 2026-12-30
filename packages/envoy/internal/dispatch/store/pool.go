@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -2335,17 +2336,23 @@ func (e *CommitNotSentError) Unwrap() error { return e.Err }
 // CommitStoredNothing reports whether a Commit error proves that nothing of its transaction is
 // stored: COMMIT was never sent, or PostgreSQL answered it with an ERROR, as a deferred trigger that
 // raises or a cancel that arrives in time. PostgreSQL holds interrupts from before it records the
-// commit until it has released the transaction, so no such ERROR follows a commit. A FATAL proves
-// nothing, since a session that is ended while it waits for a synchronous standby has committed
-// already, and neither does a cancellation without PostgreSQL's answer.
+// commit until it has released the transaction, so no cancel follows a commit. Its own work after
+// the commit, such as the report of statistics or of a changed setting, can still fail for want of
+// memory, so an ERROR of insufficient resources, a system error or an internal error proves nothing.
+// A FATAL proves nothing, since a session that is ended while it waits for a synchronous standby has
+// committed already, and neither does a cancellation without PostgreSQL's answer.
 // Use it only on a returned COMMIT error, not an arbitrary statement error, whose transaction can
 // still commit. The proof does not authorize a retry.
 func CommitStoredNothing(err error) bool {
 	var notSent *CommitNotSentError
 	var stepFailed *BeforeCommitError
-	var refused *pgconn.PgError
-	return errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err) ||
-		errors.As(err, &refused) && refused.SeverityUnlocalized == "ERROR"
+	if errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err) {
+		return true
+	}
+	state := ReadSQLState(err)
+	refused := state.PgError()
+	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
+		!state.InsufficientResources() && !state.SystemError() && !pgerrcode.IsInternalError(refused.Code)
 }
 
 type beforeCommitKey struct{}

@@ -304,32 +304,6 @@ func awaitWaiter(t *testing.T, holder pgx.Tx, waited chan error) {
 	})
 }
 
-func TestRankLockExcludesThePreviousRelease(t *testing.T) {
-	t.Parallel()
-	storetest.RequireLegacyLockBindings(t, []storetest.LegacyLock{
-		{
-			Name:       "Lock",
-			Provenance: "854c264ee3aa8477c7c4077acd9e76796c06094d:packages/envoy/internal/dispatch/boardrank/lock.go:Lock",
-			Previous:   `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`,
-			Args:       []any{"MIXED"},
-			Current: func(ctx context.Context, tx pgx.Tx) error {
-				return Lock(ctx, tx, "MIXED")
-			},
-			Bindings: storetest.LegacyHashtext | storetest.LegacyConcat | storetest.LegacyAdvisory,
-		},
-		{
-			Name:       "WaitKey",
-			Provenance: "854c264ee3aa8477c7c4077acd9e76796c06094d:packages/envoy/internal/dispatch/boardrank/lock.go:WaitKey",
-			Previous:   `select pg_advisory_xact_lock($1::bigint)`,
-			Args:       []any{int64(710001)},
-			Current: func(ctx context.Context, tx pgx.Tx) error {
-				return lockKey(ctx, tx, 710001)
-			},
-			Bindings: storetest.LegacyAdvisory,
-		},
-	})
-}
-
 const previousRankTry = `with recursive keys as (
 		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
 			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n

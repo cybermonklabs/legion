@@ -1,4 +1,4 @@
-//go:build deliverybindings && testhooks
+//go:build testhooks
 
 package delivery
 

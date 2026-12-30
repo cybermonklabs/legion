@@ -16,8 +16,7 @@ const (
 )
 
 var roomWorkPattern = regexp.MustCompile(`(?i)\b(doc_updates|doc_checkpoints|doc_pending_authors|doc_settlements_pending)\b` +
-	`|^\s*select\s+(pg_catalog\.)?pg_(advisory_lock|advisory_xact_lock|try_advisory_lock|try_advisory_xact_lock|advisory_unlock)\s*` +
-	`\(\s*(pg_catalog\.)?hashtext\s*\(\s*\$[1-9][0-9]*(\s*::\s*pg_catalog\.text)?\s*\)\s*\)\s*;?\s*$`)
+	`|pg_(try_)?advisory_(xact_)?(un)?lock\s*\(\s*hashtext\s*\(\s*\$[0-9]+\s*\)\s*\)`)
 
 var versionInsertPattern = regexp.MustCompile(`(?i)\binsert\s+into\s+(public\.)?artifact_versions\b`)
 

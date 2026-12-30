@@ -269,7 +269,6 @@ postgres_server(
 postgres_server(
     name = "server_large",
     shm_mib = 2048,
-    snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )
 

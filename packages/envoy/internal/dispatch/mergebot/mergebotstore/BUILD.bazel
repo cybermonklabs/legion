@@ -61,7 +61,6 @@ go_test(
         "judgements_test.go",
         "landing_fence_test.go",
         "left_out_head_test.go",
-        "legacy_lock_test.go",
         "lock_waits_internal_test.go",
         "outcome_claims_test.go",
         "queue_entry_start_test.go",

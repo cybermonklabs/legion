@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -111,11 +110,7 @@ func TakeItemOwners(ctx context.Context, q store.Queryer, kinds, ids []string) (
 	return kept, nil
 }
 
-type slotWriter interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}
-
-func LockSlots(ctx context.Context, tx slotWriter, slots ...Slot) error {
+func LockSlots(ctx context.Context, tx pgx.Tx, slots ...Slot) error {
 	if len(slots) == 0 {
 		return nil
 	}
@@ -124,7 +119,7 @@ func LockSlots(ctx context.Context, tx slotWriter, slots ...Slot) error {
 	for i, slot := range slots {
 		kinds[i], owners[i] = slot.Kind, slot.Owner
 	}
-	_, err := tx.Exec(ctx, `select public.search_upkeep_touch_slots(array(
+	err := store.ExecLockWait(ctx, tx, `select public.search_upkeep_touch_slots(array(
 		select public.search_upkeep_slot(kind, owner) from unnest($1::text[], $2::text[]) as k(kind, owner)))`, kinds, owners)
 	if err != nil {
 		return fmt.Errorf("lock search upkeep slots: %w", err)

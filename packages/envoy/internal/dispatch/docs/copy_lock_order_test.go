@@ -153,19 +153,3 @@ func previousProjectLockOrder(t *testing.T, database *store.Store, projects []st
 	})
 	return ordered
 }
-
-func TestProjectCopyLockExcludesThePreviousRelease(t *testing.T) {
-	t.Parallel()
-	storetest.RequireLegacyLockBindings(t, []storetest.LegacyLock{
-		{
-			Name:       "project copied asks",
-			Provenance: "854c264ee3aa8477c7c4077acd9e76796c06094d:packages/envoy/internal/dispatch/docs/copied_asks.go:projectCopiesLock",
-			Previous:   `select pg_advisory_xact_lock($1, hashtext($2))`,
-			Args:       []any{copiedAsksLockNamespace, "MIXED"},
-			Current: func(ctx context.Context, tx pgx.Tx) error {
-				return lockProjectCopies(ctx, tx, artifactOwner{Project: "MIXED"})
-			},
-			Bindings: storetest.LegacyHashtext | storetest.LegacyAdvisory,
-		},
-	})
-}

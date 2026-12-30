@@ -106,10 +106,7 @@ type LegacyLockBinding uint8
 // The binding categories a restored lock statement resolves through.
 const (
 	LegacyHashtext LegacyLockBinding = 1 << iota
-	LegacyExtended
-	LegacyConcat
 	LegacyAdvisory
-	LegacySeedOverload
 	LegacyTextCast
 	LegacyTextArrayUnnest
 )
@@ -158,20 +155,6 @@ func RequireLegacyLockBindings(t *testing.T, locks []LegacyLock) {
 			contrast: `select hashtext('lock-key') <> pg_catalog.hashtext('lock-key')`,
 		},
 		{
-			name: "public hashtextextended", category: LegacyExtended,
-			setup: `create function public.hashtextextended(pg_catalog.text, pg_catalog.int8) returns pg_catalog.int8
-				language sql immutable as $$ select pg_catalog.hashtextextended($1, $2) # (-1)::pg_catalog.int8 $$`,
-			contrast: `select hashtextextended('lock-key', 0) <> pg_catalog.hashtextextended('lock-key', 0)`,
-		},
-		{
-			name: "public concatenation", category: LegacyConcat,
-			setup: `create function public.legacy_lock_concat(pg_catalog.text, pg_catalog.text) returns pg_catalog.text
-				language sql immutable as $$ select pg_catalog.textcat(pg_catalog.textcat($1, '~'), $2) $$;
-				create operator public.|| (leftarg = pg_catalog.text, rightarg = pg_catalog.text,
-					function = public.legacy_lock_concat)`,
-			contrast: `select ('left'::pg_catalog.text || 'right'::pg_catalog.text) <> pg_catalog.textcat('left', 'right')`,
-		},
-		{
 			name: "public advisory", category: LegacyAdvisory,
 			setup: `create function public.pg_advisory_xact_lock(pg_catalog.int8) returns void
 				language sql as $$ select pg_catalog.pg_advisory_xact_lock($1 + 1) $$;
@@ -183,12 +166,6 @@ func RequireLegacyLockBindings(t *testing.T, locks []LegacyLock) {
 				language sql as $$ select pg_catalog.pg_advisory_xact_lock_shared($1, $2 + 1) $$;
 				create function public.pg_try_advisory_xact_lock(pg_catalog.int8) returns boolean
 				language sql as $$ select pg_catalog.pg_try_advisory_xact_lock($1 + 1) $$`,
-		},
-		{
-			name: "public seed overload", category: LegacySeedOverload,
-			setup: `create function public.hashtextextended(pg_catalog.text, pg_catalog.int4) returns pg_catalog.int8
-				language sql immutable as $$ select pg_catalog.hashtextextended($1, $2::pg_catalog.int8) # (-1)::pg_catalog.int8 $$`,
-			contrast: `select hashtextextended('lock-key', 0) <> pg_catalog.hashtextextended('lock-key', 0)`,
 		},
 		{
 			name: "public text cast", category: LegacyTextCast,

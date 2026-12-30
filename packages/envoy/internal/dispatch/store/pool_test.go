@@ -766,12 +766,15 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 	}
 }
 
-func TestACommitWithoutPostgresErrorProvesNothing(t *testing.T) {
+func TestACommitErrorThatCanFollowTheCommitProvesNothing(t *testing.T) {
 	t.Parallel()
 	for _, err := range []error{
 		context.Canceled,
 		io.ErrUnexpectedEOF,
 		&pgconn.PgError{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: pgerrcode.AdminShutdown},
+		&pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.OutOfMemory},
+		&pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.IOError},
+		&pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.InternalError},
 	} {
 		if CommitStoredNothing(err) {
 			t.Errorf("CommitStoredNothing(%v) = true, want false: the transaction may have committed", err)

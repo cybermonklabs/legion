@@ -161,13 +161,11 @@ func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error
 // many rows the lock took (RowsAffected), with the same part rule.
 func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (pgconn.CommandTag, error) {
 	batch := &LockBatch{}
-	restore := queueLiftDefaultStatementTimeout(&batch.batch)
 	var tag pgconn.CommandTag
-	batch.Queue(sql, args...).Exec(func(answered pgconn.CommandTag) error {
+	QueueLockWait(batch, "", sql, args...).Exec(func(answered pgconn.CommandTag) error {
 		tag = answered
 		return nil
 	})
-	restore()
 	if err := SendBatch(ctx, tx, batch); err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -191,11 +189,6 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 	QueueExec(&b.batch, what, sql, args...)
 }
 
-// QueueStatementTimeout is QueueStatementTimeout for a batch that also queues lock waits.
-func (b *LockBatch) QueueStatementTimeout(d time.Duration) (restore func()) {
-	return QueueStatementTimeout(&b.batch, d)
-}
-
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
 // take a lock, with the session's default statement_timeout lifted for that statement alone
 // (ExecLockWait): the statements b queues after it run under the bound in force before it. what
@@ -217,7 +210,8 @@ func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery
 // statement of a part before executing any of them, so a part
 // that begins lifted needs no further lift end, even after a restore. Each part carries at most
 // sendBound argument bytes, except for one oversized statement. A size end preserves the lift for
-// the next part's prepares.
+// the next part's prepares. An error between a lift and its restore can leave tx usable with no
+// statement_timeout, so after an error the caller rolls back tx or its savepoint.
 func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	queued := b.batch.QueuedQueries
 	measured, bytes := -1, 0

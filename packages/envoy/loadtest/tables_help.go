@@ -825,11 +825,9 @@ are Dispatch's alone, and loadgen run reads its counts (GET /stats on ports.prox
 window's start and end; the columns are the differences. A round trip is each Sync, each simple
 Query, each function call, and each Flush that awaits an answer: what a client waits on. It is room
 work when the SQL of one of its statements names doc_updates, doc_checkpoints, doc_pending_authors
-or doc_settlements_pending, or is a whole select that takes, tries or frees the document's advisory
-lock (pg_advisory_lock, pg_advisory_xact_lock, pg_try_advisory_lock, pg_try_advisory_xact_lock or
-pg_advisory_unlock on hashtext($n), each name with or without pg_catalog, and $n with or without
-::pg_catalog.text, so older and newer builds are counted alike). A lock on a literal, on prefixed
-text, on two keys or on an extended hash is not a room's. A connection whose stream the proxy cannot follow is not counted from then on; unparsed_connections counts them,
+or doc_settlements_pending, or takes, tries or frees the document's advisory lock (pg_advisory_lock,
+pg_advisory_xact_lock, pg_try_advisory_lock or pg_advisory_unlock on hashtext($n)). A connection
+whose stream the proxy cannot follow is not counted from then on; unparsed_connections counts them,
 and a note names the step. The columns are "-", with a note, when Dispatch reaches Postgres directly
 (LOADTEST_PG_DIRECT=1), when stack.json names no proxy_stats, when the proxy serves no /stats, or
 under -allow-foreign.

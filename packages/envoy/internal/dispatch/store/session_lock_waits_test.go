@@ -32,7 +32,7 @@ func TestAGraphQLSlotWaitsPastTheRolesDefault(t *testing.T) {
 	const installation = int64(7287)
 	s := openEmptyTestStore(t)
 	setLockWaitRoleDefault(t, s, lockWaitRoleDefault)
-	holding, waiting := legacyBindingPool(t, s, false), legacyBindingPool(t, s, false)
+	holding, waiting := lanePool(t, s), lanePool(t, s)
 	lane, err := waiting.githubGraphQLPool(false)
 	if err != nil {
 		t.Fatalf("open the waiter's lane: %v", err)
@@ -464,4 +464,17 @@ func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
 			t.Fatalf("the shadow-name refusal lost backend %d: pid %d, error %v", pid, still, err)
 		}
 	})
+}
+
+func lanePool(t *testing.T, database *Store) *Pool {
+	t.Helper()
+	config := database.Pool.Config()
+	config.MaxConns, config.MinConns, config.MinIdleConns = 4, 0, 0
+	opened, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("open a pool of its own: %v", err)
+	}
+	pool := NewPool(opened)
+	t.Cleanup(pool.Close)
+	return pool
 }

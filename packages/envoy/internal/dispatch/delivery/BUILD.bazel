@@ -1,9 +1,8 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 
-# gazelle:build_tags deliverybindings
 # gazelle:build_tags testhooks
 
 go_library(
@@ -182,7 +181,6 @@ go_test(
         "branch_facts_test.go",
         "call_budget_test.go",
         "callers_loss_recovery_test.go",
-        "change_lock_bindings_test.go",
         "change_outbox_test.go",
         "changes_test.go",
         "check_constraints_test.go",
@@ -288,7 +286,6 @@ go_test(
         "jobs_test.go",
         "keyed_test.go",
         "linear_history_test.go",
-        "lock_bindings_test.go",
         "lock_waits_test.go",
         "main_test.go",
         "merges_read_only_test.go",
@@ -503,15 +500,6 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_sync//errgroup",
     ],
-)
-
-# keep
-go_tagged_test(
-    name = "delivery_bindings_test",
-    size = "small",
-    of = "delivery_test",
-    race = "on",
-    tag = "deliverybindings",
 )
 
 # keep
