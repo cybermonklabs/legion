@@ -148,16 +148,19 @@ The three share one module, which pins their dependency versions, and one image;
   A call to the listener itself waits until the transaction is over.
   This holds for `GET /api/v1/inbox`; `GET /api/v2/me/inbox` still reads that answer in a round trip of its own.
   It also reads when the failed deliveries of its replies were tried in one more round trip, where a reply on the page has one.
-  Reads that need an agent's state alone take the listener's answer as it arrives; the server's background work stores it for every process.
+  A connection that has not run a stage's texts yet prepares them first, in one round trip more for that stage.
+  At a cut, a stage also sends its statements as one batch, between the begin and the rollback of a read-only transaction where the read holds none.
+
+- Dispatch keeps the listener's answer, the list of agent sessions that judges each route, in one stored row that all its processes share.
+  The reads of asks, `GET /api/v1/inbox`, `GET /api/v2/me/inbox`, the read of one issue and every issue list but a stream without `route_status` take the answer as it arrives; the server's background work stores it for every process.
   Both agents lists, `/api/v1/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
   An issue-list stream without `route_status` also waits for storage before it opens its cursor, so a one-connection pool can store the answer without waiting for the stream's connection.
   A process stores one answer at a time and keeps only the newest answer waiting behind it; readers of a superseded answer wait for its successor's storage.
   A storage reader takes the answer it waited for if that answer was valid at its first query, and otherwise reads the stored answer again and waits for one that was fetched after that query.
   Before an ordinary fetch calls the listener, it reads the stored answer once more outside a transaction, so it makes no call where another process stored a newer answer behind a read's snapshot.
   Dispatch waits for that read and for each store only up to a limit: after the read's, the fetch calls the listener, and after the store's, the readers that wait for it go on.
+  A read that meets a stored answer close to its expiry answers from it at once and starts the next fetch: it does so once the rest of the answer's 5 seconds is no longer than twice the time the last refresh took, and never in their first half.
   A fetch ahead of expiry calls unless a newer stored answer has superseded the one it refreshes, and keeps the database clock of the read that started it.
-  A connection that has not run a stage's texts yet prepares them first, in one round trip more for that stage.
-  At a cut, a stage also sends its statements as one batch, between the begin and the rollback of a read-only transaction where the read holds none.
 
 - Text decoding in an unnamed one-trip batch, which is one at a cut, depends on PostgreSQL's date/time, interval, bytea and float output formats, so `PoolConfig` and `ConnConfig` establish those formats at connection startup rather than adding a statement to each batch.
   `TimeZone` and unrelated startup parameters, including `options`, retain their configured values.

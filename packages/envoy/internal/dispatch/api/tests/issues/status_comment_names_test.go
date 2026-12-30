@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -458,10 +457,7 @@ func TestAStoppedDefineReadsAStatusCommentForItsProjectAlone(t *testing.T) {
 	id := apitest.DecodeBody[core.DefinitionReadForTest](t, response).ID
 	finished(id)
 	testwait.Returns(t, "the first run to end", rig.Served.Detached.Wait)
-	apitest.SeedExec(t, rig.Database, "the first run stopped before its model answered", `
-		update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval,
-			finished_at = null, definitions = '[]' where id = $1::uuid`,
-		id, core.IntervalOfForTest(core.RunHeartbeatLapseForTest+time.Second))
+	testserver.StopDefinition(t, rig.Database, id)
 	if err := api.ServerResumeDefinitionForTest(rig.Served, t.Context(), id, apitest.AccessFull); err != nil {
 		t.Fatalf("resume the stopped definition: %v", err)
 	}

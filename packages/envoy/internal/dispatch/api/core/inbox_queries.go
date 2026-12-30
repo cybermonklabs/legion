@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -257,9 +256,7 @@ func (s *Server) ReadAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 	if sides.Len() != 0 {
 		err := s.SendStage(ctx, tx, &sides).Close()
 		if tx == nil && routeLookupRefused(err) {
-			roster.err = err
-			sides.QueuedQueries = slices.DeleteFunc(sides.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return queued.SQL == routeRosterQuery })
-			err = s.SendStage(ctx, nil, &sides).Close()
+			return s.ReadAskThreadSides(ctx, nil, who, replies, page, reaches, err, at, trees)
 		}
 		switch {
 		case err == nil, routes.Failed() && errors.Is(err, roster.err):

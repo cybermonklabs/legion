@@ -84,8 +84,14 @@ type rosterStorage struct {
 
 type storedRosterRead func(context.Context) (roster RouteRoster, left time.Duration, now, sent time.Time, err error)
 
+// ReadRouteRoster returns the listener's answer once Dispatch has stored it. Every read that need
+// not wait for that storage uses readRouteRosterOnArrival.
 func (s *Server) ReadRouteRoster(ctx context.Context) (RouteRoster, error) {
 	return s.sendRouteRoster(ctx).finish(ctx, s, true)
+}
+
+func (s *Server) readRouteRosterOnArrival(ctx context.Context) (RouteRoster, error) {
+	return s.sendRouteRoster(ctx).finish(ctx, s, false)
 }
 
 func (s *Server) sendRouteRoster(ctx context.Context) *queuedRouteRoster {
@@ -225,7 +231,7 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 }
 
 func (s *Server) RouteRosterOrUnknown(ctx context.Context) RouteRoster {
-	roster, err := s.sendRouteRoster(ctx).finish(ctx, s, false)
+	roster, err := s.readRouteRosterOnArrival(ctx)
 	return RouteRosterOrUnknown(ctx, roster, err)
 }
 
