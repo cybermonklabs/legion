@@ -1510,6 +1510,67 @@ test("start_listening returns on the service's own line with the value it names,
   }).toEqual({ code: 1, refusal: refused });
 });
 
+test.skipIf(withoutPython)(
+  "start_dispatch with-comments answers the settings probe of run-server.sh, then serves with the given database, bus and Envoy token",
+  () => {
+    const dir = freshDir("dispatch-with-comments");
+    mkdirSync(path.join(dir, "logs"));
+    const seen = path.join(dir, "seen");
+    writeFileSync(
+      path.join(dir, "server"),
+      [
+        "#!/bin/sh",
+        'case "$*" in',
+        "  settings)",
+        `    echo settings >>${JSON.stringify(seen)}`,
+        `    echo '{"settings":[{"name":"DISPATCH_TEST_EMBEDDER_OFF"}]}'`,
+        "    ;;",
+        "  '')",
+        '    [ -n "$DATABASE_URL" ] || { echo "DATABASE_URL required" >&2; exit 1; }',
+        `    env | grep -E '^(DATABASE_URL|DISPATCH_NATS_DISABLED|ENVOY_ACCOUNT_TOKEN_FILE|ENVOY_TOKEN|ENVOY_URL|NATS_URLS)=' | LC_ALL=C sort >>${JSON.stringify(seen)}`,
+        `    echo 'msg="dispatch: listening"' "addr=127.0.0.1:$DISPATCH_PORT"`,
+        "    ;;",
+        "  *) exit 2 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+      { mode: 0o755 }
+    );
+    const token = fixtureSecret("envoy");
+    const tokenFile = path.join(dir, "envoy-token");
+    writeFileSync(tokenFile, `${token}\n`);
+    const { url: nats } = natsWithToken();
+    writeFileSync(
+      path.join(dir, "services-env"),
+      `ENVOY_URL=http://127.0.0.1:7\nENVOY_NATS_URL=${nats}\nENVOY_TOKEN_FILE=${tokenFile}\n`
+    );
+    const database = "postgres://rig@127.0.0.1:5999/run_fixture?sslmode=disable";
+    const result = bash(
+      [
+        "set -euo pipefail",
+        "root=$1 evidence=$2 work=$2 R=$2 services_env=$2/services-env timeout_hook=",
+        '. "$root/scripts/e2e/lib/rig.sh"',
+        ...["fail", "service_value", "announced", "start_listening", "start_dispatch"].map(fn),
+        'rig_program() { printf -v "$1" %s "$evidence/server"; }',
+        "start_broker() { broker_port=1; }",
+        "await_start() { :; }",
+        `trap '[ $? = 0 ] || cat "$evidence/logs/dispatch.log" >&2' EXIT`,
+        'start_dispatch "$3" "" with-comments',
+        "wait",
+      ].join("\n"),
+      [root, dir, database]
+    );
+    expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(readFileSync(seen, "utf8").trimEnd().split("\n")).toEqual([
+      "settings",
+      `DATABASE_URL=${database}`,
+      `ENVOY_TOKEN=${token}`,
+      "ENVOY_URL=http://127.0.0.1:7",
+      `NATS_URLS=${nats}`,
+    ]);
+  }
+);
+
 test("services_down frees the NATS address lease after services_up returns", () => {
   checkRigPrograms();
   checkPrebuiltConnections();

@@ -71,6 +71,9 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 				outcome, err := rig.server.relayIntent(t.Context(), intent, nil, model.Fence{
 					Deadline: func() time.Time { return hold }, OnAnswered: func() { answered++ },
 				})
+				if !outcome.Unsent && !errors.Is(err, model.ErrRelayUnsent) {
+					t.Errorf("the relay answered %+v (%v), want it to say that it made no send", outcome, err)
+				}
 				stored := intentOfPost(t, rig.database, post.ID)
 				if row.tried {
 					if stored.FirstTriedAt == nil || !stored.FirstTriedAt.Equal(*intent.FirstTriedAt) {
@@ -142,7 +145,10 @@ func TestARoleSendThatNeverLeavesClearsOnlyItsOwnFirstTry(t *testing.T) {
 			post := rig.seed(t, listenerwire.DispatchPostComment)
 			if row.old {
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Unavailable})
-				requireRelayed(t, rig.server, post.ID)
+				outcome, err := rig.server.relayIntent(t.Context(), intentOfPost(t, rig.database, post.ID), nil, model.Fence{})
+				if err != nil || !outcome.Retry || outcome.Unsent {
+					t.Fatalf("the earlier try answered %+v (%v), want a retry of a send that the role service may have taken", outcome, err)
+				}
 			}
 			before := intentOfPost(t, rig.database, post.ID)
 			want := before.FirstTriedAt
@@ -157,8 +163,8 @@ func TestARoleSendThatNeverLeavesClearsOnlyItsOwnFirstTry(t *testing.T) {
 				}
 			}
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.NotSent})
-			if _, err := rig.server.relayIntent(t.Context(), before, nil, model.Fence{}); !errors.Is(err, model.ErrFencePassed) {
-				t.Fatalf("the unsent try answered %v, want the fence error", err)
+			if _, err := rig.server.relayIntent(t.Context(), before, nil, model.Fence{}); !errors.Is(err, model.ErrFencePassed) || !errors.Is(err, model.ErrRelayUnsent) {
+				t.Fatalf("the unsent try answered %v, want the fence error and %v", err, model.ErrRelayUnsent)
 			}
 			if got := intentOfPost(t, rig.database, post.ID).FirstTriedAt; got == nil || want == nil || !got.Equal(*want) {
 				t.Errorf("the unsent try left the first try %v, want %v preserved", got, want)
@@ -249,8 +255,8 @@ func TestANotSentRoleSendClearsItsFirstTryOnlyUnderItsPublisherHold(t *testing.T
 				if row.cancelled {
 					wantError = model.ErrFencePassed
 				}
-				if !errors.Is(err, wantError) || outcome != (model.IntentOutcome{}) {
-					t.Errorf("the unsent relay answered %+v (%v), want no outcome and %v", outcome, err, wantError)
+				if !errors.Is(err, wantError) || !errors.Is(err, model.ErrRelayUnsent) || outcome != (model.IntentOutcome{}) {
+					t.Errorf("the unsent relay answered %+v (%v), want no outcome, %v and %v", outcome, err, wantError, model.ErrRelayUnsent)
 				}
 				stored := intentOfPost(t, rig.database, post.ID)
 				if row.cancelled {
@@ -293,8 +299,8 @@ func TestARoleSendKeepsAnEarlierHoldDeadline(t *testing.T) {
 	rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: roleHolder})
 	if outcome, err := rig.server.relayIntent(t.Context(), intentOfPost(t, rig.database, post.ID), nil, model.Fence{
 		Deadline: func() time.Time { return hold },
-	}); err != nil || !outcome.Settled {
-		t.Errorf("the send answered %+v (%v), want it settled", outcome, err)
+	}); err != nil || !outcome.Settled || outcome.Unsent {
+		t.Errorf("the send answered %+v (%v), want it settled with its send counted", outcome, err)
 	}
 }
 
@@ -322,8 +328,8 @@ func TestALaterRoleTryWhoseProcessWindowPassedWaitsOnlyItsLane(t *testing.T) {
 			outcome, err := rig.server.relayIntent(t.Context(), before, nil, model.Fence{
 				Deadline: func() time.Time { return hold }, OnAnswered: func() { answered++ },
 			})
-			if err != nil || !outcome.Retry || !outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" {
-				t.Errorf("after the process window passed the relay answered %+v (%v), want only this lane to wait", outcome, err)
+			if err != nil || !outcome.Retry || !outcome.Unsent || !outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" {
+				t.Errorf("after the process window passed the relay answered %+v (%v), want only this lane to wait, with no send made", outcome, err)
 			}
 			stored := intentOfPost(t, rig.database, post.ID)
 			if stored.State != model.IntentPending || stored.AttemptCount != 0 || stored.LastError != nil ||
@@ -381,6 +387,9 @@ func TestARoleTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				}
 				if requests := rig.sender.requests(); len(requests) != 0 {
 					t.Errorf("the role service took %+v after the original send limit, want nothing", requests)
+				}
+				if !outcome.Unsent {
+					t.Errorf("the relay answered %+v (%v), want it to say that it made no send", outcome, err)
 				}
 				stored := intentOfPost(t, rig.database, post.ID)
 				if stored.FirstTriedAt != nil || stored.AttemptCount != 0 || stored.NextAttemptAt != nil || answered != 0 {
@@ -464,7 +473,7 @@ func TestARoleTryWhoseFirstTryChangedBeforeItsSendIsLeftAlone(t *testing.T) {
 				if row.pinned && atWrite.session != roleHolder {
 					t.Fatalf("at the first-try write the attempt is %+v, want the role's holder recorded", atWrite)
 				}
-				wantOutcome, wantAttempt := model.IntentOutcome{LeftToLaterRelease: true}, recordedAttempt{state: model.DeliveryStatePending}
+				wantOutcome, wantAttempt := model.IntentOutcome{LeftToLaterRelease: true, Unsent: true}, recordedAttempt{state: model.DeliveryStatePending}
 				var wantError error
 				if row.holdLost {
 					wantOutcome, wantAttempt, wantError = model.IntentOutcome{}, atWrite, errPublisherHoldTaken
@@ -518,8 +527,8 @@ func TestAFirstTryClearedSinceTheIntentWasLoadedRestoresItsWindow(t *testing.T) 
 				})
 				stored := intentOfPost(t, rig.database, post.ID)
 				if pastBound {
-					if err != nil || outcome != (model.IntentOutcome{}) {
-						t.Errorf("the stale past-bound intent answered %+v (%v), want it left pending", outcome, err)
+					if err != nil || outcome != (model.IntentOutcome{Unsent: true}) {
+						t.Errorf("the stale past-bound intent answered %+v (%v), want it left pending with no send made", outcome, err)
 					}
 					if stored.State != model.IntentPending || stored.FirstTriedAt != nil || stored.AttemptCount != 0 ||
 						stored.NextAttemptAt != nil || stored.LastError != nil || stored.SettledAt != nil || answered != 0 {
@@ -532,7 +541,7 @@ func TestAFirstTryClearedSinceTheIntentWasLoadedRestoresItsWindow(t *testing.T) 
 						t.Errorf("the stale past-bound attempt is %+v, want it unchanged", attempt)
 					}
 				} else {
-					if err != nil || !outcome.Settled || stored.State != model.IntentSent || stored.FirstTriedAt == nil || answered != 1 {
+					if err != nil || !outcome.Settled || outcome.Unsent || stored.State != model.IntentSent || stored.FirstTriedAt == nil || answered != 1 {
 						t.Errorf("the due intent answered %+v (%v), storing %+v with %d answers, want its first send in day two", outcome, err, stored, answered)
 					}
 					if requests := rig.sender.requests(); len(requests) != 1 {
