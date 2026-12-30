@@ -155,3 +155,28 @@ func TestPlanDependencyKeepsRemovedDocumentlessWait(t *testing.T) {
 		t.Fatalf("durable notices for the removed default task = %d, err=%v, want 1", notices, err)
 	}
 }
+
+func TestAPlanningTaskTakesAClosedBlockerAsAdmissionDoes(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	blocker := testserver.DefaultDependencyIssue(t, tour)
+	waiter := testserver.DefaultDependencyIssue(t, tour)
+	waiter.SetPlan(t, map[string]any{"id": "planner", "role": "planner", "needs": []string{}, "merges": false}, apitest.GraphTask("work"))
+	apitest.WantStatus(t, "link the waiter to its blocker", waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]any{"blocked_by": []string{blocker.Issue.Key}}), http.StatusOK)
+	for _, task := range []string{"planner", "work"} {
+		if slot := defaultTaskSlot(t, waiter, task); slot.Ready {
+			t.Fatalf("%s/%s is ready while its blocker %s is open: %+v", waiter.Issue.Key, task, blocker.Issue.Key, slot)
+		}
+	}
+	apitest.WantStatus(t, "close the blocker administratively", blocker.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]string{"status": "done"}), http.StatusOK)
+	if slot := defaultTaskSlot(t, waiter, "planner"); !slot.Ready || len(slot.DependencyInputs) != 0 {
+		t.Fatalf("%s/planner = %+v once %s was closed done; want it ready with no input, as admission admits the waiter",
+			waiter.Issue.Key, slot, blocker.Issue.Key)
+	}
+	if slot := defaultTaskSlot(t, waiter, "work"); slot.Ready || len(slot.DependencyInputs) != 0 {
+		t.Fatalf("%s/work started to rely on an unverified close of %s: %+v", waiter.Issue.Key, blocker.Issue.Key, slot)
+	}
+}
