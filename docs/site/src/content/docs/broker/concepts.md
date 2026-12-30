@@ -918,16 +918,15 @@ decides what that credential may change
 person's container, which the person stores through the broker
 ([A person's container](#a-persons-container)).
 
-A `requesters` list is read before owner and tier. Where a secret carries one, a session whose
-person it does not name, and a pod whose service it does not name, is denied
-`requester-not-listed`, whatever the table below would have given it. An entry starting `group:`
-is a group, and admits a session whose person the group lists, as the broker last read it
-([A group's secret](#a-groups-secret)). Of the rest, an entry holding an `@` is a
-person and is matched against the session's person alone; one holding none is a service and is
-matched against the service the broker verified alone. A pod acts for no person unless it is
-[a person's pod](#a-persons-pod), and then it has no service. A session has no service. So each is
-matched only by an entry of its own sort, and a person whose login reads like a service name
-matches no service entry. A secret with no list is every session's to ask for.
+A `requesters` list is read before owner and tier.
+Where a secret carries one, a session whose person it does not name, and a pod whose service it does not name, is denied `requester-not-listed`, whatever the table below would have given it.
+An entry starting `group:` is a group, and admits a session whose person a fresh set of the group's members lists ([A group's secret](#a-groups-secret)).
+Of the rest, an entry holding an `@` is a person and is matched against the session's person alone;
+one holding none is a service and is matched against the service the broker verified alone.
+A pod acts for no person unless it is [a person's pod](#a-persons-pod), and then it has no service.
+A session has no service.
+So each is matched only by an entry of its own sort, and a person whose login reads like a service name matches no service entry.
+A secret with no list is every session's to ask for.
 
 A `dispatch-project` tag is read next, still before owner and tier. Where the tag names a private
 project, a session or pod whose credential does not name that project is denied
@@ -949,12 +948,10 @@ Who gets it then follows from those two tags alone:
 | `owner=shared`, `tier=human` | Approved by anyone who signs in to the broker. | Approved by anyone who signs in to the broker. |
 | A service's, `tier=agent` | Granted at once. | Denied; no one can approve it. |
 
-A session is its owner's own when its operator is the owner and one of two things holds: the owner
-approved the machine login it enrolled under, or it is [a person's pod](#a-persons-pod) that acts
-for the owner. Any other pod is not the owner's own, whether it acts for no person or for the
-person its account is mapped to, so its request for the owner's agent-tier secret goes to the owner
-for approval. For a group's secret, a member's own session, in that same sense, is the owner's own,
-while the broker's read of the group lists that member.
+A session is its owner's own when its operator is the owner and one of two things holds:
+the owner approved the machine login it enrolled under, or it is [a person's pod](#a-persons-pod) that acts for the owner.
+Any other pod is not the owner's own, whether it acts for no person or for the person its account is mapped to, so its request for the owner's agent-tier secret goes to the owner for approval.
+For a group's secret, a member's own session, in that same sense, is the owner's own, while a fresh set of the group's members lists that member.
 
 Every row that sends a secret for approval needs the request to carry a reason: a request with
 none is denied instead of being put to a person
@@ -1136,8 +1133,8 @@ a new request for it `400 UNKNOWN_SECRET`. The release's own check of a dpop bin
 a stored secret's release, `403 MINTED_ONLY`, behind that policy rule. The profiles file is
 refused when that profile has no proxy block, or when a profile of kind `dpop` sets a `source`,
 `tier`, `requesters`, `maxGrant`, `github`, `google` or `allow` of its own.
-A profile's `requesters` may name a Google group as a `requesters` tag does, and a full load reads
-every group a profile names as it reads the stored secrets' groups. Against a source's list, a
+A profile's `requesters` may name a Google group as a `requesters` tag does, and its members are
+the ones the set a sync told the broker lists, as for a stored secret's groups. Against a source's list, a
 group entry is matched by that same group alone: a profile that names a person in the source's
 group is `profile-looser`, since the group's members change and the person's entry would not. A
 profile of a secret a group owns is the group's ([A group's secret](#a-groups-secret)). An
@@ -1658,29 +1655,18 @@ minutes): no member's session gets its agent-tier secret at once, no member may 
 requests, no Inbox lists them, and its `requesters` entry admits no session. A broker no sync tells
 admits nobody to any group ([Operate](/legion/broker/operate/#what-to-run)).
 
-Who is a member is no part of the policy's version, so the broker checks every grant of a group's
-secret again at each release and at each reuse, whatever the version, as it checks every grant of
-a secret with a `requesters` list (`anyGroupOwned` in
-`packages/envoy/internal/cipher/requests/machine_state.go`). The airlock proxy holds a grant's
-values beside the version they were read under, the policy's and the group members' revision
-together, so a write that changes the set, or the set going stale, makes the next call of every
-grant the proxy holds read its values again under those checks. A grant the session got at once
-stops releasing (`GRANT_NOT_LIVE`) once the group no longer admits the session's person, a stale
-group included, and is not revoked. A grant of a secret whose `requesters` names the group ends for
-good once a fresh set no longer lists the session's person in it, as it does once the list drops a
-person. While the group is left out of the set or the set is stale, the list cannot say who is on
-it: a new request it decides is denied `requester-group-unread`, a live grant is paused
-(`GRANT_NOT_LIVE`, naming when the held set was read and how long ago), not revoked, and releases
-again once a fresh set lists the person, and an approval of a pending request is refused and leaves
-it pending. A grant a member approved rests on that
-member, and releases only while the group admits the member who decided it, whoever owns the
-secret now. Where the group is stale or was never read, its release is refused as a lapsed grant
-(`GRANT_NOT_LIVE`); where a fresh set holds the group and it does not list that member, its
-approval chain is broken (`GRANT_CHAIN_INVALID`; [The audit record](#the-audit-record)). Each of the
-two writes the log line `group approval lapsed`, naming the grant, the decider and the group
-([Health and logs](/legion/broker/operate/#health-and-logs)). A member the set the broker holds
-lists may still revoke the group's grants while the set is stale, since a revoke only takes power
-away.
+Who is a member is no part of the policy's version, so the broker checks every grant of a group's secret again at each release and at each reuse, whatever the version, as it checks every grant of a secret with a `requesters` list (`anyGroupOwned` in `packages/envoy/internal/cipher/requests/machine_state.go`).
+The airlock proxy holds a grant's values beside the version they were read under, the policy's version and the group members' version, which names the set's revision and whether it is fresh, so a write that changes the set, or the set going stale, makes the next call of every grant the proxy holds read its values again under those checks.
+A grant the session got at once stops releasing (`GRANT_NOT_LIVE`) once the group no longer admits the session's person, a stale group included, and is not revoked.
+A grant of a secret whose `requesters` names the group is refused at each call made while a fresh set does not list the session's person in it, and the first release or reuse so refused ends it for good, as one does once the list drops a person;
+a person a later set lists again before their next call keeps the grant.
+While the group is left out of the set or the set is stale, the list cannot say who is on it:
+a new request it decides is denied `requester-group-unread`, a live grant is paused (`GRANT_NOT_LIVE`, naming when the held set was read and how long ago), not revoked, and releases again once a fresh set lists the person, and an approval of a pending request is refused and leaves it pending.
+A grant a member approved rests on that member, and releases only while the group admits the member who decided it, whoever owns the secret now.
+Where the group is stale or the last set left it out, its release is refused as a lapsed grant (`GRANT_NOT_LIVE`);
+where a fresh set holds the group and it does not list that member, its approval chain is broken (`GRANT_CHAIN_INVALID`; [The audit record](#the-audit-record)).
+Each of the two writes the log line `group approval lapsed`, naming the grant, the decider and the group ([Health and logs](/legion/broker/operate/#health-and-logs)).
+A member the set the broker holds lists may still revoke the group's grants while the set is stale, since a revoke only takes power away.
 
 A group gives the power to decide to whoever may change its members in the directory the sync
 reads: a person added to an owner group may approve its requests from the sync's next write, with no
@@ -3211,7 +3197,7 @@ has passed, and otherwise denied ([The revision fence](/legion/broker/operate/#t
 The broker checks the signed-in person against the record's approver: anyone else gets a page
 saying who may decide it, with a link to sign in as someone else, and no buttons. A request for a
 group's secret names the group as its approver, `group:<address>`, and the page names that
-approver `a member of the group <address>`: each member the broker's last read of the group lists
+approver `a member of the group <address>`: each member a fresh set of the group's members lists
 may decide it, and it waits in each such member's Inbox, so a group the broker holds no fresh set
 of lists it to nobody and lets nobody decide it ([A group's secret](#a-groups-secret)). The record
 names the member who decided it, and the grant names the group, so a member the set the broker

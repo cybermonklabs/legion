@@ -596,3 +596,96 @@ func TestARevokedGrantsStoredValueIsRefusedAndRemovedAtTheNextCall(t *testing.T)
 		t.Fatalf("the call after that answered %s; want 407 %s and no %s", again, codeGrantNotLive, valuesRemovedHeader)
 	}
 }
+
+// TestASetTheBrokerRefusesChangesNoOnesAccess: after a set that removes reuseMember is accepted,
+// a set read before it that lists reuseMember again is refused as outdated, and a set the store
+// refuses (a group with no address) writes nothing; reuseMember's next call is refused after each,
+// and reuseTeammate's is carried. Each call is made at the instant of the set before it: there is
+// no wait after a set is accepted or refused.
+func TestASetTheBrokerRefusesChangesNoOnesAccess(t *testing.T) {
+	t.Parallel()
+	r := newReuseRig(t, reuseOptions{})
+	_, held, client := r.firstCall(t)
+	mateEnrollment, mateKey := ciphertest.InsertSession(t, r.st.Pool, reuseTeammate)
+	_, matePassword, mateHeld := r.grantFor(t, mateEnrollment, mateKey)
+	mate := r.client(matePassword)
+	event := r.start.Add(time.Minute)
+	r.clock.Set(event)
+	r.tell(t, event, leftReuseGroup)
+	for _, row := range []struct {
+		name string
+		at   time.Time
+		told map[string][]string
+	}{
+		{"an outdated set that lists the member again", event.Add(-time.Second), reuseStart},
+		{"a set the store refuses", event.Add(time.Second), map[string][]string{reuseGroup: {reuseMember, reuseTeammate}, "": {reuseMember}}},
+	} {
+		if _, err := r.groups.Replace(t.Context(), row.at, row.told, "group-sync"); err == nil {
+			t.Fatalf("%s: Replace accepted it; want it refused", row.name)
+		}
+		if got := r.call(client, held); got.carried {
+			t.Errorf("%s: the removed member's next call was carried; want it refused", row.name)
+		}
+		if got := r.call(mate, mateHeld); !got.carried {
+			t.Errorf("%s: the teammate's next call answered %s; want it carried", row.name, got)
+		}
+	}
+}
+
+// TestADirectReleaseAfterALeaveIsRefused: a release the session asks for itself (Values), not
+// through the proxy, of a grant whose requesters name reuseGroup, is refused at once after a set
+// that leaves the person out is accepted, while the teammate the set keeps is released.
+func TestADirectReleaseAfterALeaveIsRefused(t *testing.T) {
+	t.Parallel()
+	r := newReuseRig(t, reuseOptions{})
+	grantID, _, _ := r.firstCall(t)
+	mateEnrollment, mateKey := ciphertest.InsertSession(t, r.st.Pool, reuseTeammate)
+	mateGrant, _, _ := r.grantFor(t, mateEnrollment, mateKey)
+	event := r.start.Add(time.Minute)
+	r.clock.Set(event)
+	r.tell(t, event, leftReuseGroup)
+	if release, err := r.m.Values(t.Context(), grantID, r.enrollmentID, requests.ReleaseCall{}); err == nil {
+		t.Fatalf("Values after the leave = %+v; want it refused", release)
+	}
+	if _, err := r.m.Values(t.Context(), mateGrant, mateEnrollment, requests.ReleaseCall{}); err != nil {
+		t.Fatalf("the teammate's Values after the leave: %v; want it released", err)
+	}
+}
+
+// TestASetToldDuringAStaleReadIsNotSpentInTheNextStalePeriod: the set goes stale, and the grant's
+// first proxied call reads its values; inside that read, after it took the stale version its
+// values are held under and before its release checks, a sync tells the same set again, so the
+// checks admit the person and the call is carried. Nobody calls while the set is fresh. Once the
+// set is stale again, the next call is refused: values held under the first stale period are not
+// spent in the second without the release checks, which refuse a stale set.
+func TestASetToldDuringAStaleReadIsNotSpentInTheNextStalePeriod(t *testing.T) {
+	t.Parallel()
+	r := newReuseRig(t, reuseOptions{})
+	_, password, held := r.grantFor(t, r.enrollmentID, r.key)
+	client := r.client(password)
+	stale := r.start.Add(groups.StaleAfter + time.Second)
+	var armed atomic.Bool
+	var told atomic.Int64
+	r.groups.Now = func() time.Time {
+		now := r.clock.Now()
+		if r.grants.releases.Load() == 1 && armed.CompareAndSwap(true, false) {
+			told.Add(1)
+			if _, err := r.groups.Replace(context.Background(), stale, reuseStart, "group-sync"); err != nil {
+				t.Errorf("the set told inside the read: %v", err)
+			}
+		}
+		return now
+	}
+	armed.Store(true)
+	r.clock.Set(stale)
+	if first := r.call(client, held); !first.carried {
+		t.Fatalf("the call whose read saw the set told again answered %s; want it carried", first)
+	}
+	if told.Load() != 1 {
+		t.Fatalf("the set was told %d times inside the read; want once: this test's control cannot fail", told.Load())
+	}
+	r.clock.Set(stale.Add(groups.StaleAfter + time.Second))
+	if got := r.call(client, held); got.carried {
+		t.Fatalf("a call once the set went stale again was carried with the value read in the earlier stale period (%d AirlockValues reads in all); want it refused", r.grants.releases.Load())
+	}
+}

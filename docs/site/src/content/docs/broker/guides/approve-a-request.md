@@ -24,14 +24,10 @@ then leaves every Inbox.
 [Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) explains which
 requests need whom.
 
-A group's members are the people the broker read in the group from Google Workspace within the
-last 2 hours. A person added to the group may decide from the broker's next hourly read of it, and
-while the broker cannot read the group for longer than 2 hours, nobody may decide its requests and
-no Inbox lists them ([A group's secret](/legion/broker/concepts/#a-groups-secret)). The record
-names the group as the approver and you as the person who decided, and the grant is the group's:
-every member the set of group members the broker holds lists sees it on their Settings page and
-may end it, however old that set is. A member may approve a request their own session made, as the
-one owner of a person's secret may: a group owner is not a second person.
+A group's members are the people that the last set of group members a sync told the broker lists in the group.
+A person added to the group may decide from the first set that lists them, and while the broker holds no fresh list of the group (one the last set left out, or a set more than 15 minutes old), nobody may decide its requests and no Inbox lists them ([A group's secret](/legion/broker/concepts/#a-groups-secret)).
+The record names the group as the approver and you as the person who decided, and the grant is the group's: every member the set of group members the broker holds lists sees it on their Settings page and may end it, however old that set is.
+A member may approve a request their own session made, as the one owner of a person's secret may: a group owner is not a second person.
 
 Some requests never reach you. Where the deployment configures a model judge, a request for keys
 whose `judge` tag gives the judge seconds of them, none of them an administrator's or an Anthropic
@@ -113,10 +109,8 @@ along:
   group owns, or anyone signed in for a shared secret.
 - **State**: pending, or how it was decided, by whom and when.
 
-The page header names who you are signed in as. Signed in as someone the request does not name,
-or for a group's request as someone the broker's last read of the group does not list,
-the page says who may decide it and offers no buttons, only **Sign in as someone else**, which
-sends you through the sign-in again with an account chooser and back to the same request.
+The page header names who you are signed in as.
+Signed in as someone the request does not name, or for a group's request as someone a fresh set of the group's members does not list, the page says who may decide it and offers no buttons, only **Sign in as someone else**, which sends you through the sign-in again with an account chooser and back to the same request.
 
 A request of a private project is the project's own: a request for a secret of the project, a
 request from a session or pod that names the project (as **Projects the session names** above
@@ -155,7 +149,7 @@ The page then shows, under **What happened**, what became of each request it dec
 | `already decided: …` | Someone else, another tab of your own, or the model judge decided it first. The rest of the line says who and when: `already decided: granted (approved by judge:<model id> at <time>)` for the judge. |
 | `cancelled at <time>: the requesting session withdrew it or ended` | Nobody decided it: the session that asked ended first. |
 | `expired before anyone decided it` | It waited past its expiry. The agent asks again if it still needs the secret. |
-| `not yours to decide; only <approver> may` | The request names someone else, or a group the broker's last read of it does not list you in. |
+| `not yours to decide; only <approver> may` | The request names someone else, or a group that a fresh set of its members does not list you in. |
 | `still pending; it was not decided` | The broker refused your approval though the request names you: the secret's tags now name someone else to approve it ([what an owner change does](/legion/broker/concepts/#approvals)), the session's operator withheld one of its secrets, which only that secret's owner may then approve, and no one while the broker does not serve that secret to that session (it is out of the policy, or a service's), or the secret's `max-grant` became shorter than the lifetime the request asked for, which no one may then approve. You can still deny it. |
 | `still pending; it was not decided: who may ask for it names a group whose members no sync has told the broker in the last 15 minutes. Approve it again once the broker is told.` | The secret's `requesters` name a group the broker holds no fresh member list of (one the last set left out, or a set more than 15 minutes old), so it cannot say whether the session's person is on the list ([A group's secret](/legion/broker/concepts/#a-groups-secret)). The request stays pending. Approve it again once the broker is told: a sync that loads every five minutes tells it within five minutes. |
 | `unavailable: the secrets broker could not ask Dispatch whether you may see this request, …` | Dispatch did not answer whether you may see the request, and the broker keeps no earlier answer of Dispatch's that shows it to you, so nothing was decided and it stays pending. The line names the request by its record id, not by its secrets. While Dispatch does not answer, a request whose projects Dispatch last answered public or visible to you, or no project at all, is shown and decided as before. Decide it once Dispatch answers. |

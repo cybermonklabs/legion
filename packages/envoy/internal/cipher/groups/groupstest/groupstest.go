@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -63,6 +65,16 @@ func (d *Directory) Held() string { return "the stand-in keeps no time its set w
 
 // CatchUp has nothing to read: the stand-in is never behind.
 func (d *Directory) CatchUp(context.Context) error { return nil }
+
+// Revision is the stand-in's revision, which each change moves.
+func (d *Directory) Revision() int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return int64(d.revision)
+}
+
+// ShareHead answers the stand-in's revision, as the store's head would.
+func (d *Directory) ShareHead(context.Context, pgx.Tx) (int64, error) { return d.Revision(), nil }
 
 func (d *Directory) fresh(group string) bool {
 	_, known := d.groups[group]

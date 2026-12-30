@@ -69,6 +69,9 @@ import (
 // approver the rule judged, and starts again from the rule when either moved, at most
 // revokeJudgeAttempts times, and then answers ErrGrantMoving, having revoked nothing.
 func (m *Machine) RevokeByApprover(ctx context.Context, grantID, login, actor string) error {
+	if err := m.catchUpGroups(ctx); err != nil {
+		return err
+	}
 	for attempt := 1; ; attempt++ {
 		judged, err := m.hideUnseenGrant(ctx, grantID, login)
 		if err != nil {

@@ -4267,14 +4267,15 @@ func TestHoldRequiresDeadlineIsAnOnOffSetting(t *testing.T) {
 // TestTheDirectorySettingsAreIgnored: BROKER_DIRECTORY_URL and BROKER_DIRECTORY_ACCOUNT, the
 // settings of the group reader the broker no longer runs, still let a broker start, so a
 // deployment that sets them boots the image that ignores them, and neither is a setting the
-// broker reads.
+// broker reads: values a broker that read them refused at start, a URL that is not https and an
+// account that is no service account, start one now.
 func TestTheDirectorySettingsAreIgnored(t *testing.T) {
 	t.Parallel()
 	e := validEnv()
-	e["BROKER_DIRECTORY_URL"] = "https://admin.googleapis.com"
-	e["BROKER_DIRECTORY_ACCOUNT"] = "group-reader@example-project.iam.gserviceaccount.com"
+	e["BROKER_DIRECTORY_URL"] = "http://directory.example.com"
+	e["BROKER_DIRECTORY_ACCOUNT"] = "Group-Reader@example.com"
 	if _, err := Load(env(e)); err != nil {
-		t.Fatalf("Load(the old directory settings) = %v; want a start that ignores them", err)
+		t.Fatalf("Load(the old directory settings, as values the old reader refused) = %v; want a start that ignores them", err)
 	}
 }
 

@@ -83,7 +83,7 @@ func behind(t *testing.T, m *Machine, loader policy.Loader) (ahead *policy.Curre
 }
 
 // rebind gives m a policy of its own, loader's first load on m's database and m's clock, and a
-// chain verifier that reads that policy's judge tags, keeping the group reader m's verifier had.
+// chain verifier that reads that policy's judge tags, keeping the group members m's verifier had.
 func rebind(t *testing.T, m *Machine, loader policy.Loader) {
 	t.Helper()
 	m.Policy = policytest.Bound(t, loader, m.Store, m.Clock)

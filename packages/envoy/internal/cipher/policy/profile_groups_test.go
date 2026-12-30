@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// profiledWithGroups is profiled with fake as the loader's group reader, so every set the policy
-// makes live asks fake who is a member of a group, and each full load names its groups to fake.
+// profiledWithGroups is profiled with fake as the loader's group members (Loader.Groups), so every
+// set the policy makes live asks fake who is a member of a group.
 func profiledWithGroups(t *testing.T, stored []memory.Secret, fake *groupstest.Directory, profiles ...string) *policy.Current {
 	t.Helper()
 	loader := policytest.Loader(memory.New(stored...), daemonService)

@@ -77,6 +77,9 @@ func (m *Machine) fence(ctx context.Context, tx pgx.Tx, set *policy.Set, aged bo
 	if err != nil {
 		return err
 	}
+	if err := m.fenceGroups(ctx, tx); err != nil {
+		return err
+	}
 	captured := set.Head
 	switch {
 	case captured.Revision == 0:
@@ -113,12 +116,28 @@ func (m *Machine) fence(ctx context.Context, tx pgx.Tx, set *policy.Set, aged bo
 // committed. ctx carries the operation's catch-up budget (policy.OneCatchUp), which a miss-path
 // reread inside op spends as well, so one operation runs one catch-up load in all: an operation
 // whose reread caught up refuses rather than load again. Before op it brings the group members to
-// the store's committed revision (catchUpGroups), so every fenced operation, the airlock
-// connection read among them, reads a membership change from the first operation after it
-// committed, on every process.
+// the store's committed revision and pins that revision (pinGroups), so every fenced operation,
+// the airlock connection read among them, reads a membership change from the first operation after
+// it committed, on every process, and decides on one revision of them: where another committed
+// while op ran (errGroupsMoved), nothing of op committed and fenced runs it once more, pinned to
+// the revision it then catches up to; moved again, it answers policy.ErrPolicyStale.
 func fenced[T any](ctx context.Context, m *Machine, op func(context.Context) (T, error)) (T, error) {
 	ctx = policy.OneCatchUp(ctx)
-	if err := m.catchUpGroups(ctx); err != nil {
+	got, err := fencedPinned(ctx, m, op)
+	if errors.Is(err, errGroupsMoved) {
+		got, err = fencedPinned(ctx, m, op)
+	}
+	if errors.Is(err, errGroupsMoved) {
+		var zero T
+		return zero, fmt.Errorf("%w: %v, on the operation's second run as on its first", policy.ErrPolicyStale, err)
+	}
+	return got, err
+}
+
+// fencedPinned is one run of fenced's operation, on the group members' revision pinGroups pins.
+func fencedPinned[T any](ctx context.Context, m *Machine, op func(context.Context) (T, error)) (T, error) {
+	ctx, err := m.pinGroups(ctx)
+	if err != nil {
 		var zero T
 		return zero, err
 	}
@@ -149,13 +168,53 @@ func fenced[T any](ctx context.Context, m *Machine, op func(context.Context) (T,
 type GroupMembers interface {
 	record.Directory
 	CatchUp(ctx context.Context) error
+	Revision() int64
+	ShareHead(ctx context.Context, tx pgx.Tx) (int64, error)
 	Version() string
 	Held() string
 }
 
+// errGroupsMoved is fence's answer where the group members' committed revision is not the one the
+// operation pinned at its start (pinGroups): a membership change committed while it ran.
+var errGroupsMoved = errors.New("the group members changed while the operation ran")
+
+// groupsPin is the context key of the group members' revision an operation pinned.
+type groupsPin struct{}
+
+// pinGroups brings this process's group members to the store's committed revision (catchUpGroups)
+// and pins that revision in ctx, for fence to hold the operation's writes to.
+func (m *Machine) pinGroups(ctx context.Context) (context.Context, error) {
+	if m.Groups == nil {
+		return ctx, nil
+	}
+	if err := m.Groups.CatchUp(ctx); err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, groupsPin{}, m.Groups.Revision()), nil
+}
+
+// fenceGroups holds tx to the revision ctx pinned (pinGroups): it takes the group members' head
+// for share, so no membership change commits until tx ends, and answers errGroupsMoved where one
+// committed after the pin. An operation that pinned none is held to none.
+func (m *Machine) fenceGroups(ctx context.Context, tx pgx.Tx) error {
+	pinned, ok := ctx.Value(groupsPin{}).(int64)
+	if !ok || m.Groups == nil {
+		return nil
+	}
+	head, err := m.Groups.ShareHead(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if head != pinned {
+		return fmt.Errorf("%w: it read revision %d and revision %d committed", errGroupsMoved, pinned, head)
+	}
+	return nil
+}
+
 // catchUpGroups brings this process's group members to the store's committed revision
 // (GroupMembers.CatchUp) before an operation reads them, so a membership change written on any
-// process holds from the next operation on this one, whether or not its notification has arrived.
+// process holds from the next operation on this one, whether or not its notification has arrived:
+// each fenced operation (pinGroups), and an approver's own lists, revokes and dismissals.
 func (m *Machine) catchUpGroups(ctx context.Context) error {
 	if m.Groups == nil {
 		return nil

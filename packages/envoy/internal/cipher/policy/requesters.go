@@ -48,8 +48,8 @@ func (secret Secret) requesterNames() []string {
 // (requests.Machine.requester).
 //
 // unread reports, for a requester the list does not name, whether it cannot say so: the requester
-// has a person, and a group entry names a group whose last good read is not fresh (or a set with
-// no group reader), so the person may be on it. A grant is paused for that and not ended
+// has a person, and a group entry names a group the broker holds no fresh member list of (or a set
+// with no group members), so the person may be on it. A grant is paused for that and not ended
 // (ReasonRequesterGroupUnread). Each group entry is looked at once, so its members and its
 // freshness come from one read.
 func (secret Secret) lists(r Requester, groups record.Groups) (listed, unread bool) {

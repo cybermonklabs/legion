@@ -18,7 +18,7 @@ const (
 	rolePodAccount = "system:serviceaccount:engineering:agent-session"
 )
 
-// countingRoster is a group reader (record.Groups) that counts its readings and answers a
+// countingRoster is a set of group members (record.Groups) that counts its readings and answers a
 // freshness of its own for each: reading i answers fresh[i], and every reading past the last
 // answers the last. listed is its one answer about the person's membership, so freshness alone
 // changes between the readings of one decision. It refuses any other group or login, since a
@@ -244,5 +244,45 @@ func requireRolePodGrantLive(t *testing.T, pod rolePod) {
 	var revoked bool
 	if err := pod.m.Store.Pool.QueryRow(t.Context(), `select revoked_at is not null from grants where id=$1`, pod.grant).Scan(&revoked); err != nil || revoked {
 		t.Fatalf("grant %s revoked = %t, %v; want it left live by every refusal the roster earned", pod.grant, revoked, err)
+	}
+}
+
+// TestARolePodsDirectReleaseIsRefusedAsTheAirlockRefusesIt: once the pod's own reading of its
+// roster no longer admits its person, a release the pod asks for itself (Values) of a secret it was
+// granted, PLAIN_TOKEN, is refused as the airlock refuses its connection: a fresh reading that does
+// not list the person is errPersonPodActsForNobody, and a reading that is not fresh is
+// podperson.ErrRosterUnavailable. The grant stays live, and a fresh reading that lists the person
+// again releases it.
+func TestARolePodsDirectReleaseIsRefusedAsTheAirlockRefusesIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		fresh, listed bool
+		want          error
+	}{
+		{"a fresh roster that drops the person", true, false, errPersonPodActsForNobody},
+		{"a roster with no fresh read", false, true, podperson.ErrRosterUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pod := newRolePod(t, []bool{true}, true)
+			retag(t, pod.m, policytest.Secret("PLAIN_TOKEN", policy.OwnerShared, policy.TierAgent, "plain-real-value"))
+			request, err := pod.m.Create(t.Context(), pod.principal, signRequest(t, pod.m, pod.key, "direct", "PLAIN_TOKEN"), "")
+			if err != nil || request.GrantID == nil {
+				t.Fatalf("Create(PLAIN_TOKEN) = %+v, %v; want a grant at once", request, err)
+			}
+			pod.roster.fresh, pod.roster.listed = []bool{row.fresh}, row.listed
+			if _, err := pod.m.AirlockConnection(t.Context(), pod.password); !errors.Is(err, row.want) {
+				t.Fatalf("AirlockConnection = %v; want %v", err, row.want)
+			}
+			if release, err := pod.m.Values(t.Context(), *request.GrantID, pod.enrollment, ReleaseCall{}); !errors.Is(err, row.want) {
+				t.Fatalf("Values(PLAIN_TOKEN) = %v, %v; want %v, as the airlock refuses", release.Values, err, row.want)
+			}
+			requireRolePodGrantLive(t, pod)
+			pod.roster.fresh, pod.roster.listed = []bool{true}, true
+			if _, err := pod.m.Values(t.Context(), *request.GrantID, pod.enrollment, ReleaseCall{}); err != nil {
+				t.Fatalf("Values(PLAIN_TOKEN) once a fresh reading lists the person again: %v; want it released", err)
+			}
+		})
 	}
 }

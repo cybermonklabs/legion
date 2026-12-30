@@ -409,6 +409,15 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	// its requester, the project facts' read of the projects the credential names
 	// (credentialProjects) and every check below and in checkRelease read it.
 	m.readRoster(enr)
+	// The airlock's own two refusals of a person's pod, on this one reading: a direct release is
+	// the other way the pod's values are spent, so a roster the broker holds no fresh read of, or
+	// one that no longer admits the pod's person, refuses here as it does behind the proxy.
+	if m.rolePodRosterStale(*enr) {
+		return releaseReads{}, rolePodRosterUnavailable()
+	}
+	if m.rolePodActsForNobody(*enr) {
+		return releaseReads{}, personPodActsForNobody()
+	}
 	if r.granted, err = requestedSecrets(ctx, m.Store.Pool, r.requestID); err != nil {
 		return releaseReads{}, err
 	}
@@ -1342,38 +1351,6 @@ func neededADecision(requested []requestedSecret) func(string) bool {
 	}
 }
 
-// stillAllowed re-checks one granted name against a policy newer than the one its request was
-// decided under, or against the group reader's members now for a group's name. The policy must
-// still serve the name and still let this requester have it: a deny refuses; so does a name
-// granted automatically that the current policy wants approved, since no human ever approved it;
-// and so does a name the current policy wants approved by someone decidedBy, the login that
-// decided the request, is not (record.MayDecide, with the set's group reader). A group-approved
-// record whose group does not admit its decider now is the chain check's to refuse before this
-// runs (record.ChainVerifier.Verify, noteLapsedApprover), so the refusal here is the plain one. So
-// an approval keeps its grant while the secret stays the approver's, or becomes shared, whose
-// approver is anyone, or once the policy gives this requester the secret without asking; and a
-// secret handed to a person stops every grant of it that person must approve and did not. A name
-// withheld from the session that its request got automatically, every name served from the
-// source of a withheld name among them (policy.Set.Withholds), is judged as an approval by
-// decidedBy too: the withhold ended every grant that got such a name without asking (withhold),
-// so a live one was approved after it, by someone the withheld name let approve it
-// (currentPolicyAdmits), and an automatic grant, which no one decided, never passes. A grant whose
-// frozen source does not count as the one the policy now serves the name from (sources, the one
-// rule of that: sourceRule.counts; the broker moved between stores with no second prefix to carry
-// the grant, or, on AWS, the secret was replaced by another of the same name, which gets a new
-// ARN; a Secret Manager source is the resource name, which a recreated secret keeps) is not live
-// either: the frozen source no longer names the secret the policy decides about, so the session
-// asks again. A name whose requesters tag no longer lists this requester is not live either, and
-// ends the grant for good (errRequesterNotListed): that list is who may ask for the secret at
-// all, so a grant made before it dropped them must not go on releasing while they are off it. A
-// name whose requesters tag names a group the broker holds no fresh member list of is not live
-// while it is so, and the grant is not ended (policy.ReasonRequesterGroupUnread, errGroupUnread):
-// the list may still name the person, and a fresh set says so.
-// A grant the model judge decided — record.JudgeLogin reads a judge actor off its decidedBy — is
-// held to the name's judge tag instead of to that login, and to the admin tag over both: the
-// secret must not be an administrator's now, and its judge tag must still give the name a judge of
-// at least the seconds the grant was given (judgeStillDecides, which set and lifetime carry here).
-// No judge login goes through record.MayDecide, which refuses every one of them.
 // errGroupUnread is stillAllowed's pause of a name whose requesters tag names a group the broker
 // holds no fresh member list of. A release adds the age of the set the broker holds (groupsHeld),
 // so the refusal it answers, which the airlock proxy logs, says why.
@@ -1387,6 +1364,38 @@ func (m *Machine) groupsHeld() string {
 	return m.Groups.Held()
 }
 
+// stillAllowed re-checks one granted name against a policy newer than the one its request was
+// decided under, or against the group members the broker holds now for a group's name. The policy
+// must still serve the name and still let this requester have it: a deny refuses; so does a name
+// granted automatically that the current policy wants approved, since no human ever approved it;
+// and so does a name the current policy wants approved by someone decidedBy, the login that decided
+// the request, is not (record.MayDecide, with the set's group members). A group-approved record
+// whose group does not admit its decider now is the chain check's to refuse before this runs
+// (record.ChainVerifier.Verify, noteLapsedApprover), so the refusal here is the plain one. So an
+// approval keeps its grant while the secret stays the approver's, or becomes shared, whose approver
+// is anyone, or once the policy gives this requester the secret without asking; and a secret handed
+// to a person stops every grant of it that person must approve and did not. A name withheld from
+// the session that its request got automatically, every name served from the source of a withheld
+// name among them (policy.Set.Withholds), is judged as an approval by decidedBy too: the withhold
+// ended every grant that got such a name without asking (withhold), so a live one was approved
+// after it, by someone the withheld name let approve it (currentPolicyAdmits), and an automatic
+// grant, which no one decided, never passes. A grant whose frozen source does not count as the one
+// the policy now serves the name from (sources, the one rule of that: sourceRule.counts; the broker
+// moved between stores with no second prefix to carry the grant, or, on AWS, the secret was
+// replaced by another of the same name, which gets a new ARN; a Secret Manager source is the
+// resource name, which a recreated secret keeps) is not live either: the frozen source no longer
+// names the secret the policy decides about, so the session asks again. A name whose requesters tag
+// no longer lists this requester is not live either, and ends the grant for good
+// (errRequesterNotListed): that list is who may ask for the secret at all, so a grant made before
+// it dropped them must not go on releasing while they are off it. A name whose requesters tag names
+// a group the broker holds no fresh member list of is not live while it is so, and the grant is not
+// ended (policy.ReasonRequesterGroupUnread, errGroupUnread): the list may still name the person,
+// and a fresh set says so. A grant the model judge decided — record.JudgeLogin reads a judge actor
+// off its decidedBy — is held to the name's judge tag instead of to that login, and to the admin
+// tag over both: the secret must not be an administrator's now, and its judge tag must still give
+// the name a judge of at least the seconds the grant was given (judgeStillDecides, which set and
+// lifetime carry here). No judge login goes through record.MayDecide, which refuses every one of
+// them.
 func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, frozenDecision, decidedBy string, lifetime *int, requester policy.Requester) error {
 	d, err := set.Evaluate(name, requester)
 	if errors.Is(err, policy.ErrUnknownSecret) {
@@ -2629,12 +2638,12 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 // An agent_secret record waiting on $2, record.AnyoneApprover, is read with the person its notify
 // column names (responsiblePerson), and PendingForApprover chooses whose list holds it
 // (listedInStead for a row whose responsible person is another). A launcher_credential record
-// carries no notify, so it is listed for everyone. A record waiting on a group, group:<address>,
-// is listed for each of the groups $3 names, the fresh groups the group reader lists the person in
-// (Machine.Groups' GroupsOf), in the group form. Each row carries the approver it waits on, so the
-// list tells a person's own machine login from a row that waits on them only as one of its
-// approvers (approverRow), and its own dispatch_scopes column, which says whether a machine login
-// is a Dispatch sign-in and the scopes it asks for (machine.Service.LoginDevice).
+// carries no notify, so it is listed for everyone. A record waiting on a group, group:<address>, is
+// listed for each of the groups $3 names, the fresh groups the broker's group members list the
+// person in (Machine.Groups' GroupsOf), in the group form. Each row carries the approver it waits
+// on, so the list tells a person's own machine login from a row that waits on them only as one of
+// its approvers (approverRow), and its own dispatch_scopes column, which says whether a machine
+// login is a Dispatch sign-in and the scopes it asks for (machine.Service.LoginDevice).
 var pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created_at, coalesce(req.session_id, ''), coalesce(enr.session_id, ''),
 		s.state, ` + recordDeadlineSQL + `, coalesce(cr.notify, ''), cr.dispatch_scopes, ` + credentialColumnsOf("enr") + `, ` + credentialColumnsOf("cur") + `
 	from credential_requests cr
@@ -2760,6 +2769,9 @@ var pendingOrExpiredForApproverQuery = pendingListFrom + `(
 // can act on. A list with no state reads an expired record only until the sweep ends it, and its
 // one line is the one it always wrote.
 func (m *Machine) PendingForApprover(ctx context.Context, approver string, states PendingStates) ([]PendingSummary, error) {
+	if err := m.catchUpGroups(ctx); err != nil {
+		return nil, err
+	}
 	login := record.CanonicalLogin(approver)
 	query, args := pendingForApproverQuery, []any{login, record.AnyoneApprover, m.groupApprovers(login, true)}
 	byState := states != (PendingStates{})
@@ -3486,6 +3498,9 @@ var grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, co
 // Each grant joins the enrollment its own enrollment_id names, so a grant that followed its
 // session to another box is listed once, naming the box the session runs on now.
 func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]ApproverGrant, error) {
+	if err := m.catchUpGroups(ctx); err != nil {
+		return nil, err
+	}
 	login := record.CanonicalLogin(approver)
 	if login == "" || login == record.AnyoneApprover {
 		return nil, nil
@@ -3606,11 +3621,11 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 	return visible, nil
 }
 
-// groupApprovers is the groups the group reader lists login in, each in the group form a record's
-// and a grant's approver holds it in (record.GroupPrefix), and an empty list with no reader: with
-// freshOnly, for PendingForApprover, the groups that admit login now (GroupsOf), since a member
-// decides only while the group reads fresh; without it, for GrantsForApprover, every group whose
-// last good read lists login however old (GroupsListing), since such a member may revoke the
+// groupApprovers is the groups the broker's group members list login in, each in the group form a
+// record's and a grant's approver holds it in (record.GroupPrefix), and an empty list with no
+// reader: with freshOnly, for PendingForApprover, the groups that admit login now (GroupsOf), since
+// a member decides only while the group reads fresh; without it, for GrantsForApprover, every group
+// whose last good read lists login however old (GroupsListing), since such a member may revoke the
 // group's grant (mayRevoke), and a grant the model judge approved for a stale group's secret still
 // releases.
 func (m *Machine) groupApprovers(login string, freshOnly bool) []string {

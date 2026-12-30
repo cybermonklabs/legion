@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -28,11 +29,12 @@ type groupsBody struct {
 	Groups map[string][]string `json:"groups"`
 }
 
-// groupsAnswer is PUT /v1/groups' answer: the revision the set the broker holds is at, and
-// whether this write moved it.
+// groupsAnswer is PUT /v1/groups' answer.
 type groupsAnswer struct {
+	// Revision is the revision the set the broker holds is at after this write.
 	Revision int64 `json:"revision"`
-	Changed  bool  `json:"changed"`
+	// Changed is whether this write moved the revision: false where the set equals the held one.
+	Changed bool `json:"changed"`
 }
 
 // replaceGroups makes the body the broker's whole set of group members (groups.Directory.Replace),
@@ -45,7 +47,7 @@ func (s *server) replaceGroups(w http.ResponseWriter, r *http.Request, caller st
 	var body groupsBody
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxGroupsBodyBytes))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&body) != nil || decoder.More() || body.AsOf.IsZero() || body.Groups == nil {
+	if decoder.Decode(&body) != nil || !errors.Is(decoder.Decode(&json.RawMessage{}), io.EOF) || body.AsOf.IsZero() || body.Groups == nil {
 		writeError(w, http.StatusBadRequest, "GROUPS_BODY", fmt.Sprintf(
 			`the body is one JSON object of at most %d bytes: {"as_of": the RFC 3339 time the set was read, "groups": {"<group address>": ["<member address>", ...], ...}}`, maxGroupsBodyBytes))
 		return
@@ -54,9 +56,20 @@ func (s *server) replaceGroups(w http.ResponseWriter, r *http.Request, caller st
 		writeError(w, http.StatusBadRequest, "GROUPS_AS_OF_AHEAD", fmt.Sprintf("as_of is %s past the broker's clock; a set is read before it is sent", ahead.Round(time.Second)))
 		return
 	}
+	named := make(map[string]string, len(body.Groups))
 	for group, members := range body.Groups {
-		if !policy.ValidPersonOwner(record.CanonicalLogin(group)) {
+		canonical := record.CanonicalLogin(group)
+		if !policy.ValidPersonOwner(canonical) {
 			writeError(w, http.StatusBadRequest, "GROUP_ADDRESS_INVALID", fmt.Sprintf("%q is no group address", group))
+			return
+		}
+		if other, ok := named[canonical]; ok {
+			writeError(w, http.StatusBadRequest, "GROUP_NAMED_TWICE", fmt.Sprintf("%q and %q name one group, %s; name it once", other, group, canonical))
+			return
+		}
+		named[canonical] = group
+		if members == nil {
+			writeError(w, http.StatusBadRequest, "GROUP_MEMBERS_NULL", fmt.Sprintf("the members of %q are null; a group with no member is []", group))
 			return
 		}
 		for _, member := range members {

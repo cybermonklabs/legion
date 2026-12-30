@@ -483,6 +483,7 @@ go_test(
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/groups",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/identity/google",

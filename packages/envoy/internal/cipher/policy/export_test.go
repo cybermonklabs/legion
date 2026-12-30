@@ -24,8 +24,8 @@ func LoaderOn(loader Loader, now func() time.Time) Loader {
 // for, so a test that counts those lines counts its own whatever ran before it in the process.
 func ForgetLegacyTypeTagLines() { legacyTypesLogged.Clear() }
 
-// NewSetWithGroups is NewSet carrying groups as its group reader, as a set Current publishes
-// carries the loader's, for a test that decides on a set it built itself.
+// NewSetWithGroups is NewSet carrying groups as its group members, as a set Current publishes
+// carries the loader's (Loader.Groups), for a test that decides on a set it built itself.
 func NewSetWithGroups(secrets map[string]Secret, groups record.Directory) *Set {
 	set := NewSet(secrets)
 	set.groups = groups

@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// StaleAfter is how long after its as_of a set still says who is a member: 15 minutes, three of
-// the Workspace feed's five-minute loads. Past it every group reads as one the broker was not told
+// StaleAfter is how long after its as_of a set still says who is a member: 15 minutes, three
+// sends of a sync that tells the set every five minutes. Past it every group reads as one the broker was not told
 // (Membership's fresh false, policy.ReasonRequesterGroupUnread), so a sync that stopped, or lost
 // a removal it never sends again, fails closed within that bound.
 const StaleAfter = 15 * time.Minute
@@ -119,15 +119,32 @@ func (v *View) fresh(now time.Time) bool {
 	return !v.AsOf.IsZero() && !now.After(v.AsOf.Add(StaleAfter))
 }
 
+// Revision is the revision of the snapshot this process holds.
+func (d *Directory) Revision() int64 { return d.View().Revision }
+
+// ShareHead takes the store's head for share in tx, so no write commits another revision until tx
+// ends, and answers the committed revision.
+func (d *Directory) ShareHead(ctx context.Context, tx pgx.Tx) (int64, error) {
+	var revision int64
+	if err := tx.QueryRow(ctx, `select revision from group_members_head for share`).Scan(&revision); err != nil {
+		return 0, fmt.Errorf("read the group members' revision: %w", err)
+	}
+	return revision, nil
+}
+
 // Version names the snapshot's revision and whether it is fresh now: what the airlock proxy's
 // held values rest on (requests.Machine.PolicyVersion), so a write that changes the set, or the
-// set going stale, makes the next call read its values again under the release checks.
+// set going stale, makes the next call read its values again under the release checks. A stale
+// snapshot's version carries the set's as_of, so two stale periods of one revision are two
+// versions: a set told and gone stale again moves it, and no value held under the earlier one is
+// spent without its release checks running again.
 func (d *Directory) Version() string {
 	v := d.View()
+	version := "groups." + strconv.FormatInt(v.Revision, 10)
 	if v.fresh(d.now()) {
-		return "groups." + strconv.FormatInt(v.Revision, 10)
+		return version
 	}
-	return "groups." + strconv.FormatInt(v.Revision, 10) + ".stale"
+	return version + ".stale." + strconv.FormatInt(v.AsOf.UnixMicro(), 10)
 }
 
 // Held says when the sync that told the broker the held set read it, and how long ago by the
@@ -176,8 +193,8 @@ func (v *View) listing(login string) []string {
 	return names
 }
 
-// Load reads the whole set from the store in one statement and makes it the snapshot, unless the
-// snapshot already holds that revision or a later one.
+// Load reads the whole set from the store in one statement and makes it the snapshot where it is
+// newer than the one held (keep).
 func (d *Directory) Load(ctx context.Context) error {
 	rows, err := d.Pool.Query(ctx, `select h.revision, h.as_of, l.group_name, l.members
 		from group_members_head h left join group_member_lists l on true`)
@@ -244,8 +261,10 @@ func (d *Directory) CatchUp(ctx context.Context) error {
 // on. A set whose asOf is not after the stored one is refused (OutdatedError) and writes nothing,
 // so a delayed older write never undoes a newer one. The revision moves only where the content
 // changed; every accepted write moves the stored as_of. It notifies Channel and moves this
-// process's snapshot before it answers.
+// process's snapshot before it answers. asOf is held to the microsecond, as the store keeps it, so
+// a set read within the microsecond of the held one is compared as the store will hold it.
 func (d *Directory) Replace(ctx context.Context, asOf time.Time, groups map[string][]string, by string) (Replaced, error) {
+	asOf = asOf.Truncate(time.Microsecond)
 	set := make(map[string]map[string]struct{}, len(groups))
 	for name, members := range groups {
 		set[record.CanonicalLogin(name)] = setOf(members)
@@ -320,9 +339,7 @@ func (d *Directory) Replace(ctx context.Context, asOf time.Time, groups map[stri
 	result.Revision = revision
 	d.log().Info(ReplaceMessage, "by", by, "revision", revision, "changed", result.Changed, "groups", len(set),
 		"members", members, "added", added, "removed", removed, "as_of", asOf)
-	if err := d.CatchUp(ctx); err != nil {
-		d.log().Warn("group members: the write committed and this process's snapshot did not follow it", "revision", revision, "error", err)
-	}
+	d.keep(&View{Revision: revision, AsOf: asOf, groups: set})
 	return result, nil
 }
 

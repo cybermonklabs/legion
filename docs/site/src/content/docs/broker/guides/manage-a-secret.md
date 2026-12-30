@@ -860,14 +860,10 @@ New tags decide what sessions get from the next request, and reach some grants a
 [Revoke a session or a grant](/legion/broker/guides/revoke-a-session/#end-every-sessions-access-to-a-secret)
 uses a retag to end every session's automatic access to a secret.
 
-A retag that names a group no served secret named before, as `--owner group:<address>` or as a
-`group:` entry in `--requesters`, admits nobody at first. The reread after the write serves the
-new tags, but the broker reads a group's members only once its five-minute read of the namespace
-names the group, and a reread of one secret names none. Until that read and the group's first read
-have finished, within about five minutes, no member decides the secret's requests or gets its
-agent-tier secret at once, and a `requesters` entry naming the group refuses every session
-`requester-group-unread`. A group another served secret already names admits its members from the
-reread on ([A group's secret](/legion/broker/concepts/#a-groups-secret)).
+A retag that names a group, as `--owner group:<address>` or as a `group:` entry in `--requesters`, admits the members that the last set of group members a sync told the broker lists, from the reread after the write on.
+The broker reads no directory itself: a group that the last set left out admits nobody until a set names it, and no group admits anyone once the set is more than 15 minutes old.
+Until then no member decides the secret's requests or gets its agent-tier secret at once, and a `requesters` entry naming the group refuses every session `requester-group-unread` ([A group's secret](/legion/broker/concepts/#a-groups-secret)).
+Ask whoever runs the sync to send a group it does not send yet.
 
 ## Delete and restore
 

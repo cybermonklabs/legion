@@ -164,8 +164,7 @@ func TestAnOlderOrEqualSetChangesNothing(t *testing.T) {
 }
 
 // TestTheSameSetReadLaterMovesOnlyItsAsOf: a set equal to the held one, read later, keeps the
-// revision, so nothing the airlock proxy holds is read again, and makes the set fresh from its
-// new as_of.
+// revision and makes the set fresh from its new as_of, so a fresh set's version does not move.
 func TestTheSameSetReadLaterMovesOnlyItsAsOf(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
@@ -175,8 +174,9 @@ func TestTheSameSetReadLaterMovesOnlyItsAsOf(t *testing.T) {
 	if _, err := d.Replace(t.Context(), read, map[string][]string{team: {ada}}, "group-sync"); err != nil {
 		t.Fatalf("Replace: %v", err)
 	}
-	if got, version := membership(d, team, ada), d.Version(); got != [2]bool{true, false} || version != "groups.1.stale" {
-		t.Fatalf("a set read %s ago answers Membership(team, ada) = %v at version %q; want listed, not fresh, at groups.1.stale", groups.StaleAfter+time.Second, got, version)
+	stale := "groups.1.stale." + strconv.FormatInt(read.UnixMicro(), 10)
+	if got, version := membership(d, team, ada), d.Version(); got != [2]bool{true, false} || version != stale {
+		t.Fatalf("a set read %s ago answers Membership(team, ada) = %v at version %q; want listed, not fresh, at %s", groups.StaleAfter+time.Second, got, version, stale)
 	}
 	if got := d.GroupsOf(ada); got != nil {
 		t.Fatalf("GroupsOf(ada) of a stale set = %v, want none", got)

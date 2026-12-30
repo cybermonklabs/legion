@@ -186,16 +186,15 @@ func TestEvaluateAdmitsAGroupMember(t *testing.T) {
 		t.Errorf("a pod of no person, listed by a stale group: Evaluate = %+v, want %s", got, policy.ReasonRequesterNotListed)
 	}
 	if got, err := policy.NewSet(loaded.Secrets).Evaluate("LISTED_KEY", member); err != nil || got.Reason != policy.ReasonRequesterGroupUnread {
-		t.Errorf("a set with no group reader: Evaluate(LISTED_KEY, member) = %+v, %v; want %s", got, err, policy.ReasonRequesterGroupUnread)
+		t.Errorf("a set with no group members: Evaluate(LISTED_KEY, member) = %+v, %v; want %s", got, err, policy.ReasonRequesterGroupUnread)
 	}
 	if got, err := policy.NewSet(loaded.Secrets).Evaluate("TEAM_KEY", member); err != nil || got.Outcome != policy.Approval {
-		t.Errorf("a set with no group reader: Evaluate(TEAM_KEY, member) = %+v, %v; want an approval request", got, err)
+		t.Errorf("a set with no group members: Evaluate(TEAM_KEY, member) = %+v, %v; want an approval request", got, err)
 	}
 }
 
-// turningDirectory is a group reader whose read of every group lands between two looks: the first
-// Membership answers the group stale and its member unlisted, every later one a fresh read listing
-// the member.
+// turningDirectory is group members whose set turns fresh between two looks: the first Membership
+// answers the group stale and its member unlisted, every later one a fresh set listing the member.
 type turningDirectory struct{ looks int }
 
 func (d *turningDirectory) Membership(string, string) (listed, fresh bool) {

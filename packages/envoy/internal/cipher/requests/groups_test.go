@@ -53,7 +53,7 @@ func groupSecrets() []memory.Secret {
 }
 
 // groupFixture is a Machine over groupSecrets whose policy, decisions, lists and chain check all
-// read one stand-in group reader listing groupMember and secondMember in approversGroup, with a
+// read one stand-in set of group members listing groupMember and secondMember in approversGroup, with a
 // session of groupMember's and one of groupAsker's, and the store its policy is read from.
 type groupFixture struct {
 	m                   *Machine
@@ -159,7 +159,7 @@ func TestStillAllowedAdmitsAGroupMemberAndRefusesANonMember(t *testing.T) {
 }
 
 // TestMaySettleAdmitsAGroupMember: a person settles a name the policy routes to a group while the
-// set's group reader lists them, and not when it does not, nor once the group is stale.
+// set's group members list them, and not when they do not, nor once the group is stale.
 // If this test fails because it is brittle, delete it.
 func TestMaySettleAdmitsAGroupMember(t *testing.T) {
 	t.Parallel()

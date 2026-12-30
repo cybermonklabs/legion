@@ -92,8 +92,8 @@ func ownSource(ctx context.Context, set oauth2.TokenSource, own *OwnGoogleCreden
 	return source, nil
 }
 
-// GenerateAccessTokenAnswer is IAM's generateAccessToken answer, which this minter and the group
-// reader both read.
+// GenerateAccessTokenAnswer is IAM's generateAccessToken answer, which this minter and the person
+// pods' cluster reader (podperson) both read.
 type GenerateAccessTokenAnswer struct {
 	AccessToken string `json:"accessToken"`
 	// ExpireTime is RFC 3339, as Google's generateAccessToken answers it.

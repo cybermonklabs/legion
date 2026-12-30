@@ -101,10 +101,11 @@ type GrantSource interface {
 	// instead (requests.HandedValues.Read, Server.HandOff), which is the in-process memory of
 	// this pod and no part of this interface.
 	AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error)
-	// PolicyVersion is the version of the policy the broker holds now. The values a pod holds
-	// are the ones a read made under one version, and a version that has moved since is what
-	// says they must be read again: the broker's periodic reload reaches this and reaches no
-	// value a pod already holds any other way.
+	// PolicyVersion is the version of the policy and the group members the broker holds now. The
+	// values a pod holds are the ones a read made under one version, and a version that has moved
+	// since is what says they must be read again: the broker's policy reload, a write of the group
+	// members and the members going stale reach this, and reach no value a pod already holds any
+	// other way.
 	PolicyVersion() string
 	// AirlockAccessPlaceholder is the placeholder that stands for one access token the proxy
 	// exchanged a grant's federated token for (azure.go): minted on the first exchange of that

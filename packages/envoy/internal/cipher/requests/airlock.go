@@ -757,7 +757,8 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // which reads the head for share and compares it with that set before it writes: a process behind
 // the committed head takes its one catch-up load and checks the connection again under the set
 // that publishes (fenced), and still behind refuses policy.ErrPolicyStale, ending nothing. A
-// connection that ends nothing reads no head: a cache hit's admission costs what it did.
+// connection that ends nothing reads no policy head: a cache hit's admission costs one query more
+// than it did, of the group members' one-row head, which fenced reads before every operation.
 func (m *Machine) AirlockConnection(ctx context.Context, presented string) (AirlockConnection, error) {
 	if word, tail := placeholder.MintedFromProxyPassword(presented); word != "" {
 		return m.mintedConnection(ctx, m.mintedKind(word), presented, tail)

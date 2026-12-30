@@ -150,7 +150,8 @@ type Config struct {
 	// BROKER_API_ACCOUNTS: the accounts that call the broker's named-caller routes — the approval
 	// routes Dispatch's server calls on a person's behalf, the introspection route a resource server
 	// reads one of the broker's access tokens back through, the grant-log route a quarterly access
-	// review reads the broker's audit trail through, and the GitHub App operations route —
+	// review reads the broker's audit trail through, the GitHub App operations route, and the group
+	// members route a sync tells the broker every group's members through —
 	// whitespace-separated <caller>=<account> entries.
 	// An account is a Kubernetes service account, written as the subject a projected token carries
 	// and, where the entry names the issuers its token is taken from, =<issuer name>[,<issuer
@@ -177,18 +178,20 @@ type Config struct {
 	// token is. A project's default Google accounts and Google-managed service agents are refused here
 	// as they are in BROKER_VM_SERVICES, since a token from one proves nothing about which machine is
 	// asking. The caller's name decides what the account may do, and the broker knows five: dispatch
-	// reaches every one of those routes but the grant log, the ten Dispatch's server relays a
-	// person's decisions and reads through as well as introspection and every App operation;
+	// reaches every one of those routes but the grant log and the group members route, the ten
+	// Dispatch's server relays a person's decisions and reads through as well as introspection and
+	// every App operation;
 	// listener reaches introspection alone, since the Envoy listener reads a token back and relays
 	// no decision; access-review reaches GET /v1/grant-log alone, which answers every audit row of a
 	// closed period, so whoever runs the quarterly review reads the whole trail and can decide
-	// nothing, release no secret value and write no row; and legion-daemond, the Legion daemons'
+	// nothing, release no secret value and write no row; legion-daemond, the Legion daemons'
 	// service, reaches the App operations that read the App and its installations alone
-	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App). Dispatch's server is deliberately not
-	// given the grant log: it already holds approval authority over every person's secrets, and the
-	// review is a reader, so the two stay
-	// separate names and separate accounts. A name the broker does not know refuses the boot naming
-	// it and the names it knows, so a typo never quietly produces a caller that reaches nothing, and
+	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App); and group-sync, the sync that tells the
+	// broker every group's members, reaches PUT /v1/groups alone. Dispatch's server is deliberately
+	// not given the grant log: it already holds approval authority over every person's secrets, and
+	// the review is a reader, so the two stay separate names and separate accounts. A name the
+	// broker does not know refuses the boot naming it and the names it knows, so a typo never
+	// quietly produces a caller that reaches nothing, and
 	// a new caller is a deliberate edit to the broker's own table (api.AccountFor). A listed caller
 	// reaching a route its name does not carry is 403 ACCOUNT_LACKS_POWER, which is a different fact
 	// from an account that is not listed at all (403 ACCOUNT_NOT_LISTED). A namespace's default
@@ -931,7 +934,7 @@ type Config struct {
 	// its email: a user-managed account on which the broker's own credential holds
 	// roles/iam.serviceAccountTokenCreator, whose cluster rights are create of tokenreviews and
 	// get of pods in the roster namespaces alone. The broker mints its access token at IAM's
-	// generateAccessToken, as it mints the directory reader's.
+	// generateAccessToken, as it mints a google-service-account secret's token.
 	PersonPodAccount string
 	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
 	// (BROKER_PERSON_CONTAINERS) and whose people a person's pod acts for

@@ -934,11 +934,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Group members
 
-- The secrets broker reads no identity provider: a caller with the `group-sync` power tells it every group's members at once, at `PUT /v1/groups`, and it keeps that set in its database (`internal/cipher/groups`).
+- The secrets broker reads no identity provider: the caller `group-sync`, whose one power is `setsGroups`, tells it every group's members at once, at `PUT /v1/groups`, and it keeps that set in its database (`internal/cipher/groups`).
   A set read no later than the one it holds is refused, so no write takes the broker back to an older read.
   A group the set leaves out, or a set more than 15 minutes old, admits nobody, so a stopped sync stops admission by group instead of freezing it.
 
-- Each fenced operation of the request machine, the airlock's among them, first brings its process to the database's revision of the set, and the airlock proxy's values are keyed by that revision, so a removed member is refused at the next call on every process, a credential a grant already holds included.
+- Each fenced operation of the request machine, the airlock's connection read among them, first brings its process to the database's revision of the set, and the airlock proxy's values are keyed by the group members' version, which names that revision and whether the set is fresh, so a removed member is refused at the next call on every process, a credential a grant already holds included.
+  So a proxied call served from values the proxy holds still runs one query of the set's one-row head.
   Every other reader follows the set's notification and reloads the set when its listener connects.
 
 ## Token facts
