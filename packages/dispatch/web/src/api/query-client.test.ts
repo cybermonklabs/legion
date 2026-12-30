@@ -1123,6 +1123,14 @@ test("the sign-in check's EVENT_HEAD_UNAVAILABLE is asked again without limit, e
   expect(queryRetryDelay(4, readFailed)).toBe(500);
 });
 
+test("a history read the session did not answer is not asked again, since each ask waited out the session; another 409 is", () => {
+  const noAnswer = new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER", error: "no answer" });
+  const other = new ApiError(409, { code: "AGENT_NO_ANSWER", error: "no answer" });
+  expect(isRetryableQueryError(noAnswer)).toBe(false);
+  expect(queryRetry(0, noAnswer)).toBe(false);
+  expect(queryRetry(0, other)).toBe(true);
+});
+
 const commentsRead = ["comments", "CORE-1"];
 
 async function failedThenWritten(): Promise<DispatchQueryClient> {

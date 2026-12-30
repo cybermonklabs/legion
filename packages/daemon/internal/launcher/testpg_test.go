@@ -790,9 +790,10 @@ func TestTheTestDatabaseScriptStartsTheServerAgainOnlyWhenPgCtlSaysSetsidRefused
 func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		blocked bool
-	}{{"records_timing", false}, {"cannot_write_timing", true}} {
+		name     string
+		blocked  bool
+		refusals int
+	}{{"records_timing", false, 1}, {"cannot_write_timing", true, 0}} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newScriptPGFixture(t)
 			outputs := t.TempDir()
@@ -802,16 +803,22 @@ func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			out, code := r.run(t, false, "start-locked", "TEST_UNDECLARED_OUTPUTS_DIR="+outputs, "PROBE_FAILURES=1")
+			out, code := r.run(t, false, "start-locked", "TEST_UNDECLARED_OUTPUTS_DIR="+outputs, "PROBE_FAILURES=1",
+				fmt.Sprintf("START_FAILURES=%d", tc.refusals), "START_DIAGNOSTIC="+scriptPGCtl)
 			if code != 0 {
 				t.Errorf("start-locked exit %d:\n%s", code, out)
 			}
-			r.attempts(t, "start", 1)
+			attempts := tc.refusals + 1
+			r.attempts(t, "start", attempts)
 			pids, err := os.ReadFile(filepath.Join(r.dir, "start.pids"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			pid, err := strconv.Atoi(strings.TrimSpace(string(pids)))
+			starts := strings.Fields(string(pids))
+			if len(starts) != attempts || (tc.refusals > 0 && starts[0] == starts[len(starts)-1]) {
+				t.Fatalf("pg_ctl recorded PIDs %v, want %d distinct attempts", starts, attempts)
+			}
+			pid, err := strconv.Atoi(starts[len(starts)-1])
 			if err != nil {
 				t.Fatalf("the PID pg_ctl recorded, %q: %v", pids, err)
 			}

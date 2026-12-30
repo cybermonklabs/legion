@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
@@ -12,6 +12,7 @@ const address = z.object({
   session_id: z.string().min(1),
   message_id: z.string().min(1),
   attempt: z.number().int().positive(),
+  host_records: z.literal(true).optional(),
 });
 const markedReceipt = address.extend({
   command_outcome: z.enum(["not_sent", "refused"]).optional(),
@@ -53,6 +54,10 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
   return receipts;
 }
 
+export function startedReceipt(address: CommandAddress, kind: "shell" | "slash"): CommandReceipt {
+  return { ...address, state: kind === "shell" ? "shell-launching" : "spent", host_records: true };
+}
+
 const lateReceipt = markedReceipt.extend({
   state: z.enum(["refuse", "spent", "answered", "shell-too-late"]),
 });
@@ -61,15 +66,6 @@ function lateReceiptFile(env: NodeJS.ProcessEnv, address: CommandAddress): strin
   const key = handledAttemptKey(address.message_id, address.attempt);
   const name = createHash("sha256").update(key).digest("hex");
   return join(sessionDirectory(env, address.session_id), "late-command-receipts", name);
-}
-
-export function recordLateCommandReceipt(
-  env: NodeJS.ProcessEnv,
-  mark: z.infer<typeof lateReceipt>
-): void {
-  const file = lateReceiptFile(env, mark);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  writeAtomically(file, `${JSON.stringify(mark)}\n`);
 }
 
 export function readLateCommandReceipt(env: NodeJS.ProcessEnv, want: CommandAddress) {
