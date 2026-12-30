@@ -9,12 +9,13 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
+import { jetstreamManager } from "@nats-io/jetstream";
 import { asSetup, premise, reached } from "./host-records-codex-code-mode";
 import { CodexHost, type CodexPack, marker } from "./host-records-codex-host";
 import {
@@ -85,6 +86,19 @@ async function quiet(host: CodexHost): Promise<void> {
   await asSetup(host.idle());
   await Bun.sleep(2 * QUEUE_LOOK_MS);
   await asSetup(host.idle());
+}
+
+/**
+ * Finishes a step of the run that can refuse. Where the product has failed by then, the row ends in the product's
+ * sentence and not in the refusal.
+ */
+async function judgedFirst<T>(judge: () => void, step: Promise<T>): Promise<T> {
+  try {
+    return await step;
+  } catch (error) {
+    judge();
+    throw error;
+  }
 }
 
 const requireOrdinaryLayout = (): void =>
@@ -557,18 +571,23 @@ export async function codexWorkerPluginRestart(
       () => inQueue(cardWords) === 0,
       SHOWN_MS
     );
-    await quiet(worker);
+    const judge = (): void => {
+      const copies = copiesOf(linesOf(worker, cardWords));
+      assert(
+        copies > 0,
+        "A Legion worker's card that waited in Codex's own queue over a kill was lost: no conversation shows it after the resume"
+      );
+      assert.equal(
+        copies,
+        1,
+        `A Legion worker's card that waited in Codex's own queue over a kill showed ${copies} times after the resume`
+      );
+    };
+    look("after-the-wait");
+    judge();
+    await judgedFirst(judge, quiet(worker));
     const settled = look("after-the-quiet-time");
-    await worker.capture("after-the-quiet-time");
-    assert(
-      settled.card.copies > 0,
-      "A Legion worker's card that waited in Codex's own queue over a kill was lost: no conversation shows it after the resume"
-    );
-    assert.equal(
-      settled.card.copies,
-      1,
-      `A Legion worker's card that waited in Codex's own queue over a kill showed ${settled.card.copies} times after the resume`
-    );
+    judge();
     assert(
       !settled.queue.includes("card"),
       "A Legion worker's card showed after the resume, and one more copy of it still waits in Codex's own queue"
@@ -587,6 +606,7 @@ export async function codexWorkerPluginRestart(
       relay.answered(thread, cardWords, since),
       "The resumed worker showed the card and settled no copy of it"
     );
+    await worker.capture("after-the-quiet-time");
     hasFailed = false;
   } finally {
     model.release(heldTurn);
@@ -625,12 +645,19 @@ async function isRegistered(
   ended: string | undefined,
   ms: number
 ): Promise<boolean> {
-  try {
-    await newRegistration(rig.listener, session, ended, `the registration of ${session}`, ms);
-    return true;
-  } catch (error) {
-    if (!(error instanceof DeadlineError)) throw error;
-    return false;
+  const end = Date.now() + ms;
+  for (;;) {
+    try {
+      const left = Math.max(1, end - Date.now());
+      await newRegistration(rig.listener, session, ended, `the registration of ${session}`, left);
+      return true;
+    } catch (error) {
+      if (error instanceof DeadlineError) return false;
+      // One poll has 3 seconds. A slow answer says nothing yet about the registration.
+      if (!(error instanceof Error && error.name === "TimeoutError"))
+        return asSetup(Promise.reject(error));
+      if (Date.now() >= end) return false;
+    }
   }
 }
 
@@ -798,41 +825,42 @@ export async function codexSourceEventUnderAnotherEnvelope(
   await asSetup(host.installPlugin(install.head, "upgrade"));
   await asSetup(host.resume());
 
-  const again: Again[] = [];
-  for (const event of earlier) {
-    const { eventId, delivery, since } = await asSetup(send(event));
-    const repeat = { session: host.id, words: event.words, delivery, since };
-    await settledOrShown(scenarios, host, repeat, 1);
-    note("came-in-another-envelope", { event, eventId, lines: linesOf(host, event.words) });
-    again.push(repeat);
-  }
-  const fresh = topics.map((each) => followedEvent(each, "new-after-the-upgrade"));
-  for (const event of fresh) {
-    const { eventId } = await asSetup(send(event));
-    await waitFor("the new event to show", () => linesOf(host, event.words).length > 0, SHOWN_MS);
-    note("new-event", { event, eventId, lines: linesOf(host, event.words) });
-  }
-  await quiet(host);
-  const waiting: string[] = [];
-  for (const { source, words } of [...earlier, ...fresh])
-    if ((await quietQueue(host, words)).waits) waiting.push(source);
   const counted = (events: readonly FollowedEvent[]) =>
     events.map(({ source, words }) => ({ source, copies: copiesOf(linesOf(host, words)) }));
   const say = (counts: ReturnType<typeof counted>): string =>
     counts.map(({ source, copies }) => `${source} ${copies} times`).join(", ");
-  const seen = { earlier: counted(earlier), fresh: counted(fresh) };
-  note("after-the-quiet-time", { ...seen, waiting });
-  await host.capture("after-the-upgrade");
-  assert(
-    seen.earlier.every(({ copies }) => copies === 1),
-    `An event that today's release had shown came in another envelope after the upgrade and showed again: ${say(seen.earlier)}`
-  );
-  assert(
-    seen.fresh.every(({ copies }) => copies === 1),
-    `A new event on a followed topic did not show once after the upgrade: ${say(seen.fresh)}`
-  );
+  const judge = (): void => {
+    const counts = counted(earlier);
+    assert(
+      counts.every(({ copies }) => copies === 1),
+      `An event that today's release had shown came in another envelope after the upgrade and showed again: ${say(counts)}`
+    );
+  };
+  /** The sources of those events of which Codex's own queue still holds a copy after the quiet time. */
+  const stillWaiting = async (
+    events: readonly FollowedEvent[],
+    check: () => void
+  ): Promise<readonly string[]> => {
+    const waiting: string[] = [];
+    for (const { source, words } of events)
+      if ((await judgedFirst(check, quietQueue(host, words))).waits) waiting.push(source);
+    return waiting;
+  };
+
+  const again: Again[] = [];
+  for (const event of earlier) {
+    const { eventId, delivery, since } = await judgedFirst(judge, asSetup(send(event)));
+    const repeat = { session: host.id, words: event.words, delivery, since };
+    await judgedFirst(judge, settledOrShown(scenarios, host, repeat, 1));
+    note("came-in-another-envelope", { event, eventId, lines: linesOf(host, event.words) });
+    again.push(repeat);
+  }
+  judge();
+  const earlierLeft = await stillWaiting(earlier, judge);
+  note("after-the-quiet-time", { earlier: counted(earlier), waiting: earlierLeft });
+  judge();
   assert.deepEqual(
-    waiting,
+    earlierLeft,
     [],
     "A further copy of an event still waits in Codex's own queue after the upgrade"
   );
@@ -841,6 +869,35 @@ export async function codexSourceEventUnderAnotherEnvelope(
       relay.answered(session, words, since),
       "The upgraded session settled no copy of an event that came in another envelope"
     );
+
+  const fresh = topics.map((each) => followedEvent(each, "new-after-the-upgrade"));
+  for (const event of fresh) {
+    const { eventId } = await asSetup(send(event));
+    await waitFor("the new event to show", () => linesOf(host, event.words).length > 0, SHOWN_MS);
+    note("new-event", { event, eventId, lines: linesOf(host, event.words) });
+  }
+  const judgeAll = (): void => {
+    judge();
+    const counts = counted(fresh);
+    assert(
+      counts.every(({ copies }) => copies === 1),
+      `A new event on a followed topic did not show once after the upgrade: ${say(counts)}`
+    );
+  };
+  judgeAll();
+  const freshLeft = await stillWaiting(fresh, judgeAll);
+  note("after-the-new-events", {
+    earlier: counted(earlier),
+    fresh: counted(fresh),
+    waiting: freshLeft,
+  });
+  judgeAll();
+  assert.deepEqual(
+    freshLeft,
+    [],
+    "A further copy of a new event still waits in Codex's own queue after the upgrade"
+  );
+  await host.capture("after-the-upgrade");
 }
 
 /** What Codex's log holds of the plugin's own words that contain `needle`. */
@@ -864,9 +921,99 @@ function logsWith(
   }
 }
 
+const STREAM = "ENVOY_NOTIFICATIONS";
+const STREAM_MS = 60_000;
+
+/** The stream's consumers that read the session's own mail, as the server lists them now. */
+async function mailConsumers(
+  { relay }: CodexScenarios,
+  session: string
+): Promise<readonly Json[]> {
+  const { consumers } = await jetstreamManager(relay.connection);
+  const found: Json[] = [];
+  for await (const { name, created, config, paused, num_ack_pending } of consumers.list(STREAM)) {
+    const subjects = config.filter_subjects ?? [config.filter_subject];
+    if (config.ack_policy !== "none" && subjects.includes(`notifications.agent.${session}`))
+      found.push({ name, created, paused: paused === true, unanswered: num_ack_pending });
+  }
+  return found.sort((one, other) => one.name.localeCompare(other.name));
+}
+
+interface MailHold {
+  /** Refuses unless the consumers that the row paused are still there, and still paused. */
+  readonly stands: (when: string) => Promise<void>;
+  readonly letGo: () => Promise<void>;
+}
+
+/**
+ * Holds the session's mail in the stream at a moment when the session owes no answer. The listener can make a consumer
+ * that is owed one again at the next start, and the new one is not paused.
+ */
+async function holdMail(scenarios: CodexScenarios, session: string): Promise<MailHold> {
+  await until(
+    "the session to owe the stream no answer",
+    async () => {
+      const found = await mailConsumers(scenarios, session);
+      return found.length > 0 && found.every(({ unanswered }) => unanswered === 0)
+        ? true
+        : undefined;
+    },
+    STREAM_MS
+  );
+  const letGo = await scenarios.relay.holdMail(session);
+  const before = await mailConsumers(scenarios, session);
+  premise(
+    before.length > 0 && before.every(({ paused, unanswered }) => paused && unanswered === 0),
+    `The stream does not hold the session's mail: ${JSON.stringify(before)}`
+  );
+  const named = (consumers: readonly Json[]): string =>
+    JSON.stringify(consumers.map(({ name, created }) => [name, created]));
+  return {
+    letGo,
+    stands: async (when) => {
+      const now = await asSetup(mailConsumers(scenarios, session));
+      premise(
+        named(now) === named(before) && now.every(({ paused }) => paused),
+        `The hold of the session's mail did not last until ${when}: ${JSON.stringify({ before, now })}`
+      );
+    },
+  };
+}
+
+/** Gives the session the message that the stream holds, as the stream would: with its own subject, place and time. */
+async function giveHeld(
+  { relay }: CodexScenarios,
+  session: string,
+  words: string,
+  ordinary: Json
+): Promise<Json> {
+  const subject = `notifications.agent.${session}`;
+  const { streams } = await jetstreamManager(relay.connection);
+  const stored = await until(
+    "Envoy to store the person's message",
+    async () => {
+      const last = await streams.getMessage(STREAM, { last_by_subj: subject });
+      return last?.string().includes(words) ? last : undefined;
+    },
+    STREAM_MS
+  );
+  const streamId: unknown = [ordinary.headers["Envoy-Stream-Id"]].flat()[0];
+  premise(
+    typeof streamId === "string" && streamId !== "",
+    "An ordinary delivery does not name its stream"
+  );
+  return relay.deliverDirectly(session, stored.string(), {
+    subject,
+    streamId,
+    streamSeq: stored.seq,
+    storedAt: stored.time.toISOString(),
+  });
+}
+
 /**
  * Today's release queues a person's message, and its plugin dies before it sees the line. The new build cannot read
  * the queue history of that message at its first start. The history can be read again when the message comes again.
+ * The stream holds its own copy of the message from before it was sent until the history is back.
  */
 export async function codexQueueHistoryUnreadableOnce(
   scenarios: CodexScenarios,
@@ -879,92 +1026,106 @@ export async function codexQueueHistoryUnreadableOnce(
   const note = (step: string, value: Json): void =>
     record(join(host.dir, "queue-history.jsonl"), { at: Date.now(), step, ...value });
   await asSetup(host.start(base));
+  const ordinary = await asSetup(scenarios.send(host, marker("ordinary-before-the-hold")));
+  await asSetup(scenarios.shown(host, ordinary.words));
+  await asSetup(relay.done(ordinary.delivery));
   await asSetup(host.idle());
 
-  const words = marker("queued-by-todays-release");
-  const runs = host.queues.runs.length;
-  host.queues.freezeNext = 1;
-  const sent = await asSetup(scenarios.send(host, words, "person"));
-  const run = await asSetup(host.queues.next(words, 1, runs));
-  premise(run.frozen, "The row did not stop `codex queue` at its start");
-  const plugins = host.pluginProcesses();
-  premise(plugins.length > 0, "No plugin of today's release runs");
-  // Only the plugin stands still from here. Codex takes the message from its queue and shows it without the plugin.
-  for (const { pid } of plugins) await asSetup(freeze(pid));
-  signal(run.pid, "SIGCONT");
-  await asSetup(host.queues.ended(run));
-  await reached(
-    "Codex to show the queued message by itself",
-    () => (linesOf(host, words).length > 0 ? true : undefined),
-    SHOWN_MS
-  );
-  await asSetup(host.idle());
-
-  const digest = createHash("sha256").update(run.message).digest("hex");
-  const file = join(
-    host.stateDir,
-    "codex-inbox",
-    encodeURIComponent(host.thread),
-    "sent",
-    `${digest}.json`
-  );
-  const turns = join(host.stateDir, "turns", encodeURIComponent(host.id));
-  const takeMarker = join(`${turns}.taken`, `${encodeURIComponent(sent.id)}.taken`);
-  const history = present(file);
-  const state = JSON.parse(present(`${turns}.json`) || "{}") as Json;
-  const shownByBase = linesOf(host, words);
-  note("queued-and-shown-by-todays-release", {
-    id: sent.id,
-    file,
-    history,
-    handled: state.handled ?? null,
-    hasTakeMarker: existsSync(takeMarker),
-    lines: shownByBase,
-    answers: relay.answers(sent.delivery).map(({ data }) => data),
-  });
-  premise(
-    copiesOf(shownByBase) === 1 && shownByBase[0]?.route === "user",
-    "Today's release did not show the message once from Codex's own queue"
-  );
-  premise(
-    history !== "" &&
-      (JSON.parse(history).sent as Json[]).some(
-        ({ take, dispatchMessageId }) => (take?.messageId ?? dispatchMessageId) === sent.id
-      ),
-    "Today's release wrote no queue history that names the message"
-  );
-  premise(
-    (state.handled as string[] | undefined)?.includes(`${sent.id}#1`),
-    "Today's release did not note that it accepted the message"
-  );
-  premise(
-    !existsSync(takeMarker),
-    "The older plugin saw the line before it stopped, so the new build can know it without the history"
-  );
-  premise(
-    !relay.answers(sent.delivery).some(({ data }) => data === "done"),
-    "Today's release already settled the message"
-  );
-  await host.capture("todays-release");
-
-  const killed = await asSetup(registeredProcess(host.rig.listener, host.id));
-  const releaseMail = await asSetup(relay.holdMail(host.id));
+  const hold = await asSetup(holdMail(scenarios, host.id));
   let isHeld = true;
   let hasFailed = true;
   const release = async (): Promise<void> => {
     if (!isHeld) return;
     isHeld = false;
-    await releaseMail();
+    await hold.letGo();
   };
   try {
+    const words = marker("queued-by-todays-release");
+    const runs = host.queues.runs.length;
+    host.queues.freezeNext = 1;
+    const id = String((await asSetup(relay.person(host.id, words))).id);
+    const delivery = await asSetup(giveHeld(scenarios, host.id, words, ordinary.delivery));
+    const run = await asSetup(host.queues.next(words, 1, runs));
+    premise(run.frozen, "The row did not stop `codex queue` at its start");
+    const plugins = host.pluginProcesses();
+    premise(plugins.length > 0, "No plugin of today's release runs");
+    // Only the plugin stands still from here. Codex takes the message from its queue and shows it without the plugin.
+    for (const { pid } of plugins) await asSetup(freeze(pid));
+    signal(run.pid, "SIGCONT");
+    await asSetup(host.queues.ended(run));
+    await reached(
+      "Codex to show the queued message by itself",
+      () => (linesOf(host, words).length > 0 ? true : undefined),
+      SHOWN_MS
+    );
+    await asSetup(host.idle());
+
+    const digest = createHash("sha256").update(run.message).digest("hex");
+    const file = join(
+      host.stateDir,
+      "codex-inbox",
+      encodeURIComponent(host.thread),
+      "sent",
+      `${digest}.json`
+    );
+    const turns = join(host.stateDir, "turns", encodeURIComponent(host.id));
+    const takeMarker = join(`${turns}.taken`, `${encodeURIComponent(id)}.taken`);
+    const history = present(file);
+    const state = JSON.parse(present(`${turns}.json`) || "{}") as Json;
+    const shownByBase = linesOf(host, words);
+    note("queued-and-shown-by-todays-release", {
+      id,
+      file,
+      history,
+      handled: state.handled ?? null,
+      hasTakeMarker: existsSync(takeMarker),
+      lines: shownByBase,
+      answers: relay.answers(delivery).map(({ data }) => data),
+    });
+    premise(
+      copiesOf(shownByBase) === 1 && shownByBase[0]?.route === "user",
+      "Today's release did not show the message once from Codex's own queue"
+    );
+    premise(
+      history !== "" &&
+        (JSON.parse(history).sent as Json[]).some(
+          ({ take, dispatchMessageId }) => (take?.messageId ?? dispatchMessageId) === id
+        ),
+      "Today's release wrote no queue history that names the message"
+    );
+    premise(
+      (state.handled as string[] | undefined)?.includes(`${id}#1`),
+      "Today's release did not note that it accepted the message"
+    );
+    premise(
+      !existsSync(takeMarker),
+      "The older plugin saw the line before it stopped, so the new build can know it without the history"
+    );
+    premise(
+      !relay.answers(delivery).some(({ data }) => data === "done"),
+      "Today's release already settled the message"
+    );
+    await host.capture("todays-release");
+
+    const killed = await asSetup(registeredProcess(host.rig.listener, host.id));
     await asSetup(host.kill());
     const since = relay.deliveries.length;
     const unreadable = () => ["EISDIR", digest].flatMap((needle) => logsWith(host, needle));
-    const earlier = new Set(unreadable().map(({ id }) => id));
-    const refusals = () => unreadable().filter(({ id }) => !earlier.has(id));
-    writeFileSync(join(host.dir, "kept-queue-history.json"), history, { mode: 0o600 });
+    const earlier = new Set(unreadable().map(({ id: row }) => row));
+    const refusals = () => unreadable().filter(({ id: row }) => !earlier.has(row));
+    /** The stream's copy waits, and the row sends none, so any copy here means that the hold did not work. */
+    const requireNoCopyYet = (): void =>
+      premise(
+        !relay.deliveries.slice(since).some((frame) => frame.data.includes(words)),
+        "The message came again while its queue history could not be read"
+      );
+    // A link to a directory is read as a directory. One rename puts the history back, so nothing reads half of it.
+    const back = join(host.codexHome, "kept-queue-history.json");
+    const directory = join(host.codexHome, "no-queue-history");
+    writeFileSync(back, history, { mode: 0o600 });
+    mkdirSync(directory, { mode: 0o700 });
     rmSync(file);
-    mkdirSync(file, { mode: 0o700 });
+    symlinkSync(directory, file);
     await asSetup(host.installPlugin(install.head, "upgrade"));
     await asSetup(host.resume(false));
     await reached(
@@ -975,39 +1136,38 @@ export async function codexQueueHistoryUnreadableOnce(
     // A build that goes on without the file ends its takeover before it registers. Another one may wait for the file.
     const isUpWithoutIt = await isRegistered(host, host.id, killed, COPIES_MS);
     note("the-first-start-could-not-read-it", { isUpWithoutIt, refusals: refusals() });
-    premise(
-      !relay.deliveries.slice(since).some((frame) => frame.data.includes(words)),
-      "The message came again while its queue history could not be read"
-    );
-    premise(copiesOf(linesOf(host, words)) === 1, "The message showed again before it came again");
+    requireNoCopyYet();
+    const judge = (): void => {
+      const copies = copiesOf(linesOf(host, words));
+      assert.equal(
+        copies,
+        1,
+        `A person's message that today's release had queued and shown showed ${copies} times, because its queue history could not be read at the first start of the new build`
+      );
+    };
+    // No copy came, so a second showing by now is the product's own.
+    judge();
+    await hold.stands("the new build had started");
     await host.capture("history-unreadable");
 
-    rmdirSync(file);
-    writeFileSync(file, history, { mode: 0o600 });
+    renameSync(back, file);
+    note("the-history-is-back", { isTheSame: present(file) === history });
     assert(
       isUpWithoutIt || (await isRegistered(host, host.id, killed, SHOWN_MS)),
       "The upgraded session did not register once its queue history could be read again"
     );
+    await hold.stands("the history was back");
+    requireNoCopyYet();
     await asSetup(release());
-    const repeat = { session: host.id, words, delivery: sent.delivery, since };
-    const first = await comesAgain(scenarios, repeat);
-    await settledOrShown(scenarios, host, repeat, 1);
-    const { waits } = await quietQueue(host, words);
-    const afterFirst = copiesOf(linesOf(host, words));
-    const { message } = await asSetup(relay.messageThread(sent.id));
-    note("came-again-in-the-first-start", {
-      ...first,
-      copies: afterFirst,
-      lines: linesOf(host, words),
-      waits,
-      dispatch: message?.deliveries ?? null,
-    });
-    await host.capture("came-again");
-    assert.equal(
-      afterFirst,
-      1,
-      `A person's message that today's release had queued and shown showed ${afterFirst} times, because its queue history could not be read at the first start of the new build`
-    );
+
+    const repeat = { session: host.id, words, delivery, since };
+    const first = await judgedFirst(judge, comesAgain(scenarios, repeat));
+    await judgedFirst(judge, settledOrShown(scenarios, host, repeat, 1));
+    note("came-again-in-the-first-start", { ...first, lines: linesOf(host, words) });
+    judge();
+    const { waits } = await judgedFirst(judge, quietQueue(host, words));
+    note("after-the-quiet-time", { waits, lines: linesOf(host, words) });
+    judge();
     assert(
       !waits,
       "A person's message that today's release had shown waits in Codex's own queue once more after the upgrade"
@@ -1016,26 +1176,29 @@ export async function codexQueueHistoryUnreadableOnce(
       relay.answered(host.id, words, since),
       "The upgraded session settled no copy of the message that today's release had shown"
     );
+    await host.capture("came-again");
+    const { message } = await asSetup(relay.messageThread(id));
+    note("dispatch", { deliveries: message?.deliveries ?? null });
 
     await asSetup(host.kill());
     const later = relay.deliveries.length;
-    await asSetup(host.resume());
-    await asSetup(relay.redeliver(sent.delivery));
-    const last = { session: host.id, words, delivery: sent.delivery, since: later };
-    await comesAgain(scenarios, last);
-    await settledOrShown(scenarios, host, last, 1);
-    const afterwards = await quietQueue(host, words);
-    const afterRestart = copiesOf(linesOf(host, words));
-    note("came-again-after-a-restart", {
-      ...afterwards,
-      copies: afterRestart,
-      lines: linesOf(host, words),
-    });
-    assert.equal(
-      afterRestart,
-      1,
-      `A person's message that today's release had shown showed ${afterRestart} times after a later restart`
-    );
+    const judgeLater = (): void => {
+      const copies = copiesOf(linesOf(host, words));
+      assert.equal(
+        copies,
+        1,
+        `A person's message that today's release had shown showed ${copies} times after a later restart`
+      );
+    };
+    await judgedFirst(judgeLater, asSetup(host.resume()));
+    await judgedFirst(judgeLater, asSetup(relay.redeliver(delivery)));
+    const last = { session: host.id, words, delivery, since: later };
+    await judgedFirst(judgeLater, comesAgain(scenarios, last));
+    await judgedFirst(judgeLater, settledOrShown(scenarios, host, last, 1));
+    judgeLater();
+    const afterwards = await judgedFirst(judgeLater, quietQueue(host, words));
+    note("came-again-after-a-restart", { ...afterwards, lines: linesOf(host, words) });
+    judgeLater();
     assert(
       !afterwards.waits,
       "A person's message that today's release had shown waits in Codex's own queue once more after a later restart"
@@ -1043,10 +1206,13 @@ export async function codexQueueHistoryUnreadableOnce(
     const next = marker("person-after-the-upgrade");
     await asSetup(scenarios.send(host, next, "person"));
     await waitFor("the next person's message", () => linesOf(host, next).length > 0, SHOWN_MS);
-    await quietQueue(host, next);
-    const nextCopies = copiesOf(linesOf(host, next));
-    note("next-person", { copies: nextCopies, lines: linesOf(host, next) });
-    assert.equal(nextCopies, 1, `A new person's message showed ${nextCopies} times after the upgrade`);
+    const judgeNext = (): void => {
+      const copies = copiesOf(linesOf(host, next));
+      assert.equal(copies, 1, `A new person's message showed ${copies} times after the upgrade`);
+    };
+    await judgedFirst(judgeNext, quietQueue(host, next));
+    note("next-person", { lines: linesOf(host, next) });
+    judgeNext();
     hasFailed = false;
   } finally {
     try {
@@ -1061,19 +1227,83 @@ export async function codexQueueHistoryUnreadableOnce(
 /** A plugin looks at both files four times a second, and registers with its next heartbeat. */
 const MOVE_MS = 60_000;
 
+/** One run of the plugin's prompt hook: what Codex gave it, and what it said on its error output. */
+interface PromptHookRun {
+  readonly session: string;
+  readonly prompt: string;
+  readonly said: string;
+}
+
+/**
+ * Copies what each run of the plugin's prompt hook reads and says. Codex drops the words of a hook that ends well, and
+ * this one always does. The hook's bundle stays as it is, and it keeps its process, its input and its outputs.
+ */
+async function hearPromptHook(
+  host: CodexHost,
+  { version }: CodexPack
+): Promise<() => readonly PromptHookRun[]> {
+  const root = join(host.codexHome, "plugins", "cache", host.market, "codex-envoy", version);
+  const file = join(root, "hooks", "hooks.json");
+  const declared = JSON.parse(readFileSync(file, "utf8")) as Json;
+  const commands = (declared.hooks.UserPromptSubmit as Json[]).flatMap(
+    ({ hooks }) => hooks as Json[]
+  );
+  const original = String(commands[0]?.command);
+  const variable = /^bun [^;|&<>]*"\$\{(PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT)\}\/dist\/[\w-]+\.js"[\w -]*$/.exec(
+    original
+  )?.[1];
+  premise(
+    commands.length === 1 && variable !== undefined,
+    `The plugin's prompt hook is not the one command that the row can listen to: ${original}`
+  );
+  const heard = join(host.dir, "prompt-hook");
+  mkdirSync(heard, { recursive: true });
+  const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+  const listener = join(heard, "listen.sh");
+  writeFileSync(
+    listener,
+    [
+      "#!/usr/bin/env bash",
+      "set -u",
+      `export ${variable}=${quote(root)}`,
+      `heard=${quote(heard)}`,
+      `exec ${original} < <(exec tee "$heard/$$.input") 2> >(exec tee "$heard/$$.said" >&2)`,
+      "",
+    ].join("\n"),
+    { mode: 0o700 }
+  );
+  commands[0]!.command = `bash ${quote(listener)}`;
+  writeFileSync(file, JSON.stringify(declared, null, 2));
+  // Codex runs a plugin's hook only while the plugin's files are the ones that were approved.
+  await host["trustHooks"](version);
+  return () =>
+    readdirSync(heard)
+      .filter((name) => name.endsWith(".input"))
+      .map((name) => {
+        const input = JSON.parse(present(join(heard, name)) || "{}") as Json;
+        return {
+          session: String(input.session_id),
+          prompt: String(input.prompt),
+          said: present(join(heard, name.replace(/input$/, "said"))),
+        };
+      });
+}
+
 /**
  * A person goes from one conversation back to an earlier one with `/resume` and types. The prompt hook writes that the
  * process now runs the earlier session, and cannot write that the plugin must follow. The next prompt must finish the
  * move.
  */
 export async function codexResumeHookCut(scenarios: CodexScenarios, dir: string): Promise<void> {
-  const { relay, model, rig } = scenarios;
+  const { relay, model, rig, install } = scenarios;
   requireOrdinaryLayout();
   const host = scenarios.host(join(dir, "resume-hook-cut"));
   const note = (step: string, value: Json): void =>
     record(join(host.dir, "resume-hook-cut.jsonl"), { at: Date.now(), step, ...value });
   // The earlier thread must stay loaded: Codex then runs no SessionStart hook at the resume, only the prompt hook.
   unloadThreadsAfter(host, AFTER_THE_RUN_SECS);
+  await asSetup(host.installPlugin(install.head, "first"));
+  const heard = await asSetup(hearPromptHook(host, install.head));
   await asSetup(host.start());
   const back = host.id;
   const { engine } = engineOf(host);
@@ -1115,32 +1345,67 @@ export async function codexResumeHookCut(scenarios: CodexScenarios, dir: string)
   host.thread = back;
   // The hook removes this file before it writes the handoff, and that removal fails on a directory.
   mkdirSync(blocker, { mode: 0o700 });
+  const firstPrompt = marker("first-prompt-after-the-resume");
   try {
-    await asSetup(host.prompt(marker("first-prompt-after-the-resume")));
+    await asSetup(host.prompt(firstPrompt));
   } finally {
-    rmdirSync(blocker);
+    rmSync(blocker, { recursive: true, force: true });
   }
   await Bun.sleep(2_000);
   const cut = named();
+  const hook = heard().find(({ prompt }) => prompt.includes(firstPrompt));
   note("the-first-prompt-was-cut", {
     named: cut,
+    hook: hook ?? null,
     registered: {
       back: (await asSetup(registeredProcess(rig.listener, back))) ?? null,
       left: (await asSetup(registeredProcess(rig.listener, left))) ?? null,
     },
   });
   await host.capture("cut");
-  premise(cut.handoff === left, "The hook wrote its handoff, so nothing cut the move");
   premise(
-    cut.record === back || cut.record === left,
-    "The plugin's session record names neither of the two sessions"
+    hook?.session === back,
+    "The first prompt's hook did not run for the session that the person went back to"
+  );
+  premise(cut.handoff === left, "The hook wrote its handoff, so nothing cut the move");
+  // A hook that writes the handoff first fails here before its first write, so nothing cuts it. It needs its own cut.
+  premise(
+    cut.record === back,
+    `The first prompt's hook did not write its record before it ended, so nothing cut the move: the record names ${cut.record === left ? "the session left" : "neither session"}`
+  );
+  premise(
+    hook.said.includes("could not record that this Codex went back to the session"),
+    `The first prompt's hook does not say that it failed, so it may have found the record already written: "${hook.said.trim()}"`
   );
 
   await asSetup(host.prompt(marker("next-prompt")));
   const isMoved = await isRegistered(host, back, undefined, MOVE_MS);
+  note("after-the-next-prompt", { isMoved, named: named(), hooks: heard() });
+  assert(
+    isMoved,
+    "The session that a person went back to was not registered after the next prompt, because the first prompt's hook had ended between its two writes"
+  );
+
   const mail = marker("mail-for-the-session-gone-back-to");
   await asSetup(relay.publish(back, mail));
   await waitFor("the mail to show", () => linesOf(host, mail).length > 0, MOVE_MS);
+  const judge = (): void => {
+    const lines = linesOf(host, mail);
+    assert(lines.length > 0, "Mail for the session that a person went back to did not show there");
+    assert(
+      copiesOf(lines) === 1 && lines[0]?.thread === back,
+      `Mail for the session that a person went back to showed ${copiesOf(lines)} times, in ${lines.map(({ thread }) => (thread === back ? "that session" : "another conversation")).join(", ")}`
+    );
+  };
+  note("the-mail", { lines: linesOf(host, mail) });
+  judge();
+  const { waits } = await judgedFirst(judge, quietQueue(host, mail));
+  note("after-the-quiet-time", { lines: linesOf(host, mail), waits });
+  judge();
+  assert(
+    !waits,
+    "Mail for the session that a person went back to waits in Codex's own queue once more"
+  );
 
   const asked = `HOST-RECORDS-SIDE:${randomUUID()}`;
   // Dispatch may refuse a question to a session that no plugin serves any more. Nobody is asked then.
@@ -1159,35 +1424,13 @@ export async function codexResumeHookCut(scenarios: CodexScenarios, dir: string)
       }));
   if ("id" in question)
     await waitFor("the side question to reach the model", () => askedIn().length > 0, MOVE_MS);
-  const { waits } = await quietQueue(host, mail);
-  const lines = linesOf(host, mail);
   const questions = askedIn();
-  note("after-the-next-prompt", {
-    isMoved,
-    named: named(),
-    mail: lines,
-    waits,
-    question,
-    questions,
-  });
-  await host.capture("after-the-next-prompt");
-  assert(
-    isMoved,
-    "The session that a person went back to was not registered after the next prompt, because the first prompt's hook had ended between its two writes"
-  );
-  assert(lines.length > 0, "Mail for the session that a person went back to did not show there");
-  assert(
-    copiesOf(lines) === 1 && lines[0]?.thread === back,
-    `Mail for the session that a person went back to showed ${copiesOf(lines)} times, in ${lines.map(({ thread }) => (thread === back ? "that session" : "another conversation")).join(", ")}`
-  );
-  assert(
-    !waits,
-    "Mail for the session that a person went back to waits in Codex's own queue once more"
-  );
+  note("the-side-question", { question, questions });
   assert(
     !questions.some(({ holdsTheEarlier }) => holdsTheEarlier),
     "A side question to the session that the person left was asked in the conversation that the person went back to"
   );
+  await host.capture("after-the-next-prompt");
 }
 
 interface ClientFrame {
@@ -1439,31 +1682,33 @@ export async function codexWorkerKilledBeforeTheAdd(
     await asSetup(worker.ask(marker("worker-turn-after-the-kill")));
     await asSetup(worker.awaitRegistered(killed));
     const repeat = { session: thread, words, delivery, since };
-    const again = await comesAgain(scenarios, repeat);
+    /** While the row still waits for the message, only a double showing is already a failure. */
+    const judgeNotTwice = (): void => {
+      const copies = copiesOf(linesOf(worker, words));
+      assert(
+        copies <= 1,
+        `A person's message to a Legion worker showed ${copies} times after a kill before the add`
+      );
+    };
+    const judge = (): void => {
+      assert(
+        linesOf(worker, words).length > 0,
+        "A person's message to a Legion worker never came after a kill before the add"
+      );
+      judgeNotTwice();
+    };
+    const again = await judgedFirst(judgeNotTwice, comesAgain(scenarios, repeat));
     note("came-again", again);
-    await settledOrShown(scenarios, worker, repeat, 0);
+    await judgedFirst(judgeNotTwice, settledOrShown(scenarios, worker, repeat, 0));
     await waitFor("the message to show", () => linesOf(worker, words).length > 0, SHOWN_MS);
-    await quietQueue(worker, words);
-    const settled = look("after-the-quiet-time");
-    const dispatch = await asSetup(deliveredAs(id));
-    note("dispatch", dispatch);
-    await worker.capture("after-the-quiet-time");
+    look("after-the-wait");
+    judge();
+    const { waits } = await judgedFirst(judge, quietQueue(worker, words));
+    look("after-the-quiet-time");
+    judge();
     assert(
-      settled.lines.length > 0,
-      "A person's message to a Legion worker never came after a kill before the add"
-    );
-    assert.equal(
-      copiesOf(settled.lines),
-      1,
-      `A person's message to a Legion worker showed ${copiesOf(settled.lines)} times after a kill before the add`
-    );
-    assert(
-      settled.inQueue === 0,
+      !waits,
       "A person's message to a Legion worker showed after the kill, and one more copy of it still waits in Codex's own queue"
-    );
-    assert(
-      isDelivered(dispatch),
-      `The worker showed the person's message, and Dispatch does not hold it as delivered: ${JSON.stringify(dispatch)}`
     );
     await waitFor(
       "the worker to settle the message",
@@ -1474,6 +1719,13 @@ export async function codexWorkerKilledBeforeTheAdd(
       relay.answered(thread, words, since),
       "The worker showed the person's message after the kill and settled no copy of it"
     );
+    const dispatch = await asSetup(deliveredAs(id));
+    note("dispatch", dispatch);
+    assert(
+      isDelivered(dispatch),
+      `The worker showed the person's message, and Dispatch does not hold it as delivered: ${JSON.stringify(dispatch)}`
+    );
+    await worker.capture("after-the-quiet-time");
     hasFailed = false;
   } finally {
     gate?.close();
@@ -1565,8 +1817,27 @@ export async function codexPodQueueOfAThreadThatWent(
     "The pod's session did not go on in a new thread"
   );
   const repeat = { session, words, delivery, since };
-  const again = await comesAgain(scenarios, repeat);
-  await settledOrShown(scenarios, host, repeat, 0);
+  /** While the row still waits for the message, only a showing too many or in the wrong thread is already a failure. */
+  const judgeNotTwice = (): void => {
+    const lines = linesOf(host, words);
+    assert(
+      lines.every(({ thread }) => thread === host.thread),
+      `A message that waited in the queue of a thread that a person ${went} showed outside the new thread`
+    );
+    assert(
+      copiesOf(lines) <= 1,
+      `A message that waited in the queue of a thread that a person ${went} showed ${copiesOf(lines)} times in the new thread`
+    );
+  };
+  const judge = (): void => {
+    assert(
+      linesOf(host, words).length > 0,
+      `A message that waited in the queue of a thread that a person ${went} was lost: the new thread does not show it`
+    );
+    judgeNotTwice();
+  };
+  const again = await judgedFirst(judgeNotTwice, comesAgain(scenarios, repeat));
+  await judgedFirst(judgeNotTwice, settledOrShown(scenarios, host, repeat, 0));
   await waitFor(
     "the message to show in the new thread",
     () => linesOf(host, words).length > 0,
@@ -1577,12 +1848,17 @@ export async function codexPodQueueOfAThreadThatWent(
     () => relay.answered(session, words, since) !== undefined,
     SETTLED_MS
   );
-  const beforeTheRepeat = linesOf(host, words);
-  note("in-the-new-thread", { ...again, thread: host.thread, lines: beforeTheRepeat });
+  note("in-the-new-thread", { ...again, thread: host.thread, lines: linesOf(host, words) });
+  judge();
+  assert(
+    relay.answered(session, words, since),
+    "The new thread showed the message and settled no copy of it"
+  );
+
   const later = { session, words, delivery, since: relay.deliveries.length };
-  await asSetup(relay.redeliver(delivery));
-  await settledOrShown(scenarios, host, later, Math.max(1, copiesOf(beforeTheRepeat)));
-  const { waits: isLeft } = await quietQueue(host, words);
+  await judgedFirst(judge, asSetup(relay.redeliver(delivery)));
+  await judgedFirst(judge, settledOrShown(scenarios, host, later, 1));
+  const { waits: isLeft } = await judgedFirst(judge, quietQueue(host, words));
   const lines = linesOf(host, words);
   note("after-the-quiet-time", {
     lines,
@@ -1590,26 +1866,14 @@ export async function codexPodQueueOfAThreadThatWent(
     waitsInTheNewThread: isLeft,
     waitsInTheOlderThread: isQueued(host, older, words),
   });
-  await host.capture("after-the-quiet-time");
-  assert(
-    lines.length > 0,
-    `A message that waited in the queue of a thread that a person ${went} was lost: the new thread does not show it`
-  );
-  assert(
-    lines.every(({ thread }) => thread === host.thread),
-    `A message that waited in the queue of a thread that a person ${went} showed outside the new thread`
-  );
-  assert.equal(
-    copiesOf(lines),
-    1,
-    `A message that waited in the queue of a thread that a person ${went} showed ${copiesOf(lines)} times in the new thread`
-  );
+  judge();
   assert(
     !isLeft,
     "The new thread showed the message, and one more copy of it still waits in that thread's own queue"
   );
   assert(
-    relay.answered(session, words, since),
-    "The new thread showed the message and settled no copy of it"
+    relay.answered(session, words, later.since),
+    "The new thread settled no copy of a later repeat of the message"
   );
+  await host.capture("after-the-quiet-time");
 }

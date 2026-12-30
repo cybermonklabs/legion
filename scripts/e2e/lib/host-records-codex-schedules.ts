@@ -124,7 +124,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "event-restore", name: "database-restore", placement: ["local"] },
 ];
 
-const codexCases = [
+export const codexCases = [
   "conformance",
   "handled",
   "outage",
