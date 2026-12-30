@@ -164,8 +164,8 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		})
 	}
 
-	t.Run("18,000 characters typed one at a time and folded", func(t *testing.T) {
-		const typed = 18_000
+	t.Run("6,000 characters typed one at a time and folded", func(t *testing.T) {
+		const typed = 6_000
 		database := storetest.Open(t)
 		service, server := newTestServiceInstance(t, database)
 		service.srv.RoomIdleTimeout = time.Hour

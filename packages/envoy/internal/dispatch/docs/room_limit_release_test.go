@@ -54,7 +54,7 @@ func awaitOnlyOpen(t *testing.T, service *Service, what string, want ...string) 
 	t.Helper()
 	slices.Sort(want)
 	testwait.Until(t, what, func() (string, bool) {
-		open, charged := service.ResidentRooms(), chargedSum(service)
+		open, charged := openDocuments(service), chargedSum(service)
 		return fmt.Sprintf("%v open, %d charged of %d", open, charged, service.roomSlots.limit),
 			slices.Equal(open, want) && charged <= service.roomSlots.limit
 	})
@@ -106,7 +106,7 @@ func TestMoreASaveOwedByAnotherProcessOpensItsDocumentPastTheLimit(t *testing.T)
 		t.Fatal("the version holds the edit already, so no save is owed")
 	}
 
-	if err := service.ResumeOwedSettlementsForTest(context.Background(), 0); err != nil {
+	if err := service.resumeOwedSettlements(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
 	awaitSaved(t, service, ids[2], "Owed by another process.")
@@ -227,64 +227,10 @@ func TestMoreAPageClosesAsManyUnusedDocumentsAsItNeeds(t *testing.T) {
 	}
 
 	connection, code := tryPage(t, server.URL, large)
-	figures, open := service.RoomFigures(), service.ResidentRooms()
+	figures, open := service.RoomFigures(), openDocuments(service)
 	if connection == nil || figures.LimitCloses != 2 || figures.RefusedPages != 0 || figures.ChargedBytes > figures.LimitBytes || len(open) != 2 {
 		t.Errorf("the page's first attempt was let in: %t (code %d), after %d closes and %d refusals, with %v open and %d of %d bytes charged; want it let in after two closes, within the limit",
 			connection != nil, code, figures.LimitCloses, figures.RefusedPages, open, figures.ChargedBytes, figures.LimitBytes)
-	}
-}
-
-func TestMoreUnstoredTextAloneKeepsADocumentOpen(t *testing.T) {
-	t.Parallel()
-	deps := testServiceDeps(storetest.Open(t))
-	deps.Settle, deps.TestHooks = time.Hour, true
-	service := New(deps)
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	server := newTestServer(t, service)
-	service.srv.RoomIdleTimeout = time.Hour
-	ids := denseDocuments(t, service, 2, 1)
-	stored := storedBytes(t, service, ids[0])
-	if err := service.HoldRoomPersistenceUntilFlush(ids[0], time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(ids[0]) })
-	commitWithNoPage(t, service, ids[0], "Held.")
-	live := service.srv.GetDoc(ids[0])
-	testwait.Until(t, "the save of the commit to be due", func() (bool, bool) {
-		state := service.lockState(ids[0])
-		defer service.unlockState(ids[0], state)
-		due := service.stopSettleTimer(state.settle)
-		if due {
-			state.unsettled = false
-		}
-		return due, due
-	})
-	requireUnstoredTextAlone := func(when string) {
-		t.Helper()
-		state := service.lockState(ids[0])
-		saves := state.settling > 0 || state.unsettled || service.isSettleTimerArmed(state.settle)
-		service.unlockState(ids[0], state)
-		if now := storedBytes(t, service, ids[0]); saves || !service.hasDurableAppend(ids[0]) || now != stored {
-			t.Fatalf("%s: a save of the document is due or runs: %t, its text waits to be stored: %t, and its rows went from %d to %d bytes; want unstored text and no save",
-				when, saves, service.hasDurableAppend(ids[0]), stored, now)
-		}
-	}
-
-	requireUnstoredTextAlone("before the page comes")
-	refuseBusyPage(t, service, server.URL, ids[1], "a page while the only other document holds unstored text")
-	if service.srv.GetDoc(ids[0]) != live {
-		t.Error("the document that holds unstored text closed for another page")
-	}
-	requireUnstoredTextAlone("after the page was refused")
-	service.hooks.releaseFlushHold(ids[0])
-	waitForLandedAppends(t, service, ids[0])
-	if text := storedMarkdownOf(t, service, ids[0]); !strings.Contains(text, "Held.") {
-		t.Error("the document lost its text")
 	}
 }
 

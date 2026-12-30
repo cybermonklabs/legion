@@ -109,6 +109,12 @@ func chargedSum(service *Service) int64 {
 	return service.roomSlots.charged
 }
 
+func openDocuments(service *Service) []string {
+	open := service.srv.Rooms()
+	slices.Sort(open)
+	return open
+}
+
 func openWithNoPage(t *testing.T, service *Service, id string) {
 	t.Helper()
 	if err := service.warmLiveDocument(context.Background(), id); err != nil {
@@ -171,7 +177,7 @@ func TestAPageOpensADocumentInPlaceOfAnUnusedOne(t *testing.T) {
 	openWithNoPage(t, service, ids[1])
 
 	admitSocket(t, server.URL, ids[2], "a third document while the limit holds two that nothing uses")
-	open := service.ResidentRooms()
+	open := openDocuments(service)
 	if len(open) != 2 || !slices.Contains(open, ids[2]) {
 		t.Errorf("the process holds %v open, want %s and one of the two others", open, ids[2])
 	}
@@ -228,7 +234,7 @@ func TestAPageThatComesWhileItsDocumentClosesIsHeldToTheLimit(t *testing.T) {
 			t.Errorf("a page's first frame: %v, want the room's sync or a close with %d", err, contracts.DocumentBusyCloseCode)
 		}
 	}
-	if open, charged := service.ResidentRooms(), chargedSum(service); admitted != 1 || len(open) != 1 || charged > service.roomSlots.limit {
+	if open, charged := openDocuments(service), chargedSum(service); admitted != 1 || len(open) != 1 || charged > service.roomSlots.limit {
 		t.Errorf("%d pages were let in, with %v open and %d of %d bytes charged, want one page and its document", admitted, open, charged, service.roomSlots.limit)
 	}
 }
@@ -352,7 +358,7 @@ func TestTheLimitClosesNoDocumentInUse(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			deps := testServiceDeps(database)
-			deps.Settle, deps.TestHooks = time.Hour, true
+			deps.Settle = time.Hour
 			service := New(deps)
 			testcleanup.Add(t, func() {
 				drainToGiveUp(t, service)
@@ -659,7 +665,7 @@ func TestAWriteThatPassesTheLimitClosesAnUnusedDocument(t *testing.T) {
 		t.Fatalf("type past the limit: %v", err)
 	}
 	testwait.Until(t, "the unused document to close once an edit passed the limit", func() ([]string, bool) {
-		open := service.ResidentRooms()
+		open := openDocuments(service)
 		return open, slices.Equal(open, ids[:1])
 	})
 }
@@ -695,7 +701,7 @@ func TestEachDocumentThatAWriteOpensPastTheLimitClosesAnUnusedOne(t *testing.T) 
 			t.Fatalf("open document %s past the limit: %v", id, err)
 		}
 	}
-	if open := service.ResidentRooms(); len(open) != fit {
+	if open := openDocuments(service); len(open) != fit {
 		t.Errorf("%d documents are open, want the %d that fit", len(open), fit)
 	}
 }
