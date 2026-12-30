@@ -59,6 +59,7 @@ const (
 	readCorpusHeapPagesLeast   = 3200
 	readCorpusToastPagesLeast  = 11000
 	readCorpusRowBytesLeast    = 5000
+	readCorpusMemberPagesLeast = 750
 )
 
 const readCorpusUnplaced = 214
@@ -265,7 +266,7 @@ type readCorpusCensus struct {
 	unplaced, backlogSeeds                                                                 int
 	events, eventsMedian, eventsMost                                                       int
 	eventsMean                                                                             float64
-	heapPages, toastPages                                                                  int
+	heapPages, toastPages, memberPages                                                     int
 	rowBytes                                                                               float64
 	collation                                                                              string
 	filled                                                                                 int
@@ -282,7 +283,7 @@ func (c readCorpusCensus) String() string {
 		"%d events, per issue median %d, mean %.2f, at most %d; "+
 		"issues %d heap pages and %d TOAST pages, %.0f bytes a row (pg_column_size), keys compared under %s; "+
 		"the fill wrote the newest-event pair of %d issues; %d issues whose events do not rise in created_at with seq, "+
-		"%d whose last_seq is not their newest seq; priority_members holds %d pairs of live priorities, %d differing from the walk's, "+
+		"%d whose last_seq is not their newest seq; priority_members holds %d pairs of live priorities in %d heap pages, %d differing from the walk's, "+
 		"%d rows whose stored fields are not their issue's; "+
 		"the database %.2f GiB (pg_database_size); written in %s",
 		c.issues, c.livePriorities, c.gonePriorities, c.advancing, c.stating, c.relations,
@@ -290,7 +291,7 @@ func (c readCorpusCensus) String() string {
 		c.parked, c.unplaced, c.backlogSeeds,
 		c.events, c.eventsMedian, c.eventsMean, c.eventsMost,
 		c.heapPages, c.toastPages, c.rowBytes, c.collation, c.filled,
-		c.unordered, c.lastSeqOff, c.stored, c.storedDiffering, c.fieldsDiffering,
+		c.unordered, c.lastSeqOff, c.stored, c.memberPages, c.storedDiffering, c.fieldsDiffering,
 		float64(c.databaseBytes)/(1<<30), c.took.Round(time.Second))
 }
 
@@ -333,6 +334,7 @@ func (c readCorpusCensus) Hold(t *testing.T) {
 		{"heap pages of issues", float64(c.heapPages), readCorpusHeapPagesLeast},
 		{"TOAST pages of issues", float64(c.toastPages), readCorpusToastPagesLeast},
 		{"bytes an issues row", c.rowBytes, readCorpusRowBytesLeast},
+		{"heap pages of priority_members", float64(c.memberPages), readCorpusMemberPagesLeast},
 	} {
 		if least.got < least.want {
 			faults = append(faults, fmt.Sprintf("%.0f %s, want at least %.0f", least.got, least.what, least.want))
@@ -405,6 +407,7 @@ select (select count(*) from issues),
        (select max(events) from per_issue),
        (select relpages from pg_class where relname = 'issues'),
        (select coalesce((select relpages from pg_class where oid = (select reltoastrelid from pg_class where relname = 'issues')), 0)),
+       (select relpages from pg_class where relname = 'priority_members'),
        (select avg(pg_column_size(i.*))::float8 from issues i),
        (select datcollate || ' (' || case datlocprovider when 'c' then 'libc' when 'i' then 'icu' when 'b' then 'builtin'
                                      else datlocprovider::text end || ')'
@@ -426,7 +429,7 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 		&c.issues, &c.livePriorities, &c.gonePriorities, &c.advancing, &c.stating, &c.relations, &c.deepest,
 		&c.walkRows, &c.pairs, &c.largestPriority, &c.smallestPriority, &c.parked, &c.unplaced, &c.backlogSeeds,
 		&c.events, &c.eventsMedian, &c.eventsMean, &c.eventsMost,
-		&c.heapPages, &c.toastPages, &c.rowBytes, &c.collation,
+		&c.heapPages, &c.toastPages, &c.memberPages, &c.rowBytes, &c.collation,
 		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.databaseBytes); err != nil {
 		t.Fatalf("read the corpus's counts: %v", err)
 	}
