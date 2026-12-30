@@ -23,6 +23,10 @@ async function toPanel(page: Page, words: string, how: "Open in panel" | "Enter 
     await expect(bar(page).getByRole("option").first(), "the Ask row on top").toHaveId(
       "search-option-ask"
     );
+    await expect(
+      bar(page).locator("#search-option-ask"),
+      "the Ask row chosen for Enter"
+    ).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Enter");
   }
   await expect(bar(page), `the bar after ${how}`).toBeHidden();
@@ -62,11 +66,14 @@ for (const how of ["Open in panel", "Enter on Ask"] as const) {
       "holds the final entry"
     );
     expect(await releaseModelCalls(), "the writer's calls the row let go").toBe(1);
-    await expect(run, "the end of the long answer").toContainText(
-      `${quasar} holds the final entry.`
-    );
+    const drawn = run.locator("[data-plan-answer]");
+    await expect(drawn, "the end of the long answer").toHaveText(/holds the final entry\.$/u);
+    expect(
+      ((await drawn.textContent()) ?? "").split("The quasar log is ready.").length - 1,
+      "the sentences of the long answer, none cut"
+    ).toBe(24);
     await expect(
-      run.getByRole("link", { name: new RegExp(quasar, "u") }).first(),
+      drawn.getByRole("link", { name: new RegExp(quasar, "u") }).first(),
       "the link to the item the answer read"
     ).toBeVisible();
     await expect(bar(page), "the bar after the answer").toBeHidden();
