@@ -533,7 +533,7 @@ export function DataTable<Row>({
             overflowAnchor: "none",
             height: fitRows ? undefined : layout.boxHeight,
             maxHeight: fitRows ? layout.boxHeight : undefined,
-            // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser scrolls into view stops below a sticky head of one line, which is 49 px high, or 61 px by touch
+            // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser scrolls into view stops below a sticky head of one line, which at the usual text size is 49 px high, or 61 px in a window under 768 px
             scrollPaddingTop: 64,
           },
           tabIndex: -1,
