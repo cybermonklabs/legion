@@ -143,6 +143,7 @@ harness_test(
 with_tools_test(
     name = "stdlib_cache_test",
     size = "small",
+    command_case = True,
     tags = ["block-network"],
     test = "stdlib-cache.test.sh",
     tools = ["go_stdlib"],
