@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 type Config struct {
@@ -56,6 +57,7 @@ type Provider struct {
 	airlock        *AirlockSettings
 	approve        *ApproveSettings
 	accessLifetime time.Duration
+	proofSkew      time.Duration
 
 	introspectionNow func() time.Time
 
@@ -202,7 +204,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	}
 	p := &Provider{
 		oauth: provider, store: store, strategy: strategy, exchange: c.Exchange,
-		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime,
+		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime, proofSkew: c.ProofSkew,
 		introspectionNow: c.IntrospectionNow,
 		verificationURL:  c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
 		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
@@ -453,7 +455,7 @@ func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWrit
 	p.oauth.WriteRevocationResponse(ctx, w, err)
 }
 
-func (p *Provider) RegisterPodSession(ctx context.Context, registrar string, verified oauthstore.PodEvidence, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
+func (p *Provider) RegisterPodSession(ctx context.Context, registrar string, from serviceends.Origin, verified oauthstore.PodEvidence, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
 	pods := p.exchange.Registry.Pods()
 	if pods == nil {
 		return oauthstore.PodSessionRegistration{}, fmt.Errorf("%w: this broker serves no pod provider, so it registers no pod", exchange.ErrNoEntry)
@@ -461,7 +463,7 @@ func (p *Provider) RegisterPodSession(ctx context.Context, registrar string, ver
 	if err := pods.Registration(verified.Account, podUID, session); err != nil {
 		return oauthstore.PodSessionRegistration{}, err
 	}
-	return p.store.RegisterPodSession(ctx, registrar, verified, podUID, session, jkt, generation)
+	return p.store.RegisterPodSession(ctx, registrar, from, verified, podUID, session, jkt, generation)
 }
 
 func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, sessions []string) (int, error) {
@@ -548,6 +550,7 @@ func refusedGrant(cause string, refusal *oauth2.RFC6749Error) error {
 }
 
 const (
+	causeServiceEnded         = "the operator ended the pod or the account of the trade"
 	causeSessionHeld          = "the session name belongs to another identity"
 	causeMachineLoginEnded    = "the machine login ended"
 	causeMachineKeyTaken      = "another live machine login holds the key of the proof"

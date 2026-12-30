@@ -1,0 +1,14 @@
+# service-end-conflict-at-the-databases-level: the answer that an enrollment exists is given at the level of the database, so it does not see the end that it waited for.
+# package: ./internal/cipher/enroll/
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/the_answer_that_an_enrollment_exists
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -789,7 +789,7 @@
+ }
+ 
+ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrollment) (Enrollment, bool, error) {
+-	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
++	tx, err := s.Store.Pool.Begin(ctx)
+ 	if err != nil {
+ 		return Enrollment{}, false, err
+ 	}

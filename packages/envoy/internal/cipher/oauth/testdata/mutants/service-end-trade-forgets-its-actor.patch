@@ -1,0 +1,18 @@
+# service-end-trade-forgets-its-actor: a person signs in beside the token of a machine that has ended.
+# package: ./internal/cipher/oauth/
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for_a_persons_sign-in_on_the_machine
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction_a_persons_sign-in_on_the_machine
+# must fail: TestASignInBesideAnEndedMachineNeedsANewerMachineToken
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/a_Google_account
+--- a/packages/envoy/internal/cipher/oauth/origin.go
++++ b/packages/envoy/internal/cipher/oauth/origin.go
+@@ -63,7 +63,7 @@
+ 
+ func (p *Provider) admitTrade(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) error {
+ 	origins := []serviceends.Origin{session.Origin.Platform()}
+-	if tt, _, _ := p.exchange.Registry.TokenType(subjectTokenType); tt.Actor != "" {
++	if tt, _, _ := p.exchange.Registry.TokenType(subjectTokenType); false && tt.Actor != "" {
+ 		acting, err := p.platformOrigin(tt.Actor, session.GetActorToken())
+ 		if err != nil {
+ 			return oauth2.ErrInvalidRequest.WithHintf("The actor token was refused: %s.", err).WithWrap(err).WithDebugError(err)
