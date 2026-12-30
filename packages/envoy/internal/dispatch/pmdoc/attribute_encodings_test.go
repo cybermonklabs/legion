@@ -123,8 +123,8 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			capture.recordRecapture(base, names, reason)
 		} else {
 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
-			_, inputs = attributeWireInputs(t)
 		}
+		_, inputs = attributeWireInputs(t)
 		if capture.Base == nil {
 			t.Fatalf("%s is missing its base field", attributeCapturePath)
 		}
@@ -151,7 +151,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	seenBuilt := make(map[string]bool, len(built))
 	for i := range capture.Inputs {
 		input := &capture.Inputs[i]
-		if partial && (input.Source != "in-memory-ygo" || !selected[input.Name]) {
+		if partial && !selected[input.Name] {
 			continue
 		}
 		if path == "" && input.CapturedAt != "" {
@@ -266,8 +266,8 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	}
 	if partial {
 		for _, name := range slices.Sorted(maps.Keys(selected)) {
-			if !seenBuilt[name] {
-				t.Fatalf("no in-memory capture row %q", name)
+			if !slices.ContainsFunc(capture.Inputs, func(input attributeEncodingInput) bool { return input.Name == name }) {
+				t.Fatalf("no capture row %q", name)
 			}
 		}
 	} else if len(seenBuilt) != len(built) {
