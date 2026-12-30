@@ -1598,6 +1598,25 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
     await expect
       .poll(() => box.evaluate((input) => input.scrollHeight - input.clientHeight))
       .toBeGreaterThan(0);
+    await expect
+      .poll(
+        () =>
+          box.evaluate((input) => {
+            const viewport = window.visualViewport;
+            if (viewport === null) throw new Error("no visualViewport");
+            const style = getComputedStyle(input);
+            const top = input.getBoundingClientRect().top + input.clientTop;
+            const end =
+              top + input.scrollHeight - input.scrollTop - Number.parseFloat(style.paddingBottom);
+            return {
+              aboveTheKeyboard: end <= viewport.offsetTop + viewport.height,
+              inTheBox:
+                end - Number.parseFloat(style.lineHeight) >= top && end <= top + input.clientHeight,
+            };
+          }),
+        "the last line of a long draft is out of sight"
+      )
+      .toEqual({ aboveTheKeyboard: true, inTheBox: true });
     await box.fill("");
     await expect
       .poll(() =>
