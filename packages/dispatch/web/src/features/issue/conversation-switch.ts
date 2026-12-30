@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import type { Artifact } from "../../api/types";
 import {
-  conversationTreeDrawn,
+  conversationTreeAnswered,
   conversationViewsDrawn,
   holdsNodes,
   holdsRequirement,
@@ -15,14 +15,21 @@ import {
   worksInTree,
 } from "../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
-import { conversationIsTree } from "../refs/page-routes";
+import { conversationIsTree, THREADS_TAB, threadsTabOn } from "../refs/page-routes";
 
 export function keptConversationSwitch(search: string): string {
   return conversationIsTree(search) ? "?conversation=tree" : "";
 }
 
+export function keptThreadsSwitch(search: string): string {
+  const kept = new URLSearchParams(keptConversationSwitch(search));
+  if (threadsTabOn(search)) kept.set(THREADS_TAB.name, THREADS_TAB.value);
+  const query = kept.toString();
+  return query === "" ? "" : `?${query}`;
+}
+
 export interface ConversationPage {
-  readonly threads: boolean;
+  readonly threads: boolean | undefined;
   readonly tree: boolean;
   readonly views: TreeViewsDrawn;
 }
@@ -44,8 +51,9 @@ export function useConversationPage(
     ...conversationTreeQuery(issueKey),
     enabled: asked === "tree" && typeof issue?.parent === "string" && !works,
     select: holdsNodes,
-  }).data;
-  const tree = conversationTreeDrawn(asked, issue, works, filled);
+  });
+  const unfilled = filled.isError && filled.data === undefined;
+  const answered = conversationTreeAnswered(asked, issue, works, filled.data, unfilled);
   const specHeld = holdsSpecDocument(spec);
   const read = useQuery({
     ...conversationTreeQuery(issueKey),
@@ -56,8 +64,8 @@ export function useConversationPage(
   });
   const failed = read.isError && read.data === undefined;
   return {
-    threads: threadsShown(search, tree),
-    tree,
+    threads: threadsShown(search, answered),
+    tree: answered === true,
     views: conversationViewsDrawn(asked, works, specHeld, read.data, failed),
   };
 }

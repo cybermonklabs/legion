@@ -1,13 +1,7 @@
 import { cutText } from "@legion/contracts/text-cut";
 
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
-import {
-  parseIssuePath,
-  parseProjectPath,
-  routeProjectOf,
-  threadsTabOn,
-  unknownToShell,
-} from "../refs/page-routes";
+import { parseIssuePath, parseProjectPath, routeProjectOf } from "../refs/page-routes";
 
 const BLOCK_TEXT_MAX = 60;
 const NAMED_SELECTION_MAX = 3;
@@ -54,14 +48,12 @@ export function scopeAtCursor(): { label: string; id: string } | undefined {
     : { label: `the block “${text}”`, id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "" };
 }
 
-export function scopeOfProject(
-  pathname: string,
-  search: string,
-  newPage = false,
-  threads = threadsTabOn(search)
-): string | undefined {
-  if (unknownToShell(pathname, search, newPage, threads)) return undefined;
-  const project = routeProjectOf(pathname);
+export function projectOfPage(pathname: string, unknownToShell: boolean): string | undefined {
+  return unknownToShell ? undefined : routeProjectOf(pathname);
+}
+
+export function scopeOfProject(pathname: string, unknownToShell: boolean): string | undefined {
+  const project = projectOfPage(pathname, unknownToShell);
   return project === undefined ? undefined : `the project ${project}`;
 }
 
@@ -70,10 +62,9 @@ export function scopeOfPage(
   search: string,
   documentName: string | undefined,
   selected: readonly string[],
-  newPage = false,
-  threads = threadsTabOn(search)
+  unknownToShell: boolean
 ): string | undefined {
-  if (unknownToShell(pathname, search, newPage, threads)) return undefined;
+  if (unknownToShell) return undefined;
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
     return issue.key;
@@ -85,19 +76,15 @@ export function scopeOfPage(
   if (project.kind === "document") {
     return documentName ?? project.slug;
   }
-  return selected.length === 0
-    ? scopeOfProject(pathname, search, newPage, threads)
-    : joinKeys(selected);
+  return selected.length === 0 ? scopeOfProject(pathname, false) : joinKeys(selected);
 }
 
 export function issueOfPage(
   pathname: string,
   search: string,
-  newPage = false,
-  threads = threadsTabOn(search)
+  unknownToShell: boolean
 ): string | undefined {
-  if (unknownToShell(pathname, search, newPage, threads)) return undefined;
-  return parseIssuePath(pathname, search)?.key;
+  return unknownToShell ? undefined : parseIssuePath(pathname, search)?.key;
 }
 
 export type BarScopeLevel = "block" | "page" | "project";

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
+import { keptThreadsSwitch } from "../issue/conversation-switch";
 import type { ItemLanding, ItemRoute } from "../issue/useItemLanding";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { commentQuery, messageQuery } from "../refs/reference-target";
@@ -13,7 +14,8 @@ function itemRoute(route: IssueRoute): ItemRoute | undefined {
 export function useThreadsLanding(
   route: IssueRoute,
   landing: ItemLanding | undefined,
-  threads: boolean
+  threads: boolean,
+  search: string
 ): string | undefined {
   const item = threads ? itemRoute(route) : undefined;
   const comment = useQuery({
@@ -40,5 +42,5 @@ export function useThreadsLanding(
           : (message.in_reply_to ?? message.id);
   return thread === undefined
     ? undefined
-    : buildIssuePath({ key: route.key, kind: "threads", record: thread });
+    : `${buildIssuePath({ key: route.key, kind: "threads", record: thread })}${keptThreadsSwitch(search)}`;
 }

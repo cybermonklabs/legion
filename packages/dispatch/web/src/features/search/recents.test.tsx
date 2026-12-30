@@ -130,3 +130,33 @@ test("a new answer of a project document's read draws the shell again only when 
     page.done();
   }
 });
+
+test("a Threads address the tree draws records its issue's page, and one today's page refuses records nothing", async () => {
+  const issue = issueDetails();
+  const path = `/issues/${issue.key}/threads/4c9f3e12-1111-4222-8333-444444444444`;
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const ruled = renderShell(path, (queryClient) =>
+    queryClient.setQueryData(issueQuery(issue.key).queryKey, issue)
+  );
+  try {
+    await waitFor(() =>
+      expect(readRecents("alice")).toEqual([
+        { label: `${issue.key} ${issue.title}`, path: `/issues/${issue.key}` },
+      ])
+    );
+  } finally {
+    ruled.done();
+  }
+
+  window.localStorage.removeItem(userPreferenceStorageKey("alice", "search.recents"));
+  window.localStorage.setItem("dispatch.conversation.page:alice", "today");
+  const refused = renderShell(path, (queryClient) =>
+    queryClient.setQueryData(issueQuery(issue.key).queryKey, issue)
+  );
+  try {
+    await act(async () => {});
+    expect(readRecents("alice")).toEqual([]);
+  } finally {
+    refused.done();
+  }
+});

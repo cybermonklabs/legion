@@ -4,6 +4,7 @@ import type { Artifact } from "../../api/types";
 import { conversationPage, IDS, sampleNodes, treeNode } from "./tree-fixtures";
 import {
   conversationAsked,
+  conversationTreeAnswered,
   conversationTreeDrawn,
   conversationViewsDrawn,
   holdsRequirement,
@@ -134,6 +135,19 @@ test("?conversation=today draws today's page anywhere, and ?conversation=tree ke
     conversationTreeDrawn("tree", CHILD, false, true),
     conversationTreeDrawn("tree", CHILD, true, undefined),
   ]).toEqual([false, false, true, false, false, true, true]);
+});
+
+test("asked for the tree, a child that holds no work waits on its tree read, and a read that failed answers today's page", () => {
+  expect([
+    conversationTreeAnswered("tree", CHILD, false, undefined, false),
+    conversationTreeAnswered("tree", CHILD, false, undefined, true),
+    conversationTreeAnswered("tree", CHILD, false, false, false),
+    conversationTreeAnswered("tree", CHILD, false, true, false),
+    conversationTreeAnswered("tree", CHILD, true, undefined, false),
+    conversationTreeAnswered("tree", TOP, false, undefined, false),
+    conversationTreeAnswered("today", CHILD, false, undefined, false),
+    conversationTreeAnswered(undefined, CHILD, false, undefined, false),
+  ]).toEqual([undefined, false, false, true, true, true, false, false]);
 });
 
 test("asked for neither, the views draw today's panel at once where the issue does not work in its tree, also with no spec document", () => {

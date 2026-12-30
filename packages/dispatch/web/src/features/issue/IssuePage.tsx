@@ -306,7 +306,14 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const landing = useItemLanding(route, issue.data);
   const { search } = useLocation();
   const conversationPage = useConversationPage(route.key, issue.data, drawn.spec, search);
-  const threadsLanding = useThreadsLanding(route, landing, conversationPage.threads);
+  const threadsLanding = useThreadsLanding(
+    route,
+    landing,
+    conversationPage.threads === true,
+    search
+  );
+  const waitsOnThreads =
+    conversationPage.threads === undefined && (route.kind === "threads" || isItemRoute(route));
   const { pathname } = usePageAddress();
   const conversationTree = conversationPage.tree;
   const treeViews = conversationPage.views;
@@ -496,7 +503,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
     );
   }
-  if (issue.isPending || state.isPending || landing?.kind === "pending") {
+  if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
     return <p className={textMutedOnCanvas}>Loading issue…</p>;
   }
   if (issue.data === undefined) {
@@ -582,7 +589,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
         issueKey={issueKey}
         keptSearch={keptConversationSwitch(search)}
-        threads={conversationPage.threads}
+        threads={conversationPage.threads === true}
         onBeforeTabChange={(current) => {
           panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
         }}

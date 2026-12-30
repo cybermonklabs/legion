@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { usePageAddress } from "../../lib/page-address";
+import { useThreadsHere } from "../conversation-tree/tree-here";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
 import {
@@ -11,7 +12,6 @@ import {
   buildProjectPath,
   documentRouteOf,
   parseIssuePath,
-  unknownToShell,
 } from "../refs/page-routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 
@@ -73,7 +73,8 @@ export function useRecordRecents(): void {
   const login = useQuery(whoAmIQuery()).data?.login;
   const address = usePageAddress();
   const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(address.pathname, address.search, newPage)
+  const here = useThreadsHere(address.pathname, address.search);
+  const issueRoute = here.unknownToShell
     ? undefined
     : parseIssuePath(address.pathname, address.search);
   const issueKey = issueRoute?.key;
