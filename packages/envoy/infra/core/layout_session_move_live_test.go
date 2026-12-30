@@ -23,30 +23,31 @@ import (
 )
 
 // The records of session moves, on three servers: the accounts of today, the first hold and the
-// containment cut, the last two as the declaration renders them. Each client is the one its
-// deployment connects: a listener, a webhook listener, an edge listener, Dispatch and the move tool
-// through the auth service, a listener host, a webhook listener host and a host as a static user.
-// The move tool makes a record where the leader lists none, writes it again on the revision it read,
-// is refused on an older one, and reads each store that a move is decided on. Each of the five
-// listeners and Dispatch reads the record and scans the bucket at the leader, while the host listens
-// on each subject that it may subscribe to and hears neither a record nor the address of an answer.
-// Each of the seven is refused a put of the record, and the host each read of it. The move tool is refused a put in each other
-// bucket, the delete of a consumer and each way to read a mailbox, and the consumer stays.
+// containment cut, the last two as the declaration renders them. Each client is the one its deployment
+// connects: a listener, a webhook listener, an edge listener, Dispatch and the move tool through the
+// auth service, a listener host, a webhook listener host and a host as a static user. The move tool
+// makes a record where the leader lists none, writes it again on the revision it read, is refused on
+// an older one, and reads each store that a move is decided on. Each of the five listeners and
+// Dispatch reads the record and scans the bucket at the leader, while the host listens on each subject
+// that it may subscribe to and hears neither a record nor the address of an answer. Each of the seven
+// is refused a put of the record, and the host each read of it. The move tool is refused a put in each
+// other bucket, the delete of a consumer and each way to read a mailbox, and the consumer stays.
 //
 // NATS checks no client's right to the reply address of its request. So where the accounts stand
-// apart, each of the seven also sends a get of a stored value whose reply address is the record's
-// key, a direct get, or a stored-message get for the edge listener, which holds no direct get: the
-// value comes back into CLIENTS under that subject, and the record is as it was. A client of CLIENTS
-// that may publish every subject has its put of the record answered by no responders. The accounts of
-// today are one account, where no crossing keeps an answer from the bucket: that is a known limit, and
-// no row here claims it is held.
+// apart, each of the seven also sends a get of a stored value whose reply address is the record's key,
+// a direct get, or a stored-message get for the edge listener, which holds no direct get: the value
+// comes back into CLIENTS under that subject, and the record is as it was. A client of CLIENTS that
+// may publish every subject has its put of the record answered by no responders. The accounts of today
+// are one account, where no crossing keeps an answer from the bucket: that is a known limit, and no
+// row here claims it is held.
 //
 // After the containment cut the seven and that client also aim the republish of a new stream, the
 // republish of a bucket and the delivery of a consumer at the record's key, each on the messages of a
-// bucket that stands in the records' account and whose keys cross into CLIENTS. A write of that bucket
-// after each try leaves the last number of the records' bucket as it was. At the first hold the same
-// calls of that client each write the record, which shows that they reach one that no account keeps
-// from them.
+// bucket that stands in the records' account and whose keys cross into CLIENTS. The new stream mirrors
+// that bucket, since the server stores no republished message of a stream that sources one. A write of
+// that bucket after each try leaves the last number of the records' bucket as it was. At the first
+// hold the same calls of that client each write the record, which shows that they reach one that no
+// account keeps from them.
 func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -354,8 +355,8 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 					undoBody   []byte
 				}{
 					{
-						"a new stream that republishes", "$JS.API.STREAM.CREATE." + copies, marshal(jetstream.StreamConfig{
-							Name: copies, Storage: jetstream.MemoryStorage, Sources: []*jetstream.StreamSource{{Name: aimed}}, RePublish: republished.RePublish,
+						"a new stream that mirrors a bucket and republishes", "$JS.API.STREAM.CREATE." + copies, marshal(jetstream.StreamConfig{
+							Name: copies, Storage: jetstream.MemoryStorage, Mirror: &jetstream.StreamSource{Name: aimed}, RePublish: republished.RePublish,
 						}),
 						"$JS.API.STREAM.DELETE." + copies, nil,
 					},
