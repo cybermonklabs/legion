@@ -54,6 +54,8 @@ _HOST_RECORDS = [
     "attempts",
     "conformance",
     "follows",
+    "native",
+    "native-stops",
     "repeats",
     "saves",
     "shell",
@@ -502,3 +504,75 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_forgets_what_its_relay_carries_out",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/forgets-what-its-relay-carries-out/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(that the relay still carries out is done once and has one answer)'"],
+    data = _TEST_DATA + glob(["c/forgets-what-its-relay-carries-out/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_forgets_a_typed_command",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/forgets-a-typed-command/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(that the relay still carries out is done once and has one answer)'"],
+    data = _TEST_DATA + glob(["c/forgets-a-typed-command/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_asks_before_the_hand_over_is_saved",
+    size = "small",
+    srcs = ["src/host-records-repeats.test.ts"],
+    before = "cp -f packages/pi-envoy/c/asks-before-the-hand-over-is-saved/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is one card at the next start, and is not asked again)'"],
+    data = _TEST_DATA + glob(["c/asks-before-the-hand-over-is-saved/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_marks_each_side_question_that_comes_late",
+    size = "small",
+    srcs = ["src/host-records-repeats.test.ts"],
+    before = "cp -f packages/pi-envoy/c/marks-each-side-question-that-comes-late/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is one card at the next start, and is not asked again)'"],
+    data = _TEST_DATA + glob(["c/marks-each-side-question-that-comes-late/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_1",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/unchanged-1/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(that the relay still carries out is done once and has one answer)'"],
+    data = _TEST_DATA + glob(["c/unchanged-1/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_2",
+    size = "small",
+    srcs = ["src/host-records-repeats.test.ts"],
+    before = "cp -f packages/pi-envoy/c/unchanged-2/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(is one card at the next start, and is not asked again)'"],
+    data = _TEST_DATA + glob(["c/unchanged-2/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
