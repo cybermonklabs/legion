@@ -33,10 +33,6 @@ import (
 
 const taskWithinOfReady = 2 * time.Minute
 
-// Since #13801 a phase worker's work comes as a Dispatch task launch: a ready worker is given no phase
-// task, the boot resumes no phase step, and a launch that ends unreported is retired and followed by
-// the next launch. The tests of that work drive the task launch path (newTaskReadyWorkerRig); the ones
-// that prove how supervise keeps a delivery it holds use a held phase assignment (newReadyWorkerRig).
 const (
 	readyWorkerTask           = "test"
 	readyWorkerAttempt        = "5d1f7c52-8a43-4f0e-9b61-2c7e3a9d4b10"
@@ -59,7 +55,6 @@ type readyWorkerRig struct {
 	engine  *workflow.Engine
 	logs    *syncBuffer
 
-	// The task launch path alone sets these (newTaskReadyWorkerRig).
 	client   *readyWorkerDispatch
 	tasks    *workflowRuntime
 	snapshot dispatch.WorkflowSnapshot
@@ -106,8 +101,6 @@ func newReadyWorkerBase(t *testing.T) *readyWorkerRig {
 	}
 }
 
-// newReadyWorkerRig gives the tester a held phase assignment through an outbox start, for the tests of how
-// supervise keeps and sends again a delivery the claim holds.
 func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	t.Helper()
 	ctx := context.Background()
@@ -149,8 +142,6 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	return rig
 }
 
-// readyWorkerDispatch is the Dispatch side of the tester's task: it confirms a launch the daemon reserved
-// and has not ended, and retires a launch whose end the daemon recorded.
 type readyWorkerDispatch struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
@@ -186,9 +177,6 @@ func readyWorkerAttemptOf(id, team, text string) dispatch.WorkflowAttempt {
 			Repository: "acme/widgets", Text: text}}
 }
 
-// newTaskReadyWorkerRig gives the tester its work as production does since #13801: the daemon takes the
-// tester's Dispatch task, starts the tester's process for launch 1, and binds the launch's task to the
-// process once it is ready.
 func newTaskReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	t.Helper()
 	ctx := context.Background()
@@ -227,7 +215,6 @@ func newTaskReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	return rig
 }
 
-// reconcile is one pass of the task workflow over the tester's task, as applyTaskSnapshot makes it.
 func (r *readyWorkerRig) reconcile(stage string) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -277,7 +264,6 @@ func (r *readyWorkerRig) handle(events ...supervise.Event) {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-// given has Dispatch confirm launch number and the task workflow bind its task to the tester's ready process.
 func (r *readyWorkerRig) given(number uint64) *supervise.Delivery {
 	r.t.Helper()
 	attempt := r.current()
@@ -299,8 +285,6 @@ func (r *readyWorkerRig) given(number uint64) *supervise.Delivery {
 	return held.Pending
 }
 
-// workTheLaunch runs the turn of the held launch's task to a result of the given status. A task stays
-// owed until Dispatch has its report, so the turn leaves it held.
 func (r *readyWorkerRig) workTheLaunch(status string) store.SavedTaskLaunch {
 	r.t.Helper()
 	l := r.latest()
@@ -321,7 +305,6 @@ func (r *readyWorkerRig) workTheLaunch(status string) store.SavedTaskLaunch {
 	return l
 }
 
-// reportTheLaunch gives the current attempt Dispatch's receipt of the held launch's report.
 func (r *readyWorkerRig) reportTheLaunch() {
 	r.t.Helper()
 	l := r.latest()
@@ -333,7 +316,6 @@ func (r *readyWorkerRig) reportTheLaunch() {
 	}
 }
 
-// retireNotice works the notice a relaunched process is sent before its next task, when the claim holds one.
 func (r *readyWorkerRig) retireNotice() {
 	r.t.Helper()
 	notice := r.claim().Pending
@@ -354,8 +336,6 @@ func (r *readyWorkerRig) retireNotice() {
 	testwait.Eventually(r.t, "the notice of the relaunch to retire", func() bool { return r.claim().Pending == nil }, readyWorkerWait)
 }
 
-// taskComeBack ends the tester's process, has the task workflow retire its launch and start the next one,
-// and binds the next launch's task once the new process is ready.
 func (r *readyWorkerRig) taskComeBack(displaced bool, session string) (ended, next store.SavedTaskLaunch) {
 	r.t.Helper()
 	ended = r.latest()
@@ -395,6 +375,31 @@ func (r *readyWorkerRig) bootSession(session string) {
 		}
 	}
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
+}
+
+func (r *readyWorkerRig) workTheTask() { r.workTheTaskWithStatus("completed") }
+
+func (r *readyWorkerRig) workTheTaskWithStatus(status string) {
+	r.t.Helper()
+	ctx := context.Background()
+	pending := r.claim().Pending
+	if pending == nil {
+		r.t.Fatal("the tester holds no task to work")
+	}
+	for _, ev := range []supervise.Event{
+		supervise.StreamTurnStart{Claim: r.token},
+		supervise.StreamTurnEnd{Claim: r.token},
+		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true, Status: status},
+	} {
+		if err := r.machine.Handle(ctx, ev); err != nil {
+			r.t.Fatalf("work the task: handle %T: %v", ev, err)
+		}
+	}
+	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
+	if held := r.claim().Pending; held != nil {
+		r.t.Fatalf("after its turn the tester still holds %+v, want the task retired with the turn", held)
+	}
+	r.report()
 }
 
 func (r *readyWorkerRig) report(kinds ...string) {
@@ -664,9 +669,6 @@ func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	}
 }
 
-// bootAfterTask ends the tester's session after it worked launch 1's task, restarts the daemon, and runs the
-// boot's passes. Unless reported, the task is still owed. Missing has the saved session gone; legacy gives
-// the claim a completion record of the phase path at no work revision.
 func bootAfterTask(t *testing.T, reported, missing, legacy bool) (rig *readyWorkerRig, prompts, starts int) {
 	t.Helper()
 	rig = newTaskReadyWorkerRig(t)
@@ -701,7 +703,6 @@ func bootAfterTask(t *testing.T, reported, missing, legacy bool) (rig *readyWork
 	return rig, prompts, starts
 }
 
-// restart replaces the supervisor with a new daemon's, which restores the saved claim.
 func (r *readyWorkerRig) restart(saved supervise.Claim) {
 	r.t.Helper()
 	ctx := context.Background()
