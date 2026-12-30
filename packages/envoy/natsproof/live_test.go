@@ -212,9 +212,7 @@ func TestLiveAccountsOfAServerThatLeavesTheFileAreRefused(t *testing.T) {
 					end()
 				}
 			})
-			_, err = natsproof.Compare(ctx, hub)
-			require.ErrorIs(t, err, natsproof.ErrDiffers)
-			require.ErrorContains(t, err, `"n3" (nats-server 1.2.3) runs another file`)
+			require.Contains(t, refusal(t, ctx, hub, true), `"n3" (nats-server 1.2.3) runs another file`)
 		})
 	}
 }

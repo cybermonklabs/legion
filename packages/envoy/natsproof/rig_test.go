@@ -254,17 +254,20 @@ func (r *rig) requireRefused(t *testing.T, hub natsproof.Hub, differs bool) stri
 	t.Helper()
 	r.proofs.put(t, "an old proof")
 	digest, err := natsproof.Prove(testwait.Context(t), hub)
-	return r.requireNotProved(t, digest, err, differs)
+	return r.proofs.requireNone(t, digest, err, differs)
 }
 
-func (r *rig) requireNotProved(t *testing.T, digest string, err error, differs bool) string {
+// requireNone requires that a run failed, left no proof and kept every other key, and returns the text
+// of its error.
+func (p *proofs) requireNone(t *testing.T, digest string, err error, differs bool) string {
 	t.Helper()
 	require.Error(t, err)
 	require.Empty(t, digest)
 	require.Equal(t, differs, errors.Is(err, natsproof.ErrDiffers), "%v", err)
 	requireNoCrossing(t, err.Error())
-	_, ok := r.proofs.proof(t)
+	_, ok := p.proof(t)
 	require.False(t, ok, "a proof stands after a failure")
+	require.Equal(t, "kept", p.data["other"])
 	return err.Error()
 }
 
@@ -285,7 +288,7 @@ func (r *rig) requireRefusedInTime(t *testing.T, differs bool) string {
 	}
 	digest, err := natsproof.Prove(ctx, hub)
 	require.Equal(t, 3, reads)
-	return r.requireNotProved(t, digest, err, differs)
+	return r.proofs.requireNone(t, digest, err, differs)
 }
 
 func (p *proofs) put(t *testing.T, digest string) {

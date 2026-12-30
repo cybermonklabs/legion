@@ -45,7 +45,14 @@ func answeringHub(t *testing.T, file []byte, change answers) (natsproof.Hub, *in
 			}
 			return servers, nil
 		},
+		Proofs: &proofs{data: map[string]string{natsproof.LayoutKey: "an old proof", "other": "kept"}},
 	}), &readings
+}
+
+func refusal(t *testing.T, ctx context.Context, hub natsproof.Hub, differs bool) string {
+	t.Helper()
+	digest, err := natsproof.Prove(ctx, hub)
+	return hub.Proofs.(*proofs).requireNone(t, digest, err, differs)
 }
 
 func openFile(t *testing.T) []byte {
@@ -76,8 +83,7 @@ func TestLiveAccountsThatDifferAreReadOnceMore(t *testing.T) {
 	require.Equal(t, 2, *readings)
 
 	hub, readings = answeringHub(t, file, emptied(2))
-	_, err = natsproof.Compare(testwait.Context(t), hub)
-	require.ErrorIs(t, err, natsproof.ErrDiffers)
+	refusal(t, testwait.Context(t), hub, true)
 	require.Equal(t, 2, *readings)
 }
 
@@ -132,13 +138,10 @@ func TestLiveAccountsWithAnUnknownFieldAreNotCompared(t *testing.T) {
 			hub, readings := answeringHub(t, openFile(t), func(_ int, servers []natscensus.ServerAccounts) {
 				servers[2].Accounts["EXAMPLE_A"] = changedOnce(t, servers[2].Accounts["EXAMPLE_A"], field.from, field.to)
 			})
-			_, err := natsproof.Compare(testwait.Context(t), hub)
-			require.Error(t, err)
-			require.NotErrorIs(t, err, natsproof.ErrDiffers)
-			require.ErrorContains(t, err, `"n3"`)
-			require.ErrorContains(t, err, `account "EXAMPLE_A"`)
-			require.ErrorContains(t, err, "another run does not help")
-			requireNoCrossing(t, err.Error())
+			err := refusal(t, testwait.Context(t), hub, false)
+			require.Contains(t, err, `"n3"`)
+			require.Contains(t, err, `account "EXAMPLE_A"`)
+			require.Contains(t, err, "another run does not help")
 			require.Equal(t, 1, *readings)
 		})
 	}
@@ -165,10 +168,7 @@ func TestLiveAccountsOfAFileWithASettingThatNoServerShowsAreNotCompared(t *testi
 			file := named(t, configMap, replacedOnce(t, openText(t), row.from, row.to))
 			hub, readings := answeringHub(t, openFile(t), nil)
 			hub.File = func(context.Context) ([]byte, error) { return file, nil }
-			_, err := natsproof.Compare(testwait.Context(t), hub)
-			require.ErrorContains(t, err, row.hidden)
-			require.NotErrorIs(t, err, natsproof.ErrDiffers)
-			requireNoCrossing(t, err.Error())
+			require.Contains(t, refusal(t, testwait.Context(t), hub, false), row.hidden)
 			require.Zero(t, *readings)
 		})
 	}
@@ -200,9 +200,7 @@ func TestLiveAccountsOfAFileThatDoesNotNameItselfAreNotCompared(t *testing.T) {
 			t.Parallel()
 			hub, readings := answeringHub(t, openFile(t), nil)
 			hub.File = func(context.Context) ([]byte, error) { return []byte(file), nil }
-			_, err := natsproof.Compare(testwait.Context(t), hub)
-			require.ErrorContains(t, err, natslayout.FileEntryKey)
-			require.NotErrorIs(t, err, natsproof.ErrDiffers)
+			require.Contains(t, refusal(t, testwait.Context(t), hub, false), natslayout.FileEntryKey)
 			require.Zero(t, *readings)
 		})
 	}
@@ -243,9 +241,7 @@ func TestLiveAccountsOfAReaderWithOtherServersAreNotCompared(t *testing.T) {
 				}
 				return row.change(servers), err
 			}
-			_, err := natsproof.Compare(ctx, hub)
-			require.ErrorContains(t, err, row.named)
-			require.NotErrorIs(t, err, natsproof.ErrDiffers)
+			require.Contains(t, refusal(t, ctx, hub, false), row.named)
 			require.Equal(t, 2, *readings)
 		})
 	}
@@ -262,9 +258,7 @@ func TestLiveAccountsAreNotComparedWithAFileThatChanges(t *testing.T) {
 		}
 		return first, nil
 	}
-	_, err := natsproof.Compare(testwait.Context(t), hub)
-	require.ErrorContains(t, err, "changed")
-	require.NotErrorIs(t, err, natsproof.ErrDiffers)
+	require.Contains(t, refusal(t, testwait.Context(t), hub, false), "changed")
 	require.Equal(t, 1, *readings)
 }
 
@@ -319,7 +313,7 @@ func TestLiveAccountsAreNotReadWhileAnOldProofStands(t *testing.T) {
 	t.Parallel()
 	hub, readings := answeringHub(t, openFile(t), nil)
 	hub.File = func(context.Context) ([]byte, error) { *readings++; return nil, nil }
-	hub.Proofs = &proofs{data: map[string]string{natsproof.LayoutKey: "an old proof"}, refused: errors.New("forbidden")}
+	hub.Proofs.(*proofs).refused = errors.New("forbidden")
 	_, err := natsproof.Prove(testwait.Context(t), hub)
 	require.ErrorContains(t, err, "forbidden")
 	require.Zero(t, *readings)
