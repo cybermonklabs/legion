@@ -56,6 +56,7 @@ type settlement struct {
 	reconciled     *pmdoc.Node
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
+	staged         stagedVersion
 	reconciliation settlementReconciliation
 	readHead       int64
 	snapshotCursor int64
@@ -304,7 +305,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 				if rendering != nil {
 					read.point.seq, positioned = rendering.seq, true
 				}
-			}, between)
+			}, between, nil)
 			return stampErr
 		})
 		st.keep(slot, update)

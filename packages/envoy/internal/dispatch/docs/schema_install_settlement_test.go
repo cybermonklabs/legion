@@ -215,7 +215,7 @@ func TestAWaitingTypesInstallBetweenAStampsTwoWalksKeepsTheIdsAndDropsTheMapping
 				if installErr := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); installErr != nil {
 					t.Errorf("install between the synchronous stamp's walks: %v", installErr)
 				}
-			})
+			}, nil)
 		}()
 		if indexPanic != nil {
 			t.Fatalf("the synchronous stamp indexed mismatched waiting-type walks: %v; want minted ids and no mapping", indexPanic)

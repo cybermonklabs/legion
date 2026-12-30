@@ -154,6 +154,8 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
+	// InvocationsDeclared controls the whole-document OpenAPI declaration, never invocation handling.
+	InvocationsDeclared bool
 	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
 	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
 	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
@@ -1043,6 +1045,8 @@ func RouteScopeRefusal(credential *model.Credential, scopes RouteScopeSet) error
 
 func (s *Server) RefuseLimitedToken(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	facts := LimitedTokenFactsOf(&route)
+	// A client may percent-encode a value that a pattern's wildcard takes, so only a pattern with none holds a path to its literal form.
+	literalPath := !strings.Contains(route.Pattern, "{")
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := AuthTimeOf(r.Context())
 		timed.Start()
@@ -1052,11 +1056,12 @@ func (s *Server) RefuseLimitedToken(route ApiRoute, next http.HandlerFunc) http.
 		var err error
 		if actor, decided := resolvedActor(r.Context()); decided {
 			asked := facts
-			asked.escapedPath = r.URL.EscapedPath() != r.URL.Path
+			asked.escapedPath = literalPath && r.URL.EscapedPath() != r.URL.Path
 			err = LimitedCallerRefusal(actor, asked, s.LimitedTokenMessages(), r.Method, r)
 		}
 		timed.Stop()
 		if err != nil {
+			noteLimitedCaller(r)
 			s.WriteHandlerError(w, r, err)
 			return
 		}
