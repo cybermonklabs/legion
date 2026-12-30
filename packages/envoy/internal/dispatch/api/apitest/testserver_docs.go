@@ -13,6 +13,7 @@ import (
 )
 
 type DocsTestOptions struct {
+	LeavesOwedSettlements bool
 	DocumentTestHooks     bool
 	DeferBlockIndexBlocks int
 	Persistence           func(*store.Store) docs.VersionedStore
