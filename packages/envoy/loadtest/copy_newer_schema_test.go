@@ -16,7 +16,8 @@ import (
 // copySchemas are the schemas a dump of production may hold: this branch's own, the one that
 // Dispatch 58.2.1 leaves, that one with the table person_answers and the column
 // merge_window_passes.missing_facts of later releases, and the last with the tables of the
-// continued issue lists, the version pass and the workflow step order.
+// continued issue lists, the version pass, the workflow step order and the agent sessions, and with
+// the columns that Dispatch 62.8.0 adds and no server fills.
 var copySchemas = []struct {
 	name          string
 	newer, newest bool
@@ -48,12 +49,17 @@ func openPersonAnswersSchema(t testing.TB) *store.Store {
 func openStepOrderSchema(t testing.TB) *store.Store {
 	t.Helper()
 	database := openPersonAnswersSchema(t)
+	applyStepOrderMigrations(t, database)
+	return database
+}
+
+func applyStepOrderMigrations(t testing.TB, database *store.Store) {
+	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
 		`do $$ begin create role dispatch_reader nologin; exception when duplicate_object or unique_violation then null; end $$`); err != nil {
 		t.Fatalf("make the role that the server's migrations grant to: %v", err)
 	}
 	applyNewerMigrations(t, database, "testdata/step-order/*.up.sql")
-	return database
 }
 
 // applyNewerMigrations skips a migration that this branch's own set holds.

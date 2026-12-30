@@ -36,7 +36,7 @@ const copyQuietTriggersSQL = `select c.relname::text as table_name, t.tgname::te
 	  and (c.relname = any($1::text[]) and t.tgtype & 2 = 0 and p.prosrc not like '%search_coverage_deltas%' or t.tgname = any($2::text[]))`
 
 func copyQuietTriggers() []string {
-	names := []string{"check_states_owe_verification_approval", "workflow_step_link_insert", "workflow_step_node_insert"}
+	names := []string{"workflow_step_link_insert", "workflow_step_node_insert"}
 	for _, vector := range copyTextVectors {
 		names = append(names, vector.trigger)
 	}

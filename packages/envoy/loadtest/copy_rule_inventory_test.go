@@ -107,6 +107,12 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 		addList("RepoCols", rule.RepoCols, true)
 		addList("VectorCols", rule.VectorCols, true)
 		addList("PKCols", rule.PKCols, false)
+		for _, column := range copyEmptyOf(table) {
+			if classified[column] {
+				failures = append(failures, fmt.Sprintf("table %q column %q has a class, and copyEmptyColumns expects no value in it", table, column))
+			}
+		}
+		addList("copyEmptyColumns", copyEmptyOf(table), true)
 
 		switch rule.Table {
 		case copyRuleReplicate:
@@ -157,6 +163,13 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 	for table := range copyRules {
 		if newest && !tableSet[table] {
 			extra = append(extra, table)
+		}
+	}
+	for _, empty := range copyEmptyColumns {
+		for _, table := range empty.tables {
+			if newest && !tableSet[table] {
+				failures = append(failures, fmt.Sprintf("copyEmptyColumns names %q which is not a base table in public", table))
+			}
 		}
 	}
 	slices.Sort(extra)

@@ -279,6 +279,20 @@ var copyRules = map[string]copyTableRule{
 		},
 		Why: "each issue's workflow run launches belong to that issue's replica, with the run's and the binding's ids remapped as the workflow nodes' are",
 	},
+	"workflow_launch_task_texts": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"run_id", "plan_id"},
+		TextCols:    []string{"text"},
+		PKCols:      []string{"issue_key", "run_id", "launch"},
+		NoEventIDCols: map[string]string{
+			"launch":       "the run's launch number, counted within the run",
+			"plan_version": "the version of the plan's document that the text was written from, 0 for a plan with no document",
+		},
+		Why: "the task's text that each launch was given, by the launch it belongs to; it holds a plan's words, and the launch's binding id, which each replica's text names " +
+			"as its source's",
+	},
 	"workflow_run_launch_seals": {
 		Table:         copyRuleReplicate,
 		IssueKeyCol:   "issue_key",
@@ -3343,30 +3357,29 @@ var copyRules = map[string]copyTableRule{
 		KeptBy:      "issues_issue_list_times_insert, issues_issue_list_times_update",
 		Why:         "the times each issue list is ordered by, beside the issue's key, which the triggers of issues write for each replica as the copy writes its issue",
 	},
+	"agent_sessions": {
+		Table: copyRuleOmit,
+		Why:   "each agent session's project and who used it, which no server writes yet: the copy stops at a row (copyEmptyColumns)",
+	},
 	"artifact_version_pass_owed": {
+		OwnTimes: true,
 		Table:    copyRuleReplicate,
 		UUIDCols: []string{"artifact_id"},
 		PKCols:   []string{"artifact_id"},
 		Why: "the documents whose older versions the server's version pass has still to store as deltas; the multiply pauses the trigger of artifact_versions that marks a document " +
-			"(copyQuietTables), so each replica is owed as its source is, and the server works through production's backlog at the multiple",
+			"(copyQuietTables), so each replica is owed as its source is, and the copy waits for no pass, since a server can run with it off; " +
+			"the server that migrates the copy can stamp a mark after the recovery point, which keeps its time",
 	},
 	"artifact_version_pass_sweep": {
-		Table: copyRuleGlobal,
-		Why: "the version pass's one sweep row, which only its migration inserts and which the pass reads its progress from; an unfinished sweep starts again (settleNewerTables), " +
-			"since a replica's id can sort before the cursor",
+		OwnTimes: true,
+		Table:    copyRuleGlobal,
+		Why: "the version pass's one sweep row, which only its migration inserts and which the pass reads its progress from; an unfinished sweep's cursor goes back to its " +
+			"start (settleNewerTables), since a replica's id can sort before it; a time that the server wrote on the copy after the recovery point stays",
 	},
 	"workflow_step_order": {
 		Table: copyRuleOmit,
 		Why: "each task's runs in their order, which triggers of workflow_nodes and workflow_tuples keep; written again after the multiply from the copy's own runs by the server's " +
 			"function (settleNewerTables), so that each run counts once",
-	},
-	"workflow_step_groups": {
-		Table: copyRuleOmit,
-		Why:   "each task's first run and number of runs, which the trigger of workflow_step_order keeps; written again with it (settleNewerTables)",
-	},
-	"workflow_step_counts": {
-		Table: copyRuleOmit,
-		Why:   "each issue's number of runs, which the trigger of workflow_step_order keeps; written again with it (settleNewerTables)",
 	},
 	"workflow_step_fill": {
 		Table:    copyRuleGlobal,

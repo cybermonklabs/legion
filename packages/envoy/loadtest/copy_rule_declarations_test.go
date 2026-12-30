@@ -24,6 +24,8 @@ values ('issue', 'FILL-1', 'issue', 'author', 'live', now(), '{"kind":"user","id
 on conflict (kind, id) do update set visibility = excluded.visibility;
 insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
 select key, gen_random_uuid(), 1, 'task-1', 'implement', 0, 1, 'fixture-session', gen_random_uuid() from issues;
+insert into workflow_launch_task_texts (issue_key, run_id, launch, text, plan_id, plan_version)
+select issue_key, run_id, launch, 'Task text', 'plan-of-' || issue_key, 1 from workflow_run_launches;
 insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
 select issue_key, run_id, launch, 'Report', 'pass', '', '{}' from workflow_run_launches;
 insert into workflow_run_report_acceptances (key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
@@ -49,19 +51,30 @@ insert into doc_room_state (artifact_id, removed, removed_at) values ('10000000-
 
 var copyOpenInventory []string
 
-// TestCopyRulesFitTheTargetServer holds copyRules to the schema of the target server, restored from
-// its own migrated database. Every table and column has a class, and no rule names one that neither
-// that server nor this branch's newest schema holds, except for the open entries of
-// copyOpenInventory, which it holds to the letter. The scrub updates a row by its rule's PKCols, so
-// those are the table's primary key, or the columns of a unique constraint where it has none. A row
-// keyed by a pull request, and by no report or attempt of an issue, is kept once, since a replica
-// owns no pull request. Each column that names a row, an event or a session is mapped for a replica,
-// and the insert of a replica gives each column the server requires. A row is private through the
-// report, the document, the check result or the plan it names, in a private project or on an issue
-// its author alone reads, and a row that names none of them is not.
+func openTargetServer(t *testing.T) *store.Store {
+	t.Helper()
+	database := openFillCompatibilityDatabase(t, "f860341")
+	applyNewerMigrations(t, database, "testdata/person-answers/*.up.sql")
+	applyNewerMigrations(t, database, "testdata/target-server/*.up.sql")
+	applyStepOrderMigrations(t, database)
+	return database
+}
+
+// TestCopyRulesFitTheTargetServer holds copyRules to the schema of the target server, Dispatch
+// 62.8.0 (4a975a39f108a781a84707f06cb64d76455ab0c6): the migrated database of an earlier build of
+// it, with the tables and columns that its later migrations add. Every table and column has a
+// class, and no rule names one that neither that server nor this branch's newest schema holds,
+// except for the open entries of copyOpenInventory, which it holds to the letter. The scrub
+// updates a row by its rule's PKCols, so those are the table's primary key, or the columns of a
+// unique constraint where it has none. A row keyed by a pull request, and by no report or attempt
+// of an issue, is kept once, since a replica owns no pull request. Each column that names a row,
+// an event or a session is mapped for a replica, and the insert of a replica gives each column the
+// server requires. A row is private through the report, the document, the check result or the plan
+// it names, in a private project or on an issue its author alone reads, and a row that names none
+// of them is not.
 func TestCopyRulesFitTheTargetServer(t *testing.T) {
 	t.Parallel()
-	target := openFillCompatibilityDatabase(t, "f860341")
+	target := openTargetServer(t)
 	meta, err := loadCopyTableMeta(t.Context(), target.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -177,6 +190,7 @@ func TestCopyRulesFitTheTargetServer(t *testing.T) {
 			t.Fatalf("write the owned rows: %v", err)
 		}
 		for _, c := range []struct{ table, issue string }{
+			{"workflow_launch_task_texts", `select t.issue_key`},
 			{"workflow_run_report_acceptances", `select r.issue_key from workflow_run_reports r where r.id = t.receipt_id`},
 			{"workflow_merge_inclusions", `select r.issue_key from workflow_run_reports r where r.id = t.accepted_report`},
 			{"doc_room_state", `select a.issue_key from artifacts a where a.id = t.artifact_id`},
