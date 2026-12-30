@@ -135,7 +135,6 @@ export function Timestamp({
           </span>
         </>
       )}
-      {exact && !tooltips ? ` (${exactTimeLabel(date)})` : null}
     </time>
   );
 }
