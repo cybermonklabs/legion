@@ -138,6 +138,7 @@ func checkPhaseEntryUpgrade(t *testing.T, wayBack bool) {
 	pool := st.Pool()
 	log := quietLogger()
 	records := record.NewStore()
+	const deliveryTask = "Test the change. Issue: UPGRADE-802. Phase: testing."
 
 	shapes := []upgradeShape{
 		{key: "UPGRADE-801", title: "the claim that confirmed its assignment", assignment: "a-801",
@@ -233,7 +234,7 @@ func checkPhaseEntryUpgrade(t *testing.T, wayBack bool) {
 			if _, err := pool.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, phase,
 				generation, queued_at, marked_by, interrupted, assignment)
 				values ($1, $2, $3, 'testing', 1, now(), '', false, $4)`,
-				string(tokens[shape.key]), "outbox:"+shape.key, "Test the change. Issue: "+shape.key+". Phase: testing.",
+				string(tokens[shape.key]), "outbox:"+shape.key, deliveryTask,
 				shape.delivery); err != nil {
 				t.Fatalf("record the delivery in flight on %s: %v", shape.key, err)
 			}
@@ -361,17 +362,18 @@ func checkPhaseEntryUpgrade(t *testing.T, wayBack bool) {
 			t.Fatalf("the import of %s retained phase rows %+v, want its tester at entry 1 carrying %q", shape.key, source.Phases, shape.owedTask)
 		}
 		type start struct {
-			id     int64
-			task   string
-			entry  int64
-			resend bool
+			id         int64
+			assignment string
+			task       string
+			entry      int64
+			resend     bool
 		}
 		var want, staged []start
 		if id, found := leftRows[shape.key]; found {
-			want = append(want, start{id: id, task: shape.leftTask})
+			want = append(want, start{id: id, assignment: shape.assignment + "-left", task: shape.leftTask})
 		}
 		if id, found := owedRows[shape.key]; found {
-			want = append(want, start{id: id, task: shape.owedTask, entry: 1, resend: shape.wantGiven > 0})
+			want = append(want, start{id: id, assignment: shape.assignment, task: shape.owedTask, entry: 1, resend: shape.wantGiven > 0})
 		}
 		for _, row := range source.Outbox {
 			if row.Kind != record.OutboxKindSupervise {
@@ -382,11 +384,13 @@ func checkPhaseEntryUpgrade(t *testing.T, wayBack bool) {
 				t.Fatalf("decode retained supervise row %d of %s: %v", row.ID, shape.key, err)
 			}
 			request := decoded.(record.SuperviseRequest)
-			if request.Op != "start" || request.Role != claim.RoleTester || request.Phase != phase.Testing ||
+			if row.Issue != shape.key || request.Tree != root.Key || request.Claim != "" ||
+				request.Op != "start" || request.Role != claim.RoleTester || request.Phase != phase.Testing ||
 				request.Generation != 1 || !request.NeedsSlot {
-				t.Fatalf("retained supervise row %d of %s = %+v, want a tester start for generation 1 waiting for a slot", row.ID, shape.key, request)
+				t.Fatalf("retained row %d on %s = %+v, want a positional tester start for %s in tree %s at generation 1 waiting for a slot",
+					row.ID, row.Issue, request, shape.key, root.Key)
 			}
-			staged = append(staged, start{id: row.ID, task: request.Task, entry: request.Entry, resend: request.ResendEntry})
+			staged = append(staged, start{id: row.ID, assignment: request.Assignment, task: request.Task, entry: request.Entry, resend: request.ResendEntry})
 		}
 		if !slices.Equal(staged, want) {
 			t.Fatalf("the staged starts of %s = %+v, want %+v", shape.key, staged, want)
@@ -403,18 +407,22 @@ func checkPhaseEntryUpgrade(t *testing.T, wayBack bool) {
 	}
 
 	for _, shape := range shapes {
+		c, found := held[tokens[shape.key]]
 		if !shape.claimed {
+			if found {
+				t.Fatalf("the admission pass created a claim for %s: %+v", shape.key, c)
+			}
 			continue
 		}
-		c, found := held[tokens[shape.key]]
 		if !found {
 			t.Fatalf("the admission pass lost the claim for %s", shape.key)
 		}
 		if shape.delivery == "" && c.Pending != nil {
 			t.Fatalf("the admission pass queued a legacy delivery for %s: %+v", shape.key, c.Pending)
 		}
-		if shape.delivery != "" && (c.Pending == nil || c.Pending.ID != "outbox:"+shape.key || c.Pending.Entry != 1) {
-			t.Fatalf("the admission pass left delivery %+v for %s, want its existing delivery at entry 1", c.Pending, shape.key)
+		if shape.delivery != "" && (c.Pending == nil || c.Pending.ID != "outbox:"+shape.key ||
+			c.Pending.Entry != 1 || c.Pending.Task != deliveryTask) {
+			t.Fatalf("the admission pass left delivery %+v for %s, want its original task at entry 1", c.Pending, shape.key)
 		}
 	}
 }

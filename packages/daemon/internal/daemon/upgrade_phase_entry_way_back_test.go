@@ -1,10 +1,10 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +36,48 @@ func applyPhaseEntryMigration(t *testing.T, st *store.Store) {
 func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
 	t.Helper()
 	ctx := t.Context()
+	type row struct {
+		id      int64
+		issue   string
+		payload string
+	}
+	superviseRows := func(stripEntry bool) []row {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select id, issue,
+			(case when $1::boolean then payload - 'entry' - 'resendEntry' else payload end)::text
+			from outbox where kind = 'supervise' order by id`, stripEntry)
+		if err != nil {
+			t.Fatalf("read the supervise rows around the rollback: %v", err)
+		}
+		held, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
+			var entry row
+			err := r.Scan(&entry.id, &entry.issue, &entry.payload)
+			return entry, err
+		})
+		if err != nil {
+			t.Fatalf("read the supervise rows around the rollback: %v", err)
+		}
+		return held
+	}
+	wantRows := superviseRows(true)
+	if len(wantRows) == 0 {
+		t.Fatal("the historical fixture holds no supervise rows before the rollback")
+	}
+	recordedVersions := func(withoutEntry bool) []int64 {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select version::bigint from schema_version
+			where not $1::boolean or version <> $2::bigint order by version`, withoutEntry, phaseEntryMigration)
+		if err != nil {
+			t.Fatalf("read the schema versions around the rollback: %v", err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			t.Fatalf("read the schema versions around the rollback: %v", err)
+		}
+		return held
+	}
+	wantVersions := recordedVersions(true)
+
 	recovery, err := migrations.WayBack(phaseEntryMigration)
 	if err != nil {
 		t.Fatalf("read the way back of the phase entry migration: %v", err)
@@ -58,29 +100,12 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 		}
 	}
 
-	rows, err := pool.Query(ctx, "select id, payload from outbox where kind = 'supervise' order by id")
-	if err != nil {
-		t.Fatalf("read the supervise rows the recovery left: %v", err)
-	}
-	payloads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct {
-		id      int64
-		payload []byte
-	}, error) {
-		var held struct {
-			id      int64
-			payload []byte
-		}
-		err := row.Scan(&held.id, &held.payload)
-		return held, err
-	})
-	if err != nil {
-		t.Fatalf("read the supervise rows the recovery left: %v", err)
-	}
-	if len(payloads) == 0 {
-		t.Fatal("the record holds no supervise row after the recovery, want the starts of the upgrade's own shapes: a decode of nothing shows nothing")
+	payloads := superviseRows(false)
+	if !slices.Equal(payloads, wantRows) {
+		t.Fatalf("the rollback left supervise rows %+v, want the original rows with only the entry fields removed: %+v", payloads, wantRows)
 	}
 	for _, held := range payloads {
-		decoder := json.NewDecoder(bytes.NewReader(held.payload))
+		decoder := json.NewDecoder(strings.NewReader(held.payload))
 		decoder.DisallowUnknownFields()
 		var request preEntrySuperviseRequest
 		if err := decoder.Decode(&request); err != nil {
@@ -108,12 +133,8 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 				gone.table, gone.column)
 		}
 	}
-	var armed int
-	if err := pool.QueryRow(ctx, "select count(*) from schema_version where version = $1::bigint", phaseEntryMigration).Scan(&armed); err != nil {
-		t.Fatalf("read whether the phase entry migration is still recorded: %v", err)
-	}
-	if armed != 0 {
-		t.Fatalf("schema_version holds %d rows of the phase entry migration after the recovery, want none: its row is what store.apply reads to decide the migration is taken, and the roll-forward has to run it again", armed)
+	if got := recordedVersions(false); !slices.Equal(got, wantVersions) {
+		t.Fatalf("the rollback left %v recorded, want %v with only the phase entry version removed", got, wantVersions)
 	}
 }
 
