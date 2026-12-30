@@ -46,26 +46,21 @@ func besides(t *testing.T, database *store.Store, backend uint32, what, sql stri
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestEachDependencyWriteAndAWriteOfTheBuildBeforeWaitOnEachOther(t *testing.T) {
-	rig := newDependencyRig(t)
-	for i, kind := range dependencyKinds() {
-		if kind.noDeploymentLock {
-			continue
+	kinds := slices.DeleteFunc(dependencyKinds(), func(kind dependencyKind) bool { return kind.noDeploymentLock })
+	sideBySide(t, kinds, kindName, func(t *testing.T, rig *dependencyRig, i int, kind dependencyKind) {
+		roles := kind.seed(t, rig, fmt.Sprintf("OLD%d", i+1))
+		before := hold(t, rig.Database, statement(deploymentLock))
+		write := start(t, rig.Handler, kind.request(roles), appendsEvent)
+		write.waitsBehind(t, rig.Database, before)
+		before.release(t)
+		next := besides(t, rig.Database, write.arrives(t), "a write of the build before", deploymentLock)
+		if answer := write.answers(t); answer.Code/100 != 2 {
+			t.Errorf("%s answered %d %s", kind.name, answer.Code, answer.Body)
 		}
-		t.Run(kind.name, func(t *testing.T) {
-			roles := kind.seed(t, rig, fmt.Sprintf("OLD%d", i+1))
-			before := hold(t, rig.Database, statement(deploymentLock))
-			write := start(t, rig.Handler, kind.request(roles), appendsEvent)
-			write.waitsBehind(t, rig.Database, before)
-			before.release(t)
-			next := besides(t, rig.Database, write.arrives(t), "a write of the build before", deploymentLock)
-			if answer := write.answers(t); answer.Code/100 != 2 {
-				t.Errorf("%s answered %d %s", kind.name, answer.Code, answer.Body)
-			}
-			if err := testwait.Receive(t, "the write of the build before", next); err != nil {
-				t.Errorf("the write of the build before: %v", err)
-			}
-		})
-	}
+		if err := testwait.Receive(t, "the write of the build before", next); err != nil {
+			t.Errorf("the write of the build before: %v", err)
+		}
+	})
 }
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.

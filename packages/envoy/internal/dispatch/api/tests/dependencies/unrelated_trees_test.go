@@ -35,38 +35,35 @@ func (w *writing) answersBeside(t *testing.T, database *store.Store, other uint3
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestDependencyWritesOnUnrelatedTreesDoNotWaitOnEachOther(t *testing.T) {
-	rig := newDependencyRig(t)
-	for i, kind := range dependencyKinds() {
-		t.Run(kind.name, func(t *testing.T) {
-			busy := kind.seed(t, rig, fmt.Sprintf("BUSY%d", i+1))
-			busy.plant("beside", "")
-			free := kind.seed(t, rig, fmt.Sprintf("FREE%d", i+1))
-			for _, role := range []string{"moved", "above", "planned"} {
-				free.plant(role, "")
+	sideBySide(t, dependencyKinds(), kindName, func(t *testing.T, rig *dependencyRig, i int, kind dependencyKind) {
+		busy := kind.seed(t, rig, fmt.Sprintf("BUSY%d", i+1))
+		busy.plant("beside", "")
+		free := kind.seed(t, rig, fmt.Sprintf("FREE%d", i+1))
+		for _, role := range []string{"moved", "above", "planned"} {
+			free.plant(role, "")
+		}
+		first := start(t, rig.Handler, kind.request(busy), appendsEvent)
+		backend := first.arrives(t)
+		for _, second := range []struct {
+			name    string
+			request *http.Request
+		}{
+			{"the same write in another project", kind.request(free)},
+			{"a reparent in another project", reparenting("moved", "above")(free)},
+			{"a plan write in another project", planning("planned", 1, working("work", "above"))(free)},
+			{"a plan write on another tree of the same project", planning("beside", 1, working("work"))(busy)},
+		} {
+			write := start(t, rig.Handler, second.request, nil)
+			if lock := write.answersBeside(t, rig.Database, backend); lock != "" {
+				t.Errorf("%s waits for a lock of the first write: %s", second.name, lock)
+				first.resume()
 			}
-			first := start(t, rig.Handler, kind.request(busy), appendsEvent)
-			backend := first.arrives(t)
-			for _, second := range []struct {
-				name    string
-				request *http.Request
-			}{
-				{"the same write in another project", kind.request(free)},
-				{"a reparent in another project", reparenting("moved", "above")(free)},
-				{"a plan write in another project", planning("planned", 1, working("work", "above"))(free)},
-				{"a plan write on another tree of the same project", planning("beside", 1, working("work"))(busy)},
-			} {
-				write := start(t, rig.Handler, second.request, nil)
-				if lock := write.answersBeside(t, rig.Database, backend); lock != "" {
-					t.Errorf("%s waits for a lock of the first write: %s", second.name, lock)
-					first.resume()
-				}
-				if answer := write.answers(t); answer.Code/100 != 2 {
-					t.Errorf("%s answered %d %s", second.name, answer.Code, answer.Body)
-				}
+			if answer := write.answers(t); answer.Code/100 != 2 {
+				t.Errorf("%s answered %d %s", second.name, answer.Code, answer.Body)
 			}
-			if answer := first.answers(t); answer.Code/100 != 2 {
-				t.Errorf("the first write answered %d %s", answer.Code, answer.Body)
-			}
-		})
-	}
+		}
+		if answer := first.answers(t); answer.Code/100 != 2 {
+			t.Errorf("the first write answered %d %s", answer.Code, answer.Body)
+		}
+	})
 }

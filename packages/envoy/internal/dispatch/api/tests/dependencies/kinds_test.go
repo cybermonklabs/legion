@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -59,6 +60,26 @@ func newDependencyRig(t *testing.T) *dependencyRig {
 		T: t, H: tour.Handler, Db: tour.Database, Projects: map[string]bool{},
 	}}
 }
+
+func sideBySide[C any](t *testing.T, cases []C, name func(C) string, run func(t *testing.T, rig *dependencyRig, i int, c C)) []*dependencyRig {
+	t.Helper()
+	rigs := make([]*dependencyRig, 4)
+	for lane := range rigs {
+		rigs[lane] = newDependencyRig(t)
+	}
+	var lanes sync.WaitGroup
+	for lane, rig := range rigs {
+		lanes.Go(func() {
+			for i := lane; i < len(cases); i += len(rigs) {
+				t.Run(name(cases[i]), func(t *testing.T) { run(t, rig, i, cases[i]) })
+			}
+		})
+	}
+	lanes.Wait()
+	return rigs
+}
+
+func kindName(kind dependencyKind) string { return kind.name }
 
 func (rig *dependencyRig) graph(t *testing.T) string {
 	t.Helper()

@@ -232,25 +232,29 @@ func requireNoDeadlock(t *testing.T, rig *dependencyRig, logged *apitest.LogBuff
 //nolint:paralleltest // it installs the process's default log.
 func TestConcurrentGraphWritesKeepItsInvariants(t *testing.T) {
 	logged := apitest.CaptureLog(t)
-	rig := newDependencyRig(t)
-	for seed := uint64(crossingSeed); seed < crossingSeed+graphSeeds; seed++ {
-		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
-			random := rand.New(rand.NewPCG(seed, 0))
-			roles := forest(random)(t, rig, fmt.Sprintf("P%d", seed))
-			writes := roles.draws(random)
-			for i, answer := range runTogether(t, rig, writes) {
-				conflict := answer.Code == http.StatusServiceUnavailable && apitest.RefusalCode(answer.Body.Bytes()) == "WRITE_CONFLICT"
-				if answer.Code/100 != 2 && answer.Code/100 != 4 && !conflict {
-					t.Errorf("%s answered %d %s", writes[i].kind, answer.Code, answer.Body)
-				}
-			}
-			if ring := roles.ring(); len(ring) != 0 {
-				t.Errorf("the writes closed a ring: %v", ring)
-			}
-			roles.requireNoChildOpenAtItsParentsAcceptance()
-		})
+	seeds := make([]uint64, graphSeeds)
+	for i := range seeds {
+		seeds[i] = uint64(crossingSeed + i)
 	}
-	requireNoDeadlock(t, rig, logged)
+	seedName := func(seed uint64) string { return fmt.Sprintf("seed %d", seed) }
+	rigs := sideBySide(t, seeds, seedName, func(t *testing.T, rig *dependencyRig, _ int, seed uint64) {
+		random := rand.New(rand.NewPCG(seed, 0))
+		roles := forest(random)(t, rig, fmt.Sprintf("P%d", seed))
+		writes := roles.draws(random)
+		for i, answer := range runTogether(t, rig, writes) {
+			conflict := answer.Code == http.StatusServiceUnavailable && apitest.RefusalCode(answer.Body.Bytes()) == "WRITE_CONFLICT"
+			if answer.Code/100 != 2 && answer.Code/100 != 4 && !conflict {
+				t.Errorf("%s answered %d %s", writes[i].kind, answer.Code, answer.Body)
+			}
+		}
+		if ring := roles.ring(); len(ring) != 0 {
+			t.Errorf("the writes closed a ring: %v", ring)
+		}
+		roles.requireNoChildOpenAtItsParentsAcceptance()
+	})
+	for _, rig := range rigs {
+		requireNoDeadlock(t, rig, logged)
+	}
 }
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.

@@ -609,60 +609,60 @@ func committed(answers []*httptest.ResponseRecorder) int {
 //nolint:paralleltest // it installs the process's default log.
 func TestTwoWritesThatTogetherBreakTheGraphCommitOne(t *testing.T) {
 	logged := apitest.CaptureLog(t)
-	rig := newDependencyRig(t)
-	for i, row := range raceRows() {
-		t.Run(row.name, func(t *testing.T) {
-			fixtures := 0
-			plant := func() (dependencyRoles, []*http.Request) {
-				fixtures++
-				roles := row.seed(t, rig, fmt.Sprintf("R%dN%d", i+1, fixtures))
-				requests := make([]*http.Request, len(row.writes))
-				for i, write := range row.writes {
-					requests[i] = write(roles)
-				}
-				return roles, requests
+	rowName := func(row raceRow) string { return row.name }
+	rigs := sideBySide(t, raceRows(), rowName, func(t *testing.T, rig *dependencyRig, i int, row raceRow) {
+		fixtures := 0
+		plant := func() (dependencyRoles, []*http.Request) {
+			fixtures++
+			roles := row.seed(t, rig, fmt.Sprintf("R%dN%d", i+1, fixtures))
+			requests := make([]*http.Request, len(row.writes))
+			for i, write := range row.writes {
+				requests[i] = write(roles)
 			}
-			inOrder := func(order []int, answers []*httptest.ResponseRecorder) []*httptest.ResponseRecorder {
-				placed := make([]*httptest.ResponseRecorder, len(answers))
-				for i, write := range order {
-					placed[write] = answers[i]
-				}
-				return placed
+			return roles, requests
+		}
+		inOrder := func(order []int, answers []*httptest.ResponseRecorder) []*httptest.ResponseRecorder {
+			placed := make([]*httptest.ResponseRecorder, len(answers))
+			for i, write := range order {
+				placed[write] = answers[i]
 			}
-			orders := permutations(len(row.writes))
-			serial := map[string][]int{}
-			for _, order := range orders {
-				roles, requests := plant()
-				answers := make([]*httptest.ResponseRecorder, len(order))
-				for i, write := range order {
-					answers[i] = rig.Serve(requests[write])
-				}
-				if want := cmp.Or(row.commits, len(order)); want > 0 && committed(answers) != want {
-					t.Fatalf("the order %v commits %d writes, want %d:\n%s\n%s", order, committed(answers), want, roles.outcome(inOrder(order, answers)), bodies(answers))
-				}
-				serial[roles.outcome(inOrder(order, answers))] = order
+			return placed
+		}
+		orders := permutations(len(row.writes))
+		serial := map[string][]int{}
+		for _, order := range orders {
+			roles, requests := plant()
+			answers := make([]*httptest.ResponseRecorder, len(order))
+			for i, write := range order {
+				answers[i] = rig.Serve(requests[write])
 			}
-			for _, order := range orders {
-				roles, requests := plant()
-				ordered := make([]*http.Request, len(order))
-				for i, write := range order {
-					ordered[i] = requests[write]
-				}
-				answers := raceTogether(t, rig, ordered)
-				got := roles.outcome(inOrder(order, answers))
-				if _, isSerial := serial[got]; !isSerial {
-					for outcome, order := range serial {
-						t.Logf("the serial order %v leaves\n%s", order, outcome)
-					}
-					t.Errorf("the writes begun in the order %v left what no serial order leaves:\n%s\n%s", order, got, bodies(answers))
-				}
-				if !row.openUnderClosed {
-					roles.requireNoOpenIssueUnderAClosedOne()
-				}
+			if want := cmp.Or(row.commits, len(order)); want > 0 && committed(answers) != want {
+				t.Fatalf("the order %v commits %d writes, want %d:\n%s\n%s", order, committed(answers), want, roles.outcome(inOrder(order, answers)), bodies(answers))
 			}
-		})
+			serial[roles.outcome(inOrder(order, answers))] = order
+		}
+		for _, order := range orders {
+			roles, requests := plant()
+			ordered := make([]*http.Request, len(order))
+			for i, write := range order {
+				ordered[i] = requests[write]
+			}
+			answers := raceTogether(t, rig, ordered)
+			got := roles.outcome(inOrder(order, answers))
+			if _, isSerial := serial[got]; !isSerial {
+				for outcome, order := range serial {
+					t.Logf("the serial order %v leaves\n%s", order, outcome)
+				}
+				t.Errorf("the writes begun in the order %v left what no serial order leaves:\n%s\n%s", order, got, bodies(answers))
+			}
+			if !row.openUnderClosed {
+				roles.requireNoOpenIssueUnderAClosedOne()
+			}
+		}
+	})
+	for _, rig := range rigs {
+		requireNoDeadlock(t, rig, logged)
 	}
-	requireNoDeadlock(t, rig, logged)
 }
 
 // TestTheRaceRowsCatchATreeHeldTooWeakly takes a tree shared where the write asks for it exclusive.

@@ -73,33 +73,30 @@ func (kind dependencyKind) locks(roles dependencyRoles) map[string]string {
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestEachDependencyWriteHoldsTheTreesOfItsRow(t *testing.T) {
-	rig := newDependencyRig(t)
-	for i, kind := range dependencyKinds() {
-		t.Run(kind.name, func(t *testing.T) {
-			roles := kind.seed(t, rig, fmt.Sprintf("HELD%d", i+1))
-			want, before := kind.locks(roles), rig.graph(t)
-			t.Run("witnessed", func(t *testing.T) {
-				if !kind.noDeploymentLock {
-					apitest.InstallDependencyWitness(t, rig.Database)
+	sideBySide(t, dependencyKinds(), kindName, func(t *testing.T, rig *dependencyRig, i int, kind dependencyKind) {
+		roles := kind.seed(t, rig, fmt.Sprintf("HELD%d", i+1))
+		want, before := kind.locks(roles), rig.graph(t)
+		t.Run("witnessed", func(t *testing.T) {
+			if !kind.noDeploymentLock {
+				apitest.InstallDependencyWitness(t, rig.Database)
+			}
+			write := start(t, rig.Handler, kind.request(roles), appendsEvent)
+			if held := dependencyLocksOf(t, rig.Database, write.arrives(t)); !maps.Equal(held, want) {
+				t.Errorf("%s holds\n%v\nwant\n%v", kind.name, held, want)
+			}
+			if answer := write.answers(t); answer.Code/100 != 2 {
+				t.Errorf("%s answered %d %s", kind.name, answer.Code, answer.Body)
+			}
+			for _, lock := range write.waits.beforeTrees {
+				if !lock.noted {
+					t.Errorf("%s is not noted as a dependency write when it asks for a lock: %s", kind.name, lock.sql)
 				}
-				write := start(t, rig.Handler, kind.request(roles), appendsEvent)
-				if held := dependencyLocksOf(t, rig.Database, write.arrives(t)); !maps.Equal(held, want) {
-					t.Errorf("%s holds\n%v\nwant\n%v", kind.name, held, want)
-				}
-				if answer := write.answers(t); answer.Code/100 != 2 {
-					t.Errorf("%s answered %d %s", kind.name, answer.Code, answer.Body)
-				}
-				for _, lock := range write.waits.beforeTrees {
-					if !lock.noted {
-						t.Errorf("%s is not noted as a dependency write when it asks for a lock: %s", kind.name, lock.sql)
-					}
-				}
-			})
-			if changed := rig.graph(t) != before; changed == kind.keepsGraph {
-				t.Errorf("%s changed the wait graph: %t, want %t", kind.name, changed, !kind.keepsGraph)
 			}
 		})
-	}
+		if changed := rig.graph(t) != before; changed == kind.keepsGraph {
+			t.Errorf("%s changed the wait graph: %t, want %t", kind.name, changed, !kind.keepsGraph)
+		}
+	})
 	t.Run("a close on checks whose tree another write holds", aCloseRepeatsWhileItsTreeIsHeld)
 }
 
