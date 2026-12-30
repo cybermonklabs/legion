@@ -335,6 +335,27 @@ func TestParseMergeTreeRefusesAMessageLongerThanTheAnswer(t *testing.T) {
 	}
 }
 
+func TestParseMergeTreeTakesATreeOfEitherObjectFormatAlone(t *testing.T) {
+	t.Parallel()
+	for tree, whole := range map[string]bool{
+		strings.Repeat("a", 40): true,
+		strings.Repeat("a", 64): true,
+		"":                      false,
+		strings.Repeat("a", 39): false,
+		strings.Repeat("a", 41): false,
+		strings.Repeat("a", 65): false,
+		strings.Repeat("A", 40): false,
+	} {
+		got, err := parseMergeTree([]byte(tree+"\x00"), false)
+		if whole && (err != nil || got.Tree != tree) {
+			t.Errorf("the tree %q read as %+v, %v", tree, got, err)
+		}
+		if !whole && err == nil {
+			t.Errorf("%q, no whole object id, read as %+v", tree, got)
+		}
+	}
+}
+
 // #2 merged round 1's chain head with its own version of f. Over that chain the planner would
 // test #2's version, but #2's squash onto the default branch merges over its fork from it, where
 // the chain's f and #2's conflict: #2 waits for the chain to land.

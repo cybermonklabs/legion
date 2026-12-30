@@ -736,3 +736,60 @@ func task3WriteDependency(t *testing.T, root string, files map[string]string) {
 		}
 	}
 }
+
+func TestMergeProofsRefusesAPairThatIsNoWholeObjectID(t *testing.T) {
+	t.Parallel()
+	for _, whole := range []string{strings.Repeat("a", 40), strings.Repeat("a", 64)} {
+		for name, id := range map[string]string{
+			"a capital letter": "A" + whole[1:],
+			"one digit short":  whole[1:],
+			"one digit long":   whole + "a",
+			"no hex digit":     "g" + whole[1:],
+		} {
+			for _, pair := range []string{id + " " + whole, whole + " " + id} {
+				err := runMergeProofsWithEnv(t.Context(), t.TempDir(), strings.NewReader(pair+"\n"), io.Discard, &leanEnv{})
+				if err == nil || !strings.HasPrefix(err.Error(), "line 1: ") {
+					t.Errorf("a pair with %s in a %d-digit id: %v, want its line refused", name, len(whole), err)
+				}
+			}
+		}
+	}
+}
+
+func TestALeanEntryWhoseStartCommitCannotBeReadIsNamedInTheLog(t *testing.T) {
+	h := task3History(t, nil)
+	sha := h.remote.commitOn(h.base, factsAt(1), "Add a theorem", map[string]string{task3Witness: "theorem witness : True := True.intro\n"})
+	if strings.ToUpper(h.base) == h.base {
+		t.Fatalf("premise: the base commit %s holds no letter", h.base)
+	}
+	for name, start := range map[string]string{
+		"a capital letter":              strings.ToUpper(h.base),
+		"a commit that the clone lacks": strings.Repeat("1", 40),
+	} {
+		t.Run(name, func(t *testing.T) {
+			logged := captureLog(t)
+			entry := task3EnvironmentAt(h, h.base)
+			entry.StartCommit = start
+			t.Setenv("EVENT_JOBS_LEAN_WORK", t.TempDir())
+			t.Setenv("EVENT_JOBS_LEAN_READERS", "1")
+			t.Setenv("EVENT_JOBS_LEAN_TREES", "1")
+			t.Setenv("EVENT_JOBS_LEAN_ENVIRONMENTS", task3Registry(t, entry))
+			env, err := newLeanEnvFromSettings()
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.toolchainFor = func(pin string) (leanToolchain, bool) { return leanToolchain{Pin: pin}, true }
+			var out bytes.Buffer
+			err = runMergeProofsWithEnv(t.Context(), h.remote.work, strings.NewReader(h.base+" "+sha+"\n"), &out, env)
+			if err := errors.Join(err, env.close()); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), `"reason":"lean_environment_unavailable"`) {
+				t.Errorf("the row of a commit whose only entry is refused = %s, want its environment unavailable", out.String())
+			}
+			if want := "repository=" + h.remote.work + " start_commit=" + start + " error="; !strings.Contains(logged.String(), want) {
+				t.Errorf("the log names no refused entry, want %q in it:\n%s", want, logged.String())
+			}
+		})
+	}
+}
