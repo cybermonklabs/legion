@@ -59,8 +59,8 @@ func newPublicRig(t *testing.T, tracer pgx.QueryTracer) *privacyRig {
 		database = apitest.TracePublicSocketStore(t, database, tracer)
 	}
 	rig.lostProjectRig = newLostProjectRigOn(t, database, false, testserver.TestServerOptions{AgentStream: rig.source}, rig.held.Listen)
-	for login, kind := range map[string]string{bob: "full", carol: "full", dave: "restricted"} {
-		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), login, kind, "OPEN")
+	for _, login := range []string{bob, carol, dave} {
+		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), login, "full", "OPEN")
 	}
 	for agent, placed := range map[string][2]string{vaultAgent: {"VAULT", bob}, openAgent: {"OPEN", carol}} {
 		rig.place(t, agent, placed[0])
@@ -97,6 +97,14 @@ func (rig *privacyRig) unlist(t *testing.T, login string) {
 	t.Helper()
 	rig.write(t, "take "+login+" off VAULT", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
 		_, _, err := access.RemovePrincipal(t.Context(), tx, broker, "VAULT", access.PrincipalPerson, login, by)
+		return err
+	})
+}
+
+func (rig *privacyRig) limit(t *testing.T, login string) {
+	t.Helper()
+	rig.write(t, "make "+login+" a limited member", func(tx pgx.Tx, _ *events.Broker, _ model.Actor) error {
+		_, err := access.SetMemberKind(t.Context(), tx, login, model.MemberRestricted)
 		return err
 	})
 }
@@ -218,6 +226,7 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 			rig := newPrivacyRig(t, statements)
 			rig.putVaultUnderPublic(t)
 			pages := map[string]*feedPage{bob: rig.open(t, bob), carol: rig.open(t, carol), dave: rig.open(t, dave)}
+			rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.limit(t, dave) })
 			since := apitest.EventHead(t, rig.Database)
 			if !replayed {
 				for _, page := range pages {

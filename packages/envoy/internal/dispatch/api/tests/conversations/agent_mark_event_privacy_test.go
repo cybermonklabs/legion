@@ -45,6 +45,15 @@ func readMarksOf(t *testing.T, client *testserver.SocketClient, person, marker s
 	}
 }
 
+func serveSockets(t *testing.T, rig *testserver.PrivateProjectRig) (dial func(http.Header) *testserver.SocketClient) {
+	t.Helper()
+	server := httptest.NewServer(rig.Handler)
+	testcleanup.Add(t, server.Close)
+	return func(header http.Header) *testserver.SocketClient {
+		return testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=dev", header).ServedBy(rig.Database).Read()
+	}
+}
+
 func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 	t.Parallel()
 	const hidden, missing, visible = "hidden-own-mark-session", "absent-own-mark-session", "visible-own-mark-session"
@@ -56,8 +65,7 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 		hidden, apitest.PrivateTestProject, visible, apitest.BrokerTestProject)
 	apitest.SeedFilledSessionPairs(t, rig.Database)
 	rig.MakePrivate(t)
-	server := httptest.NewServer(rig.Handler)
-	testcleanup.Add(t, server.Close)
+	dial := serveSockets(t, rig)
 
 	const bobSessionToken = "bob-session-token-with-person-scope"
 	bobSession := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
@@ -86,9 +94,6 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 		{"dave", user("dave"), []string{visible}},
 		{"alice, who sees every project", user("alice"), []string{hidden, visible}},
 		{"alice's agent of the public project", broker(apitest.ScopedToken), []string{visible}},
-	}
-	dial := func(header http.Header) *testserver.SocketClient {
-		return testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=dev", header).ServedBy(rig.Database).Read()
 	}
 	after := apitest.EventHead(t, rig.Database)
 	clients := make([]*testserver.SocketClient, len(readers))
