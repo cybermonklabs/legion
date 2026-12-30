@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
@@ -263,6 +264,8 @@ func (l *cutLooks) tell(cut closer.Cut) {
 	}
 	slog.Info(cutOfOne, append(line, "outcome", "cut")...)
 }
+
+func preparesNothing(context.Context, *pgx.Conn) error { return nil }
 
 type connectionCut struct {
 	looks  *cutLooks
