@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -22,14 +23,14 @@ const (
 	agentEventFrame     = "frame"
 )
 
-func (s *server) startAgentView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, _ *core.EventsLiveResume) (core.LiveSubscription, *core.LiveError) {
+func (s *server) startAgentView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, _ *core.EventsLiveResume) (core.LiveSubscription, *dispatchwire.LiveError) {
 	if !stream.Holds(model.ScopePerson) {
-		refusal := core.LiveRefusal(sub, apicode.OAuthScopeRequired.V1Name(), "this socket's credential does not hold the "+
+		refusal := core.LiveRefusal(sub, apicode.OAuthScopeRequired, "this socket's credential does not hold the "+
 			model.ScopePerson+" scope, which watching an agent's conversation requires")
 		return nil, &refusal
 	}
 	if view.Window != nil || view.Query != nil || view.At != nil {
-		refusal := core.LiveRefusal(sub, "INVALID_FRAME", "an agent view names its kind and its session_id and nothing else")
+		refusal := core.LiveRefusal(sub, apicode.InvalidFrame, "an agent view names its kind and its session_id and nothing else")
 		return nil, &refusal
 	}
 	raw := ""
@@ -38,16 +39,16 @@ func (s *server) startAgentView(ctx context.Context, stream core.LiveStreamer, s
 	}
 	sessionID, problem := agentStreamSessionID(raw)
 	if problem != "" {
-		refusal := core.LiveRefusal(sub, apicode.SessionIDInput.V1Name(), problem)
+		refusal := core.LiveRefusal(sub, apicode.SessionIDInput, problem)
 		return nil, &refusal
 	}
 	if s.Deps.AgentStream == nil {
-		refusal := core.LiveRefusal(sub, apicode.StreamUnavailable.V1Name(), "this deployment has no agent conversation relay (it needs NATS)")
+		refusal := core.LiveRefusal(sub, apicode.StreamUnavailable, "this deployment has no agent conversation relay (it needs NATS)")
 		return nil, &refusal
 	}
 	ctx, _, err := s.socketViewContext(ctx, stream)
 	if err != nil {
-		refusal := core.LiveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees")
+		refusal := core.LiveRefusal(sub, apicode.InternalError, "the subscription could not read the projects its caller sees")
 		return nil, &refusal
 	}
 	return s.startAgentSubscription(ctx, stream, sub, sessionID), nil
