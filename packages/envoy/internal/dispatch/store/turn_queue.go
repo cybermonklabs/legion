@@ -337,5 +337,5 @@ type turnWant struct {
 }
 
 func (w turnWant) inOneCallWith(other turnWant) bool {
-	return w.turnAsk == other.turnAsk && w.several && w.lock.advisory.Key == other.lock.advisory.Key
+	return w.turnAsk == other.turnAsk && w.several && w.mode == other.mode && w.lock.advisory.Key == other.lock.advisory.Key
 }
