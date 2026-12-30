@@ -1820,32 +1820,55 @@ go_faults["wrong-answer"]["binary"] = f"$(rlocationpath {lean}_fault)"
 run["run"] = "^TestLean$$"
 data[1:2] = [lean, f"{lean}_fault"]'
 }
+# What the last run printed: its last five lines, each cut to 400 bytes.
+show_run() {
+  printf '    exit %s, %s line(s), the last of them:\n' "$status" "$(wc -l <<<"$out")"
+  tail -n 5 <<<"$out" | cut -c1-400 | sed 's/^/    /'
+}
+# The last run exits 1 and prints these findings alone, each as the start of one line.
+only_findings() {
+  local description=$1 finding line held found=0 seen
+  shift
+  for finding in "$@"; do
+    held=0
+    while IFS= read -r line; do
+      [[ $line != "$finding"* ]] || held=$((held + 1))
+    done <<<"$out"
+    [ "$held" != 1 ] || found=$((found + 1))
+  done
+  seen="$status:$(wc -l <<<"$out"):$found"
+  check "$description" "$(is "$seen" "1:$#:$#")"
+  [ "$seen" = "1:$#:$#" ] || show_run
+}
 model_manifest "$lean_test, tags=[\"leanlink\"])"
 extra="$(tagged_leg leanlink)"$'\n'
 run_check model_tag_held
 check "a leg whose binary has the tag of its Go test is accepted" "$(is "$status:$out" '0:')"
+[ "$status:$out" = '0:' ] || show_run
 extra="$(tagged_leg '')"$'\n'
 run_check model_tag_not_built
-check "a leg whose binary does not have that tag is refused, with one finding" \
-  "$(is "$status:$(wc -l <<<"$out"):$(contains "$out" "^$pkg:demo_tagged: MODELS_DECLARED runs the go_test comparison in //$other:demo_lean, whose gotags do not hold leanlink")" '1:1:true')"
+only_findings "a leg whose binary does not have that tag is refused, with one finding" \
+  "$pkg:demo_tagged: MODELS_DECLARED runs the go_test comparison in //$other:demo_lean, whose gotags do not hold leanlink"
 model_manifest "$lean_test)"
 extra="$(tagged_leg leanlink)"$'\n'
 run_check model_tag_not_given
-check "a model manifest that does not give that tag is refused, with one finding" \
-  "$(is "$status:$(wc -l <<<"$out"):$(contains "$out" "^tests/models/manifest.json: demo go_tests comparison names TestLean, which no _test.go file of $other that a linux/amd64 build compiles declares")" '1:1:true')"
+only_findings "a model manifest that does not give that tag is refused, with one finding" \
+  "tests/models/manifest.json: demo go_tests comparison names ^TestLean\$, which no _test.go file of $other that a linux/amd64 build compiles declares"
 extra=
 model_manifest 'machine["go_tests"][0].update(run="^TestGone$", tags=["smoke"])'
 run_check model_tag_names_nothing
-check "a tagged Go test that its build does not declare is refused, with one finding" \
-  "$(is "$status:$(wc -l <<<"$out"):$(contains "$out" "^tests/models/manifest.json: machine go_tests comparison names TestGone, which no _test.go file of $dir that a linux/amd64 build with the tags smoke compiles declares")" '1:1:true')"
+only_findings "a tagged Go test that its build does not declare is refused, with one finding" \
+  "tests/models/manifest.json: machine go_tests comparison names ^TestGone\$, which no _test.go file of $dir that a linux/amd64 build with the tags smoke compiles declares"
 skip='^(TestA|TestPackOne|TestPackTwo|TestSmoke)$$'
 model_manifest 'machine["go_tests"][0].update(run="^TestSmoke$", tags=["smoke"])'
 run_check model_tag_covers_skip
 check "a model's Go test covers a skip of a test that its tags compile" "$(is "$status:$out" '0:')"
+[ "$status:$out" = '0:' ] || show_run
 model_manifest 'machine["go_tests"][0].update(run="^TestSmoke$")'
 run_check model_tag_covers_nothing
-check "and with no tags it neither holds that test nor covers its skip" \
-  "$(is "$status:$(wc -l <<<"$out"):$(contains "$out" "^tests/models/manifest.json: machine go_tests comparison names TestSmoke,"):$(contains "$out" "^$pkg:daemon_test: its -test.skip takes TestSmoke,")" '1:2:true:true')"
+only_findings "and with no tags it neither holds that test nor covers its skip" \
+  "tests/models/manifest.json: machine go_tests comparison names ^TestSmoke\$, which no _test.go file of $dir that a linux/amd64 build compiles declares" \
+  "$pkg:daemon_test: its -test.skip takes TestSmoke,"
 rm "$root/$other/leanlink_test.go"
 defaults
 group1_race=auto
