@@ -12,12 +12,12 @@
  	"strings"
  	"time"
  
-@@ -86,7 +85,7 @@
+@@ -94,7 +93,7 @@
  	}
  	switch {
  	case !admission.Path.Known():
 -		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
 +		return today, nil
  	case admission.TwoSubscribes:
- 		subscribes, err := natsgrant.Session(session)
- 		if err != nil {
+ 		return natsgrant.Permissions{
+ 			Subscribe:   []string{bus.DeliverSubject(session), contracts.AgentStreamControlSubject(session)},

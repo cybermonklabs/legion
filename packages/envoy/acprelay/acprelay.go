@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,11 +33,13 @@ const (
 	pieceMost   = 256 << 10
 	lineMost    = 10 << 20
 	viewersMost = 64
-	// A side that takes nothing loses pieces past this, and sees it by the number of the next one.
-	waitingMost = 32 << 20
+	// A side that leaves more than this unread is closed.
+	unreadMost = 32 << 20
 
 	answerWait = 10 * time.Second
 	aliveEvery = 10 * time.Second
+	// How long the agent has to take what a viewer sent before it left.
+	restWait = 2 * time.Second
 )
 
 var (
@@ -53,7 +56,7 @@ func Subject(session, part string) string { return "envoy.acp." + session + "." 
 // Dial opens a connection to the agent of a session.
 func Dial(ctx context.Context, nc *nats.Conn, session string) (io.ReadWriteCloser, error) {
 	up := Subject(session, "up."+id.New())
-	in, err := listen(nc, up)
+	in, err := nc.SubscribeSync(up)
 	if err != nil {
 		return nil, err
 	}
@@ -83,14 +86,6 @@ func Dial(ctx context.Context, nc *nats.Conn, session string) (io.ReadWriteClose
 func under(name, prefix string) bool {
 	rest, ok := strings.CutPrefix(name, prefix)
 	return ok && rest != "" && !strings.ContainsAny(rest, ".*> \t\r\n")
-}
-
-func listen(nc *nats.Conn, subject string) (*nats.Subscription, error) {
-	in, err := nc.SubscribeSync(subject)
-	if err != nil {
-		return nil, err
-	}
-	return in, in.SetPendingLimits(-1, waitingMost)
 }
 
 // Serve answers the viewers of one session until ctx ends. Each gets a connection of its own from dial.
@@ -132,7 +127,7 @@ func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(cont
 	}
 	defer func() { _ = agent.Close() }()
 	down := Subject(session, "down."+id.New())
-	in, err := listen(nc, down)
+	in, err := nc.SubscribeSync(down)
 	if err != nil {
 		return err
 	}
@@ -140,60 +135,77 @@ func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(cont
 		return errors.Join(err, in.Unsubscribe())
 	}
 	viewer := start(nc, in, up, aliveEvery)
-	defer func() { _ = viewer.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = viewer.Close() })()
 	go func() {
-		_, _ = io.Copy(agent, viewer)
-		_ = agent.Close()
+		_, _ = io.Copy(viewer, agent)
+		_ = viewer.Close()
 	}()
-	_, _ = io.Copy(viewer, agent)
+	taken := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(agent, viewer)
+		_ = viewer.Close()
+		close(taken)
+	}()
+	<-viewer.done
+	select {
+	case <-taken:
+	case <-time.After(restWait):
+	}
 	return nil
 }
 
-// conn is one end of a viewer's connection.
+// conn is one end of a viewer's connection. It sends to the subject to, and takes only what names that
+// subject as its reply: a second program of the session has another one.
 type conn struct {
 	nc   *nats.Conn
 	in   *nats.Subscription
 	to   string
-	read *io.PipeReader
-	got  *io.PipeWriter
 	done chan struct{}
 
-	mu    sync.Mutex
-	line  []byte
-	sent  uint64
-	quiet bool
-	ended bool
+	mu     sync.Mutex
+	came   *sync.Cond
+	got    net.Buffers
+	unread int
+	line   []byte
+	sent   uint64
+	quiet  bool
+	cause  error
 }
 
 func start(nc *nats.Conn, in *nats.Subscription, to string, beat time.Duration) *conn {
 	c := &conn{nc: nc, in: in, to: to, done: make(chan struct{}), quiet: true}
-	c.read, c.got = io.Pipe()
+	c.came = sync.NewCond(&c.mu)
 	go c.receive(3 * beat)
 	go c.alive(beat / 2)
 	return c
 }
 
-func (c *conn) Read(p []byte) (int, error) { return c.read.Read(p) }
+// Read gives what came before the end, and then the cause of the end.
+func (c *conn) Read(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for c.unread == 0 && c.cause == nil {
+		c.came.Wait()
+	}
+	if c.unread == 0 {
+		return 0, c.cause
+	}
+	n, _ := c.got.Read(p) // its error says only that nothing more is here now
+	c.unread -= n
+	return n, nil
+}
 
 func (c *conn) receive(silence time.Duration) {
-	for want := uint64(1); ; want++ {
-		waiting, stop := context.WithTimeout(context.Background(), silence)
-		msg, err := c.in.NextMsgWithContext(waiting)
-		stop()
+	silent := time.AfterFunc(silence, func() { c.end("silent", errors.New("acprelay: the other side is silent")) })
+	defer silent.Stop()
+	for want := uint64(1); ; {
+		msg, err := c.in.NextMsgWithContext(context.Background())
 		switch {
-		case errors.Is(err, context.DeadlineExceeded):
-			c.end("silent", errors.New("acprelay: the other side is silent"))
-			return
-		case errors.Is(err, nats.ErrSlowConsumer):
-			c.end("lost", errors.New("acprelay: this side took too little, and pieces are lost"))
-			return
 		case err != nil:
-			c.end("", err)
+			// Also when nobody hears the other side's subject any more: NATS says so to the sender.
+			c.end("lost", fmt.Errorf("acprelay: the connection is gone: %w", err))
 			return
-		case msg.Header.Get(kind) == opened || msg.Header.Get(kind) == refused:
-			// A second program of the session answered later than the one that serves this viewer.
-			want--
+		case msg.Reply != c.to:
 			continue
 		case msg.Header.Get(number) != strconv.FormatUint(want, 10):
 			c.end("lost", errors.New("acprelay: a piece is lost"))
@@ -202,13 +214,27 @@ func (c *conn) receive(silence time.Duration) {
 			c.end("", fmt.Errorf("acprelay: the other side closed (%s): %w", msg.Data, io.EOF))
 			return
 		}
+		want++
+		silent.Reset(silence)
 		piece := msg.Data
 		if len(piece) > 0 && msg.Header.Get(more) == "" {
 			piece = append(piece, '\n')
 		}
-		if _, err := c.got.Write(piece); err != nil {
-			return
-		}
+		c.take(piece)
+	}
+}
+
+func (c *conn) take(piece []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(piece) == 0 || c.cause != nil {
+		return
+	}
+	c.got = append(c.got, piece)
+	c.unread += len(piece)
+	c.came.Signal()
+	if c.unread > unreadMost {
+		c.endLocked("lost", errors.New("acprelay: this side took too little"))
 	}
 }
 
@@ -216,7 +242,7 @@ func (c *conn) receive(silence time.Duration) {
 func (c *conn) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.ended {
+	if c.cause != nil {
 		return 0, io.ErrClosedPipe
 	}
 	for rest := p; len(rest) > 0; {
@@ -233,6 +259,7 @@ func (c *conn) Write(p []byte) (int, error) {
 			piece := c.line[:min(len(c.line), pieceMost)]
 			c.line = c.line[len(piece):]
 			if err := c.publish(data, piece, len(c.line) > 0); err != nil {
+				c.endLocked("lost", err)
 				return 0, err
 			}
 		}
@@ -248,7 +275,7 @@ func (c *conn) publish(what string, body []byte, goesOn bool) error {
 	if goesOn {
 		header.Set(more, "1")
 	}
-	return c.nc.PublishMsg(&nats.Msg{Subject: c.to, Header: header, Data: body})
+	return c.nc.PublishMsg(&nats.Msg{Subject: c.to, Reply: c.in.Subject, Header: header, Data: body})
 }
 
 func (c *conn) alive(tick time.Duration) {
@@ -261,7 +288,7 @@ func (c *conn) alive(tick time.Duration) {
 		case <-every.C:
 		}
 		c.mu.Lock()
-		if c.quiet && !c.ended {
+		if c.quiet && c.cause == nil {
 			_ = c.publish(data, nil, false)
 		}
 		c.quiet = true
@@ -282,14 +309,14 @@ func (c *conn) end(tell string, cause error) {
 
 // endLocked ends this side with cause, and tells the other one, unless it ended first.
 func (c *conn) endLocked(tell string, cause error) {
-	if c.ended {
+	if c.cause != nil {
 		return
 	}
-	c.ended = true
+	c.cause = cause
 	if tell != "" {
 		_ = c.publish(closed, []byte(tell), false)
 	}
 	close(c.done)
 	_ = c.in.Unsubscribe()
-	_ = c.got.CloseWithError(cause)
+	c.came.Broadcast()
 }

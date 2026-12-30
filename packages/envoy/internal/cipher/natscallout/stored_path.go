@@ -7,9 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -94,12 +96,10 @@ func pathGrant(deps Deps, session string, admission sessionpath.Admission, today
 	case !admission.Path.Known():
 		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
 	case admission.TwoSubscribes:
-		subscribes, err := natsgrant.Session(session)
-		if err != nil {
-			return unknown(err)
-		}
-		subscribes.PublishDeny = []string{">"}
-		return subscribes, nil
+		return natsgrant.Permissions{
+			Subscribe:   []string{bus.DeliverSubject(session), contracts.AgentStreamControlSubject(session)},
+			PublishDeny: []string{">"},
+		}, nil
 	case admission.Path == sessionpath.Legacy:
 		return today, nil
 	case deps.NativeGrant == nil:
