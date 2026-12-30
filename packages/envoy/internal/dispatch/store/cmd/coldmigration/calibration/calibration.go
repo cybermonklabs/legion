@@ -14,6 +14,8 @@ import (
 	"math"
 	"regexp"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // Path is where a checkout of the repository holds the calibration in force.
@@ -64,6 +66,19 @@ func (r Record) Figure(seconds float64) int64 {
 // to a thousand.
 func (r Record) Bound() int64 {
 	return r.Figure(20) / 1000 * 1000
+}
+
+// Measures refuses a set whose newest baseline this record did not measure. The refusal names both
+// baselines and the command that makes the calibration.
+func (r Record) Measures(set []pgmigrate.Migration) error {
+	newest, ok := pgmigrate.NewestBaseline(set)
+	switch {
+	case !ok:
+		return errors.New("the set holds no baseline")
+	case newest.Name != r.Baseline:
+		return fmt.Errorf("the set's newest baseline %s has no calibration of its own: %s measured %s; from the root of a checkout, run `%s`, and do what it prints", newest.Name, Path, r.Baseline, CutCommand)
+	}
+	return nil
 }
 
 // Text is the record as a file holds it.

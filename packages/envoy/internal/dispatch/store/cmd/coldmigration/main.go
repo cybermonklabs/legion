@@ -34,7 +34,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -43,7 +42,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -103,7 +101,7 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	if err := calibrated(inForce, set); err != nil {
+	if err := inForce.Measures(set); err != nil {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
@@ -141,17 +139,6 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 		return exitOver
 	}
 	return exitWithin
-}
-
-func calibrated(record calibration.Record, set []pgmigrate.Migration) error {
-	newest, ok := pgmigrate.NewestBaseline(set)
-	switch {
-	case !ok:
-		return errors.New("the set holds no baseline")
-	case newest.Name != record.Baseline:
-		return fmt.Errorf("the set's newest baseline %s has no calibration of its own: %s measured %s; from the root of a checkout, run `%s`, and do what it prints", newest.Name, calibration.Path, record.Baseline, calibration.CutCommand)
-	}
-	return nil
 }
 
 func verdict(migrations int, blocks, due, bound int64) (bool, [2]string) {

@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func measured() Record {
@@ -86,5 +88,31 @@ func TestARecordThatLacksAMeasurementIsRefused(t *testing.T) {
 		if _, err := Read([]byte(row.text)); err == nil || !strings.Contains(err.Error(), row.names) {
 			t.Errorf("%s: Read answers the error %v, want one that names %q", row.name, err, row.names)
 		}
+	}
+}
+
+func TestOnlyACalibrationOfTheNewestBaselineCounts(t *testing.T) {
+	t.Parallel()
+	record := Record{
+		Baseline: "0002_baseline.up.sql",
+	}
+	older := pgmigrate.Migration{Version: 2, Name: "0002_baseline.up.sql", Baseline: &pgmigrate.Baseline{}}
+	newer := pgmigrate.Migration{Version: 4, Name: "0004_baseline.up.sql", Baseline: &pgmigrate.Baseline{}}
+	ordinary := pgmigrate.Migration{Version: 5, Name: "0005_a.up.sql"}
+
+	if err := record.Measures([]pgmigrate.Migration{older, ordinary}); err != nil {
+		t.Errorf("the calibration of the newest baseline is refused: %v", err)
+	}
+	err := record.Measures([]pgmigrate.Migration{older, newer, ordinary})
+	if err == nil {
+		t.Fatal("a newer baseline passes with the calibration of an older one")
+	}
+	for _, name := range []string{older.Name, newer.Name, CutCommand} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("the refusal %q does not name %s", err, name)
+		}
+	}
+	if err := record.Measures([]pgmigrate.Migration{ordinary}); err == nil {
+		t.Error("a set with no baseline passes with a calibration")
 	}
 }
