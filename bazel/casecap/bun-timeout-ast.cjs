@@ -474,7 +474,10 @@ function scan(file, text) {
       const index = (node) => {
         if (ts.isIdentifier(node) && !named(node)) {
           const found = symbol(node);
-          if (found) references.set(found, [...(references.get(found) ?? []), node]);
+          if (found) {
+            if (!references.has(found)) references.set(found, []);
+            references.get(found).push(node);
+          }
         }
         ts.forEachChild(node, index);
       };

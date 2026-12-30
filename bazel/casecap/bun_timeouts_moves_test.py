@@ -155,8 +155,8 @@ class BunTimeoutMoveTest(TestCase):
                 f'function run(register) {{ register("two", {slow_body}); }}\nrun(spec.serial.if(true));\n',
                 [('["spec.serial.if(true)",1]', 5)]),
             "ternary.test.ts": (held, reset,
-                "const register = globalThis.flag ? spec.serial.if(true) : spec.concurrent.if(true);\n"
-                f'register("two", {slow_body});\n',
+                ("const register = globalThis.flag ? spec.serial.if(true) : spec.concurrent.if(true);\n"
+                 f'register("two", {slow_body});\n'),
                 [('["spec.serial.if(true)",1]', 4), ('["spec.concurrent.if(true)",1]', 4)]),
             "aliascall.test.ts": (held, reset,
                 f'const register = spec.serial.if(true);\nregister.call(null, "two", {slow_body});\n',
@@ -385,8 +385,8 @@ class BunTimeoutMoveTest(TestCase):
             ]),
             ("an edited default through a Jest member returned by a function",
              {"one.test.ts": jest_call_key}, {"one.test.ts": jest_call_key.replace("5_000", "60_000")}, {}, [
-                "test/one.test.ts:4: computed Bun test method is not allowed: jest[setTimeout](60_000), "
-                'reading const setTimeout = pick(); function pick() { return "setTimeout" as const }',
+                ("test/one.test.ts:4: computed Bun test method is not allowed: jest[setTimeout](60_000), "
+                 'reading const setTimeout = pick(); function pick() { return "setTimeout" as const }'),
             ]),
             *((name, {"one.test.ts": registration}, {"one.test.ts": registration.replace("5_000", "60_000")},
                {}, [rose("one.test.ts", 3, "row", key, 5000, 60000)])
@@ -415,12 +415,12 @@ class BunTimeoutMoveTest(TestCase):
              {name: top + cut + body + spare for name, (top, cut, body, _) in indirect.items()}, {}, []),
             ("an edited binding behind a computed Bun call", computed,
              {name: text.replace("5_000", "60_000") for name, text in computed.items()}, {}, [
-                "test/jestkey.test.ts:5: computed Bun test method is not allowed: jest[setTimeout](delay), "
-                "reading const delay = 60_000; const setTimeout = pick(); "
-                'function pick() { return "setTimeout" as const }',
-                'test/nskey.test.ts:5: computed Bun test method is not allowed: bun[test]("two", '
-                f"{slow_body}, delay), reading const delay = 60_000; const test = pick(); "
-                'function pick() { return "test" as const }',
+                ("test/jestkey.test.ts:5: computed Bun test method is not allowed: jest[setTimeout](delay), "
+                 "reading const delay = 60_000; const setTimeout = pick(); "
+                 'function pick() { return "setTimeout" as const }'),
+                ('test/nskey.test.ts:5: computed Bun test method is not allowed: bun[test]("two", '
+                 f"{slow_body}, delay), reading const delay = 60_000; const test = pick(); "
+                 'function pick() { return "test" as const }'),
             ]),
             ("an untouched binding behind a computed Bun call", computed,
              {name: text + spare for name, text in computed.items()}, {}, []),
