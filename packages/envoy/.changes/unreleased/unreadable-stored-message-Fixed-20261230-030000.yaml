@@ -9,7 +9,8 @@ body: |-
   notification stream's reads by subject and by sequence, the read of a listed key and of the newest
   revision of a bucket's keys, and the read of the stored privacy answer. A repeated send whose first
   copy the server cannot read now counts also where a later message for the same session follows that
-  copy. Where the first copy left the stream, the server does not search for it.
+  copy. Where the first copy left the stream, the server does not search for it. A listing of the
+  private projects takes an entry that the leader cannot read from another copy of the stream.
   In these places the store error now counts as "no message found": a bucket scan leaves out the one
   key and does not end. A paused session's delivery starts again at the last acknowledged message and
   does not stay paused. Dispatch's CI intake starts, and does not stop at one damaged event. The
@@ -18,7 +19,8 @@ body: |-
   for the others. If the store error then passes by itself, that session is not told of a message that
   expires unread. The wait for a direct Send's record asks again until near its deadline. The owner of
   a mark that the server cannot read finds no mark, and the store refuses its write over the mark.
-  The read of a single key before a write or a delete still ends with the server's error.
+  The read of a single key before a write or a delete of a session, an interest or a role claim still
+  ends with the server's error.
 time: 2026-12-30T03:00:00Z
 custom:
   Issue: unreadable-stored-message

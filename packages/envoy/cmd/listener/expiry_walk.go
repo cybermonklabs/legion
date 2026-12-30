@@ -382,9 +382,9 @@ func (m *sessionRelays) nextExpiry(ctx context.Context, c *expiryCycle, ahead *e
 	return c.take(read)
 }
 
-// passGoneExpiry moves the place over the numbers through last that are gone, after the server has returned a message
-// for none of them (bus.LeaderReturnedNoMessage). It returns none that it cannot load either, and none at all while it
-// loses its lead of the stream. So a number is gone only if the stream's first sequence is past it or the stream's list of
+// passGoneExpiry moves the place over the numbers through last that are gone, after the server has answered each of
+// them with no message. It gives that answer for a message that it cannot load too, and for any message while it loses
+// its lead of the stream. So a number is gone only if the stream's first sequence is past it or the stream's list of
 // deleted numbers has it. The first number with neither proof is read again: held is that read if it answers, and a
 // second miss of a message that the stream still counts is one that the server cannot load.
 func (m *sessionRelays) passGoneExpiry(ctx context.Context, c *expiryCycle, last uint64) (held expiryRead, err error) {
