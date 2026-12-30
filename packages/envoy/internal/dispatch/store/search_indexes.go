@@ -238,7 +238,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			})
 			if buildErr != nil {
 				var mayBeValid *pgmigrate.IndexMayBeValidError
-				if bm25 && heldRows && (outlived || errors.As(buildErr, &mayBeValid)) {
+				if errors.As(buildErr, &mayBeValid); bm25 && heldRows && outlived {
 					logBM25Repack(ranking.version, target)
 				}
 				if outlived {
