@@ -245,7 +245,7 @@ func (s *server) judgeSight(ctx context.Context, q core.Queryer, caller core.Rul
 	if !sightHoldsNoRow(route.Sight) {
 		ctx = core.WithHeldViewer(ctx, caller.Viewer)
 	}
-	if !holdsEveryCaller(route) && caller.Project != "" {
+	if !holdsEveryCaller(route) && caller.Project.Tied() {
 		holdListedProject(ctx, caller.Viewer, caller.Project)
 		return layerJudgement{marked: ctx}, nil
 	}
