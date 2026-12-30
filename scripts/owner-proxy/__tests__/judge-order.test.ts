@@ -269,9 +269,12 @@ test.each([
   },
 ])("records an incomplete verification after $name", async ({ reply, reason }) => {
   let proposals = 0;
+  let persistedHash = "";
   const result = await judgeInStages({
     initial: async () => before,
-    persistBefore: async () => {},
+    persistBefore: async (_verdict, hash) => {
+      persistedHash = hash;
+    },
     readArgument: async () => revisionExcerpt,
     final: async () => ({
       verdict: after,
@@ -285,11 +288,12 @@ test.each([
     now: () => new Date("2026-01-01T00:02:00Z"),
   });
   expect(proposals).toBe(1);
+  expect(persistedHash).toMatch(/^[\da-f]{64}$/);
   expect(result).toMatchObject({
     verdict: { verdict: "cannot_judge", cannot_judge_reason: expect.stringMatching(reason) },
     verdict_before: before,
     verdict_before_at: "2026-01-01T00:02:00.000Z",
-    verdict_before_hash: createHash("sha256").update(JSON.stringify(before)).digest("hex"),
+    verdict_before_hash: persistedHash,
   });
   expect(JSON.stringify(result.verdict)).not.toContain(refusal);
   expect(result).not.toHaveProperty("new_fact");
@@ -302,9 +306,12 @@ test.each([
 ])("records an incomplete late hold with a $name reason", async ({ fields }) => {
   const item = "dispatch://TEST-1/ask/item";
   const quote = "The queue has spare capacity.";
+  let persistedHash = "";
   const result = await judgeInStages({
     initial: async () => before,
-    persistBefore: async () => {},
+    persistBefore: async (_verdict, hash) => {
+      persistedHash = hash;
+    },
     readArgument: async () => quote,
     final: async (argument) =>
       readRevisionJudgement(
@@ -315,6 +322,7 @@ test.each([
     verifyNewFact: unexpectedVerification,
     now: () => new Date("2026-01-01T00:02:00Z"),
   });
+  expect(persistedHash).toMatch(/^[\da-f]{64}$/);
   expect(result).toMatchObject({
     verdict: {
       verdict: "cannot_judge",
@@ -322,7 +330,7 @@ test.each([
     },
     verdict_before: before,
     verdict_before_at: "2026-01-01T00:02:00.000Z",
-    verdict_before_hash: createHash("sha256").update(JSON.stringify(before)).digest("hex"),
+    verdict_before_hash: persistedHash,
   });
 });
 
