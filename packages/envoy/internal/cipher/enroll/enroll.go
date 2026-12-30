@@ -1125,25 +1125,27 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 	return claims, nil
 }
 
-// renewHoldTimeout bounds the calls Renew makes while it holds the enrollment's row: they run under
-// a context that ends this long after the row is locked.
+// renewHoldTimeout bounds the calls a managed Pod's renewal makes while it holds the enrollment's
+// row: they run under a context that ends this long after the row-lock SELECT returns.
 const renewHoldTimeout = 5 * time.Second
 
-// renewRowLifetime is the transaction_timeout Renew sets as soon as it holds the enrollment's row,
-// first setting it to 0 so that a timer a default started with the transaction is replaced, not
-// kept. PostgreSQL, from version 17, starts the timer when the setting changes inside the
-// transaction, and when it runs out ends the session, which rolls the transaction back, also while
-// the transaction waits for its client. So the row is held at most this long after the statement
-// that sets it, plus the time from the lock to that statement, even while a call that ignores its
-// context stalls; a COMMIT already begun is the one exception, since COMMIT stops the timer. It is
-// a second more than renewHoldTimeout, which leaves a check that meets its context time to commit.
+// renewRowLifetime is the transaction_timeout a managed Pod's renewal sets right after its row-lock
+// SELECT returns, first setting it to 0 so that a timer a default started with the transaction is
+// replaced, not kept. PostgreSQL, from version 17, starts the timer when the setting changes inside
+// the transaction, and when it runs out ends the session, which rolls the transaction back, also
+// while the transaction waits for its client. So the row is held at most this long after that
+// statement starts the timer, plus the time before it: the rest of the row-lock SELECT and the
+// round trip of that statement, which this code does not bound. A COMMIT already begun is the one
+// exception, since COMMIT stops the timer. It is a second more than renewHoldTimeout, which leaves
+// a check that meets its context time to commit. Other renewals set no limit; cipherd refuses
+// BROKER_MANAGED_PERSON_PODS on a database older than PostgreSQL 17.
 const renewRowLifetime = renewHoldTimeout + time.Second
 
 // Renew extends the live lease of the enrollment id. For a managed Pod it makes every write the
 // renewal makes before it checks the Pod against its worker's guard, reading through the
 // renewal's own transaction, so only COMMIT follows the check that decides; a refusal rolls the
-// writes back and leaves the lease and the token ratchet as they were. The part that holds the
-// enrollment's row is bounded as renewRowLifetime says.
+// writes back and leaves the lease and the token ratchet as they were. For a managed Pod, the part
+// that holds the enrollment's row is bounded as renewRowLifetime says.
 func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, error) {
 	withToken := podToken != ""
 	var claims identity.PodClaims
@@ -1192,10 +1194,14 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 	if err != nil {
 		return Renewal{}, err
 	}
-	hold, cancel := context.WithTimeout(ctx, renewHoldTimeout)
-	defer cancel()
-	if _, err := tx.Exec(hold, `select set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $1, true)`, fmt.Sprintf("%dms", renewRowLifetime.Milliseconds())); err != nil {
-		return Renewal{}, err
+	hold := ctx
+	if recipient != nil {
+		var cancel context.CancelFunc
+		hold, cancel = context.WithTimeout(ctx, renewHoldTimeout)
+		defer cancel()
+		if _, err := tx.Exec(hold, `select set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $1, true)`, fmt.Sprintf("%dms", renewRowLifetime.Milliseconds())); err != nil {
+			return Renewal{}, err
+		}
 	}
 	if kind == "pod" && recipient == nil {
 		if _, err := s.legacyOwnerDeadline(issuer, cred.Service, subject, existed); err != nil {

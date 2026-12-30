@@ -1637,6 +1637,9 @@ Cipher checks the live pod before choosing its protected personal, verified Engi
 named-service path. Protected personal enrolment pins the verified owner and the current pod and
 Sandbox. A placed personal Pod also needs the manager Workload to remain admitted on that worker.
 An ordinary named-service request follows its existing issuer, audience, and service rules. A protected or Engineering marker that fails verification cannot use that path.
+With `BROKER_MANAGED_PERSON_PODS` set, the broker refuses to start unless its database reports
+PostgreSQL 17 or later (`server_version_num` 170000 or more), since a managed Pod's renewal bounds
+how long it holds its enrollment's row with `transaction_timeout`, which PostgreSQL 17 added.
 
 In the Central worker release configuration, set `legacy_owner_label_cutover` to the approved
 UTC time in RFC 3339 format. Only previously eligible Engineering Pods whose Kubernetes
