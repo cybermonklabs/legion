@@ -1096,7 +1096,6 @@ var RowSecurityClasses = RowSecurityList{
 	"search_text_versions_fill":                {Class: RowSecurityNone, Surface: "content"},
 	"server_build_announcements":               {Class: RowSecurityNone},
 	"server_process_excerpts_owed_by_document": {Class: RowSecurityNone},
-	"server_process_graph_source_locks":        {Class: RowSecurityNone},
 	"server_process_keyword_spec_vectors":      {Class: RowSecurityNone, Surface: "content"},
 	"server_process_mergeable_barriers":        {Class: RowSecurityNone},
 	"server_process_rank_lock_order":           {Class: RowSecurityNone},
