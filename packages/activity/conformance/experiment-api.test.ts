@@ -99,6 +99,21 @@ test("a mutation of a member the driver does not compare says not compared", asy
   }
 });
 
+test("a difference the answer has without the change does not count as catching the change", async () => {
+  const reordered: FakeOptions = {
+    page: (answer) => ({
+      ...answer,
+      roles: answer.roles.map((role) => ({ ...role, top: role.top.toReversed() })),
+    }),
+  };
+  const unseen = await report(reordered, "/total/hours");
+  expect(unseen.report).toContain("DIFFERENT    roles[builder].top order");
+  expect(unseen.report).toContain("not compared: /total/hours");
+  expect(unseen.report).not.toContain("the mutation control works");
+  const seen = await report(reordered, "/total/sessions");
+  expect(seen.report).toContain("the comparison fails at total.sessions\n");
+});
+
 test("a mutation of a row key says not compared when no row moves", async () => {
   const { report: text } = await report({}, "/grades/measures/0/coverage/0/state");
   expect(text).toContain("Mutation control");

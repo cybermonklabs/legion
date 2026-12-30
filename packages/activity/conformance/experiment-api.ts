@@ -190,24 +190,33 @@ function cutoffOf(before: Experiment, api: Answer, after: Experiment): Cutoff {
   return { held: true, lines };
 }
 
+/**
+ * Whether the comparison saw the one change. Only a member that differs with the change and not
+ * without it counts: a difference the answer already had, such as a row order the two sides rank
+ * by different rules, would otherwise read as catching any change at all.
+ */
 function mutationVerdict(
   comparison: Comparison,
+  unchanged: Comparison,
   pointer: string,
   from: Scalar,
   to: Scalar
 ): string {
-  const caught = comparison.members.filter(
-    (held) =>
-      held.verdict === "different" &&
-      (held.pointer === pointer || pointer.startsWith(`${held.pointer}/`))
+  const already = new Set(
+    unchanged.members.filter((held) => held.verdict === "different").map((held) => held.member)
+  );
+  const fresh = comparison.members.filter(
+    (held) => held.verdict === "different" && !already.has(held.member)
+  );
+  const caught = fresh.filter(
+    (held) => held.pointer === pointer || pointer.startsWith(`${held.pointer}/`)
   );
   if (caught.length > 0)
     return `the mutation control works: ${showValue(from)} changed to ${showValue(to)} at ${pointer} and the comparison fails at ${caught.map((held) => held.member).join(", ")}`;
   if (comparison.keys.includes(pointer)) {
     const row = pointer.slice(0, pointer.lastIndexOf("/"));
-    const unjoined = comparison.members.filter(
-      (held) =>
-        held.verdict === "different" && (held.pointer === "" || held.pointer.startsWith(`${row}/`))
+    const unjoined = fresh.filter(
+      (held) => held.pointer === "" || held.pointer.startsWith(`${row}/`)
     );
     return unjoined.length > 0
       ? `the mutation control works: ${showValue(from)} changed to ${showValue(to)} at ${pointer}, the key that joins the rows, and the comparison fails at ${unjoined.map((held) => held.member).join(", ")}`
@@ -220,6 +229,8 @@ function mutationVerdict(
   if (covering === undefined) return `not compared: no rule of the driver reads ${pointer}`;
   if (covering.verdict === "not compared" || covering.verdict === "unknown")
     return `not compared: ${pointer} is part of ${covering.member}, which the driver does not compare (${covering.detail ?? ""})`;
+  if (already.has(covering.member))
+    return `not shown: ${pointer} is inside ${covering.member}, which differs without the change too, so the change cannot show there`;
   return `not compared: ${pointer} is inside ${covering.member}, which the driver compares as ${covering.kind}, and the change does not show there`;
 }
 
@@ -400,7 +411,13 @@ export async function run(options: Options): Promise<Outcome> {
   const mutation =
     changed === null
       ? null
-      : mutationVerdict(comparison, options.mutate ?? "", changed.from, changed.to);
+      : mutationVerdict(
+          comparison,
+          compare(answer.body, pageBefore),
+          options.mutate ?? "",
+          changed.from,
+          changed.to
+        );
   const ok =
     changed === null &&
     comparison.members.every((member) => member.verdict !== "different") &&
