@@ -77,7 +77,7 @@ func (l *Ledger) logger() *slog.Logger {
 }
 
 func (l *Ledger) openQueue(tx pgx.Tx) {
-	l.openQueueWith(writequeue.New(tx, writequeue.Hooks{Reads: l.ReadContext, Discarded: l.release}))
+	l.openQueueWith(writequeue.New(tx, writequeue.Hooks{Reads: l.ReadContext, Step: l.ownerStep, Discarded: l.release}))
 }
 
 func (l *Ledger) openQueueWith(writes *writequeue.Writes) {
@@ -88,11 +88,9 @@ func (l *Ledger) openQueueWith(writes *writequeue.Writes) {
 	l.writes, l.Asks = writes, asks.NewUnsent(writes, origins)
 }
 
-func (l *Ledger) Queue(step writequeue.Step) error { return l.writes.Queue(l.ownerStep(step)) }
+func (l *Ledger) Queue(step writequeue.Step) error { return l.writes.Queue(step) }
 
-func (l *Ledger) AfterWrites(step writequeue.Step) error {
-	return l.writes.AfterWrites(l.ownerStep(step))
-}
+func (l *Ledger) AfterWrites(step writequeue.Step) error { return l.writes.AfterWrites(step) }
 
 func (l *Ledger) Now(ctx context.Context) (time.Time, error) { return l.writes.Now(ctx) }
 
@@ -160,7 +158,7 @@ func unsentAsks(ctx context.Context, tx pgx.Tx) *asks.Unsent {
 
 func write(ctx context.Context, tx pgx.Tx, step writequeue.Step) error {
 	if ledger := ledgerFrom(ctx); ledger != nil && ledger.writes != nil && ledger.writes.Tx() == tx {
-		return ledger.writes.Write(ctx, ledger.ownerStep(step))
+		return ledger.writes.Write(ctx, step)
 	}
 	return store.RunWrite(ctx, tx, step)
 }
@@ -596,6 +594,7 @@ func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger
 	ledger := &Ledger{service: s, tx: tx}
 	ledger.openQueueWith(writequeue.New(tx, writequeue.Hooks{
 		Reads:        ledger.ReadContext,
+		Step:         ledger.ownerStep,
 		LastWrites:   ledger.commitWrites,
 		AroundCommit: ledger.commitConsuming,
 		Discarded:    ledger.release,

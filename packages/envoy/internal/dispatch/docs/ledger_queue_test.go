@@ -44,6 +44,9 @@ func TestARepairsDeferredWriteKeepsItsOwnerRule(t *testing.T) {
 		"a write of the document's own code": func(ctx context.Context, tx pgx.Tx, _ *Ledger, step writequeue.Step) error {
 			return write(ctx, tx, step)
 		},
+		"a write of the asks, which hold the same queue": func(ctx context.Context, _ pgx.Tx, ledger *Ledger, step writequeue.Step) error {
+			return ledger.writes.Write(ctx, step)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
