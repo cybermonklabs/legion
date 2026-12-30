@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -927,6 +929,33 @@ func seedWindowRepository(t *testing.T, ctx context.Context, pool *store.Pool) {
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
 		values ('acme/widgets', 'main', 'base', '{ci-ok}', now(), clock_timestamp())`); err != nil {
 		t.Fatal(err)
+	}
+	seedWindowRulesCopy(t, ctx, pool)
+}
+
+// seedWindowRulesCopy records the copy of the rulesets that an earlier process's read at its start
+// left for acme/widgets: the fake GitHub's default rulesets (windowTestGitHub.windowRulesets). A
+// pass of this process then reads the same rulesets, finds the copy unchanged, and leaves the
+// seeded readiness of the pull requests in place.
+func seedWindowRulesCopy(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	raw, err := json.Marshal((&windowTestGitHub{}).windowRulesets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rulesets []githubapp.BranchRulesetSnapshot
+	if err := json.Unmarshal(raw, &rulesets); err != nil {
+		t.Fatal(err)
+	}
+	rows := []windowReadinessPolicy{{Action: windowRulesReadAction}}
+	for _, s := range rulesets {
+		rows = append(rows, windowReadinessPolicy{Action: windowRulesReadAction, BranchRulesetSnapshot: s})
+	}
+	for _, row := range rows {
+		if _, err := pool.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
+			values ('acme/widgets', $1, clock_timestamp(), $2)`, row.ID, row); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
