@@ -570,12 +570,14 @@ function plainLines(
         naming,
         references,
         localizeAgentTimestamps
-          ? (timestamp) =>
-              (timestamps ??= []).push({
+          ? (timestamp) => {
+              timestamps ??= [];
+              timestamps.push({
                 ...timestamp,
                 start: words.length + timestamp.start,
                 end: words.length + timestamp.end,
-              })
+              });
+            }
           : undefined
       );
       words += named.words;
@@ -649,7 +651,8 @@ function plainWords(
     let offset = 0;
     for (const line of lines) {
       for (const timestamp of line.timestamps) {
-        (timestamps ??= []).push({
+        timestamps ??= [];
+        timestamps.push({
           ...timestamp,
           start: offset + timestamp.start,
           end: offset + timestamp.end,
