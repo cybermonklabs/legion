@@ -255,6 +255,7 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   await hand.grab();
   await page.keyboard.press("r");
   await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
+  await expect(hand.question).toHaveAttribute("data-ask-wording", "saved");
   await expect(hand.question).toContainText(longer);
   await expect(hand.question.getByRole("img", { name: "Flip rate" })).toHaveJSProperty(
     "naturalWidth",
