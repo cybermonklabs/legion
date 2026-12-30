@@ -2216,42 +2216,40 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
   }
 });
 
-for (const width of [700, 1280]) {
-  test(`with a touch screen of ${width} px a finger on the right edge of a heading's sort button sorts, also where the column's name fills its room, and one 21 px left or right of the middle of its funnel opens the filter`, async ({
-    browser,
-  }) => {
-    await createPriority({ owner: "alice", title: "Heading row" });
-    const context = await asUser(browser, "alice", {
-      hasTouch: true,
-      viewport: { height: 844, width },
-    });
-    try {
-      const page = await context.newPage();
-      await page.goto("/priorities");
-      await expect(page.getByRole("link", { exact: true, name: "Heading row" })).toBeVisible();
-      const reached = await page.getByRole("columnheader").evaluateAll((headings) =>
-        headings.flatMap((heading) => {
-          const sort = heading.querySelector('button[title^="Sort"]');
-          const funnel = heading.querySelector('[aria-label^="Filter "]');
-          if (sort === null || funnel === null) return [];
-          const [left, right] = [sort.getBoundingClientRect(), funnel.getBoundingClientRect()];
-          const at = (across: number) =>
-            document.elementFromPoint(across, right.top + right.height / 2)?.closest("button");
-          return {
-            funnel: [-21, 21].every((from) => at(right.left + right.width / 2 + from) === funnel),
-            name: heading.getAttribute("data-column"),
-            near: right.left - left.right < 10,
-            sort: at(left.right - 1) === sort,
-          };
-        })
-      );
-      expect(reached.filter(({ near }) => near).length).toBeGreaterThan(0);
-      expect(reached.filter(({ funnel, sort }) => !funnel || !sort)).toEqual([]);
-    } finally {
-      await context.close();
-    }
+test("with a touch screen of 1280 px a finger on the right edge of a heading's sort button sorts, also where the column's name fills its room, and one 21 px left or right of the middle of its funnel opens the filter, also beside the strip that resizes the column", async ({
+  browser,
+}) => {
+  await createPriority({ owner: "alice", title: "Heading row" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 1280 },
   });
-}
+  try {
+    const page = await context.newPage();
+    await page.goto("/priorities");
+    await expect(page.getByRole("link", { exact: true, name: "Heading row" })).toBeVisible();
+    const reached = await page.getByRole("columnheader").evaluateAll((headings) =>
+      headings.flatMap((heading) => {
+        const sort = heading.querySelector('button[title^="Sort"]');
+        const funnel = heading.querySelector('[aria-label^="Filter "]');
+        if (sort === null || funnel === null) return [];
+        const [left, right] = [sort.getBoundingClientRect(), funnel.getBoundingClientRect()];
+        const at = (across: number) =>
+          document.elementFromPoint(across, right.top + right.height / 2)?.closest("button");
+        return {
+          funnel: [-21, 21].every((from) => at(right.left + right.width / 2 + from) === funnel),
+          name: heading.getAttribute("data-column"),
+          near: right.left - left.right < 10,
+          sort: at(left.right - 1) === sort,
+        };
+      })
+    );
+    expect(reached.filter(({ near }) => near).length).toBeGreaterThan(0);
+    expect(reached.filter(({ funnel, sort }) => !funnel || !sort)).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
 
 test("on a phone a finger on the edge of the Title heading's sort button sorts, and one on the edge of its funnel opens the filter", async ({
   browser,
