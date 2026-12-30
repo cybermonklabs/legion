@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -1100,11 +1101,13 @@ func (s *server) answerHeldKey(
 	case keyRecovered:
 		stored := held.storedSuccess()
 		if stored != nil && !route.resumes {
-			ended, err := s.answerEndedByDelete(r.Context(), held)
-			if err != nil {
+			var ended bool
+			var err error
+			if held, ended, err = s.heldAnswerNow(r, held); err != nil {
 				s.refuseKeyed(w, r, route, err, nil)
 				return true
 			}
+			stored = held.storedSuccess()
 			if ended {
 				stored = nil
 			}
@@ -1123,12 +1126,14 @@ func (s *server) answerHeldKey(
 	return true
 }
 
+var _ routing.JSONWriter = recoveryReplayAnswer{}
+
 type recoveryReplayAnswer struct {
 	http.ResponseWriter
 	version apiVersion
 }
 
-func (a recoveryReplayAnswer) writeJSON(status int, body any) {
+func (a recoveryReplayAnswer) WriteJSON(status int, body any) {
 	if refusal, ok := body.(errorBody); ok {
 		if name, _, _ := codePair(a.version, apicode.RecoveryUnreadable); refusal.Code == name {
 			a.Header().Del(contracts.IdempotencyReplayedHeader)
@@ -1250,7 +1255,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 			return
 		}
 	}
-	ended, err := s.answerEndedByDelete(r.Context(), held)
+	held, ended, err := s.heldAnswerNow(r, held)
 	if err != nil {
 		s.refuseKeyed(w, r, route, err, nil)
 		return
@@ -1264,7 +1269,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			!route.authorizeStoredSuccess(w, r, held.response) {
 			return
 		}
-		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
+		body, projected, err := projectKeptIssueAnswer(r.Context(), s.deps.Store.Pool, *held.status, held.response)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1320,13 +1325,13 @@ const answerEndedQuery = `
 	    )
 `
 
-func (s *server) answerEndedByDelete(ctx context.Context, held heldRequestKey) (bool, error) {
+func answerEndedByDelete(ctx context.Context, q store.Queryer, held heldRequestKey) (bool, error) {
 	holdings := answerHoldingsOf(held.storedSuccess())
 	if len(holdings.ids) == 0 {
 		return false, nil
 	}
 	var ended bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, answerEndedQuery,
+	if err := q.QueryRow(ctx, answerEndedQuery,
 		holdings.ids, holdings.versionDocuments, holdings.versionNumbers,
 	).Scan(&ended); err != nil {
 		return false, fmt.Errorf("read whether a delete ended a kept answer: %w", err)
@@ -1411,7 +1416,9 @@ func storedAnswer(status int, body []byte) bool {
 		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
 		// it would answer that retry under the same key with the same refusal for the key's whole
 		// retention, and the Legion daemon retries a contended status write under the same key.
-		if keptRefusalCode(body) == apicode.ParentContended.Name() {
+		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
+		switch keptRefusalCode(body) {
+		case apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
 			return false
 		}
 	}
