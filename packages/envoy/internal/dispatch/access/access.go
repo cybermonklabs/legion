@@ -724,7 +724,7 @@ func CallerKey(caller model.Actor) string {
 	key, _ := json.Marshal([]any{
 		caller.Kind, caller.ID, caller.Owner, caller.Service, caller.Act != nil,
 		caller.Credential != nil, credential.Projects, credential.Session != "",
-		visibility, err != nil,
+		visibility.Person, err != nil,
 	})
 	return string(key)
 }
