@@ -672,6 +672,53 @@ func TestTheClientsHaveTheEndWhileAReportWaits(t *testing.T) {
 	})
 }
 
+type slow struct{ agentrun.Program }
+
+func (s slow) Update(update acpclient.Update) agentrun.Signal {
+	time.Sleep(time.Millisecond)
+	return s.Program.Update(update)
+}
+
+func TestTheLastLinesOfAProgramCome(t *testing.T) {
+	for name, holds := range map[string]bool{"no process is left": false, "a process that nobody ends has its output": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.wrap = func(program agentrun.Program) agentrun.Program { return slow{program} }
+				if holds {
+					r.host.holds = make(chan struct{})
+					defer close(r.host.holds)
+				}
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					var last strings.Builder
+					for i := range 1500 {
+						fmt.Fprintf(&last, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%d"}}}}`+"\n", r.opened, i)
+					}
+					r.host.writes(last.String())
+					r.host.die()
+					return turn.Hold()
+				}
+				r.launch()
+				v := r.view("watch")
+				began := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted)
+				from := time.Now()
+				if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
+					t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
+				}
+				if took := time.Since(from); took > 10*time.Second {
+					t.Errorf("the run ended after %s, want a few seconds", took)
+				}
+				want := []string{"begins " + began.Turn + ` for "m-1"`, "in: Do it."}
+				for i := range 1500 {
+					want = append(want, fmt.Sprint("out: ", i))
+				}
+				v.wants(append(want, "ends "+began.Turn+" with _interrupted", "over: program_ended")...)
+			})
+		})
+	}
+}
+
 func TestTheRunEndsWhenOnlyTheAdapterIsLeft(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
