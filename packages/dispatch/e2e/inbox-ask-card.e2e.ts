@@ -919,18 +919,20 @@ for (const width of [1440, 390]) {
   });
 }
 
-async function watchText(page: Page): Promise<() => Promise<number[]>> {
+async function watchText(page: Page): Promise<() => Promise<string[]>> {
   await page.addInitScript(() => {
-    const tops: number[] = [];
+    const tops: string[] = [];
     Reflect.set(window, "textTops", tops);
     const read = () => {
-      const text = document.querySelector("[data-inbox-approval-content] .dispatch-doc h1");
-      const box = text?.getBoundingClientRect();
-      if (text == null || box === undefined || box.height === 0) return;
-      if (!text.checkVisibility({ visibilityProperty: true })) return;
-      const scrolled = text.closest('[data-testid="inbox-pane-scroller"]')?.scrollTop ?? 0;
-      const top = Math.round(box.top + scrolled);
-      if (tops.at(-1) !== top) tops.push(top);
+      const text = document.querySelector("[data-inbox-approval-content] .dispatch-doc");
+      const title = text?.querySelector("h1");
+      const last = [...(text?.querySelectorAll("p") ?? [])].at(-1);
+      if (title == null || last === undefined || title.getBoundingClientRect().height === 0) return;
+      if (!title.checkVisibility({ visibilityProperty: true })) return;
+      const scrolled = title.closest('[data-testid="inbox-pane-scroller"]')?.scrollTop ?? 0;
+      const top = (line: Element) => Math.round(line.getBoundingClientRect().top + scrolled);
+      const at = `title ${top(title)}, last line ${top(last)}`;
+      if (tops.at(-1) !== at) tops.push(at);
     };
     new MutationObserver(read).observe(document, { childList: true, subtree: true });
     const frame = () => {
@@ -939,7 +941,7 @@ async function watchText(page: Page): Promise<() => Promise<number[]>> {
     };
     requestAnimationFrame(frame);
   });
-  return () => page.evaluate(() => Reflect.get(window, "textTops") as number[]);
+  return () => page.evaluate(() => Reflect.get(window, "textTops") as string[]);
 }
 
 function changedWords(page: Page, index: number): Promise<{ over: string; under: number }> {

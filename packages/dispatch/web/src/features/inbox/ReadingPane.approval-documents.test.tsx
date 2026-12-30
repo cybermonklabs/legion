@@ -352,6 +352,26 @@ function nextChangeOnLine(): HTMLElement | null {
   return within(markingLine()).queryByRole("button", { name: "Next change" });
 }
 
+test("the marking line keeps Next change's room from its first drawing, until the marks are drawn", async () => {
+  const { view } = renderApproval(specApproval());
+
+  try {
+    await waitFor(() => expect(markingLine().textContent).toContain("spec.md v4"));
+    const room = () => markingLine().querySelector("button")?.parentElement;
+    expect(nextChangeOnLine()).toBeNull();
+    expect(room()).toHaveClass("invisible");
+    expect(room()).toHaveAttribute("inert");
+    expect(markingLine()).not.toHaveAttribute("data-pane-stuck-line");
+
+    await waitFor(() => expect(nextChangeOnLine()).not.toBeNull());
+    expect(room()).not.toHaveClass("invisible");
+    expect(room()).not.toHaveAttribute("inert");
+    expect(markingLine()).toHaveAttribute("data-pane-stuck-line");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("stepping from an approval with changes to one with none moves the count and takes Next change away", async () => {
   const { rerender, view } = renderApproval(specApproval());
 
