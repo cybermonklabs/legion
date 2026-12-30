@@ -476,4 +476,7 @@ func TestAnAuthorsCountPutsTheReadsSettingsBack(t *testing.T) {
 			t.Errorf("the count's settings leave %s as the read has it, so this test cannot see them kept", name)
 		}
 	}
+	if mode := read()["plan_cache_mode"]; mode != "force_custom_plan" {
+		t.Errorf("the count runs with plan_cache_mode %s, want force_custom_plan: a generic plan does not know the author", mode)
+	}
 }
