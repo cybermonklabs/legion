@@ -63,7 +63,7 @@ type IssueWriter struct {
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
 	writer, noted, err := s.ResolveRequestWriter(r, supplied)
 	if err == nil {
-		NoteActorSession(r, noted, supplied)
+		noteActorSession(r, noted, supplied)
 	}
 	return writer, err
 }
@@ -73,7 +73,7 @@ func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (I
 	if !ok {
 		return IssueWriter{}, "", ErrNoAdmittedCaller
 	}
-	actor, noted, err := s.ResolveRecordedActor(r, caller, human, supplied)
+	actor, noted, err := s.resolveRecordedActor(r, caller, human, supplied)
 	if err != nil {
 		return IssueWriter{}, "", err
 	}
@@ -610,7 +610,7 @@ func (s *Server) queueReopenAboveEvents(
 			return nil, nil, nil, err
 		}
 		scope.explain(&payload)
-		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
+		updated, err := s.queueIssueChangeEvent(ledger, model.IssueUpdated, ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
 		if err != nil {
 			return nil, nil, nil, err
 		}

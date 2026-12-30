@@ -48,7 +48,7 @@ var CloneActorForTest = cloneActor
 // CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
 type CloseDeploySampleForTest struct {
 	Held, Implicit bool
-	Deploys        []displaymodel.Deploy
+	Deploys        []model.Deploy
 }
 
 func closeDeploySampleForTest(reads closeDeployReads, repo string) CloseDeploySampleForTest {
@@ -254,8 +254,6 @@ var LegionIssueStateOfForTest = legionIssueStateOf
 type LogPageForTest[T any] = LogPage[T]
 
 var NameTreeKindsForTest = nameTreeKinds
-
-var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 
 func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
 	return &holderLiveness{fetched: f.Fetched, holder: f.Holder}
@@ -466,8 +464,6 @@ const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 var StatusGroupForTest = StatusGroup
 
 var StopCauseOfForTest = stopCauseOf
-
-type StopNoticeForTest = stopNotice
 
 const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 
