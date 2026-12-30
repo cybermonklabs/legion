@@ -3,10 +3,10 @@
 package routes_test
 
 import (
-	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +27,7 @@ import (
 type routeOwnerLockCase struct {
 	name  string
 	route string
-	ready func(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite
+	ready func(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite
 }
 
 var routeOwnerLockTable = []routeOwnerLockCase{
@@ -56,18 +56,52 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 
 // TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
 // of each route of routeOwnerLockTable and requires the route to wait for it having written
-// nothing, then to finish once the lock is given back (holdWriterBehindOwnerLock).
+// nothing, then to finish once the lock is given back (holdWriterBehindOwnerLock). The rows share
+// one server (ownerLockServer), and each row starts once the detached work of the rows before it
+// has ended.
 // If this test fails because it is brittle, delete it.
 func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	server := &ownerLockServer{ItemRowFixture: testserver.ItemRowFixture{Handler: handler, Database: database, Deps: deps, Served: served}}
 	for _, row := range routeOwnerLockTable {
 		t.Run(row.name, func(t *testing.T) {
-			apitest.HoldWriterBehindOwnerLock(t, row.route, row.ready(t, testserver.RouteFixture{}))
+			testserver.AwaitBackgroundWrites(t, served)
+			apitest.HoldWriterBehindOwnerLock(t, row.route, row.ready(t, server))
 		})
 	}
 }
 
-func readyArtifactReview(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+// ownerLockServer is the one server of the rows of routeOwnerLockTable. Each row writes on an issue
+// of a project of its own (Issue), so no row's owner is another row's, and the table builds one
+// server and database, not one for each row. The rows whose server takes options of its own (a
+// session listener, a file store) still build their own.
+type ownerLockServer struct {
+	testserver.ItemRowFixture
+	projects int
+}
+
+func (s *ownerLockServer) Issue(t *testing.T, title string) testserver.ItemRowFixture {
+	t.Helper()
+	return s.IssueWithSpec(t, title, "A spec.\n")
+}
+
+func (s *ownerLockServer) IssueWithSpec(t *testing.T, title, spec string) testserver.ItemRowFixture {
+	t.Helper()
+	s.projects++
+	issue := apitest.CreateInteractionIssue(t, s.Handler, "LOCK"+strconv.Itoa(s.projects), title, spec)
+	fixture := s.ItemRowFixture
+	fixture.IssueKey, fixture.ArtifactID = issue.Key, issue.PrimaryArtifactID
+	return fixture
+}
+
+// ownerLockProject is the project of fixture's issue.
+func ownerLockProject(fixture testserver.ItemRowFixture) string {
+	project, _, _ := strings.Cut(fixture.IssueKey, "-")
+	return project
+}
+
+func readyArtifactReview(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Review")
 	return fixture.RouteWrite(t, "the review it inserts",
@@ -86,7 +120,7 @@ func readyArtifactReview(t *testing.T, base testserver.RouteFixture) apitest.Loc
 		})
 }
 
-func readyArtifactVersionReview(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyArtifactVersionReview(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Version review")
 	apitest.WaitForArtifactVersion(t, fixture.Handler, fixture.ArtifactID, 1)
@@ -109,7 +143,7 @@ func readyArtifactVersionReview(t *testing.T, base testserver.RouteFixture) apit
 		})
 }
 
-func readyPlanReview(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyPlanReview(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Plan review")
 	plan := apitest.UploadDocument(t, fixture.Handler, "/api/v1/issues/"+fixture.IssueKey, "plan.md", "# Plan\n\nOne task.\n")
@@ -129,7 +163,7 @@ func readyPlanReview(t *testing.T, base testserver.RouteFixture) apitest.LockedI
 		})
 }
 
-func readyArtifactRename(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyArtifactRename(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Rename")
 	document := apitest.EmptyDocument(t, fixture.Handler, fixture.IssueKey, "Notes")
@@ -154,10 +188,10 @@ func readyArtifactRename(t *testing.T, base testserver.RouteFixture) apitest.Loc
 		})
 }
 
-func readyProjectDocumentRename(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyProjectDocumentRename(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Project document rename")
-	document := projectDesignNotes(t, fixture, cmp.Or(base.Spec, "# Design notes\n"))
+	document := projectDesignNotes(t, fixture, "# Design notes\n")
 	const corrected = "Outbox design notes"
 	write := fixture.RouteWrite(t, "the project document's corrected title",
 		func(handler http.Handler) *httptest.ResponseRecorder {
@@ -177,12 +211,12 @@ func readyProjectDocumentRename(t *testing.T, base testserver.RouteFixture) apit
 
 func projectDesignNotes(t *testing.T, fixture testserver.ItemRowFixture, spec string) model.Artifact {
 	t.Helper()
-	document := testserver.CreateProjectDocument(t, fixture.Handler, "LOCK", "Design notes", spec)
+	document := testserver.CreateProjectDocument(t, fixture.Handler, ownerLockProject(fixture), "Design notes", spec)
 	apitest.WaitForArtifactVersion(t, fixture.Handler, document.ID, 1)
 	return document
 }
 
-func readyArtifactRemoval(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyArtifactRemoval(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Removal")
 	document := apitest.EmptyDocument(t, fixture.Handler, fixture.IssueKey, "Scratch")
@@ -206,7 +240,7 @@ func readyArtifactRemoval(t *testing.T, base testserver.RouteFixture) apitest.Lo
 		})
 }
 
-func readyNamedVersion(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyNamedVersion(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Named version")
 	return fixture.RouteWrite(t, "the named version",
@@ -222,9 +256,9 @@ func readyNamedVersion(t *testing.T, base testserver.RouteFixture) apitest.Locke
 		})
 }
 
-func readyDocumentEdit(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyDocumentEdit(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
-	fixture := testserver.NewItemRowFixture(t, base.Options, "Document edit", "before\n")
+	fixture := base.IssueWithSpec(t, "Document edit", "before\n")
 	return fixture.RouteWrite(t, "the document's edit",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.ArtifactID+"/edits", map[string]any{
@@ -242,9 +276,9 @@ func readyDocumentEdit(t *testing.T, base testserver.RouteFixture) apitest.Locke
 		})
 }
 
-func readyMentionRetry(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyMentionRetry(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
-	return testserver.MentionRetryWrite(t, base, apitest.ItemRowSessionListener(t, "steer").URL,
+	return testserver.MentionRetryWrite(t, testserver.RouteFixture{}, apitest.ItemRowSessionListener(t, "steer").URL,
 		"The session this mention names is sent it twice.",
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated || apitest.DecodeBody[apitest.CommentDeliveryRead](t, answer).Attempt != 2 {
@@ -260,9 +294,9 @@ func readyMentionRetry(t *testing.T, base testserver.RouteFixture) apitest.Locke
 		})
 }
 
-func readyMessageRetry(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyMessageRetry(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
-	return testserver.MessageRetryWrite(t, base, apitest.ItemRowSessionListener(t, "btw").URL, "Did this ship?",
+	return testserver.MessageRetryWrite(t, testserver.RouteFixture{}, apitest.ItemRowSessionListener(t, "btw").URL, "Did this ship?",
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated || apitest.DecodeBody[model.MessageDelivery](t, answer).Attempt != 2 {
 				t.Fatalf("retry the message once the lock was released: status=%d body=%s, want 201 and attempt 2",
@@ -277,12 +311,12 @@ func readyMessageRetry(t *testing.T, base testserver.RouteFixture) apitest.Locke
 		})
 }
 
-func readyResultRecord(t *testing.T, base testserver.RouteFixture, heldOnTheChecksIssue bool) apitest.LockedItemWrite {
+func readyResultRecord(t *testing.T, base *ownerLockServer, heldOnTheChecksIssue bool) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Result record")
 	verification := apitest.UploadDocument(t, fixture.Handler, "/api/v1/issues/"+fixture.IssueKey, "verification.md", apitest.TwoChecks)
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, fixture.Handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "LOCK", "title": "Child", "parent": fixture.IssueKey, "force": true}, "alice"))
+		map[string]any{"project": ownerLockProject(fixture), "title": "Child", "parent": fixture.IssueKey, "force": true}, "alice"))
 	var reworded int
 	write := fixture.RouteWrite(t, "the result it records",
 		func(handler http.Handler) *httptest.ResponseRecorder {
@@ -317,15 +351,15 @@ func readyResultRecord(t *testing.T, base testserver.RouteFixture, heldOnTheChec
 	return write
 }
 
-func readyResultHeldOnTheRecordingIssue(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyResultHeldOnTheRecordingIssue(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	return readyResultRecord(t, base, false)
 }
 
-func readyResultHeldOnTheChecksIssue(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyResultHeldOnTheChecksIssue(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	return readyResultRecord(t, base, true)
 }
 
-func readyDesignGates(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyDesignGates(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Design gates")
 	return fixture.RouteWrite(t, "the issue's design gates",
@@ -345,7 +379,7 @@ func readyDesignGates(t *testing.T, base testserver.RouteFixture) apitest.Locked
 		})
 }
 
-func roleHolderRouteWrite(t *testing.T, base testserver.RouteFixture, path string, holder func(session string) any) apitest.LockedItemWrite {
+func roleHolderRouteWrite(t *testing.T, base *ownerLockServer, path string, holder func(session string) any) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Role holder "+path)
 	project := core.LegionProjectOfForTest(fixture.IssueKey)
@@ -371,18 +405,19 @@ func roleHolderRouteWrite(t *testing.T, base testserver.RouteFixture, path strin
 		})
 }
 
-func readyRoleHolders(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyRoleHolders(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	return roleHolderRouteWrite(t, base, "/api/v1/issues/{key}/role-holders",
 		func(session string) any { return map[string]any{"role": "tester", "session": session} })
 }
 
-func readyProjectDefaultAssignee(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyProjectDefaultAssignee(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Default assignee")
+	project := ownerLockProject(fixture)
 	write := fixture.RouteWrite(t, "the project's default assignee",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/default-assignee",
+			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee",
 				map[string]any{"assignee": "alice"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -390,18 +425,17 @@ func readyProjectDefaultAssignee(t *testing.T, base testserver.RouteFixture) api
 				t.Fatalf("set the default assignee once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if set := fixture.RowCount(t, `select count(*) from projects where key = $1 and default_assignee is not null`, "LOCK"); set != 1 {
+			if set := fixture.RowCount(t, `select count(*) from projects where key = $1 and default_assignee is not null`, project); set != 1 {
 				t.Fatal("the project names no default assignee after the route answered 200")
 			}
 		})
-	write.Owner = store.ProjectOwner("LOCK")
+	write.Owner = store.ProjectOwner(project)
 	return write
 }
 
-func readyProjectFileUpload(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyProjectFileUpload(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
-	base.Options.Files = filestest.NewMemory()
-	fixture := base.Issue(t, "Project file upload")
+	fixture := testserver.RouteFixture{Options: testserver.TestServerOptions{Files: filestest.NewMemory()}}.Issue(t, "Project file upload")
 	first := apitest.MultipartRequest(t, fixture.Handler, "/api/v1/projects/LOCK/artifacts", map[string]string{"name": "shot.png"},
 		"shot.png", "image/png", apitest.PngBytes("first"), "alice")
 	if first.Code != http.StatusCreated {
@@ -427,7 +461,7 @@ func readyProjectFileUpload(t *testing.T, base testserver.RouteFixture) apitest.
 	return write
 }
 
-func readyAskFollow(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyAskFollow(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Ask follow")
 	created := apitest.DispatchRequest(t, fixture.Handler, http.MethodPost, "/api/v1/issues/"+fixture.IssueKey+"/asks",
@@ -450,12 +484,13 @@ func readyAskFollow(t *testing.T, base testserver.RouteFixture) apitest.LockedIt
 		})
 }
 
-func readyProjectGatedSteps(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyProjectGatedSteps(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Gated steps")
+	project := ownerLockProject(fixture)
 	write := fixture.RouteWrite(t, "the project's gated steps",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/gated-steps",
+			return apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
 				map[string]any{"steps": []string{"spec"}, "actor": apitest.SessionActor()}, "agent-token")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -463,63 +498,66 @@ func readyProjectGatedSteps(t *testing.T, base testserver.RouteFixture) apitest.
 				t.Fatalf("publish the gated steps once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if set := fixture.RowCount(t, `select count(*) from projects where key = $1 and gated_steps = array['spec']`, "LOCK"); set != 1 {
+			if set := fixture.RowCount(t, `select count(*) from projects where key = $1 and gated_steps = array['spec']`, project); set != 1 {
 				t.Fatal("the project gates nothing after the route answered 200")
 			}
 		})
-	write.Owner = store.ProjectOwner("LOCK")
+	write.Owner = store.ProjectOwner(project)
 	return write
 }
 
-func readyProjectProvenSessionsOn(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyProjectProvenSessionsOn(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Proven sessions on")
+	project := ownerLockProject(fixture)
 	write := fixture.RouteWrite(t, "the project's proven-sessions setting",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/proven-sessions", nil, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions", nil, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {
 				t.Fatalf("turn the setting on once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if on := fixture.RowCount(t, `select count(*) from projects where key = $1 and proven_sessions`, "LOCK"); on != 1 {
+			if on := fixture.RowCount(t, `select count(*) from projects where key = $1 and proven_sessions`, project); on != 1 {
 				t.Fatal("the project's setting is off after the route answered 200")
 			}
 		})
-	write.Owner = store.ProjectOwner("LOCK")
+	write.Owner = store.ProjectOwner(project)
 	return write
 }
 
-func readyProjectProvenSessionsOff(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyProjectProvenSessionsOff(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Proven sessions off")
-	if on := apitest.DispatchRequest(t, fixture.Handler, http.MethodPut, "/api/v1/projects/LOCK/proven-sessions", nil, "alice"); on.Code != http.StatusOK {
+	project := ownerLockProject(fixture)
+	if on := apitest.DispatchRequest(t, fixture.Handler, http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions", nil, "alice"); on.Code != http.StatusOK {
 		t.Fatalf("turn the project's setting on: status=%d body=%s", on.Code, on.Body.String())
 	}
 	write := fixture.RouteWrite(t, "the project's proven-sessions setting",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/projects/LOCK/proven-sessions", nil, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/projects/"+project+"/proven-sessions", nil, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {
 				t.Fatalf("turn the setting off once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if on := fixture.RowCount(t, `select count(*) from projects where key = $1 and proven_sessions`, "LOCK"); on != 0 {
+			if on := fixture.RowCount(t, `select count(*) from projects where key = $1 and proven_sessions`, project); on != 0 {
 				t.Fatal("the project's setting is on after the route answered 200")
 			}
 		})
-	write.Owner = store.ProjectOwner("LOCK")
+	write.Owner = store.ProjectOwner(project)
 	return write
 }
 
-func readyProjectDefaultRepository(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
+func readyProjectDefaultRepository(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Default repository")
+	project := ownerLockProject(fixture)
 	write := fixture.RouteWrite(t, "the project's default repository",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/default-repository",
+			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
 				map[string]any{"repo": "acme/widgets"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -527,11 +565,11 @@ func readyProjectDefaultRepository(t *testing.T, base testserver.RouteFixture) a
 				t.Fatalf("set the default repository once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if set := fixture.RowCount(t, `select count(*) from projects where key = $1 and default_repo = 'acme/widgets'`, "LOCK"); set != 1 {
+			if set := fixture.RowCount(t, `select count(*) from projects where key = $1 and default_repo = 'acme/widgets'`, project); set != 1 {
 				t.Fatal("the project names no default repository after the route answered 200")
 			}
 		})
-	write.Owner = store.ProjectOwner("LOCK")
+	write.Owner = store.ProjectOwner(project)
 	return write
 }
 
