@@ -297,38 +297,37 @@ func parkedUpdate(client crdt.ClientID) []byte {
 	return crdt.EncodeStateAsUpdateV1(other, atBase)
 }
 
+func newTracedRoom(t *testing.T, updates int) (*store.Store, *Service, *PgVersioned, *backendLockTracer, string) {
+	t.Helper()
+	base := storetest.Open(t)
+	tracer := newBackendLockTracer()
+	traced := storetest.TracedStore(t, base, tracer)
+	artifactID := createDocument(t, traced, "Line 1.\n")
+	deps := testServiceDeps(traced)
+	deps.Settle = time.Hour
+	service := New(deps)
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	versioned := service.persistence.(*PgVersioned)
+	history := newProofHistory(t, 301)
+	seeded := make([][]byte, 0, updates)
+	for i := range updates {
+		seeded = append(seeded, history.write(fmt.Sprintf("Paragraph %d.\n", i+1)))
+	}
+	appendUpdates(t, versioned, artifactID, seeded...)
+	return traced, service, versioned, tracer, artifactID
+}
+
 // TestNoRoomWriterHoldsASessionLockOnAPooledConnection:
-// every single-transaction room writer takes a transaction advisory lock as the first statement
-// after `begin` on its pool (try form for a compaction that does not wait) and sends its writes of
-// the room after that lock and before that transaction's commit, no room writer holds a session
-// advisory lock on a pooled connection, and PruneAfter runs on a dedicated connection named
-// `dispatch-prune <processID>` behind a capacity-1 semaphore and closes it when done.
+// a snapshot, a history delete and an append take a transaction advisory lock as the first statement
+// after `begin` on their pool and send their writes of the room after that lock and before that
+// transaction's commit, none of them holds a session advisory lock on a pooled connection, and
+// PruneAfter runs on a dedicated connection named `dispatch-prune <processID>` and closes it when done.
 func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 
-	setupTraced := func(t *testing.T, updates int) (*store.Store, *Service, *PgVersioned, *backendLockTracer, string) {
-		t.Helper()
-		base := storetest.Open(t)
-		tracer := newBackendLockTracer()
-		traced := storetest.TracedStore(t, base, tracer)
-		artifactID := createDocument(t, traced, "Line 1.\n")
-		deps := testServiceDeps(traced)
-		deps.Settle = time.Hour
-		service := New(deps)
-		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-		versioned := service.persistence.(*PgVersioned)
-		history := newProofHistory(t, 301)
-		seeded := make([][]byte, 0, updates)
-		for i := range updates {
-			seeded = append(seeded, history.write(fmt.Sprintf("Paragraph %d.\n", i+1)))
-		}
-		appendUpdates(t, versioned, artifactID, seeded...)
-		return traced, service, versioned, tracer, artifactID
-	}
-
 	t.Run("snapshot", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 1)
 		state := newProofHistory(t, 302).write("Snapshot.\n")
 		mark := tracer.mark()
 		if _, err := versioned.CaptureSnapshot(ctx, artifactID, "snap", state); err != nil {
@@ -338,7 +337,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("history delete", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 1)
 		mark := tracer.mark()
 		if err := versioned.Delete(ctx, artifactID); err != nil {
 			t.Fatalf("Delete: %v", err)
@@ -347,7 +346,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("prune", func(t *testing.T) {
-		traced, service, versioned, tracer, artifactID := setupTraced(t, 2)
+		traced, service, versioned, tracer, artifactID := newTracedRoom(t, 2)
 		wantApp := "dispatch-prune " + service.ProcessID()
 		state := newProofHistory(t, 303).write("Paragraph 1.\n")
 		mark := tracer.mark()
@@ -430,7 +429,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("browser batch", func(t *testing.T) {
-		traced, service, _, tracer, artifactID := setupTraced(t, 1)
+		traced, service, _, tracer, artifactID := newTracedRoom(t, 1)
 		server := newTestServer(t, service)
 		peer := connectWriter(t, server.URL, artifactID, "alice")
 		if err := peer.WaitForText(peerMarkdown, "Paragraph 1.\n", roomWait(t)); err != nil {
@@ -450,7 +449,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("append of given updates", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 1)
 		update := newProofHistory(t, 304).write("Given update.\n")
 		mark := tracer.mark()
 		if _, err := versioned.AppendUpdatesWithCredit(ctx, artifactID, []BrowserUpdate{{Update: update, ContentChanged: true}}); err != nil {
@@ -458,9 +457,14 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		}
 		assertSingleTxWriterLock(t, "append of given updates", tracer.since(mark), artifactID, "dispatch-room-appends", false)
 	})
+}
+
+func TestNoParkedAppendCompactionOrQueuedPruneHoldsASessionLockOnAPooledConnection(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
 
 	t.Run("parked append", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 1)
 		parked := parkedUpdate(305)
 
 		mark := tracer.mark()
@@ -471,7 +475,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("compaction that does not wait", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 2)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 2)
 		mark := tracer.mark()
 		res, err := versioned.compactRoom(ctx, artifactID, compactRule{keep: 1}, false)
 		if err != nil || res.outcome != compactCompacted {
@@ -481,7 +485,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("compaction that waits", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 2)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 2)
 		mark := tracer.mark()
 		res, err := versioned.compactRoom(ctx, artifactID, compactRule{keep: 1}, true)
 		if err != nil || res.outcome != compactCompacted {
@@ -491,7 +495,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("passRoomLock with nothing to fold", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 1)
 		mark := tracer.mark()
 		res, err := versioned.compactRoom(ctx, artifactID, compactRule{keep: 1}, true)
 		if err != nil || res.outcome != compactNothing {
@@ -501,7 +505,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("two prunes of two documents at once", func(t *testing.T) {
-		traced, service, versioned, tracer, doc1 := setupTraced(t, 2)
+		traced, service, versioned, tracer, doc1 := newTracedRoom(t, 2)
 		doc2 := createDocument(t, traced, "Doc 2.\n")
 		h2 := newProofHistory(t, 306)
 		appendUpdates(t, versioned, doc2, h2.write("Doc2 line 1.\n"), h2.write("Doc2 line 2.\n"))
