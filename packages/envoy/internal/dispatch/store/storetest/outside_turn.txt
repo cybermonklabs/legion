@@ -26,7 +26,6 @@ internal/dispatch/api.(*server).joinExistingOutage
 internal/dispatch/api.(*server).keepUnchangedGoingUndo
 internal/dispatch/api.(*server).markInboxReadThreads
 internal/dispatch/api.(*server).mutateTeamTask
-internal/dispatch/api.(*server).openArtifactWrite
 internal/dispatch/api.(*server).patchProjectV2
 internal/dispatch/api.(*server).planStatusChangeUnderLocks
 internal/dispatch/api.(*server).publishPendingRankOrder
@@ -39,7 +38,6 @@ internal/dispatch/api.(*server).putProjectGatedSteps
 internal/dispatch/api.(*server).putProjectPrivacyAck
 internal/dispatch/api.(*server).putSpecSource
 internal/dispatch/api.(*server).putThreadRead
-internal/dispatch/api.(*server).rebuildDocument
 internal/dispatch/api.(*server).recordHandoff
 internal/dispatch/api.(*server).recordIssueAttestation
 internal/dispatch/api.(*server).recordResultSupersession
@@ -64,14 +62,11 @@ internal/dispatch/api.(*server).writeWorkflowWait
 internal/dispatch/api.(*statusChangeRun).finish
 internal/dispatch/api.putIssueRoleHoldersFrom[...]
 internal/dispatch/api.runMeaningVectorIndexPass
-internal/dispatch/api/core.(*Server).ApplyEdits
 internal/dispatch/api/core.(*Server).CreateIssueFrom
-internal/dispatch/api/core.(*Server).NameVersion
 internal/dispatch/api/core.(*Server).UnsubscribeSession
 internal/dispatch/api/core.(*Server).WriteDecisionKeep
 internal/dispatch/api/core.(*Server).recordUnsubscribeRequest
 internal/dispatch/api/core.(*Server).respondWithExistingExternalIssue
-internal/dispatch/api/core.(*Server).storeArtifact
 internal/dispatch/api/core.(*Server).writeIssueAttempt
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
