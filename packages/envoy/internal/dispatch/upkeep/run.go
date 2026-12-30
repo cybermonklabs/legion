@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -227,16 +228,26 @@ func (r *runner) gateOff(ctx context.Context) error {
 			return err
 		}
 		ids := make([]int64, 0, batchSize)
+		var keys []string
 		for rows.Next() {
 			var id int64
-			if err := rows.Scan(&id, nil, nil); err != nil {
+			var key *string
+			if err := rows.Scan(&id, nil, &key); err != nil {
 				rows.Close()
 				return err
 			}
 			ids = append(ids, id)
+			if key != nil && !slices.Contains(keys, *key) {
+				keys = append(keys, *key)
+			}
 		}
 		if err := rows.Err(); err != nil {
 			return err
+		}
+		if len(keys) != 0 {
+			if _, err := r.applyIssues(ctx, tx, keys); err != nil {
+				return err
+			}
 		}
 		return deleteMarks(ctx, tx, ids)
 	})
