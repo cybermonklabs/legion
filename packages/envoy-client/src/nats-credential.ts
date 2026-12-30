@@ -552,7 +552,6 @@ export function keepNatsCredential(
 			`the NATS connection's broker token ${why}; it is tried again, and the connection reconnects once a token is live (${renewalFailures} renewal${renewalFailures === 1 ? "" : "s"} failed since ${new Date(renewalFailingSince).toISOString()})`,
 		);
 	};
-	const refusal = warnedEvery(warn);
 	const statuses: AsyncIterable<Status> & { stop?: () => void } =
 		connection.status();
 	const stop = () => {
@@ -669,7 +668,6 @@ export function keepNatsCredential(
 					);
 					refusalCount = 0;
 				}
-				refusal.reset();
 				continue;
 			}
 			if (status.type !== "error") continue;

@@ -6,6 +6,8 @@ import { BrokerTokenClient } from "@legion/cipher-client/token-client";
 import { BrokerRefusedError } from "@legion/cipher-client/token-errors";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
+import { brokerCredential } from "../broker-credential";
+import { LoggableError } from "../errors";
 import {
 	type BrokerNatsCredential,
 	brokerNatsCredential,
@@ -1097,7 +1099,7 @@ describe("keepNatsCredential with a refused live token", () => {
 		}
 	});
 
-	test("a temporary mail-path refusal is logged but not warned, and recovery after reconnect is logged", async () => {
+	test("a temporary mail-path refusal logs each retry and produces no caller warning", async () => {
 		let asksAgainValue = false;
 		let generation = 0;
 		const expiresAt = Date.now() + 10 * 3_600_000;
@@ -1138,7 +1140,6 @@ describe("keepNatsCredential with a refused live token", () => {
 			(text) => logged.push(text),
 		);
 		try {
-			// Simulate mail-path unknown: asksAgain is true
 			asksAgainValue = true;
 			fake.push("error", VIOLATION);
 			await readerAtRest(fake);
@@ -1151,18 +1152,18 @@ describe("keepNatsCredential with a refused live token", () => {
 			expect(warnings).toEqual([]);
 			expect(logged).toHaveLength(2);
 
-			// Mail path resolves, reconnect recovers
 			asksAgainValue = false;
 			fake.push("reconnect");
 			await readerAtRest(fake);
-			// No permanent refusal warning should have appeared
 			expect(warnings).toEqual([]);
+			expect(logged).toHaveLength(2);
 
-			// A real violation after recovery should log, not warn for the first refusal
 			fake.push("error", VIOLATION);
 			await readerAtRest(fake);
 			expect(warnings).toEqual([]);
-			expect(logged.length).toBeGreaterThanOrEqual(3);
+			expect(logged).toHaveLength(3);
+			expect(logged[2]).toContain("(Authorization Violation)");
+			expect(logged[2]).toContain("at the second refusal the token is dropped");
 		} finally {
 			stop();
 		}

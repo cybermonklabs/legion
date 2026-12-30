@@ -9,7 +9,7 @@ import {
 } from "@legion/cipher-client/token-errors";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { keepNatsCredential } from "../nats-credential";
-import { fakeConnection, standIn } from "./keeper-stand-ins";
+import { fakeConnection, standIn } from "./nats-keeper-stand-ins";
 
 describe("keepNatsCredential's renewal failures", () => {
 	beforeEach(() => {
