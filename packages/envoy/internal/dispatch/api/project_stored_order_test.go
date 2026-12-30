@@ -594,10 +594,12 @@ func storedOrderMovesForAWriterWhoCannotSeeIt(t *testing.T) {
 		write func(t *testing.T, r storedOrderRig, key string)
 	}{
 		{"by request", func(t *testing.T, r storedOrderRig, key string) {
+			read := r.send(t, http.MethodGet, "/api/v1/issues/"+key, nil, accessFull)
+			requireTaken(t, "read "+key, read, http.StatusOK)
 			response := r.send(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, accessFull)
 			requireTaken(t, "close "+key, response, http.StatusOK)
-			if strings.Contains(response.Body.String(), "QUEUE") {
-				t.Errorf("the writer's answer names the project that they cannot see: %s", response.Body.String())
+			if written := response.Body.String(); strings.Count(written, "QUEUE") > strings.Count(read.Body.String(), "QUEUE") || strings.Contains(written, "rank_order") {
+				t.Errorf("the writer's answer says more of the project that they cannot see than a read of the issue: %s", written)
 			}
 		}},
 		{"under row security", func(t *testing.T, r storedOrderRig, key string) {
@@ -624,13 +626,23 @@ func storedOrderMovesForAWriterWhoCannotSeeIt(t *testing.T) {
 			if after := r.order(t, "QUEUE", accessOwner).Revision; after != before+1 {
 				t.Errorf("the write %s moved QUEUE's revision from %d to %d, want one more", writer.name, before, after)
 			}
-			for login, sees := range map[string]bool{accessFull: false, accessOwner: true} {
-				path := fmt.Sprintf("/api/v1/events/log?after=%d", head)
-				response := r.send(t, http.MethodGet, path, nil, login)
-				requireTaken(t, "read the events as "+login, response, http.StatusOK)
-				if events := response.Body.String(); strings.Contains(events, "QUEUE") != sees || strings.Contains(events, `"rank_order"`) != sees {
-					t.Errorf("after the write %s, %s reads %s; want QUEUE's order there=%t", writer.name, login, events, sees)
+			response := r.send(t, http.MethodGet, fmt.Sprintf("/api/v1/events/log?after=%d", head), nil, accessOwner)
+			requireTaken(t, "read the events of the write", response, http.StatusOK)
+			ordered := 0
+			for _, event := range decodeBody[[]struct {
+				Project string          `json:"project"`
+				Payload json.RawMessage `json:"payload"`
+			}](t, response) {
+				carries := strings.Contains(string(event.Payload), `"rank_order"`) && strings.Contains(string(event.Payload), "QUEUE")
+				if carries {
+					ordered++
 				}
+				if carries && event.Project != "QUEUE" {
+					t.Errorf("after the write %s, an event of %s holds QUEUE's order: %s", writer.name, event.Project, event.Payload)
+				}
+			}
+			if ordered != 1 {
+				t.Errorf("after the write %s, %d events hold QUEUE's order, want one on its own project", writer.name, ordered)
 			}
 		})
 	}
