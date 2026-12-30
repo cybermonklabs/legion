@@ -389,10 +389,6 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	if err != nil {
 		return fmt.Errorf("render its markdown: %w", err)
 	}
-	blocks := make([]model.ArtifactBlock, len(offsets))
-	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
-	}
 	starts, err := versions.TaskRunStarts(1, rendered, nil)
 	if err != nil {
 		return fmt.Errorf("read its task run starts: %w", err)
@@ -412,14 +408,14 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 		return fmt.Errorf("its version: %w", err)
 	}
 	located := text.ExtractAt(rendered, text.Origins{})
-	_, _, blockWrite, err := refs.IndexBlocks(ctx, w.tx, versions.HeadForm, id, 1, at, rendered, blocks, located, nil, text.Origins{}, refs.TypedFacts{})
+	_, _, blockWrite, err := refs.IndexBlocks(ctx, w.tx, versions.HeadForm, id, 1, at, rendered, offsets, located, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		return fmt.Errorf("index its blocks: %w", err)
 	}
 	if err := graphstore.Caused(ctx, w.tx, blockWrite, graphstore.NoEvent); err != nil {
 		return fmt.Errorf("record what its block index stated: %w", err)
 	}
-	if err := refs.WriteDocumentWindows(ctx, w.tx, id, rendered, blocks); err != nil {
+	if err := refs.WriteDocumentWindows(ctx, w.tx, id, rendered, offsets); err != nil {
 		return fmt.Errorf("write its windows: %w", err)
 	}
 	replacement, err := refs.PlanReplace(ctx, w.tx, "artifact", id, text.Refs(located), &at)
@@ -428,7 +424,7 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	}
 	if err := store.RunWrite(ctx, w.tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
-		refs.QueueRecordExcerpts(b, id, 1, refs.MentionExcerpts(rendered, blocks, located, text.Origins{}))
+		refs.QueueRecordExcerpts(b, id, 1, refs.MentionExcerpts(rendered, offsets, located, text.Origins{}))
 		return nil
 	}); err != nil {
 		return fmt.Errorf("index its references: %w", err)

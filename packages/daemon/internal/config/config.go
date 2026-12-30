@@ -71,6 +71,7 @@ type Config struct {
 	OmpInvocation           string
 	OmpLaunchPrefix         []string
 	ProviderKeys            []ProviderKey
+	ModelKeyCommand         string
 	InstructionsPath        string
 	instructionsUnshaped    bool
 	PlanGuidancePath        string
@@ -95,8 +96,6 @@ type Config struct {
 	WorkerWakesPerMinute int
 	WorkerWakeBurst      int
 
-	GitHubGraphQLShare float64
-
 	OperatorTokenFile          string
 	StateTokenFile             string
 	EnvoyURL                   string
@@ -116,27 +115,22 @@ type Config struct {
 	Linger                      time.Duration
 	ProductionCheckBound        time.Duration
 	PodUpdateGrace              time.Duration
-	StalledTreeNotice           time.Duration
 	GoalCheckInterval           time.Duration
-	WorkerSilence               time.Duration
-	WorkerBackground            time.Duration
+	StalledTreeNotice           time.Duration
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
 	ControllerWakeInterval      time.Duration
-	BlockerMergeEndsWait        bool
 	ControllerLaunch            ControllerLaunch
 	ControllerP0                bool
-	ControllerTurnBound         time.Duration
 	ControllerSessionMaxAge     time.Duration
 	Capabilities                Capabilities
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	ACPRoles                    []claim.Role
 	CodexIssues                 []string
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
-	WorkerStallBackstops        map[claim.Role]time.Duration
-	StallLimits                 StallLimits
 	RepositoryRenames           ghrepo.Renames
 	PrepushRepositories         []string
 	LeakCheck                   leakguard.Setting
@@ -159,22 +153,13 @@ const (
 	defaultRuntimeName          = "tmux"
 	defaultEnvoyURL             = "http://127.0.0.1:9020"
 
-	DefaultGitHubGraphQLShare = 0.5
-	MinGitHubGraphQLShare     = 0.01
-
 	maxTimerSeconds = 2_147_483
 	maxTimerMinutes = maxTimerSeconds / 60
 
 	DefaultGoalCheckInterval = time.Hour
+	DefaultStalledTreeNotice = 6 * time.Hour
+	defaultPodUpdateGrace    = 30 * time.Minute
 
-	defaultWorkerSilence = 30 * time.Minute
-	minWorkerSilence     = 6 * time.Minute
-
-	defaultWorkerBackground = 4 * time.Hour
-
-	defaultPodUpdateGrace = 30 * time.Minute
-
-	defaultControllerTurnBound     = 90 * time.Minute
 	defaultControllerSessionMaxAge = 72 * time.Hour
 )
 
@@ -192,8 +177,15 @@ var warnedKeys = map[string]string{
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+	"github_graphql_share":       "the daemon reads no pull request's merge state from GitHub, so no GraphQL query of it is paced; remove github_graphql_share from legion.yaml",
+	"blocker_merge_ends_wait":    "the daemon reads no blocker's pull requests from GitHub, so a blocked_by link waits for its blocker to be done; remove blocker_merge_ends_wait from legion.yaml",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
 	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
+
+	"worker_stall_backstop_hours":   "the daemon ends no worker's turn for the time since its last step: a worker's status comes from its process, its turns and its transcript; remove worker_stall_backstop_hours from legion.yaml",
+	"controller_turn_bound_minutes": "the daemon ends no turn of the controller for its length: the controller's status comes from its process, its turns and its transcript; remove controller_turn_bound_minutes from legion.yaml",
+	"worker_silence_minutes":        "the daemon lists no worker as silent for the time since its last step; remove worker_silence_minutes from legion.yaml",
+	"worker_background_hours":       "the daemon lists no worker as silent for how long its background work runs; remove worker_background_hours from legion.yaml",
 }
 
 var migrationKeys = map[string]string{
@@ -225,11 +217,10 @@ type fileConfig struct {
 	OmpInvocation    *string
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
+	ModelKeyCommand  *string
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
-
-	BlockerMergeEndsWait *bool
 
 	WorkerWakesPerMinute        *int
 	OperatorTokenFile           *string
@@ -253,11 +244,8 @@ type fileConfig struct {
 	Linger                      *time.Duration
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
-	StalledTreeNotice           *time.Duration
 	GoalCheckInterval           *time.Duration
-	WorkerSilence               *time.Duration
-	WorkerBackground            *time.Duration
-	ControllerTurnBound         *time.Duration
+	StalledTreeNotice           *time.Duration
 	ControllerSessionMaxAge     *time.Duration
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
@@ -270,14 +258,13 @@ type fileConfig struct {
 	Counts                      map[string]int
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	ACPRoles                    []claim.Role
 	CodexIssues                 []string
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
-	WorkerStallBackstops        map[claim.Role]time.Duration
 	RepositoryRenames           []ghrepo.Rename
 	LeakCheck                   *fileLeakCheck
-	GitHubGraphQLShare          *float64
 	Hooks                       *[]Hook
 	PrepushRepositories         []string
 	Warnings                    []string
@@ -723,6 +710,23 @@ func readLaunchPrefix(value *yaml.Node, key string) ([]string, error) {
 	return prefix, nil
 }
 
+func readKeyCommand(value *yaml.Node, key string) (*string, error) {
+	command, err := readNonEmptyString(value, key)
+	if err != nil {
+		return nil, err
+	}
+	if command == nil {
+		return nil, fmt.Errorf("%s must not be empty", key)
+	}
+	if value.Tag != "!!str" {
+		return nil, fmt.Errorf("%s must be a string", key)
+	}
+	if words := strings.Fields(*command); len(words) == 1 && !filepath.IsAbs(words[0]) && !pathShape(words[0]) {
+		return nil, fmt.Errorf("%s must be the command that prints the credential, never the credential itself: write a command such as cat /path/to/key, or a program's absolute path, or name the key in provider_keys", key)
+	}
+	return command, nil
+}
+
 var envVarName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 const envNameRule = "must be an environment variable name (letters, digits, and underscores, not starting with a digit)"
@@ -860,10 +864,6 @@ func readUnit(value *yaml.Node, key string, unit time.Duration, most int) (*time
 	return &duration, nil
 }
 
-func readMinutesOrOff(value *yaml.Node, key string) (*time.Duration, error) {
-	return readUnitOrOff(value, key, time.Minute, maxTimerMinutes)
-}
-
 func readHoursOrOff(value *yaml.Node, key string) (*time.Duration, error) {
 	return readUnitOrOff(value, key, time.Hour, maxTimerSeconds/3600)
 }
@@ -879,20 +879,6 @@ func readUnitOrOff(value *yaml.Node, key string, unit time.Duration, most int) (
 		return nil, fmt.Errorf("%w, or 0 to turn the rule off", err)
 	}
 	return duration, nil
-}
-
-func readShare(value *yaml.Node, key string) (*float64, error) {
-	if value.Tag == "!!null" {
-		return nil, nil
-	}
-	var read float64
-	if (value.Tag != "!!int" && value.Tag != "!!float") || value.Decode(&read) != nil {
-		return nil, fmt.Errorf("%s must be a number", key)
-	}
-	if math.IsNaN(read) || math.IsInf(read, 0) || read < MinGitHubGraphQLShare || read > 1 {
-		return nil, fmt.Errorf("%s must be at least %v and at most 1", key, MinGitHubGraphQLShare)
-	}
-	return &read, nil
 }
 
 func validURL(value, key string) (*url.URL, error) {
@@ -953,17 +939,13 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		Runtime:                 Runtime{Name: defaultRuntimeName},
 		AdmissionCap:            defaultAdmissionCap,
 		WorkerWakesPerMinute:    defaultWorkerWakesPerMinute,
-		GitHubGraphQLShare:      DefaultGitHubGraphQLShare,
 		EnvoyURL:                defaultEnvoyURL,
 		Gates:                   Gates{Design: DesignGateRootIssues.Steps()},
 		Linger:                  72 * time.Hour,
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          defaultPodUpdateGrace,
-		StalledTreeNotice:       6 * time.Hour,
 		GoalCheckInterval:       DefaultGoalCheckInterval,
-		WorkerSilence:           defaultWorkerSilence,
-		WorkerBackground:        defaultWorkerBackground,
-		ControllerTurnBound:     defaultControllerTurnBound,
+		StalledTreeNotice:       DefaultStalledTreeNotice,
 		ControllerSessionMaxAge: defaultControllerSessionMaxAge,
 		Warnings:                file.Warnings,
 	}
@@ -1083,15 +1065,8 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.WorkerWakesPerMinute < 0 {
 		return Config{}, errors.New("worker_wakes_per_minute must be 0 (the pacing off) or a positive integer")
 	}
-	if file.ControllerTurnBound != nil {
-		cfg.ControllerTurnBound = *file.ControllerTurnBound
-	}
 	if file.ControllerSessionMaxAge != nil {
 		cfg.ControllerSessionMaxAge = *file.ControllerSessionMaxAge
-	}
-
-	if file.GitHubGraphQLShare != nil {
-		cfg.GitHubGraphQLShare = *file.GitHubGraphQLShare
 	}
 
 	if err := resolveStage2(file, configDir, &cfg); err != nil {
@@ -1105,21 +1080,17 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	resolveControllerP0(file, &cfg)
-	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
 	if file.Capabilities != nil {
 		cfg.Capabilities = *file.Capabilities
 	}
 	cfg.WorkerBackends = file.WorkerBackends
+	cfg.ACPRoles = file.ACPRoles
 	cfg.CodexIssues = file.CodexIssues
+	if err := checkACPRoles(cfg); err != nil {
+		return Config{}, err
+	}
 	cfg.RoleConfigFiles, cfg.Models = file.RoleConfigFiles, file.Models
 	if err := checkRoleConfigFiles(cfg); err != nil {
-		return Config{}, err
-	}
-	cfg.WorkerStallBackstops, cfg.StallLimits = file.WorkerStallBackstops, resolveStallLimits(env)
-	if err := checkStallBackstops(cfg); err != nil {
-		return Config{}, err
-	}
-	if err := checkWorkerSilence(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := checkMemory(cfg); err != nil {
@@ -1244,28 +1215,6 @@ func checkTmuxProviderKeyNames(file fileConfig) error {
 	return nil
 }
 
-func durationShown(d time.Duration, name string) string {
-	if text := d.String(); !tokenShaped(text) {
-		return text
-	}
-	return name
-}
-
-func keyWithDuration(key string, d time.Duration) string {
-	if text := d.String(); !tokenShaped(text) {
-		return key + " (" + text + ")"
-	}
-	return key
-}
-
-func checkWorkerSilence(cfg Config) error {
-	if cfg.WorkerSilence >= minWorkerSilence {
-		return nil
-	}
-	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn",
-		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
-}
-
 func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	cfg.DaemonURL = fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
 	if file.DaemonURL != nil {
@@ -1291,6 +1240,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	cfg.OmpLaunchPrefix = file.OmpLaunchPrefix
 	cfg.ProviderKeys = file.ProviderKeys
+	if file.ModelKeyCommand != nil {
+		cfg.ModelKeyCommand = *file.ModelKeyCommand
+	}
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
 		cfg.instructionsUnshaped = !pathShape(*file.Instructions)

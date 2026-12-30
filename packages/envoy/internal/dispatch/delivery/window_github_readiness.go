@@ -208,7 +208,7 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 		if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String!){
 		repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{commit{oid}
 		contexts(`+windowReadinessCheckArgs+`,after:$after){`+windowReadinessRollupNodes+`}}}}} rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "oid": sha, "after": cursor}, &data, cost); err != nil {
+			windowCheckPageVariables{Owner: repo.owner, Name: repo.name, OID: sha, After: cursor}, &data, cost); err != nil {
 			return nil, fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)
 		}
 		raw = data.Repository.Commit.Checks
@@ -224,6 +224,12 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: base,
 		Review: windowReviewDecision(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started,
 		NonCandidate: !repo.candidate(p)}
+	if p.Mergeable == "CONFLICTING" && p.ReadinessBaseOID == base {
+		out.RepositoryID, out.PullID = p.readinessPullIDs()
+	}
+	if p.ReviewRequests != nil {
+		out.OpenReviewRequests = p.ReviewRequests.TotalCount
+	}
 	projection := p.ReadinessMerge
 	merge := projection.commit
 	mergeRead := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
@@ -245,7 +251,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if out.NonCandidate {
 		return out
 	}
-	ref := repo.trunk
+	ref := windowReadinessRulesRef(p)
 	result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]
 	if !ok {
 		rulesStarted, err := r.windowClock(ctx)
@@ -287,6 +293,15 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		}
 	}
 	return out
+}
+
+func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
+	repositoryID, repoErr := p.Repository.DatabaseID.Int64()
+	pullID, pullErr := p.PullDatabaseID.Int64()
+	if repoErr != nil || pullErr != nil || repositoryID <= 0 || pullID <= 0 {
+		return 0, 0
+	}
+	return repositoryID, pullID
 }
 
 func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement []byte) bool {

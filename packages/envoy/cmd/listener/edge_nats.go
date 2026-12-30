@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,13 +32,23 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 	default:
 		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())...)
 	}
-	readStream := bus.WithStartCheck(func(client *bus.Client) error { return reader.present(client, start.clock, streamRead) })
+	readStream := bus.WithStartCheck(func(client *bus.Client) error {
+		if err := reader.present(client, start.clock, streamRead); err != nil {
+			return streamReadFailed{err}
+		}
+		return nil
+	})
 	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
 }
 
-func connectRelaySockets(cfg config.Service, edge *edgeGrant, dialOptions []bus.ConnectOption) (*bus.Client, error) {
-	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()}, dialOptions)...)
+func connectRelaySockets(cfg config.Service, edge *edgeGrant, start *natsStart) (*bus.Client, error) {
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()}, start.options())...)
 }
+
+type streamReadFailed struct{ err error }
+
+func (e streamReadFailed) Error() string { return e.err.Error() }
+func (e streamReadFailed) Unwrap() error { return e.err }
 
 type streamReader struct{ mode, who string }
 
@@ -48,6 +59,16 @@ var (
 
 const streamRead = 10 * time.Second
 
+type missingNotificationStream struct{ reader streamReader }
+
+func (e missingNotificationStream) Error() string {
+	return fmt.Sprintf("%s: the server holds no %s stream, and %s may not create it: a shared listener creates it", e.reader.mode, bus.Stream, e.reader.who)
+}
+
+var errEdgeStreamMissing = missingNotificationStream{edgeReader}
+
+const edgeStreamMissingLine = "notification stream not held by the NATS server, and an edge listener may not create it; retrying until a shared listener creates it"
+
 func (r streamReader) present(client *bus.Client, c clock.Timeouts, timeout time.Duration) error {
 	ctx, cancel := clock.WithShownTimeout(c, context.Background(), timeout)
 	defer cancel()
@@ -55,11 +76,12 @@ func (r streamReader) present(client *bus.Client, c clock.Timeouts, timeout time
 	reconnected := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
 	defer conn.RemoveStatusListener(reconnected)
 	_, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
+	eventline.APIError("streamReader.present", "STREAM.INFO", err)
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, nats.ErrStreamNotFound):
-		return fmt.Errorf("%s: the server holds no %s stream, and %s may not create it: a shared listener creates it", r.mode, bus.Stream, r.who)
+		return missingNotificationStream{r}
 	}
 	if errors.Is(err, bus.ErrRequestLostWithConnection) {
 		select {

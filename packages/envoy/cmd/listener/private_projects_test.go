@@ -18,7 +18,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -59,6 +61,8 @@ type privateRigOptions struct {
 	url          string
 	operatorMade bool
 	logs         io.Writer
+	relay        *relayRig
+	clock        clock.Clock
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -82,11 +86,17 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		if options.nakDelay > 0 {
 			relays.nakDelay = options.nakDelay
 		}
+		if options.clock != nil {
+			relays.clock = options.clock
+		}
 	}
 	var rig *edgeRig
-	if options.url == "" {
+	switch {
+	case options.relay != nil:
+		rig = newEdgeRigServingOn(t, nil, options.relay, configure)
+	case options.url == "":
 		rig = newEdgeRigServing(t, nil, configure)
-	} else {
+	default:
 		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection
@@ -743,6 +753,65 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	}
 }
 
+func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
+	t.Parallel()
+	const stream = "KV_" + bus.PrivateProjectsBucket
+	server, uri := testnats.Start(t)
+	admin := func() natsgo.JetStreamContext {
+		t.Helper()
+		conn := testnats.Connect(t, uri)
+		t.Cleanup(conn.Close)
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return js
+	}
+	put := func(js natsgo.JetStreamContext, key string) *natsgo.StreamInfo {
+		t.Helper()
+		if _, err := js.Publish("$KV."+bus.PrivateProjectsBucket+"."+key, []byte("1 committed")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+		info, err := js.StreamInfo(stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	js := admin()
+	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
+	}
+	conn := testnats.Connect(t, uri, func(options *natsgo.Options) error {
+		options.AllowReconnect, options.MaxReconnect, options.ReconnectWait = true, -1, 50*time.Millisecond
+		return nil
+	})
+	t.Cleanup(conn.Close)
+	private := newPrivateProjects(func() *natsgo.Conn { return conn }, logging.New("test"))
+	requireRead := func(want ...string) {
+		t.Helper()
+		testwait.Eventually(t, "a read that reaches the server", func() bool {
+			private.refresh(t.Context())
+			return !private.failing
+		})
+		if got, ok := private.current(); !ok || !slices.Equal(got, want) {
+			t.Fatalf("the listener reads private projects %v (a list: %t), want %v", got, ok, want)
+		}
+	}
+
+	put(js, "AA")
+	kept := put(js, bus.PrivateProjectsSyncedKey)
+	listed := put(js, "BB")
+	requireRead("AA", "BB")
+	server.CutStream(t, stream, func(int64) int64 { return int64(kept.State.Bytes) })
+	again := put(admin(), "CC")
+	if !again.Created.Equal(listed.Created) || again.State.FirstSeq != listed.State.FirstSeq ||
+		again.State.LastSeq != listed.State.LastSeq || again.State.Msgs != listed.State.Msgs {
+		t.Fatalf("control: the stream of %v holds %+v, want that of %v with the counters of %+v", again.Created, again.State, listed.Created, listed.State)
+	}
+	requireRead("AA", "CC")
+}
+
 func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -984,7 +1053,7 @@ func TestReachesProjectReadsEachFamilyAProjectIsNamedIn(t *testing.T) {
 func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 	t.Parallel()
 	private := newPrivateProjects(nil, nil)
-	private.recordRead([]string{"PRIV"}, "")
+	private.recordRead([]string{"PRIV"}, "", private.now())
 	hold := &privateHold{named: []string{"INFRA"}, source: private}
 	for topic, want := range map[string]bool{
 		privTopic:                                                             true,
@@ -1014,7 +1083,7 @@ func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 		}
 	}
 	publicProjects := newPrivateProjects(nil, nil)
-	publicProjects.recordRead(nil, "")
+	publicProjects.recordRead(nil, "", publicProjects.now())
 	public := &privateHold{named: []string{"INFRA"}, source: publicProjects}
 	if got, err := public.topicRefused(privIntruder, "notifications.dispatch.issue.>"); got || err != nil {
 		t.Errorf("with no private project, topicRefused of a wildcard = %v, %v, want false", got, err)
@@ -1037,14 +1106,14 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	now := time.Now()
 	private := newPrivateProjects(nil, logging.New("test"))
 	private.now = func() time.Time { return now }
-	private.recordRead(nil, "")
+	private.recordRead(nil, "", private.now())
 	request := httptest.NewRequest(http.MethodPost, "/", nil)
 	request = request.WithContext(context.WithValue(request.Context(), brokerCallerKey{}, ciphertoken.Caller{Projects: []string{"INFRA"}}))
 	hold := private.holdOf(request)
 	if refusal := hold.roleRefusal(privRole); refusal != nil {
 		t.Fatalf("a public project's role was refused: %+v", refusal)
 	}
-	private.recordRead([]string{"PRIV"}, "")
+	private.recordRead([]string{"PRIV"}, "", private.now())
 	if refusal := hold.roleRefusal(privRole); refusal == nil || refusal.status != http.StatusForbidden {
 		t.Errorf("a hold made before PRIV became private did not refuse its role: %+v", refusal)
 	}
@@ -1061,7 +1130,7 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	if refusal := hold.roleRefusal("legion-infra-infra-1-architect"); refusal != nil {
 		t.Errorf("the token's own role needs no list: %+v", refusal)
 	}
-	private.recordRead(nil, "")
+	private.recordRead(nil, "", private.now())
 	if refusal := hold.roleRefusal(privRole); refusal != nil {
 		t.Errorf("a hold whose list recovered still refused a public project's role: %+v", refusal)
 	}
@@ -1312,7 +1381,7 @@ func TestTheHandOffHoldOfAStoppedLegionAgent(t *testing.T) {
 	t.Parallel()
 	listed := func(projects ...string) *privateProjects {
 		copied := newPrivateProjects(nil, logging.New("test"))
-		copied.recordRead(projects, "")
+		copied.recordRead(projects, "", copied.now())
 		return copied
 	}
 	private, public, blind := listed("PRIV"), listed(), newPrivateProjects(nil, logging.New("test"))

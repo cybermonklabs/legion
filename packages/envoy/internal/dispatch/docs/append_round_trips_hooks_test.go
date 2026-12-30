@@ -5,6 +5,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,8 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
+// A batch's commit goes by itself, since the batch takes its room's state between its writes and
+// its commit (appendRoomTx). So the batch holds its transaction id over two round trips and the
+// wait for the room's state between them, and the event log's safe horizon waits for all three.
+//
 // If this test fails because it is brittle, delete it.
-func TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone(t *testing.T) {
+func TestARoomsAppendBatchHoldsItsXidForItsWritesAndItsCommitAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	service, artifactID, recorder := tracedRoomService(t)
@@ -63,33 +68,33 @@ func TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone(t *testing.T) {
 	}
 }
 
-func appendXidWindowFailure(trips []roundTrip) string {
-	labels := roundTripLabels(trips)
-	writing, committing := -1, -1
-	for index, trip := range trips {
-		if trip.prepare {
+func appendXidWindowFailure(recorded []roundTrip) string {
+	writes := slices.IndexFunc(recorded, func(trip roundTrip) bool {
+		return !trip.prepare && slices.ContainsFunc(trip.sql, xidwindowtest.XidAssigningSQL)
+	})
+	if writes < 0 {
+		return fmt.Sprintf("the append sent no write, so nothing here says where its xid window is:\n\t%s",
+			strings.Join(roundTripLabels(recorded), "\n\t"))
+	}
+	var window []roundTrip
+	committed := false
+	for _, trip := range recorded[writes:] {
+		if trip.conn != recorded[writes].conn {
 			continue
 		}
-		for _, sql := range trip.sql {
-			if xidwindowtest.XidAssigningSQL(sql) && writing < 0 {
-				writing = index
-			}
-			if oneLineSQL(sql) == "commit" {
-				committing = index
-			}
+		window = append(window, trip)
+		if committed = !trip.prepare && slices.ContainsFunc(trip.sql, isCommit); committed {
+			break
 		}
 	}
-	if writing < 0 || committing < 0 {
-		return fmt.Sprintf("the append sent no write and no commit, so nothing here says where its xid window is:\n\t%s",
+	labels := roundTripLabels(window)
+	if !committed {
+		return fmt.Sprintf("the append sent no commit after its writes, so nothing here says where its xid window ends:\n\t%s",
 			strings.Join(labels, "\n\t"))
 	}
-	if writing != committing {
-		return fmt.Sprintf("the append's first write is round trip %d (%s) and its commit round trip %d (%s), so it holds a transaction id across %d round trip(s) of its own:\n\t%s",
-			writing+1, labels[writing], committing+1, labels[committing], committing-writing, strings.Join(labels, "\n\t"))
-	}
-	if label := labels[writing]; label != "the append's writes (one batch)" {
-		return fmt.Sprintf("the append's window is round trip %d, %q, want the writes pipeline:\n\t%s",
-			writing+1, label, strings.Join(labels, "\n\t"))
+	if want := []string{"the append's writes (one batch)", "commit"}; !slices.Equal(labels, want) {
+		return fmt.Sprintf("the append holds a transaction id across %d round trips:\n\t%s\nwant its writes and then its commit alone, sent as no batch, since pgx prepares a batch's new statement in a round trip of its own:\n\t%s",
+			len(labels), strings.Join(labels, "\n\t"), strings.Join(want, "\n\t"))
 	}
 	return ""
 }

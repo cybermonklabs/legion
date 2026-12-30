@@ -26,6 +26,7 @@ const (
 	NATSListener          NATSServiceKind = natsgrant.KindListener
 	NATSWebhookListener   NATSServiceKind = natsgrant.KindWebhookListener
 	NATSIntakeReceiver    NATSServiceKind = natsgrant.KindIntakeReceiver
+	NATSBrokerWake        NATSServiceKind = natsgrant.KindBrokerWake
 	NATSDaemon            NATSServiceKind = natsgrant.KindDaemon
 	NATSMeasure           NATSServiceKind = natsgrant.KindMeasure
 	NATSJSRead            NATSServiceKind = natsgrant.KindJSRead
@@ -43,6 +44,7 @@ const (
 	NATSAuditRead         NATSServiceKind = natsgrant.KindAuditRead
 	NATSAuditDrill        NATSServiceKind = natsgrant.KindAuditDrill
 	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
+	NATSSessionMove       NATSServiceKind = natsgrant.KindSessionMove
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
@@ -50,8 +52,9 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
-	NATSConsumerDrill: false, NATSCaptureRead: false,
+	NATSConsumerDrill: false, NATSCaptureRead: false, NATSSessionMove: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
+	NATSBrokerWake: false,
 }
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
@@ -122,6 +125,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 	type asked struct{ user, account string }
 	seen := map[asked]string{}
 	kinds := map[NATSServiceKind]string{}
+	edges := map[string]string{}
 	entries := strings.Fields(raw)
 	for index, text := range entries {
 		if bus.HoldsSeed(text) {
@@ -145,6 +149,12 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
 		}
+		if entry.Kind == NATSEdgeListener {
+			if other, twice := edges[entry.MachineID]; twice {
+				return nil, fmt.Errorf("%s gives the machine id %s to both %q and %q; an edge listener's subjects and reply addresses are its machine's own, so each would read the other's answers: give each edge a machine id of its own", NATSServicesVariable, entry.MachineID, other, text)
+			}
+			edges[entry.MachineID] = text
+		}
 		for _, user := range users {
 			seen[asked{user, entry.Account.Address}] = text
 		}
@@ -156,7 +166,11 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, audit-read, audit-drill, audit-drill-control, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		var kinds []string
+		for _, kind := range NATSServiceKinds() {
+			kinds = append(kinds, string(kind))
+		}
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of %s and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, strings.Join(kinds, ", "), text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -202,6 +216,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		switch entry.Kind {
 		case NATSIntakeReceiver:
 			return NATSService{}, fmt.Errorf("%s entry %q scopes the receiver to exchange projects; its stores span all projects, so write *", NATSServicesVariable, text)
+		case NATSBrokerWake:
+			return NATSService{}, fmt.Errorf("%s entry %q scopes broker wakes to exchange projects. A broker wake belongs to no project, so write *", NATSServicesVariable, text)
 		case NATSMeasure:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the measurement job to its exchange projects, which its grant cannot be held to: it reads a KV bucket and no project's messages, so write *", NATSServicesVariable, text)
 		case NATSJSRead:
@@ -222,6 +238,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the audit reader to its exchange projects, which its grant cannot be held to: it reads the audit event of every project's JetStream API answers, so write *", NATSServicesVariable, text)
 		case NATSAuditDrill, NATSAuditDrillControl:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it names one stream that cannot exist and no project's messages, so write *", NATSServicesVariable, text, entry.Kind)
+		case NATSSessionMove:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the move tool to its exchange projects, which its entry cannot be held to: a session's mail path belongs to no project, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}
@@ -266,4 +284,15 @@ func (n NATSCallout) EdgeListeners() []api.EdgeListener {
 		}
 	}
 	return edges
+}
+
+// SessionMovers are the session-move entries, which api.SessionPaths admits beside the operator.
+func (n NATSCallout) SessionMovers() []api.SessionMover {
+	var movers []api.SessionMover
+	for _, entry := range n.Services {
+		if entry.Kind == NATSSessionMove {
+			movers = append(movers, api.SessionMover{Account: entry.Account, Issuers: slices.Clone(entry.Issuers)})
+		}
+	}
+	return movers
 }

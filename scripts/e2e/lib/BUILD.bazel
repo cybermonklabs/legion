@@ -157,6 +157,7 @@ bun_test(
         "dispatch-request-line.ts",
         "live-socket.ts",
         "tsconfig.json",
+        "//:.claude-code-pin",
         "//packages/contracts:srcs",
         "//packages/dispatch:reads_scripts_e2e_lib",
         "//packages/pi-shared:srcs",
@@ -264,6 +265,19 @@ bun_test(
     bun_args = ["scripts/e2e/lib/github-relay.test.ts"],
     data = [
         "github-relay.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_single_node_dispatch_github",
+    size = "small",
+    srcs = ["single-node-dispatch-github.test.ts"],
+    bun_args = ["scripts/e2e/lib/single-node-dispatch-github.test.ts"],
+    data = [
+        "single-node-dispatch-github.ts",
         "//packages/test-fixtures:srcs",
     ],
     directory = "",
@@ -607,12 +621,6 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_scripts_search_measure",
-    srcs = ["held-port.py"],
-    visibility = ["//scripts/search-measure:__pkg__"],
-)
-
-filegroup(
     name = "reads_live_daemon_proof",
     srcs = [
         "go-tests-passed.sh",
@@ -719,6 +727,11 @@ exports_files(
         "//packages/pi-legion:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
     ],
+)
+
+exports_files(
+    ["dispatch-time.ts"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 all_files()

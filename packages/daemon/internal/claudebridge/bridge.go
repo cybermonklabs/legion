@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -56,20 +57,40 @@ type event struct {
 }
 
 type delivery struct {
-	id      string
-	uuid    string
-	message string
-	content string
-	blocks  []json.RawMessage
-	carried string
-	answer  chan<- InboxAnswer
+	id         string
+	uuid       string
+	message    string
+	repeats    string
+	content    string
+	blocks     []json.RawMessage
+	carried    string
+	answer     chan<- InboxAnswer
+	stopped    bool
+	started    bool
+	echoed     bool
+	correlated bool
+	place      *correlation
+	late       bool
+}
+
+func (d delivery) first() string { return cmp.Or(d.repeats, d.uuid) }
+
+type issuedInput struct {
+	first                       string
+	confirmed, started, dropped bool
+}
+
+type firstInput struct {
+	received bool
+	stop     string
 }
 
 type nativeStep struct {
-	uuid                               string
-	started, initialized, ended, taken bool
-	deferred                           resultLine
-	hasDeferred                        bool
+	uuid                                                      string
+	acknowledged, started, initialized, ended, dropped, taken bool
+	echoed                                                    bool
+	deferred                                                  resultLine
+	hasDeferred                                               bool
 }
 
 type ownResult struct {
@@ -80,6 +101,7 @@ type ownResult struct {
 
 type bridge struct {
 	cfg              Config
+	ctx              context.Context
 	log              *log.Logger
 	toShim, toClaude *output
 	frames           *shimwire.Writer
@@ -103,18 +125,24 @@ type bridge struct {
 	hasTurnOwn                 bool
 	command                    string
 	commandInit, commandResult bool
-	queue, taking              []delivery
+	queue, taking, unsettled   []delivery
+	issued                     map[string]issuedInput
+	firsts                     map[string]firstInput
 	lastResponse               string
 	setModelNamed              bool
 	heldBack                   bool
 }
+
+// SessionVariable tells Claude Code which session this bridge started, so that claude-envoy knows whose input only the bridge
+// writes (packages/claude-envoy/hooks/session-hook.ts). A claude that an agent starts inherits it, and compares it with its own id.
+const SessionVariable = "LEGION_CLAUDE_BRIDGE_SESSION"
 
 func Run(ctx context.Context, cfg Config) (int, error) {
 	logOut := cfg.Log
 	if logOut == nil {
 		logOut = io.Discard
 	}
-	b := &bridge{cfg: cfg, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0)}
+	b := &bridge{cfg: cfg, ctx: ctx, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0)}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.reports = startTurnReports(cfg, b.log)
 	stop := make(chan struct{})
@@ -133,7 +161,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer closeInbox()
 
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
-	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path)
+	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path, SessionVariable+"="+cfg.SessionID)
 	cmd.Stderr = logOut
 	setParentDeathSignal(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -202,8 +230,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		}
 		if claudeDone {
 			answerAll(b.taking, errClaudeExited)
+			answerAll(b.unsettled, errClaudeExited)
 			answerAll(b.queue, errClaudeExited)
-			b.taking, b.queue = nil, nil
+			b.taking, b.unsettled, b.queue = nil, nil, nil
 			b.answerStop("", nil, errClaudeExited)
 			b.initializeBound = nil
 			closeInbox()
@@ -415,6 +444,12 @@ func (b *bridge) fromDaemon(line []byte) {
 }
 
 func (b *bridge) prompt(p shimwire.Prompt) {
+	if p.TaskLaunch != nil {
+		if err := b.reports.checkTaskDelivery(b.ctx, p.DeliveryID, *p.TaskLaunch); err != nil {
+			b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: false, Error: err.Error()})
+			return
+		}
+	}
 	b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: true})
 	if b.turn != "" {
 		b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: false, Error: busyWords,
@@ -424,7 +459,30 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 	b.startRun(p.Message, nil, p.ID, uuid.NewString())
 }
 
+func (b *bridge) holdsInput(uuid string) bool {
+	if uuid == "" {
+		return false
+	}
+	_, issued := b.issued[uuid]
+	return issued || slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid == uuid })
+}
+
 func (b *bridge) deliver(d delivery) {
+	if b.holdsInput(d.uuid) {
+		b.log.Printf("Envoy delivery %s repeats input %s", d.id, d.uuid)
+		d.refuse(codeRepeatPending, "the bridge already has input "+d.uuid)
+		return
+	}
+	if d.uuid != "" {
+		first := firstInput{received: true}
+		if known := b.firsts[d.uuid]; !known.received {
+			first.stop = known.stop
+		}
+		b.noteFirst(d.uuid, first)
+	}
+	if b.refuseRepeat(d) || b.joinHeldCopy(d) {
+		return
+	}
 	b.queue = append(b.queue, d)
 	if b.turn != "" || b.holdingStartup() {
 		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
@@ -434,9 +492,74 @@ func (b *bridge) deliver(d delivery) {
 	b.sendQueued()
 }
 
+func (b *bridge) noteFirst(uuid string, first firstInput) {
+	if b.firsts == nil {
+		b.firsts = make(map[string]firstInput)
+	}
+	b.firsts[uuid] = first
+}
+
+func (b *bridge) joinHeldCopy(d delivery) bool {
+	first := d.first()
+	if first == "" {
+		return false
+	}
+	same := func(held delivery) bool { return held.first() == first }
+	for _, held := range [][]delivery{b.taking, b.queue, b.unsettled} {
+		i := slices.IndexFunc(held, same)
+		if i < 0 {
+			continue
+		}
+		earlier := &held[i]
+		if d.repeats == "" {
+			b.log.Printf("Envoy delivery %s comes after its later copy %s", d.id, earlier.id)
+			d.refuse(codeRepeatPending, "the bridge already has a later copy of the message")
+			return true
+		}
+		b.log.Printf("Envoy delivery %s takes the place of %s", d.id, earlier.id)
+		earlier.refuse(codeRepeatPending, "a later copy of the message took its place")
+		earlier.id, earlier.answer, earlier.correlated = d.id, d.answer, d.correlated
+		earlier.place, earlier.late = d.place, false
+		if slices.ContainsFunc(b.unsettled, same) {
+			earlier.giveBackPlace()
+		}
+		return true
+	}
+	return false
+}
+
+func (b *bridge) refuseRepeat(d delivery) bool {
+	first := d.first()
+	if first == "" {
+		return false
+	}
+	for _, given := range b.issued {
+		if given.first == first && given.confirmed {
+			b.log.Printf("Envoy delivery %s repeats a message that Claude Code confirmed", d.id)
+			d.refuse(codeRepeatPending, "Claude Code already confirmed this message")
+			return true
+		}
+	}
+	if code := b.firsts[first].stop; code != "" {
+		b.log.Printf("Envoy delivery %s repeats a message that a stop answered as %s", d.id, code)
+		d.refuse(code, "an earlier stop already answered this message")
+		return true
+	}
+	return false
+}
+
 func (b *bridge) sendQueued() {
 	d := b.queue[0]
-	d.uuid = uuid.NewString()
+	first := d.first()
+	if d.uuid == "" {
+		d.uuid = uuid.NewString()
+	}
+	if first != "" {
+		if b.issued == nil {
+			b.issued = make(map[string]issuedInput)
+		}
+		b.issued[d.uuid] = issuedInput{first: first}
+	}
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	b.taking = append(b.taking, d)
@@ -564,14 +687,75 @@ func providerFailed(res resultLine) bool {
 	return res.isError && res.terminalReason == terminalAPIError && res.subtype != subtypeMaxTurns
 }
 
+func (b *bridge) noteLifecycle(input, state string) {
+	given, issued := b.issued[input]
+	if !issued || given.started {
+		return
+	}
+	switch state {
+	case "started":
+		given.started = true
+	case "cancelled", "discarded", "refused":
+		given.dropped = true
+	default:
+		return
+	}
+	b.issued[input] = given
+	first := b.firsts[given.first]
+	if first.stop == codeNotKnown && !b.mayRun(delivery{repeats: given.first}) {
+		first.stop = codeWithdrawn
+		b.noteFirst(given.first, first)
+	}
+}
+
+func (b *bridge) openLifecycle(input, state string) {
+	i := slices.IndexFunc(b.unsettled, func(d delivery) bool { return d.uuid == input })
+	if i < 0 {
+		return
+	}
+	d := &b.unsettled[i]
+	switch state {
+	case "started":
+		if b.turn == "" && d.echoed && !d.started {
+			b.log.Printf("Claude Code still has the input of Envoy delivery %s", d.id)
+			b.taking = append(b.taking, *d)
+			b.unsettled = slices.Delete(b.unsettled, i, i+1)
+			b.beginRun("")
+			b.native = nativeStep{uuid: input, echoed: true}
+			return
+		}
+		d.started = true
+	case "completed":
+		d.started = true
+		if d.echoed {
+			b.confirmOpen(i)
+		}
+	case "cancelled", "discarded", "refused":
+		b.dropUnsettled(input)
+	}
+}
+
+func (b *bridge) confirmOpen(i int) {
+	d := b.unsettled[i]
+	if given, issued := b.issued[d.uuid]; issued {
+		given.confirmed = true
+		b.issued[d.uuid] = given
+	}
+	d.respond(nil)
+	b.unsettled = slices.Delete(b.unsettled, i, i+1)
+}
+
 func (b *bridge) commandLifecycle(command, state string) {
+	b.noteLifecycle(command, state)
+	b.openLifecycle(command, state)
 	if command != "" && command == b.native.uuid {
+		b.native.acknowledged = true
 		switch state {
 		case "started":
-			b.native.started = true
+			b.start()
 		case "completed", "cancelled", "discarded", "refused":
-			b.native.ended = true
-			if b.native.hasDeferred && !b.native.taken {
+			b.native.ended, b.native.dropped = true, state != "completed"
+			if b.native.hasDeferred && !b.native.taken && !(b.native.started && b.native.echoed) {
 				running := b.foreignTurn
 				b.finishStep(b.native.deferred, true)
 				if running && b.turn == "" {
@@ -603,7 +787,7 @@ func (b *bridge) systemInit(model string, users []string) {
 	if b.stepping() {
 		if slices.Contains(users, b.native.uuid) || b.native.started && len(users) == 0 {
 			b.native.initialized = true
-			b.native.started = true
+			b.start()
 			if p := b.pendingStop; p != nil && p.retry {
 				p.retry = false
 				b.interrupt()
@@ -654,16 +838,71 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 	}
 }
 
-func (b *bridge) echoed(uuid string) {
-	if uuid != "" && uuid == b.native.uuid {
-		b.native.started, b.native.taken = true, true
+func (b *bridge) start() {
+	b.native.started = true
+	b.noteLifecycle(b.native.uuid, "started")
+	if i := slices.IndexFunc(b.taking, func(d delivery) bool { return d.uuid == b.native.uuid }); i >= 0 {
+		b.taking[i].started = true
 	}
-	for i, d := range b.taking {
-		if uuid != "" && d.uuid == uuid {
-			d.respond(nil)
-			b.taking = slices.Delete(b.taking, i, i+1)
-			return
+}
+
+func (b *bridge) dropUnsettled(input string) {
+	i := slices.IndexFunc(b.unsettled, func(d delivery) bool { return d.uuid == input && !d.started })
+	if i < 0 {
+		return
+	}
+	b.unsettled[i].respond(errNotTaken)
+	b.unsettled = slices.Delete(b.unsettled, i, i+1)
+}
+
+func (b *bridge) echoed(uuid string) {
+	if uuid == "" {
+		return
+	}
+	named := func(d delivery) bool { return d.uuid == uuid }
+	if i := slices.IndexFunc(b.unsettled, named); i >= 0 {
+		b.unsettled[i].echoed = true
+		if b.unsettled[i].started {
+			b.confirmOpen(i)
 		}
+		return
+	}
+	own, taking := uuid == b.native.uuid, slices.IndexFunc(b.taking, named)
+	correlated := taking >= 0 && b.taking[taking].correlated
+	given, issued := b.issued[uuid]
+	replayOnly := own && given.first == uuid && !b.native.acknowledged && !b.native.started
+	if own && correlated && !b.native.started && !replayOnly {
+		b.native.echoed, b.taking[taking].echoed = true, true
+		return
+	}
+	if issued && !replayOnly && (own || given.started) {
+		given.confirmed = true
+		b.issued[uuid] = given
+	}
+	if own {
+		b.native.taken = true
+		b.native.started = b.native.started || !correlated
+	}
+	stopTells := replayOnly && correlated && b.pendingStop != nil && b.taking[taking].stopped && b.taking[taking].message != ""
+	if taking >= 0 && !stopTells {
+		d := b.taking[taking]
+		b.taking = slices.Delete(b.taking, taking, taking+1)
+		if replayOnly {
+			d.refuse(codeRepeatPending, "Claude Code only echoed input "+uuid)
+		} else {
+			d.respond(nil)
+		}
+		if replayOnly && correlated {
+			d.answer, d.place, d.late, d.echoed = nil, nil, true, true
+			b.unsettled = append(b.unsettled, d)
+		}
+	}
+	if !replayOnly {
+		return
+	}
+	b.native.ended = true
+	if !b.foreignTurn {
+		b.finishStep(b.native.deferred, true)
 	}
 }
 
@@ -671,6 +910,23 @@ func answerAll(deliveries []delivery, err error) {
 	for _, d := range deliveries {
 		d.respond(err)
 	}
+}
+
+func (b *bridge) endTaking(dropped, completed, echoed bool) {
+	for _, d := range b.taking {
+		switch {
+		case dropped || !d.correlated:
+			d.respond(errNotTaken)
+		case echoed:
+			d.respond(nil)
+		default:
+			b.log.Printf("Envoy delivery %s stays open: Claude Code ended its step without saying whether it took it", d.id)
+			d.started = d.started || completed
+			d.giveBackPlace()
+			b.unsettled = append(b.unsettled, d)
+		}
+	}
+	b.taking = nil
 }
 
 func (b *bridge) result(res resultLine) {
@@ -683,6 +939,12 @@ func (b *bridge) result(res resultLine) {
 		}
 		b.releaseStartup()
 		return
+	}
+	for i := len(b.unsettled) - 1; i >= 0; i-- {
+		d := b.unsettled[i]
+		if res.takes(d.uuid) || d.echoed && res.numTurns > 0 && (res.user == d.uuid || slices.Contains(res.users, d.uuid)) {
+			b.confirmOpen(i)
+		}
 	}
 	matches := b.native.uuid != "" && (res.user == b.native.uuid || slices.Contains(res.users, b.native.uuid))
 	if b.commandResult && !matches {
@@ -698,7 +960,10 @@ func (b *bridge) result(res resultLine) {
 		b.anotherTurnsResult(res)
 		return
 	}
-	if res.takes(b.native.uuid) {
+	if matches && res.numTurns > 0 {
+		b.start()
+	}
+	if res.takes(b.native.uuid) || matches && res.numTurns > 0 && b.native.echoed {
 		b.echoed(b.native.uuid)
 	}
 	b.finishStep(res, false)
@@ -738,18 +1003,19 @@ func (b *bridge) showFailure(res resultLine) (failure, refusal string) {
 
 func (b *bridge) finishStep(res resultLine, reported bool) {
 	stepped := b.stepping()
+	dropped := b.native.dropped && !b.native.started
+	completed := b.native.ended && !b.native.dropped
+	echoed := b.native.echoed && completed
+	if given, issued := b.issued[b.native.uuid]; issued {
+		given.confirmed, given.dropped = given.confirmed || echoed, dropped
+		b.issued[b.native.uuid] = given
+	}
 	b.native = nativeStep{}
 	b.foreignTurn = false
 	pending := b.pendingStop != nil
 	aborted := pending && res.interrupted()
-	stopOutcome := "nothing"
-	var withdrawn []string
-	if pending && (aborted || stepped && len(b.queue) > 0) {
-		stopOutcome = "stopped"
-		withdrawn = b.withdrawForStop(aborted)
-	}
-	answerAll(b.taking, errNotTaken)
-	b.taking = nil
+	stopOutcome, withdrawn := b.settleStop(dropped, aborted, stepped)
+	b.endTaking(dropped, completed, echoed)
 	if !reported {
 		own := ownResult{res: res}
 		if aborted {

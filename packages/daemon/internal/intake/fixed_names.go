@@ -37,15 +37,21 @@ func newFixedNaming(js jetstream.JetStream, stream jetstream.Stream, pool store.
 	return f
 }
 
-func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
+func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	if err := f.rereadMarker(ctx); err != nil {
 		return nil, err
 	}
-	return openConsumer(ctx, f.js, f.stream, f.pool, f.spec, f.remade, config, checkExistingGap)
+	return openConsumer(ctx, f.js, f.stream, f.pool, f.spec, f.remade, config)
+}
+
+func (f *fixedNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	consumer, err := f.stream.Consumer(ctx, physical)
+	eventline.APIError("fixedNaming.again", "CONSUMER.INFO", err)
+	return consumer, err
 }
 
 func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	consumer, err := f.stream.Consumer(ctx, name)
+	consumer, err := readEachTry(ctx, f.spec.Clock, func(ctx context.Context) (jetstream.Consumer, error) { return f.stream.Consumer(ctx, name) })
 	eventline.APIError("fixedNaming.info", "CONSUMER.INFO", err)
 	if err != nil {
 		return nil, err

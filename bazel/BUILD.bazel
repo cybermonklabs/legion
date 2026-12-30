@@ -47,6 +47,16 @@ exports_files(
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
+filegroup(
+    name = "change_base_staging_files",
+    srcs = [
+        "change-base.sh",
+        "change-base-archive.sh",
+        "stage-change-base.py",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
 harness_test(
     name = "change_base_test",
     size = "small",
@@ -54,6 +64,20 @@ harness_test(
     data = [
         "change-base.sh",
         "//bazel/sh:test-lib.sh",
+    ],
+)
+
+harness_test(
+    name = "chromium_launcher_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "chromium_launcher_test",
+    ],
+    data = [
+        "chromium.bzl",
+        "chromium_launcher_test.py",
     ],
 )
 
@@ -133,6 +157,10 @@ tool_harness_test(
     data = [
         "bazel_patterns.py",
         "check-inventory.sh",
+        "ratchet_moves.py",
+        "size_ratchet.py",
+        "slow_tests.py",
+        "test-inventory.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],

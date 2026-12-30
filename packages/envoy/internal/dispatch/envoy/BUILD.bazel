@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "account_token.go",
         "client.go",
+        "directory.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/envoy",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -12,9 +13,12 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/fileerr",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
     ],
@@ -27,26 +31,52 @@ go_test(
         "call_deadline_test.go",
         "client_role_not_kept_test.go",
         "client_test.go",
+        "client_too_large_test.go",
         "client_transport_test.go",
         "google_identity_test.go",
         "identity_unchecked_test.go",
+        "listener_fixtures_test.go",
+        "listener_identity_unchecked_test.go",
+        "listener_maybe_stored_test.go",
+        "listener_refused_key_test.go",
+        "listener_wire_contract_test.go",
+        "send_limit_test.go",
+        "testmain_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/envoy/envoy_test.tsv",
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
+        "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/send-maybe-stored-answers.json",  # keep
+    ],
     embed = [":envoy"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+        }),
+    },  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerconn/listenerconntest",
+        "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testcheckout",
     ],
 )
 
-# Real listener answers decoded by //packages/envoy/listenerwire:listenerwire_test
-# (fixtures_test.go), named in its data.
 # keep
 filegroup(
     name = "reads_listenerwire",

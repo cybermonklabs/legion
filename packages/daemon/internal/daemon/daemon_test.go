@@ -141,6 +141,11 @@ func bootEnviron(cfg config.Config, o overrides) overrides {
 
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
+	return testConfigOn(t, testDSN(t))
+}
+
+func testConfigOn(t *testing.T, dsn string) config.Config {
+	t.Helper()
 	stateDir := shortTempDir(t)
 	tokenFile := filepath.Join(t.TempDir(), "operator-token")
 	if err := os.WriteFile(tokenFile, []byte(testOperatorToken+"\n"), 0o600); err != nil {
@@ -151,7 +156,7 @@ func testConfig(t *testing.T) config.Config {
 		Project:                                 "T" + randomSuffix(t)[:9],
 		Port:                                    port,
 		Bind:                                    "127.0.0.1",
-		PostgresDSN:                             testDSN(t),
+		PostgresDSN:                             dsn,
 		StateDir:                                stateDir,
 		Runtime:                                 config.Runtime{Name: "tmux"},
 		AdmissionCap:                            4,
@@ -954,10 +959,7 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 	}
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d; body %s", status, body)
-	}
+	body := d.stateBody()
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
 		t.Fatalf("decode the state %s: %v", body, err)
@@ -1263,6 +1265,7 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
+	logs      *syncBuffer
 	stopped   atomic.Bool
 	storeOnce sync.Once
 	st        *store.Store
@@ -1308,6 +1311,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	d := &daemon{
 		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
 		client: &http.Client{Transport: transport},
+		logs:   kept,
 		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
 	}
 	serving := make(chan struct{})
@@ -1551,12 +1555,110 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 	}
 }
 
-func (d *daemon) state() api.State {
+const stateChangedWhileReading = `{"error":"state changed while reading"}`
+
+func TestAStateReadThatAChangeCutShortIsTakenAgain(t *testing.T) {
+	t.Parallel()
+	r := newObservedRig(t)
+	var requests atomic.Int32
+	var version atomic.Uint64
+	r.src.flowVersion = func() [2]uint64 {
+		if requests.Load() == 1 {
+			version.Add(1)
+		}
+		return [2]uint64{version.Load()}
+	}
+	route := api.NewServer("127.0.0.1", 0, api.Options{
+		State: r.src, StateTransactions: r.claims.Pool(), OperatorToken: testOperatorToken, Log: quietLogger(),
+	}).Handler
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		route.ServeHTTP(w, request)
+	}))
+	defer server.Close()
+	d := &daemon{t: t, client: server.Client(), base: server.URL}
+	if state := d.state(); len(state.Issues) == 0 || requests.Load() != 2 {
+		t.Fatalf("the state holds %d issues after %d requests, want the seeded ones after 2", len(state.Issues), requests.Load())
+	}
+}
+
+func TestAStateReadRefusedForAnotherReasonIsAFailure(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"another 503":                   {http.StatusServiceUnavailable, `{"error":"state unavailable"}`},
+		"a 503 with no body":            {http.StatusServiceUnavailable, ""},
+		"the words with another status": {http.StatusInternalServerError, stateChangedWhileReading},
+	} {
+		if answered, err := stateAnswered(answer.status, []byte(answer.body)); answered || err == nil {
+			t.Errorf("%s: answered %t, error %v; want an error", name, answered, err)
+		}
+	}
+}
+
+func stateAnswered(status int, body []byte) (bool, error) {
+	switch {
+	case status == http.StatusOK:
+		return true, nil
+	case status == http.StatusServiceUnavailable && string(bytes.TrimSpace(body)) == stateChangedWhileReading:
+		return false, nil
+	}
+	return false, fmt.Errorf("GET the state = %d; body %s", status, body)
+}
+
+func (d *daemon) readStateBody() ([]byte, bool) {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		d.t.Fatalf("GET the state = %d; body %s", status, body)
+	answered, err := stateAnswered(status, body)
+	if err != nil {
+		d.t.Fatal(err)
 	}
+	return body, answered
+}
+
+func (d *daemon) readState() (api.State, bool) {
+	d.t.Helper()
+	body, answered := d.readStateBody()
+	if !answered {
+		return api.State{}, false
+	}
+	return d.decodeState(body), true
+}
+
+func (d *daemon) stateMeets(want func(api.State) bool) func() bool {
+	return func() bool {
+		d.t.Helper()
+		state, answered := d.readState()
+		return answered && want(state)
+	}
+}
+
+func untilStateAnswers(t testing.TB, ask func() (int, []byte)) (int, []byte) {
+	t.Helper()
+	var status int
+	body := testwait.Until(t, "a read of the state that no change cut short", func() ([]byte, bool) {
+		var body []byte
+		status, body = ask()
+		answered, err := stateAnswered(status, body)
+		return body, answered || err != nil
+	})
+	return status, body
+}
+
+func (d *daemon) stateBody() []byte {
+	d.t.Helper()
+	return testwait.Until(d.t, "a read of the state that no change cut short", d.readStateBody)
+}
+
+func (d *daemon) state() api.State {
+	d.t.Helper()
+	return d.decodeState(d.stateBody())
+}
+
+func (d *daemon) decodeState(body []byte) api.State {
+	d.t.Helper()
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
 		d.t.Fatalf("decode the state %s: %v", body, err)
@@ -2293,6 +2395,11 @@ func workflowConfig(t *testing.T, natsURL string) config.Config {
 func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
+	return workflowConfigWith(t, cfg, natsURL, board)
+}
+
+func workflowConfigWith(t *testing.T, cfg config.Config, natsURL string, board func(t *testing.T, project string) string) config.Config {
+	t.Helper()
 	cfg.DispatchURL, cfg.DispatchTokenBroker = board(t, cfg.Project), true
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
@@ -2317,6 +2424,16 @@ func workflowDispatch(t *testing.T, project string) string {
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"grants": []any{}}); err != nil {
+				t.Errorf("write the empty outside-task roster: %v", err)
+			}
+		case r.Method == http.MethodGet && ofIssue && strings.HasSuffix(key, "/workflow"):
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"issue": strings.TrimSuffix(key, "/workflow"), "open": false}); err != nil {
+				t.Errorf("write the inactive workflow snapshot: %v", err)
 			}
 		case r.Method == http.MethodGet && ofIssue && key != "" && !strings.Contains(key, "/"):
 			w.Header().Set("Content-Type", "application/json")
@@ -2420,6 +2537,12 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		body = []any{}
 	case r.URL.Path == "/api/v1/projects":
 		body = []map[string]string{{"key": project}}
+	case r.URL.Path == "/api/v2/projects/"+project+"/rank-order":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
+	case r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
+		body = map[string]any{"grants": []any{}}
 	default:
 		return false
 	}
@@ -2523,4 +2646,27 @@ func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	if runtime.PaneVariableRefusal(workspace.GitBaseURLVariable, "https://git.example.test") == "" {
 		t.Errorf("runtime.tmux.pane_env may set %s, the git base URL every launch of a daemon with git_base_url is told", workspace.GitBaseURLVariable)
 	}
+}
+
+func answerRoleFileRead(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
+	parts := strings.SplitN(rest, "/", 3)
+	if !isRepository || len(parts) != 3 {
+		return false
+	}
+	switch tail := parts[2]; {
+	case tail == "git/ref/heads/main":
+		_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+repositoriesGitHubHead+`","type":"commit"}}`)
+	case strings.HasPrefix(tail, "contents/.legion/roles/"):
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	case tail == "git/trees/"+repositoriesGitHubHead:
+		_, _ = io.WriteString(w, `{"sha":"`+repositoriesGitHubHead+`","tree":[],"truncated":false}`)
+	default:
+		return false
+	}
+	return true
 }

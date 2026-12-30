@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,10 +24,7 @@ const maxInt64 = uint64(^uint64(0) >> 1)
 type builtSQL string
 
 type Postgres struct {
-	blockerMergeProject string
-	blockerMergeMaxAge  time.Duration
-	blockerMergeNow     func() time.Time
-	state               atomic.Pointer[statePublication]
+	state atomic.Pointer[statePublication]
 }
 
 type statePublication struct {
@@ -50,8 +46,8 @@ func (s *Postgres) PublishState(run string, queued func(ctx context.Context)) {
 func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank",
-	"blocker_merge_reads", "blocker_merge_acceptances"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "retained_task_roles", "claims", "step_starts", "admission_rank",
+	"dispatch_recovery_generations", "dispatch_recovery_rows", "admission_blockers"}
 
 func (s *Postgres) JudgedWrites(ctx context.Context, tx pgx.Tx) (count int64, ok bool, err error) {
 	if err = tx.QueryRow(ctx, `select current_setting('track_counts')::boolean,
@@ -97,16 +93,15 @@ func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, ev
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
-	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
-	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
+var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
+	`coalesce(merge_number, 0), coalesce(merge_head, ''), merge_head_confirmed, coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
+	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, todo_move_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
-	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
-	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `')`)
+	pods.RunningColumn("issues.key", "issues.generation") + `, stopped_by, stop_seq`)
 
 var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
 	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
@@ -140,6 +135,17 @@ var ancestorsOfSQL builtSQL = `with recursive chain as (
 		)
 		select ` + issueColumns + ` from issues where project = $1 and key in (select key from chain) order by key`
 
+// rootsBeneathSQL follows parent links through this daemon's records from $2 and from each key of
+// $3, the descendants of $2 a walk of Dispatch's children read (WithDispatchDescendants), so a tree
+// beneath an issue this daemon does not record is reached as well.
+var rootsBeneathSQL builtSQL = `with recursive below as (
+			select key from issues where project = $1 and (parent = $2 or key = any($3))
+			union
+			select under.key from issues under
+				join below on under.parent = below.key and under.project = $1
+		)
+		select ` + issueColumns + ` from issues where project = $1 and key = tree and key in (select key from below) order by key`
+
 var queuedRootsUnderSQL builtSQL = "select " + issueColumns + ` from issues
 		where status = 'todo' and handed_over and key = tree and $1 = any(ancestry)
 		order by key`
@@ -156,7 +162,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
 		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state, next_change_follows_repo,
 		next_change_start_number, next_change_start_base, next_change_start_head, children_wait_owner,
-		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change)
+		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change, todo_move_seq)
 		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12, $13::text, $14,
 		nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
@@ -164,7 +170,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		coalesce(nullif($55::bigint, 0), $7),
 		case when $54::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($60::text, ''),
 		nullif($61::integer, 0), case when $61::integer > 0 then nullif($62::text, '') end, case when $61::integer > 0 then nullif($63::text, '') end,
-		$64::text, $65::boolean, $66::text, $67::integer, $49::bigint)
+		$64::text, $65::boolean, $66::text, $67::integer, $49::bigint, case when $16::text = 'todo' then $69::bigint else 0 end)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
@@ -195,6 +201,8 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		observed_step_role = excluded.observed_step_role,
 		readmitted_generation = excluded.readmitted_generation,
 		readmitted_seq = excluded.readmitted_seq,
+		todo_move_seq = case when excluded.dispatch_status is distinct from 'todo' then 0
+			when issues.dispatch_status = 'todo' then greatest(issues.todo_move_seq, excluded.todo_move_seq) else excluded.todo_move_seq end,
 		children_wait_readmission = excluded.children_wait_readmission,
 		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
@@ -229,13 +237,13 @@ var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 	", run.kind, run.place, run.starts, run.pr_repo, run.pr_number, f.handoff_commit, steps.roles, steps.keys" +
 	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue") +
 	(" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
-		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from step_starts r" +
+		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from retained_runs r" +
 		" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
-		" and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position order by r.starts desc limit 1) run on true" +
-		" join phases f on f.issue = plan_tasks.issue and f.role = " + runRoleSQL("run") +
+		" and r.kind = plan_tasks.running_kind and r.place = (plan_tasks.progress).position order by r.starts desc limit 1) run on true" +
+		" join retained_phases f on f.issue = plan_tasks.issue and f.role = " + runRoleSQL("run") +
 		" and f.step_task = plan_tasks.task and f.step_place = run.place") +
 	(" join lateral (select coalesce(array_agg(s.role order by s.position), '{}') roles," +
-		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys from plan_steps s where s.issue = plan_tasks.issue" +
+		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys from retained_roles s where s.issue = plan_tasks.issue" +
 		" and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps on true") +
 	(" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
 		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + runRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
@@ -258,7 +266,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var answeredStep string
 	var repoBefore, repoChangePending, repoChangeReason string
 	var sinceSeq *int64
-	var since, declaredAt, repoCorrectedAt, treeStalledToldAt, releasedForWaitAt, childrenWaitSince, childrenWaitedAt, heldSince *time.Time
+	var since, declaredAt, repoCorrectedAt, releasedForWaitAt, childrenWaitSince, childrenWaitedAt, heldSince *time.Time
 	var childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitOwner *string
 	var childrenWaitChildren []string
 	var childrenWaitPull PullRequestSnapshot
@@ -279,16 +287,16 @@ func scanIssue(row scanner) (*Issue, error) {
 		&awaitingAsk, &awaitingGate, &awaitingArtifact, &answeredAt, &answeredBy, &answeredDetail,
 		&answeredFenced, &answeredDocument.Version, &answeredDocument.Artifact, &answeredStep,
 		&sinceSeq, &since, &issue.HandoutSeq, &issue.DeclaredSeq, &declaredAt, &issue.Ancestry, &issue.HandedOverFrom,
-		&issue.ToldParent, &issue.MovedAt, &treeStalledToldAt, &releasedForWaitAt,
+		&issue.ToldParent, &issue.MovedAt, &releasedForWaitAt,
 		&issue.ViewOf, &childrenWaitStart, &childrenWaitTask, &childrenWaitReason, &childrenWaitSince, &childrenWaitChildren,
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
-		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
+		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.HeadConfirmed, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &issue.NextChangeFollowsRepo,
 		&issue.NextChangeStart.Number, &issue.NextChangeStart.Base, &issue.NextChangeStart.Head, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
-		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
+		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &issue.TodoMoveSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.StoppedBy, &issue.StopSeq); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -322,10 +330,6 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.RepoChange = &RepositoryChange{Pending: repoChangePending, Reason: repoChangeReason}
 	}
 	issue.MovedAt = issue.MovedAt.UTC()
-	if treeStalledToldAt != nil {
-		utc := treeStalledToldAt.UTC()
-		issue.TreeStalledToldAt = &utc
-	}
 	if releasedForWaitAt != nil {
 		utc := releasedForWaitAt.UTC()
 		issue.ReleasedForWaitAt = &utc
@@ -524,14 +528,24 @@ var (
 )
 
 func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {
+	return keepDecision(ctx, tx, decision, true)
+}
+
+// OweDecisionAgain keeps a decision that a catch-up told and nobody read. Where the same decision is
+// kept again already, it stays as it is, with the row that claims it or the start that holds it.
+func (s *Postgres) OweDecisionAgain(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {
+	return keepDecision(ctx, tx, decision, false)
+}
+
+func keepDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision, anew bool) error {
 	if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version)
 		values ($1, $2, $3, $4, $5, nullif($6::bigint, 0), $7, nullif($8::integer, 0))
 		on conflict (issue, ref) do update set decision = excluded.decision, actor = excluded.actor,
 		at = excluded.at, seq = excluded.seq, artifact = excluded.artifact, version = excluded.version,
 		claimed_by = null, held_by_claim = null, held_by_delivery = null
-		where parked_decisions.at <= excluded.at`,
+		where parked_decisions.at < excluded.at or ($9 and parked_decisions.at = excluded.at)`,
 		decision.Issue, decision.Ref, string(decision.Decision), decision.Actor, decision.At, decision.Seq,
-		decision.Artifact, decision.Version); err != nil {
+		decision.Artifact, decision.Version, anew); err != nil {
 		return fmt.Errorf("keep the decision %s on %s: %w", decision.Ref, decision.Issue, err)
 	}
 	return nil
@@ -610,12 +624,18 @@ func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root s
 func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
 	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
 		values ($1, $2, $3, $4, $5)
-		on conflict (issue) do update set claimed_by = null, held_by_claim = null, held_by_delivery = null
-		where readmitted_approvals.step = excluded.step and readmitted_approvals.artifact = excluded.artifact
-		and readmitted_approvals.approved_version = excluded.approved_version
-		and readmitted_approvals.latest_version = excluded.latest_version`,
+		on conflict (issue) do nothing`,
 		root, string(approval.Step.OrSpec()), approval.Artifact, approval.Approved, approval.Latest); err != nil {
 		return fmt.Errorf("owe the approval of %s's %s step at version %d again: %w", root, approval.Step.OrSpec(), approval.Approved, err)
+	}
+	return nil
+}
+
+// DropReadmittedApprovalOf drops the approval kept for root where it is of one of steps.
+func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error {
+	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1 and coalesce(nullif(step, ''), $2) = any($3::text[])",
+		root, string(DesignStepSpec), steps); err != nil {
+		return fmt.Errorf("drop the approval kept for %s of the steps %v: %w", root, steps, err)
 	}
 	return nil
 }
@@ -634,93 +654,6 @@ func (s *Postgres) TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree
 		return false, fmt.Errorf("mark %s told it waits for its children: %w", issue, err)
 	}
 	return tag.RowsAffected() == 1, nil
-}
-
-func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error) {
-	told := make([]bool, len(stalls))
-	if len(stalls) == 0 {
-		return told, nil
-	}
-	issues, trees, generations, arms := architectStallKeys(stalls)
-	at := make([]time.Time, len(stalls))
-	for i, stall := range stalls {
-		at[i] = stall.At
-	}
-	rows, err := tx.Query(ctx, `insert into architect_stalled_notices (issue, tree, generation, arm, told_at)
-		select * from unnest($1::text[], $2::text[], $3::bigint[], $4::text[], $5::timestamptz[])
-		on conflict (issue, tree, generation, arm) do nothing
-		returning issue, tree, generation, arm`, issues, trees, generations, arms, at)
-	if err != nil {
-		return nil, fmt.Errorf("mark %d architect stalls as told: %w", len(stalls), err)
-	}
-	defer rows.Close()
-	written := make(map[ArchitectStall]bool, len(stalls))
-	for rows.Next() {
-		var mark ArchitectStall
-		var generation int64
-		var arm string
-		if err := rows.Scan(&mark.Issue, &mark.Tree, &generation, &arm); err != nil {
-			return nil, fmt.Errorf("scan an architect stall marked told: %w", err)
-		}
-		mark.Generation, mark.Arm = uint64(generation), ArchitectStallArm(arm)
-		written[mark] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("mark %d architect stalls as told: %w", len(stalls), err)
-	}
-	for i, stall := range stalls {
-		key := ArchitectStall{Issue: stall.Issue, Tree: stall.Tree, Generation: stall.Generation, Arm: stall.Arm}
-		told[i] = written[key]
-		delete(written, key)
-	}
-	return told, nil
-}
-
-func (s *Postgres) ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error) {
-	if len(stalls) == 0 {
-		return false, nil
-	}
-	issues, trees, generations, arms := architectStallKeys(stalls)
-	var untold bool
-	if err := tx.QueryRow(ctx, `select exists (
-		select 1 from unnest($1::text[], $2::text[], $3::bigint[], $4::text[]) as w (issue, tree, generation, arm)
-		where not exists (select 1 from architect_stalled_notices n
-			where n.issue = w.issue and n.tree = w.tree and n.generation = w.generation and n.arm = w.arm))`,
-		issues, trees, generations, arms).Scan(&untold); err != nil {
-		return false, fmt.Errorf("read whether any of %d architect stalls is untold: %w", len(stalls), err)
-	}
-	return untold, nil
-}
-
-func (s *Postgres) DropDesignGateReminder(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) error {
-	const mark = `where issue = $1 and tree = $1 and generation = $2 and arm = $3`
-	// The original and a re-held copy can overlap. Lock the mark before deleting a row so
-	// two drops cannot both see the other copy and leave a mark with no reminder queued.
-	if _, err := tx.Exec(ctx, `select 1 from architect_stalled_notices `+mark+` for update`,
-		row.Issue, int64(generation), string(ArchitectSlowBeforeGate)); err != nil {
-		return fmt.Errorf("lock the design-gate reminder mark for %s: %w", row.Issue, err)
-	}
-	if err := s.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `delete from architect_stalled_notices `+mark+`
-		and not exists (select 1 from outbox where issue = $1 and kind = 'notice'
-			and payload->>'kind' = $4 and payload->'treeGeneration' = to_jsonb($2::bigint))`,
-		row.Issue, int64(generation), string(ArchitectSlowBeforeGate), string(DesignGateOverdueNotice)); err != nil {
-		return fmt.Errorf("clear the design-gate reminder mark for %s: %w", row.Issue, err)
-	}
-	return nil
-}
-
-func architectStallKeys(stalls []ArchitectStall) (issues, trees []string, generations []int64, arms []string) {
-	issues = make([]string, len(stalls))
-	trees = make([]string, len(stalls))
-	generations = make([]int64, len(stalls))
-	arms = make([]string, len(stalls))
-	for i, stall := range stalls {
-		issues[i], trees[i], generations[i], arms[i] = stall.Issue, stall.Tree, int64(stall.Generation), string(stall.Arm)
-	}
-	return issues, trees, generations, arms
 }
 
 func (s *Postgres) ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error) {
@@ -801,6 +734,30 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 	return trees, nil
 }
 
+// ReleaseNoticeClaims releases what outbox row source of issue, or a copy of it, claims of named. A
+// claim of any other row stands. It locks what is named before it reads the copies: a copy that takes
+// the claims over at that moment has either committed, and is read, or finds none left to take.
+func (s *Postgres) ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue string, source int64, named KeptDecisions) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
+	refs, _ := keptMarks(named)
+	if _, err := tx.Exec(ctx, `select 1 from parked_decisions where ref = any($1::text[]) order by issue, ref for update`, refs); err != nil {
+		return fmt.Errorf("lock the decisions that the notice of outbox row %d names: %w", source, err)
+	}
+	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, issue); err != nil {
+		return fmt.Errorf("lock the approval that the notice of outbox row %d names: %w", source, err)
+	}
+	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
+		if _, err := tx.Exec(ctx, `update `+table+` set claimed_by = null where claimed_by in (select id from outbox
+			where kind = $1 and issue = $2 and coalesce((payload->>'resend_of')::bigint, id) = $3)`,
+			string(OutboxKindNotice), issue, source); err != nil {
+			return fmt.Errorf("release the claims of the notice of outbox row %d and its copies: %w", source, err)
+		}
+	}
+	return nil
+}
+
 func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string,
 	marks []DecisionMark) ([]string, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
@@ -876,32 +833,63 @@ func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) 
 	return trees, rows.Err()
 }
 
-func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error {
+// ForgetKeptDecisions deletes what outbox row named to tree and answers what it deleted. A decision
+// whose issue has left tree, or that another row claims, is not deleted.
+func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) (KeptDecisions, error) {
+	var forgotten KeptDecisions
 	if len(kept.Decisions) > 0 {
 		refs, at := keptMarks(kept)
-		if _, err := tx.Exec(ctx, `delete from parked_decisions kept
+		rows, err := tx.Query(ctx, `delete from parked_decisions kept
 			using unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
 			where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref
-			and kept.at = named.at and (kept.claimed_by = $4 or kept.claimed_by is null)`,
-			tree, refs, at, row); err != nil {
-			return fmt.Errorf("tell the decisions named to %s: %w", tree, err)
+			and kept.at = named.at and (kept.claimed_by = $4 or kept.claimed_by is null)
+			returning kept.issue, kept.ref`,
+			tree, refs, at, row)
+		if err != nil {
+			return KeptDecisions{}, fmt.Errorf("tell the decisions named to %s: %w", tree, err)
+		}
+		deleted, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Issue, Ref string }])
+		if err != nil {
+			return KeptDecisions{}, fmt.Errorf("tell the decisions named to %s: %w", tree, err)
+		}
+		for _, mark := range kept.Decisions {
+			if slices.Contains(deleted, struct{ Issue, Ref string }{mark.Issue, mark.Ref}) {
+				forgotten.Decisions = append(forgotten.Decisions, mark)
+			}
 		}
 		if _, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = null
 			from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
 			where owner.key = kept.issue and owner.tree <> $1 and kept.ref = named.ref
 			and kept.at = named.at and kept.claimed_by = $4`, tree, refs, at, row); err != nil {
-			return fmt.Errorf("leave the decisions named to %s that its tree no longer owes: %w", tree, err)
+			return KeptDecisions{}, fmt.Errorf("leave the decisions named to %s that its tree no longer owes: %w", tree, err)
 		}
 	}
 	if kept.Approved > 0 {
-		if _, err := tx.Exec(ctx, `delete from readmitted_approvals using issues owner
+		deleted, err := tx.Exec(ctx, `delete from readmitted_approvals using issues owner
 			where owner.key = readmitted_approvals.issue and owner.tree = $1 and readmitted_approvals.issue = $1
-			and approved_version = $2 and latest_version = $3 and (claimed_by = $4 or claimed_by is null)`,
-			tree, kept.Approved, kept.Latest, row); err != nil {
-			return fmt.Errorf("tell the approval named to %s: %w", tree, err)
+			and approved_version = $2 and latest_version = $3 and (claimed_by = $4 or claimed_by is null)
+			and coalesce(nullif(step, ''), 'spec') = $5 and ($6 = '' or readmitted_approvals.artifact = $6)`,
+			tree, kept.Approved, kept.Latest, row, string(kept.Step.OrSpec()), kept.Artifact)
+		if err != nil {
+			return KeptDecisions{}, fmt.Errorf("tell the approval named to %s: %w", tree, err)
+		}
+		if deleted.RowsAffected() > 0 {
+			forgotten.KeptApproval = kept.KeptApproval
 		}
 	}
-	return nil
+	return forgotten, nil
+}
+
+// ForgetClaimedApproval deletes the approval kept for root while outbox row claims it, and answers whether
+// it did. An admission that keeps the approval for a new run clears the claim.
+func (s *Postgres) ForgetClaimedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval, row int64) (bool, error) {
+	deleted, err := tx.Exec(ctx, `delete from readmitted_approvals
+		where issue = $1 and approved_version = $2 and latest_version = $3 and claimed_by = $4`,
+		root, approval.Approved, approval.Latest, row)
+	if err != nil {
+		return false, fmt.Errorf("tell the approval that outbox row %d claims for %s: %w", row, root, err)
+	}
+	return deleted.RowsAffected() > 0, nil
 }
 
 func markValues(mark EventMark) (seq, at any) {
@@ -944,7 +932,7 @@ func roleHoldingStatesOf() []string {
 	return states
 }
 
-var joinRoles = plan.RolesThatRunTogether()
+var joinRoles = []string{string(claim.RoleReviewer), string(claim.RoleTester)}
 
 var owedStartsSQL = builtSQL(`select issue, created_at, id, coalesce(payload->>'role', ''),
 		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
@@ -958,8 +946,6 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 
 var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from outbox older
 			where older.project = outbox.project and older.kind = $2 and older.issue = outbox.issue and older.id < outbox.id))
-		and not (outbox.kind = $2 and exists (select 1 from outbox publish
-			where publish.project = outbox.project and publish.kind = ` + sqlText(string(OutboxKindCloseWaitPublish)) + ` and publish.issue = outbox.issue and publish.id < outbox.id))
 		and not (outbox.kind = $3 and ` + startWaitsForSlot + `)
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start'
 			and (coalesce(outbox.payload->>'phase', '') <> '' or coalesce(outbox.payload->>'task', '') <> '')
@@ -1014,10 +1000,9 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
-var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle,
+var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
-	OutboxKindTaskAttestationRead,
-	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
+	OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindSelectedClaimRefresh}
 
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
 

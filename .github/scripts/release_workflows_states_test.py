@@ -53,9 +53,31 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
 
 
 class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
+    def test_rollback_refusal_withholds_applyable_daemon_images(self):
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                world = self.world(f"rollback-{event}")
+                run = WorkflowRun(event, world, event=event,
+                                  source_commit=world.base_sha if event == "workflow_dispatch" else None,
+                                  rollback_refused=True)
+                selected = world.base_sha if event == "workflow_dispatch" else world.source_sha
+                reserved = "" if event == "workflow_dispatch" else "legion-v11.2.3"
+                self.assertEqual(run.ledger("daemon-rollback"), [("daemon-rollback", "10.1.2", selected, reserved)])
+                self.assertNotIn("worker-oci", run.artifacts)
+                self.assertNotIn("legion-dist-oci", run.artifacts)
+                self.assertEqual(run.job_results["daemon_rollback"]["result"], "failure")
+
+    def test_rollback_check_failure_withholds_daemon_release_and_distribution_image(self):
+        name = "incompatible-migration"
+        run = WorkflowRun(name, self.world(name),
+                          rollback_refused=True)
+        self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
+        run.assert_published(*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+
     def test_failed_build_scan_attestation_or_digest_withholds_only_dependents(self):
         rest = (*ENVOY_GROUPS, "infra", "nats", "postgres")
         without_infra = (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS)
+        without_dist = (*PLUGIN_GROUPS, "worker", "worker_version", "legion_release", *rest)
 
         def wrong_index(files):
             name = "postgres-fixture.oci.tar"
@@ -64,6 +86,9 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             self.assertIn(index, archive)
             return {name: archive.replace(index, index.replace(b"2", b"3"), 1)}
 
+        def wrong_nats_readback(run):
+            run.base["FIXTURE_NATS_READBACK_DIGEST"] = "sha256:" + "0" * 64
+
         for name, options, groups in (
             ("pi-envoy-build", dict(failures=["pi_envoy_build"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *rest)),
             ("claude-build", dict(failures=["claude_envoy_build"]), ("pi_envoy", "pi_legion", "pi_dispatch", *rest)),
@@ -71,6 +96,11 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("worker-and-archives", dict(failures=["worker_image", "envoy_archive_build"]), (*PLUGIN_GROUPS, "infra", "nats", "postgres")),
             ("legion-and-receiver", dict(failures=["legion_build.1:Build legion", "intake_receiver_docker"]), (*PLUGIN_GROUPS, "worker", "infra", "nats", "postgres")),
             ("infra-build", dict(failures=["infra_build"]), (*without_infra, "nats", "postgres")),
+            # One leg of the matrix fails, before or after it uploads its archives, or the unit test fails after
+            # infra_check has read the provider pin.
+            ("infra-leg-build", dict(failures=["infra_build.3:Build the infrastructure archives, and smoke-test them on linux/amd64"]), (*without_infra, "nats", "postgres")),
+            ("infra-leg-after-upload", dict(failures=["infra_build.3:Check this job holds no credential (tripwire)"]), (*without_infra, "nats", "postgres")),
+            ("infra-check", dict(failures=["infra_check:Unit test envoy-infra"]), (*without_infra, "nats", "postgres")),
             ("nats-build", dict(failures=["nats_hub_build"]), (*without_infra, "infra", "postgres")),
             ("postgres-build", dict(failures=["postgres_fixture_build"]), (*without_infra, "infra", "nats")),
             ("postgres-only", dict(failures=["infra_build", "nats_hub_build"]), (*without_infra, "postgres")),
@@ -80,16 +110,25 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("worker-digest", dict(plant={"worker-oci": lambda _: {"worker.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), (*PLUGIN_GROUPS, *rest)),
             ("legion-archive", dict(plant={"legion-assets-1": lambda _: {}}), (*PLUGIN_GROUPS, "worker", *rest)),
             ("legion-attest", dict(failures=["publish_worker:legion_attest"]), (*PLUGIN_GROUPS, "worker", "worker_version", *rest)),
-            ("nats-digest", dict(plant={"nats-hub-oci": lambda _: {"nats-hub.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), (*without_infra, "nats", "postgres")),
+            ("distribution-build", dict(failures=["dist_build"]), without_dist),
+            ("distribution-attest", dict(failures=["publish_worker:dist_attest"]), without_dist),
+            ("distribution-digest", dict(plant={"legion-dist": lambda _: {"dist.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), without_dist),
+            ("nats-readback", dict(on_before_job={"infra_publish/publish": wrong_nats_readback}), (*without_infra, "nats", "postgres")),
             ("postgres-digest", dict(plant={"postgres-fixture-oci": wrong_index}), (*without_infra, "infra", "nats")),
             ("postgres-missing", dict(plant={"postgres-fixture-oci": lambda _: {}}), (*without_infra, "infra", "nats")),
             ("postgres-attest", dict(failures=["publish_postgres:postgres_attest"]), (*without_infra, "infra", "nats", "postgres")),
             ("infra-notes", dict(plant={"envoy-infra-notes": lambda _: {"other.md": b"unplanned"}}), (*without_infra, "nats", "postgres")),
+            ("infra-archive", dict(plant={"envoy-infra-assets-0": lambda _: {}}), (*without_infra, "nats", "postgres")),
+            ("infra-extra-file", dict(plant={"envoy-infra-assets-0": lambda files: files | {"unplanned.tar.gz": b"unplanned"}}), (*without_infra, "nats", "postgres")),
         ):
             with self.subTest(name=name):
                 run = WorkflowRun(name, self.world(name), **options)
                 run.assert_published(*groups)
                 self.assertEqual(("attest", "assets/*.tar.gz") in run.ledger("attest"), "legion_release" in groups)
+                if "infra" in groups:
+                    self.assertIn(("attest", "infra-assets/*.tar.gz"), run.ledger("attest"))
+                if name == "nats-readback":
+                    self.assertEqual(run.job_results["infra_publish/publish"]["result"], "failure")
                 if name in ("postgres-digest", "postgres-missing", "postgres-attest"):
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "success")
                     self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "failure")
@@ -98,4 +137,9 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                     self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "skipped")
                 if name == "postgres-only":
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "skipped")
+                    self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "success")
+                if name in ("infra-leg-build", "infra-leg-after-upload", "infra-check"):
+                    # The failed job fails the run, and nothing of envoy-infra is attested or released.
+                    self.assertEqual(run.results["infra_check" if name == "infra-check" else "infra_build"]["result"], "failure")
+                    self.assertNotIn(("attest", "infra-assets/*.tar.gz"), run.ledger("attest"))
                     self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "success")

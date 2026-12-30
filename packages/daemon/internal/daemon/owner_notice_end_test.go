@@ -40,7 +40,7 @@ func (s laterFinish) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) time.Time {
 	t.Helper()
 	var at *time.Time
-	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
+	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from retained_runs where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
 		key, starts).Scan(&at); err != nil {
 		t.Fatalf("read the end of the owner-step of %s run %d: %v", key, starts, err)
 	}
@@ -125,7 +125,7 @@ func (c *endCase) deliver(notice record.Notice, publisher notify.Roles) {
 	}
 }
 
-func (c *endCase) rehold() {
+func (c *endCase) receiptTimesOut() {
 	c.t.Helper()
 	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), key: record.OutboxKey(1), architect: c.architect}
 	if err := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now).reholdNotice(context.Background(), reported,
@@ -133,7 +133,7 @@ func (c *endCase) rehold() {
 		c.t.Fatalf("re-hold the owner-step: %v", err)
 	}
 	if rows := outboxRows(c.t, c.pool); rows != 0 {
-		c.t.Fatalf("%d rows are queued after the report, want no copy", rows)
+		c.t.Fatalf("%d rows are queued after the receipt timed out, want no copy", rows)
 	}
 }
 
@@ -164,11 +164,11 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 				c.deliver(ownerStepOf("default", 1, len(noticeReholdDelays)), &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")})
 				return c.at
 			}},
-		{name: "(b) a copy whose architect stopped with its finished tree, reported after its row finished", shape: endAtLingering, starts: 1,
+		{name: "(b) a notice whose architect stopped with its finished tree, its receipt timing out after its row finished", shape: endAtLingering, starts: 1,
 			end: func(c *endCase) time.Time {
 				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
 				c.clock.advance(time.Hour)
-				c.rehold()
+				c.receiptTimesOut()
 				return c.at
 			}},
 		{name: "(c) a holder that refuses the delivery mode", shape: endAtOwn, state: supervise.StateIdle, starts: 1,

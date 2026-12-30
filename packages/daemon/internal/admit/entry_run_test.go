@@ -45,9 +45,3 @@ func entryRun(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) rec
 	})
 	return run
 }
-
-func roleEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) int64 {
-	t.Helper()
-	entry, _ := entryOf(t, pool, key, role)
-	return entry
-}

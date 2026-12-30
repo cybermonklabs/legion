@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -37,16 +39,20 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
+	"github.com/sjawhar/envoy/topology"
 )
 
-func encodeAnswer(issuer nkeys.KeyPair, req Request, anchor time.Time, decision Decision, refusal error) (string, error) {
+func encodeAnswer(issuer nkeys.KeyPair, req Request, now time.Time, decision Decision, refusal error) (string, error) {
 	inventory, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "EXAMPLE", "PRIV"}, []string{"example-hub", "example-webhook", "example-dispatch", "edge-a"})
 	if err != nil {
 		return "", err
 	}
-	user, refused := admit(config.GlobalNATSAccount, inventory, req, anchor, decision, asRefusal(refusal))
+	req.Received = now
+	user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, decision, asRefusal(refusal), now)
 	return sign(issuer, req, user, refused)
 }
 
@@ -87,11 +93,17 @@ func newJobSession(t testing.TB, id string, life time.Duration, scope string, pr
 
 func (s *session) request(t testing.TB, nonce string) Request {
 	t.Helper()
-	signed, err := cipherclient.ConnectionProof(s.key, s.token, nonce)
+	return s.requestAt(t, nonce, time.Now())
+}
+
+func (s *session) requestAt(t testing.TB, nonce string, at time.Time) Request {
+	t.Helper()
+	signed, err := cipherclient.ConnectionProofAt(s.key, s.token, nonce, at)
 	require.NoError(t, err)
 	return Request{
 		UserNkey: "UUSER", ServerID: "NSERVER", Nonce: nonce, Token: s.token,
-		Sig: base64.RawURLEncoding.EncodeToString([]byte(signed)), Host: "127.0.0.1",
+		Received: time.Now(),
+		Sig:      base64.RawURLEncoding.EncodeToString([]byte(signed)), Host: "127.0.0.1",
 	}
 }
 
@@ -128,7 +140,7 @@ func serviceTokens(tokens map[string]platformToken) func(context.Context, string
 }
 
 func serviceRequest(raw string) Request {
-	return Request{UserNkey: "UUSER", ServerID: "NSERVER", Nonce: "nonce", User: natscred.ServiceUser, Password: raw, Host: "10.0.0.7"}
+	return Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: time.Now(), Nonce: "nonce", User: natscred.ServiceUser, Password: raw, Host: "10.0.0.7"}
 }
 
 func stepDownRequest(raw string) Request {
@@ -191,7 +203,9 @@ func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
 				a := newSession(t, "ses_a", lived.life)
 				a.answer.Scope = row.scope
 				deps := Deps{Introspect: introspector(a), Now: func() time.Time { return now }}
-				decision, err := Decide(t.Context(), deps, nil, a.request(t, "nonce-of-this-connection"))
+				req := a.request(t, "nonce-of-this-connection")
+				req.Received = now
+				decision, err := Decide(t.Context(), deps, nil, req)
 				require.NoError(t, err)
 				want, err := natsgrant.Session("ses_a")
 				require.NoError(t, err)
@@ -202,6 +216,54 @@ func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
 				require.NotContains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.*")
 			})
 		}
+	}
+}
+
+func TestASessionsNameHasAByteLimitAlone(t *testing.T) {
+	t.Parallel()
+	const most = exchange.MaxSessionBytes
+	unprintable := "ses_\u200ba"
+	require.False(t, exchange.ValidStoredSession(unprintable), "the broker stores no such name")
+	for _, row := range []struct {
+		name    string
+		id      string
+		refused bool
+	}{
+		{name: "the most bytes", id: strings.Repeat("s", most)},
+		{name: "one byte more", id: strings.Repeat("s", most+1), refused: true},
+		{name: "the most bytes in half the characters", id: strings.Repeat("é", most/2)},
+		{name: "one byte more in half the characters", id: strings.Repeat("é", most/2) + "s", refused: true},
+		{name: "a person's pod", id: oauthwire.PersonPodSessionPrefix + "00000000-0000-7000-8000-000000000000"},
+		{name: "a name the broker stores no more", id: unprintable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, short := newSession(t, row.id, 15*time.Minute), newSession(t, "ses_a", 15*time.Minute)
+			deps := Deps{Introspect: introspector(s, short)}
+			inAnAccount := func(req Request) Request {
+				req.ServerTags = []string{natsgrant.PrivateProjectsServerTag, firstHoldTag}
+				return req
+			}
+			decision, err := Decide(t.Context(), deps, nil, inAnAccount(s.request(t, "nonce")))
+			if row.refused {
+				var refused *Refusal
+				require.True(t, errors.As(err, &refused), "%v", err)
+				require.Equal(t, labelBadSessionID, refused.Label)
+				require.Contains(t, refused.Reason, fmt.Sprintf("%d bytes", most))
+				require.NotContains(t, refused.Reason, row.id[:8])
+				require.Empty(t, refused.Session, "the refusal's log line would hold the name")
+				require.NoError(t, refused.Cause)
+				return
+			}
+			require.NoError(t, err)
+			grant, err := natsgrant.Session(row.id)
+			require.NoError(t, err)
+			placed, err := Decide(t.Context(), deps, nil, inAnAccount(short.request(t, "nonce")))
+			require.NoError(t, err)
+			require.NotEmpty(t, placed.Account)
+			require.Equal(t, "session/"+row.id, decision.Name)
+			require.Equal(t, grant, decision.Grant)
+			require.Equal(t, placed.Account, decision.Account)
+		})
 	}
 }
 
@@ -220,7 +282,9 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 				now := time.Now()
 				job := newJobSession(t, "ses_job", lived.life, row.scope, row.projects...)
 				deps := Deps{Introspect: introspector(job), Now: func() time.Time { return now }}
-				decision, err := Decide(t.Context(), deps, nil, job.request(t, "nonce-of-this-connection"))
+				req := job.request(t, "nonce-of-this-connection")
+				req.Received = now
+				decision, err := Decide(t.Context(), deps, nil, req)
 				require.NoError(t, err)
 				want, err := natsgrant.Session("ses_job")
 				require.NoError(t, err)
@@ -242,13 +306,13 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
 		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
 	}
-	deps := Deps{ServiceToken: serviceTokens(tokens)}
+	deps := Deps{ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
 	for raw, want := range map[string]Decision{
-		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: dispatchAnswer("example-dispatch"), Owner: natsgrant.DispatchOwner("example-dispatch"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)},
-		"listener-token":         {Name: "listener/example-hub", Grant: listenerAnswer("example-hub"), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)},
-		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: webhookListenerAnswer("example-webhook"), Owner: natsgrant.WebhookListenerOwner("example-webhook"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)},
-		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.Daemon(), Owner: natsgrant.DaemonOwner(), Expires: now.Add(30 * time.Minute)},
-		"measure-token":          {Name: "measure/" + measureAccount, Grant: natsgrant.Measure(), Expires: now.Add(time.Hour)},
+		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(dispatchAnswer("example-dispatch")), Owner: natsgrant.DispatchOwner("example-dispatch"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)},
+		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)},
+		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.ForCallout(webhookListenerAnswer("example-webhook")), Owner: natsgrant.WebhookListenerOwner("example-webhook"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)},
+		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.ForCallout(natsgrant.Daemon()), Owner: natsgrant.DaemonOwner(), Expires: now.Add(30 * time.Minute)},
+		"measure-token":          {Name: "measure/" + measureAccount, Grant: natsgrant.ForCallout(natsgrant.Measure()), Expires: now.Add(time.Hour)},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
@@ -279,7 +343,11 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 		if marker == "*" {
 			require.Equal(t, natsgrant.Daemon(), got.Grant)
 		} else {
-			require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project.private.ACME.notifications.legion.acme.wake")
+			require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-private-wake.private.ACME.notifications.legion.wake")
+			for _, entry := range got.Grant.Publish {
+				require.NotContains(t, entry, "legion-go-ACME-wake-project.private.")
+				require.NotContains(t, entry, "legion-go-ACME-wake-project%2")
+			}
 			require.NotContains(t, got.Grant.Publish, "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS")
 			require.Contains(t, got.Grant.Subscribe, natsgrant.InboxPrefix(daemonAccount)+".>")
 		}
@@ -397,6 +465,303 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 	}
 }
 
+// No answer of the auth service whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is on can make,
+// change or remove a stream, but the topology service's, which keeps the create and update of its
+// table's streams and nothing else: a session's and every other service kind's grant holds no
+// publish entry that reaches a stream create, update, delete or restore, by nats-server's own
+// reading of two subjects (server.SubjectsCollide), except that the two audit drills keep the delete
+// of audit/drill, a stream that cannot exist. A create or an update carries a configuration of the
+// caller's choosing, and a source or a republish in it reads every stream of the account. The
+// operator's answer is TestTheOperatorsAnswerKeepsItsStreamCalls'.
+func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
+	t.Parallel()
+	const topologyAccount = "system:serviceaccount:example-ns:example-topology"
+	services := append(slices.Clone(exampleServices), config.NATSService{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true})
+	now := time.Now()
+	a := newSession(t, "ses_a", 15*time.Minute)
+	tokens := map[string]platformToken{
+		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
+		"jsread-token":           {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+		"topology-token":         {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
+	}
+	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
+	requests := map[string]Request{"session": a.request(t, "nonce")}
+	for raw := range tokens {
+		requests[raw] = serviceRequest(raw)
+	}
+	calls := []string{"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>"}
+	var offenders []string
+	for name, req := range requests {
+		decision, err := Decide(t.Context(), deps, services, req)
+		require.NoError(t, err, name)
+		require.NotEmpty(t, decision.Grant.Publish, "%s's answer publishes nothing, so the check below reads nothing", name)
+		for _, entry := range decision.Grant.Publish {
+			if slices.ContainsFunc(calls, func(call string) bool {
+				return server.SubjectsCollide(entry, call) && !slices.ContainsFunc(decision.Grant.PublishDeny, func(deny string) bool { return server.SubjectMatchesFilter(call, deny) })
+			}) {
+				offenders = append(offenders, decision.Name+": "+entry)
+			}
+		}
+	}
+	var kept []string
+	for _, store := range topology.Declared() {
+		for _, verb := range []string{"CREATE", "UPDATE"} {
+			kept = append(kept, "topology/"+topologyAccount+": $JS.API.STREAM."+verb+"."+store.Name())
+		}
+	}
+	require.ElementsMatch(t, kept, offenders, "an answer of the auth service but the topology service's may make, change or remove a stream, or the topology service's lost or gained one")
+}
+
+// With BROKER_NATS_STREAMS_OPERATOR_MADE on, every service's answer but the operator's and the
+// topology service's is what scopeGrant decides for its entry, less any stream create, update,
+// delete or restore: the kind and the projects are scopeGrant's, read first, and
+// natsgrant.ForCallout is applied to what it returns, never in its place. A daemon entry held to its
+// projects ("-") is answered as scopeGrant answers it: refused, naming why, where the service reads
+// no exchange projects, and natsgrant.WithinProjects of the daemon's grant less stream calls where
+// it does; neither the narrowing nor anything before it refuses an entry scopeGrant admits.
+func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
+	t.Parallel()
+	const heldDaemon = "system:serviceaccount:legion:held-daemon"
+	now := time.Now()
+	services := append(slices.Clone(exampleServices), config.NATSService{Kind: config.NATSDaemon, Account: inCluster(heldDaemon)})
+	tokens := map[string]platformToken{
+		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
+		"jsread-token":           {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+		"held-daemon-token":      {account: heldDaemon, issued: now, expiry: now.Add(time.Hour)},
+	}
+	deps := Deps{ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
+	narrowed := 0
+	for raw, token := range tokens {
+		t.Run(raw, func(t *testing.T) {
+			entry := listedEntry(t, services, token)
+			scoped, scopeErr := scopeGrant(entry, serviceGrant(entry))
+			decision, err := Decide(t.Context(), deps, services, serviceRequest(raw))
+			if scopeErr != nil {
+				require.Error(t, err, "%s was admitted where scopeGrant refuses it", entry.Name())
+				require.Equal(t, scopeErr.Error(), err.Error(), "%s was refused for another reason than scopeGrant's", entry.Name())
+				return
+			}
+			require.NoError(t, err, "%s was refused where scopeGrant admits it", entry.Name())
+			require.Equal(t, natsgrant.ForCallout(scoped), decision.Grant, "%s's answer is not its scoped grant less stream calls", entry.Name())
+			if !slices.Equal(scoped.Publish, decision.Grant.Publish) {
+				narrowed++
+			}
+		})
+	}
+	require.Positive(t, narrowed, "no row's scoped grant held a stream call, so the narrowing above was read nowhere")
+}
+
+// A token client keeps its grant's stream calls until the broker's
+// BROKER_NATS_STREAMS_OPERATOR_MADE is on (Deps.StreamsOperatorMade). With the setting off, every
+// service's answer is what scopeGrant decides for its entry, a stream create or update included,
+// so a program that makes its own streams keeps the calls its start sends once it presents a token
+// to a hub beside the auth service; with it on, no such answer holds a stream create, update,
+// delete or restore (for the topology service's, which does, see
+// TestTheTopologyServiceKeepsItsStreamCallsWhenStreamsAreOperatorMade). The services are decided as
+// a broker whose BROKER_NATS_HOLD_READ is false decides them (Hold nil). The operator's answer under
+// a held row from a server with no step tag (noTagOperatorGrant), which holds ENVOY_MEASURE's create,
+// is the same with the setting off and on.
+//
+// It fails when the narrowing runs with the setting off, when it does not run with the setting on,
+// and when the setting reaches the operator's answer.
+func TestATokenClientKeepsItsStreamCallsUntilTheSettingIsOn(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	tokens := map[string]platformToken{
+		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
+		"jsread-token":           {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+	}
+	scoped := map[string]natsgrant.Permissions{}
+	withStreamCalls := 0
+	for raw, token := range tokens {
+		entry := listedEntry(t, exampleServices, token)
+		grant, err := scopeGrant(entry, serviceGrant(entry))
+		require.NoError(t, err, "scopeGrant refused %s", entry.Name())
+		scoped[raw] = grant
+		if len(streamWriters(grant)) > 0 {
+			withStreamCalls++
+		}
+	}
+	require.Positive(t, withStreamCalls, "no client's scoped grant holds a stream call, so the rows below read nothing the setting changes")
+	operatorTokens := serviceTokens(map[string]platformToken{
+		"operator-token": {account: operatorAccount, issued: now, expiry: now.Add(10 * time.Minute)},
+	})
+	signer := newHoldSigner(t)
+	held := &holdStub{}
+	held.set(rowOf(signer.reading(t, 1, natsgrant.OperatorPhaseHeld, "h-1")))
+	for _, setting := range []struct {
+		name string
+		on   bool
+	}{{"the setting off", false}, {"the setting on", true}} {
+		t.Run(setting.name, func(t *testing.T) {
+			deps := Deps{ServiceToken: serviceTokens(tokens), StreamsOperatorMade: setting.on}
+			for raw, grant := range scoped {
+				decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
+				require.NoError(t, err, "%s was refused", raw)
+				if setting.on {
+					require.Empty(t, streamWriters(decision.Grant), "%s's answer with the setting on holds a stream call", decision.Name)
+					continue
+				}
+				require.Equal(t, grant, decision.Grant, "%s's answer with the setting off is not its scoped grant, stream calls included", decision.Name)
+			}
+			operator, err := Decide(t.Context(), Deps{ServiceToken: operatorTokens, Hold: NewHoldView(held.read, signer.HoldKeys, nil, nil),
+				StreamsOperatorMade: setting.on}, holdServices, serviceRequest("operator-token"))
+			require.NoError(t, err)
+			require.Equal(t, noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld), operator.Grant, "the held operator's answer changed with the setting")
+			require.NotEmpty(t, streamWriters(operator.Grant), "the held operator's grant holds no stream call, so the setting could change nothing of it")
+		})
+	}
+}
+
+// listedEntry is the entry of services that lists token's account.
+func listedEntry(t *testing.T, services []config.NATSService, token platformToken) config.NATSService {
+	t.Helper()
+	account := inCluster(token.account)
+	if token.google {
+		account = identity.Account{Kind: google.Kind, Address: token.account}
+	}
+	for _, entry := range services {
+		if entry.Account == account {
+			return entry
+		}
+	}
+	t.Fatalf("no entry lists %s", token.account)
+	return config.NATSService{}
+}
+
+// The operator's answer keeps its stream calls on a broker whose BROKER_NATS_STREAMS_OPERATOR_MADE
+// is on: under a held row its entry is answered with noTagOperatorGrant whole, ENVOY_MEASURE's
+// create among them, while a listener listed beside it is answered without any stream call
+// (TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream). Outside a hold the operator's grant
+// holds no stream create or update at all.
+func TestTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	signer := newHoldSigner(t)
+	stub := &holdStub{}
+	stub.set(rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "h-1")))
+	services := append(slices.Clone(exampleServices), config.NATSService{Kind: config.NATSOperator, Account: inCluster(operatorAccount), AllProjects: true})
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"operator-token": {account: operatorAccount, issued: now, expiry: now.Add(10 * time.Minute)},
+		"listener-token": {account: listenerAccount, issued: now, expiry: now.Add(10 * time.Minute)},
+	}), Now: func() time.Time { return now }, Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil), StreamsOperatorMade: true}
+	operator, err := Decide(t.Context(), deps, services, serviceRequest("operator-token"))
+	require.NoError(t, err)
+	require.Equal(t, "operator/"+operatorAccount, operator.Name)
+	require.Equal(t, noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld), operator.Grant, "the operator's answer was narrowed")
+	require.Contains(t, operator.Grant.Publish, "$JS.API.STREAM.CREATE.ENVOY_MEASURE")
+	listener, err := Decide(t.Context(), deps, services, serviceRequest("listener-token"))
+	require.NoError(t, err)
+	require.Equal(t, natsgrant.ForCallout(listenerAnswer("example-hub")), listener.Grant)
+	require.Empty(t, streamWriters(natsgrant.Operator(natsgrant.OperatorPhaseReleased)), "the released operator holds a stream create or update")
+}
+
+// With BROKER_NATS_STREAMS_OPERATOR_MADE on, the user the hub is answered (admit) is held to both
+// refusals at once: it makes, changes and removes no stream (natsgrant.ForCallout), and it is denied
+// each call on a protected consumer that its owner does not keep and each protected family that its
+// kind does not publish (issued). The operator under a held row keeps its stream calls whole, and is
+// denied the protected consumers but for the delete of dispatch-ci, which a held operator keeps.
+func TestTheAdmittedUserIsNarrowedAndDeniedTheProtectedConsumers(t *testing.T) {
+	t.Parallel()
+	const (
+		consumerCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."
+		consumerDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."
+		control        = "notifications.envoy.control.>"
+	)
+	now := time.Now()
+	tokens := map[string]platformToken{
+		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+		"operator-token":         {account: operatorAccount, issued: now, expiry: now.Add(time.Hour)},
+	}
+	for _, row := range []struct {
+		token        string
+		phase        natsgrant.OperatorPhase
+		denied, kept []string
+		streams      []string
+	}{
+		{token: "listener-token", phase: natsgrant.OperatorPhaseReleased,
+			denied: []string{consumerDelete + "delivery-events", control}, kept: []string{consumerDelete + "listener-example-hub"}},
+		{token: "webhook-listener-token", phase: natsgrant.OperatorPhaseReleased,
+			denied: []string{consumerDelete + "delivery-events", control}, kept: []string{consumerDelete + "listener-example-webhook"}},
+		{token: "dispatch-token", phase: natsgrant.OperatorPhaseReleased,
+			denied: []string{control}, kept: []string{consumerDelete + "delivery-events"}},
+		{token: "daemon-token", phase: natsgrant.OperatorPhaseReleased,
+			denied: []string{consumerCreate + "delivery-events"}, kept: []string{consumerCreate + "legion-go-INFRA-dispatch"}},
+		{token: "operator-token", phase: natsgrant.OperatorPhaseHeld,
+			denied: []string{consumerDelete + "delivery-events"}, kept: []string{consumerDelete + "dispatch-ci"},
+			streams: streamWriters(noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld))},
+	} {
+		t.Run(row.token, func(t *testing.T) {
+			deps := Deps{ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now }, Hold: protectedHold(t, row.phase), StreamsOperatorMade: true}
+			decision, err := Decide(t.Context(), deps, holdServices, serviceRequest(row.token))
+			require.NoError(t, err)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now)
+			require.Nil(t, refused)
+			require.Equal(t, row.streams, streamWriters(natsgrant.Permissions{Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny}), "the user's stream calls")
+			for _, subject := range row.denied {
+				require.Contains(t, []string(user.Pub.Deny), subject)
+			}
+			for _, subject := range row.kept {
+				require.True(t, matchesAny(user.Pub.Allow, subject, false), "%s is not allowed", subject)
+				require.False(t, matchesAny(user.Pub.Deny, subject, false), "%s is denied", subject)
+			}
+		})
+	}
+}
+
+// A grant that publishes nothing but stream calls has an empty publish list once they are taken out,
+// which nats-server reads as every subject, so admit refuses it. Control: with
+// BROKER_NATS_STREAMS_OPERATOR_MADE off the same grant is admitted as it is.
+func TestAGrantOfStreamCallsAloneIsRefusedOnceNarrowed(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	given := Decision{Name: "topology/example", Expires: now.Add(time.Hour),
+		Grant: natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.UPDATE.KV_example"}, Subscribe: []string{"_INBOX.>"}}}
+	answer := func(t *testing.T, operatorMade bool) (*jwt.UserClaims, *Refusal) {
+		t.Helper()
+		decision, err := outsideTheHold(t.Context(), Deps{StreamsOperatorMade: operatorMade}, given)
+		require.NoError(t, err)
+		return admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now)
+	}
+	user, refused := answer(t, false)
+	require.Nil(t, refused)
+	require.Equal(t, given.Grant.Publish, []string(user.Pub.Allow))
+	user, refused = answer(t, true)
+	require.Nil(t, user, "a user was made whose publish list is empty")
+	require.NotNil(t, refused)
+	require.Equal(t, labelOpenDirection, refused.Label)
+}
+
+// streamWriters are the entries of p's publish list through which a stream create, update, delete
+// or restore is allowed, as natsgrant_test's own reader names them.
+func streamWriters(p natsgrant.Permissions) []string {
+	var writers []string
+	for _, entry := range p.Publish {
+		for _, call := range []string{"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>"} {
+			if server.SubjectsCollide(entry, call) && !slices.ContainsFunc(p.PublishDeny, func(deny string) bool { return server.SubjectMatchesFilter(call, deny) }) {
+				writers = append(writers, entry)
+				break
+			}
+		}
+	}
+	return writers
+}
+
 func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -487,6 +852,26 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("topology-token"))
 	require.NoError(t, err)
 	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Owner: natsgrant.TopologyOwner(), Expires: now.Add(50 * time.Minute)}, decision)
+}
+
+// The topology service keeps natsgrant.Topology whole while streams are operator-made, since the
+// topology Job makes and updates its table's streams.
+func TestTheTopologyServiceKeepsItsStreamCallsWhenStreamsAreOperatorMade(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:envoy:topology"
+	now := time.Now()
+	services := []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(account), AllProjects: true}}
+	require.NotEmpty(t, streamWriters(natsgrant.Topology()), "the topology grant holds no stream call, so the setting could change nothing of it")
+	for _, operatorMade := range []bool{false, true} {
+		t.Run(fmt.Sprintf("operator-made=%t", operatorMade), func(t *testing.T) {
+			deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+				"topology-token": {account: account, issued: now, expiry: now.Add(50 * time.Minute)},
+			}), StreamsOperatorMade: operatorMade}
+			decision, err := Decide(t.Context(), deps, services, serviceRequest("topology-token"))
+			require.NoError(t, err)
+			require.Equal(t, Decision{Name: "topology/" + account, Grant: natsgrant.Topology(), Owner: natsgrant.TopologyOwner(), Expires: now.Add(50 * time.Minute)}, decision)
+		})
+	}
 }
 
 func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
@@ -635,7 +1020,9 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 		"_INBOX_envoy_edge_host%2Eexample%2Einternal.>",
 		"notifications.envoy.deliver.*",
 		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
+		"_INBOX_envoy._session_access_edge.host%2Eexample%2Einternal.>",
 	}, grant.Subscribe)
+	require.Contains(t, grant.Publish, "dispatch.session-access.edge.host%2Eexample%2Einternal.v1")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
@@ -739,10 +1126,10 @@ func TestRefusals(t *testing.T) {
 		reason string
 	}
 	rows := []refusalRow{
-		{"no credential", deps, nil, Request{UserNkey: "UUSER", ServerID: "NSERVER"}, labelNoCredential, "no credential this hub admits"},
-		{"a user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.ServiceUser}, labelNoCredential, "no credential this hub admits"},
-		{"the step-down user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.StepDownUser}, labelNoCredential, "no credential this hub admits"},
-		{"a token and no proof", deps, nil, Request{UserNkey: "UUSER", Token: a.token}, labelNoCredential, "no credential this hub admits"},
+		{"no credential", deps, nil, Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, labelNoCredential, "no credential this hub admits"},
+		{"a user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.ServiceUser, Received: now}, labelNoCredential, "no credential this hub admits"},
+		{"the step-down user and no password", deps, nil, Request{UserNkey: "UUSER", User: natscred.StepDownUser, Received: now}, labelNoCredential, "no credential this hub admits"},
+		{"a token and no proof", deps, nil, Request{UserNkey: "UUSER", Token: a.token, Received: now}, labelNoCredential, "no credential this hub admits"},
 		{"a token that is not live", deps, nil, expired.request(t, "nonce"), labelTokenNotLive, "token not live"},
 		{"a proof of another key", deps, nil, otherKey.request(t, "nonce"), labelKeyMismatch, "key mismatch"},
 		{"a live token that is no session's credential", deps, nil, foreign.request(t, "nonce"), labelNotASession, "token is no session's credential"},
@@ -792,6 +1179,32 @@ func TestRefusals(t *testing.T) {
 		})
 	}
 	require.Equal(t, machine.MaxTokenLoginLifetime, time.Hour, "the refusal's text names the bound")
+}
+
+func TestDecideRequiresAReceipt(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, "ses_receipt", 15*time.Minute)
+	deps := Deps{Introspect: introspector(s)}
+	for _, row := range []struct {
+		name     string
+		received time.Time
+	}{
+		{"with a receipt", time.Now()},
+		{"without a receipt", time.Time{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			req := s.request(t, "nonce")
+			req.Received = row.received
+			decision, err := Decide(t.Context(), deps, nil, req)
+			if row.received.IsZero() {
+				require.ErrorContains(t, err, "the request names no time of receipt")
+				require.Empty(t, decision.Name)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "session/ses_receipt", decision.Name)
+		})
+	}
 }
 
 func TestASessionsAnswerIsHeldToItsDeadlineAfterTheProof(t *testing.T) {
@@ -885,7 +1298,9 @@ func TestANotHeldSessionIsAdmittedNoLongerThanItsDeadline(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newSession(t, "ses_served", row.life)
 			s.answer.NotHeldUntil = row.notHeldUntil
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }}, nil, s.request(t, "nonce"))
+			req := s.request(t, "nonce")
+			req.Received = now
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }}, nil, req)
 			require.NoError(t, err)
 			require.Equal(t, "session/ses_served", decision.Name)
 			require.Equal(t, row.want(s), decision.Expires)
@@ -930,7 +1345,7 @@ func TestTheUserExpiresWithItsCredential(t *testing.T) {
 		"service": {serviceRequest("daemon-token"), now.Add(12 * time.Minute).Unix()},
 	} {
 		t.Run(name, func(t *testing.T) {
-			row.req.UserNkey, row.req.ServerID = userKey, serverID
+			row.req.UserNkey, row.req.ServerID, row.req.IssuedAt = userKey, serverID, now
 			decision, err := Decide(t.Context(), deps, exampleServices, row.req)
 			require.NoError(t, err)
 			encoded, err := encodeAnswer(issuer, row.req, now, decision, nil)
@@ -992,7 +1407,7 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 			response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 			require.NoError(t, err)
 			require.Equal(t, row.refusal, response.Error)
-			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
+			_, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey, Received: now}, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil, now)
 			if row.refusal != "" {
 				require.Empty(t, response.Jwt, "a user was encoded for a grant naming a system subject")
 				require.NotNil(t, refused)
@@ -1031,7 +1446,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 	}
 	stub := &holdStub{}
 	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now },
-		Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil)}
+		Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil), StreamsOperatorMade: true}
 	operatorName := "operator/" + operatorAccount
 	for _, row := range []struct {
 		name   string
@@ -1048,7 +1463,9 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 			stub.set(row.answer)
 			for _, raw := range []string{"operator-token", "short-operator-token"} {
 				before := stub.called()
-				decision, err := Decide(t.Context(), deps, holdServices, serviceRequest(raw))
+				req := serviceRequest(raw)
+				req.Received = now
+				decision, err := Decide(t.Context(), deps, holdServices, req)
 				require.NoError(t, err, "the operator was refused under %s", row.name)
 				require.Equal(t, operatorName, decision.Name)
 				require.Equal(t, noTagOperatorGrant(t, row.phase), decision.Grant, "%s's grant under %s", raw, row.name)
@@ -1059,13 +1476,15 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				}
 				require.Equal(t, want, decision.Expires, "%s's user expires at %s", raw, decision.Expires)
 			}
+			sessionReq := a.request(t, "nonce")
+			sessionReq.Received = now
 			others := []struct {
 				name string
 				req  Request
 				want Decision
 			}{
-				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}},
-				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: listenerAnswer("example-hub"), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)}},
+				{"a session", sessionReq, Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}},
+				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour)}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour)}},
 			}
 			for _, other := range others {
@@ -1083,7 +1502,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				require.Equal(t, "hold_unknown: the NATS writer hold cannot be read", refused.Reason)
 				require.ErrorIs(t, refused.Cause, errNoHoldRow, "the reporter's line does not say why")
 			}
-			for _, refusedFirst := range []Request{serviceRequest("unlisted-token"), serviceRequest("other-operator-token"), {UserNkey: "UUSER", ServerID: "NSERVER"}} {
+			for _, refusedFirst := range []Request{serviceRequest("unlisted-token"), serviceRequest("other-operator-token"), {UserNkey: "UUSER", ServerID: "NSERVER", Received: now}} {
 				before := stub.called()
 				_, err := Decide(t.Context(), deps, holdServices, refusedFirst)
 				require.Error(t, err)
@@ -1102,4 +1521,19 @@ func must[T any](value T, err error) T {
 		panic(err)
 	}
 	return value
+}
+
+func TestAnAdmittedUserHoldsEachSubjectOnce(t *testing.T) {
+	t.Parallel()
+	_, userKey := testnats.User(t)
+	now := time.Now()
+	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: userKey, Received: now}, Decision{
+		Grant:   natsgrant.Permissions{Publish: []string{"b", "a", "b"}, Subscribe: []string{"c", "c"}, PublishDeny: []string{"a.x", "a.x"}, SubscribeDeny: []string{"c.x", "c.x"}},
+		Expires: now.Add(time.Hour),
+	}, nil, now)
+	require.Nil(t, refused, "%+v", refused)
+	for _, list := range []jwt.StringList{user.Pub.Allow, user.Sub.Allow, user.Pub.Deny, user.Sub.Deny} {
+		require.NotEmpty(t, list)
+		require.Len(t, slices.Compact(slices.Sorted(slices.Values(list))), len(list), "%q", list)
+	}
 }

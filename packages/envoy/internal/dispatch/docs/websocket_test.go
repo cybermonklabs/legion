@@ -17,10 +17,10 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
-	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -30,8 +30,7 @@ import (
 
 func connectPeer(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
 	t.Helper()
-	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID +
-		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID + "?" + schemapage.Query()
 	return docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
 }
 
@@ -369,9 +368,19 @@ type panickingRoomLoadStore struct {
 	cancel func()
 }
 
-func (s *panickingRoomLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s *panickingRoomLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	if room != s.room || s.loads.Add(1) > 1 {
-		return s.VersionedStore.Load(ctx, room)
+		return s.VersionedStore.LoadRoom(ctx, room)
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	panic("the store's read of this room's history panicked")
+}
+
+func (s *panickingRoomLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if room != s.room || s.loads.Add(1) > 1 {
+		return s.VersionedStore.LoadForEdit(ctx, room, client)
 	}
 	if s.cancel != nil {
 		s.cancel()

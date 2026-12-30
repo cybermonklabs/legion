@@ -134,7 +134,7 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", capturedRepositories, nil, envelopeJSON(t, "wake-1", tc.source, tc.payload), nil)
+			decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", envelopeJSON(t, "wake-1", tc.source, tc.payload), nil)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("decode = %v, want poison naming %q", err, tc.wantErr)
@@ -159,11 +159,11 @@ func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 	if legionWakeSubject != "notifications.legion.wake" {
 		t.Fatalf("the wake subject is %q, want notifications.legion.wake", legionWakeSubject)
 	}
-	if got := WakeConsumerName("CAPTURE"); got != "legion-go-CAPTURE-wake" {
+	if got := wakeConsumerName("CAPTURE"); got != "legion-go-CAPTURE-wake" {
 		t.Fatalf("the wake durable is %q, want legion-go-CAPTURE-wake", got)
 	}
 	for _, other := range []string{dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE"), keptConsumerName("CAPTURE")} {
-		if other == WakeConsumerName("CAPTURE") {
+		if other == wakeConsumerName("CAPTURE") {
 			t.Fatalf("the wake durable shares the name %q with another consumer", other)
 		}
 	}
@@ -173,7 +173,7 @@ func TestAListenerReportDatedInTheFutureIsReadAsNow(t *testing.T) {
 	t.Parallel()
 	const year9999 = 253370764800000
 	before := time.Now().UTC()
-	decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", capturedRepositories, nil,
+	decoded, err := decodeMessage(legionWakeSubject, "CAPTURE",
 		envelopeJSON(t, "wake-forged", "envoy", `{"kind":"agent_message","session":"session-1","at":`+strconv.FormatInt(year9999, 10)+`}`), nil)
 	if err != nil {
 		t.Fatalf("decode the forged report: %v", err)
