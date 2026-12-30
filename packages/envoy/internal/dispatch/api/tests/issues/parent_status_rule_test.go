@@ -66,10 +66,6 @@ func newRuleRig(t *testing.T, on bool) testserver.RuleRig {
 	return testserver.RuleRig{Handler: handler, Database: database, Deps: deps}
 }
 
-func patchOf(key string, body map[string]any) apitest.RuleWrite {
-	return apitest.RuleWrite{Method: http.MethodPatch, Path: "/api/v1/issues/" + key, Body: body}
-}
-
 type ruleHolder struct {
 	key, title, status, relation, sentence string
 }
@@ -83,7 +79,7 @@ var parentDoneBreaches = []ruleBreach{
 	{"a root closed over its child in todo", func(t *testing.T, rig testserver.RuleRig) (apitest.RuleWrite, []ruleHolder) {
 		root := rig.File(t, "Root over a todo child", "in_progress", "")
 		child := rig.File(t, "Todo child", "todo", root)
-		return patchOf(root, map[string]any{"status": "done"}), []ruleHolder{
+		return apitest.PatchOf(root, map[string]any{"status": "done"}), []ruleHolder{
 			{child, "Todo child", "todo", "child", child + " (todo) is a child of " + root + " and is not done"},
 		}
 	}},
@@ -91,7 +87,7 @@ var parentDoneBreaches = []ruleBreach{
 		root := rig.File(t, "Root of three levels", "in_progress", "")
 		middle := rig.File(t, "Middle in work", "in_progress", root)
 		rig.File(t, "Leaf in todo", "todo", middle)
-		return patchOf(root, map[string]any{"status": "done"}), []ruleHolder{
+		return apitest.PatchOf(root, map[string]any{"status": "done"}), []ruleHolder{
 			{middle, "Middle in work", "in_progress", "child", middle + " (in_progress) is a child of " + root + " and is not done"},
 		}
 	}},
@@ -99,7 +95,7 @@ var parentDoneBreaches = []ruleBreach{
 		root := rig.File(t, "Root of an open middle", "in_progress", "")
 		middle := rig.File(t, "Middle over a backlog leaf", "in_progress", root)
 		leaf := rig.File(t, "Backlog leaf", "backlog", middle)
-		return patchOf(middle, map[string]any{"status": "done"}), []ruleHolder{
+		return apitest.PatchOf(middle, map[string]any{"status": "done"}), []ruleHolder{
 			{leaf, "Backlog leaf", "backlog", "child", leaf + " (backlog) is a child of " + middle + " and is not done"},
 		}
 	}},
@@ -109,7 +105,7 @@ var reparentAndCreateBreaches = []ruleBreach{
 	{"an open issue moved under a done parent", func(t *testing.T, rig testserver.RuleRig) (apitest.RuleWrite, []ruleHolder) {
 		parent := rig.File(t, "Finished parent", "done", "")
 		child := rig.File(t, "Open issue to move", "todo", "")
-		return patchOf(child, map[string]any{"parent": parent}), []ruleHolder{
+		return apitest.PatchOf(child, map[string]any{"parent": parent}), []ruleHolder{
 			{parent, "Finished parent", "done", "parent", parent + " (done) is the parent of " + child + " and is done"},
 		}
 	}},
@@ -172,7 +168,7 @@ func TestAParentIsDoneOnlyWhenEachChildIsDone(t *testing.T) {
 	root := rig.File(t, "Root closed last", "in_progress", "")
 	middle := rig.File(t, "Middle closed second", "in_progress", root)
 	leaf := rig.File(t, "Leaf closed first", "todo", middle)
-	closeMiddle := patchOf(middle, map[string]any{"status": "done"})
+	closeMiddle := apitest.PatchOf(middle, map[string]any{"status": "done"})
 	requireRuleRefusal(t, closeMiddle.String(), rig.Send(t, closeMiddle), []ruleHolder{
 		{leaf, "Leaf closed first", "todo", "child", leaf + " (todo) is a child of " + middle + " and is not done"},
 	})
@@ -220,9 +216,9 @@ func TestTheRuleJudgesOnlyThePairsAWriteChanges(t *testing.T) {
 		t.Fatalf("close %s past the rule: %v", parent, err)
 	}
 	for _, write := range []apitest.RuleWrite{
-		patchOf(child, map[string]any{"status": "todo"}),
-		patchOf(grandchild, map[string]any{"status": "testing"}),
-		patchOf(child, map[string]any{"parent": nil}),
+		apitest.PatchOf(child, map[string]any{"status": "todo"}),
+		apitest.PatchOf(grandchild, map[string]any{"status": "testing"}),
+		apitest.PatchOf(child, map[string]any{"parent": nil}),
 	} {
 		if response := rig.Send(t, write); response.Code != http.StatusOK {
 			t.Errorf("%s %v beside the old breach: status=%d body=%s, want 200", write, write.Body, response.Code, response.Body.String())
@@ -256,7 +252,7 @@ func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) 
 		t.Run(row.write+" over a child of another project in "+row.child+" is "+row.code, func(t *testing.T) {
 			apitest.SetIssueStatus(t, handler, parent, "in_progress")
 			apitest.SetIssueStatus(t, handler, child, row.child)
-			write := patchOf(parent, map[string]any{"status": row.write, "refuse_open_foreign_children": true})
+			write := apitest.PatchOf(parent, map[string]any{"status": row.write, "refuse_open_foreign_children": true})
 			response := rig.Send(t, write)
 			if row.code == "PARENT_STATUS_CONFLICT" {
 				apitest.RequireParentStatusConflict(t, write.String(), response, child)
@@ -355,7 +351,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 				t.Fatalf("insert the create's child: %v", err)
 			}
 		}
-		closeParent := patchOf(parent, map[string]any{"status": "done"})
+		closeParent := apitest.PatchOf(parent, map[string]any{"status": "done"})
 		requireRuleRefusal(t, closeParent.String(), race(t, rig, first, closeParent, createFirst), []ruleHolder{
 			{child, "Child filed before the close", "triage", "child", child + " (triage) is a child of " + parent + " and is not done"},
 		})
@@ -535,7 +531,9 @@ var ruleStatusWriters = []struct {
 	name  string
 	write func(key, status string) apitest.RuleWrite
 }{
-	{"the PATCH", func(key, status string) apitest.RuleWrite { return patchOf(key, map[string]any{"status": status}) }},
+	{"the PATCH", func(key, status string) apitest.RuleWrite {
+		return apitest.PatchOf(key, map[string]any{"status": status})
+	}},
 	{"the status-change route with no option", func(key, status string) apitest.RuleWrite {
 		return apitest.StatusChangeOf(key, map[string]any{"status": status})
 	}},
@@ -682,8 +680,8 @@ func TestAWriteUnderAHeldParentIsTaken(t *testing.T) {
 		t.Fatalf("hold %s: %v", parent, err)
 	}
 	for _, write := range []apitest.RuleWrite{
-		patchOf(running, map[string]any{"status": "testing"}),
-		patchOf(waiting, map[string]any{"status": "todo"}),
+		apitest.PatchOf(running, map[string]any{"status": "testing"}),
+		apitest.PatchOf(waiting, map[string]any{"status": "todo"}),
 		apitest.StatusChangeOf(second, map[string]any{"status": "in_progress"}),
 	} {
 		if response := rig.Send(t, write); response.Code != http.StatusOK {

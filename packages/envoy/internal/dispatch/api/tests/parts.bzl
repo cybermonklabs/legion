@@ -238,9 +238,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
-    # Package routes' tests that render the OpenAPI documents themselves: most of the time of its
-    # tests that use no database, which cannot all run inside 60 s beside the other tests of a CI run.
+    # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
+    # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
+    # run.
     "openapi_documents_test": _part(["openapi_documents"], **_NO_DATABASE),
+    "openapi_invocations_test": _part(["openapi_invocations"], **_NO_DATABASE),
     "personal_tokens_test": _part(
         ["personal_tokens"],
         check = _SKIPS_CHECK,
