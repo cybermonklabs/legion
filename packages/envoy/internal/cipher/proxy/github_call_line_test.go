@@ -60,6 +60,29 @@ func TestCallLineNamesCallerAccountRouteAndRateHeaders(t *testing.T) {
 	}
 }
 
+func TestRESTCommitCallLineNamesTheTemplate(t *testing.T) {
+	for _, row := range []struct {
+		name, head, route string
+	}{
+		{"SHA-1", strings.Repeat("a", 40), "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{"SHA-256", strings.Repeat("a", 64), "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{"malformed neighbor", strings.Repeat("a", 63), "/repos/{owner}/{repo}/commits/" + strings.Repeat("a", 63) + "/check-runs"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
+			r.answerWith(conditionalAnswer(http.StatusOK, http.Header{}, `{}`))
+			path := "/repos/acme/a/commits/" + row.head + "/check-runs"
+			answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+path, "Authorization", "Bearer "+workerPlaceholder)
+			if answer.StatusCode != http.StatusOK {
+				t.Fatalf("the call answered %d %q; want 200", answer.StatusCode, body)
+			}
+			if got := r.logs.callsAtLeast(t, 1)[0].fields["route"]; got != row.route {
+				t.Errorf("the call line's route = %#v; want %q", got, row.route)
+			}
+		})
+	}
+}
+
 // TestOldUserStillWorks: a client using the default agent-secrets user or any other
 // unattributed user is carried as before. Its call line omits the session, machine and
 // invocation. The route still templates the run number and omits the query, and GitHub's
@@ -429,17 +452,20 @@ func TestAGitTransport429NamesItsOwnClass(t *testing.T) {
 		}
 		return false
 	})
-	for i, want := range []int{http.StatusTooManyRequests, http.StatusOK} {
+	for index, want := range []int{http.StatusTooManyRequests, http.StatusOK} {
 		answer, body := r.get(r.client(workerPlaceholder), "https://"+gitHost+"/zed/widget.git/info/refs", "Authorization", gitBasic(workerPlaceholder))
 		if answer.StatusCode != want {
-			t.Fatalf("call %d answered %d %q; want %d", i+1, answer.StatusCode, body, want)
+			t.Fatalf("call %d answered %d %q; want %d", index+1, answer.StatusCode, body, want)
 		}
-	}
-	lines := r.logs.callsAtLeast(t, 2)
-	if got := lines[0].fields["class"]; lines[0].fields["upstream_status"] != int64(http.StatusTooManyRequests) || got != "git_transport" {
-		t.Errorf("the refused git call's line names upstream_status %#v and class %#v; want 429 and git_transport (line %v)", lines[0].fields["upstream_status"], got, lines[0].fields)
-	}
-	if got, named := lines[1].fields["class"]; named {
-		t.Errorf("the answered git call's line names class %#v; want none (line %v)", got, lines[1].fields)
+		fields := r.logs.callsAtLeast(t, index+1)[index].fields
+		if got := fields["upstream_status"]; got != int64(want) {
+			t.Errorf("call %d logged upstream_status %#v; want %d (line %v)", index+1, got, want, fields)
+		}
+		if want == http.StatusTooManyRequests && fields["class"] != "git_transport" {
+			t.Errorf("the refused git call's line names class %#v; want git_transport (line %v)", fields["class"], fields)
+		}
+		if got, named := fields["class"]; want == http.StatusOK && named {
+			t.Errorf("the answered git call's line names class %#v; want none (line %v)", got, fields)
+		}
 	}
 }

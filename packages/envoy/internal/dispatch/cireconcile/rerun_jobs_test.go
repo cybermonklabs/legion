@@ -10,7 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -235,7 +235,7 @@ func (h *harness) rerunHarnessSettled(verify bool, attempt rerunAttempt) *nats.S
 	return settlements
 }
 
-func (h *harness) rerunSettlement(settlements *nats.Subscription, within time.Duration) (cistore.Summary, time.Duration, bool) {
+func (h *harness) rerunSettlement(settlements *nats.Subscription, within time.Duration) (cirecord.Summary, time.Duration, bool) {
 	h.t.Helper()
 	began, step := h.ciClock.Now(), max(listenerTick, within/120)
 	for h.ciClock.Now().Before(began.Add(within)) {
@@ -249,7 +249,7 @@ func (h *harness) rerunSettlement(settlements *nats.Subscription, within time.Du
 			h.ciClock.Advance(step)
 		}
 	}
-	return cistore.Summary{}, within, false
+	return cirecord.Summary{}, within, false
 }
 
 func (h *harness) wantRerunSettled(settlements *nats.Subscription, within time.Duration, passed, failed, skipped int) {

@@ -19,7 +19,6 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { codexRow } from "../src/codex/codex-agent-stream"
 import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexInboxItem,
@@ -29,6 +28,7 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { codexRow } from "../src/codex/codex-rows"
 import {
   type CodexTranscriptEvent,
   findTranscript,
@@ -75,6 +75,7 @@ describe("transcriptReader", () => {
       "settings",
       "user",
       "tool-call",
+      "tool-item",
       "event",
       "tool-result",
       "assistant",
@@ -94,6 +95,14 @@ describe("transcriptReader", () => {
       id: "fc_20",
       kind: "tool-call",
       name: "exec_command",
+    })
+    expect(events.find((event) => event.kind === "tool-item")).toEqual({
+      at: Date.parse("2026-11-13T23:59:18.724Z"),
+      callId: "call_20",
+      endedAt: 1_794_614_358_724,
+      exitCode: 0,
+      kind: "tool-item",
+      startedAt: 1_794_614_358_724,
     })
     const result = events.find((event) => event.kind === "tool-result")
     expect(result).toMatchObject({ callId: "call_20", kind: "tool-result" })

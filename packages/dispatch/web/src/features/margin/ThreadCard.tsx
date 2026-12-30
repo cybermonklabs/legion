@@ -2,7 +2,7 @@ import { Button } from "@legion/design/ui";
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import type { Actor, Suggestion } from "../../api/types";
+import type { Actor } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -18,10 +18,6 @@ import {
   quoteBodyText,
   selectedCardBg,
   selectedCardBorder,
-  suggestionAddedBg,
-  suggestionAddedText,
-  suggestionRemovedBg,
-  suggestionRemovedText,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
@@ -42,20 +38,20 @@ import type { SaveCommentEdit } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostBody, PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { ReferenceHostIs } from "../refs/reference-host";
 import { issueArtifactItemPath, itemRoute, type PagedReferenceRoute } from "../refs/routes";
-import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { sameDisplayTree } from "../refs/tree-fragment";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useMargin } from "./margin-context";
+import { SuggestionDiff } from "./SuggestionDiff";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   composerOwner,
@@ -66,51 +62,6 @@ import {
 } from "./useMarginItems";
 
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
-
-function SuggestionDiff({
-  clamp,
-  firstText = false,
-  quote,
-  suggestion,
-}: {
-  clamp: boolean;
-  firstText?: boolean;
-  quote: string | undefined;
-  suggestion: Suggestion;
-}): ReactNode {
-  const clampClass = clamp ? "line-clamp-2" : "";
-  const { elementtiming } = useTurnFirstScreen();
-  const mark = firstText ? elementtiming : undefined;
-  const quoteMark = mark !== undefined && quote?.trim() ? mark : undefined;
-  return (
-    <ReferenceHostIs host="diff">
-      {quote === undefined ? null : (
-        <del
-          className={`block rounded px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
-          {...{ elementtiming: quoteMark }}
-        >
-          <MarkdownBody
-            markdown={quote}
-            surface="margin-suggestion-diff"
-            taskComments={EMPTY_CUT}
-            variant="inline"
-          />
-        </del>
-      )}
-      <ins
-        className={`block rounded px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
-        {...{ elementtiming: quoteMark === undefined ? mark : undefined }}
-      >
-        <MarkdownBody
-          taskComments={WHOLE_TEXT}
-          markdown={suggestion.replace_with}
-          surface="margin-suggestion-diff"
-          variant="inline"
-        />
-      </ins>
-    </ReferenceHostIs>
-  );
-}
 
 const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
 
@@ -416,7 +367,7 @@ export function ThreadCard({
     tree: ThreadComment["body_tree"];
   }>();
   const proseIsWordless =
-    wordlessProse?.body === root.body && wordlessProse.tree === root.body_tree;
+    wordlessProse?.body === root.body && sameDisplayTree(wordlessProse.tree, root.body_tree);
   const onTextPaint = (hasWords: boolean) => {
     if (hasWords) {
       if (wordlessProse !== undefined) setWordlessProse(undefined);
@@ -706,11 +657,12 @@ export function ThreadCard({
             {isClosed ? null : (
               <div className="mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
                 {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
-                  <Button onClick={() => onAction(root.id, "reopen")} variant="link">
+                  <Button key="reopen" onClick={() => onAction(root.id, "reopen")} variant="link">
                     Reopen
                   </Button>
                 ) : !thread.resolved ? (
                   <Button
+                    key="resolve"
                     onClick={(event) => {
                       armHeldClick(event);
                       onAction(root.id, "resolve");
@@ -811,6 +763,9 @@ export function ThreadCard({
                 focusBlock(thread.anchor.block_id);
               }
               onToggle();
+            }}
+            onKeyDown={(event) => {
+              if (event.repeat && event.key === "Enter") event.preventDefault();
             }}
             ref={expandButton}
             type="button"

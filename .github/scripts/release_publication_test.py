@@ -443,12 +443,12 @@ class ReleasePublicationWiringTest(unittest.TestCase):
         reads = producer_reads(documents, action)
         counts = Counter(key.split(":", 1)[0] for key, _ in reads)
         pairs = Counter(key.split(":", 1)[0] for key, _ in set(reads))
-        self.assertEqual(counts, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (43, 48, 50, 41, 12, 7), strict=True)))
-        self.assertEqual(pairs, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (19, 32, 11, 13, 5, 4), strict=True)))
+        self.assertEqual(counts, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (43, 48, 50, 50, 12, 7), strict=True)))
+        self.assertEqual(pairs, dict(zip((*WORKFLOW_NAMES, NOTICE_ACTION), (19, 32, 11, 15, 5, 4), strict=True)))
         expected = {}
         for key, output in reads:
             expected.setdefault(key, set()).add(output)
-        self.assertEqual(len(expected), 47)
+        self.assertEqual(len(expected), 48)
         self.assertEqual(check_census(documents, action), expected)
 
     def test_census_requires_a_record_for_each_writer_and_a_read_for_each_record(self):
@@ -501,7 +501,7 @@ class ReleasePublicationWiringTest(unittest.TestCase):
                             self.assertIn(writer, reads)
                             writers.add(writer)
                             counts[kind] += 1
-        self.assertEqual(counts, {"needs": 77, "builds": 72})
+        self.assertEqual(counts, {"needs": 80, "builds": 72})
         self.assertEqual(len(writers), 26)
         self.assertEqual(len({key for key, _ in writers}), 15)
 
@@ -512,13 +512,14 @@ class ReleasePublicationWiringTest(unittest.TestCase):
         self.assertEqual(set(artifact_walk(documents, visited)), set(SITES))
         visit_ids = {id(item) for item in visited}
         checked = {key for key, site in sites.items() if id(site.step) in visit_ids}
-        self.assertEqual(len(checked), 77)
-        self.assertEqual(sum(id(job) in visit_ids for doc in documents.values() for job in doc["jobs"].values()), 27)
-        self.assertEqual(len(checked & producers.keys()), 21)
+        self.assertEqual(len(checked), 83)
+        self.assertEqual(sum(id(job) in visit_ids for doc in documents.values() for job in doc["jobs"].values()), 28)
+        self.assertEqual(len(checked & producers.keys()), 22)
         self.assertEqual(checked - producers.keys(), boundaries)
         self.assertEqual(Counter(key.rsplit(":", 1)[0] for key in boundaries), {
             f"{PLANNING}:plan_releases": 7, f"{WORKER}:publish": 27, f"{WORKER}:publish_worker": 13,
-            f"{LISTENER}:publish": 6, f"{INFRA}:publish": 3,
+            f"{LISTENER}:publish": 6, f"{LISTENER}:publish_indexes": 3, f"{INFRA}:publish": 3,
+            "release.yaml:merge_proofs_docker": 2,
         })
         check_boundary_census(documents, visited)
 
@@ -582,25 +583,25 @@ class ReleasePublicationWiringTest(unittest.TestCase):
 
     def test_each_applicable_producer_mutation_is_refused(self):
         self.assert_contract_mutations(
-            boundary=False, pair_count=1308,
+            boundary=False, pair_count=1347,
             missing=(f"{LISTENER}:publish_indexes:listener", "leading_nbsp"),
             unexpected=("release.yaml:image_source:source", "uses_ref_changed"),
             default_counts={
-                ("workflow_defaults_shell_added", "effective_shell"): 38,
+                ("workflow_defaults_shell_added", "effective_shell"): 39,
                 ("workflow_defaults_shell_added", "workflow_defaults"): 6,
-                ("workflow_defaults_working_directory_added", "effective_working_directory"): 29,
+                ("workflow_defaults_working_directory_added", "effective_working_directory"): 30,
                 ("workflow_defaults_working_directory_added", "workflow_defaults"): 15,
             },
         )
 
     def test_each_applicable_publication_boundary_mutation_is_refused(self):
         self.assert_contract_mutations(
-            boundary=True, pair_count=1157,
+            boundary=True, pair_count=1268,
             missing=(f"{LISTENER}:publish:listener_release", "shell_bash_c_true"),
             unexpected=(f"{LISTENER}:publish:listener_release", "uses_ref_changed"),
             default_counts={
-                ("workflow_defaults_shell_added", "effective_shell"): 56,
-                ("workflow_defaults_working_directory_added", "effective_working_directory"): 56,
+                ("workflow_defaults_shell_added", "effective_shell"): 61,
+                ("workflow_defaults_working_directory_added", "effective_working_directory"): 61,
             },
         )
 

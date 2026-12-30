@@ -182,8 +182,8 @@ that reads the variable then takes the replies to its outbox's sends under Dispa
 prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's grant reaches. Before you turn it on,
 let the hub grant that prefix: the brokers behind `natsAudience`, or the program that renders the
 hub's static user for `dispatchMachineId`, must run a release whose `natsgrant.Dispatch` holds it.
-Without the grant, the hub refuses the subscription, no new Dispatch pod becomes ready, and the
-outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
+Without the grant, the hub refuses the subscription, no new Dispatch pod that runs `worker`, as each
+does without `roles`, becomes ready, and its outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
 under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
 Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
 runs no Dispatch.
@@ -329,10 +329,11 @@ An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `conversationFrameOrigins`, unset by default, lists the sites that may frame an issue's conversation page (`/issues/<key>/conversation`), such as a dashboard that shows that page in a panel.
 It renders `DISPATCH_CONVERSATION_FRAME_ORIGINS` on the app's container, the entries comma-joined in the order given with one trailing slash trimmed, in every mode that runs the app, right after `DISPATCH_TRUSTED_PROXY_RANGES`, or after the last of Dispatch's address settings where no range renders.
-That page then answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, and every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the input holds (the `DISPATCH_CONVERSATION_FRAME_ORIGINS` row of `packages/envoy/cmd/dispatch/settings_server.go`).
+That page's `Content-Security-Policy` then holds `frame-ancestors` with these origins alone, and it sends no `X-Frame-Options`, and every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the input holds (the `DISPATCH_CONVERSATION_FRAME_ORIGINS` row of `packages/envoy/cmd/dispatch/settings_server.go`).
 Each entry is an `https` origin written as a browser writes it, on a host of none of Dispatch's own addresses (the canonical address, the front door's name, `servedOrigins` and `formerOrigins`, compared by name at any port), as Dispatch refuses to start on any other.
 Each refusal names `conversationFrameOrigins` and the entry's index, and `clusterOnly` refuses the input.
-Unset, it renders nothing, and the conversation page carries no frame protection, as before the input existed.
+Unset, it renders nothing, and the conversation page refuses every frame, as every other page does.
+An `envoyImage` whose `envoy-dispatch` predates the enforced policy leaves that page open to every frame then.
 An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, and sends no frame protection on any page.
 
 `loadBalancerSourceRanges` and `networkEndpointGroupName`, unset by default, describe the entrance that serves `publicOrigin` without the tailnet group, and each needs `publicOrigin`.
@@ -482,7 +483,7 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (139), among them a shared pool of 51 (`store.sharedPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (47), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (144), among them a shared pool of 51 (`store.sharedPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (52), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
 The delivery hub and event stream relay open their listeners only while subscribed.
 The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
@@ -540,6 +541,8 @@ lowercase letter, then lowercase letters, digits and underscores, at most 63 cha
 component registers neither on that instance: the program that owns the instance makes the
 database and the login, and these two inputs name them. Changing either on a running stack points
 Dispatch at that other database or login on its next roll, and deletes nothing.
+`databaseUser` cannot be `dispatch_app`, `dispatch_row_limited` or `dispatch_reader`: Dispatch's
+migrations use these roles, and the login that owns the tables is none of them.
 
 Without `existingDatabaseInstance` the component refuses both inputs, set at all, the name
 `dispatch` included. Its own instance holds Dispatch's tables in the database `dispatch`, owned by
@@ -562,6 +565,48 @@ with, gives it back as it was given. Once it resolves, the component refuses a b
 that holds an nkey seed,
 naming the input and never echoing the value. `clusterOnly` refuses all three inputs by name.
 
+### Database roles on an instance of your own
+
+A Dispatch release that holds the migration `20261225163000_request_roles` needs the roles `dispatch_app` and `dispatch_row_limited`.
+When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a database administrator must provision `dispatch_app`, `dispatch_row_limited` and the read role `dispatch_reader`, and grant `SET` membership in `dispatch_app`, before the migration Job or first server startup (connected to `databaseName` with psql variable `dispatch_service` set to `databaseUser`):
+
+```sql
+BEGIN;
+SET LOCAL search_path = pg_catalog, pg_temp;
+SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS %s', role_name, inheritance)
+FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_row_limited', 'INHERIT'), ('dispatch_reader', 'INHERIT')) AS roles (role_name, inheritance)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) \gexec
+SELECT format('GRANT dispatch_app TO %I WITH SET TRUE, INHERIT FALSE', :'dispatch_service') \gexec
+COMMIT;
+```
+
+Keep the `SET LOCAL` line: without it, a function `format` that another login made in the schema `public` would choose the statements that the administrator runs.
+
+Before running that SQL on a server that already has `dispatch_app` or `dispatch_row_limited`, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: row security does not hold a role with any of those, and the migrations do not check for them.
+
+**More than one Dispatch database on an instance.** `dispatch_app` belongs to the whole instance, and each Dispatch database grants it that database's tables.
+PostgreSQL lets every login connect to every database until `PUBLIC` loses `CONNECT`.
+So the login of one Dispatch could connect to another's database, take `dispatch_app` there and read and write its rows.
+Before a second Dispatch database on an instance holds these roles, let only its own logins connect to each of them, the read login and the export login included:
+
+```sql
+REVOKE CONNECT, TEMPORARY ON DATABASE <database> FROM PUBLIC;
+GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export login>;
+```
+
+`REVOKE` stops new connections only.
+So end the ones that any other login already holds to each of these databases (`pg_stat_activity` lists them, `pg_terminate_backend` ends one) before a second database holds these roles.
+
+**A dump by a login that does not own the tables.** From the release that holds the migration `20261225194950_issue_row_security` on, the table `issues` has row security, whose policies admit every row to such a login.
+`pg_dump` switches row security off by default and then fails on that table with `query would be affected by row-level security policy for table "issues"`.
+Pass `--enable-row-security`, and the dump holds every row.
+A dump by the tables' owner needs no option.
+
+On AWS, the administrator bootstrap creates `dispatch_app` and `dispatch_row_limited` where they are missing and lets `databaseUser` take `dispatch_app`.
+Apply the component version that makes these roles before moving `image` to a Dispatch release that needs them.
+The bootstrap refuses a pre-existing `dispatch_app` that holds, or can switch into, `SUPERUSER`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, rather than altering that role.
+It grants `dispatch_app` with `SET TRUE, INHERIT FALSE` where the login cannot switch into it yet; a membership that already allows the switch stays as it is.
+
 ### Replicas and graceful shutdown
 
 Without `roles`, `replicas` sets the app's pod count (1 by default).
@@ -573,9 +618,22 @@ runs two by default, since with one pod every node drain,
 upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
 Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
 `docs/site/src/content/docs/dispatch/server/processes.md` (below). Raise `listenerReplicas` above 1 only on an envoy
-image whose listener holds a delivery lease: there a standby pod is ready and serves `/v1` and the
-webhooks while only the lease holder delivers, a stopping holder hands the lease over in about a
-second, and a killed holder's lease is taken over in about six.
+image whose listener does all of this:
+
+- It holds a delivery lease. A standby pod is then ready and serves `/v1` and the webhooks while
+  only the lease holder delivers, a stopping holder hands the lease over in about a second, and a
+  killed holder's lease is taken over in about six.
+- Its session relays and its consumer deletes end with the pod's delivery term
+  (cybermonklabs/legion#6206).
+- Its relay restart keeps the session's consumer (cybermonklabs/legion#14818), and a restart that
+  still deletes the consumer stores the session's floor first.
+- After a take-over from a lost node, an idle session gets its next message in time and in order: the
+  lost pod's pull request takes none (`packages/envoy/cmd/listener/README.md`, "Hard stop"). No build
+  does this yet.
+
+This repository's listener does the first alone, so keep one replica per machine id. A pod that
+stops while it restarts a relay can leave that session without messages until its next registration
+(`packages/envoy/cmd/listener/README.md`, "Two builds of the listener").
 
 `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (The pods).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
@@ -623,7 +681,7 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 973 in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
+This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 1008 in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 51 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 61, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
@@ -634,8 +692,8 @@ Reserve the sender even when a run sends no room notification.
 The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 61, within the same 74 bound.
 The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
 For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 74 }`; keep the same bound when using `--dry-run`.
-`keyword-versions-restore` can open only the shared pool, the lanes and the migration-phase connections, so declare it with `connections: 61`.
-It starts no document service or permanent listener.
+`keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 61`.
+Neither starts a document service or a permanent listener.
 `lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 59`, though each holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
@@ -645,10 +703,10 @@ A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` a
 
 ```yaml
 connectionBudget:
-  maxConnections: 880
+  maxConnections: 900
   otherDatabases: 165
   roles:
-    server: 695 # 5 × dispatchConnectionsPerPod
+    server: 720 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
@@ -680,21 +738,34 @@ have them dial themselves. Point it at the hub's own Service, such as
 `natsInCluster`: with no proxy the pods resolve the URL with their cluster's own DNS, which answers
 no tailnet name unless the cluster forwards it to Tailscale's. The hub must also admit the
 namespace the pods run in to its client port before that apply (for `gcp:ClusteredNatsHub`, list
-it in `clientNamespaces`): otherwise `envoy-listener` exits on its failed first connect and its
-rollout stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
+it in `clientNamespaces`): otherwise `envoy-listener` stays up and retries without becoming ready,
+while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
 path renders exactly as it always did, for a deployment whose NATS hub is outside this cluster.
 
 `natsReplicas` renders `ENVOY_NATS_REPLICAS` on both the app's `envoy-dispatch` and the listener's `envoy-listener`.
 It is the number of copies JetStream keeps of the listener's streams and buckets and of Dispatch's webhook redelivery bucket.
 It is not `replicas`, the app Deployment's pod count: more than one copy needs a clustered NATS hub.
 Set no more copies than the hub has servers (`gcp:ClusteredNatsHub` runs three).
-JetStream refuses a stream with more copies than that, so `envoy-listener` exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
+JetStream refuses a stream with more copies than that, so the listener stays up, not ready, and retries rather than keeping fewer, naming `ENVOY_NATS_REPLICAS=<n>` in each log line.
 
 `streamMaxBytes` renders `ENVOY_STREAM_MAX_BYTES` on the dispatch-listener alone because Dispatch's server no longer owns the notification stream.
 The listener never lowers a deployed limit, so listeners with different limits leave the largest.
 Before registering any resources, the component refuses `natsReplicas` outside 1 to 5 and `streamMaxBytes` below 1.
 An unset input renders no environment variable: the replica count defaults to one copy, and the listener sets no byte limit, leaving a deployed stream's limit unchanged.
 Both inputs are independent of `natsInCluster`.
+
+`streamsOperatorMade`, `false` by default, renders `ENVOY_STREAMS_OPERATOR_MADE=1` on the same two containers, for a hub behind the NATS auth service.
+The listener then reads its streams and buckets without creating or raising them, and Dispatch opens its webhook redelivery bucket without creating or raising it.
+Dispatch never creates or changes `ENVOY_NOTIFICATIONS`, with this input on or off.
+Its bounded startup check still refuses a confirmed missing notification stream in either mode; an unavailable connection or read leaves it serving.
+The hub must hold every store that these programs need before you turn the input on.
+Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the auth service runs in that mode.
+The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's.
+The topology Job (`envoy-infra topology apply`) keeps the create and update of each stream in its table, by name, and holds no delete or restore.
+The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
+[The auth service](nats-hub.md#the-auth-service) says how to make a store that the Job does not make.
+Unset or `false` renders no `ENVOY_STREAMS_OPERATOR_MADE` variable.
+The deployment sets the input together with the hub's callout.
 
 Dispatch takes no `notificationsRetention`: the listener beside Dispatch holds no retention durable and leaves the stream's retention to the session listener (`gcp:ClusteredNatsHub`'s `notificationsRetention`).
 
@@ -1178,6 +1249,32 @@ key secret path and Azure IDs can come from other resources. Use a new `azureEmb
 when changing the embedding model, because the vectors identify the deployment, not the model
 ([Search](../../../../docs/site/src/content/docs/dispatch/server/search.md)).
 
+Three more inputs of the Azure embedder's group run a second deployment and a keep-warm.
+Each is unset by default, and each needs `azureEmbedEndpoint`.
+`azureEmbedHedgeDeployment` renders `DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT`: a second deployment
+of the same model and version on the same endpoint, such as `eval-embed-v-4-0`, to which each
+query embedding sends its second call with the same credential. Unset, both calls go to the
+deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names. The answer is compared as that deployment's
+vectors whichever deployment answered, and the embedding queue never calls the second one.
+`azureEmbedKeepWarmInterval` (plain) renders `DISPATCH_EMBED_KEEP_WARM_INTERVAL`, as written: a Go
+duration of at least `1s`, such as `45s`, after which the endpoint's host, with no call from the
+process for that long, gets one short query embedding, or `0` for no keep-warm. The component
+refuses, naming the input, a value Dispatch would refuse at boot (no Go duration, negative, or
+above 0 and below `1s`), one with whitespace at either end, and an empty one.
+The component's floor of `1s` (`dispatchKeepWarmIntervalMin`) is a copy of Dispatch's own (`keepWarmIntervalMin` in `packages/envoy/cmd/dispatch/embedder.go`) that no test compares with it, so a change of one changes both.
+`azureEmbedKeepWarmDeployment` renders `DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT`, the one deployment
+the keep-warm calls: the deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names (`embed-v-4-0` when
+`azureEmbedDeployment` is unset), which is also what unset means, or
+`azureEmbedHedgeDeployment`'s. Dispatch refuses at boot a value that names neither, and checks but
+does not use one while the interval is unset or `0`; the component does not check it, since both
+deployments may be unknown until they resolve. The two deployments are Pulumi inputs and may be
+another resource's outputs. Each of the three renders on the app's `envoy-dispatch` container only
+when set, so with all three unset the keep-warm is off, both calls of a query embedding go to one
+deployment, and the app's pod renders as it did before the three existed. Turning the keep-warm or
+the second deployment on or off is one change of the inputs a stack gives the component, which
+rolls the app's pods as any change of their environment does, and a stack's program passes the
+component only the inputs it reads.
+
 For a Dispatch image that supports the older answerer, set one form: Azure's `azureChatEndpoint`,
 `azureChatDeployment` and `azureChatTokensPerMinute` with the keyless sign-in (and optional
 `azureChatApiVersion` and `azureChatScope`), or `chatEndpoint`, `chatModel` and `chatTokenSecret`
@@ -1206,6 +1303,23 @@ the two restarts, Dispatch's whole reads of that daemon answer 403. The componen
 that is no Dispatch project key, a key named twice, a `stateUrl` that a Legion daemon setting
 cannot hold (an absolute http(s) URL with a host and no path, user, query or fragment), and an
 entry with no secret. Unset, nothing of it renders, and the intake's reads present no credential.
+
+### Web search
+
+`webSearchKind`, unset by default, names the search service that the command bar's runs search
+the web through, and renders `DISPATCH_WEB_SEARCH_KIND` in the app's `envoy-dispatch` container.
+The component passes the kind as given: a Dispatch build refuses to start with a kind it does not
+hold, and names the kinds it holds. `webSearchEndpoint`, optional, renders
+`DISPATCH_WEB_SEARCH_ENDPOINT`, the service's address where it is not the service's own.
+`webSearchKeySecret`, optional, is the Secret Manager secret's resource path whose value is the
+service's key. The component mounts it through the SecretProviderClass `<hostname>-web-search-key`
+and its CSI volume, read-only at `/var/run/secrets/web-search`, as the file `key` that
+`DISPATCH_WEB_SEARCH_KEY_FILE` names, under the grant `<hostname>-web-search-key-accessor` that the
+app Deployment waits for. Dispatch reads the file at each search. The CSI driver writes the file
+when a pod starts, so a new key version reaches Dispatch when its pods restart. A kind whose
+service needs no key, such as `model`, takes no key secret. The component refuses
+`webSearchEndpoint` or `webSearchKeySecret` without `webSearchKind`, and an empty
+`webSearchKind`. Unset, nothing of it renders, and Dispatch starts with no web search.
 
 ### Input validation
 
@@ -1279,9 +1393,10 @@ a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<ow
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
-without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
-`azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
-empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
+without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither, an
+`azureEmbedKeepWarmInterval` that is empty, no Go duration as written, negative, or above 0 and
+below `1s`, `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience`
+without them or empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:
@@ -1308,8 +1423,9 @@ unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
 `tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `databasePassword`,
-`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedKeySecret`, `azureTenantId`,
-`azureClientId` and `existingDatabaseInstance`; a blank or
+`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedHedgeDeployment`,
+`azureEmbedKeepWarmDeployment`, `azureEmbedKeySecret`, `azureTenantId`, `azureClientId` and
+`existingDatabaseInstance`; a blank or
 whitespace-only `tailnetAuthKey`, `signInClientSecret` or `databasePassword`, none of which can work
 blank (the front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot, and
 no login takes a blank password) — each a
@@ -1350,7 +1466,7 @@ unproven; if it refuses it,
 the first apply stops at the app's readiness wait, and a grant made then lets the next apply
 finish. The component itself grants that
 principal `roles/secretmanager.secretAccessor` on the NATS seed secret, on the Azure key
-secret when `azureEmbedKeySecret` is set, on `chatTokenSecret` when `chatEndpoint` is set, and on each `legionStateTokens` secret, and grants the listener's own account, `<hostname>-listener`, the same role on the NATS seed
+secret when `azureEmbedKeySecret` is set, on `chatTokenSecret` when `chatEndpoint` is set, on `webSearchKeySecret` when it is set, and on each `legionStateTokens` secret, and grants the listener's own account, `<hostname>-listener`, the same role on the NATS seed
 secret alone (`<hostname>-listener-nats-seed-accessor`). It grants each of the two accounts the
 NATS seed a second time by its uid,
 `principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project id>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>`

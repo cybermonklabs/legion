@@ -480,6 +480,17 @@ export function IssueTree({
         ? undefined
         : rowKeyOf(first);
 
+  const opening = useRef<{
+    done: boolean;
+    failed?: boolean;
+    from?: HTMLElement;
+    landing?: { readonly from: Element | null; readonly signal: AbortSignal };
+    lost?: boolean;
+    next?: { readonly frame: number; readonly row: HTMLElement };
+    placed?: string;
+    question?: string;
+    row?: HTMLElement;
+  }>({ done: false });
   const taken = useRef<{ readonly acts: AbortController; readonly key: string } | undefined>(
     undefined
   );
@@ -489,7 +500,13 @@ export function IssueTree({
   >(undefined);
   const targetId = target?.id;
   const following = useFollowing();
+  const takenFor = useRef(following);
   useEffect(() => {
+    if (takenFor.current !== following) {
+      takenFor.current = following;
+      taken.current?.acts.abort();
+      taken.current = undefined;
+    }
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
     const loose = focusIsLoose(body.current);
@@ -522,8 +539,8 @@ export function IssueTree({
     };
   }, [
     addressActs,
-    arrival,
     focusReveal,
+    following,
     landingKey,
     landingReport,
     reportHere,
@@ -533,17 +550,6 @@ export function IssueTree({
     targetId,
   ]);
 
-  const opening = useRef<{
-    done: boolean;
-    failed?: boolean;
-    from?: HTMLElement;
-    landing?: { readonly from: Element | null; readonly signal: AbortSignal };
-    lost?: boolean;
-    next?: { readonly frame: number; readonly row: HTMLElement };
-    placed?: string;
-    question?: string;
-    row?: HTMLElement;
-  }>({ done: false });
   const arrivedFor = useRef(following);
   const pageShown = useRef(false);
   const drawnAgain = useRef<AbortController | undefined>(undefined);
@@ -551,6 +557,7 @@ export function IssueTree({
   const arrive = useCallback((from: HTMLElement | undefined) => {
     const held = opening.current;
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+    if (held.landing?.signal.aborted === false) onScreenHold.current?.abort();
     opening.current = from === undefined ? { done: false } : { done: false, from };
     taken.current?.acts.abort();
     taken.current = undefined;
@@ -580,22 +587,29 @@ export function IssueTree({
       drawnAgain.current = undefined;
       if (again === undefined || again.signal.aborted) return;
       again.abort();
+      if (!focusIsLoose(body.current)) {
+        addressActs?.current?.abort();
+        return;
+      }
       arrive(main);
     }, listening.signal);
     document.addEventListener(
       "focusout",
       (event) => {
         const held = opening.current;
-        if (held.done || held.from === undefined || event.target !== held.from) return;
+        if (held.from === undefined || event.target !== held.from) return;
         if (event.relatedTarget !== null || document.activeElement === held.from) return;
+        held.from = undefined;
         held.done = true;
         if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
         held.next = undefined;
+        addressActs?.current?.abort();
       },
       { capture: true, signal: listening.signal }
     );
     return () => listening.abort();
-  }, [arrive]);
+  }, [addressActs, arrive]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts a watch of the reader's acts of its own, and the watch reads nothing of it
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
@@ -604,6 +618,7 @@ export function IssueTree({
     });
     return () => settle.abort();
   }, [arrival]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts the opening again from the state it put in `opening`, which the effect reads from its ref
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;

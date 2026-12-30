@@ -31,6 +31,7 @@ import {
   watchRequest,
 } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
+import { rowWithoutToolFields } from "./codex-tool-fields"
 
 const FIXTURES = join(import.meta.dir, "fixtures")
 const temp = temporaryDirectories("live-view-work-")
@@ -318,6 +319,146 @@ test("a restarted Claude Code host lets go an end whose notice the old process n
     )
     expect(shown(workFrames(live.nats, SESSION)).subagents).toEqual([])
   } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+const WOKEN_AGENT = "af439b32268b713ea"
+const WOKEN = "claude/work-2.1.311-child-woken.jsonl"
+const WOKEN_OWN = `claude/work-2.1.311-child-woken/subagents/agent-${WOKEN_AGENT}.jsonl`
+
+async function wokenConfig(mainBefore: string, ownBefore: string) {
+  const second = fixture(WOKEN).findIndex((line) => line.includes(`"${mainBefore}"`))
+  const woke = fixture(WOKEN_OWN).findIndex((line) => line.includes(`"${ownBefore}"`))
+  const configDir = await claudeConfig(claudeRows((_line, index) => index < second, WOKEN))
+  const children = join(configDir, "projects", "-workspace", SESSION, "subagents")
+  await mkdir(children, { recursive: true })
+  const own = join(children, `agent-${WOKEN_AGENT}.jsonl`)
+  await writeFile(
+    own,
+    claudeRows((_line, index) => index < woke, WOKEN_OWN),
+  )
+  return { configDir, own, second, woke }
+}
+
+function kidStates(nats: FakeNats): string[] {
+  const seen: string[] = []
+  for (const frame of workFrames(nats, SESSION)) {
+    if (frame.kind !== "subagents") continue
+    const state = frame.subagents.find(({ title }) => title === "Kid")?.state ?? ""
+    if (state !== seen.at(-1)) seen.push(state)
+  }
+  return seen
+}
+
+test("a Claude Code host shows a subagent that its own background command wakes as running until its next notice", async () => {
+  const { configDir, own, second, woke } = await wokenConfig(
+    "2026-12-29T05:29:16.146Z",
+    "2026-12-29T05:29:14.090Z",
+  )
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-29T05:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the first end", () => kidStates(live.nats).at(-1) === "completed")
+    await appendFile(
+      own,
+      claudeRows((_line, index) => index >= woke, WOKEN_OWN),
+    )
+    await until("the wake", () => kidStates(live.nats).at(-1) === "running")
+    await appendFile(
+      join(configDir, "projects", "-workspace", `${SESSION}.jsonl`),
+      claudeRows((_line, index) => index >= second, WOKEN),
+    )
+    await until("the row leaving at the next prompt", () => kidStates(live.nats).length === 5)
+    expect(kidStates(live.nats)).toEqual(["", "completed", "running", "completed", ""])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code host that starts after a subagent woke sends its list once, after it read the subagent's own transcript", async () => {
+  const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:16.139Z")
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-29T05:40:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the read", () => kidStates(live.nats).length === 2)
+    expect(kidStates(live.nats)).toEqual(["", "incomplete"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code host stops each subagent follower when it follows another session or stops", async () => {
+  const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:14.090Z")
+  const opened: string[] = []
+  const stopped: string[] = []
+  const live = running(undefined, SESSION, {
+    followChild: ({ path }) => {
+      opened.push(path)
+      return { stop: () => void stopped.push(path) }
+    },
+    now: () => Date.parse("2026-12-29T05:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const path = join(
+    configDir,
+    "projects",
+    "-workspace",
+    SESSION,
+    "subagents",
+    `agent-${WOKEN_AGENT}.jsonl`,
+  )
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the follower of the listed subagent", () => opened.length === 1)
+    expect(opened).toEqual([path])
+    expect(stopped).toEqual([])
+    live.mod.moveSession(CLEARED)
+    await until("the follower's stop on the move", () => stopped.length === 1)
+    live.mod.moveSession(SESSION)
+    await until("the follower after the move back", () => opened.length === 2)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+  expect(stopped).toEqual([path, path])
+})
+
+test("a Claude Code host that moves to another session while a subagent's first read is pending sends only the empty list", async () => {
+  const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:16.139Z")
+  const releases: (() => void)[] = []
+  const live = running(undefined, SESSION, {
+    followChild: ({ hold }) => {
+      const release = hold()
+      releases.push(release)
+      return { stop: release }
+    },
+    followsSessionId: false,
+    now: () => Date.parse("2026-12-29T05:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the pending first read of the listed subagent", () => releases.length === 1)
+    await new Promise(setImmediate)
+    live.mod.moveSession(CLEARED)
+    const lists = live
+      .frames(SESSION)
+      .flatMap((frame) =>
+        frame.kind === "subagents" ? [frame.subagents.map(({ state }) => state)] : [],
+      )
+    expect(lists.flat()).toEqual([])
+  } finally {
+    for (const release of releases) release()
     live.runner.stop()
     live.mod.close()
   }
@@ -611,14 +752,22 @@ async function codexRows(lines: readonly string[]): Promise<{ live: unknown[]; p
   }
 }
 
-test("a Codex rollout's subagent records draw no row, live or in a page", async () => {
+test("a Codex rollout's subagent records draw no row, live or in a page, and only end the call they name", async () => {
   const lines = fixture("codex/work-0.174.0-collaboration.jsonl")
   const record = /"type":"(CollabAgentToolCall|SubAgentActivity)"/
   expect(lines.filter((line) => record.test(line))).toHaveLength(3)
   const withRecords = await codexRows(lines)
   const withoutRecords = await codexRows(lines.filter((line) => !record.test(line)))
-  expect(withRecords.live).toEqual(withoutRecords.live)
-  expect(withRecords.paged).toEqual(withRecords.live)
+  expect(withRecords.live.map(rowWithoutToolFields)).toEqual(
+    withoutRecords.live.map(rowWithoutToolFields),
+  )
+  expect(withRecords.paged.map(rowWithoutToolFields)).toEqual(
+    withRecords.live.map(rowWithoutToolFields),
+  )
+  const ended = (rows: readonly unknown[]): unknown =>
+    rows.find((row) => (row as { toolCallId?: unknown }).toolCallId === "wait_1")
+  expect(ended(withRecords.live)).toMatchObject({ endedAt: 1_798_493_189_488 })
+  expect(ended(withoutRecords.live)).not.toHaveProperty("endedAt", 1_798_493_189_488)
 })
 
 test("a subagent record among a turn's opening rows changes no row", async () => {
@@ -1662,6 +1811,69 @@ test("a Codex attach during an old held read clears published work and ignores t
     expect(nats.published).toHaveLength(beforeRelease)
   } finally {
     release.resolve()
+    opens.mockRestore()
+    follower.stop()
+    stream.stop()
+    await nats.close()
+  }
+})
+
+test("a late first read of an earlier Codex rollout does not send the next rollout's lists before its listed children's first reads", async () => {
+  const CHILD = "01a2befc-4974-7a41-bbf3-7a2b0c74e4f5"
+  const main = fixture("codex/work-0.174.0-followup.jsonl")
+  const first = await codexRollout(fixture("codex/work-0.174.0-collaboration.jsonl"))
+  const second = await codexRollout(main.slice(0, 28), new Map([[CHILD, []]]))
+  const gates = new Map([
+    [first.path, Promise.withResolvers<void>()],
+    [second.path, Promise.withResolvers<void>()],
+  ])
+  const firstClosed = Promise.withResolvers<void>()
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const file = await realOpen(...args)
+    const gate = typeof args[0] === "string" ? gates.get(args[0]) : undefined
+    if (gate === undefined || args[1] !== "r") return file
+    const read = file.read.bind(file)
+    const close = file.close.bind(file)
+    file.read = (async (...readArgs: unknown[]) => {
+      await gate.promise
+      return Reflect.apply(read, file, readArgs)
+    }) as typeof file.read
+    file.close = async () => {
+      await close()
+      if (args[0] === first.path) firstClosed.resolve()
+    }
+    return file
+  })
+  const childReads: (() => void)[] = []
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    followChild: (_id, options) => {
+      const release = options.hold()
+      childReads.push(release)
+      return { stop: release }
+    },
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+    transcriptSources: () => RECORDED_SOURCES,
+  })
+  const watched = await watchedCodex(nats)
+  const rows = (): string[] =>
+    subagentRows(shown(workFrames(nats, CODEX_SESSION, watched)).subagents)
+  let follower = followRollout({ ...first, pollMs: 20, stream, warn: () => {} })
+  try {
+    follower.stop()
+    follower = followRollout({ ...second, pollMs: 20, stream, warn: () => {} })
+    gates.get(first.path)?.resolve()
+    await settled("the earlier rollout's late first read", firstClosed.promise)
+    gates.get(second.path)?.resolve()
+    await follower.read()
+    expect([childReads.length, rows()]).toEqual([1, []])
+    for (const release of childReads) release()
+    expect(rows()).toEqual(["notes_checker completed 23:28:54.835"])
+  } finally {
+    for (const gate of gates.values()) gate.resolve()
     opens.mockRestore()
     follower.stop()
     stream.stop()

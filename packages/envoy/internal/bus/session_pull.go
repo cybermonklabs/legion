@@ -463,6 +463,19 @@ func (p *SessionPull) HeardServer() (time.Duration, bool) {
 
 func (p *SessionPull) Connected() bool { return p.watch.conn.IsConnected() }
 
+// MayLeaveRequest says of a pull that was detached whether the server can still hold its last
+// request, which then takes the consumer's next message until it expires (SessionConsumers.PullExpires):
+// the server did not confirm the end of the inbox subscription, or the connection that carried the
+// request was lost, and the server can hold that connection open longer than the client. nats.go
+// reports a loss beside the connection, so a detach on the connection that replaced it can end first
+// (connWatch.lost): the count of reconnects says so at once.
+func (p *SessionPull) MayLeaveRequest() bool {
+	p.detachMu.Lock()
+	confirmed := p.detachDone && p.detachErr == nil && p.detachReconnects == p.watch.reconnects
+	p.detachMu.Unlock()
+	return !confirmed || p.watch.lost()
+}
+
 func (p *SessionPull) WaitConnected(ctx context.Context) bool {
 	return p.watch.client.ensureConnWithContext(ctx) == nil && p.Connected()
 }

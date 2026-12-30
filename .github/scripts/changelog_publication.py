@@ -181,9 +181,10 @@ def check_callers(release, publishers, when):
          ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "worker_image", "dist_build"],
          "(needs.plan_and_reserve.outputs.worker_any_reserved == 'true' || needs.worker_image.result == 'success')"),
         ("envoy_publish", PUBLISHER_WORKFLOWS[1],
-         ["envoy_image_build", "merge_window_docker", "intake_receiver_docker", "envoy_archive_build"],
+         ["envoy_image_build", "merge_window_docker", "merge_proofs_docker", "intake_receiver_docker", "envoy_archive_build"],
          "needs.envoy_image_build.result == 'success' && needs.merge_window_docker.result == 'success' && "
-         "needs.intake_receiver_docker.result == 'success' && (needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped' || "
+         "needs.merge_proofs_docker.result == 'success' && needs.intake_receiver_docker.result == 'success' && "
+         "(needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped' || "
          "(needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' && needs.envoy_archive_build.result == 'success'))"),
         ("infra_publish", PUBLISHER_WORKFLOWS[2], ["infra_build", "nats_hub_build", "postgres_fixture_build"],
          f"(needs.nats_hub_build.result == 'success' || needs.postgres_fixture_build.result == 'success' || ({INFRA_READY}))"),
@@ -370,6 +371,7 @@ def release_build_conditions():
                        f"({PUSH} && {plan_ok} && {legion} == 'reserved' && {embed}))"),
         "envoy_image_build": (source, f"{RUN_IF}{PUSH} && {IMAGE_SOURCE} && {plan_ok} && {listener_active}"),
         "merge_window_docker": (source, f"{image_build} && {listener_active}))"),
+        "merge_proofs_docker": (source, f"{RUN_IF}{PUSH} && {IMAGE_SOURCE} && {plan_ok} && {listener_active}"),
         "intake_receiver_docker": (source, f"{image_build} && {listener_active}))"),
         "nats_hub_build": (source, f"{image_build}))"),
         "postgres_fixture_build": (source, f"{CALLER_SUCCESS} && {IMAGE_SOURCE}"),
@@ -676,6 +678,40 @@ def check_reachability(workflows, roots, checked_conditions, forwarded, visited=
                 pending.append((origin, producer, None, field or None))
 
 
+def check_listener_merge_proofs(release, listener, when):
+    build = release["jobs"]["merge_proofs_docker"]
+    publish = listener["jobs"]["publish_indexes"]
+    prefix = f"{LISTENER_WORKFLOW}:publish_indexes:merge proofs"
+    rule = f"inputs.version == '' || ({CURRENT_SOURCE})"
+
+    def step(owner, match, detail):
+        found = [item for item in owner["steps"] if match(item)]
+        require(len(found) == 1, f"{detail}: expected one step")
+        return found[0]
+
+    archive = step(build, lambda item: item.get("name") == "Export the merge proofs image with provenance",
+                   f"{RELEASE_WORKFLOW}:merge_proofs_docker:export")
+    upload = step(build, lambda item: uses(item, "actions/upload-artifact"),
+                  f"{RELEASE_WORKFLOW}:merge_proofs_docker:upload")
+    for boundary in (archive, upload):
+        when(boundary, None, f"{RELEASE_WORKFLOW}:merge_proofs_docker: wrong archive condition")
+    require(build["steps"].index(archive) < build["steps"].index(upload),
+            f"{RELEASE_WORKFLOW}:merge_proofs_docker: upload must follow export")
+
+    required = step(publish, lambda item: item.get("name") == "Require the merge proofs archive", f"{prefix}: archive")
+    index = by_id(publish, "merge_proofs", f"{prefix}: expected one index step")
+    attest = step(publish, lambda item: uses(item, "actions/attest-build-provenance") and
+                  item.get("with", {}).get("subject-digest") == "${{ steps.merge_proofs.outputs.digest }}",
+                  f"{prefix}: attestation")
+    tag = step(publish, lambda item: item.get("name") == "Tag the attested commit indexes", f"{prefix}: tag")
+    order = [publish["steps"].index(item) for item in (required, index, attest, tag)]
+    require(order == sorted(set(order)), f"{prefix}: archive, index, attestation and tag are out of order")
+    for boundary in (required, index, tag):
+        when(boundary, rule, f"{prefix}: wrong publication condition")
+    when(attest, f"({rule}) && steps.merge_proofs.outputs.signed != 'true'",
+         f"{prefix}: wrong attestation condition")
+
+
 def check_artifacts(workflow, inventory, release, publishers, visited=None):
     checked_conditions = {}
 
@@ -687,6 +723,7 @@ def check_artifacts(workflow, inventory, release, publishers, visited=None):
 
     plan, plan_step = check_planning(workflow, inventory, check_condition)
     jobs, forwarded = check_callers(release, publishers, check_condition)
+    check_listener_merge_proofs(release, publishers[1], check_condition)
     workflows = dict(zip((PLAN_WORKFLOW, RELEASE_WORKFLOW, *PUBLISHER_WORKFLOWS), (workflow, release, *publishers)))
     publication_jobs = ((WORKER_WORKFLOW, "publish"), (LISTENER_WORKFLOW, "publish"),
                         (INFRA_WORKFLOW, "publish"), (WORKER_WORKFLOW, "publish_worker"))
@@ -1162,13 +1199,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                   '"$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" '
                                                   'legion-v packages/daemon "$RUNNER_TEMP/release-notes.md" '
                                                   '"${args[@]}" >> "$GITHUB_OUTPUT"\n',
-                                       'allowed_outputs': ('notes',
-                                                           'previous',
-                                                           'resolved_version',
-                                                           'skip',
-                                                           'superseded',
-                                                           'tag',
-                                                           'version'),
+                                       'allowed_outputs': ('version',),
                                        'own': {'continue_on_error': None,
                                                'defaults_run_shell': None,
                                                'effective_shell': None,
@@ -1229,15 +1260,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                   'packages/pi-legion)\n'
                                                   'printf \'pi_envoy=%s\\npi_legion=%s\\n\' "$pi_envoy" '
                                                   '"$pi_legion" >> "$GITHUB_OUTPUT"\n',
-                                       'allowed_outputs': ('notes',
-                                                           'pi_envoy',
-                                                           'pi_legion',
-                                                           'previous',
-                                                           'resolved_version',
-                                                           'skip',
-                                                           'superseded',
-                                                           'tag',
-                                                           'version'),
+                                       'allowed_outputs': ('pi_envoy', 'pi_legion'),
                                        'own': {'continue_on_error': None,
                                                'defaults_run_shell': None,
                                                'effective_shell': None,
@@ -1382,7 +1405,6 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                      'printf \'pi_legion=%s\\npi_envoy=%s\\n\' "$PI_LEGION" '
                                                      '"$PI_ENVOY" >> "$GITHUB_OUTPUT"\n',
                                           'allowed_outputs': ('label',
-                                                              'name',
                                                               'omp_version',
                                                               'pi_envoy',
                                                               'pi_legion'),
@@ -1448,13 +1470,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                        'legion-v packages/daemon '
                                                        '"$RUNNER_TEMP/release-notes.md" "${args[@]}" >> '
                                                        '"$GITHUB_OUTPUT"\n',
-                                            'allowed_outputs': ('notes',
-                                                                'previous',
-                                                                'resolved_version',
-                                                                'skip',
-                                                                'superseded',
-                                                                'tag',
-                                                                'version'),
+                                            'allowed_outputs': ('version',),
                                             'own': {'continue_on_error': None,
                                                     'defaults_run_shell': None,
                                                     'effective_shell': None,
@@ -1515,15 +1531,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                        'packages/pi-legion)\n'
                                                        'printf \'pi_envoy=%s\\npi_legion=%s\\n\' "$pi_envoy" '
                                                        '"$pi_legion" >> "$GITHUB_OUTPUT"\n',
-                                            'allowed_outputs': ('notes',
-                                                                'pi_envoy',
-                                                                'pi_legion',
-                                                                'previous',
-                                                                'resolved_version',
-                                                                'skip',
-                                                                'superseded',
-                                                                'tag',
-                                                                'version'),
+                                            'allowed_outputs': ('pi_envoy', 'pi_legion'),
                                             'own': {'continue_on_error': None,
                                                     'defaults_run_shell': None,
                                                     'effective_shell': None,
@@ -2653,7 +2661,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                'defaults_run_shell': None,
                                                                'effective_shell': None,
                                                                'effective_working_directory': None,
-                                                               'env.job': {},
+                                                               'env.job': {'MERGE_PROOFS_ARCHIVE': 'envoy-merge-proofs-amd64.oci.tar'},
                                                                'env.step': {},
                                                                'env.workflow': {},
                                                                'if': None,
@@ -2676,7 +2684,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                'with': {},
                                                                'workflow_defaults': None,
                                                                'working_directory': None},
-                                                       'context': (73, 12, 80, 104, 65)},
+                                                       'context': (73, 12, 80, 104, 119, 65)},
  'release-envoy-listener.yaml:publish_indexes:listener': {'kind': 'run',
                                                           'pin': 'literal',
                                                           'program': '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" '
@@ -2688,7 +2696,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                   'defaults_run_shell': None,
                                                                   'effective_shell': None,
                                                                   'effective_working_directory': None,
-                                                                  'env.job': {},
+                                                                  'env.job': {'MERGE_PROOFS_ARCHIVE': 'envoy-merge-proofs-amd64.oci.tar'},
                                                                   'env.step': {'GH_TOKEN': '${{ github.token '
                                                                                            '}}',
                                                                                'IMAGE': '${{ '
@@ -2718,7 +2726,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                   'with': {},
                                                                   'workflow_defaults': None,
                                                                   'working_directory': None},
-                                                          'context': (73, 12, 80, 104, 65, 70)},
+                                                          'context': (73, 12, 80, 104, 119, 65, 70)},
  'release-envoy-listener.yaml:publish_indexes:source': {'kind': 'run',
                                                         'pin': 'literal',
                                                         'program': 'result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" '
@@ -2735,7 +2743,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                 'defaults_run_shell': None,
                                                                 'effective_shell': None,
                                                                 'effective_working_directory': None,
-                                                                'env.job': {},
+                                                                'env.job': {'MERGE_PROOFS_ARCHIVE': 'envoy-merge-proofs-amd64.oci.tar'},
                                                                 'env.step': {'GH_TOKEN': '${{ github.token '
                                                                                          '}}',
                                                                              'RELEASE_TAG': '${{ '
@@ -2777,7 +2785,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                       'defaults_run_shell': None,
                                                                       'effective_shell': None,
                                                                       'effective_working_directory': None,
-                                                                      'env.job': {},
+                                                                      'env.job': {'MERGE_PROOFS_ARCHIVE': 'envoy-merge-proofs-amd64.oci.tar'},
                                                                       'env.step': {'GH_TOKEN': '${{ '
                                                                                                'github.token '
                                                                                                '}}',
@@ -2809,7 +2817,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                       'with': {},
                                                                       'workflow_defaults': None,
                                                                       'working_directory': None},
-                                                              'context': (73, 12, 80, 104, 65, 70, 92)},
+                                                              'context': (73, 12, 80, 104, 119, 65, 70, 92)},
  'release-envoy-listener.yaml:publish_indexes:intake': {'kind': 'run',
                                                         'pin': 'literal',
                                                         'program': '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" '
@@ -2821,7 +2829,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                 'defaults_run_shell': None,
                                                                 'effective_shell': None,
                                                                 'effective_working_directory': None,
-                                                                'env.job': {},
+                                                                'env.job': {'MERGE_PROOFS_ARCHIVE': 'envoy-merge-proofs-amd64.oci.tar'},
                                                                 'env.step': {'GH_TOKEN': '${{ github.token '
                                                                                          '}}',
                                                                              'IMAGE': '${{ '
@@ -2851,7 +2859,7 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                 'with': {},
                                                                 'workflow_defaults': None,
                                                                 'working_directory': None},
-                                                        'context': (73, 12, 80, 104, 65, 70, 92, 11)},
+                                                        'context': (73, 12, 80, 104, 119, 65, 70, 92, 11)},
  'release-envoy-listener.yaml:publish:source': {'kind': 'run',
                                                 'pin': 'literal',
                                                 'program': 'result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" '
@@ -3285,7 +3293,60 @@ PRODUCER_RECORDS = {'dispatch-grant-backfill.yaml:ref:ref': {'kind': 'run',
                                                                          'working_directory': '${{ '
                                                                                               'inputs.source-directory '
                                                                                               '}}'},
-                                                                 'context': (25, 101, 62)}}
+                                                                 'context': (25, 101, 62)},
+ 'release-envoy-listener.yaml:publish_indexes:merge_proofs': {'kind': 'run',
+                                                              'pin': 'literal',
+                                                              'program': '"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" '
+                                                                         '"$IMAGE-merge-proofs" '
+                                                                         '"$RUNNER_TEMP/oci/$MERGE_PROOFS_ARCHIVE" '
+                                                                         '>> "$GITHUB_OUTPUT"',
+                                                              'allowed_outputs': ('digest', 'signed'),
+                                                              'own': {'continue_on_error': None,
+                                                                      'defaults_run_shell': None,
+                                                                      'effective_shell': None,
+                                                                      'effective_working_directory': None,
+                                                                      'env.job': {'MERGE_PROOFS_ARCHIVE': 'envoy-merge-proofs-amd64.oci.tar'},
+                                                                      'env.step': {'GH_TOKEN': '${{ '
+                                                                                               'github.token '
+                                                                                               '}}',
+                                                                                   'IMAGE': '${{ '
+                                                                                            'steps.image.outputs.name '
+                                                                                            '}}'},
+                                                                      'env.workflow': {},
+                                                                      'if': "inputs.version == '' || "
+                                                                            '(steps.source.outcome == '
+                                                                            "'success' && "
+                                                                            'steps.source.outputs.current == '
+                                                                            "'true')",
+                                                                      'job_container': None,
+                                                                      'job_continue_on_error': None,
+                                                                      'job_defaults': None,
+                                                                      'job_if': "github.event_name == 'push'",
+                                                                      'job_needs': None,
+                                                                      'job_outputs': {'image': '${{ '
+                                                                                               'steps.image.outputs.name '
+                                                                                               '}}',
+                                                                                      'digest': '${{ '
+                                                                                                'steps.listener.outputs.digest '
+                                                                                                '}}'},
+                                                                      'job_services': None,
+                                                                      'job_strategy': None,
+                                                                      'kind': 'run',
+                                                                      'shell': None,
+                                                                      'uses': None,
+                                                                      'with': {},
+                                                                      'workflow_defaults': None,
+                                                                      'working_directory': None},
+                                                              'context': (73,
+                                                                          12,
+                                                                          80,
+                                                                          104,
+                                                                          119,
+                                                                          65,
+                                                                          70,
+                                                                          92,
+                                                                          11,
+                                                                          126)}}
 
 PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[legion]': {'kind': 'uses',
                                                                'pin': None,
@@ -7226,7 +7287,274 @@ PUBLICATION_BOUNDARIES = {'dispatch-grant-backfill.yaml:plan_releases:upload[leg
                                                                 86,
                                                                 64,
                                                                 19,
-                                                                41)}}
+                                                                41)},
+ 'release-envoy-listener.yaml:publish_indexes:#14': {'kind': 'uses',
+                                                     'pin': None,
+                                                     'own': {'continue_on_error': None,
+                                                             'defaults_run_shell': None,
+                                                             'effective_shell': None,
+                                                             'effective_working_directory': None,
+                                                             'env.job': {'MERGE_PROOFS_ARCHIVE': 'envoy-merge-proofs-amd64.oci.tar'},
+                                                             'env.step': {},
+                                                             'env.workflow': {},
+                                                             'if': "(inputs.version == '' || "
+                                                                   "(steps.source.outcome == 'success' && "
+                                                                   "steps.source.outputs.current == 'true')) "
+                                                                   '&& steps.merge_proofs.outputs.signed != '
+                                                                   "'true'",
+                                                             'job_container': None,
+                                                             'job_continue_on_error': None,
+                                                             'job_defaults': None,
+                                                             'job_if': "github.event_name == 'push'",
+                                                             'job_needs': None,
+                                                             'job_outputs': {'image': '${{ '
+                                                                                      'steps.image.outputs.name '
+                                                                                      '}}',
+                                                                             'digest': '${{ '
+                                                                                       'steps.listener.outputs.digest '
+                                                                                       '}}'},
+                                                             'job_services': None,
+                                                             'job_strategy': None,
+                                                             'kind': 'uses',
+                                                             'shell': None,
+                                                             'step_sha256': '54192485424e405262d4006655d926f6e277d18a3402c8acaf1c179a66f519cc',
+                                                             'uses': 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8',
+                                                             'with': {'subject-name': '${{ '
+                                                                                      'steps.image.outputs.name '
+                                                                                      '}}-merge-proofs',
+                                                                      'subject-digest': '${{ '
+                                                                                        'steps.merge_proofs.outputs.digest '
+                                                                                        '}}'},
+                                                             'workflow_defaults': None,
+                                                             'working_directory': None},
+                                                     'context': (73,
+                                                                 12,
+                                                                 80,
+                                                                 104,
+                                                                 119,
+                                                                 65,
+                                                                 70,
+                                                                 92,
+                                                                 11,
+                                                                 126,
+                                                                 127,
+                                                                 120,
+                                                                 125,
+                                                                 123)},
+ 'release-envoy-listener.yaml:publish_indexes:#15': {'kind': 'run',
+                                                     'pin': 'literal',
+                                                     'program': 'tag_commit() {\n'
+                                                                '  if [ "$3" != true ]; then\n'
+                                                                '    docker buildx imagetools create --tag '
+                                                                '"$1:$GITHUB_SHA" "$1@$2"\n'
+                                                                '  fi\n'
+                                                                '}\n'
+                                                                'tag_commit "$IMAGE" "$LISTENER_DIGEST" '
+                                                                '"$LISTENER_SIGNED"\n'
+                                                                'tag_commit "$IMAGE-merge-window" '
+                                                                '"$MERGE_WINDOW_DIGEST" '
+                                                                '"$MERGE_WINDOW_SIGNED"\n'
+                                                                'tag_commit "$IMAGE-intake-receiver" '
+                                                                '"$INTAKE_DIGEST" "$INTAKE_SIGNED"\n'
+                                                                'tag_commit "$IMAGE-merge-proofs" '
+                                                                '"$MERGE_PROOFS_DIGEST" '
+                                                                '"$MERGE_PROOFS_SIGNED"\n',
+                                                     'own': {'continue_on_error': None,
+                                                             'defaults_run_shell': None,
+                                                             'effective_shell': None,
+                                                             'effective_working_directory': None,
+                                                             'env.job': {'MERGE_PROOFS_ARCHIVE': 'envoy-merge-proofs-amd64.oci.tar'},
+                                                             'env.step': {'IMAGE': '${{ '
+                                                                                   'steps.image.outputs.name '
+                                                                                   '}}',
+                                                                          'LISTENER_DIGEST': '${{ '
+                                                                                             'steps.listener.outputs.digest '
+                                                                                             '}}',
+                                                                          'LISTENER_SIGNED': '${{ '
+                                                                                             'steps.listener.outputs.signed '
+                                                                                             '}}',
+                                                                          'MERGE_WINDOW_DIGEST': '${{ '
+                                                                                                 'steps.merge_window.outputs.digest '
+                                                                                                 '}}',
+                                                                          'MERGE_WINDOW_SIGNED': '${{ '
+                                                                                                 'steps.merge_window.outputs.signed '
+                                                                                                 '}}',
+                                                                          'INTAKE_DIGEST': '${{ '
+                                                                                           'steps.intake.outputs.digest '
+                                                                                           '}}',
+                                                                          'INTAKE_SIGNED': '${{ '
+                                                                                           'steps.intake.outputs.signed '
+                                                                                           '}}',
+                                                                          'MERGE_PROOFS_DIGEST': '${{ '
+                                                                                                 'steps.merge_proofs.outputs.digest '
+                                                                                                 '}}',
+                                                                          'MERGE_PROOFS_SIGNED': '${{ '
+                                                                                                 'steps.merge_proofs.outputs.signed '
+                                                                                                 '}}'},
+                                                             'env.workflow': {},
+                                                             'if': "inputs.version == '' || "
+                                                                   "(steps.source.outcome == 'success' && "
+                                                                   "steps.source.outputs.current == 'true')",
+                                                             'job_container': None,
+                                                             'job_continue_on_error': None,
+                                                             'job_defaults': None,
+                                                             'job_if': "github.event_name == 'push'",
+                                                             'job_needs': None,
+                                                             'job_outputs': {'image': '${{ '
+                                                                                      'steps.image.outputs.name '
+                                                                                      '}}',
+                                                                             'digest': '${{ '
+                                                                                       'steps.listener.outputs.digest '
+                                                                                       '}}'},
+                                                             'job_services': None,
+                                                             'job_strategy': None,
+                                                             'kind': 'run',
+                                                             'shell': None,
+                                                             'step_sha256': 'fe857f2b136996622a665824b5ce9a35d08202e3b9dea26d7cb468ad5a8dd331',
+                                                             'uses': None,
+                                                             'with': {},
+                                                             'workflow_defaults': None,
+                                                             'working_directory': None},
+                                                     'context': (73,
+                                                                 12,
+                                                                 80,
+                                                                 104,
+                                                                 119,
+                                                                 65,
+                                                                 70,
+                                                                 92,
+                                                                 11,
+                                                                 126,
+                                                                 127,
+                                                                 120,
+                                                                 125,
+                                                                 123,
+                                                                 121)},
+ 'release-envoy-listener.yaml:publish_indexes:#4': {'kind': 'run',
+                                                    'pin': 'literal',
+                                                    'program': 'if [ ! -f '
+                                                               '"$RUNNER_TEMP/oci/$MERGE_PROOFS_ARCHIVE" ]; '
+                                                               'then\n'
+                                                               "  printf 'Missing required image archive: "
+                                                               '%s\\n\' "$MERGE_PROOFS_ARCHIVE" >&2\n'
+                                                               '  exit 1\n'
+                                                               'fi\n',
+                                                    'own': {'continue_on_error': None,
+                                                            'defaults_run_shell': None,
+                                                            'effective_shell': None,
+                                                            'effective_working_directory': None,
+                                                            'env.job': {'MERGE_PROOFS_ARCHIVE': 'envoy-merge-proofs-amd64.oci.tar'},
+                                                            'env.step': {},
+                                                            'env.workflow': {},
+                                                            'if': "inputs.version == '' || "
+                                                                  "(steps.source.outcome == 'success' && "
+                                                                  "steps.source.outputs.current == 'true')",
+                                                            'job_container': None,
+                                                            'job_continue_on_error': None,
+                                                            'job_defaults': None,
+                                                            'job_if': "github.event_name == 'push'",
+                                                            'job_needs': None,
+                                                            'job_outputs': {'image': '${{ '
+                                                                                     'steps.image.outputs.name '
+                                                                                     '}}',
+                                                                            'digest': '${{ '
+                                                                                      'steps.listener.outputs.digest '
+                                                                                      '}}'},
+                                                            'job_services': None,
+                                                            'job_strategy': None,
+                                                            'kind': 'run',
+                                                            'shell': None,
+                                                            'step_sha256': '12810d2b332af0f3bb9272b49ee7c9e950c17e8297e4f96565e7b2f21bb00295',
+                                                            'uses': None,
+                                                            'with': {},
+                                                            'workflow_defaults': None,
+                                                            'working_directory': None},
+                                                    'context': (73, 12, 80, 104)},
+ 'release.yaml:merge_proofs_docker:#2': {'kind': 'uses',
+                                         'pin': None,
+                                         'own': {'continue_on_error': None,
+                                                 'defaults_run_shell': None,
+                                                 'effective_shell': None,
+                                                 'effective_working_directory': None,
+                                                 'env.job': {'RELEASE_SHA': '${{ '
+                                                                            'needs.image_source.outputs.commit '
+                                                                            '}}',
+                                                             'OCI_ARCHIVE': 'envoy-merge-proofs',
+                                                             'OCI_ARTIFACT': 'merge-proofs-image-oci'},
+                                                 'env.step': {'BUILDX_METADATA_PROVENANCE': 'disabled',
+                                                              'DOCKER_BUILD_SUMMARY': 'false'},
+                                                 'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                  'GOPROXY': 'https://proxy.golang.org|direct'},
+                                                 'if': None,
+                                                 'job_container': None,
+                                                 'job_continue_on_error': None,
+                                                 'job_defaults': None,
+                                                 'job_if': 'always() && !cancelled() && github.event_name == '
+                                                           "'push' && needs.image_source.result == 'success' "
+                                                           "&& needs.plan_and_reserve.result == 'success' && "
+                                                           '(needs.plan_and_reserve.outputs.legion_envoy_state '
+                                                           "== 'reserved' || "
+                                                           'needs.plan_and_reserve.outputs.legion_envoy_state '
+                                                           "== 'skipped')",
+                                                 'job_needs': ['plan_and_reserve', 'image_source'],
+                                                 'job_outputs': None,
+                                                 'job_services': None,
+                                                 'job_strategy': None,
+                                                 'kind': 'uses',
+                                                 'shell': None,
+                                                 'step_sha256': '9eb5e03664d87f6a0df4e09a8ef746c5d72adc449aacde56bb8fc96139f144cf',
+                                                 'uses': 'docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc',
+                                                 'with': {'context': '.',
+                                                          'file': 'packages/envoy/docker/merge-proofs.Dockerfile',
+                                                          'platforms': 'linux/amd64',
+                                                          'provenance': 'mode=min',
+                                                          'outputs': 'type=oci,dest=${{ runner.temp }}/${{ '
+                                                                     'env.OCI_ARCHIVE }}-amd64.oci.tar',
+                                                          'build-args': 'LEGION_COMMIT=${{ env.RELEASE_SHA '
+                                                                        '}}'},
+                                                 'workflow_defaults': None,
+                                                 'working_directory': None},
+                                         'context': (47, 122)},
+ 'release.yaml:merge_proofs_docker:#3': {'kind': 'uses',
+                                         'pin': None,
+                                         'own': {'continue_on_error': None,
+                                                 'defaults_run_shell': None,
+                                                 'effective_shell': None,
+                                                 'effective_working_directory': None,
+                                                 'env.job': {'RELEASE_SHA': '${{ '
+                                                                            'needs.image_source.outputs.commit '
+                                                                            '}}',
+                                                             'OCI_ARCHIVE': 'envoy-merge-proofs',
+                                                             'OCI_ARTIFACT': 'merge-proofs-image-oci'},
+                                                 'env.step': {},
+                                                 'env.workflow': {'RELEASE_SHA': '${{ github.sha }}',
+                                                                  'GOPROXY': 'https://proxy.golang.org|direct'},
+                                                 'if': None,
+                                                 'job_container': None,
+                                                 'job_continue_on_error': None,
+                                                 'job_defaults': None,
+                                                 'job_if': 'always() && !cancelled() && github.event_name == '
+                                                           "'push' && needs.image_source.result == 'success' "
+                                                           "&& needs.plan_and_reserve.result == 'success' && "
+                                                           '(needs.plan_and_reserve.outputs.legion_envoy_state '
+                                                           "== 'reserved' || "
+                                                           'needs.plan_and_reserve.outputs.legion_envoy_state '
+                                                           "== 'skipped')",
+                                                 'job_needs': ['plan_and_reserve', 'image_source'],
+                                                 'job_outputs': None,
+                                                 'job_services': None,
+                                                 'job_strategy': None,
+                                                 'kind': 'uses',
+                                                 'shell': None,
+                                                 'step_sha256': 'ce011b42dc073f6584f4015bb06b4cdb49f6826ea5794b4fa2bd60f76375c843',
+                                                 'uses': 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+                                                 'with': {'name': '${{ env.OCI_ARTIFACT }}-amd64',
+                                                          'path': '${{ runner.temp }}/${{ env.OCI_ARCHIVE '
+                                                                  '}}-amd64.oci.tar',
+                                                          'if-no-files-found': 'error'},
+                                                 'workflow_defaults': None,
+                                                 'working_directory': None},
+                                         'context': (47, 122, 124)}}
 
 CONTEXT_STEPS = ('00f4d4ce84945c1d3386749a196695394b21056baa2eb5c7cfbf3bc87616d2d8',
  '020419f719dc4a92a0f20e0c8720edb0584e649a2c3b02164db181b86de1d19e',
@@ -7346,7 +7674,16 @@ CONTEXT_STEPS = ('00f4d4ce84945c1d3386749a196695394b21056baa2eb5c7cfbf3bc87616d2
  'faf603073fd3e3d8ebb5a5b1ea2fd047b3e80db898ba151290756b81e5e2daa8',
  'fd01c6dce66147943554395c9e64bded710ede528beacb22f83aad2fa9d2456b',
  'feabc16109ce69c511c3df0efd75df2c3a2b33d85db105afdf35bfbdb2eb4f86',
- 'ffca46311dca609e52d3ec9d0a63032ccf1b883c52931966c93598722939871b')
+ 'ffca46311dca609e52d3ec9d0a63032ccf1b883c52931966c93598722939871b',
+ '12810d2b332af0f3bb9272b49ee7c9e950c17e8297e4f96565e7b2f21bb00295',
+ '3dc1a9a864df2664f49085ee10dfe6f4c8fcc19c579eaf5777fa2551fd18bd63',
+ '54192485424e405262d4006655d926f6e277d18a3402c8acaf1c179a66f519cc',
+ '64ed6ccb7e8f89b64f5fd37e532621025899b0f30ef7183d72a0e1eef1cf947a',
+ '73b999a344fe74c27db70f246483762b2da88dbfc89d00129759297e8e223c77',
+ '9eb5e03664d87f6a0df4e09a8ef746c5d72adc449aacde56bb8fc96139f144cf',
+ 'b3a5ecfc9f72dc9f0e5b548fd0966d9348251e30c6203303c12b8937cb85ad17',
+ 'ce796484ac07679b6de8977af65c0e6b14fbd719e5c121ce72bf54bdd59e28f0',
+ 'da687b0cdc0dc36e95cbcfbd0c486dfb68a816c7a91b64f44a194b79ab0c2419')
 
 PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5e6e3b8577dfedb43469181230ab0275aab739e7f16470a93',
                                                 ('dispatch-grant-backfill.yaml:plan_releases:plan',
@@ -7420,7 +7757,7 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                              'release.yaml:worker_image_test:image',
                                              'release.yaml:worker_image_test:plugins',
                                              'release.yaml:worker_image_test:version')),
- '.github/actions/setup-bazel/sandbox-rc.sh': ('292cfd6b1c798f1e347e0c348f987388c8706f887bb74afa15683e4b98f37d77',
+ '.github/actions/setup-bazel/sandbox-rc.sh': ('c1c8ff3cef1173ded10347129d5a9cfa012de00af51aee4bb4d37461eee6e01c',
                                                ('.github/actions/worker-notice-sources/action.yml:runs:notice-cache',
                                                 '.github/actions/worker-notice-sources/action.yml:runs:stage',
                                                 'release.yaml:dist_build:archive',
@@ -7436,7 +7773,7 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                                 'release.yaml:worker_image_test:image',
                                                 'release.yaml:worker_image_test:plugins',
                                                 'release.yaml:worker_image_test:version')),
- '.github/actions/setup-bazel/sandbox.bazelrc': ('fca3794d5b0397d987e216e4c681175729bd541826ef561a716f75278479503b',
+ '.github/actions/setup-bazel/sandbox.bazelrc': ('2aa041c398a19ddf555dd74775883fefb573f48d03b7282a2a3cc2b430786a3b',
                                                  ('.github/actions/worker-notice-sources/action.yml:runs:notice-cache',
                                                   '.github/actions/worker-notice-sources/action.yml:runs:stage',
                                                   'release.yaml:dist_build:archive',
@@ -7518,7 +7855,7 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                       'release.yaml:worker_image_test:image',
                                       'release.yaml:worker_image_test:plugins',
                                       'release.yaml:worker_image_test:version')),
- '.github/scripts/release-create.sh': ('a8cd2062b598a39d33021cac74afcf9d46c876cd960518df7ad580a3004e60be',
+ '.github/scripts/release-create.sh': ('e9fb41ee9434aad23fe827f3d9464d238722745fbc5eb4c59ca034056a18352f',
                                        ('dispatch-grant-backfill.yaml:reserve_releases:reserve',
                                         'release-envoy-infra.yaml:publish:infra_release',
                                         'release-envoy-listener.yaml:publish:listener_latest',
@@ -7653,9 +7990,10 @@ PINNED_FILES = {'.github/actions/install-changie/action.yml': ('810cacb9482798f5
                                       'release.yaml:worker_image_test:image',
                                       'release.yaml:worker_image_test:plugins',
                                       'release.yaml:worker_image_test:version')),
- '.github/scripts/release-publish-index.sh': ('71d7ed311a54311a1d9183d78290716f90ff31dcd077a13458b983ba32216ffa',
+ '.github/scripts/release-publish-index.sh': ('26dc7e2e81a737a24371713d76a43e4f85191c37016cb4f1bdd5436b78b8c70d',
                                               ('release-envoy-listener.yaml:publish_indexes:intake',
                                                'release-envoy-listener.yaml:publish_indexes:listener',
+                                               'release-envoy-listener.yaml:publish_indexes:merge_proofs',
                                                'release-envoy-listener.yaml:publish_indexes:merge_window')),
  '.github/scripts/release-publish-npm.sh': ('401fa8ba3b5753f483142a601eb284bbc2d7fab5cfaec84bc5c50c794955c25b',
                                             ('worker-image.yaml:publish:claude',

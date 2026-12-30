@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The Dispatch CLI rejects JSON responses that repeat an object key and names that key in the error.
+  `dispatch doc-read --version` reports whether that version was approved, who approved it and when.
+  A read without a version reports the live document's approval state.
+time: 2026-12-30T00:38:19Z
+custom:
+  Issue: pr15564
