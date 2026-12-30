@@ -320,7 +320,7 @@ const receiptAnswerSearchReads = 1000
 
 const receiptAnswerSearchWait = 10 * time.Second
 
-const receiptAnswerSearchShare = 4
+const partsOfAPass = 4
 
 const receiptAnswerClockSkew = 5 * time.Minute
 
@@ -377,7 +377,7 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 	var until time.Time
 	if deadline, ok := ctx.Deadline(); ok {
 		now := time.Now()
-		until = now.Add(deadline.Sub(now) / receiptAnswerSearchShare)
+		until = now.Add(deadline.Sub(now) / partsOfAPass)
 	}
 	for i, c := range claims {
 		o, start := c.object, answerStartOf(c.start)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -19,12 +20,22 @@ const (
 	noQueryLeft
 )
 
-func (s *RepairStep) giveOut(ctx context.Context, sc *accountScan, j *readJob) givenOut {
-	object := j.debt.object
-	key := receiptObjectKey(object)
-	if object.Kind != contracts.GithubStatusKind {
-		return s.giveAlone(ctx, sc, j)
+func (s *RepairStep) giveOut(ctx context.Context, sc *accountScan, j *readJob) (givenOut, error) {
+	if j.debt.object.Kind == contracts.GithubStatusKind {
+		return s.gather(ctx, sc, j), nil
 	}
+	if given, err := s.readRunsFirst(ctx, sc, j.debt, j.interior); err != nil || given != onItsWay {
+		return given, err
+	}
+	if list, err := s.listFor(ctx, sc, j.debt); err != nil {
+		return noPlaceLeft, err
+	} else if list.request != readAlone {
+		return s.giveList(ctx, sc, list, j.interior)
+	}
+	return s.giveAlone(ctx, sc, j), nil
+}
+
+func (s *RepairStep) gather(ctx context.Context, sc *accountScan, j *readJob) givenOut {
 	if len(sc.gathered) == 0 {
 		if !sc.reads.counts.takeStatusQuery() {
 			return s.giveAlone(ctx, sc, j)
@@ -36,7 +47,8 @@ func (s *RepairStep) giveOut(ctx context.Context, sc *accountScan, j *readJob) g
 		}
 		sc.gatheredPlace = place
 	}
-	sc.reads.seen[key] = true
+	key := receiptObjectKey(j.debt.object)
+	sc.reads.seen[key], sc.reads.grouped[key] = true, true
 	sc.gathered = append(sc.gathered, j)
 	if len(sc.gathered) == statusesPerQuery {
 		s.sendGathered(ctx, sc)
@@ -64,30 +76,71 @@ func (s *RepairStep) sendGathered(ctx context.Context, sc *accountScan) {
 	if len(jobs) == 0 {
 		return
 	}
+	defer githubreads.Release(place)
 	sc.gathered, sc.gatheredPlace = nil, nil
-	counts := sc.reads.counts
 	if !sc.readsEnded(ctx) || !sc.mayRead(ctx, jobs[0]) {
-		githubreads.Release(place)
-		sc.ended(jobs...)
+		sc.leave(jobs...)
 		return
 	}
-	answered := !counts.queryFailed.Load() && s.readTogether(place, sc, jobs, readStatusContexts)
+	counts, alone, failed := sc.reads.counts, jobs, true
+	if !counts.queryFailed.Load() {
+		alone, failed = s.readTogether(place, sc, jobs, readStatusContexts, false)
+	}
 	githubreads.Release(place)
-	if answered {
-		sc.ended(jobs...)
-		return
-	}
-	counts.queryFailed.Store(true)
-	for i, j := range jobs {
-		*j = readJob{debt: j.debt, interior: j.interior, at: j.at}
-		if s.giveAlone(ctx, sc, j) != onItsWay {
-			sc.ended(jobs[i:]...)
-			return
+	if failed {
+		counts.queryFailed.Store(true)
+		sc.unsee(alone)
+		for i, j := range alone {
+			if s.giveAlone(ctx, sc, sc.again(j)) != onItsWay {
+				sc.leave(alone[i:]...)
+				return
+			}
 		}
 	}
 }
 
-func (s *RepairStep) readTogether(ctx context.Context, sc *accountScan, jobs []*readJob, read lanerepair.GroupReader) (answered bool) {
+func (s *RepairStep) goAlone(ctx context.Context, sc *accountScan, jobs []*readJob, byRun bool) error {
+	sc.unsee(jobs)
+	for i, j := range jobs {
+		o := j.debt.object
+		if sc.reads.seen[receiptObjectKey(o)] {
+			continue
+		}
+		given, err := onItsWay, error(nil)
+		if byRun && o.Kind == contracts.GithubWorkflowJob && !sc.reads.jobNamesItsAttempt(o.ID) {
+			given, err = s.giveOut(ctx, sc, sc.again(j))
+		} else {
+			given = s.giveAlone(ctx, sc, sc.again(j))
+		}
+		if err != nil || given != onItsWay {
+			sc.leave(slices.DeleteFunc(slices.Clone(jobs[i:]), func(j *readJob) bool {
+				return sc.reads.seen[receiptObjectKey(j.debt.object)]
+			})...)
+			return err
+		}
+	}
+	return nil
+}
+
+func (sc *accountScan) again(j *readJob) *readJob {
+	return &readJob{debt: j.debt, interior: j.interior, at: j.at}
+}
+
+func (sc *accountScan) unsee(jobs []*readJob) {
+	for _, j := range jobs {
+		delete(sc.reads.seen, receiptObjectKey(j.debt.object))
+	}
+}
+
+func (sc *accountScan) leave(jobs ...*readJob) {
+	sc.unsee(jobs)
+	for _, j := range jobs {
+		sc.ended(sc.again(j))
+	}
+}
+
+func (s *RepairStep) readTogether(ctx context.Context, sc *accountScan, jobs []*readJob, read lanerepair.GroupReader,
+	leftOutGoesAlone bool) (alone []*readJob, failed bool) {
 	epoch, interior, through := jobs[0].debt.epoch, jobs[0].interior, int64(0)
 	objects, debts := make([]lanerepair.Object, len(jobs)), make([]receiptDebt, len(jobs))
 	for i, j := range jobs {
@@ -108,11 +161,10 @@ func (s *RepairStep) readTogether(ctx context.Context, sc *accountScan, jobs []*
 			jobs[i].retry = true
 			delete(sc.reads.seen, receiptObjectKey(debts[i].object))
 		}
-		asked := make([]lanerepair.Object, len(taken))
-		for n, i := range taken {
-			claimed, asked[n] = append(claimed, jobs[i]), objects[i]
+		for _, i := range taken {
+			claimed = append(claimed, jobs[i])
 		}
-		return asked, nil
+		return objectsOf(claimed), nil
 	})
 	if sent {
 		sc.reads.sent.Add(1)
@@ -120,46 +172,67 @@ func (s *RepairStep) readTogether(ctx context.Context, sc *accountScan, jobs []*
 	if err != nil {
 		over := endsThePass(err) || errors.Is(err, errAtCeiling) || errors.Is(err, githubreads.ErrBudgetSpent) || ctx.Err() != nil
 		if len(claimed) != 0 {
-			asked := make([]lanerepair.Object, len(claimed))
-			for i, j := range claimed {
-				asked[i] = j.debt.object
-			}
-			err = errors.Join(err, s.giveClaimsBack(ctx, epoch, through, asked))
+			err = errors.Join(err, s.giveClaimsBack(ctx, epoch, through, objectsOf(claimed)))
 		}
 		if sent && !over {
 			s.log().Warn("dispatch ci loss recovery: a request for several objects failed, so each of them goes alone", "account", sc.reads.account,
 				"objects", len(claimed), "error", err)
-			return false
+			sc.ended(slices.DeleteFunc(slices.Clone(jobs), func(j *readJob) bool { return slices.Contains(claimed, j) })...)
+			return claimed, true
 		}
 		for _, j := range jobs {
 			if !j.retry {
 				s.noteRead(ctx, sc, j, false, err)
 			}
 		}
-		return true
+		sc.ended(jobs...)
+		return nil, false
 	}
 	var answers []storedAnswer
 	var unanswered []lanerepair.Object
-	failed := make([]error, len(claimed))
+	failures := map[*readJob]error{}
 	for i, answer := range reads {
 		o := answer.Object
-		ready, err := []storedAnswer(nil), error(nil)
+		ready, err := []storedAnswer(nil), errNotInTheAnswer
 		if len(answer.Answers) == 1 && receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, answer.Answers[0].Body) {
 			ready, err = s.prepared(answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
-		} else {
-			err = errNotInTheAnswer
+		} else if leftOutGoesAlone {
+			alone = append(alone, claimed[i])
+			continue
 		}
 		if err != nil {
-			failed[i], unanswered = err, append(unanswered, o)
+			failures[claimed[i]], unanswered = err, append(unanswered, o)
 			continue
 		}
 		answers = append(answers, ready...)
 	}
-	if len(claimed) != 0 {
+	if len(alone) != 0 {
+		if err := s.giveClaimsBack(ctx, epoch, through, objectsOf(alone)); err != nil {
+			for _, j := range alone {
+				failures[j] = err
+			}
+			alone = nil
+		}
+	}
+	if len(answers)+len(unanswered) != 0 {
 		err = s.storeAndPublish(ctx, &sc.reads.pass.lostStop, epoch, through, answers, unanswered)
 	}
-	for i, j := range claimed {
-		s.noteRead(ctx, sc, j, true, errors.Join(failed[i], err))
+	for _, j := range jobs {
+		if slices.Contains(alone, j) {
+			continue
+		}
+		if slices.Contains(claimed, j) {
+			s.noteRead(ctx, sc, j, true, errors.Join(failures[j], err))
+		}
+		sc.ended(j)
 	}
-	return true
+	return alone, false
+}
+
+func objectsOf(jobs []*readJob) []lanerepair.Object {
+	objects := make([]lanerepair.Object, len(jobs))
+	for i, j := range jobs {
+		objects[i] = j.debt.object
+	}
+	return objects
 }

@@ -352,9 +352,9 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
 			return
 		}
-		ended, head := time.Now().UTC().Format(time.RFC3339), readerSHA
-		if n, err := strconv.Atoi(id); err == nil && n >= firstNeed {
-			head = needsSHA
+		ended, head := time.Now().UTC().Format(time.RFC3339), needsSHA
+		if n, err := strconv.Atoi(id); err == nil && n < firstNeed {
+			head = headSHA(n)
 		}
 		fmt.Fprintf(w, `{"id":%s,"name":"job %s","head_sha":%q,"status":"completed","conclusion":"success","started_at":%q,"completed_at":%q,`+
 			`"html_url":"https://github.com/acme/app/runs/%s","app":{"id":%d,"slug":"app"},"check_suite":{"id":1}}`,
@@ -556,7 +556,7 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	}
 	add := func(a *budgetAccount) {
 		repo, kind, id := a.name+"/app", "check_run", int64(70000+len(seqs))
-		statusName, sha := "", readerSHA
+		statusName, sha := "", headSHA(int(id))
 		if a.placeOf != nil {
 			repo, sha = a.placeOf(a.removed + a.flaky + a.objects + a.late + a.statuses - left[a.name])
 		}
@@ -1994,7 +1994,7 @@ func TestAReleasedClaimIsNotKeptByAReceiptArrivingAcrossTheRelease(t *testing.T)
 			return
 		}
 		late := Message{PublishedAt: time.Now(), StreamSeq: 1000, Receipt: &contracts.GitHubCIReceipt{
-			Repository: contracts.GitHubCIReceiptRepository{FullName: movedAccount + "/app", ID: 1}, HeadSHA: readerSHA,
+			Repository: contracts.GitHubCIReceiptRepository{FullName: movedAccount + "/app", ID: 1}, HeadSHA: headSHA(70000),
 			Kind: contracts.GithubCheckRun, ObjectID: 70000, DeliveryGUID: "late-1", RawStream: cievidence.CopiesStream,
 			RawSequence: 2, RawEpoch: rig.epoch,
 		}}
@@ -2489,7 +2489,7 @@ func (rig *budgetRig) applyStoredAnswer(account string) int {
 		t.Fatal(err)
 	}
 	if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
-		return finishReceipt(ctx, tx, msg, []Applied{{Repo: account + "/app", SHA: readerSHA}})
+		return finishReceipt(ctx, tx, msg, []Applied{{Repo: account + "/app", SHA: msg.Repair.HeadSHA}})
 	}); err != nil {
 		t.Fatalf("apply the stored answer: %v", err)
 	}

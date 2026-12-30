@@ -647,6 +647,14 @@ The three share one module, which pins their dependency versions, and one image;
   After a query fails, every status of the pass goes alone, because one status that GitHub cannot answer must not keep the other 19 from being read.
   Single reads cost a point each, so the row of the pass in `ci_repair_passes` names the installations that needed them, and at most four rows of one window may name an installation: a count in the process would start again at each deploy.
 
+- The loss recovery asks for all other lost objects by GitHub's lists of a commit (`internal/dispatch/cievents/repair_lists.go`), because a commit has tens of them and one page answers up to 100.
+  `requestFor` in `repair_budget.go` decides which list goes out, and the model of the recovery's tests calls it too, so the tests judge the rule that the code follows.
+  The page that a pass asks for is worked out from the ids that the record and the receipts hold, because GitHub names no page for an object: it lists check runs from the newest id and suites from the oldest.
+  The runs of a commit are read before its check runs, because a job is answered from the list of check runs only where its run has one attempt: that list names no attempt, and a guess would store a job under the wrong one.
+  An object that a list leaves out gives its claim back and goes alone in the same pass, and one whose answer cannot be prepared keeps its claim: without that the next pass would ask for it again before all others.
+  The jobs of one run come 30 to a page, because GitHub answered 2 of 16 pages of 100 with a 502, and the suites too, because a page of 100 comes near the client's largest answer.
+  A pass publishes the stored answers of earlier passes in portions until none is left: with one portion a pass would store more answers than the next one publishes.
+
 - A review's decision reads a commit's CI record as of one moment, since results that are committed between two statements can hide a check that was pending all the time.
   Its transaction stays `READ COMMITTED`, because it waits for locks after that read and must then see what was committed meanwhile, so it reads with `cievents.ReadEvidence`, which is one statement.
   `cievents.ReadHeads` sends several, so it refuses a transaction that does not keep one snapshot.

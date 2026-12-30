@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -16,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const outboxAnswersPerPass = 1000
+const outboxAnswersPerPortion = 1000
 
 const outboxAnswersPerCheck = 50
 
@@ -114,37 +115,43 @@ func (s *RepairStep) publishStored(ctx context.Context, stop *streamStop, answer
 	return errors.Join(err, deleteErr)
 }
 
-func (s *RepairStep) publishOutbox(ctx context.Context, stop *streamStop) error {
+func (s *RepairStep) publishOutbox(ctx context.Context, stop *streamStop, until time.Time) error {
 	type stored struct {
 		id, subject string
 		answer      []byte
+		at          time.Time
 	}
-	rows, err := collect(ctx, s.Pool, `select message_id, subject, answer from ci_repair_outbox
-		order by stored_at, message_id limit $1`,
-		func(r *stored) []any { return []any{&r.id, &r.subject, &r.answer} }, outboxAnswersPerPass)
-	if err != nil {
-		return err
-	}
-	for page := range slices.Chunk(rows, outboxAnswersPerCheck) {
-		var answers []storedAnswer
-		for _, r := range page {
-			answer := storedAnswer{id: r.id, subject: r.subject}
-			if err := json.Unmarshal(r.answer, &answer.input); err != nil {
-				s.log().Error("dispatch ci loss recovery: a stored answer does not decode and stays unpublished",
-					"message_id", r.id, "error", err)
-				continue
+	for last := (stored{}); ; {
+		rows, err := collect(ctx, s.Pool, `select message_id, subject, answer, stored_at from ci_repair_outbox
+			where (stored_at, message_id) > ($2, $3) order by stored_at, message_id limit $1`,
+			func(r *stored) []any { return []any{&r.id, &r.subject, &r.answer, &r.at} }, outboxAnswersPerPortion, last.at, last.id)
+		if err != nil {
+			return err
+		}
+		for page := range slices.Chunk(rows, outboxAnswersPerCheck) {
+			var answers []storedAnswer
+			for _, r := range page {
+				answer := storedAnswer{id: r.id, subject: r.subject}
+				if err := json.Unmarshal(r.answer, &answer.input); err != nil {
+					s.log().Error("dispatch ci loss recovery: a stored answer does not decode and stays unpublished",
+						"message_id", r.id, "error", err)
+					continue
+				}
+				answers = append(answers, answer)
 			}
-			answers = append(answers, answer)
+			if err := s.publishStored(ctx, stop, answers); errors.Is(err, errStreamFull) {
+				return ctx.Err()
+			} else if err != nil {
+				return fmt.Errorf("publish %d stored answers from %s on: %w", len(answers), answers[0].id, err)
+			}
+			for _, answer := range answers {
+				s.log().Info("dispatch ci loss recovery: published a stored answer", "message_id", answer.id,
+					"kind", answer.input.Kind, "repo", answer.input.Repo, "object_id", answer.input.ObjectID)
+			}
 		}
-		if err := s.publishStored(ctx, stop, answers); errors.Is(err, errStreamFull) {
-			return ctx.Err()
-		} else if err != nil {
-			return fmt.Errorf("publish %d stored answers from %s on: %w", len(answers), answers[0].id, err)
+		if len(rows) < outboxAnswersPerPortion || !time.Now().Before(until) {
+			return nil
 		}
-		for _, answer := range answers {
-			s.log().Info("dispatch ci loss recovery: published a stored answer", "message_id", answer.id,
-				"kind", answer.input.Kind, "repo", answer.input.Repo, "object_id", answer.input.ObjectID)
-		}
+		last = rows[len(rows)-1]
 	}
-	return nil
 }

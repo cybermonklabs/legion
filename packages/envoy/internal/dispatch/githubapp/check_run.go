@@ -322,6 +322,44 @@ func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo stri
 	})
 }
 
+// ListPage is one page of a list, from 1, and how many entries a page has.
+type ListPage struct{ Page, PerPage int }
+
+func (p ListPage) of(path string) string {
+	separator := "?"
+	if strings.Contains(path, "?") {
+		separator = "&"
+	}
+	return path + separator + "page=" + strconv.Itoa(p.Page) + "&per_page=" + strconv.Itoa(p.PerPage)
+}
+
+// CreatedWorkflowRunsJSON reads one page of the workflow runs that a repository created from from to to,
+// the newest first (`GET /repos/{owner}/{repo}/actions/runs?created=`). Each is at its newest attempt.
+// GitHub answers at most 1,000 runs of one range.
+func (c *Client) CreatedWorkflowRunsJSON(ctx context.Context, token, owner, repo string, from, to time.Time, page ListPage) ([]byte, int, error) {
+	created := from.UTC().Format(time.RFC3339) + ".." + to.UTC().Format(time.RFC3339)
+	return c.rawCIRead(ctx, token, page.of(RepoPath(owner, repo)+"/actions/runs?created="+url.QueryEscape(created)), PollResponseLimit)
+}
+
+// CommitCheckSuitesJSON reads one page of a commit's check suites, the oldest first
+// (`GET /repos/{owner}/{repo}/commits/{sha}/check-suites`).
+func (c *Client) CommitCheckSuitesJSON(ctx context.Context, token, owner, repo, sha string, page ListPage) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, page.of(RepoPath(owner, repo)+"/commits/"+url.PathEscape(sha)+"/check-suites"), PollResponseLimit)
+}
+
+// CommitCheckRunsJSON reads one page of a commit's check runs of every attempt, the newest first
+// (`GET /repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all`). GitHub answers those of the
+// commit's newest 1,000 suites.
+func (c *Client) CommitCheckRunsJSON(ctx context.Context, token, owner, repo, sha string, page ListPage) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, page.of(RepoPath(owner, repo)+"/commits/"+url.PathEscape(sha)+"/check-runs?filter=all"), PollResponseLimit)
+}
+
+// WorkflowRunJobsJSON reads one page of a workflow run's jobs of every attempt, the oldest first
+// (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all`).
+func (c *Client) WorkflowRunJobsJSON(ctx context.Context, token, owner, repo string, runID int64, page ListPage) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, page.of(RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10)+"/jobs?filter=all"), PollResponseLimit)
+}
+
 const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}rateLimit{cost}}`
 
 type statusContextVariables struct {

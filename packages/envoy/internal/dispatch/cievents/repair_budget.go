@@ -260,6 +260,9 @@ type installationReads struct {
 	allowance    int
 	scanned      int
 	seen         map[lanerepair.Object]bool
+	grouped      map[lanerepair.Object]bool
+	runOf        map[int64]int64
+	attempts     map[int64]int
 	repos        map[string]repoState
 	counted      map[string]bool
 	ctx          context.Context
@@ -611,6 +614,7 @@ func (s *RepairStep) readsPerPass() int {
 func (s *RepairStep) readsOf(ctx context.Context, p *repairPass, account string, allowance int, stop *streamStop) *installationReads {
 	r := &installationReads{account: account, allowance: allowance, deadline: p.start.Add(p.interval),
 		pace: s.readPace(), turnTaken: s.turnTaken, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
+		grouped: map[lanerepair.Object]bool{}, runOf: map[int64]int64{}, attempts: map[int64]int{},
 		counted: map[string]bool{}, admit: s.Publisher.GitHub.RateAdmit, holds: &s.staleHolds, pass: p, log: s.log(),
 		streamRoom: func(ctx context.Context) error { return s.streamRoom(ctx, stop) },
 		readQuota: func(id int64) (quotaReading, error) {
@@ -767,6 +771,11 @@ type accountScan struct {
 
 	gathered      []*readJob
 	gatheredPlace context.Context
+
+	heads  map[headKey]*knownHead
+	runs   map[string]repositoryRuns
+	proved []int64
+	noted  int
 
 	leftOut bool
 	leftAt  lossPosition

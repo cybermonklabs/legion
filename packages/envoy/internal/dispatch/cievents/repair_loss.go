@@ -409,6 +409,9 @@ func (s *RepairStep) planReads(ctx context.Context, p *repairPass, sc *accountSc
 			return true, nil
 		}
 		key := receiptObjectKey(r.object)
+		if sc.reads.seen[key] && sc.reads.grouped[key] {
+			sc.reads.scanned--
+		}
 		if r.skippable || r.claimed && !sc.reads.seen[key] {
 			if err := s.skipLossReceipt(ctx, r.receiptDebt); err != nil {
 				return true, err
@@ -419,10 +422,11 @@ func (s *RepairStep) planReads(ctx context.Context, p *repairPass, sc *accountSc
 				return true, nil
 			}
 			if state == repoReadable {
-				switch s.giveOut(ctx, sc, &readJob{debt: r.receiptDebt, at: i}) {
-				case noPlaceLeft:
-					return true, nil
-				case noQueryLeft:
+				given, err := s.giveOut(ctx, sc, &readJob{debt: r.receiptDebt, at: i})
+				switch {
+				case err != nil || given == noPlaceLeft:
+					return true, err
+				case given == noQueryLeft:
 					state = repoLimitFull
 				}
 			}
@@ -674,6 +678,12 @@ func (s *RepairStep) planInterior(ctx context.Context, p *repairPass, sc *accoun
 		}
 	}
 	sc.unknownConstrained = firstUnknown < len(page)
+	sc.proved = []int64{}
+	for i, index := range proofIndex[:firstUnknown] {
+		if index >= 0 && proofs[index].Presence == bus.SequenceAbsent {
+			sc.proved = append(sc.proved, page[i].rawSeq)
+		}
+	}
 	for i, row := range page {
 		most := r.allowance
 		if share {
@@ -706,7 +716,10 @@ func (s *RepairStep) planInterior(ctx context.Context, p *repairPass, sc *accoun
 				j := &readJob{debt: row.receiptDebt, ctx: r.ctx, interior: true, at: i}
 				given := noPlaceLeft
 				if !spent {
-					given = s.giveOut(ctx, sc, j)
+					if given, err = s.giveOut(ctx, sc, j); err != nil {
+						sc.databaseFailed = true
+						return err
+					}
 				}
 				switch given {
 				case noPlaceLeft:

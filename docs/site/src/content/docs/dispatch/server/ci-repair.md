@@ -3,11 +3,11 @@ title: CI repair
 ---
 
 Dispatch repairs its CI record by reading from GitHub each object that it knows to be missing or incomplete.
-It asks for lost commit statuses 20 to a query, and for every other object with a request of its own.
+It asks for lost commit statuses 20 to a query, and for the other lost objects of a commit with GitHub's lists.
 Two things name such an object: the record itself, where a later event proves the object owed, and a retained receipt, where the broker no longer retains the object's copy.
 Dispatch publishes GitHub's answer on the CI lane for the intake to apply.
 The published answer is short: it holds only the members of GitHub's object that the CI record or the listener reads, and a check run's title and summary with at most 2,000 characters together.
-It never lists a commit's check runs or statuses, and it reads nothing of a head whose record is whole.
+It publishes only what is owed, also where a list shows more, and it reads nothing of a head whose record is whole.
 
 ## What the record proves owed
 
@@ -139,10 +139,40 @@ Each status keeps its own receipt, claim and answer, as if it had been read alon
 
 - A status that GitHub's answer does not hold, or holds with an error, keeps its claim for 30 minutes, and is then asked for again.
 
-The scan mints a repository's token, when it must, before its first read, and reserves 11 of the pass's requests for each read it plans, more than the GitHub client's redirect limit lets one read send, so a later lookup or read cannot spend them; the read gives back what it leaves.
+### Lost objects of one commit
+
+When a pass comes to any other lost object, it takes the other owed objects that the same page of a list shows, and asks GitHub for that page:
+
+| What is owed | The list | Entries to a page |
+| --- | --- | --- |
+| Workflow runs | the runs of the repository that were created in the time of the owed ones | 100 |
+| Check suites | the suites of the commit | 30 |
+| Check runs, and jobs, which have the id of their check run | the check runs of the commit, of every attempt | 100 |
+| Jobs of a run that was started again, or whose attempts nobody knows | the jobs of that run, of every attempt | 30 |
+
+A page takes one request of the pass, and the objects that it answers take none.
+Each object keeps its own receipt, claim and answer, and the answer is the one of its single read.
+
+- A list goes out only where it shows two owed objects or more.
+  One lost object is read alone.
+
+- The page is the one that shows the oldest owed object.
+  The pass finds it among the ids that the record and the receipts hold for the commit.
+  Where the page leaves out two objects or more and the list goes on, the pass asks for the next page.
+
+- An object that the list does not show is read alone.
+  So are the attempts of a run that was started again, because a list shows only the newest one, and the suites past the newest 1,000 of a commit.
+
+- The runs of a commit go first, because the list of check runs does not say which attempt a job belongs to.
+  It answers a job only where its run has one attempt.
+
+- Where a list fails, each of its objects goes alone while the pass has requests, and the rest gives its claims back and stays owed.
+  The next list still goes out.
+
+The scan mints a repository's token, when it must, before its first read, and reserves 11 of the pass's requests for each read of one object that it plans, more than the GitHub client's redirect limit lets one read send, so a later lookup or read cannot spend them; the read gives back what it leaves.
 The reservation holds requests, not turns: each request of the read, a redirect's follow-up included, still waits its turn and passes its own checks, so the pass's deadline, the check against the ceiling just before it goes out, or a recorded rate-limit hold can refuse a follow-up.
 When fewer than 11 are left, the scan waits for the reads in flight to give back theirs, and reserves all that is left for one read once none is in flight.
-A query for several statuses takes one of the pass's requests, from the moment that its first status is found.
+A query for several statuses takes one of the pass's requests, from the moment that its first status is found, and a page of a list takes one.
 A redirect's follow-up that is refused leaves the read's object unrequested, so the read counts as not sent.
 A receipt the scan finds covered by another receipt's claim is marked checked only when the pass is not reading that object itself; one covered by a claim this pass may still release waits for the range's next round.
 The ceiling is 60% so that each installation's busiest hour stays under 70% of its limit: the 10 points between are for the requests of other callers that the repair cannot see when it checks, those of other processes and those GitHub has not answered yet.
@@ -184,6 +214,7 @@ A pass scans each installation's candidate receipt rows apart, in receipt order.
 It scans at most 4 rows of an installation for each of its `CIRepairReadsPerPass` requests over the whole pass, and no page larger than 4 rows for each request its budget has left when it fetches the page, waiting for reads in flight to give back what they leave when none is left.
 A read's claim covers the object's later receipts, but receipts of one object that the scan meets before the read stay in its rows: GitHub sends up to three deliveries of one workflow job or run attempt (queued, in progress, completed) and two of a check run, and a commit status can have many more.
 Four rows a request is a ceiling on the scan, not a number of receipts each read needs: where one object's receipts or receipts the pass cannot read fill the rows, the pass reads fewer objects than it may send requests.
+The receipts of the objects that a query or a list asks for together do not count, because one request answers them all.
 The legacy scan inside the retained range runs before the scan of the proven prefixes, under a bound of its own: at most 128 rows for each account in a pass, and at most `CIRepairReadsPerPass` reads, both halved while a proven prefix waits.
 Its rows do not count against those of the proven prefixes.
 Before it reads any object, it asks the broker for each candidate's copy at its exact sequence, and reads only an object whose copy it proved absent.
@@ -210,7 +241,7 @@ It also records the earliest time the claim's read answer can have been stored (
 A receipt that inherits a claim takes its boundary, its time, `lease_through` and `answer_after` together from one receipt of the object, the one with the greatest boundary, so a claim's boundary never meets another claim's time.
 The read stores GitHub's answer in `ci_repair_outbox`, unless GitHub answered with a server error, in the transaction that ends the claim's lease (`claimed_at` becomes `infinity`), and only then publishes it; it deletes the row once the broker has stored the answer.
 The claim then stays for as long as the receipt is kept, so an object GitHub answers with 404 is not read again.
-Each pass first publishes the answers the outbox still holds, oldest first and at most 1,000, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.
+Each pass first publishes the answers the outbox still holds, oldest first and 1,000 at a time, until none is left or a quarter of the pass's time is over, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.
 A publish that fails ends that turn, and the answers left stay stored for the next pass.
 So a process that stops after its read's answer is stored, before or after the broker stores it, costs no second GitHub read of the object.
 A read whose answer proves neither its boundary nor its object stores nothing and keeps its lease, so its object is read again once the lease lapses.
@@ -331,8 +362,8 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci loss recovery: receipts of a repository remain unread`: the App is not installed on a repository, or its installation is suspended, so the pass reads none of its receipts and the cursor moves past them.
 
-- `dispatch ci loss recovery: a request for several objects failed, so each of them goes alone` (WARN): the query for `objects` commit statuses of `account` got no usable answer.
-  The pass sends no other query for several statuses.
+- `dispatch ci loss recovery: a request for several objects failed, so each of them goes alone` (WARN): the query for `objects` commit statuses of `account`, or the list for that many other objects, got no usable answer.
+  After a query, the pass sends no other query for several statuses; after a list, the next lists still go out.
 
 - `dispatch ci loss recovery: the pass reads no status alone, as the most passes that may have done so; the rest waits` (WARN): `passes` passes of the last `minutes` minutes read statuses of the `installation` one by one, so the ones that this pass has left stay owed.
 

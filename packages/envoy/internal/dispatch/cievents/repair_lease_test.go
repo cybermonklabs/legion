@@ -561,7 +561,7 @@ func TestAnotherKindsAnswerDoesNotKeepALapsedClaim(t *testing.T) {
 	}
 	through := rig.claimOf("budget-1")
 	rig.receive(contracts.GithubCheckSuite, "lease-suite", 1)
-	suite := receiptDebt{object: lanerepair.Object{Kind: contracts.GithubCheckSuite, Repo: acme.name + "/app", HeadSHA: readerSHA,
+	suite := receiptDebt{object: lanerepair.Object{Kind: contracts.GithubCheckSuite, Repo: acme.name + "/app", HeadSHA: headSHA(70000),
 		ID: 70000}, epoch: rig.epoch, rawSeq: 1, receiptSeq: 1001, delivery: "lease-suite"}
 	if claimed, err := rig.step.claimExpiredReceipt(ctx, suite, through, false); err != nil || !claimed {
 		t.Fatalf("claim the check suite through %d: %t, %v; want the claim", through, claimed, err)
@@ -804,7 +804,7 @@ func (rig *budgetRig) receive(kind, guid string, raw int64) {
 	t, ctx := rig.t, rig.t.Context()
 	t.Helper()
 	msg := Message{PublishedAt: time.Now(), StreamSeq: uint64(1000 + raw), Receipt: &contracts.GitHubCIReceipt{
-		Repository: contracts.GitHubCIReceiptRepository{FullName: movedAccount + "/app", ID: 1}, HeadSHA: readerSHA,
+		Repository: contracts.GitHubCIReceiptRepository{FullName: movedAccount + "/app", ID: 1}, HeadSHA: headSHA(70000),
 		Kind: kind, ObjectID: 70000, DeliveryGUID: guid, RawStream: cievidence.CopiesStream, RawSequence: uint64(raw),
 		RawEpoch: rig.epoch,
 	}}

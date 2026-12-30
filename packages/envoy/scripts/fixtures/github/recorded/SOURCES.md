@@ -351,3 +351,27 @@ the runs' App, repository and head to its own, as the webhook examples' readers 
 - Raw SHA256: `a75818346244879a39bd97efd2a14440d32267bbba2c6538757a9d9bf2dae46d` (suite `7ba855b5533aec6994f551e85302fa65e98a2bb15e6cc43b021a298ba68b8189`, latest `6df5febfd3aedc7410dd15feb45eaf582e37bbacf4818c7985d6657dff6082c6`, all `293c9a87f76eef5d36b5421025896c5f14dfd8f5bd6500ba159c55c22b8e3d79`)
 - Committed SHA256: `92900da3721209d3651bf699f33bb5821fc326ec43edd6a4e7ef5064f73ee700`
 - Redactions: 2 logins, 15 numeric ids, 13 node ids; ids mapped inside 84 string fields (`annotations_url`, `avatar_url`, `check_runs_url`, `details_url`, `html_url`, `url`); hosts in 405 fields; emails in 2 fields.
+
+## The lists of a commit beside the single reads of its objects
+
+`head-lists.json` is not a webhook example: it holds GitHub REST answers about one commit of a public repository, whose workflows had ended.
+The members `runs`, `suites`, `checks` and `jobs` are lists:
+
+- `GET /repos/{o}/{r}/actions/runs?head_sha=<sha>`
+- `GET /repos/{o}/{r}/commits/<sha>/check-suites`
+- `GET /repos/{o}/{r}/commits/<sha>/check-runs?filter=all`
+- `GET /repos/{o}/{r}/actions/runs/<id>/jobs?filter=all`, of the run with two attempts
+
+The member `alone` holds the single reads of the same objects by kind: 4 attempts of 3 workflow runs, 3 check suites, 6 check runs and 5 jobs.
+Each of the three runs has a suite of its own, and one check run (`govet`) was made by a step of a workflow.
+
+The 22 calls ran on 2026-12-30 between 20:24:35Z and 20:25:59Z, read-only, all answered 200.
+They were joined into one object with jaq 3.1.1, which kept only the entries that the test needs and set each list's `total_count` to their number.
+That join also cut `head_commit`, `actor`, `triggering_actor` and `steps`, and emptied `pull_requests`: they hold names of people, which the scrub leaves, and no reader of the answers takes them.
+The object was then put through `packages/envoy/scripts/scrub-github-fixture` (SHA256 `325213aeecfaa3fd8d3c9d362236b62b5d84735667324ed6224488d2cf3cd0e9`), whose output is the committed file.
+
+- Source: reviewdog/action-golangci-lint at commit `3fec17b014cc9e12bd2ec1b2bf3f9da09b207e81`; workflow runs 52313159509 (two attempts), 52313159557 and 52313159608.
+- Raw SHA256: `d9cb47861b8426d0ca62ab935710e0aa6c795fce070a8626961242cd5525733c`, of the joined object before the scrub.
+- Committed SHA256: `a8f70c866b81fbc2dc3998597ffbacde0df18a00e261bf63be4331246deae4c7`
+- Redactions: 3 logins, 30 numeric ids, 21 node ids; ids mapped inside 220 string fields; hosts in 1587 fields.
+- Use: `internal/dispatch/cievents`'s test of the recovery's lists (`TestOneListAnswersTheOwedObjectsOfAHead`).

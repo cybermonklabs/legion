@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,7 +87,7 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 		account := receipt.account()
 		subject := "notifications.github." + account + ".octo-repo.ci.receipt"
 		payload := fmt.Sprintf(`{"repository":{"full_name":"%s/octo-repo","id":%d},"head_sha":%q,"kind":"check_run","object_id":%d,"raw_sequence":%d}`,
-			account, exactCIInstallations[account], readerSHA, receipt.id, receipt.raw)
+			account, exactCIInstallations[account], headSHA(int(receipt.id)), receipt.id, receipt.raw)
 		item := contracts.Envelope{Source: "envoy", SourceEventID: receipt.guid, Topic: subject, Payload: payload,
 			DedupeKey: contracts.GitHubCIReceiptDedupeKey(receipt.guid)}
 		raw := envelopeRaw(t, item, epoch, receipt.receipt)
@@ -104,7 +105,7 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 				account := receipt.account()
 				subject = contracts.GithubCICopySubject(account, "octo-repo", contracts.GithubCheckRun, "completed")
 				data = []byte(fmt.Sprintf(`{"check_run":{"id":%d,"head_sha":%q,"status":"completed"},"repository":{"full_name":"%s/octo-repo","id":%d}}`,
-					receipt.id, readerSHA, account, exactCIInstallations[account]))
+					receipt.id, headSHA(int(receipt.id)), account, exactCIInstallations[account]))
 			}
 		}
 		for _, raw := range raws {
@@ -157,7 +158,8 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 				fmt.Fprint(w, `{"message":"object read refused"}`)
 				return
 			}
-			fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, id, readerSHA)
+			number, _ := strconv.Atoi(id)
+			fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, id, headSHA(number))
 		default:
 			t.Errorf("unexpected exact recovery request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

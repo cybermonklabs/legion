@@ -19,13 +19,13 @@ const streamRigLimit = 128 << 10
 
 type streamRig struct {
 	*needsRig
-	lostHead, openedHead string
-	start                time.Time
+	openedHead string
+	start      time.Time
 }
 
 func newStreamRig(t *testing.T, lost, owing int) *streamRig {
 	t.Helper()
-	rig := &streamRig{needsRig: newNeedsRig(t), lostHead: headSHA(760), openedHead: headSHA(761), start: time.Now().UTC().Truncate(time.Second)}
+	rig := &streamRig{needsRig: newNeedsRig(t), openedHead: headSHA(761), start: time.Now().UTC().Truncate(time.Second)}
 	info, err := rig.js.StreamInfo(lanerepair.AnswersStream)
 	if err != nil {
 		t.Fatal(err)
@@ -39,8 +39,8 @@ func newStreamRig(t *testing.T, lost, owing int) *streamRig {
 		rig.loseCopies(lost)
 	}
 	for id := range lost {
-		rig.receipt(id+1, rig.lostHead, contracts.GithubCheckRun, int64(id+1), "", 0)
-		rig.set(runRead(int64(id+1)), rig.answer(int64(id+1), rig.lostHead))
+		rig.receipt(id+1, headSHA(7600+id), contracts.GithubCheckRun, int64(id+1), "", 0)
+		rig.set(runRead(int64(id+1)), rig.answer(int64(id+1), headSHA(7600+id)))
 	}
 	rig.openHead(testRepo, 761, rig.openedHead)
 	if owing > 0 {
@@ -277,6 +277,42 @@ func TestAnAnswerOverTheLineWaitsInTheTable(t *testing.T) {
 	}
 }
 
+// Another producer fills the stream while a list is out that answers ten lost objects of one head. All ten
+// answers wait in the table of the stored answers, over the next pass too. Once the stream has room they
+// go out, and no object is asked for again.
+func TestAPageOfAnswersOverTheLineWaitsInTheTable(t *testing.T) {
+	t.Parallel()
+	const lost, filler = 10, 1
+	rig, sha := newStreamRig(t, 0, 0), headSHA(760)
+	rig.loseCopies(lost)
+	var newest []githubObject
+	for id := lost; id > 0; id-- {
+		rig.receipt(id, sha, contracts.GithubCheckRun, int64(id), "", 0)
+		newest = append(newest, checkAt(sha, int64(id)))
+	}
+	rig.set(checksPage(sha, 1), listOf("check_runs", newest, lost))
+	rig.during = func(string) { rig.fill(61) }
+	if got, want := rig.passAt(rig.at(0), time.Minute), []string{checksPage(sha, 1)}; !slices.Equal(got, want) {
+		t.Fatalf("the pass read %q, want %q\n%s", got, want, rig.logs)
+	}
+	rig.during = nil
+	for _, when := range []string{"after the pass that crossed the line", "after the next pass"} {
+		if msgs, n := rig.state().Msgs, rig.stored(); msgs != filler || n != lost {
+			t.Fatalf("%s the stream holds %d messages and the table %d answers, want the other producer's and %d", when, msgs, n, lost)
+		}
+		if got := rig.passAt(rig.at(5), time.Minute); len(got) != 0 {
+			t.Fatalf("the pass over the line read %q, want nothing", got)
+		}
+	}
+	rig.empty()
+	if got := rig.passAt(rig.at(15), time.Minute); len(got) != 0 {
+		t.Errorf("the pass with room read %q, want nothing", got)
+	}
+	if msgs, n := rig.state().Msgs, rig.stored(); msgs != lost || n != 0 {
+		t.Errorf("the stream holds %d answers and the table %d, want %d and 0", msgs, n, lost)
+	}
+}
+
 // Where NATS does not say how full the stream is, a publish would fail too, so the repair sends nothing.
 // The need is due and the lost object owed before the stream goes away.
 func TestTheRepairSendsNothingWhileTheStreamsFillIsUnknown(t *testing.T) {
@@ -316,7 +352,7 @@ func TestAServerErrorOverTheLineIsReadAgainAfterItsClaim(t *testing.T) {
 	rig.exec(`update ci_loss_recovery set earliest_at = earliest_at - interval '73 hours', observed_at = observed_at - interval '73 hours',
 		receipt_covered_at = observed_at, receipt_covered_epoch = (select stream_epoch from ci_event_positions where durable = $1)`,
 		cievidence.ReceiptsDurable)
-	rig.set(runRead(1), needAnswer{status: http.StatusInternalServerError, body: `{"message":"Server Error"}`}, rig.answer(1, rig.lostHead))
+	rig.set(runRead(1), needAnswer{status: http.StatusInternalServerError, body: `{"message":"Server Error"}`}, rig.answer(1, headSHA(7600)))
 	rig.during = func(string) { rig.fill(61) }
 	if got := rig.passAt(rig.at(0), time.Minute); !slices.Equal(got, runReads(1)) {
 		t.Fatalf("the pass read %q, want the lost run\n%s", got, rig.logs)

@@ -72,10 +72,10 @@ type Waits struct{ W, G, GJob time.Duration }
 var DefaultWaits = Waits{W: 10 * time.Minute, G: 2 * time.Minute, GJob: 2 * time.Minute}
 
 // RepairStep reads the objects that the record proves incomplete (ci_repair_needs), each by one read
-// of that object, and the objects named by unapplied receipts whose raw copies are proved lost, of
-// which one query reads up to 20 commit statuses. Delivery reconciliation runs it under its existing
-// lease; the CI intake applies the answers. Now is the clock that the needs are due by, the system's
-// where nil.
+// of that object, and the objects named by unapplied receipts whose raw copies are proved lost, up to 20
+// commit statuses with one query and the other objects of a commit with GitHub's lists. Delivery
+// reconciliation runs it under its existing lease; the CI intake applies the answers. Now is the clock
+// that the needs are due by, the system's where nil.
 type RepairStep struct {
 	Pool            *store.Pool
 	Publisher       *lanerepair.Publisher
@@ -139,7 +139,7 @@ func (s *RepairStep) log() *slog.Logger {
 // Run runs one pass, whose reads end at deadline. The delivery reconcile passes one pass interval
 // from the step's start, which Run also takes as the spacing of passes. Before its reads the pass
 // publishes the answers that earlier reads stored in ci_repair_outbox and did not see the broker
-// store.
+// store, for a quarter of its time at most.
 //
 // The objects that the record proves incomplete go first, so a long recovery cannot starve them. They
 // take at most NeedReadsPerPass of an installation's requests in the pass, NeedGraphQLReadsPerPass of
@@ -176,6 +176,10 @@ func (s *RepairStep) log() *slog.Logger {
 // a 14th, each status goes out alone, in at most 4 passes of the installation in a CIRepairPassWindow.
 // In a further pass they stay owed.
 //
+// The other lost objects of a commit go to GitHub with its lists of the commit's objects, each page of
+// which takes one request of the pass, where a page shows two or more of them (requestFor). An object
+// that the list leaves out goes out alone, and so do all of a list that failed.
+//
 // The scan mints a repository's token, when it must, before its first read, and reserves 11 requests
 // for each read of one object it plans (githubreads.Reserve), more than the GitHub client's redirect
 // limit lets one read send, so no later lookup or read can spend them and a read finishes however
@@ -187,7 +191,8 @@ func (s *RepairStep) log() *slog.Logger {
 // its budget, its deadline or a rate limit refuses holds the range's cursor at the receipt that needed
 // it, the last stopping the installation's reads for the pass; one that fails another way leaves the
 // repository's receipts for the range's next round. The pass scans at most 4 receipt rows for each
-// request it may send, and no more at a time than 4 for each request its budget has left. The legacy
+// request it may send, and no more at a time than 4 for each request its budget has left. The receipts
+// of the objects that a query or a list asks for together do not count among them. The legacy
 // scan inside the retained range comes first, under a bound of its own: at most 128 rows for each
 // account and one read for each request, both halved while a proven prefix waits.
 //
@@ -254,7 +259,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	}
 	pass := newRepairPass(start, deadline.Sub(start))
 	defer s.noteStreamStops(pass)
-	if err := s.publishOutbox(ctx, &pass.lostStop); err != nil {
+	if err := s.publishOutbox(ctx, &pass.lostStop, start.Add(deadline.Sub(start)/partsOfAPass)); err != nil {
 		s.log().Error("dispatch ci loss recovery: publish stored answers", "error", err)
 	}
 	if err := s.releaseLapsedClaims(ctx); err != nil {
