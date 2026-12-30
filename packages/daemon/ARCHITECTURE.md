@@ -79,6 +79,18 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A launcher without `--roles-dir` has no such place, so nobody can join its agent, and its log says so.
   The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, start again when they end, and end with the run.
 
+- The messages of people and of other agents come through the same socket (`internal/agentrun/messages.go`).
+  One lock decides for each message whether it goes into the turn that runs or starts a turn, so two clients that send the same message at once put it in once.
+  The sender names each message, and the journal has that name before the program gets the message, so a repeat gets the same answer and does not go in again, also after a restart.
+  The launcher takes a message during a turn for each program: for a program that takes none itself, the answer comes when the turn is over.
+  A message is saved when the program's own conversation on the disk shows it.
+  Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row.
+  When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes or its sender sends it as a prompt.
+  After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
+  A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
+  The writer of each message is in a file beside the journal, under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
+  Where that file does not tell, the clients see no writer, and never a guessed one.
+
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
