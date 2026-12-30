@@ -277,7 +277,7 @@ func incomingAttemptOf(msg Message) (incomingAttempt, error) {
 			githubbody.WorkflowRun
 			Repository githubbody.Member[githubbody.RunRepository] `json:"repository"`
 		}
-		if err := json.Unmarshal(r.Body, &body); err != nil {
+		if err := githubbody.UnmarshalCI(r.Body, &body); err != nil {
 			return incomingAttempt{}, fmt.Errorf("decode GitHub's answer: %w", err)
 		}
 		return in.withRun(body.WorkflowRun, valueOf(body.Repository), r.ObjectID)

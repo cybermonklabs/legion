@@ -311,7 +311,7 @@ func (in incoming) ofRepair(r *contracts.CIRepair) (incoming, error) {
 		return in, nil
 	}
 	var body githubbody.CheckRun
-	if err := json.Unmarshal(r.Body, &body); err != nil {
+	if err := githubbody.UnmarshalCI(r.Body, &body); err != nil {
 		return incoming{}, fmt.Errorf("decode GitHub's answer: %w", err)
 	}
 	if r.Attempt > 0 && r.Attempt <= math.MaxInt16 {

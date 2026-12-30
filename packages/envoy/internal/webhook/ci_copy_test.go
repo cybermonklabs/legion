@@ -503,6 +503,81 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 	}
 }
 
+func TestACutCheckRunCopyFitsWhereTheWholeCopyFits(t *testing.T) {
+	t.Parallel()
+	const event, stream, limit = "check_run", "ENVOY_CI_COPIES", 13_500
+	for _, boundary := range []struct {
+		name string
+		set  func(*nats.StreamConfig)
+	}{
+		{"stream bytes", func(c *nats.StreamConfig) { c.MaxBytes = limit }},
+		{"message size", func(c *nats.StreamConfig) { c.MaxMsgSize = limit }},
+	} {
+		t.Run(boundary.name, func(t *testing.T) {
+			var epoch int64
+			rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil), WithCISessionFollowers(nil))
+			config := nats.StreamConfig{Name: stream, Subjects: []string{"envoy.ci.copies.>"}, Discard: nats.DiscardNew, Storage: nats.FileStorage}
+			boundary.set(&config)
+			info, err := rig.js.AddStream(&config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			epoch = bus.StreamEpoch(info.Created)
+			prefix := `{"action":"completed","repository":{"id":900,"full_name":"acme/widgets"},"check_run":{"id":123,"head_sha":"` +
+				strings.Repeat("a", 40) + `","status":"completed","conclusion":"success","output":{"summary":"`
+			summary := strings.Repeat("<", 2000)
+			body := prefix + summary + `<"}}}`
+			var fields map[string]any
+			if err := json.Unmarshal([]byte(body), &fields); err != nil {
+				t.Fatal(err)
+			}
+			input := contracts.GithubEnvelopeInput{Event: event, Delivery: uuid.NewString(), Body: fields, EventID: uuid.NewString(), TraceID: uuid.NewString()}
+			whole, ok := contracts.GithubCICopy(input, []byte(body))
+			if !ok {
+				t.Fatal("the whole-body control did not route to the copy stream")
+			}
+			whole.Topic = contracts.GitHubCICopyReferenceStreamSubject(whole.Topic)
+			if _, err := rig.client.PublishStoredEachWithin(t.Context(), whole, stream, ciWebhookStoreKey("s", whole.DedupeKey), nil); err != nil {
+				t.Fatalf("the old whole-body copy must fit: %v", err)
+			}
+			wholeInfo, err := rig.js.StreamInfo(stream)
+			if err != nil || wholeInfo.State.Msgs != 1 {
+				t.Fatalf("read the whole-body copy's size: %+v, %v", wholeInfo, err)
+			}
+			if err := rig.js.PurgeStream(stream); err != nil {
+				t.Fatal(err)
+			}
+
+			delivery := uuid.NewString()
+			if rec := rig.postFrom(t, event, delivery, []byte(body), "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
+				t.Fatalf("the whole copy fit at %d stored bytes, but the webhook answered %d: %s", wholeInfo.State.Bytes, rec.Code, rec.Body.String())
+			}
+			copies := rig.streamMessages(t, stream)
+			if len(copies) != 1 {
+				t.Fatalf("stored %d copies, want one", len(copies))
+			}
+			item := envelopeOf(t, copies[0])
+			want := prefix + summary + `"}}}`
+			if item.SourceEventID != delivery || item.Payload != want {
+				t.Fatalf("stored %d payload bytes for %q, want the %d-byte cut copy for %q", len(item.Payload), item.SourceEventID, len(want), delivery)
+			}
+			info, err = rig.js.StreamInfo(stream)
+			if err != nil || info.State.Bytes >= wholeInfo.State.Bytes {
+				t.Fatalf("the cut copy's stream state = %+v, %v; want fewer than %d stored bytes", info, err, wholeInfo.State.Bytes)
+			}
+			receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
+			if len(receipts) != 1 {
+				t.Fatalf("stored %d receipts, want one", len(receipts))
+			}
+			receipt, err := contracts.DecodeGitHubCIReceipt(receipts[0].Subject, envelopeOf(t, receipts[0]))
+			if err != nil || receipt.RawSequence != copies[0].Sequence || receipt.DeliveryGUID != delivery {
+				t.Fatalf("receipt %+v, %v; want the retained copy at sequence %d", receipt, err, copies[0].Sequence)
+			}
+			t.Logf("whole copy used %d stored bytes, cut copy used %d at a %d-byte limit", wholeInfo.State.Bytes, info.State.Bytes, limit)
+		})
+	}
+}
+
 func TestMeasureStoredCICopyExamples(t *testing.T) {
 	t.Parallel()
 	const copyStream, receiptStream = "ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS"

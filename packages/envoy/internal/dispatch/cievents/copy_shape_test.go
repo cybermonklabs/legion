@@ -89,6 +89,61 @@ func TestACopysCutOutputGivesTheRunItsWholeBodyGives(t *testing.T) {
 	}
 }
 
+func TestARetainedWholeCheckRunUsesExactMemberNames(t *testing.T) {
+	t.Parallel()
+	run := newTestRun(123)
+	const name = "the check run GitHub named"
+	body := recorded(t, "completed", run, func(_, checkRun map[string]any) {
+		checkRun["name"] = name
+	})
+	body = bytes.Replace(body, []byte(`"id":123,`), []byte(`"id":123,"ID":0,`), 1)
+	if !bytes.Contains(restAnswer(t, body), []byte(`"id":123,"ID":0`)) {
+		t.Fatal("the retained full body must have both names, with ID last")
+	}
+
+	for _, mode := range []string{"intake", "parked replay", "repair answer"} {
+		t.Run(mode, func(t *testing.T) {
+			pool, ctx := testPool(t)
+			registry := Default()
+			apply := func(raws ...Raw) {
+				t.Helper()
+				for _, result := range applyCommitted(t, pool, registry, raws...) {
+					if result.Err != nil || result.Parked != "" || result.Refused != "" {
+						t.Errorf("the copy or repair did not apply: %+v", result)
+					}
+				}
+			}
+			raws := copyMessages(t, contracts.GithubCheckRun, body, nil, "retained-case-copy", 1)
+			if len(raws) != 2 {
+				t.Fatalf("built %d messages, want the copy and its receipt", len(raws))
+			}
+			switch mode {
+			case "intake":
+				apply(raws...)
+			case "parked replay":
+				apply(raws[0])
+				copy := raws[1]
+				if result := applyCommitted(t, pool, NewRegistry(), copy)[0]; result.Parked != ParkedNoHandler {
+					t.Fatalf("expected the retained copy to park until its handler exists: %+v", result)
+				}
+				outcome, err := NewReplayer(registry, nil).Batch(ctx, pool, time.Now())
+				if err != nil || outcome.Applied[contracts.GithubCheckRun] != 1 || outcome.Poisoned != 0 {
+					t.Errorf("replay of the retained copy = %+v, %v; want one applied copy", outcome, err)
+				}
+				if row, ok := readParked(t, pool, copy.StreamEpoch, copy.StreamSeq); ok {
+					t.Errorf("the applied copy remains parked: %s: %s", row.reason, row.errText)
+				}
+			case "repair answer":
+				answer := repairOf(t, readAnswer(run, restAnswer(t, body), 1, at(2)), 3)
+				apply(envelopeRaw(t, answer.Envelope, answer.StreamEpoch, answer.StreamSeq))
+			}
+			if row, ok := stored(t, pool, run.id); !ok || row.Name != name || row.HeadSHA != run.sha {
+				t.Errorf("stored check run %d: found=%t name=%q sha=%q; want name=%q sha=%q", run.id, ok, row.Name, row.HeadSHA, name, run.sha)
+			}
+		})
+	}
+}
+
 // copyReads names, for each kind the intake applies, the members of its body the intake reads.
 var copyReads = map[string][]string{
 	contracts.GithubCheckRun: {"action", "repository.id", "repository.full_name", "check_run.id", "check_run.head_sha",

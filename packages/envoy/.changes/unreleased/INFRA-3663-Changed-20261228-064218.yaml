@@ -2,14 +2,12 @@ kind: Changed
 body: |-
   With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores in `ENVOY_CI_COPIES` only the
   members of a CI delivery's body that Dispatch's CI intake reads, as GitHub sent them, in place of
-  the whole body (`githubbody.ProjectCICopy`). A check run's
-  `output.title` and `output.summary` each keep at most their first 2,000 characters, which is all
-  the intake keeps of them; its `output.text` is not stored. Dispatch decodes a copy and a whole
-  body into the same shapes, so it writes the same CI record from either, and a copy an earlier
-  listener stored whole still applies. A session's `ci` follower receives the same field-only copy.
-  The receipt is unchanged: it is still built from the whole body. `ci-webhook-replay verify`
-  compares each copy with the SHA-256 of the fields of the body sent (`copy_sha256` in
-  `sent.jsonl`).
+  the whole body (`githubbody.ProjectCICopy`). A check run's `output.title` and `output.summary`
+  keep their JSON spelling when cut after 2,000 characters other than U+0000.
+  The copy leaves out `output.text`. Dispatch matches member names exactly in both projected
+  copies and retained whole bodies. A session's `ci` follower receives the same field-only copy.
+  The listener still builds the receipt from the whole body. `ci-webhook-replay verify` checks
+  `copy_sha256` for projected copies and uses `sha256` for saved runs that lack `copy_sha256`.
 time: 2026-12-28T06:42:18Z
 custom:
   Issue: INFRA-3663

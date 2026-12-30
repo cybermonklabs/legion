@@ -107,6 +107,28 @@ func TestACICopyCutsACheckRunsOutputToWhatTheIntakeKeeps(t *testing.T) {
 	}
 }
 
+func TestACutCheckRunOutputKeepsItsJSONSpelling(t *testing.T) {
+	t.Parallel()
+	const escaped = `\u0000<\u003E\"\/\n\\é\uD83d\uDE00`
+	for _, row := range []struct {
+		name   string
+		prefix string
+	}{
+		{"mixed escapes and a surrogate pair at the cut", strings.Repeat("x", 1992) + escaped},
+		{"unpaired high surrogate at the cut", strings.Repeat("x", 1999) + `\uD800`},
+		{"unpaired low surrogate at the cut", strings.Repeat("x", 1999) + `\udc00`},
+		{"invalid UTF-8 at the cut", strings.Repeat("x", 1999) + "\xff"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			start := `{"check_run":{"output":{"summary":"` + row.prefix
+			got, err := githubbody.ProjectCICopy("check_run", []byte(start+`z"}}}`))
+			if err != nil || got != start+`"}}}` {
+				t.Fatalf("the projected summary must keep the first 2,000 non-null characters with their original JSON spelling (got %d bytes, want %d): %v", len(got), len(start+`"}}}`), err)
+			}
+		})
+	}
+}
+
 // Member reads a member as absent, null, a value, or a value that is no T, and decoding an object
 // that holds one never fails: the reader decides what a member of another type means. A member that
 // is an object of Members keeps its own members' errors. Mutant: UnmarshalJSON returning the

@@ -100,6 +100,20 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 	}
 }
 
+func TestVerifyAcceptsSavedWholeBodyDigests(t *testing.T) {
+	c := goodRun()
+	c.sent[0].CopySHA256, c.sent[1].CopySHA256 = "", ""
+	c.copies[0].SHA256, c.copies[1].SHA256 = "sum-run-1", "sum-job-1"
+	if problems := judge(c.sent, c.copies, c.facts, c.runs); len(problems) != 0 {
+		t.Fatalf("saved whole-body digests do not verify beside projected digests: %v", problems)
+	}
+	c.copies[1].SHA256 = "other"
+	problems := judge(c.sent, c.copies, c.facts, c.runs)
+	if len(problems) != 1 || !strings.Contains(problems[0], "job-1") {
+		t.Errorf("a wrong whole-body digest produced %v, want one mismatch for job-1", problems)
+	}
+}
+
 func TestTheSignatureControlIsItsRunsOnlyMismatch(t *testing.T) {
 	c := goodRun()
 	c.sent = append(c.sent, sentLine{GUID: "bad-1", Event: "check_run", SHA256: "sum-bad-1", CopySHA256: "copy-bad-1", Status: 401, BadSignature: true})

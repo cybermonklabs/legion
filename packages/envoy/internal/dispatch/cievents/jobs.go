@@ -2,7 +2,6 @@ package cievents
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -100,7 +99,7 @@ func jobMessageOf(msg Message) (jobMessage, bool, error) {
 		if !r.IsRead() || r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 			return jobMessage{}, false, nil
 		}
-		if err := json.Unmarshal(r.Body, &job); err != nil {
+		if err := githubbody.UnmarshalCI(r.Body, &job); err != nil {
 			return jobMessage{}, false, fmt.Errorf("decode GitHub's answer: %w", err)
 		}
 		in.repo = clean(r.Repo)

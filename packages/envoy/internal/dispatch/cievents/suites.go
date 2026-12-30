@@ -268,7 +268,7 @@ func incomingSuiteOf(msg Message) (incomingSuite, error) {
 			githubbody.CheckSuite
 			Repository githubbody.Member[githubbody.CIRepository] `json:"repository"`
 		}
-		if err := json.Unmarshal(r.Body, &body); err != nil {
+		if err := githubbody.UnmarshalCI(r.Body, &body); err != nil {
 			return incomingSuite{}, fmt.Errorf("decode GitHub's answer: %w", err)
 		}
 		if repository := valueOf(body.Repository); repository != nil {

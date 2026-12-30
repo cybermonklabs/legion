@@ -2,6 +2,7 @@ package githubbody
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"reflect"
 	"time"
@@ -23,11 +24,17 @@ func (m *Member[T]) UnmarshalJSON(raw []byte) error {
 		m.Null = true
 		return nil
 	}
-	m.Err = json.Unmarshal(raw, &m.Value)
+	m.Err = UnmarshalCI(raw, &m.Value)
 	return nil
 }
 
 func (Member[T]) memberOf() reflect.Type { return reflect.TypeFor[T]() }
+
+// UnmarshalCI reads a copy or a repair answer with the exact member names the projection keeps.
+// The last occurrence of a repeated name wins, as it did in the map-based reader.
+func UnmarshalCI(raw []byte, shape any) error {
+	return jsonv2.Unmarshal(raw, shape, json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false))
+}
 
 // OutputText is a check run output's title or summary. A copy keeps at most its first
 // cievidence.OutputRunes characters that are not U+0000, which is all the intake keeps of it

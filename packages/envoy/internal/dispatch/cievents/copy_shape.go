@@ -16,13 +16,13 @@ func decodeCopy(payload string, shape any) (marker bool, err error) {
 	var named struct {
 		BodyOmitted json.RawMessage `json:"body_omitted"`
 	}
-	if err := json.Unmarshal([]byte(payload), &named); err != nil {
+	if err := githubbody.UnmarshalCI([]byte(payload), &named); err != nil {
 		return false, fmt.Errorf("decode the payload: %w", err)
 	}
 	if named.BodyOmitted != nil {
 		return true, nil
 	}
-	if err := json.Unmarshal([]byte(payload), shape); err != nil {
+	if err := githubbody.UnmarshalCI([]byte(payload), shape); err != nil {
 		return false, fmt.Errorf("decode the payload: %w", err)
 	}
 	return false, nil

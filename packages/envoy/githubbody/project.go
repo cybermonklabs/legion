@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -221,25 +222,37 @@ func (p projection) writeText(out *strings.Builder, dec *jsontext.Decoder) error
 	if err != nil {
 		return err
 	}
-	var text string
-	if json.Unmarshal(value, &text) != nil {
-		out.Write(value)
-		return nil
-	}
-	kept := 0
-	for i, r := range text {
+	end := len(value) - 1
+	for offset, kept := 1, 0; offset < end; {
 		if kept == p.runes {
-			cut, err := json.Marshal(text[:i])
-			if err != nil {
-				return err
-			}
-			out.Write(cut)
+			out.Write(value[:offset])
+			out.WriteByte('"')
 			return nil
 		}
-		if r != 0 {
+		width, nonNull := jsonStringRune(value[offset:end])
+		offset += width
+		if nonNull {
 			kept++
 		}
 	}
 	out.Write(value)
 	return nil
+}
+
+func jsonStringRune(value []byte) (width int, nonNull bool) {
+	if value[0] != '\\' {
+		_, width := utf8.DecodeRune(value)
+		return width, true
+	}
+	if value[1] != 'u' {
+		return 2, true
+	}
+	code, _ := strconv.ParseUint(string(value[2:6]), 16, 16)
+	if code >= 0xd800 && code <= 0xdbff && len(value) >= 12 && string(value[6:8]) == `\u` {
+		next, _ := strconv.ParseUint(string(value[8:12]), 16, 16)
+		if next >= 0xdc00 && next <= 0xdfff {
+			return 12, true
+		}
+	}
+	return 6, code != 0
 }
