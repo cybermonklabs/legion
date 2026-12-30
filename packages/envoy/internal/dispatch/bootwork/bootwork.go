@@ -109,6 +109,13 @@ var Works = []Work{
 			select b.version from public.text_tree_builds b where b.version is not null order by b.last_started desc limit 1))
 			then 0 else 1 end`),
 	},
+	{
+		Name:   "search_word_projects",
+		What:   "the walk that counts the words of each project listed for it",
+		Needs:  []string{"search_word_projects"},
+		Tables: []string{"search_word_projects"},
+		count:  rowCount(`select count(*) from (select from public.search_word_projects where listed limit ` + fmt.Sprint(countCap) + `) owed`),
+	},
 	queue("search_items_queue", "the search_items writes its triggers queued"),
 	queue("search_coverage_deltas", "the search coverage counts' queued changes"),
 	queue("refs_forms_owed", "the texts owed the reference forms an earlier build indexed without"),
