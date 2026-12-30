@@ -116,15 +116,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			t.Fatalf("flush the role-lane exception: %v", err)
 		}
 
-		var got []byte
-		testwait.Eventually(t, "the daemon receiving the role-lane exception", func() bool {
-			select {
-			case got = <-exception:
-				return true
-			default:
-				return false
-			}
-		})
+		got := testwait.Receive(t, "the daemon receiving the role-lane exception", exception)
 		if string(got) != "retry this notice" {
 			t.Fatalf("role-lane exception = %q, want %q", got, "retry this notice")
 		}
@@ -605,8 +597,8 @@ func requireDaemonGrantLag(t *testing.T, lags []intake.ConsumerLag, consumers []
 		t.Fatalf("lag under the daemon grant = %+v, want one of each consumer %q", lags, consumers)
 	}
 	for _, lag := range lags {
-		if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
-			t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting, with its time", lag.Name, lag)
+		if lag.Waiting != 1 || !lag.OldestAt.IsZero() || lag.Unavailable != intake.OldestNotHeld {
+			t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting, no time, and %q", lag.Name, lag, intake.OldestNotHeld)
 		}
 	}
 }

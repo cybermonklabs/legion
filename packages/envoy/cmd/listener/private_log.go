@@ -16,7 +16,6 @@ const privateSubjectEnds = `\s"'\x60\\,;:()\[\]{}`
 
 var (
 	privateSubjectText = regexp.MustCompile(`\bprivate\.[^` + privateSubjectEnds + `]*[^.` + privateSubjectEnds + `]`)
-	loggedProjectKey   = regexp.MustCompile(contracts.ProjectKeyPattern)
 	loggedEventToken   = regexp.MustCompile(`^(?:[a-z_]+|\*|>)$`)
 )
 
@@ -75,7 +74,7 @@ func shortPrivateText(text string) string {
 
 func shortPrivateSubject(tokens []string) string {
 	project := tokens[1]
-	if project != "*" && !loggedProjectKey.MatchString(project) {
+	if project != "*" && !projectKey.MatchString(project) {
 		return contracts.PrivatePrefix + ">"
 	}
 	const familyEnd = 5

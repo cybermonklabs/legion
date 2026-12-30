@@ -108,12 +108,11 @@ func (r *RetryLater) Error() string { return r.Err.Error() }
 func (r *RetryLater) Unwrap() error { return r.Err }
 
 type Consumers struct {
-	spec   ConsumerSpec
-	pool   store.TxPool
-	js     jetstream.JetStream
-	stream jetstream.Stream
-	lanes  []intakeLane
-	names  consumerNaming
+	spec  ConsumerSpec
+	pool  store.TxPool
+	js    jetstream.JetStream
+	lanes []intakeLane
+	names consumerNaming
 
 	maxAge      time.Duration
 	created     time.Time
@@ -167,7 +166,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, err
 	}
-	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, maxAge: stream.CachedInfo().Config.MaxAge,
+	consumers := &Consumers{spec: spec, pool: pool, js: js, maxAge: stream.CachedInfo().Config.MaxAge,
 		created: stream.CachedInfo().Created, remade: remade, sweepEvery: failureSweepEvery, names: names}
 	opened := false
 	defer func() {
@@ -678,7 +677,10 @@ type dispatchCoverage struct {
 	retryAt    time.Time
 }
 
-const dispatchCoverageRetry = 10 * time.Second
+const (
+	dispatchCoverageBound = time.Second
+	dispatchCoverageRetry = 10 * time.Second
+)
 
 func (c *Consumers) sharedDispatchPosition(ctx context.Context, target int64) (DispatchConsumerPosition, error) {
 	c.positionMu.Lock()
@@ -750,7 +752,7 @@ func (c *Consumers) dispatchCovers(ctx context.Context, name string, info *jetst
 }
 
 func (c *Consumers) readDispatchCoverage(ctx context.Context, name string, info *jetstream.ConsumerInfo, target int64) (int64, uint64, error) {
-	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
+	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchCoverageBound)
 	defer cancel()
 	snapshot, err := c.sharedDispatchStream(read)
 	if err != nil {
@@ -901,16 +903,13 @@ type Clock interface {
 const (
 	consumerLagBound = 2 * time.Second
 
-	consumerOldestBound = time.Second
-
 	dispatchTargetBound = 5 * time.Second
 
 	consumerStallAfter = 60 * time.Second
 )
 
-// OldestNotHeld is a ConsumerLag's Unavailable where messages wait and the oldest is neither held by
-// this process nor found in the stream by the consumer's filters, which a scoped daemon does not ask
-// for.
+// OldestNotHeld is a ConsumerLag's Unavailable where messages wait and this process does not hold
+// the oldest of them.
 const OldestNotHeld = "the age of the oldest waiting message is not known: NATS answers and keeps the waiting messages, and this daemon is still to receive the oldest of them"
 
 var errOldestNotHeld = errors.New(OldestNotHeld)
@@ -980,15 +979,10 @@ func (p *consumerProgress) lastHandled() time.Time {
 
 // Lag is how far each durable consumer is behind its stream. The oldest waiting message is the
 // oldest this process was delivered and has not settled. Where it holds none, or the server counts
-// more unacknowledged messages than it holds, that is the first message after the consumer's ack
-// floor that a filter of the consumer takes: JetStream keeps the floor just below the oldest message
-// it delivered and has not settled, or at the last it delivered once all are settled. Lag asks the
-// server for that message by each filter and never by its number alone, since the message at a
-// number can be a private one of another project. For a quiet filter the server reads to the
-// stream's end under the stream's lock, so Lag asks only where this process cannot tell, one filter
-// after another, and asks no more once it has the message right after the floor. A scoped daemon's
-// grant holds no STREAM.MSG.GET, and it opens no probe for the age, so there only a message that
-// this process holds has an age.
+// more unacknowledged messages than it holds, the age is not known, unless the oldest it holds is
+// right after the consumer's ack floor, since nothing older can wait. Lag reads no message from the
+// stream: the message at a number can be a private one of another project, and for a quiet filter
+// the server reads to the stream's end under the stream's lock.
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 	lags := make([]ConsumerLag, len(c.lanes))
 	var reads sync.WaitGroup
@@ -1020,7 +1014,7 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 		since = progress.opened
 	}
 	lag.Stalled = now.Sub(since) >= consumerStallAfter
-	oldest, err := c.oldestWaiting(ctx, progress, info)
+	oldest, err := progress.oldestWaiting(info)
 	if err != nil {
 		lag.Unavailable = err.Error()
 		return lag
@@ -1029,38 +1023,12 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	return lag
 }
 
-func (c *Consumers) oldestWaiting(ctx context.Context, progress *consumerProgress, info *jetstream.ConsumerInfo) (time.Time, error) {
-	next := info.AckFloor.Stream + 1
-	oldest, stored, held := progress.oldestHeld(info)
-	if oldest == next || oldest != 0 && held >= info.NumAckPending {
+func (p *consumerProgress) oldestWaiting(info *jetstream.ConsumerInfo) (time.Time, error) {
+	oldest, stored, held := p.oldestHeld(info)
+	if oldest == info.AckFloor.Stream+1 || oldest != 0 && held >= info.NumAckPending {
 		return stored, nil
 	}
-	if c.spec.Scoped {
-		return time.Time{}, errOldestNotHeld
-	}
-	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
-	defer cancel()
-	var first *jetstream.RawStreamMsg
-	for _, filter := range consumerFilters(info.Config) {
-		message, err := c.stream.GetMsg(read, next, jetstream.WithGetMsgSubject(filter))
-		eventline.APIError("Consumers.oldestWaiting", "STREAM.MSG.GET", err)
-		if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
-			continue
-		}
-		if err != nil {
-			return time.Time{}, fmt.Errorf("read the oldest waiting message: %w", err)
-		}
-		if first == nil || message.Sequence < first.Sequence {
-			first = message
-		}
-		if first.Sequence == next {
-			break
-		}
-	}
-	if first == nil {
-		return time.Time{}, errOldestNotHeld
-	}
-	return first.Time, nil
+	return time.Time{}, errOldestNotHeld
 }
 
 func consumerFilters(config jetstream.ConsumerConfig) []string {

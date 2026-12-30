@@ -349,6 +349,13 @@ exports_files(
 
 # keep
 filegroup(
+    name = "workflow_event_fixtures",
+    srcs = glob(["testdata/dispatch/*.json"]),
+    visibility = ["//packages/daemon/internal/workflow:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "files_testdata_dispatch_resolved_any",
     srcs = glob(["testdata/dispatch-resolved/*"]),
     visibility = [

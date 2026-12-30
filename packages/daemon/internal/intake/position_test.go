@@ -735,10 +735,6 @@ func TestAReadOfTheStreamsInfoBesideALagReadLeavesBothAnswersRight(t *testing.T)
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	last := publish(t, js, "notifications.test.tail", []byte("stream tail"))
-	waiting, err := stream.GetMsg(ctx, pushed.Sequence)
-	if err != nil {
-		t.Fatalf("read the waiting listener wake back: %v", err)
-	}
 	awaitWaiting(t, stream, wake, 1)
 
 	const reads, creations = 50, 10
@@ -773,9 +769,8 @@ func TestAReadOfTheStreamsInfoBesideALagReadLeavesBothAnswersRight(t *testing.T)
 	})
 	group.Go(func() error {
 		for {
-			if got := consumers.Lag(ctx)[1]; got.Name != wake || got.Waiting != 1 || !got.OldestAt.Equal(waiting.Time) || got.Unavailable != "" {
-				return fmt.Errorf("Lag's second consumer = %+v, want %s with the one event waiting, the oldest stored at %s, and nothing unavailable",
-					got, wake, waiting.Time)
+			if got := consumers.Lag(ctx)[1]; got.Name != wake || got.Waiting != 1 || !got.OldestAt.IsZero() || got.Unavailable != OldestNotHeld {
+				return fmt.Errorf("Lag's second consumer = %+v, want %s with the one event waiting, no time, and %q", got, wake, OldestNotHeld)
 			}
 			lags++
 			select {

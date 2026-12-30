@@ -21,7 +21,6 @@ const (
 	NATSConsumerGet    Op = "nats_consumer_get"
 	NATSConsumerCreate Op = "nats_consumer_create"
 	NATSConsumerDelete Op = "nats_consumer_delete"
-	NATSMessageGet     Op = "nats_message_get"
 	NATSAckProgress    Op = "nats_ack_progress"
 )
 
@@ -50,7 +49,6 @@ var natsPolicy = [...]ruleRow[error]{
 	{NATSConsumerGet, Controller, []rule[error]{natsConsumerGone}},
 	{NATSConsumerCreate, Controller, []rule[error]{busError("maximum_consumers_limit", Permanent, jetstream.ErrMaximumConsumersLimit)}},
 	{NATSConsumerDelete, Controller, []rule[error]{natsConsumerGone, busError("deadline_exceeded", Transient, context.DeadlineExceeded)}},
-	{NATSMessageGet, Controller, []rule[error]{busError("message_not_found", Gone, jetstream.ErrMsgNotFound)}},
 	{NATSAckProgress, Controller, []rule[error]{busError("message_already_acknowledged", Gone, jetstream.ErrMsgAlreadyAckd)}},
 }
 
