@@ -204,14 +204,19 @@ func (b *inbox) restart(now time.Time, sameConnection bool) {
 		i.old = true
 	}
 	for _, c := range []*boxCall{&b.read, &b.receipt} {
-		if sameConnection && c.number != 0 {
-			c.stale = true
-		} else {
+		switch {
+		case !sameConnection:
 			c.connected(now)
+		case c.number != 0:
+			c.stale = true
 		}
 	}
 	for _, r := range b.refusals {
-		r.connected(now)
+		if sameConnection {
+			r.number = 0
+		} else {
+			r.connected(now)
+		}
 	}
 }
 
@@ -242,7 +247,9 @@ func (b *inbox) resets() {
 func (b *inbox) readsAgain(at time.Time) {
 	b.resets()
 	b.restUntil = at
-	b.read.at = b.read.earliest(at)
+	if at.Before(b.read.at) {
+		b.read.at = b.read.earliest(at)
+	}
 }
 
 func (b *inbox) isFree(now time.Time) bool {
@@ -614,7 +621,7 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	switch r := a.Refusal; {
 	case r != nil && r.Code == native.SessionCallRefusalOtherMailbox:
 		b.read.tries = 0
-		if !b.moves(r.MailboxID, now) && stale {
+		if b.moves(r.MailboxID, now) || stale {
 			b.read.at = now
 		}
 		return nil
@@ -706,7 +713,10 @@ func (b *inbox) moves(store string, now time.Time) (moved bool) {
 
 func (b *inbox) entersStore(now time.Time) {
 	b.run++
-	b.hostNumber, b.enteredAt = 0, now
+	b.hostNumber, b.enteredAt, b.restUntil = 0, now, time.Time{}
+	if b.placeFell {
+		b.receipt, b.placeFell = boxCall{at: now}, false
+	}
 	b.restart(now, true)
 }
 
@@ -718,7 +728,7 @@ func (b *inbox) receipted(number uint64, a *native.SessionCallAnswer[native.Sess
 	switch r := a.Refusal; {
 	case r != nil && r.Code == native.SessionCallRefusalOtherMailbox:
 		b.receipt.tries = 0
-		if !b.moves(r.MailboxID, now) && stale {
+		if b.moves(r.MailboxID, now) || stale {
 			b.receipt.at = now
 		}
 	case r != nil:
@@ -756,7 +766,9 @@ func (b *inbox) refusalAnswered(id string, number uint64, a *native.SessionCallA
 	switch refusal := a.Refusal; {
 	case refusal != nil && refusal.Code == native.SessionCallRefusalOtherMailbox:
 		r.tries = 0
-		b.moves(refusal.MailboxID, now)
+		if b.moves(refusal.MailboxID, now) {
+			r.at = now
+		}
 	case refusal != nil:
 		r.refused(*refusal, now, b.limits.spread)
 	default:

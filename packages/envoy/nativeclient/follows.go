@@ -375,9 +375,10 @@ func (f *follows) isWanted(now time.Time) bool {
 
 func (f *follows) next(now time.Time) (due followDue) {
 	f.closes(now)
-	for len(f.news) > 0 && f.news[0].listWasAsked && f.listWasAsked && !f.given {
-		n := f.news[0]
-		f.news = f.news[1:]
+	at := slices.IndexFunc(f.news, func(n *followNews) bool { return n.listWasAsked || n.listAskIsOver })
+	if at >= 0 && f.news[at].listWasAsked && f.listWasAsked && (at > 0 || !f.given) {
+		n := f.news[at]
+		f.news = slices.Delete(f.news, at, at+1)
 		f.recovers(n, now)
 	}
 	if f.asksHost && !f.asked {
@@ -608,6 +609,7 @@ func (f *follows) isStored(number uint64, r *native.SessionListResult, now time.
 			case !slices.Contains(later, topic):
 			case len(wishes) != 0:
 				f.pending(topic).at = again
+			case !f.hadOnceSaved(topic, r.List.CameBy):
 			default:
 				f.deferred(&n, r.List.ListID, topic, again, now)
 			}
@@ -769,7 +771,9 @@ func (f *follows) isSaved(number uint64, now time.Time) {
 	for _, r := range n.removals {
 		r.isTold, r.saves = true, f.saves
 		f.dropsMarked(r.topic)
-		f.whole = slices.DeleteFunc(f.whole, func(t string) bool { return t == r.topic && (f.remembered != nil || f.pending(t) == nil) })
+		f.whole = slices.DeleteFunc(f.whole, func(t string) bool {
+			return t == r.topic && f.removals[t] == r && (f.remembered != nil || f.pending(t) == nil)
+		})
 	}
 	if n.listAskIsOver {
 		f.listWasAsked = false

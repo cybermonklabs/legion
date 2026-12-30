@@ -258,8 +258,8 @@ func (m *mailbox) isWithin(at spot) bool {
 
 func (m *mailbox) confirmed(at spot, reads bool) {
 	m.stands = at
-	if at.Seq > m.number.Seq || slices.ContainsFunc(m.copies, func(c seenCopy) bool { return c.Seq <= at.Seq && !m.isFinished(c) }) {
-		at, _ = m.place()
+	if own, _ := m.place(); own.Seq < at.Seq {
+		at = own
 	}
 	if at.Seq > m.answered.Seq {
 		m.answered = at

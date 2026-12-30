@@ -134,6 +134,25 @@ func TestCoverage_FO26_AProjectThatWeMayNotSeeStaysOpen(t *testing.T) {
 	w.hasTold(coverageWord{"P", at("10:00:00"), at("11:00:00")})
 }
 
+func TestCoverage_FO26_RightsThatNameNoProjectCloseEachNamedLoss(t *testing.T) {
+	t.Parallel()
+	for name, closes := range map[string]func(*coverageCase){
+		"with a list of this program":                    func(w *coverageCase) { w.stored(101, nil, "10:09:00") },
+		"with another program's list under these rights": func(w *coverageCase) { w.changed(101, nil, nil, true, "10:09:00") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newCoverageCase(t, "10:00:00")
+			w.changed(100, lacking(false, "P", "Q"), nil, false, "10:07:00")
+			w.saves()
+			w.hasTold()
+			closes(w)
+			w.saves()
+			w.hasTold(coverageWord{"P", at("10:00:00"), at("10:09:00")}, coverageWord{"Q", at("10:00:00"), at("10:09:00")})
+		})
+	}
+}
+
 func TestCoverage_FO26_TheLossBeginsAtTheLastConfirmationBeforeItWasHeard(t *testing.T) {
 	t.Parallel()
 	w := newCoverageCase(t, "10:00:00")

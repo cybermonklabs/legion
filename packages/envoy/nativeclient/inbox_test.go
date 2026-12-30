@@ -176,7 +176,7 @@ func (w *mailWorld) changesStore() {
 		return
 	}
 	if w.boxStore != "" {
-		w.proven, w.named, w.dropped = false, 0, 0
+		w.proven, w.named, w.dropped, w.readBy = false, 0, 0, time.Time{}
 		clear(w.numbers)
 		for key := range w.given {
 			w.given[key] = 0

@@ -1866,3 +1866,178 @@ func TestFollows_FO4_TheEmptyListCountsInItsOwnStayAndUntilTheNextList(t *testin
 		r.brings("save l2:6 [c]", "list start, on l2:6")
 	})
 }
+
+func recoversWithTheMark(t *testing.T) *followRun {
+	t.Helper()
+	r := sendsWhole(t, topicC, topicB)
+	r.hears(storedList("l1", 12, topicC, topicB))
+	r.brings("save l1:12 [c b]")
+	r.saves()
+	return r
+}
+
+func TestFollows_FO5_ASecondRecoveryWaitsOnlyForSavesThatEndTheMark(t *testing.T) {
+	t.Parallel()
+	asks := func(r *followRun, goes string) {
+		r.beats("l1", 0)
+		r.brings(goes)
+		r.hears(noList())
+	}
+	t.Run("a removal waits for its save", func(t *testing.T) {
+		t.Parallel()
+		r := recoversWithTheMark(t)
+		r.beats("l1", 12, namesGone(topicC))
+		r.brings("save l1:12 [b], " + cGone)
+		asks(r, "list on l1:12")
+		r.brings("list start, whole [b], on l1:12")
+		r.hears(storedList("l1", 13, topicB))
+		r.saves()
+		r.brings("save l1:13 [b]")
+	})
+	t.Run("the save fails, and two more wait", func(t *testing.T) {
+		t.Parallel()
+		r := recoversWithTheMark(t)
+		followed := r.wishes(topicA, false)
+		r.brings("list add a, on l1:12")
+		r.hears(storedList("l1", 13, topicC, topicB, topicA))
+		save := "save l1:13 [c b a], " + followed
+		r.brings(save)
+		r.beats("l1", 13, namesGone(topicC))
+		r.brings()
+		r.f.isPutOff(r.f.news[0].number, r.now)
+		asks(r, "list on l1:13")
+		r.brings("list start, whole [b a], on l1:13")
+		r.hears(storedList("l1", 14, topicB, topicA))
+		r.brings()
+		r.now = r.now.Add(5 * time.Second)
+		r.brings(save)
+		r.saves()
+		r.brings("save l1:14 [b a], " + cGone)
+	})
+	t.Run("an answer's gap ends the mark", func(t *testing.T) {
+		t.Parallel()
+		r := recoversWithTheMark(t)
+		followed := r.wishes(topicA, false)
+		r.brings("list add a, on l1:12")
+		r.hears(withGap(storedList("l1", 13, topicC, topicB, topicA)))
+		r.brings("save l1:13 [c b a], " + followed + ", gap, slept, over")
+		asks(r, "list on l1:13")
+		r.brings()
+		r.saves()
+		r.brings("save marked")
+		r.saves()
+		r.brings("list start, whole [c b a], on l1:13")
+	})
+	t.Run("another save waits before the one that ends the mark", func(t *testing.T) {
+		t.Parallel()
+		r := recoversWithTheMark(t)
+		first := r.wishes(topicA, false)
+		r.brings("list add a, on l1:12")
+		r.hears(storedList("l1", 13, topicC, topicB, topicA))
+		r.brings("save l1:13 [c b a], " + first)
+		second := r.wishes(topicD, false)
+		r.brings("list add d, on l1:13")
+		r.hears(withGap(storedList("l1", 14, topicC, topicB, topicA, topicD)))
+		asks(r, "list on l1:14")
+		r.brings()
+		r.saves()
+		r.brings("save l1:14 [c b a d], " + second + ", gap, slept, over")
+		r.saves()
+		r.brings("save marked")
+		r.saves()
+		r.brings("list start, whole [c b a d], on l1:14")
+	})
+}
+
+func inLater(a native.SessionListResult, topics ...string) native.SessionListResult {
+	a.Later = &native.SessionTopicsLater{Topics: topics, RetryAfterMs: 30000}
+	return a
+}
+
+func offAndOnAgain(t *testing.T) *followRun {
+	t.Helper()
+	r := recoversWithTheMark(t)
+	r.beats("l1", 12, namesGone(topicC))
+	r.brings("save l1:12 [b], " + cGone)
+	r.beats("l1", 13)
+	r.brings("list on l1:12")
+	r.hears(changedList("l1", 13, topicC, topicB))
+	r.follows(topicC, true)
+	r.beats("l1", 0)
+	r.brings("list on l1:13")
+	r.hears(noList())
+	r.brings("list start, whole [c b], on l1:13")
+	return r
+}
+
+func TestFollows_FO17_ATopicThatIsOnAgainKeepsItsPlaceInTheWholeList(t *testing.T) {
+	t.Parallel()
+	r := offAndOnAgain(t)
+	r.saves()
+	r.brings("save l1:13 [c b], on c changed_elsewhere")
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("list start, whole [c b], on l1:13")
+}
+
+func TestFollows_FO17_TheLibraryAsksAgainForATopicThatIsOnAgain(t *testing.T) {
+	t.Parallel()
+	for _, isRepeated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a second heartbeat comes %t", isRepeated), func(t *testing.T) {
+			t.Parallel()
+			r := offAndOnAgain(t)
+			r.hears(inLater(storedList("l1", 14, topicB), topicC))
+			r.saves()
+			r.brings("save l1:14 [b], makes c")
+			made := r.f.news[0].changes[0].number
+			r.saves()
+			r.now = r.now.Add(30*time.Second - time.Millisecond)
+			r.brings()
+			r.now = r.now.Add(time.Millisecond)
+			r.brings("list add c, on l1:14")
+			r.hears(storedList("l1", 15, topicB, topicC))
+			r.brings(fmt.Sprintf("save l1:15 [b c], followed c #%d", made))
+			r.saves()
+			r.now = r.now.Add(time.Hour)
+			r.brings()
+		})
+	}
+}
+
+func TestFollows_FO17_TheLibraryAsksNoMoreForATopicThatIsOff(t *testing.T) {
+	t.Parallel()
+	r := recoversWithTheMark(t)
+	r.beats("l1", 0)
+	r.brings("list on l1:12")
+	r.hears(noList())
+	r.beats("l1", 12, namesGone(topicC))
+	r.brings("save l1:12 [b], "+cGone, "list start, whole [c b], on l1:12")
+	r.hears(inLater(storedList("l1", 13, topicB), topicC))
+	r.saves()
+	r.brings("save l1:13 [b]")
+	r.saves()
+	r.now = r.now.Add(time.Hour)
+	r.brings()
+}
+
+func TestFollows_FO17_ANoticeNamesTheHostsFollowBesideTheLibrarysOwn(t *testing.T) {
+	t.Parallel()
+	r := recoversWithTheMark(t)
+	r.wishes(topicA, false)
+	r.brings("list add a, on l1:12")
+	r.hears(storedList("l1", 13, topicC, topicB, topicA))
+	r.f.next(r.now)
+	r.beats("l1", 13, namesGone(topicC))
+	r.beats("l1", 14)
+	r.brings("list on l1:13")
+	r.hears(changedList("l1", 14, topicC, topicB, topicA))
+	marked := r.follows(topicC, true)
+	r.beats("l1", 0)
+	r.brings("list on l1:14")
+	r.hears(noList())
+	r.brings("list start, whole [c b a], on l1:14")
+	r.hears(inLater(storedList("l1", 15, topicB, topicA), topicC))
+	r.saves()
+	r.brings(fmt.Sprintf("save l1:13 [b a], %s, followed c #%d", cGone, marked))
+	r.saves()
+	r.brings("save l1:15 [b a], makes c")
+}

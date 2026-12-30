@@ -126,7 +126,7 @@ func (c *coverage) misses(a coverageAnswer) {
 
 func (c *coverage) closes(projects []string, now time.Time) {
 	for _, project := range slices.Sorted(maps.Keys(c.open)) {
-		if project == "" || slices.Contains(projects, project) {
+		if project == "" || len(projects) == 0 || slices.Contains(projects, project) {
 			c.tells(coverageWord{project, c.open[project], now})
 			delete(c.open, project)
 		}
