@@ -317,7 +317,7 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 			continue
 		}
 		apps := rules.Checks.CheckApps[run.Name]
-		if len(apps) > 0 && !slices.Contains(apps, int64(run.AppID)) {
+		if len(apps) > 0 && run.AppID != 0 && !slices.Contains(apps, int64(run.AppID)) {
 			continue
 		}
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
