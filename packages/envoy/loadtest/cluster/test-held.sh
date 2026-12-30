@@ -167,7 +167,7 @@ pass "a hold goes down by itself 1200 s before its Job's deadline"
 
 part_tenfold_take_over() {
 
-local HELD_FLAGS HELD_PID first before moved commit_other nats_image listener_image quota pvcs applied bus_at
+local HELD_FLAGS HELD_PID first other before moved commit_other nats_image listener_image quota pvcs applied bus_at
 commit_other=$(printf 'b%.0s' {1..40})
 reset_fake
 go build -o "$tmp/incluster-loadgen" ./loadtest
@@ -198,8 +198,11 @@ before=$(cat "$fake/lock.json")
 FAKE_HOLDER_PHASE=Running run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "$first"
 { ((RC != 0)) && grep -qF 'its holder, pod test-worker-0, still runs' "$tmp/out" && [ "$(cat "$fake/lock.json")" = "$before" ]; } ||
   fail "tenfold took a run whose holder still runs: exit $RC: $(tail -n 3 "$tmp/out")"
-run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "${first%?}0"
-{ ((RC != 0)) && grep -qF "names $first, so run ${first%?}0 holds no copy there" "$tmp/out" && [ "$(cat "$fake/lock.json")" = "$before" ]; } ||
+other=${first%?}0
+[ "$other" != "$first" ] || other=${first%?}1
+[ "$other" != "$first" ] || fail "the run that the lock does not name has the name of the lock's own run, $first"
+run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "$other"
+{ ((RC != 0)) && grep -qF "names $first, so run $other holds no copy there" "$tmp/out" && [ "$(cat "$fake/lock.json")" = "$before" ]; } ||
   fail "tenfold took a run the lock does not name: exit $RC: $(tail -n 3 "$tmp/out")"
 run_cluster tenfold "${HELD_FLAGS[@]/$commit_ok/$commit_other}" --take-over "$first"
 { ((RC != 0)) && grep -qF "the copy runs Dispatch at $commit_ok, not --dispatch-commit $commit_other" "$tmp/out" && [ "$(cat "$fake/lock.json")" = "$before" ]; } ||
@@ -390,12 +393,13 @@ FAKE_PG_UNCLEAN_ONCE=1 FAKE_SNAPSHOT_RIGHT=no held_start --snapshot-class exampl
 held_until
 { grep -qF 'HOLD: step snapshot failed' "$tmp/held-out" && grep -qF "does not give its sweep list and delete on VolumeSnapshots" "$tmp/held-out" && ! grep -qF 'scale statefulset postgres --replicas 0' "$fake/kubectl.log"; } ||
   fail "tenfold went on to a snapshot that no sweep ends: $(tail -n 5 "$tmp/held-out")"
-run_cluster next --namespace "$ns" -- snapshot --snapshot-class example-delete --snapshot-ends 2026-01-01T00:00:00Z --snapshot-ends-reason "a trial"
+run_cluster next --namespace "$ns" -- snapshot --private-projects ACME,BETA --snapshot-class example-delete --snapshot-ends 2026-01-01T00:00:00Z --snapshot-ends-reason "a trial"
 wait_for "a snapshot whose end has passed to be refused" grep -qF 'is not an RFC3339 UTC time that is still to come' "$tmp/held-out"
 wait_for "that command to end" grep -qF 'HOLD: snapshot ended with status 1' "$tmp/held-out"
-run_cluster next --namespace "$ns" -- snapshot --snapshot-class example-delete --snapshot-ends 2099-01-01T00:00:00Z --snapshot-ends-reason "a trial"
+run_cluster next --namespace "$ns" -- snapshot --private-projects ACME,BETA --snapshot-class example-delete --snapshot-ends 2099-01-01T00:00:00Z --snapshot-ends-reason "a trial"
 wait_for "the snapshot with an end set by hand to go on" grep -qF "the pod postgres-0 did not say that Postgres shut down cleanly" "$tmp/held-out"
 wait_for "that command to end too" grep -qzE 'HOLD: snapshot ended with status 1.*HOLD: snapshot ended with status 1' "$tmp/held-out"
+! grep -qE 'ACME|BETA' "$tmp/held-out" || fail "the log of a tenfold and of its two snapshots names a private project"
 grep -qF 'to be deleted by 2099-01-01T00:00:00Z with cluster.sh snapshot --delete (a trial)' "$tmp/held-out" || fail "the log does not give the end set by hand: $(tail -n 5 "$tmp/held-out")"
 echo list delete >"$fake/sweep-verbs"
 grep -qF 'this identity may not create a VolumeSnapshot' "$tmp/held-out" || fail "tenfold did not say that the right to take a snapshot is missing: $(head -n 5 "$tmp/held-out")"
@@ -468,7 +472,7 @@ pass "the records kept on the snapshot's disk are the copy's record, stages, cen
 
 rm -rf -- "$fake/runner" "$fake/restore-runs" "$fake/runner-starts"
 : >"$fake/applied.yaml"
-HELD_FLAGS=("${up_args[@]}" --dispatch-commit "$commit_ok" "${HELD_FLAGS[@]:$((${#up_args[@]} + 10))}")
+HELD_FLAGS=("${up_args[@]}" --dispatch-commit "$commit_ok" "${HELD_FLAGS[@]:$((${#up_args[@]} + 8))}")
 jq '.status.readyToUse = false' "$fake/snapshot.$name.json" >"$fake/snapshot.early.json"
 jq 'del(.metadata.labels)' "$fake/snapshot.$name.json" >"$fake/snapshot.other.json"
 for line in "early|it is not ready to use yet" "other|it holds no label dispatch-loadtest/copy" "none|holds no such VolumeSnapshot"; do
@@ -492,4 +496,370 @@ run_cluster snapshot --namespace "$ns" --delete other
 run_cluster snapshot --namespace "$ns" --delete "$name"
 { ((RC == 0)) && [ ! -f "$fake/snapshot.$name.json" ]; } || fail "snapshot --delete left $name: exit $RC: $(cat "$tmp/out")"
 pass "snapshot --delete deletes a snapshot that cluster.sh took and no other"
+}
+
+identity_refused() {
+  local what=$1 words=$2 mark scaled
+  shift 2
+  mark=$(wc -l <"$fake/kubectl.log" 2>/dev/null) || mark=0
+  run_cluster "$@"
+  { ((RC == 1)) && grep -qF -- "$words" "$tmp/out"; } || fail "$what exited $RC, not 1 with '$words'"
+  scaled=$(awk -v b="$mark" 'NR > b && / scale deployment /' "$fake/kubectl.log" 2>/dev/null) || scaled=""
+  [ -z "$scaled" ] || fail "$what scaled a server of the copy: $scaled"
+  ! grep -qE 'ACME|BETA|ZULU' "$tmp/out" || fail "$what names a private project"
+}
+
+identity_controls() {
+  local what=$1
+  shift
+  export FAKE_SCRUB_PROJECTS=ACME,BETA
+  identity_refused "$what, with a newly private project," 'other -private-projects' "${@/ACME,BETA/ACME,BETA,ZULU}"
+  FAKE_SCRUB_RULES_CHANGED=1 identity_refused "$what, on a copy that other rules scrubbed," 'other privacy rules' "$@"
+}
+
+identity_state() {
+  jq "$1" "$run_dir/state.json" >"$run_dir/state.json.new"
+  mv -- "$run_dir/state.json.new" "$run_dir/state.json"
+}
+
+part_scrub_identity_resume() {
+
+local resume
+reuse_up "$tmp/root-scrub-identity-resume"
+: >"$fake/rank-clone-done"
+identity_state '.copy_stages = {"copy-multiply": "2026-12-20T10:00:00Z"}'
+resume=(copy --namespace "$ns" "${copy_args[@]}" --resume)
+identity_controls "copy --resume after a finished multiply" "${resume[@]}"
+run_cluster "${resume[@]/ACME,BETA/BETA,ACME,BETA}"
+{ ((RC == 0)) && [ "$(held_starts copy-multiply)" = 0 ] && grep -q ' ACME,BETA$' "$fake/reuse-checks"; } ||
+  fail "copy --resume after a finished multiply, with the same projects in another order, exited $RC, multiplied again, or gave loadgen another list: $(tail -n 4 "$tmp/out")"
+pass "copy --resume after a finished multiply is refused with a newly private project or other rules before it scales a server, and goes on with the same projects in another order"
+
+identity_state '.copy_stages = {}'
+# shellcheck disable=SC2016 # expanded by the command under test
+run_cluster_override 'runner_runs() { [ "$1" = copy-multiply ]; }' "${resume[@]/ACME,BETA/ACME,BETA,ZULU}"
+{ ((RC == 1)) && grep -qF 'copy-multiply' "$fake/kubectl.log" && grep -qF 'other -private-projects' "$tmp/out" && [ "$(held_starts copy-multiply)" = 0 ] &&
+  [ "$(grep -c 'scale deployment dispatch --replicas 1' "$fake/kubectl.log")" = 1 ]; } ||
+  fail "copy --resume that waited for a multiply of other private projects exited $RC or started Dispatch: $(tail -n 4 "$tmp/out")"
+pass "copy --resume that joins a multiply started with other private projects is refused before Dispatch starts"
+}
+
+part_scrub_identity_held() {
+
+local HELD_FLAGS
+pod_up "$tmp/root-scrub-identity-held" --source-size-gib 10 --claim-multiple 7
+held_args
+identity_state '.copy_up = true'
+export LOADTEST_TENFOLD_STEP=start
+identity_controls "a tenfold's step on a copy whose Dispatch runs" tenfold "${HELD_FLAGS[@]}"
+own=$(wc -l <"$fake/kubectl.log")
+run_cluster tenfold "${HELD_FLAGS[@]/ACME,BETA/BETA,ACME,BETA}"
+{ ((RC == 0)) && [ -z "$(kube_after "$own" ' scale deployment ')" ]; } ||
+  fail "a tenfold's step on a copy whose Dispatch runs, with the same projects in another order, exited $RC or started it again: $(tail -n 4 "$tmp/out")"
+pass "a tenfold's step on a copy whose Dispatch runs is refused with a newly private project or other rules, and leaves that Dispatch as it is with the same projects in another order"
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  held_child() { return 1; }
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads it
+  NS=$ns
+  held_command "" snapshot --private-projects "ACME, BETA" --name identity
+  held_command "" snapshot --private-projects=ACME,BETA --name identity
+  held_command "" snapshot --private-projects ACME, BETA --name identity
+) >"$tmp/out" 2>&1 || true
+{ grep -qF 'HOLD: the command is: snapshot --private-projects (not printed) --name identity' "$tmp/out" &&
+  grep -qF 'HOLD: the command is: snapshot --private-projects=(not printed) --name identity' "$tmp/out" &&
+  grep -qF 'HOLD: the command is: snapshot --private-projects (not printed) (not printed) --name identity' "$tmp/out" && ! grep -qE 'ACME|BETA' "$tmp/out"; } ||
+  fail "a held tenfold's log does not give each command without its private projects"
+pass "a held tenfold's log gives a command without its private projects, also with the list behind an equals sign or split by a space"
+
+export LOADTEST_TENFOLD_STEP=window LOADTEST_TENFOLD_WINDOW='["again","--private-projects=ACME,BETA","x"]'
+identity_refused "a window with a list of private projects" 'tenfold: window again takes no --private-projects: it takes' tenfold "${HELD_FLAGS[@]}"
+identity_refused "next with a list in the place of the command" "next: '--private-projects' is no command of a held tenfold" next --namespace "$ns" -- --private-projects=ACME,BETA
+pass "a window and next refuse a list of private projects by its option's name alone"
+}
+
+part_scrub_identity_start() {
+
+local start
+reuse_up "$tmp/root-scrub-identity-start"
+start=(start --namespace "$ns" --reuse-copy "$reuse_file")
+identity_refused "start --reuse-copy with no list of private projects" 'start: --private-projects <keys|none> is required' "${start[@]}"
+[ ! -e "$fake/guard-runs" ] || fail "start --reuse-copy with no list of private projects went on to the copy: $(cat "$fake/guard-runs")"
+identity_refused "start --reuse-copy with a lowercase key" "start: --private-projects is not a comma-separated list of project keys" "${start[@]}" --private-projects ACME,beta
+identity_refused "start --reuse-copy with the list behind an equals sign" 'start takes no --private-projects (see cluster.sh --help)' "${start[@]}" --private-projects=ACME,BETA
+identity_refused "start --reuse-copy with a list that a space splits" 'start takes no positional arguments (got 1 arguments: not printed)' "${start[@]}" --private-projects ACME, BETA
+identity_controls "start --reuse-copy" "${start[@]}" --private-projects ACME,BETA
+run_cluster "${start[@]}" --private-projects BETA,ACME,BETA
+((RC == 0)) || fail "start --reuse-copy with the same projects in another order exited $RC: $(tail -n 4 "$tmp/out")"
+pass "start --reuse-copy is refused with no list of private projects, a newly private project or other rules before it scales a server, and goes on with the same projects in another order"
+}
+
+part_scrub_identity_reuse() {
+
+local reuse
+reuse_file=$tmp/reuse-copy.json
+jq -n '{schema: 1, copy_id: "copy-20261201T040000Z-m10", finished_at: "2026-12-01T05:00:00Z"}' >"$reuse_file"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-scrub-identity-reuse FAKE_FAST_SLEEP=$replay_fast_sleep
+export "${dsn_sentinel_env[@]}"
+reuse=(tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" --reuse-copy "$reuse_file"
+  --github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
+  --merge-window-no-record "the test's merge window worker has no record of the day" --webhook-no-record "the test's day holds no delivery"
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfi)
+identity_refused "tenfold --reuse-copy with no list of private projects" 'tenfold: --private-projects <keys|none> is required' "${reuse[@]}"
+{ no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --reuse-copy with no list of private projects created something or took the lock"
+identity_controls "tenfold --reuse-copy" "${reuse[@]}" --private-projects ACME,BETA
+run_cluster_override 'replay_mix_run() { note "the window runs"; }' "${reuse[@]}" --private-projects BETA,ACME,BETA
+{ ((RC == 0)) && grep -qF 'the window runs' "$tmp/out"; } || fail "tenfold --reuse-copy with the same projects in another order exited $RC or ran no window: $(tail -n 4 "$tmp/out")"
+pass "tenfold --reuse-copy is refused with no list of private projects before it creates anything and with a newly private project or other rules before it scales a server, and runs its window with the same projects in another order"
+}
+
+part_scrub_identity_snapshot() {
+
+local take
+pod_up "$tmp/root-scrub-identity-snapshot" --source-size-gib 10 --claim-multiple 7
+take=(snapshot --namespace "$ns" --name identity)
+identity_refused "snapshot with no list of private projects" 'snapshot: --private-projects <keys|none> is required' "${take[@]}"
+identity_controls "snapshot" "${take[@]}" --private-projects ACME,BETA
+[ ! -e "$fake/snapshot.identity.json" ] || fail "a refused snapshot was taken"
+run_cluster "${take[@]}" --private-projects BETA,ACME,BETA
+{ ((RC == 0)) && [ -f "$fake/snapshot.identity.json" ]; } || fail "snapshot with the same projects in another order exited $RC or took none: $(tail -n 4 "$tmp/out")"
+pass "snapshot is refused with no list of private projects, a newly private project or other rules before it stops the copy, and is taken with the same projects in another order"
+}
+
+part_scrub_identity_from_snapshot() {
+
+local HELD_FLAGS from records=$tmp/snapshot-records
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-scrub-identity-from-snapshot FAKE_FAST_SLEEP=$replay_fast_sleep LOADTEST_JOB_DEADLINE_SECONDS=1201
+export "${pod_dsn_env[@]}"
+held_args
+from=(tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --from-snapshot identity "${HELD_FLAGS[@]:$((${#up_args[@]} + 10))}")
+mkdir -p "$records/stage-logs" "$fake/pgdisk"
+jq -n '{restore: {snapshot: "2026-12-19T03:00:00Z"}, copy: {multiple: 7}, copy_stages: {"copy-multiply": "2026-12-20T10:00:00Z"}}' >"$records/stage-logs/run-records.json"
+jq -n '{metadata: {name: "identity", labels: {"dispatch-loadtest/copy": "lt-earlier"}},
+  status: {creationTime: "2026-12-20T11:00:00Z", readyToUse: true, restoreSize: "20Gi"}}' >"$fake/snapshot.identity.json"
+tar -C "$records" -cf "$fake/pgdisk/run-records.tar" stage-logs
+identity_refused "tenfold --from-snapshot with no list of private projects" 'tenfold: --private-projects <keys|none> is required' "${from[@]}"
+{ no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --from-snapshot with no list of private projects created something or took the lock"
+identity_controls "tenfold --from-snapshot" "${from[@]}" --private-projects ACME,BETA
+grep -qF 'HOLD: step start failed with status 1' "$tmp/out" || fail "tenfold --from-snapshot does not name the step that refused the copy: $(grep -F HOLD: "$tmp/out")"
+run_cluster "${from[@]}" --private-projects BETA,ACME,BETA --hold-before-window
+{ grep -qF 'HOLD: the copy is ready' "$tmp/out" && grep -q ' ACME,BETA$' "$fake/reuse-checks"; } || fail "tenfold --from-snapshot with the same projects in another order was not held before its window: $(tail -n 4 "$tmp/out")"
+pass "tenfold --from-snapshot is refused with no list of private projects before it creates anything and with a newly private project or other rules before it scales a server, and starts the copy with the same projects in another order"
+}
+
+identity_keep() (
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads it
+  CMD=tenfold NS=$ns
+  set_run "$1"
+  run_state_keep
+)
+
+part_scrub_identity_take_over() {
+
+local HELD_FLAGS HELD_PID first take
+pod_up "$tmp/root-scrub-identity-take-over" --source-size-gib 10 --claim-multiple 7
+first=$run
+identity_state '.copy_up = true | .steps = (["load", "finish", "copy", "start"] | map({key: ., value: {ended_at: "2026-12-20T10:00:00Z"}}) | from_entries) | .steps.copy.passed_over = true'
+identity_keep "$first"
+go build -o "$tmp/incluster-loadgen" ./loadtest
+chmod +x "$tmp/incluster-loadgen"
+go build -o "$tmp/incluster-fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+export "LOADTEST_CLUSTER_LOADGEN=$tmp/incluster-loadgen" "LOADTEST_CLUSTER_FIXTUREBUCKETS=$tmp/incluster-fixturebuckets"
+export POD_UID=99999999-1111-2222-3333-444444444444 FAKE_FAST_SLEEP=$replay_fast_sleep
+held_args
+take=(tenfold "${HELD_FLAGS[@]}" --take-over "$first" --hold-before-window)
+export LOADTEST_JOB_DEADLINE_SECONDS=1201
+FAKE_SCRUB_RULES_CHANGED=1 identity_refused "a take-over of a copy that serves although its step copy was passed over, and that other rules scrubbed," 'other privacy rules' "${take[@]}"
+pass "a take-over of a copy that serves although its step copy was passed over is refused with other rules before it scales a server"
+
+identity_state 'del(.steps.copy.passed_over)'
+identity_keep "$first"
+identity_controls "a take-over of a finished copy" "${take[@]}"
+[ "$(jq -r .data.run "$fake/lock.json")" = "$first" ] || fail "a refused take-over gave the copy up: $(cat "$fake/lock.json")"
+export LOADTEST_JOB_DEADLINE_SECONDS=21600
+bash "$cluster" "${take[@]/ACME,BETA/BETA,ACME,BETA}" >"$tmp/held-out" 2>&1 &
+HELD_PID=$!
+held_until
+{ grep -qF 'HOLD: the copy is ready' "$tmp/held-out" && grep -q ' ACME,BETA$' "$fake/reuse-checks"; } || fail "a take-over with the same projects in another order was not held before its window: $(tail -n 4 "$tmp/held-out")"
+run_cluster next --namespace "$ns" -- snapshot --private-projects=ACME,BETA
+((RC == 0)) || fail "next -- snapshot with a list behind an equals sign exited $RC: $(cat "$tmp/out")"
+wait_for "the held tenfold to end the snapshot" grep -q 'HOLD: snapshot ended with status' "$tmp/held-out"
+run_cluster next --namespace "$ns" -- release
+((RC == 0)) || fail "next -- release exited $RC: $(cat "$tmp/out")"
+held_ended
+{ ((RC == 0)) && grep -qF 'HOLD: the command is: snapshot --private-projects=(not printed)' "$tmp/held-out" && grep -qF 'snapshot takes no --private-projects (see cluster.sh --help)' "$tmp/held-out"; } ||
+  fail "a held tenfold did not refuse a snapshot with a list behind an equals sign, or did not end at its release: exit $RC"
+! grep -qE 'ACME|BETA' "$tmp/held-out" || fail "the log of a held tenfold's Job names a private project"
+pass "the log of a held tenfold's Job names no private project of its own list or of next -- snapshot --private-projects=KEYS"
+
+pass "a take-over of a finished copy is refused with a newly private project or other rules before it scales a server and keeps the copy, and takes it with the same projects in another order"
+}
+
+roll_refused() {
+  local mark
+  mark=$(wc -l <"$fake/kubectl.log")
+  identity_refused "$@"
+  [ -z "$(kube_after "$mark" " apply ")" ] || fail "$1 applied a manifest"
+}
+
+identity_rolls() {
+  local command=$1 commit_next=dddddddddddddddddddddddddddddddddddddddd roll source
+  shift
+  roll=("$command" --namespace "$ns" "$@" "$commit_next")
+  reuse_up "$tmp/root-scrub-identity-$command"
+  run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects BETA,ACME
+  ((RC == 0)) || fail "start --reuse-copy exited $RC: $(tail -n 4 "$tmp/out")"
+  FAKE_REUSE=foreign roll_refused "$command on a copy that stopped" "$command: copy copy-20261201T040000Z-m10 is not a complete copy" "${roll[@]}"
+  FAKE_SCRUB_RULES_CHANGED=1 roll_refused "$command on a copy that other rules scrubbed" 'other privacy rules' "${roll[@]}"
+  identity_state 'del(.checked_copy)'
+  roll_refused "$command on production's data that no copy has scrubbed" "$command: run $run holds production's data and no copy" "${roll[@]}"
+  identity_state '.checked_copy = "copy-20261201T040000Z-m10"'
+  [ "$(jq -r .dispatch_commit "$run_dir/state.json")" = "$commit_ok" ] || fail "a refused $command changed the run's build"
+  rm -f -- "$fake/reuse-checks"
+  run_cluster "${roll[@]}"
+  { ((RC == 0)) && [ "$(jq -r .dispatch_commit "$run_dir/state.json")" = "$commit_next" ] && grep -q ' copy-20261201T040000Z-m10 *$' "$fake/reuse-checks"; } ||
+    fail "$command on a complete copy exited $RC, or did not check the copy that the run started on: $(tail -n 4 "$tmp/out")"
+  ! grep -qE 'ACME|BETA' "$run_dir/state.json" || fail "state.json names a private project"
+  pass "$command on production's data is refused before it starts or stops a server with no copy, a copy that stopped or other rules, and goes on with a complete copy; state.json names no private project"
+
+  pod_up "$tmp/root-scrub-identity-$command-made-up"
+  for source in '.from_snapshot = "copy-of-another-run"' '.copy = {multiple: 7}'; do
+    identity_state "$source"
+    roll_refused "$command on a run whose state.json holds $source" "$command: run $run holds production's data and no copy" "${roll[@]}"
+    identity_state 'del(.from_snapshot, .copy)'
+  done
+  FAKE_HOLDS_PROJECTS=t roll_refused "$command on a database that somebody loaded by hand" "$command: run $run holds production's data and no copy" "${roll[@]}"
+  run_cluster "${roll[@]}"
+  { ((RC == 0)) && [ "$(jq -r .dispatch_commit "$run_dir/state.json")" = "$commit_next" ] && [ ! -e "$fake/reuse-checks" ]; } ||
+    fail "$command on made-up data exited $RC or looked for a copy: $(tail -n 4 "$tmp/out")"
+  pass "$command on made-up data goes on without a copy"
+}
+
+part_scrub_identity_redeploy() {
+
+identity_rolls redeploy --dispatch-commit
+}
+
+part_scrub_identity_rollout() {
+
+identity_rolls rollout --to-commit
+}
+
+part_scrub_identity_replay() {
+
+local commit_next=dddddddddddddddddddddddddddddddddddddddd restore rollout redeploy
+restore=(restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20)
+rollout=(rollout --namespace "$ns" --to-commit "$commit_next") redeploy=(redeploy --namespace "$ns" --dispatch-commit "$commit_ok")
+pod_up "$tmp/root-scrub-identity-replay" --source-size-gib 10 --claim-multiple 7
+run_cluster "${restore[@]}"
+((RC == 0)) || fail "restore exited $RC: $(tail -n 4 "$tmp/out")"
+identity_refused "rollout on a restored dump" "rollout: run $run holds production's data and no copy" "${rollout[@]}"
+FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+((RC == 0)) || fail "replay-prepare exited $RC: $(tail -n 4 "$tmp/out")"
+run_cluster "${rollout[@]}"
+((RC == 0)) || fail "rollout after replay-prepare exited $RC: $(tail -n 4 "$tmp/out")"
+run_cluster "${redeploy[@]}"
+((RC == 0)) || fail "redeploy after replay-prepare exited $RC: $(tail -n 4 "$tmp/out")"
+run_cluster "${restore[@]}"
+((RC == 0)) || fail "the second restore exited $RC: $(tail -n 4 "$tmp/out")"
+identity_refused "redeploy on a second restored dump" "redeploy: run $run holds production's data and no copy" "${redeploy[@]}"
+pass "rollout and redeploy go on once replay-prepare has put its fixed seed in the place of a restored dump, and are refused again after another restore"
+}
+
+part_scrub_identity_seeded() {
+
+local restore redeploy from source want answer json got problems="" commit_next=dddddddddddddddddddddddddddddddddddddddd
+restore=(restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20)
+redeploy=(redeploy --namespace "$ns" --dispatch-commit "$commit_ok")
+pod_up "$tmp/root-scrub-identity-seeded" --source-size-gib 10 --claim-multiple 7
+run_cluster seed --namespace "$ns"
+((RC == 0)) || fail "seed exited $RC: $(tail -n 4 "$tmp/out")"
+run_cluster "${redeploy[@]}"
+{ ((RC == 0)) && grep -q 'create database dispatch template dispatch_seed' "$fake/kubectl.log"; } ||
+  fail "redeploy on a seeded run exited $RC or did not make the database again from the seed: $(tail -n 4 "$tmp/out")"
+identity_state '.copy = {multiple: 1}'
+run_cluster rollout --namespace "$ns" --to-commit "$commit_next"
+((RC == 0)) || fail "rollout on a copy of the seed exited $RC: $(tail -n 4 "$tmp/out")"
+run_cluster "${redeploy[@]}"
+((RC == 0)) || fail "redeploy on a copy of the seed exited $RC: $(tail -n 4 "$tmp/out")"
+[ ! -e "$fake/reuse-checks" ] || fail "redeploy or rollout on the seed's data looked for a copy of production's: $(cat "$fake/reuse-checks")"
+pass "redeploy and rollout on a seeded run, also once the seed is copied, go on with no copy to check and no list of private projects"
+
+run_cluster "${restore[@]}"
+((RC == 0)) || fail "restore into the seeded run exited $RC: $(tail -n 4 "$tmp/out")"
+roll_refused "redeploy on a dump restored into a seeded run" "redeploy: run $run holds production's data and no copy" "${redeploy[@]}"
+identity_state '.checked_copy = "copy-20261201T040000Z-m10"'
+from=$(wc -l <"$fake/kubectl.log")
+run_cluster "${redeploy[@]}"
+{ ((RC == 0)) && [ -s "$fake/reuse-checks" ]; } || fail "redeploy on a finished copy in a seeded run exited $RC or did not check the copy: $(tail -n 4 "$tmp/out")"
+[ -z "$(kube_after "$from" 'create database dispatch template')$(kube_after "$from" 'drop database if exists dispatch')" ] ||
+  fail "redeploy put the seed in the place of the finished copy of production's data"
+pass "redeploy on a finished copy of production's data keeps it in a run that was seeded before"
+
+pod_up "$tmp/root-scrub-identity-loaded" --source-size-gib 10 --claim-multiple 7
+FAKE_HOLDS_PROJECTS=t identity_refused "seed on a database that somebody loaded by hand" "seed: run $run's database holds data that this run did not make up" seed --namespace "$ns"
+for source in 'yes|f|{"run":"r"}' 'yes|f|{"database":"incluster"}' 'yes|t|{"made_up_template":"dispatch_seed","copy":{}}' 'yes|t|{"made_up_template":"dispatch_replay","database":"cloudsql"}' \
+  'no|t|{"run":"r"}' 'no||{"run":"r"}' 'no|f|{"restore":{}}' 'no|f|{"copy":{}}' 'no|f|{"from_snapshot":"s"}' 'no|f|{"raw_snapshot":"s"}' \
+  'no|f|{"database":"cloudsql"}' 'no|f|{"database":"elsewhere"}' 'no|f|' 'no|f|[]' 'no|f|{"restore"'; do
+  IFS='|' read -r want answer json <<<"$source"
+  printf '%s\n' "$json" >"$tmp/source.json"
+  got=no
+  if (
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+    source "$cluster"
+    psql_at() { [ -n "$answer" ] && echo "$answer"; }
+    # shellcheck disable=SC2034 # the sourced cluster.sh reads it
+    CMD=redeploy STATE=$tmp/source.json
+    made_up_data
+  ) >/dev/null 2>&1; then got=yes; fi
+  [ "$got" = "$want" ] || problems+=" '$json' with the answer '$answer' counts as made up: $got;"
+done
+[ -z "$problems" ] || fail "the source of a run's data is read wrong:$problems"
+pass "only a run whose state.json records made-up data, or names no source while its own Postgres holds no project, goes on unchecked; a database loaded by hand, a failed read and an unreadable state.json do not, and seed refuses a database loaded by hand"
+}
+
+part_scrub_identity_replay_mix() {
+
+local mix
+mix=(--mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}")
+replay_mix_setup "$tmp/root-scrub-identity-replay-mix"
+identity_state 'del(.checked_copy)'
+roll_refused "replay-mix on production's data that no copy has scrubbed" "replay-mix none: run $run holds production's data and no copy" replay-mix --namespace "$ns" none "${mix[@]}"
+identity_state '.checked_copy = "copy-20261201T040000Z-m10"'
+FAKE_REUSE=foreign roll_refused "replay-mix on a copy that stopped" "replay-mix stopped: copy copy-20261201T040000Z-m10 is not a complete copy" replay-mix --namespace "$ns" stopped "${mix[@]}"
+rm -f -- "$fake/reuse-checks"
+run_cluster replay-mix --namespace "$ns" whole "${mix[@]}"
+{ ((RC == 0)) && [ "$(grep -c ' copy-20261201T040000Z-m10 *$' "$fake/reuse-checks")" = 1 ]; } ||
+  fail "replay-mix on a complete copy exited $RC or did not check it once: $(tail -n 4 "$tmp/out")"
+FAKE_SCRUB_RULES_CHANGED=1 roll_refused "replay-mix after a window on the same copy, with other rules," 'other privacy rules' replay-mix --namespace "$ns" other "${mix[@]}"
+{ [ -d "$run_dir/steps/whole" ] && [ ! -e "$run_dir/steps/none" ] && [ ! -e "$run_dir/steps/stopped" ] && [ ! -e "$run_dir/steps/other" ]; } || fail "a refused replay-mix made its step directory: $(ls "$run_dir/steps")"
+pass "replay-mix checks a copy of production's data before each window and starts none with no copy, a copy that stopped or other rules"
+}
+
+part_scrub_identity_run_job() {
+
+local image job list flags
+reset_fake
+image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
+job=(run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- tenfold --namespace dispatch-scratch)
+for list in '--private-projects ACME,BETA' '--private-projects=ACME,BETA' '--private-projects ACME, BETA' '--private-projects none BETA' '--private-projects none --private-projects ACME' \
+  '-private-projects ACME' '--private-projects'; do
+  read -r -a flags <<<"$list"
+  identity_refused "run-job with the wrong list ${#flags[@]}" 'run-job: a manifest takes --private-projects none alone, and none was printed' "${job[@]}" "${flags[@]}" --multiple 1
+  { ! grep -q '"kind"' "$tmp/out" && [ ! -s "$fake/kubectl.log" ]; } || fail "run-job printed a manifest or called kubectl before it refused a list"
+done
+identity_refused "run-job with a list inside a command line" 'run-job: a manifest takes --private-projects none alone, and none was printed' "${job[@]}" "loadgen copy -private-projects ACME,BETA -multiple 1"
+! grep -q '"kind"' "$tmp/out" || fail "run-job printed a manifest with a list inside a command line"
+grep -qF 'restore from a newer recovery point' "$tmp/out" || fail "run-job's refusal does not say what to do: $(cat "$tmp/out")"
+run_cluster "${job[@]}" --private-projects none --multiple 1
+((RC == 0)) || fail "run-job with --private-projects none exited $RC: $(cat "$tmp/out")"
+jq -e '.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args | index("--private-projects") as $i | .[$i + 1] == "none"' "$tmp/out" >/dev/null ||
+  fail "run-job's Job does not carry --private-projects none: $(cat "$tmp/out")"
+pass "run-job refuses a project's key before it prints a manifest and names none, and carries --private-projects none"
 }
