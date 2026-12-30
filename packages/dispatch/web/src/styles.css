@@ -87,6 +87,7 @@ a {
   --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
+  --app-success: var(--color-success);
 }
 
 [data-palette="page"] {
@@ -105,6 +106,7 @@ a {
   --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
+  --color-success: var(--color-page-passed);
 }
 
 [data-palette="page"] > :not([data-palette="page"]) {
@@ -123,6 +125,7 @@ a {
   --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
+  --color-success: var(--app-success);
 }
 
 html[data-issue-page-drawn] {
