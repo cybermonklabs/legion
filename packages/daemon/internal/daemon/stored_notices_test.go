@@ -1031,7 +1031,7 @@ func (c *publishedCatchUp) awaitBlocked(ctx context.Context, what string, want i
 			}
 		}
 		var waiting int
-		if err := c.pool.QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting); err != nil {
+		if err := c.pool.QueryRow(ctx, lockwaittest.CountWaiting).Scan(&waiting); err != nil {
 			c.t.Fatalf("count the transactions that wait for a lock: %v", err)
 		}
 		return waiting+c.pool.FactGateWaiting() == want

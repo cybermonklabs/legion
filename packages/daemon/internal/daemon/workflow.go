@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -518,11 +517,8 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		return nil, nil, err
 	}
 	var refused []string
-	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactKept(ctx, w.pool, "reconcile admission", func(ctx context.Context, tx pgx.Tx) error {
 		refused = nil
-		if err := store.LockAdmission(ctx, tx); err != nil {
-			return err
-		}
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if boot {
 			removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)

@@ -109,7 +109,7 @@ func (b besideAPass) passInside(t *testing.T) {
 			default:
 			}
 			var waits int
-			err := b.pool.QueryRow(t.Context(), "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waits)
+			err := b.pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&waits)
 			return err == nil && waits == 1
 		})
 	}
@@ -263,7 +263,7 @@ func TestOnlyAnEventOfAGatedDocumentWaitsForAPass(t *testing.T) {
 					default:
 					}
 					var blocked int
-					err := pool.QueryRow(t.Context(), "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked)
+					err := pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&blocked)
 					waited = err == nil && blocked == 1
 					return waited
 				})
