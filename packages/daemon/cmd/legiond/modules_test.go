@@ -47,6 +47,7 @@ github.com/charmbracelet/x/term
 github.com/clipperhouse/displaywidth
 github.com/clipperhouse/uax29/v2
 github.com/cncf/xds/go
+github.com/coder/acp-go-sdk
 github.com/coreos/go-oidc/v3
 github.com/davecgh/go-spew
 github.com/dsnet/compress
@@ -132,6 +133,8 @@ github.com/spiffe/go-spiffe/v2
 github.com/subosito/gotenv
 github.com/swaggest/jsonschema-go
 github.com/swaggest/refl
+github.com/synadia-io/orbit.go/jetstreamext
+github.com/synadia-io/orbit.go/natsext
 github.com/therootcompany/xz
 github.com/ulikunitz/xz
 github.com/x448/float16

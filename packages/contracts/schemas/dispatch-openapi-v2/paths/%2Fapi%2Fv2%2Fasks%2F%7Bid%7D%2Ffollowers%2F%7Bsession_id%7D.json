@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower; following an ask the session already follows answers the same and writes nothing. 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
+    "description": "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own credential for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower; following an ask the session already follows answers the same and writes nothing. 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
     "operationId": "putApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -16,6 +16,36 @@
         "in": "path",
         "required": true,
         "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name the same logical key; replies echo this request's spelling. With invocation headers it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+        "schema": {
+          "pattern": "^[ \\t]*(?:[A-Za-z0-9._:-]{1,128}|\"[A-Za-z0-9._:-]{1,128}\")[ \\t]*$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Id",
+        "in": "header",
+        "description": "Opaque, case-sensitive invocation id in the key alphabet. Send once together with Dispatch-Invocation-Digest and a valid Idempotency-Key. Omit both invocation headers for a plain keyed write.",
+        "schema": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Digest",
+        "in": "header",
+        "description": "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, compared byte-for-byte including case. Send once together with Dispatch-Invocation-Id and a valid Idempotency-Key. A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+        "schema": {
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f]{64}$",
           "type": "string"
         }
       },
@@ -43,7 +73,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
             }
           }
         }
@@ -65,10 +95,10 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
                 }
               ]
             }
@@ -82,10 +112,10 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDError"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
                 }
               ]
             }
@@ -143,7 +173,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
+    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
     "operationId": "deleteApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -159,6 +189,36 @@
         "in": "path",
         "required": true,
         "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name the same logical key; replies echo this request's spelling. With invocation headers it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+        "schema": {
+          "pattern": "^[ \\t]*(?:[A-Za-z0-9._:-]{1,128}|\"[A-Za-z0-9._:-]{1,128}\")[ \\t]*$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Id",
+        "in": "header",
+        "description": "Opaque, case-sensitive invocation id in the key alphabet. Send once together with Dispatch-Invocation-Digest and a valid Idempotency-Key. Omit both invocation headers for a plain keyed write.",
+        "schema": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Digest",
+        "in": "header",
+        "description": "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, compared byte-for-byte including case. Send once together with Dispatch-Invocation-Id and a valid Idempotency-Key. A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+        "schema": {
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f]{64}$",
           "type": "string"
         }
       },
@@ -186,7 +246,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
             }
           }
         }
@@ -211,10 +271,10 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
                 }
               ]
             }
@@ -228,10 +288,10 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDError"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
                 }
               ]
             }

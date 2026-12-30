@@ -26,6 +26,7 @@ import {
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
   DELETED_POST_DELIVERY_ERROR,
+  DELIVERY_ACCEPT_WINDOW_MS,
   DELIVERY_DUPLICATE_WINDOW_MS,
   DISPATCH_APPROVE_ONLY_TOKEN,
   DISPATCH_AS_OF_ABSENT_HEADER,
@@ -41,9 +42,12 @@ import {
   DISPATCH_EVENT_TYPES,
   DISPATCH_EXPLICIT_ONLY_SCOPES,
   DISPATCH_INVALID_AS_OF,
+  DISPATCH_INVOCATION_DIGEST_HEADER,
+  DISPATCH_INVOCATION_ID_HEADER,
   DISPATCH_LOGIN_CHANGED,
   DISPATCH_LOGIN_HEADER,
   DISPATCH_READ_ONLY_TOKEN,
+  DISPATCH_SERVER_STARTED_SUBJECT,
   DISPATCH_SIGN_IN_REQUIRED,
   DISPATCH_SIGN_IN_SCOPES,
   DISPATCH_WEB_BUILD_HEADER,
@@ -237,14 +241,17 @@ import {
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
+  roleTopic,
 } from "../src/legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
+  dispatchDocumentSubject,
   dispatchIssueSubject,
+  dispatchProjectSubject,
   dispatchRecordSubject,
-  LEGION_STATE_SUFFIX,
+  githubFilter,
   LEGION_WORKER_SUFFIX,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
@@ -282,10 +289,12 @@ import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
 import { renderEnvoyNativeRoleQuestionGo } from "./gen-go-envoy-native-role-question";
 import { renderEnvoyNativeRoleServiceGo } from "./gen-go-envoy-native-role-service";
 import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
+import { renderEnvoyNativeSessionMailGo } from "./gen-go-envoy-native-session-mail";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
+import { renderLegionWakeReportGo } from "./gen-go-legion-wake-report";
 import { renderDispatchTools } from "./gen-go-tools";
 import { blockComment, goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
@@ -345,6 +354,28 @@ const uncapturedTopicWarningText = goConcat(
 
 const issueSentinel = "zzissuezz";
 const typeSentinel = "zztypezz";
+const slugSentinel = "zzslugzz";
+const filterSentinel = "zzfilterzz";
+const dispatchDocumentSubjectText = goConcat(
+  splitAtSentinels(
+    dispatchDocumentSubject(projectSentinel, slugSentinel, typeSentinel),
+    projectSentinel,
+    slugSentinel,
+    typeSentinel
+  ),
+  ["project", "slug", "typ"]
+);
+const dispatchProjectSubjectText = goConcat(
+  splitAtSentinels(
+    dispatchProjectSubject(projectSentinel, typeSentinel),
+    projectSentinel,
+    typeSentinel
+  ),
+  ["project", "typ"]
+);
+const githubFilterText = goConcat(splitAtSentinels(githubFilter(filterSentinel), filterSentinel), [
+  "pattern",
+]);
 const roleSentinel = "zzrolezz";
 const dispatchIssueSubjectText = goConcat(
   splitAtSentinels(
@@ -388,6 +419,7 @@ const roleSubjectText = goConcat(
   splitAtSentinels(roleSubject(projectSentinel, roleSentinel), projectSentinel, roleSentinel),
   ["project", "role"]
 );
+const roleTopicText = goConcat(splitAtSentinels(roleTopic(roleSentinel), roleSentinel), ["token"]);
 const legionWakeSubjectText = goConcat(
   splitAtSentinels(legionWakeSubject(projectSentinel), projectSentinel),
   ["token"]
@@ -459,6 +491,8 @@ const RoleTopicPrefix = "notifications.role."
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = ${JSON.stringify(DISPATCH_ISSUE_TOPIC_PREFIX)}
 
+const DispatchServerStartedSubject = ${JSON.stringify(DISPATCH_SERVER_STARTED_SUBJECT)}
+
 // NoProject is the project token of a message name that belongs to no project: an agent message
 // or a role lane outside every project. No project key (ProjectKeyPattern) can be it. Generated
 // from NO_PROJECT in packages/contracts.
@@ -496,6 +530,14 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 // DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
+
+// DeliveryAcceptWindowInterval is how long after an attempt opens Dispatch takes a session's
+// accept of it as fresh, as a Postgres interval. A later accept is refused (409 ACCEPT_STALE) for a
+// connected-only message or a session switch, and otherwise unless the session proves it was
+// handed the message within the last minute. Generated from DELIVERY_ACCEPT_WINDOW_MS in
+// packages/contracts, which the agent live view also reads: in the page that sent a person's Send,
+// it decides how long the Send waits below the session's streamed rows while no row carries it.
+const DeliveryAcceptWindowInterval = "${DELIVERY_ACCEPT_WINDOW_MS} milliseconds"
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
@@ -1029,8 +1071,8 @@ const StepTaskRule = ${JSON.stringify(STEP_TASK_RULE_WORDS)}
 // CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
 // hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
 // SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
-// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
-// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; ValidCommitID holds every
+// Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
 const CommitIDPattern = ${JSON.stringify(COMMIT_ID_PATTERN.source)}
 const CommitIDRule = ${JSON.stringify(COMMIT_ID_RULE_WORDS)}
 
@@ -1206,6 +1248,9 @@ const DispatchFilePickerUploadSource = ${JSON.stringify(DISPATCH_FILE_PICKER_UPL
 const IdempotencyKeyHeader = ${JSON.stringify(IDEMPOTENCY_KEY_HEADER)}
 const IdempotencyReplayedHeader = ${JSON.stringify(IDEMPOTENCY_REPLAYED_HEADER)}
 
+const DispatchInvocationIDHeader = ${JSON.stringify(DISPATCH_INVOCATION_ID_HEADER)}
+const DispatchInvocationDigestHeader = ${JSON.stringify(DISPATCH_INVOCATION_DIGEST_HEADER)}
+
 // IdempotencyKeyMax is the longest key and IdempotencyKeyPattern a whole one. Generated from
 // IDEMPOTENCY_KEY_MAX and IDEMPOTENCY_KEY_PATTERN in packages/contracts so the server's refusal and
 // the keys every client mints cannot drift apart.
@@ -1254,9 +1299,8 @@ const IdempotencyLease = ${IDEMPOTENCY_LEASE_MS} * time.Millisecond
 const IdempotencyRunLimit = ${IDEMPOTENCY_RUN_LIMIT_MS} * time.Millisecond
 
 // DispatchAsOfNotServed is the code of the 400 for an as_of that a route cannot answer. A route
-// that holds no history answers only the present, and it refuses every as_of with this code. A
-// route that answers as_of refuses with this code a filter parameter that it cannot evaluate at
-// that time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
+// that answers as_of can refuse with this code a filter parameter that it cannot evaluate at that
+// time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
 // packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
 const DispatchAsOfNotServed = ${JSON.stringify(DISPATCH_AS_OF_NOT_SERVED)}
 
@@ -1440,6 +1484,16 @@ func DispatchIssueSubject(project, issueKey, typ string) string {
 	return ${dispatchIssueSubjectText}
 }
 
+// DispatchDocumentSubject names a document event under its project and slug.
+func DispatchDocumentSubject(project, slug, typ string) string {
+	return ${dispatchDocumentSubjectText}
+}
+
+// DispatchProjectSubject names an event of a project.
+func DispatchProjectSubject(project, typ string) string {
+	return ${dispatchProjectSubjectText}
+}
+
 func AgentSubject(project, session string) string {
 	return ${agentSubjectText}
 }
@@ -1468,19 +1522,16 @@ func RoleSubject(project, role string) string {
 	return ${roleSubjectText}
 }
 
+// RoleTopic names the legacy role lane from its unchanged claim token.
+func RoleTopic(token string) string {
+	return ${roleTopicText}
+}
+
 func LegionWakeSubject(token string) string {
 	return ${legionWakeSubjectText}
 }
 
-// LegionStateSuffix ends the state lane of every Legion deployment, so that a reader of every
-// deployment's state lane names them all with one pattern, LegionNoticeTopicPrefix + "*" +
-// LegionStateSuffix, as Dispatch's durable does. LegionStateSubject is the state lane of the
-// Legion deployment whose project token is token: the daemon publishes its state events there,
-// one message per committed transaction. Generated from LEGION_STATE_SUFFIX and
-// legionStateSubject in packages/contracts, so the daemon's publish and Dispatch's filter name
-// one lane.
-const LegionStateSuffix = ${JSON.stringify(LEGION_STATE_SUFFIX)}
-
+// LegionStateSubject names one deployment's lane, or every deployment's lane for token "*".
 func LegionStateSubject(token string) string {
 	return ${legionStateSubjectText}
 }
@@ -1499,6 +1550,11 @@ func LegionWorkerSubject(token string) string {
 // the runner's publish and the bot's filter name one family.
 func MergeBotRunSubject(token, event string) string {
 	return ${mergeBotRunSubjectText}
+}
+
+// GithubFilter names a GitHub subject filter without sanitizing its wildcards.
+func GithubFilter(pattern string) string {
+	return ${githubFilterText}
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one
@@ -1920,11 +1976,15 @@ function renderHistoricalTreeShapes() {
     });
     return `\t${JSON.stringify(shape)}: {members: map[string]historicalTreeMember{\n${members.join("\n")}\n\t}},`;
   });
-  return `// Code generated by scripts/gen-go.ts from src/dispatch-api-history-absent.ts. DO NOT EDIT.
+  return `//go:build testhooks
 
-package api
+// Code generated by scripts/gen-go.ts from src/dispatch-api-history-absent.ts. DO NOT EDIT.
 
-import "github.com/sjawhar/envoy/internal/contracts"
+package apitest
+
+import (
+	"github.com/sjawhar/envoy/internal/contracts"
+)
 
 // historicalTreeShapes is every object of the issue tree answered at a stored version
 // (displaymodel.HistoricalIssueTreeRead), by the Go type that writes it, with each member's class, the
@@ -2328,7 +2388,7 @@ const UnsubscribeRequest = ${JSON.stringify(WEB_CAPABILITY_UNSUBSCRIBE_REQUEST)}
   {
     path: resolve(
       import.meta.dir,
-      "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
+      "../../envoy/internal/dispatch/api/apitest/issue_tree_history_fields_generated.go"
     ),
     rendered: renderHistoricalTreeShapes(),
     language: "go",
@@ -2351,6 +2411,11 @@ const UnsubscribeRequest = ${JSON.stringify(WEB_CAPABILITY_UNSUBSCRIBE_REQUEST)}
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
     rendered: renderLegionProjectTokenGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/delivery_ready_generated.go"),
+    rendered: renderLegionWakeReportGo(),
     language: "go",
   },
   {
@@ -2391,6 +2456,11 @@ const UnsubscribeRequest = ${JSON.stringify(WEB_CAPABILITY_UNSUBSCRIBE_REQUEST)}
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_service_generated.go"),
     rendered: renderEnvoyNativeRoleServiceGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/session_mail_generated.go"),
+    rendered: renderEnvoyNativeSessionMailGo(),
     language: "go",
   },
   {

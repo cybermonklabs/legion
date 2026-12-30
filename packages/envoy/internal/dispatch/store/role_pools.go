@@ -13,11 +13,10 @@ import (
 var ErrPoolOutsideRoles = errors.New("pool is outside the process's roles")
 
 const (
-	RelayListenerApplicationName     = "dispatch-event-relay"
-	OutboxListenerApplicationName    = "dispatch-outbox-listen"
-	TestHooksListenerApplicationName = "dispatch-test-hooks"
-	ListenerApplicationPrefix        = "dispatch-listener "
-	RoomSyncSenderApplicationPrefix  = "dispatch-sender "
+	RelayListenerApplicationName    = "dispatch-event-relay"
+	OutboxListenerApplicationName   = "dispatch-outbox-listen"
+	ListenerApplicationPrefix       = "dispatch-listener "
+	RoomSyncSenderApplicationPrefix = "dispatch-sender "
 )
 
 type PoolRow struct {
@@ -112,7 +111,7 @@ func LeaseCallersFor(set roles.Set) int {
 		count int
 	}{
 		{roles.Set(roles.API), 3},
-		{roles.Set(roles.Worker), 44},
+		{roles.Set(roles.Worker), 45},
 	} {
 		if set&callers.roles != 0 {
 			count += callers.count

@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
@@ -695,7 +695,7 @@ type plannedRun struct {
 func writeRuns(t *testing.T, pool *store.Pool, project string, planned []plannedRun) {
 	t.Helper()
 	ctx := t.Context()
-	daemon := model.Actor{Kind: "session", ID: ciphertoken.LegionDaemonSessionPrefix + project}
+	daemon := model.Actor{Kind: "session", ID: cipheroauth.LegionDaemonSessionPrefix + project}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		for _, one := range planned {
 			id, document := uuid.NewString(), uuid.NewString()

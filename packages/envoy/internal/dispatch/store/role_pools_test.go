@@ -96,11 +96,11 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}{
 		{roles.Of(roles.API), 3, 81},
 		{roles.Of(roles.Rooms), 0, 71},
-		{roles.Of(roles.Worker), 44, 135},
+		{roles.Of(roles.Worker), 45, 136},
 		{roles.Of(roles.API, roles.Rooms), 3, 81},
-		{roles.Of(roles.API, roles.Worker), 47, 139},
-		{roles.Of(roles.Rooms, roles.Worker), 44, 135},
-		{roles.All, 47, 139},
+		{roles.Of(roles.API, roles.Worker), 48, 140},
+		{roles.Of(roles.Rooms, roles.Worker), 45, 136},
+		{roles.All, 48, 140},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -404,7 +404,6 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 			}{
 				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
-				{TestHooksListenerApplicationName, prefixed("dispatch-test-hooks")},
 				{"dispatch-listener test", "dispatch-listener test"},
 				{"dispatch-sender test", "dispatch-sender test"},
 				{"custom test", "custom test"},

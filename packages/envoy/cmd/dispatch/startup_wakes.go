@@ -25,11 +25,6 @@ import (
 
 const eventWakeFailuresMetric = "envoy_dispatch_event_wake_read_failures_total"
 
-const (
-	blockIndexWakeSetting     = "DISPATCH_TEST_BLOCK_INDEX_WAKE"
-	blockIndexTestWakeChannel = "dispatch_test_block_index"
-)
-
 func (state *startupState) configureWakes() {
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
 	appCfg, mergeWindow, boot, runner := state.appCfg, state.mergeWindow, state.boot, &state.runner
@@ -47,10 +42,6 @@ func (state *startupState) configureWakes() {
 	}
 	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
 	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
-	var blockIndexTestWake <-chan struct{}
-	if state.boot.BlockIndexTestWake {
-		blockIndexTestWake = wakeFor(jobBlockIndexReconciliation, blockIndexTestWakeChannel)
-	}
 	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.LogChannel)
 	checkStatesWake := wakeFor(jobCheckStates, api.CheckStatesOwedChannel)
 	factsEventsWake := wakeFor(jobLegionFacts, events.LogChannel)
@@ -125,7 +116,7 @@ func (state *startupState) configureWakes() {
 		gitHubAuthority:        gitHubAuthorityWake,
 		excerpts:               excerptsWake,
 		editNotices:            editNoticesWake,
-		blockIndexTest:         blockIndexTestWake,
+		blockIndexTest:         blockIndexTestWakeOf(boot, wakeFor),
 		events:                 eventsWake,
 		checkStates:            checkStatesWake,
 		factsEvents:            factsEventsWake,

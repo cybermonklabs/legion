@@ -110,13 +110,20 @@ func TestRegisterExecStillPinsTheReplacedProcess(t *testing.T) {
 // It must run in a subprocess: --exec replaces the process image.
 func registerExecRequester(t *testing.T, sock, patience string) (value, self string) {
 	t.Helper()
+	return registerExecFrom(t, sock, patience, "OMP_SERVICE_REQUESTER=another-boot:1:1")
+}
+
+func registerExecFrom(t *testing.T, sock, patience string, extra ...string) (value, self string) {
+	t.Helper()
 	binary, env := buildAgentSecrets(t), os.Environ()
 	if patience != "" {
 		binary, env = buildRecordingBackoff(t), append(env, helperPatienceEnv+"="+patience)
 	}
 	script := `echo "$$:$(cut -d' ' -f22 /proc/$$/stat)"; tr '\0' '\n' </proc/$$/environ | grep '^OMP_SERVICE_REQUESTER='`
 	cmd := exec.Command(binary, "register", "--exec", "--", "sh", "-c", script)
-	cmd.Env = append(env, "AGENT_SECRETS_HELPER_SOCK="+sock, "OMP_SERVICE_REQUESTER=another-boot:1:1")
+	// The tests may themselves run under an omp that names itself.
+	env = slices.DeleteFunc(env, isRequester)
+	cmd.Env = append(append(env, "AGENT_SECRETS_HELPER_SOCK="+sock), extra...)
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("register --exec: %v (stdout %q)", err, out)
@@ -163,7 +170,7 @@ func TestRegisterExecNamesTheReplacedProcessAsServiceRequester(t *testing.T) {
 }
 
 // TestRegisterExecJoiningASessionNamesItsRoot: a register --exec the helper answers with another
-// process as the session's root (it joined the session it runs inside, the helper's Root by
+// process as the session's root (it joined the session it runs inside, the helper's Signer by
 // ancestry, as an omp run through the wrapper as another omp's service does) starts its command
 // with OMP_SERVICE_REQUESTER naming that root: here this test's process, the command's parent. The
 // helper follows a requester under omp's service broker to the value it was started with, and the
@@ -192,6 +199,30 @@ func TestRegisterExecJoiningASessionNamesItsRoot(t *testing.T) {
 	value, self := registerExecRequester(t, sock, "")
 	if want := bootID(t) + ":" + self; value != want {
 		t.Fatalf("with a root that is no ancestor, the command started with OMP_SERVICE_REQUESTER=%s; want %s, naming itself", value, want)
+	}
+}
+
+// TestRegisterExecOfAServiceKeepsItsRequester: a service's own value leads the helper to its
+// session, whose root is not above it, or to the reason it has none, so the command starts with it.
+// A service with no value starts its command with an empty one, which the helper refuses: without
+// the variable, the command's own services would take the value of the broker's session.
+func TestRegisterExecOfAServiceKeepsItsRequester(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]helper.Response{
+		"joined to the session that asked for it": {OK: true, State: "enrolled", RuntimeID: "session-b", RootPID: 1, Service: true},
+		"refused, since it names no session":      {Code: helper.CodeServiceSession, Error: "pid 5 names none", Service: true},
+		"refused another name for its session":    {Code: helper.CodeBadRequest, Error: "named already", Service: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sock, _ := fakeHelperWithPids(t, answer)
+			if value, _ := registerExecRequester(t, sock, ""); value != "another-boot:1:1" {
+				t.Fatalf("the command started with OMP_SERVICE_REQUESTER=%s; want the service's own another-boot:1:1", value)
+			}
+			if value, _ := registerExecFrom(t, sock, ""); value != "" {
+				t.Fatalf("without the variable, the command started with OMP_SERVICE_REQUESTER=%s; want it empty", value)
+			}
+		})
 	}
 }
 
@@ -228,7 +259,7 @@ func TestWithServiceRequesterNamesThisProcessAsANewRoot(t *testing.T) {
 	}
 	want := fmt.Sprintf("OMP_SERVICE_REQUESTER=%s:%d:%s", bootID(t), os.Getpid(), strings.Fields(string(stat))[21])
 	for _, root := range []int{os.Getpid(), 0} {
-		env, err := withServiceRequester([]string{"OMP_SERVICE_REQUESTER=another-boot:1:1"}, root)
+		env, err := withServiceRequester([]string{"OMP_SERVICE_REQUESTER=another-boot:1:1"}, root, false)
 		if err != nil || !slices.Equal(env, []string{want}) {
 			t.Fatalf("withServiceRequester with root %d = %q, %v; want %q", root, env, err, want)
 		}
@@ -889,6 +920,17 @@ func TestRegisterRefusesARootThatIsNotAnAncestor(t *testing.T) {
 				t.Fatalf("register answered %s as the root: exit %d, stdout %q, stderr %q; want 1, nothing on stdout, and not an ancestor", tc.name, code, stdout.String(), stderr.String())
 			}
 		})
+	}
+}
+
+func TestRegisterFromAServiceAcceptsItsSessionsRoot(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (nearestLauncher, through fixedLauncher and stubLauncher).
+	fixedLauncher(t)
+	sock, _ := fakeHelper(t, helper.Response{OK: true, RuntimeID: "session-b", EnrollmentID: "enr-b", State: "enrolled", RootPID: os.Getpid(), Service: true})
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
+	var stdout, stderr bytes.Buffer
+	if code := cmdRegister([]string{"--session-id", "b"}, &stdout, &stderr); code != 0 || stdout.String() != "session-b\tenr-b\tenrolled\n" {
+		t.Fatalf("register from a service: exit %d, stdout %q, stderr %q; want 0 and its session's line", code, stdout.String(), stderr.String())
 	}
 }
 

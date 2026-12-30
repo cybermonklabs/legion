@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// SearchItemKey names a searched item: the kind and the id of its row in search_items.
-type SearchItemKey struct{ Kind, ID string }
-
 func searchItemKeyColumns(items []SearchItemKey) (kinds, ids []string) {
 	for _, item := range items {
 		kinds, ids = append(kinds, item.Kind), append(ids, item.ID)
@@ -114,13 +111,13 @@ const searchItemsWorkerLease = "search-items-worker"
 
 // SearchItemsWorkerIdleTimeout is how long a worker batch's session may sit idle inside its
 // transaction, between two of its statements, before Postgres ends the session
-// (TryDrainSearchItemsQueue). A process that freezes there (stopped, starved, or cut off without its
-// socket closing) would otherwise keep the worker's lease and the search items lock, and every
-// process's worker would be refused or wait until it came back. It covers only those idle gaps: a
-// backend that sends a read to a frozen client, or waits on a lock, is not idle, so a batch that
-// waits behind another writer of search_items is not ended. It is far above the longest gap a batch
-// leaves, the time the client takes to name the items a batch read and to build its write, which
-// api's TestTwoSearchWorkersLockWaitsUnderLoad logs.
+// (TryDrainSearchItemsQueue), in place of IdleTransactionTimeout. A process that freezes there
+// (stopped, starved, or cut off without its socket closing) keeps the worker's lease and the search
+// items lock until then, and every process's worker is refused or waits. It covers only those idle
+// gaps: a backend that sends a read to a frozen client, or waits on a lock, is not idle, so a batch
+// that waits behind another writer of search_items is not ended. It is far above the longest gap a
+// batch leaves, the time the client takes to name the items a batch read and to build its write,
+// which api's TestTwoSearchWorkersLockWaitsUnderLoad logs.
 const SearchItemsWorkerIdleTimeout = 30 * time.Second
 
 const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_session_timeout', $1, true)`
@@ -292,6 +289,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 func writeTakenSearchItems(ctx context.Context, tx pgx.Tx, form versions.Form, queued pgx.Rows) (batch SearchItemsBatch, err error) {
 	claimed := map[string][]string{}
 	seen := map[SearchItemKey]bool{}
+	var applied []SearchItemKey
 	for queued.Next() {
 		var key SearchItemKey
 		if err := queued.Scan(&key.Kind, &key.ID); err != nil {
@@ -308,6 +306,7 @@ func writeTakenSearchItems(ctx context.Context, tx pgx.Tx, form versions.Form, q
 		batch.items++
 		seen[key] = true
 		claimed[key.Kind] = append(claimed[key.Kind], key.ID)
+		applied = append(applied, key)
 	}
 	queued.Close()
 	if err := queued.Err(); err != nil {
@@ -316,6 +315,7 @@ func writeTakenSearchItems(ctx context.Context, tx pgx.Tx, form versions.Form, q
 	if batch.Taken == 0 {
 		return batch, nil
 	}
+	readAt := time.Now()
 	var items []searchItem
 	for _, source := range searchItemSourcesOf(form) {
 		ids := claimed[source.kind]
@@ -340,5 +340,8 @@ func writeTakenSearchItems(ctx context.Context, tx pgx.Tx, form versions.Form, q
 			return batch, fmt.Errorf("delete %d search items that are gone: %w", len(goneIDs), err)
 		}
 	}
+	custom := tx.Conn().PgConn().CustomData()
+	pending, _ := custom[takenSearchItemsKey].([]takenSearchItems)
+	custom[takenSearchItemsKey] = append(pending, takenSearchItems{items: applied, readAt: readAt})
 	return batch, nil
 }

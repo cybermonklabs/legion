@@ -21,7 +21,7 @@ import (
 func TestARecordedGitHubReadReachesTheCopyThatHealthzAnswersFrom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	attempts := store.NewGitHubReadAttempts(database.Pool)
+	attempts := githubreads.NewAttempts(database.Pool)
 	wake := hubtest.Wakes(t, database, githubreads.Channel)[0]
 	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
 	recorded := &githubreads.Copy{}

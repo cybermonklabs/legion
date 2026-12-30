@@ -1,4 +1,5 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -24,7 +25,7 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
   borderDefault,
@@ -246,10 +247,9 @@ function SentOutcomes({
 
   return (
     <section aria-label="Where your message went" className="space-y-3">
-      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-      <button className={`min-h-11 ${primaryButton}`} onClick={onDone} ref={doneRef} type="button">
+      <Button onClick={onDone} ref={doneRef} variant="primary">
         Done
-      </button>
+      </Button>
       <ul aria-label="Each recipient's outcome" className="space-y-2">
         {rows.map(({ outcome, sessionId }) => (
           <li
@@ -716,15 +716,9 @@ export function ComposeDialog({
                 />
               ) : null}
               <div className="flex justify-end">
-                {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-                <button
-                  aria-disabled={sending}
-                  className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}`}
-                  onClick={closeOrAsk}
-                  type="button"
-                >
+                <Button onClick={closeOrAsk} pending={sending}>
                   Cancel
-                </button>
+                </Button>
               </div>
             </div>
           )}

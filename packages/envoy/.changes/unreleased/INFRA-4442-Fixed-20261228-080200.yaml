@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  When a sign-in server or the secrets broker refuses a request, the error prints the refusal's
+  `error_description` only if it is one of the broker's own refusals, or if each word of it is
+  ordinary text, an http(s) URL with no user, password, query or fragment, a Kubernetes service
+  account, or a mailbox with no URL beside it. An authorization header, a word of more than 32 bytes
+  or one of more than 12 bytes that mixes letters and digits withholds it. The error then prints the
+  code and says that the description is not printed. A short secret that looks like a word (`DEMO`)
+  or a mailbox (`DEMO@id.example`) can still print, and so can a secret with few digits, split by dots
+  or dashes into short parts, inside a sentence of the broker's own form. An error code prints only
+  when it is at most 64 letters and underscores. An answer with no such code, or one that reached the
+  1 MiB read limit, prints as its HTTP status. The browser sign-in of Dispatch and of the broker's
+  approval page follows the same rule in its logs and answers.
+time: 2026-12-28T08:02:00Z
+custom:
+  Issue: INFRA-4442

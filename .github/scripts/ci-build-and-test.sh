@@ -12,6 +12,11 @@ ci_bazel_prepare() {
   "$script_dir/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
   ci_bazel_started=$SECONDS
   ci_bazel_deadline=$((ci_bazel_started + deadline_seconds))
+  # The build service's options when this job may sign in to it, else none (build-service.sh).
+  local remote
+  remote=$(bash "$script_dir/build-service.sh" sign-in) || return
+  ci_bazel_remote=()
+  if [[ -n $remote ]]; then mapfile -t ci_bazel_remote <<< "$remote"; fi
 }
 
 ci_bazel_said() {
@@ -27,15 +32,45 @@ ci_bazel_run() {
   if (( remaining > 0 )); then
     printf '%s\n' "$command" > "$state/command" || return
     : > "$state/$command.timeout" || return
-    local -a bazel_locale=() ended=(0 0)
+    local -a bazel_locale=() ended=(0 0) argv=("$@")
     if printenv LC_ALL > /dev/null; then bazel_locale=("LC_ALL=$LC_ALL"); fi
+    # The build service's options come after every other option, before any `--`, so that the
+    # --config=remote among them sets the jobs and the strategies (.bazelrc's build:remote). Without
+    # them, the tests run with --jobs=8: tests that start together share this runner's four
+    # processors, so they get fewer jobs than a build. build:remote also sets --keep_going, so the
+    # caller's own --keep_going or --nokeep_going comes again after them.
+    if [[ ${1-} == build || ${1-} == test ]] && [[ -n ${ci_bazel_remote[*]-} ]]; then
+      local i private=$RUNNER_TEMP/build-service/raw again=()
+      for ((i = 1; i < ${#argv[@]}; i++)); do
+        if [[ ${argv[i]} == -- ]]; then break; fi
+        case ${argv[i]} in -k | --keep_going | --keep_going=* | --nokeep_going) again+=("${argv[i]}") ;; esac
+        # Bazel writes these options into each file it writes for the uploaded $BEP_DIR, so it writes the file
+        # into build-service.sh's private directory instead, and build-service.sh publish moves it over redacted.
+        case ${argv[i]} in
+          "$BEP_DIR"/*) argv[i]=$private/${argv[i]#"$BEP_DIR"/} ;;
+          --*="$BEP_DIR"/*) argv[i]=${argv[i]/"=$BEP_DIR/"/"=$private/"} ;;
+          *) continue ;;
+        esac
+        mkdir -p -- "$(dirname -- "${argv[i]#*=}")" || return
+      done
+      argv=("${argv[@]:0:i}" "${ci_bazel_remote[@]}" "${again[@]}" "${argv[@]:i}")
+    fi
     # Only timeout's own messages go through the pipe, so no text that Bazel prints can pass for one. They
     # are read in the C locale, and Bazel keeps the job's.
+    # shellcheck disable=SC2016 # the inner bash expands $1, $2 and $$, so $$ is the shell that becomes Bazel
     { LC_ALL=C timeout --verbose --kill-after="${grace}s" "${remaining}s" \
-      bash -c 'exec env -u LC_ALL "$@" 2>&3 3>&-' bash \
-      "${bazel_locale[@]}" "$ci_bazel_binary" "$@" 3>&2 2>&1 >&4 4>&- | ci_bazel_said || ended=("${PIPESTATUS[@]}"); } 4>&1 || ended=(1 0)
+      bash -c 'python3 -I "$1" "$$" "$2" >&3 2>&3 < /dev/null 3>&- & shift 2; exec env -u LC_ALL "$@" 2>&3 3>&-' bash \
+      "$script_dir/ci-disk-floor.py" "$command" \
+      "${bazel_locale[@]}" "$ci_bazel_binary" "${argv[@]}" 3>&2 2>&1 >&4 4>&- | ci_bazel_said || ended=("${PIPESTATUS[@]}"); } 4>&1 || ended=(1 0)
     status=${ended[0]}
     printf '%s\n' "$status" > "$state/$command.exit" || unwritten=1
+    # A stopped client (a timeout, Bazel's 8, a signal) can leave its server still writing the files, so
+    # they stay private: snapshot_sizes counts what the server wrote until then, and publish_events runs
+    # after it.
+    if [[ -n ${ci_bazel_remote[*]-} ]] && (( status != 8 && status != 124 && status < 128 )) &&
+      ! bash "$script_dir/build-service.sh" publish "$BEP_DIR"; then
+      echo '::error::build-service.sh could not publish every event file. The rest stay private.' >&2 || :
+    fi
     # 137 is also the status of a client that something else killed.
     if [[ $status == 124 ]] ||
       { [[ $status == 137 && ${ended[1]} != 0 ]] && (( SECONDS >= ci_bazel_deadline + grace )); }; then
@@ -57,10 +92,38 @@ ci_bazel_run() {
 
 phase_started() { [[ -e "$state/$1.timeout" || -e "$state/$1.exit" ]]; }
 
+# snapshot_sizes saves each event file's size now ("Release report disk reserve"). Bazel can outlive
+# "Build and test", and the clean-up after it can make Bazel report false failures, so the record of a
+# stopped command counts only the events written before this moment (record_phase's --stopped-at). A
+# file that a stopped "Build and test" left unpublished is still in build-service.sh's private
+# directory. publish keeps every byte at its offset, so the private file's size bounds the published
+# file the same way. A pull request's run takes this script from its base, and a base older than this
+# function refuses `sizes`, so the workflow then takes the published files' sizes itself.
+snapshot_sizes() {
+  local events file
+  for events in test-build bep go-work-sum-bep build; do
+    file=$RUNNER_TEMP/build-service/raw/$events.json
+    if [[ ! -f $file ]]; then file=$BEP_DIR/$events.json; fi
+    stat -c %s -- "$file" 2> /dev/null > "$state/$events.size" || :
+  done
+}
+
+# publish_events publishes what a stopped "Build and test" left in build-service.sh's private
+# directory, so that the steps after it read the event files in $BEP_DIR.
+publish_events() {
+  if ! bash "$script_dir/build-service.sh" publish "$BEP_DIR"; then
+    echo '::error::build-service.sh could not publish every event file. The rest stay private.' >&2
+  fi
+}
+
 # record_phase writes the record of one Bazel command from its event file and its state.
 record_phase() {
-  local phase=$1 bep=$2 output=$3 producer=$4 run_id=$5 termination=not_started status='' events=$1
+  local phase=$1 bep=$2 output=$3 producer=$4 run_id=$5 termination=not_started status='' events=$1 command=${1#test-}
   local args=(--producer "$producer" --run-id "$run_id" --head-sha "${TESTED_SHA:-${CI_TEST_HEAD:?}}")
+  case $phase in
+    test) events=bep ;;
+    guard) events=go-work-sum-bep command=test ;;
+  esac
   if [[ -s "$state/$phase.exit" ]]; then
     status=$(<"$state/$phase.exit")
     args+=(--exit-code "$status")
@@ -72,8 +135,7 @@ record_phase() {
     termination=interrupted
   fi
   if [[ -e "$state/$phase.expired" ]]; then termination=timed_out; fi
-  if [[ $termination != not_started ]]; then args+=(--command "${phase#test-}" --phase "$phase"); fi
-  if [[ $phase == test ]]; then events=bep; fi
+  if [[ $termination != not_started ]]; then args+=(--command "$command" --phase "$phase"); fi
   if [[ $termination == timed_out || $termination == interrupted ]] && [[ -s "$state/$events.size" ]]; then
     args+=(--stopped-at "$(<"$state/$events.size")")
   fi
@@ -81,6 +143,9 @@ record_phase() {
   if [[ $phase == test && -f "$BEP_DIR/test-xml-index.json" ]]; then args+=(--xml-index "$BEP_DIR/test-xml-index.json"); fi
   if [[ $phase == test && -f "$BEP_DIR/ci-failed-targets-test-build.json" ]]; then
     args+=(--earlier "$BEP_DIR/ci-failed-targets-test-build.json")
+  fi
+  if [[ $phase == test && -f "$BEP_DIR/ci-failed-targets-guard.json" ]]; then
+    args+=(--later "$BEP_DIR/ci-failed-targets-guard.json")
   fi
   if [[ -f $output ]]; then args+=(--saved "$output"); fi
   local record_status=0
@@ -103,16 +168,25 @@ record() {
   if [[ -f "$BEP_DIR/test-build.json" || $(cat "$state/test-build.exit" 2> /dev/null || echo 0) != 0 ]]; then
     record_phase test-build "$BEP_DIR/test-build.json" "$BEP_DIR/ci-failed-targets-test-build.json" "$@" || status=$?
   fi
+  if phase_started guard; then
+    record_phase guard "$BEP_DIR/go-work-sum-bep.json" "$BEP_DIR/ci-failed-targets-guard.json" "$@" || status=$?
+  fi
   record_phase test "$test_bep" "$BEP_DIR/ci-failed-targets.json" "$@" || status=$?
   record_phase build "$build_bep" "$BEP_DIR/ci-failed-targets-build.json" "$@" || status=$?
   return "$status"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  if [[ $# == 3 && $1 == record ]]; then
-    record "$2" "$3"
-  else
-    echo 'usage: ci-build-and-test.sh record <producer> <run-id>' >&2
-    exit 2
-  fi
+  case $#:${1-} in
+    1:sizes) snapshot_sizes ;;
+    1:publish) publish_events ;;
+    3:record)
+      publish_events
+      record "$2" "$3"
+      ;;
+    *)
+      echo 'usage: ci-build-and-test.sh sizes | publish | record <producer> <run-id>' >&2
+      exit 2
+      ;;
+  esac
 fi

@@ -106,6 +106,7 @@ func newLegacyPollingState(t *testing.T, database *store.Store) (s *startupState
 	_, pem := githubtest.Key(t)
 	var leases bootLeases
 	leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
+	leases.jobs[jobCIVerify] = storetest.Leases(t, database.Pool)
 	return &startupState{
 		database:            database,
 		natsClient:          connectDispatchPublisher(t, natsURL, natsURL),

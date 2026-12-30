@@ -52,7 +52,7 @@ func openFarmMeasurementOn(t *testing.T, url string, plans *benchtime.Runner) *f
 	if url == "" {
 		t.Skip(benchtime.DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset")
 	}
-	database := benchtime.OpenStore(t, url)
+	database := storetest.WithTestDeadline(t, benchtime.OpenStore(t, url))
 	var project string
 	var floor time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
