@@ -62,14 +62,7 @@ import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import { SubagentTranscript } from "./SubagentTranscript";
-import {
-  LiveSubagents,
-  NO_SUBAGENTS,
-  SeenSubagents,
-  SubagentOpener,
-  useOpenedSubagent,
-  useSeenSubagents,
-} from "./subagent-opener";
+import { LiveSubagents, NO_SUBAGENTS, SubagentOpener, useOpenedSubagent } from "./subagent-opener";
 import {
   HIDDEN_WITH_KEYBOARD,
   KEYBOARD_VIEW_CLASSES,
@@ -219,7 +212,6 @@ export function AgentConversationPage({
     status,
   } = useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
-  const seenSubagents = useSeenSubagents(sessionId, subagents);
   const [holdLine, setHoldLine] = useState<LineHold>();
   const lineHold = useCallback((hold: LineHold | null) => setHoldLine(() => hold ?? undefined), []);
   const [holdChildLine, setHoldChildLine] = useState<LineHold>();
@@ -691,7 +683,7 @@ export function AgentConversationPage({
               inert={child !== null}
             >
               <LiveSubagents.Provider value={subagents?.subagents ?? NO_SUBAGENTS}>
-                <SeenSubagents.Provider value={seenSubagents}>{thread}</SeenSubagents.Provider>
+                {thread}
               </LiveSubagents.Provider>
             </div>
             {child === null ? null : (
