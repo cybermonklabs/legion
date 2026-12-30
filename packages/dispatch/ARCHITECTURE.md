@@ -68,6 +68,8 @@ Each concern goes through one module (paths under `web/src/`):
 - The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
+  A key a person can change lives in the catalogue (`features/shell/keymap-catalogue.ts` and its tables), and a binding names its action there rather than writing the key; a hint that shows a key draws it with `useActionKeys`, and a control asks the registry which action a press runs rather than reading the pressed key.
+  Only the digits, the arrows, Enter, Escape, Tab, Space and the `y` of a focused link stay fixed.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
