@@ -6,12 +6,13 @@ use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::load;
 use crate::makers::Makers;
 use crate::message::{
-    Answer, Asked, Asks, Before, Claim, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Part,
-    Question, Ran, Unit, Unplaced, Use, Verdict, Why,
+    Answer, Asked, Asks, Before, Claim, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Own,
+    Part, Question, Ran, Unit, Unplaced, Use, Verdict, Why,
 };
 use crate::place::{Below, Search};
 use crate::plugin::{Event, Plugin, Program, WithoutRun};
 use crate::profile;
+use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom};
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
@@ -200,6 +201,10 @@ pub struct Engine<'a> {
     told_old: BTreeSet<String>,
     /// The units that stay as they ended for this run ([`Engine::later`]), by what was decided of each last.
     later: BTreeMap<String, Later>,
+    /// What the units changed that run at the same time ([`Ran::own`]).
+    races: Races,
+    /// The units of this run whose records are not used, because another unit changed what they looked at.
+    struck: BTreeSet<String>,
 }
 
 /// What the next run does with a unit that ran in this one and stays as it ended, though something is wrong with its record.
@@ -561,6 +566,8 @@ impl<'a> Engine<'a> {
             started_twice: BTreeSet::new(),
             told_old: BTreeSet::new(),
             later: BTreeMap::new(),
+            races: Races::default(),
+            struck: BTreeSet::new(),
         })
     }
 
@@ -793,6 +800,7 @@ impl<'a> Engine<'a> {
         self.started_twice.clear();
         self.told_old.clear();
         self.later.clear();
+        self.struck.clear();
         self.wrote_first = Some(HashMap::new());
     }
 
@@ -2987,6 +2995,7 @@ impl<'a> Engine<'a> {
         let mut names = Vec::with_capacity(puts.len());
         for Put { name, at, content, chmod, dir_goes } in puts {
             let write = self.writes_at(&at);
+            self.note_put(unit, &at);
             if let Some(dir) = chmod {
                 // It stays writable, as the host's own restore left it before the engine.
                 let made = fs::metadata(&dir).and_then(|there| {
@@ -3007,6 +3016,9 @@ impl<'a> Engine<'a> {
         }
         if !names.is_empty() {
             for (name, path, content) in self.of_others(unit, outputs) {
+                if let Some(at) = self.to_clear(&path, &content) {
+                    self.note_put(unit, &at);
+                }
                 if let Err((at, error)) = self.clear(&path, &content) {
                     return Ok(Err(Err(Unplaced::put(&name, &at, &error))));
                 }
@@ -3072,6 +3084,14 @@ impl<'a> Engine<'a> {
         Ok(gone)
     }
 
+    /// Notes that the engine changes what is at this path for this unit, for whoever runs now and looks there ([`Races`]).
+    fn note_put(&mut self, unit: &str, at: &Path) {
+        if self.races.is_open() {
+            let at = Ways::new(&self.world).of_output(at.to_owned());
+            at.as_output().last().into_iter().for_each(|at| self.races.puts(unit, at));
+        }
+    }
+
     /// Takes this file away if it is as a result had it. Says whether it did, or where it can not.
     fn clear(&mut self, path: &Below, content: &str) -> std::result::Result<bool, (PathBuf, std::io::Error)> {
         let Some(at) = self.to_clear(path, content) else { return Ok(false) };
@@ -3104,6 +3124,7 @@ impl<'a> Engine<'a> {
         let id = self.next;
         self.next += 1;
         let names = units.iter().map(|(unit, _)| unit.clone()).collect();
+        units.iter().for_each(|(unit, _)| self.races.starts(unit));
         let withdrawn = self.store.withdrawn()?;
         let one = |(unit, why): (String, Why)| Do { outputs: self.before(&unit, &withdrawn), unit, why };
         let units = units.into_iter().map(one).collect();
@@ -3215,6 +3236,7 @@ impl<'a> Engine<'a> {
             return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
         }
         self.later.remove(&unit);
+        self.struck.remove(&unit);
         // It can have written anything, also what it does not name as an output.
         let is_again = self.ended_by.insert(unit.clone(), SystemTime::now()).is_some() && self.wrote_first.is_some();
         if is_again {
@@ -3321,9 +3343,67 @@ impl<'a> Engine<'a> {
         {
             wrote.entry(unit.clone()).or_insert(first);
         }
+        let raced = if matches!(ran.ended, Ended::NotRun | Ended::Again) {
+            self.races.did_not_run(&unit);
+            Vec::new()
+        } else {
+            let ats = self.ats_of(&outputs);
+            let real = ats.iter().flatten().filter_map(|at| at.as_output().last()).map(Path::to_owned);
+            let root = self.world.root();
+            // The host names real paths, so the root has to be one too.
+            let root = ran.own.as_ref().and_then(|_| root.canonicalize().ok()).unwrap_or(root.to_owned());
+            let nothing = Own::default();
+            self.races.ends(&unit, ran.own.as_deref().unwrap_or(&nothing), real, |path| root.join(path))
+        };
         let (ended, word) = (ran.ended, ran.word.clone());
         self.ran.insert(unit.clone(), (ran, outputs, used));
+        raced.into_iter().for_each(|one| self.strike(one));
         Ok(Heard::Ended { unit, ended, word })
+    }
+
+    /// Takes back that the record of this unit has all that it rests on, since another one changed what it looked at. Its run may
+    /// be over for long, and its record written: then one that says so takes its place.
+    fn strike(&mut self, raced: Raced) {
+        let Raced { unit, other, path } = raced;
+        let root = self.world.root();
+        let path = root.canonicalize().ok().and_then(|root| path.strip_prefix(root).ok()).unwrap_or(&path).display();
+        let why =
+            format!("{other} changed {path} while it ran, where it looked once more after it had changed that itself");
+        let is_open = |complete: &Complete| !matches!(complete, Complete::No(_));
+        if let Some((ran, ..)) = self.ran.get_mut(&unit) {
+            if is_open(&ran.complete) {
+                ran.complete = Complete::No(why);
+            }
+        } else if let Some(record) = self.pending.iter_mut().rfind(|record| record.unit == unit) {
+            if is_open(&record.complete) {
+                record.complete = Complete::No(why);
+            }
+        } else if let Some(record) = self.store.records(&unit).first().cloned()
+            && is_open(&record.complete)
+        {
+            let (id, of) = (String::new(), Some(record.first().to_owned()));
+            self.keep_later(Record { id, of, complete: Complete::No(why), ..Record::clone(&record) });
+        }
+        self.struck.insert(unit);
+    }
+
+    /// Notes what the next run does with the units whose records this run took back ([`Engine::strike`]). Nothing else has them
+    /// decided once more.
+    pub(crate) fn note_struck(&mut self) -> Result<()> {
+        if self.struck.is_empty() {
+            return Ok(());
+        }
+        let of_run = self.listed.values().flat_map(|(_, units)| units.iter());
+        let units: Vec<Unit> = of_run.filter(|unit| self.struck.contains(&unit.unit)).cloned().collect();
+        self.flush()?;
+        self.turn += 1;
+        let at = self.begin_looks()?;
+        let withdrawn = self.store.withdrawn()?;
+        self.today.begin(at, self.ended(), &self.world, &self.store.facts);
+        let candidates = self.candidates(&units, &withdrawn)?;
+        let both = candidates.iter().map(|one| (one.in_the_next_run(false), one.in_the_next_run(true)));
+        let later = both.filter_map(|(alone, next)| Some((alone?, next?, None))).collect();
+        self.note_later(later)
     }
 
     fn told(&mut self, asked: Asked) -> Result<Told> {

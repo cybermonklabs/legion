@@ -71,7 +71,7 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// ([`Engine::later`]).
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     engine.begin_run();
-    let ends = pass(engine, wanted, jobs);
+    let ends = pass(engine, wanted, jobs).and_then(|ends| engine.note_struck().map(|()| ends));
     engine.end_run();
     ends
 }
