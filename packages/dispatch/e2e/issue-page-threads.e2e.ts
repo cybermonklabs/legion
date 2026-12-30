@@ -12,6 +12,7 @@ import type { Locator, Page, Response } from "@playwright/test";
 
 import type { LiveServerFrame } from "../web/src/api/types";
 import { plainDelivery } from "../web/src/features/conversation/delivery";
+import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   CONTROL_LABELS,
@@ -31,6 +32,7 @@ import {
   getComment,
   getMessage,
   listComments,
+  putIssueState,
 } from "./api";
 import { literal } from "./dashboard-support";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
@@ -61,6 +63,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { pinsList } from "./issue-page-h";
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
@@ -2544,7 +2547,7 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
   }
 });
 
-// SLOW(>=2s): real message writes and a signed-in load of their Threads record
+// SLOW(>=2s): real message and pin writes, then signed-in loads of the record, list and Details
 test("Threads localizes the stored session reply and keeps the human message as written", async ({
   browser,
 }) => {
@@ -2555,6 +2558,11 @@ test("Threads localizes the stored session reply and keeps the human message as 
   const session = await createMessage(
     issue.key,
     { body: `I will check it at ${utc}.`, in_reply_to: human.id },
+    { actor: PLANNER, as: "agent" }
+  );
+  const sessionRoot = await createMessage(
+    issue.key,
+    { body: `Window ${utc} with \`${utc}\` and [${utc}](https://example.test).` },
     { actor: PLANNER, as: "agent" }
   );
   const context = await asUser(browser, READER, {
@@ -2574,6 +2582,29 @@ test("Threads localizes the stored session reply and keeps the human message as 
     const rootBody = recordEntry(page, human.id).locator(".dispatch-markdown");
     await expect(rootBody).toHaveText(`The window opens at ${utc}.`);
     await expect(rootBody.locator(stamp)).toHaveCount(0);
+
+    await loadThreads(page, issue.key);
+    const sessionLine = threadRow(page, sessionRoot.id).locator("[data-thread-first-line]");
+    const humanLine = threadRow(page, human.id).locator("[data-thread-first-line]");
+    await expect(sessionLine.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM");
+    await expect(sessionLine).toHaveText(`Window 3/8/2026, 1:30:00 AM with ${utc} and ${utc}.`);
+    await expect(humanLine).toHaveText(`The window opens at ${utc}.`);
+    await expect(humanLine.locator(stamp)).toHaveCount(0);
+
+    const pinnedSession = conversationItemId("message", sessionRoot.id);
+    const pinnedHuman = conversationItemId("message", human.id);
+    await putIssueState(issue.key, {
+      dismissed: [pinnedItemMarker(pinnedSession), pinnedItemMarker(pinnedHuman)],
+    });
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await openDetails(page);
+    const pins = pinsList(page);
+    const sessionPin = pins.locator(`[data-pin="${pinnedSession}"]`).getByRole("link");
+    const humanPin = pins.locator(`[data-pin="${pinnedHuman}"]`).getByRole("link");
+    await expect(sessionPin.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM");
+    await expect(sessionPin).toHaveText(`Window 3/8/2026, 1:30:00 AM with ${utc} and ${utc}.`);
+    await expect(humanPin).toHaveText(`The window opens at ${utc}.`);
+    await expect(humanPin.locator(stamp)).toHaveCount(0);
   } finally {
     await context.close();
   }

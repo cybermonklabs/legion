@@ -13,10 +13,15 @@ const RAW_HTML = '[data-type="html"]';
 const PROSE_BLOCK = "p, li, h1, h2, h3, h4, h5, h6, td, th";
 const SKIP = `a, code, pre, time, [${TIME_LINK_ATTRIBUTE}], ${RAW_HTML}`;
 
-function localizedText(value: string): DocumentFragment | undefined {
-  if (HTML_TEXT.test(value)) return undefined;
-  let fragment: DocumentFragment | undefined;
-  let previous = 0;
+export interface AgentTimestampMatch {
+  readonly start: number;
+  readonly end: number;
+  readonly literal: string;
+  readonly datetime: string;
+}
+
+export function* readAgentTimestamps(value: string): Iterable<AgentTimestampMatch> {
+  if (HTML_TEXT.test(value)) return;
   for (const match of value.matchAll(UTC_LITERAL)) {
     const [literal, date, clock, zone] = match;
     const start = match.index;
@@ -33,10 +38,18 @@ function localizedText(value: string): DocumentFragment | undefined {
     if (Number.isNaN(at.getTime()) || at.toISOString().slice(0, 19) !== `${date}T${seconds}`) {
       continue;
     }
+    yield { start, end, literal, datetime };
+  }
+}
+
+function localizedText(value: string): DocumentFragment | undefined {
+  let fragment: DocumentFragment | undefined;
+  let previous = 0;
+  for (const { start, end, literal, datetime } of readAgentTimestamps(value)) {
     const time = document.createElement("time");
     time.dateTime = datetime;
     time.setAttribute(AGENT_TIMESTAMP_ATTRIBUTE, literal);
-    time.textContent = timeTitle(at);
+    time.textContent = timeTitle(new Date(datetime));
     fragment ??= document.createDocumentFragment();
     fragment.append(value.slice(previous, start), time);
     previous = end;

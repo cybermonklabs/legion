@@ -219,6 +219,7 @@ export function useReferenceNames(
 export interface PlainHeadlineOptions {
   readonly firstLine?: boolean;
   readonly issue?: string | undefined;
+  readonly localizeAgentTimestamps?: boolean;
   readonly max?: number;
   readonly names?: SeededNames;
   readonly source?: TextSource;
@@ -232,6 +233,7 @@ export function usePlainHeadline(
   {
     firstLine = false,
     issue,
+    localizeAgentTimestamps,
     max = Number.POSITIVE_INFINITY,
     names: seed,
     source,
@@ -255,7 +257,15 @@ export function usePlainHeadline(
     () => ({ cited, names, projects, questions }),
     [cited, names, projects, questions]
   );
-  const text = useMarkdownHeadline(tree, max, taskComments, markdown, naming, firstLine);
+  const text = useMarkdownHeadline(
+    tree,
+    max,
+    taskComments,
+    markdown,
+    naming,
+    firstLine,
+    localizeAgentTimestamps
+  );
   const holdsQuestions = text?.questions === true;
   useLayoutEffect(() => {
     if (holdsQuestions) setAsksQuestions(true);

@@ -34,13 +34,20 @@ export interface TextReferenceNeeds {
   readonly prefixes: readonly string[];
 }
 
-export interface TextSource {
-  readonly kind: "artifact" | "ask" | "comment" | "message";
+interface TextSourceIdentity {
   readonly id: string;
   readonly issue: string | undefined;
   readonly document: string | null | undefined;
-  readonly authorKind?: Actor["kind"] | undefined;
 }
+
+export type TextSource = TextSourceIdentity &
+  (
+    | { readonly kind: "message"; readonly authorKind: Actor["kind"] | undefined }
+    | {
+        readonly kind: "artifact" | "ask" | "comment";
+        readonly authorKind?: Actor["kind"] | undefined;
+      }
+  );
 
 export function isSessionMessage(source: TextSource | undefined): boolean {
   return source?.kind === "message" && source.authorKind === "session";
@@ -78,15 +85,14 @@ export function textSourceOf(
   document: string | null | undefined,
   authorKind?: Actor["kind"]
 ): TextSource | undefined {
-  return kind === undefined || id === null || id === undefined || id === ""
-    ? undefined
-    : {
-        document,
-        id,
-        issue: issue ?? undefined,
-        kind,
-        ...(authorKind === undefined ? {} : { authorKind }),
-      };
+  if (kind === undefined || id === null || id === undefined || id === "") {
+    return undefined;
+  }
+  const identity = { document, id, issue: issue ?? undefined };
+  if (kind === "message") {
+    return { ...identity, kind, authorKind };
+  }
+  return { ...identity, kind, ...(authorKind === undefined ? {} : { authorKind }) };
 }
 
 export function documentSourceOf(

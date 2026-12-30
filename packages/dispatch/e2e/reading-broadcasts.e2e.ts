@@ -96,6 +96,13 @@ test("broadcasts-list-body: a Broadcasts row's one-line body draws every form bu
     `The window opens at 2026-03-08T06:30:00Z. ${readingText(world)}`
   );
   expect(sent.author.kind).toBe("user");
+  const [recipient] = sent.recipients ?? [];
+  if (recipient === undefined) throw new Error("setup: the broadcast reached no recipient");
+  await replyToMessageDelivery(
+    recipient.message.id,
+    { attempt: 1, body: "I can join at 2026-03-08T06:30:00Z." },
+    { id: READING_SESSION_ID, kind: "session" }
+  );
 
   await page.goto("/agents/broadcasts");
   const row = page.getByRole("region", { name: "Broadcasts" }).getByRole("listitem");
@@ -103,4 +110,11 @@ test("broadcasts-list-body: a Broadcasts row's one-line body draws every form bu
   await expectReadsReferences(preview, world, "inert");
   await expect(preview).toContainText("2026-03-08T06:30:00Z");
   await expect(preview.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
+
+  await row.getByRole("link", { name: /answered/ }).click();
+  const reply = page
+    .getByRole("region", { name: "Broadcast" })
+    .getByRole("article", { name: READING_SESSION_TITLE })
+    .locator(RENDERED_BODY);
+  await expect(reply.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });

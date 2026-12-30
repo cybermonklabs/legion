@@ -64,7 +64,7 @@ export function ReplyQuote({
       ? undefined
       : {
           ...source,
-          authorKind: author?.kind ?? source.authorKind,
+          authorKind: source.authorKind ?? author?.kind,
           document:
             passage && block.question_document !== undefined
               ? block.question_document

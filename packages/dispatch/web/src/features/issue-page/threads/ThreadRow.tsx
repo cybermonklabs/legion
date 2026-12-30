@@ -9,7 +9,7 @@ import {
   pageQuietText,
 } from "../../../theme/shell-classes";
 import { textSourceOf } from "../../refs/text-references";
-import { useNodeLine } from "../node-line";
+import { NodeLineWords, useNodeLine } from "../node-line";
 import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";
@@ -24,7 +24,7 @@ function FirstLine({
 }): ReactNode {
   const ask = record.kind === "ask" ? record.root : undefined;
   const post = record.kind === "ask" ? undefined : record.root;
-  const { line, reads } = useNodeLine(
+  const { line, reads, timestamps } = useNodeLine(
     {
       id: record.id,
       source: textSourceOf(
@@ -38,7 +38,7 @@ function FirstLine({
       tree: ask?.question_tree ?? post?.body_tree,
       type: record.kind,
     },
-    { surface: "node-row-first-line" }
+    { localizeAgentTimestamps: true, surface: "node-row-first-line" }
   );
   return (
     <span
@@ -47,7 +47,7 @@ function FirstLine({
       {...authorText}
     >
       {reads}
-      {line ?? ""}
+      <NodeLineWords line={line ?? ""} timestamps={timestamps} />
     </span>
   );
 }

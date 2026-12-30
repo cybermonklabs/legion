@@ -1,14 +1,18 @@
 import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 import type { DisplayTree } from "../../api/types";
+import { timeTitle } from "../../components/list/age";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
+import { AGENT_TIMESTAMP_ATTRIBUTE, type AgentTimestampMatch } from "../refs/agent-timestamps";
+import { registerBodyReferences } from "../refs/copy-references";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { usePlainHeadline } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { EMPTY_CUT } from "../refs/task-comments";
+import { isSessionMessage } from "../refs/text-references";
 import { drawnLine, firstLineOf } from "./first-line";
 import { lineReading, type ParentLine, type TreeNode } from "./issue-tree";
 import { authorText, pageChrome } from "./page-structure";
@@ -17,8 +21,10 @@ import { NODE_TYPE_NAMES, type NodeType } from "./page-words";
 export function useNodeLine(
   node: Pick<TreeNode, "id" | "source" | "text" | "tree" | "type">,
   {
+    localizeAgentTimestamps = false,
     surface,
   }: {
+    readonly localizeAgentTimestamps?: boolean;
     readonly surface:
       | "issue-pin"
       | "issue-page-history-block"
@@ -27,7 +33,11 @@ export function useNodeLine(
       | "outline-crumb"
       | "plan-task-line";
   }
-): { line: string | undefined; reads: ReactNode } {
+): {
+  line: string | undefined;
+  reads: ReactNode;
+  timestamps: readonly AgentTimestampMatch[] | undefined;
+} {
   const { id, source, text: stored, tree, type } = node;
   const reading = useMemo(
     () => lineReading({ id, text: stored, tree, type }),
@@ -45,14 +55,55 @@ export function useNodeLine(
   const { reads, text } = usePlainHeadline(
     "tree" in reading ? reading.tree : parsed,
     parsed === undefined ? undefined : markdown,
-    { firstLine: markdown !== undefined, issue: source?.issue, surface, taskComments: EMPTY_CUT }
+    {
+      firstLine: markdown !== undefined,
+      issue: source?.issue,
+      localizeAgentTimestamps: localizeAgentTimestamps && isSessionMessage(source),
+      surface,
+      taskComments: EMPTY_CUT,
+    }
   );
   const words = "none" in reading ? "" : text?.text;
   const key = "key" in reading ? reading.key : undefined;
   return {
     line: words === undefined ? undefined : drawnLine(firstLineOf(words, key)),
     reads,
+    timestamps: text?.timestamps,
   };
+}
+
+function registerLineCopy(root: HTMLSpanElement | null): (() => void) | undefined {
+  return root === null ? undefined : registerBodyReferences(root, [], true);
+}
+
+export function NodeLineWords({
+  line,
+  timestamps,
+}: {
+  readonly line: string;
+  readonly timestamps: readonly AgentTimestampMatch[] | undefined;
+}): ReactNode {
+  if (timestamps === undefined) return line;
+  const parts: ReactNode[] = [];
+  let previous = 0;
+  for (const { start, end, literal, datetime } of timestamps) {
+    if (line.slice(start, end) !== literal) break;
+    parts.push(
+      line.slice(previous, start),
+      <time dateTime={datetime} key={start} {...{ [AGENT_TIMESTAMP_ATTRIBUTE]: literal }}>
+        {timeTitle(new Date(datetime))}
+      </time>
+    );
+    previous = end;
+  }
+  return previous === 0 ? (
+    line
+  ) : (
+    <span ref={registerLineCopy}>
+      {parts}
+      {line.slice(previous)}
+    </span>
+  );
 }
 
 export function lineOrKindWord(line: string | undefined, type: NodeType): string {

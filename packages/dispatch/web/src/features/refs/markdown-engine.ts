@@ -21,6 +21,7 @@ import { useLayoutEffect, useState } from "react";
 import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
+import { type AgentTimestampMatch, readAgentTimestamps } from "./agent-timestamps";
 import type { TextExtent } from "./code-ranges";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
@@ -357,6 +358,7 @@ interface ProjectedText {
   readonly addresses: readonly string[];
   readonly named: readonly string[];
   readonly questions: boolean;
+  readonly timestamps: readonly AgentTimestampMatch[];
 }
 
 interface LineReferences {
@@ -402,11 +404,25 @@ export function citedReferences(
 function nameReferences(
   text: string,
   naming: ReferenceNaming,
-  references: LineReferences
+  references: LineReferences,
+  appendTimestamp?: (timestamp: AgentTimestampMatch) => void
 ): { words: string; questions: boolean } {
   const reading = readTextReferences(text, { questions: naming.questions });
   let words = "";
   let cursor = 0;
+  const appendProse = (end: number): void => {
+    const prose = text.slice(cursor, end);
+    if (appendTimestamp !== undefined) {
+      for (const timestamp of readAgentTimestamps(prose)) {
+        appendTimestamp({
+          ...timestamp,
+          start: words.length + timestamp.start,
+          end: words.length + timestamp.end,
+        });
+      }
+    }
+    words += prose;
+  };
   for (const found of reading.references) {
     const target = candidateTarget(found, naming.projects);
     if (target === undefined || naming.cited?.has(target.reference) === false) {
@@ -422,10 +438,12 @@ function nameReferences(
       naming.readsNone === true && found.form === "address" && found.text.startsWith("dispatch://")
         ? shortForm(target.route)
         : (name ?? found.text);
-    words += `${text.slice(cursor, found.start)}${drawn}`;
+    appendProse(found.start);
+    words += drawn;
     cursor = found.end;
   }
-  return { questions: reading.needs.questions, words: words + text.slice(cursor) };
+  appendProse(text.length);
+  return { questions: reading.needs.questions, words };
 }
 
 function linkDrawn(
@@ -504,13 +522,16 @@ export function listItemNumber(order: unknown, index: number, within = ""): stri
 function plainLines(
   doc: ProseMirrorNode,
   naming: ReferenceNaming,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  localizeAgentTimestamps: boolean
 ): ProjectedText[] {
   const drawn = drawnTree(doc, taskComments);
   const lines: ProjectedText[] = [];
   let words = "";
   let references: LineReferences = { addresses: [], named: [] };
   let questions = false;
+  let timestamps: AgentTimestampMatch[] | undefined;
+  let containsRawHTML = false;
   let rowEnd = -1;
   let reading: { link: Mark; drawn: boolean } | undefined;
   let numbers: { readonly end: number; readonly text: string } | undefined;
@@ -519,10 +540,17 @@ function plainLines(
       words += " ";
       return;
     }
-    lines.push({ ...references, questions, words });
+    lines.push({
+      ...references,
+      questions,
+      words,
+      timestamps: containsRawHTML ? NO_TIMESTAMPS : (timestamps ?? NO_TIMESTAMPS),
+    });
     words = "";
     references = { addresses: [], named: [] };
     questions = false;
+    timestamps = undefined;
+    containsRawHTML = false;
   };
   const write = (position: number, text: string, name: boolean): void => {
     for (const [index, line] of text.split("\n").entries()) {
@@ -537,7 +565,19 @@ function plainLines(
         words += line;
         continue;
       }
-      const named = nameReferences(line, naming, references);
+      const named = nameReferences(
+        line,
+        naming,
+        references,
+        localizeAgentTimestamps
+          ? (timestamp) =>
+              (timestamps ??= []).push({
+                ...timestamp,
+                start: words.length + timestamp.start,
+                end: words.length + timestamp.end,
+              })
+          : undefined
+      );
       words += named.words;
       questions ||= named.questions;
     }
@@ -572,6 +612,7 @@ function plainLines(
         parent?.type.spec.code === true || node.marks.some((mark) => mark.type.spec.code === true);
       write(position, text, !code);
     } else if (node.type.name === "html") {
+      containsRawHTML = true;
       write(position, String(node.attrs.value ?? ""), false);
     } else if (node.isBlock || node.type.name === "hardbreak") {
       breakLine(position);
@@ -594,31 +635,53 @@ function plainLines(
   return lines;
 }
 
+const NO_TIMESTAMPS: readonly AgentTimestampMatch[] = [];
+
 function plainWords(
   doc: ProseMirrorNode,
   naming: ReferenceNaming,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  localizeAgentTimestamps: boolean
 ): ProjectedText {
-  const lines = plainLines(doc, naming, taskComments);
+  const lines = plainLines(doc, naming, taskComments, localizeAgentTimestamps);
+  let timestamps: AgentTimestampMatch[] | undefined;
+  if (localizeAgentTimestamps) {
+    let offset = 0;
+    for (const line of lines) {
+      for (const timestamp of line.timestamps) {
+        (timestamps ??= []).push({
+          ...timestamp,
+          start: offset + timestamp.start,
+          end: offset + timestamp.end,
+        });
+      }
+      offset += line.words.length + 1;
+    }
+  }
   return {
     addresses: lines.flatMap((line) => line.addresses),
     named: lines.flatMap((line) => line.named),
     questions: lines.some((line) => line.questions),
     words: lines.map((line) => line.words).join(" "),
+    timestamps: timestamps ?? NO_TIMESTAMPS,
   };
 }
 
 function firstLineOf(
   doc: ProseMirrorNode,
   naming: ReferenceNaming,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  localizeAgentTimestamps: boolean
 ): ProjectedText {
   return (
-    plainLines(doc, naming, taskComments).find((line) => line.words.trim() !== "") ?? {
+    plainLines(doc, naming, taskComments, localizeAgentTimestamps).find(
+      (line) => line.words.trim() !== ""
+    ) ?? {
       addresses: [],
       named: [],
       questions: false,
       words: "",
+      timestamps: NO_TIMESTAMPS,
     }
   );
 }
@@ -629,6 +692,7 @@ export interface MarkdownHeadline {
   readonly addresses: readonly string[];
   readonly named: readonly string[];
   readonly questions: boolean;
+  readonly timestamps?: readonly AgentTimestampMatch[];
 }
 
 export function useMarkdownHeadline(
@@ -637,7 +701,8 @@ export function useMarkdownHeadline(
   taskComments: TaskCommentScope,
   markdown?: string,
   naming: ReferenceNaming = NO_REFERENCE_NAMING,
-  firstLine = false
+  firstLine = false,
+  localizeAgentTimestamps = false
 ): MarkdownHeadline | undefined {
   const [headline, setHeadline] = useState<MarkdownHeadline>();
   useLayoutEffect(() => {
@@ -645,7 +710,7 @@ export function useMarkdownHeadline(
       const next =
         document === undefined
           ? undefined
-          : headlineOf(document, max, naming, firstLine, taskComments);
+          : headlineOf(document, max, naming, firstLine, taskComments, localizeAgentTimestamps);
       setHeadline((current) => (sameHeadline(current, next) ? current : next));
     };
     if (tree !== undefined) {
@@ -664,12 +729,31 @@ export function useMarkdownHeadline(
         fit(pending ? undefined : parsed);
       }
     );
-  }, [firstLine, markdown, max, naming, taskComments, tree]);
+  }, [firstLine, localizeAgentTimestamps, markdown, max, naming, taskComments, tree]);
   return headline;
 }
 
 function sameReferences(one: readonly string[], other: readonly string[]): boolean {
   return one.length === other.length && one.every((reference, at) => other[at] === reference);
+}
+
+function sameTimestamps(
+  one: readonly AgentTimestampMatch[] | undefined,
+  other: readonly AgentTimestampMatch[] | undefined
+): boolean {
+  if (one === undefined || other === undefined) return one === other;
+  return (
+    one.length === other.length &&
+    one.every((timestamp, at) => {
+      const next = other[at];
+      return (
+        timestamp.start === next.start &&
+        timestamp.end === next.end &&
+        timestamp.literal === next.literal &&
+        timestamp.datetime === next.datetime
+      );
+    })
+  );
 }
 
 function sameHeadline(
@@ -682,7 +766,8 @@ function sameHeadline(
     one.cut === other.cut &&
     one.questions === other.questions &&
     sameReferences(one.addresses, other.addresses) &&
-    sameReferences(one.named, other.named)
+    sameReferences(one.named, other.named) &&
+    sameTimestamps(one.timestamps, other.timestamps)
   );
 }
 
@@ -691,18 +776,30 @@ function headlineOf(
   max: number,
   naming: ReferenceNaming,
   firstLine: boolean,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  localizeAgentTimestamps: boolean
 ): MarkdownHeadline {
   const projected = firstLine
-    ? firstLineOf(document, naming, taskComments)
-    : plainWords(document, naming, taskComments);
+    ? firstLineOf(document, naming, taskComments, localizeAgentTimestamps)
+    : plainWords(document, naming, taskComments, localizeAgentTimestamps);
   const characters = Array.from(projected.words.replace(/\s+/g, " ").trim());
   const cut = characters.length > max;
+  const text = cut ? `${characters.slice(0, max).join("")}…` : characters.join("");
+  const normalizedOffset = (offset: number): number =>
+    projected.words.slice(0, offset).replace(/\s+/g, " ").trimStart().length;
+  const timestamps = projected.timestamps
+    .map(({ start, end, ...timestamp }) => ({
+      ...timestamp,
+      start: normalizedOffset(start),
+      end: normalizedOffset(end),
+    }))
+    .filter(({ start, end, literal }) => text.slice(start, end) === literal);
   return {
     addresses: projected.addresses,
     named: projected.named,
     questions: projected.questions,
     cut,
-    text: cut ? `${characters.slice(0, max).join("")}…` : characters.join(""),
+    text,
+    ...(timestamps.length === 0 ? {} : { timestamps }),
   };
 }

@@ -87,9 +87,9 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
   await expect(comment).toContainText("2026-03-08T06:30:00Z");
   await expect(comment.locator(utc)).toHaveCount(0);
 
-  const activity = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
-  const message = activity.locator(`[data-event-seq="${sessionEvent.seq}"]`);
-  const human = activity.locator(`[data-event-seq="${humanEvent.seq}"]`);
+  const activity = page.getByRole("list", { name: "Issue activity" });
+  const message = activity.locator(`li[data-event-seq="${sessionEvent.seq}"]`);
+  const human = activity.locator(`li[data-event-seq="${humanEvent.seq}"]`);
   await expect(message).toContainText("sent a message");
   await expect(human).toContainText("sent a message");
   await message.getByRole("button", { name: "Pin" }).click();

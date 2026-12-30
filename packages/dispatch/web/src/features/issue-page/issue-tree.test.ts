@@ -3138,11 +3138,11 @@ test("a node holds the server's reading of its text where its read sends one", (
     tree: readingOf("ask"),
   });
   expect(held("c1")).toEqual({
-    source: { document: undefined, id: "c1", issue: KEY, kind: "comment" },
+    source: { authorKind: "user", document: undefined, id: "c1", issue: KEY, kind: "comment" },
     tree: readingOf("comment"),
   });
   expect(held("m1")).toEqual({
-    source: { document: undefined, id: "m1", issue: KEY, kind: "message" },
+    source: { authorKind: "user", document: undefined, id: "m1", issue: KEY, kind: "message" },
     tree: readingOf("message"),
   });
   for (const id of [blockNodeId(SPEC, "r1"), blockNodeId(VERIFICATION, "c1"), "res-1"]) {
