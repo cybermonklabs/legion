@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -121,7 +122,7 @@ func TestTheWindowOwnersReadRunsUnderItsOwnBound(t *testing.T) {
 // would fail the boot during a roll. Here phase 1 owes an ask, and a second connection holds the
 // step's lock until the boot queues behind it. The boot's own batch then reads the
 // statement_timeout its wait ran under (lockWaitBounds), which must be none, where the role's
-// default is in force around it. The boot answers nil once the lock is let go, and the ask names
+// default is in force around it. The boot answers nil once the lock is let go, and the ask has
 // its node.
 func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 	t.Parallel()
@@ -158,8 +159,8 @@ func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 		t.Fatalf("the boot answered %v after waiting for the step's lock, want nil", err)
 	}
 	bounds.requireNone(t, "the boot's wait for the step's lock")
-	if !askMarked(t, database, ask) {
-		t.Fatalf("the ask of %s names no node after the boot, want its phase 1 to have marked it", issue)
+	if !askNodeStands(t, database, ask) {
+		t.Fatalf("the ask of %s has no node after the boot, want its phase 1 to have written it", issue)
 	}
 }
 
@@ -362,8 +363,8 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 
 func blockAskIn(t *testing.T, database *store.Store, document, blockID string) model.Ask {
 	t.Helper()
-	ask, err := ScanAsk(database.Pool.QueryRow(context.Background(),
-		`select `+AskColumns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, document, blockID))
+	ask, err := asks.Scan(database.Pool.QueryRow(context.Background(),
+		`select `+asks.Columns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, document, blockID))
 	if err != nil {
 		t.Fatalf("read the ask of %s: %v", blockID, err)
 	}
@@ -436,7 +437,7 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 			database, service := blockIndexService(t)
 			owed := createOwedDocument(t, database, service, "CORE-1", "", "bounded", "First.\n\nSecond.\n\nThird.\n", "")
 			settle(t, database, owed)
-			markdown, blocks, _, err := service.textWithBlocksAndState(ctx, owed)
+			markdown, blocks, _, err := service.indexedRead(ctx, owed)
 			if err != nil {
 				t.Fatalf("read the document: %v", err)
 			}
