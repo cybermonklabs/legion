@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/session"
@@ -217,6 +219,67 @@ func awaitReceivingReports(t *testing.T, rig *privateRig) {
 		defer reports.mu.Unlock()
 		return len(reports.pending) == 0
 	})
+}
+
+func TestASessionWhoseReportGetsNoAnswerDropsNoOtherSessionsReport(t *testing.T) {
+	t.Parallel()
+	type report struct {
+		session  string
+		question *natsgo.Msg
+	}
+	rig := newPrivateRig(t)
+	reported := make(chan report, 4*receivingReportWorkers)
+	service := setupPublishTestClientOn(t, rig.url).Connection()
+	if _, err := service.Subscribe(bus.DispatchSessionAccessSubject, func(question *natsgo.Msg) {
+		var request bus.DispatchSessionAccessRequest
+		if err := json.Unmarshal(question.Data, &request); err != nil {
+			t.Errorf("read a report of use: %v", err)
+		}
+		reported <- report{request.Session, question}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	rig.deps.receivingReports = newReceivingReports(rig.harness.client, bus.NewDispatchSessionAccess(rig.harness.client), rig.harness.config.logger)
+	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerRestricted)
+	use := func(sessionID string) {
+		rig.deps.reportReceiving(t.Context(), sessionID, listenerwire.SessionCredential{Person: "alice@example.com", Projects: []string{"INFRA"}, Broker: true})
+	}
+	answer := func(held report) {
+		t.Helper()
+		if err := held.question.Respond([]byte(`{"allowed":true,"settled":true}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	use("slow")
+	slow := testwait.Receive(t, "the report that gets no answer", reported)
+	var sent []report
+	for i := range receivingReportWorkers - 1 {
+		use(fmt.Sprintf("sent-%02d", i))
+		sent = append(sent, testwait.Receive(t, "a report beside the one without an answer", reported))
+	}
+	var waiting []string
+	for i := range receivingReportWorkers {
+		waiting = append(waiting, fmt.Sprintf("waiting-%02d", i))
+		use(waiting[i])
+	}
+	for _, held := range sent {
+		answer(held)
+	}
+	var arrived []string
+	for range waiting {
+		next := testwait.Receive(t, "the report of a session that had to wait for another's", reported)
+		arrived = append(arrived, next.session)
+		answer(next)
+	}
+	slices.Sort(arrived)
+	if !slices.Equal(arrived, waiting) {
+		t.Errorf("Dispatch got the reports of %q, want one of each of %q", arrived, waiting)
+	}
+	answer(slow)
+	awaitReceivingReports(t, rig)
 }
 
 func TestAReceivingUseReportDoesNotDelayRegistrationSideEffects(t *testing.T) {

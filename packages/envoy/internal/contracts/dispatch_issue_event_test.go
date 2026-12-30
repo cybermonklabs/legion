@@ -105,3 +105,105 @@ func TestACutKindIsNamedOnlyToAReaderOfEveryProject(t *testing.T) {
 		})
 	}
 }
+
+func TestAnEventRestsOnItsIssueOnlyWhereWhoeverReadsTheIssueMayKnowOfIt(t *testing.T) {
+	t.Parallel()
+	const comment = `{"issue_key":"INFRA-1","direct_session_id":null,"artifact_id":null}`
+	for _, test := range []struct {
+		name, kind, payload string
+		rests               bool
+	}{
+		{name: "an issue's creation", kind: "issue.created", payload: `{"key":"INFRA-1"}`, rests: true},
+		{name: "an issue's update", kind: "issue.updated", payload: `{"key":"INFRA-1"}`, rests: true},
+		{name: "an issue's closing", kind: "issue.closed", payload: `{"key":"INFRA-1"}`, rests: true},
+		{name: "an issue's reopening", kind: "issue.reopened", payload: `{"key":"INFRA-1"}`, rests: true},
+		{name: "a comment on the issue", kind: "comment.created", payload: comment, rests: true},
+		{name: "a comment's edit", kind: "comment.edited", payload: comment, rests: true},
+		{name: "a comment's deletion", kind: "comment.deleted", payload: comment, rests: true},
+		{name: "a comment that names no session and no document", kind: "comment.created", payload: `{"issue_key":"INFRA-1"}`, rests: true},
+		{name: "a comment with an empty session and an empty document", kind: "comment.created", payload: `{"issue_key":"INFRA-1","direct_session_id":"","artifact_id":""}`, rests: true},
+		{name: "a comment on another issue", kind: "comment.created", payload: `{"issue_key":"INFRA-2"}`},
+		{name: "a comment that names no issue", kind: "comment.created", payload: `{"direct_session_id":null,"artifact_id":null}`},
+		{name: "a comment to a session", kind: "comment.created", payload: `{"issue_key":"INFRA-1","direct_session_id":"ses-target"}`},
+		{name: "a comment on a document", kind: "comment.created", payload: `{"issue_key":"INFRA-1","artifact_id":"plan"}`},
+		{name: "a comment whose session is no text", kind: "comment.created", payload: `{"issue_key":"INFRA-1","direct_session_id":{"id":"ses-target"}}`},
+		{name: "a comment whose document is no text", kind: "comment.created", payload: `{"issue_key":"INFRA-1","artifact_id":7}`},
+		{name: "a plan", kind: "plan.recorded", payload: comment},
+		{name: "another change of an issue", kind: "issue.stopped", payload: comment},
+		{name: "an unknown event", kind: "comment.unknown", payload: comment},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(test.payload), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if got := DispatchEventRestsOnIssue(test.kind, "INFRA-1", payload); got != test.rests {
+				t.Errorf("%s with %s rests on INFRA-1 = %t, want %t", test.kind, test.payload, got, test.rests)
+			}
+		})
+	}
+}
+
+func TestAPayloadWithoutItsReplyParentKeepsEverythingElse(t *testing.T) {
+	t.Parallel()
+	const (
+		messageBlock = `{"node":"message/parent#b1","block_id":"b1","text":"The parent's block","removed":true,"deleted_by":{"kind":"user","id":"parent-author"},"quote":"block","occurrence":0}`
+		commentBlock = `{"node":"comment/parent#b1","ref":"dispatch://INFRA-1/comment/parent#b1","block_id":"b1","text":"The comment's block","removed":false}`
+		author       = `{"kind":"session","id":"ses-author"}`
+	)
+	for _, test := range []struct{ name, stored, want string }{
+		{
+			name: "an event",
+			stored: `{"seq":41,"type":"message.created","payload":{"id":"reply","in_reply_to":"parent","author":` + author + `,"reply_body":"The parent's words","reply_block":null,` +
+				`"body":"Answers <parent> & more","zone":1.50},"at":"2026-10-26T04:00:00Z"}`,
+			want: `{"seq":41,"type":"message.created","payload":{"id":"reply","in_reply_to":null,"author":` + author + `,"reply_block":null,` +
+				`"body":"Answers <parent> & more","zone":1.50},"at":"2026-10-26T04:00:00Z"}`,
+		},
+		{
+			name: "an event to one session",
+			stored: `{"delivery":{"session_id":"ses-target","reason":"message"},"event":{"type":"message.created","payload":{"reply_body":"The parent's words","body":"An answer",` +
+				`"in_reply_to":"parent","id":"reply"},"seq":41}}`,
+			want: `{"delivery":{"session_id":"ses-target","reason":"message"},"event":{"type":"message.created","payload":{"body":"An answer",` +
+				`"in_reply_to":null,"id":"reply"},"seq":41}}`,
+		},
+		{
+			name:   "a block of the message that it answers, with who deleted that",
+			stored: `{"payload":{"reply_block":` + messageBlock + `,"in_reply_to":"parent","body":"An answer"},"type":"message.created"}`,
+			want:   `{"payload":{"reply_block":null,"in_reply_to":null,"body":"An answer"},"type":"message.created"}`,
+		},
+		{
+			name:   "a block that cannot be read",
+			stored: `{"payload":{"reply_block":"The parent's words","in_reply_to":"parent","body":"An answer"},"type":"message.created"}`,
+			want:   `{"payload":{"reply_block":null,"in_reply_to":null,"body":"An answer"},"type":"message.created"}`,
+		},
+		{
+			name:   "a block of a comment (control)",
+			stored: `{"payload":{"reply_block":` + commentBlock + `,"in_reply_to":"parent","body":"An answer"},"type":"message.created"}`,
+			want:   `{"payload":{"reply_block":` + commentBlock + `,"in_reply_to":null,"body":"An answer"},"type":"message.created"}`,
+		},
+		{
+			name:   "an event that answers nothing (control)",
+			stored: `{ "payload": {"in_reply_to": null, "reply_block": ` + messageBlock + `, "body": "No answer"}, "type": "message.created" }`,
+			want:   `{ "payload": {"in_reply_to": null, "reply_block": ` + messageBlock + `, "body": "No answer"}, "type": "message.created" }`,
+		},
+		{
+			name:   "an event of an issue (control)",
+			stored: `{ "payload": {"key": "INFRA-1", "title": "Work"}, "type": "issue.updated" }`,
+			want:   `{ "payload": {"key": "INFRA-1", "title": "Work"}, "type": "issue.updated" }`,
+		},
+		{name: "no payload (control)"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if got, err := WithoutReplyParent(test.stored); err != nil || got != test.want {
+				t.Errorf("the payload without its parent is\n%s\n%v\nwant\n%s", got, err, test.want)
+			}
+		})
+	}
+	for _, unread := range []string{`{"payload":`, `{"type":"message.created"}`, `{"delivery":{},"event":"none"}`} {
+		if got, err := WithoutReplyParent(unread); err == nil {
+			t.Errorf("the payload %s that cannot be read came back as %q, want an error", unread, got)
+		}
+	}
+}

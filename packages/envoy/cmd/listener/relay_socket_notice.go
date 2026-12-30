@@ -119,7 +119,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 		}
 		recipient := socket.sockets.recipient(ctx, socket.session, message)
 		unasked = recipient.tooLarge != nil
-		if recipient.action != framePass || unasked && itself {
+		if recipient.action != framePass {
 			return noticeHold(withheldNoticeRecipient), nil
 		}
 		basis = recipient.data(basis)
