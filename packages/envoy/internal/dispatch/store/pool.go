@@ -795,11 +795,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // more, the BM25 counts fill one more, the search word counts' walk one more, the meaning vector fill
 // one more, the check states settler one more, the HNSW freeze one more, the delivery resume one more,
 // the four sequential boot repairs one more, the three CI intake holds and renewals six more,
-// the push sender's hold and renewal two more, and the search coverage report one more.
+// the push sender's hold and renewal two more, and the search coverage report one more. The search
+// upkeep (upkeep.LeaseCallers) and the embedding queue (embedqueue.LeaseCallers) hold one hold each
+// and renew it: four more, all of the worker role.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 140 connections
+// A process running all roles at the default sizes opens at most 144 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -815,7 +817,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 48
+const LeasePoolSize = 52
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -2285,6 +2287,12 @@ func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool
 
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
 // An error rolls the transaction back, and Commit returns that error.
+// What a step writes commits with the transaction's own writes or not at all. A request's context
+// holds steps in three slots, which a transaction takes in this order: the Legion fence's
+// (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), and the ordinary steps
+// (WithBeforeCommit), the keyed layer's commit mark among them. A ReadSnapshot takes none of them.
+// After an error no COMMIT is sent and no later step runs, and Commit returns the error wrapped in
+// a *BeforeCommitError.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 // BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
@@ -2324,12 +2332,10 @@ func CommitWasNotSent(err error) bool {
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
-// beforeCommitOf is the step BeginTx installs on a transaction opened under ctx: its request-write
-// steps, in installation order, then its ordinary steps, in installation order.
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(requestWrite, ordinary)
+	return chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, ordinary))
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
@@ -2357,6 +2363,7 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 }
 
 // WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
+// It leaves the fence's step (WithFenceStep) too.
 func WithoutRequestWriteCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
@@ -2383,6 +2390,12 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
 // of the request's write and no part of that write, so its transaction must not take the step
 // that marks the request's key committed.
+// The records of a write's related checks and suggestions (api's insertRelatedChecks and
+// persistSuggestions), of a going run's posts and of each search (api's ExecRecord) take it too.
+// It leaves the fence's step (WithFenceStep): the conditional-edit queue's and the records'
+// transactions still commit for the request, so a daemon write's transaction of each kind checks
+// the Legion fence before it commits. The writing-check log uses a detached context without the
+// request's fence.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
 }
