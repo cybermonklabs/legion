@@ -360,7 +360,7 @@ func (w *window) mayLendUnreadRank(i int) bool {
 		return false
 	}
 	if w.unreadLayer[i].Unread == "" {
-		return w.rankReady(i) && w.botUnread(i) != ""
+		return w.rankReady(i) && (w.botUnread(i) != "" || QueuePlaceUnread(*p))
 	}
 	if w.strictQueueUnread[i] || QueuePlaceUnread(*p) {
 		return true
@@ -368,21 +368,7 @@ func (w *window) mayLendUnreadRank(i int) bool {
 	if w.priority[i] == rankExcluded {
 		return false
 	}
-	if w.s.Bot == nil {
-		return true
-	}
-	if w.flying[i] || BotRefuses(*p) != "" || slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head}) {
-		return false
-	}
-	offer, read := w.s.Bot.Takes[p.Number]
-	return !read || offer.Take || offer.Unread != ""
-}
-
-func (w *window) lenderFact(i int) (string, string) {
-	if r := w.unreadLayer[i]; r.Unread != "" {
-		return r.Unread, r.Cause
-	}
-	return w.botUnread(i), ""
+	return w.s.Bot == nil || !w.flying[i] && !w.botLeavesOut(i)
 }
 
 func (w *window) stackLending() []deliveryrank.StackLending {
@@ -614,9 +600,14 @@ func (w *window) ruledOut(i int) bool {
 	if !slices.Contains(p.Unread, UnreadReviewRules) && unenforcedRule(p, w.checkMode).Unread != "" {
 		return true
 	}
+	return w.botLeavesOut(i)
+}
+
+func (w *window) botLeavesOut(i int) bool {
 	if w.s.Bot == nil {
 		return false
 	}
+	p := w.prs[i]
 	take, answered := w.s.Bot.Takes[p.Number]
 	return BotRefuses(p) != "" || answered && !take.Take && take.Unread == "" ||
 		slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head})
@@ -1024,19 +1015,21 @@ func (f *facts) merge(g facts) {
 
 func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
-	if w.mayLandOnDefault(q) {
-		switch {
-		case w.priority[q] == rankCarryUnread:
-			return w.carryFact(q), ""
-		case w.unread(q) && w.readiness[q].Unread != "":
-			return w.readiness[q].Unread, w.readiness[q].Cause
-		case w.botUnread(q) != "":
-			return w.botUnread(q), ""
-		case w.unread(q) || !QueuePlaceUnread(p):
-			return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
-		}
+	queue, cause := fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
+	if !w.mayLandOnDefault(q) || QueuePlaceUnread(p) && !w.flying[q] && w.botLeavesOut(q) {
+		return queue, cause
 	}
-	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
+	switch {
+	case w.priority[q] == rankCarryUnread:
+		return w.carryFact(q), ""
+	case w.unread(q) && w.readiness[q].Unread != "":
+		return w.readiness[q].Unread, w.readiness[q].Cause
+	case w.botUnread(q) != "":
+		return w.botUnread(q), ""
+	case w.unread(q) || !QueuePlaceUnread(p):
+		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
+	}
+	return queue, cause
 }
 
 func PendingMergeability(number int) string {
@@ -1204,10 +1197,11 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		switch {
 		case !ok || !answered(answer):
 			unanswered = unanswered || !staleStack(answer)
+			holds := !q.queueHead && (w.queueHolder(q.q) || w.inFlight(q.q))
 			if staleStack(answer) {
 				runUnread = true
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "", x.Number)
-			} else if w.holderUnread(q.q) {
+			} else if w.holderUnread(q.q) && !holds {
 				fact, cause := w.unreadFact(q.q)
 				unread.add(fact, cause, other.Number)
 				if mayLand {
@@ -1215,7 +1209,15 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				}
 				unanswered = true
 			} else {
-				unread.addKind(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number), "", x.Number, unreadConflict)
+				fact := fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number)
+				unread.addKind(fact, "", x.Number, unreadConflict)
+				if holds && mayLand {
+					mayHold = recordAsked(mayHold, other.Number, fact)
+				}
+				if w.holderUnread(q.q) {
+					peerFact, cause := w.unreadFact(q.q)
+					unread.add(peerFact, cause, other.Number)
+				}
 				unanswered = true
 			}
 		case answer.Verdict == conflicts.VerdictConflict:

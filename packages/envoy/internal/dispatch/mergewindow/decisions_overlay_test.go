@@ -243,10 +243,15 @@ func TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun(t *testing.T) {
 //     (unenforcedRule): #2 reads unread on that rule at every read, so no read makes it ready.
 //     The control is #2 with those rules unread.
 //
-// One row runs the other way. A merge group the bot has in flight holds what it conflicts with
-// whatever its approval says, so #2 in flight, with the review rules of its base and its checks
-// unread, is named while the worker's answer is pending, though a request for changes stands at
-// its head. Its control is #2 in flight with no request for changes, also named.
+// Two rows run the other way. A fork whose queue place is unread is named while the worker's
+// answer is pending, since it may be in the merge queue, which lands it whatever the bot does; the
+// title names its queue place, the one fact that can make it a holder, not its checks. Its control
+// is #2 of this repository with the same facts unread, whose title names its checks. And a merge
+// group the bot has in flight holds what it conflicts with whatever its approval says, so #2 in
+// flight, with the review rules of its base and its checks unread, is named while the worker's
+// answer is pending, though a request for changes stands at its head. It is named for that answer,
+// which decides whether it holds #1, and one unread fact of its own is listed after it. Its control
+// is #2 in flight with no request for changes, named in the same way.
 func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 	t.Parallel()
 	named := func(t *testing.T, s mergewindow.Snapshot, pending bool) bool {
@@ -330,6 +335,26 @@ func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 			t.Error("#2 is named while its head branch is in a fork: the merge bot takes only branches of the repository, whatever its checks say")
 		}
 	})
+	t.Run("a fork whose queue place is unread", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			fork bool
+			fact string
+		}{{false, "the checks of #2 at h2"}, {true, "the queue of #2"}} {
+			s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+				p.ChecksHead, p.CrossRepository, p.Unread = "older", row.fork, []string{mergewindow.UnreadQueue}
+			}))
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}}}
+			if !named(t, s, true) {
+				t.Fatalf("#2 with its queue place unread (a fork %t) is not named: it may be in the merge queue, which lands it", row.fork)
+			}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, nil).Heads, 1)
+			if want := "Not judged: #1 waits for whether #2 holds it; " + row.fact; h.Title != want || len(v.Asked) != 1 || v.Asked[row.fact] != 2 {
+				t.Errorf("a fork %t: the title %q and the possible holders %v; want the title %q, and only %q naming #2",
+					row.fork, h.Title, v.Asked, want, row.fact)
+			}
+		}
+	})
 	t.Run("a head the merge bot excluded, beside unread checks", func(t *testing.T) {
 		t.Parallel()
 		peer := func(excluded string) mergewindow.Snapshot {
@@ -382,6 +407,13 @@ func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 		}
 		if !named(t, peer(true), true) {
 			t.Error("#2 is not named while the merge bot has it in flight: a group in flight holds what it conflicts with whatever its approval says, so the pending answer can make it a holder")
+		}
+		for _, refused := range []bool{false, true} {
+			_, v := verdictOf(t, mergewindow.Evaluate(peer(refused), nil).Heads, 1)
+			if fact := "the conflict of #1 with #2"; len(v.Asked) != 1 || v.Asked[fact] != 2 || len(v.Unread) != 2 || v.Unread[0] != fact {
+				t.Errorf("a request for changes %t: #1 names %v as possible holders by fact, on %q; want %q alone to name #2, listed first, and one fact of #2 after it",
+					refused, v.Asked, v.Unread, fact)
+			}
 		}
 	})
 }
@@ -454,6 +486,10 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 //     with #1's, so #2's checks decide only whether #2 takes a place and leaves the head too few.
 //     The head is judged at #1's rank, so #2 holds neither #1 nor #4 there. The control is #2
 //     that conflicts with #1's landing too.
+//   - #2 is in the merge queue and ranks above #1, and the worker's answer about the two is
+//     pending. The queue lands #2 whatever its own facts read, so the answer decides whether #2
+//     holds #1, and the title names #2 for it. The control is #2 out of the queue, which the
+//     window does not name for a conflict answer.
 //   - #3 conflicts with #1, the lower layer of a stack whose upper layer #2 ranks first, and the
 //     merge bot has not read the results of #2's issue. Where the bot takes #2, #2 lends #1 its
 //     rank and #1 holds #3, so #3's title and line name #1 for that fact of #2.
@@ -461,8 +497,12 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 //     said whether it takes #2. Where #2 is a fork, the bot never takes #2, so #2 lends #1 no rank,
 //     and #3 is free and its line names no possible holder. Where the queue place of that fork is
 //     unread too, it may be in the merge queue, which lands it whatever the bot does, so it may lend
-//     #1 its rank and #3's line names #1. The control is #2 with no refusal, where #3 is not judged
-//     and its line names #1.
+//     #1 its rank and #3's line names #1, for that queue place alone: no read of its checks makes
+//     the bot take it. The same holds where its checks are read and the bot's refusal is settled;
+//     there the control is the fork with its queue place read, where #3 is free. The control of
+//     the stack is #2 with no refusal, where #3 is not judged and its line names #1 for #2's checks.
+//     Where #3 is free, the window asks the worker nothing about #3 and #1: no outcome lets #1
+//     hold #3.
 //   - #1 is held by #2, which is in the merge queue, and its own issue is unread. #3 has no
 //     Dispatch issue and #4 to #7 each have one; all five conflict with #1, and their checks were
 //     read only at older heads. That is more facts than the replay tries, so the line keeps the
@@ -565,6 +605,13 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 		s, a = peer(false)
 		check(t, s, a, 4, "the checks of #2 at h2", 2, named{"Not judged: #1 waits for the checks of #2 at h2", false})
 	})
+	t.Run("a holder in the queue whose conflict answer is unread", func(t *testing.T) {
+		t.Parallel()
+		s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), queued))
+		check(t, s, nil, 1, "the conflict of #1 with #2", 2, named{"Not judged: #1 waits for whether #2 holds it; its conflict with #2", true})
+		s = window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20)))
+		check(t, s, nil, 1, "the conflict of #1 with #2", 2, named{"Not judged: #1 waits for its conflict with #2", false})
+	})
 	t.Run("a holder only the replay finds", func(t *testing.T) {
 		t.Parallel()
 		s := window(
@@ -580,28 +627,49 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 	})
 	t.Run("an upper layer the merge bot refuses on its own facts lends no rank", func(t *testing.T) {
 		t.Parallel()
+		readChecks := func(p *mergewindow.PullRequest) { p.ChecksHead = p.Head }
+		queueUnread := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
+		fork := func(p *mergewindow.PullRequest) { p.CrossRepository = true }
 		for _, row := range []struct {
-			name   string
-			refuse func(*mergewindow.PullRequest)
-			want   mergewindow.VerdictKind
+			name    string
+			change  []func(*mergewindow.PullRequest)
+			settled bool
+			want    mergewindow.VerdictKind
+			asked   string
 		}{
-			{"a control with no refusal", func(*mergewindow.PullRequest) {}, mergewindow.NotJudged},
-			{"a fork", func(p *mergewindow.PullRequest) { p.CrossRepository = true }, mergewindow.Free},
-			{"a fork whose queue place is unread", func(p *mergewindow.PullRequest) {
-				p.CrossRepository, p.Unread = true, append(p.Unread, mergewindow.UnreadQueue)
-			}, mergewindow.NotJudged},
+			{"a control with no refusal", nil, false, mergewindow.NotJudged, "the checks of #2 at h2"},
+			{"a fork", []func(*mergewindow.PullRequest){fork}, false, mergewindow.Free, ""},
+			{"a fork whose queue place is unread", []func(*mergewindow.PullRequest){fork, queueUnread}, false, mergewindow.NotJudged, "the queue of #2"},
+			{"a fork whose checks are read, the merge bot's refusal settled", []func(*mergewindow.PullRequest){fork, readChecks}, true, mergewindow.Free, ""},
+			{"a fork whose checks are read and whose queue place is unread, the merge bot's refusal settled",
+				[]func(*mergewindow.PullRequest){fork, readChecks, queueUnread}, true, mergewindow.NotJudged, "the queue of #2"},
 		} {
 			s := window(
 				pull(1, issueAt("ACME", 30), layerOf(5, "main")),
-				pull(2, issueAt("ACME", 10), layerOf(5, "b1"), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }, row.refuse),
+				pull(2, issueAt("ACME", 10), append([]func(*mergewindow.PullRequest){layerOf(5, "b1"), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }}, row.change...)...),
 				pull(3, issueAt("ACME", 20)),
 			)
 			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 3: {Take: true}}}
+			if row.settled {
+				s.Bot.Takes[2] = mergewindow.BotTake{}
+			}
 			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(3), headOf(1)})).Heads, 3)
 			namesOne := slices.Contains(possibleHolders(v.Line), 1)
 			if v.Kind != row.want || namesOne != (row.want == mergewindow.NotJudged) {
 				t.Fatalf("%s: #3 = kind %v, title %q, line %q; want kind %v, and the line naming #1 %t",
 					row.name, v.Kind, h.Title, v.Line, row.want, row.want == mergewindow.NotJudged)
+			}
+			if got := asks(s, headOf(3), headOf(1)); got != (row.want == mergewindow.NotJudged) {
+				t.Fatalf("%s: the window asks the worker whether #3 conflicts with #1 %t; want %t, since only a rank #2 may lend lets #1 hold #3",
+					row.name, got, row.want == mergewindow.NotJudged)
+			}
+			if row.asked != "" && v.Asked[row.asked] != 1 {
+				t.Fatalf("%s: #3 names %v as possible holders by fact; want %q to name #1", row.name, v.Asked, row.asked)
+			}
+			for fact, n := range v.Asked {
+				if row.change != nil && fact != row.asked {
+					t.Fatalf("%s: #3 names #%d for %q; only %q can make #2 lend #1 its rank", row.name, n, fact, row.asked)
+				}
 			}
 		}
 	})
