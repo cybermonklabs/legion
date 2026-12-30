@@ -17,9 +17,11 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const thirdIssue = "LEGION-210"
@@ -128,7 +130,7 @@ func TestAKeptVolumeLimitGivesANewSandboxAPodOwnedDiskAtTheLimit(t *testing.T) {
 				t.Fatalf("the limit recorded %d Events, want 1: %+v", len(events), events)
 			}
 			event := events[0]
-			want := "project legion: issue LEGION-209 gets a pod-owned disk, which ends with its pod: 1 issue Sandboxes own a kept volume, at the limit of 1"
+			want := "project LEGION: issue LEGION-209 gets a pod-owned disk, which ends with its pod: 1 issue Sandboxes own a kept volume, at the limit of 1"
 			if event.InvolvedObject.Kind != "Sandbox" || event.InvolvedObject.Name != child.Name || event.InvolvedObject.UID != child.UID ||
 				event.Type != corev1.EventTypeWarning || event.Message != want {
 				t.Errorf("the limit's Event = %+v on %+v, want a Warning on Sandbox %s (%s) saying %q", event, event.InvolvedObject, child.Name, child.UID, want)
@@ -137,9 +139,9 @@ func TestAKeptVolumeLimitGivesANewSandboxAPodOwnedDiskAtTheLimit(t *testing.T) {
 				t.Fatalf("the limit wrote %d log lines, want 1", len(lines))
 			}
 			line := lines[0]
-			if line.level() != "WARN" || line.str("project") != "legion" || line.str("issue") != childIssue || line.str("sandbox") != child.Name ||
+			if line.level() != "WARN" || line.str("project") != "LEGION" || line.str("issue") != childIssue || line.str("sandbox") != child.Name ||
 				line.num("kept") != 1 || line.num("limit") != 1 {
-				t.Errorf("the limit's log line = %v, want project legion, issue %s, sandbox %s, kept 1 and limit 1", line, childIssue, child.Name)
+				t.Errorf("the limit's log line = %v, want project LEGION, issue %s, sandbox %s, kept 1 and limit 1", line, childIssue, child.Name)
 			}
 		})
 	}
@@ -265,6 +267,65 @@ func TestALimitedSandboxKeepsItsPodAndItsDisk(t *testing.T) {
 	child := g.spawn(childSpec(t))
 	if !ownsKeptVolume(g.sandbox(child.Sandbox.Name)) {
 		t.Error("a new Sandbox below the raised limit owns no kept volume")
+	}
+}
+
+func TestAKeptReplacementHoldsTheTurnFromItsDeleteToItsCreate(t *testing.T) {
+	t.Parallel()
+	name, child := SandboxName(workerToken), SandboxName(childToken)
+	labels := claimLabels(claim.RoleTester)
+	g := newRig(t, []k8sruntime.Object{
+		withKeptTemplate(t, sandboxObject(t, name, "uid-sandbox-other", modeRunning, labels), true, func(spec *corev1.PersistentVolumeClaimSpec) {
+			class := "example-other-rwo"
+			spec.StorageClassName = &class
+		}),
+		podObject(name, "uid-pod-old", "uid-sandbox-other", labels, runningStatus()),
+	}, withOptions(keptLimit(1)))
+	g.suspendDelay.Store(int64(50 * time.Millisecond))
+	was := g.r.clock
+	g.r.clock = clocktest.New(rigNow)
+	err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: new(sandboxLocator(workerToken, "uid-pod-old"))}, stillDue)
+	g.r.clock = was
+	if err != nil {
+		t.Fatalf("ReplacePod: %v", err)
+	}
+	gap, made := make(chan struct{}), make(chan struct{})
+	var inGap, childMade sync.Once
+	g.dyn.PrependReactor("create", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		switch a.(k8stesting.CreateAction).GetObject().(metav1.Object).GetName() {
+		case name:
+			inGap.Do(func() {
+				close(gap)
+				select {
+				case <-made:
+				case <-time.After(2 * time.Second):
+				}
+			})
+		case child:
+			childMade.Do(func() { close(made) })
+		}
+		return false, nil, nil
+	})
+	replacing, newIssue := workerSpec(t), childSpec(t)
+	g.launcher(replacing.Claim)
+	g.launcher(newIssue.Claim)
+	var replaceErr, newErr error
+	var launches sync.WaitGroup
+	launches.Go(func() { _, replaceErr = g.r.Spawn(g.ctx, replacing) })
+	testwait.Receive(t, "the replacement to delete the kept Sandbox and reach its create", gap)
+	launches.Go(func() { _, newErr = g.r.Spawn(g.ctx, newIssue) })
+	launches.Wait()
+	if replaceErr != nil || newErr != nil {
+		t.Fatalf("the replacement answered %v and the new issue's launch %v", replaceErr, newErr)
+	}
+	if replaced := g.sandbox(name); replaced == nil || replaced.UID == "uid-sandbox-other" || !ownsKeptVolume(replaced) {
+		t.Fatalf("the replacement left %+v, want a new Sandbox that owns a kept volume", replaced)
+	}
+	if ownsKeptVolume(g.sandbox(child)) {
+		t.Fatal("a new issue launched in the replacement's gap made a second kept volume at the limit of 1: the replacement did not hold the turn")
+	}
+	if got := awaitKept(t, g, g.r, 1); got.Refusals != 1 {
+		t.Errorf("KeptVolumes = %+v, want 1 claim and 1 refusal", got)
 	}
 }
 
