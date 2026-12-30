@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -477,9 +476,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.NotFound, "not found")
 		return
 	}
-	if errors.Is(err, identity.ErrSignInUnavailable) {
-		code, message := identity.Refusal(err)
-		WriteError(w, r, code, message)
+	if writeSignInUnavailable(w, r, err) {
 		return
 	}
 	WriteError(w, r, apicode.InternalError, "internal server error")
