@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -50,7 +52,8 @@ insert into doc_room_state (artifact_id) select id from artifacts where issue_ke
 insert into doc_room_state (artifact_id, removed, removed_at) values ('10000000-0000-4000-8000-000000000404', true, now());`
 
 // TestCopyRulesFitTheTargetServer holds copyRules to the schema of the target server, which is this
-// branch's. Every table and column has a class, and no rule names one that the server lacks. The
+// branch's. Every table and column has a class, and no rule names one that the server lacks, but for
+// a table that only an older server holds, whose rule names the migration that drops it. The
 // scrub updates a row by its rule's PKCols, so those are the table's primary key, or the columns of
 // a unique constraint where it has none. A row keyed by a pull request, and by no report or attempt
 // of an issue, is kept once, since a replica owns no pull request. Each column that names a row, an
@@ -66,6 +69,20 @@ func TestCopyRulesFitTheTargetServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("classes", func(t *testing.T) { requireCopyRulesFitTheSchema(t, target, true) })
+	t.Run("dropped tables", func(t *testing.T) {
+		for _, table := range slices.Sorted(maps.Keys(copyRules)) {
+			dropped := copyRules[table].DroppedBy
+			if dropped == "" {
+				continue
+			}
+			migration, err := fs.ReadFile(store.Migrations(), "migrations/"+dropped+".up.sql")
+			if err != nil {
+				t.Errorf("the copy rule of %s names a migration that the server lacks: %v", table, err)
+			} else if !strings.Contains(string(migration), "drop table public."+table+";") {
+				t.Errorf("the copy rule of %s names %s, which does not drop the table", table, dropped)
+			}
+		}
+	})
 	t.Run("primary keys", func(t *testing.T) {
 		rows, err := target.Pool.Query(t.Context(), `select c.relname::text, array_agg(a.attname::text order by a.attname)
 			from pg_index x join pg_class c on c.oid = x.indrelid
