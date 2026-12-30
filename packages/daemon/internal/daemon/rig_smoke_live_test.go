@@ -435,10 +435,9 @@ func (r *rig) smokeController(token claim.Token) {
 	row := mustOutboxRow(r.t, r.cfg.Project+"-1", record.ControllerNotice{Kind: record.SlotFreeNotice}, time.Now())
 	var queued int64
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.Enqueue(ctx, tx, row); err != nil {
-			return err
-		}
-		return tx.QueryRow(ctx, `select max(id) from outbox where kind = $1 and issue = $2`, string(row.Kind), row.Issue).Scan(&queued)
+		id, err := r.records.EnqueueID(ctx, tx, row)
+		queued = id
+		return err
 	}); err != nil {
 		r.fails("controller-notice", "queue a slot-free wake for %s: %v", token, err)
 	}

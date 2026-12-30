@@ -125,7 +125,7 @@ So a session whose three measurements all fell in a Dispatch, GitHub or search-p
 
 The report appears in three places.
 The daemon's log: at each ready that carries a report, one `capabilities: session reported` line (`claim`, `role`, `issue`, `locator`, `incarnation`, `elapsedMs` and the `rows` as JSON) and one `capability <name> is open: <fact>` warning per row the session's check failed, the session in the same attributes;
-and one warning per open row at boot and again at the first controller tick after the set of open rows changed (the broker login reaching `issued` and a live session's report of a row its check failed are the changes a running daemon sees), as `capability <name> is open: <detail>; to record a decision, add to legion.yaml:
+and one warning per open row at boot and again at the first controller tick after the set of open rows changed (the broker login reaching `issued`, a repository cache's health read and a live session's report of a row its check failed are the changes a running daemon sees), as `capability <name> is open: <detail>; to record a decision, add to legion.yaml:
 capabilities.decided.<name>: "<reason>"` on a deployment row and `capability <name> is open: pod
 <sandbox>/<container> (<role>, <issue>): <fact>` — the row's rendered detail — on a live one.
 `legion state --json`: under `capabilities` every row as `{name, status, detail, decision?,
