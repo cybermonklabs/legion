@@ -105,7 +105,7 @@ func TestTheDurableAcknowledgesARecordOnEveryLaneOfTheListenersOwnUndecoded(t *t
 	if got := decoded(); got != 0 {
 		t.Fatalf("%d records on non-session lanes were decoded:\n%s", got, harness.logs.String())
 	}
-	if got := counterValue(t, metricsBody(t, harness), deliveredSeries("skipped")); got != 0 {
+	if got := counterValue(t, metricsBody(t, harness), deliveredSeries("skipped")); got > 0 {
 		t.Fatalf("%d records on non-session lanes were counted as skipped deliveries, want none", got)
 	}
 	harness.handler(&natsgo.Msg{Subject: "notifications.envoy.another", Data: undecodable})
