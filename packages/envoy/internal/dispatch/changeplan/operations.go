@@ -17,7 +17,6 @@ const (
 	noWrite       = "nothing"
 	noRoute       = "none"
 	issueGroup    = "issues"
-	agentGroup    = "agents"
 	groupFloor    = 0.1
 	groupsWeighed = 3
 	routeFloor    = 0.4
@@ -47,6 +46,19 @@ const severalQuestion = "Does `request` ask the assistant for two or more differ
 	"one write, also when it asks for it on several records, when it asks for one write and a question that the assistant " +
 	"answers, and when it asks for no write."
 
+const countQuestion = "How many different writes in Dispatch does `request` ask the assistant to make? A question that the " +
+	"assistant answers is no write."
+
+var writeCounts = map[string]string{
+	"0": "No write.",
+	"1": "One write, also one made on several records.",
+	"2": "Two different writes.",
+	"3": "Three different writes.",
+	"4": "Four or more different writes.",
+}
+
+const sessionMessage = "POST /api/v2/agents/{session_id}/messages"
+
 const sessionOnIssueQuestion = "Does the AI agent session that `request` speaks of work on an issue that `request` or " +
 	"`page` names, or hold that issue's claim? Answer no when `request` speaks of no agent session."
 
@@ -73,15 +85,18 @@ var postRules = []postRule{
 // catalogue's own words, against the request and the page it was typed on. The first call asks
 // together which group of records the first write falls in, with an explicit answer that the words
 // ask for no write; whether they tell the assistant to do something; whether they ask for more than
-// one write; whether they ask for a comment, a suggestion or a message to an agent, which the bar
-// posts on an issue; and whether the agent session they speak of works on an issue that they or the
-// page name. The second asks the route among the operations of the groups that the first answer
-// weighs, with an explicit answer that none fits, and, when the words ask for more than one write,
-// the group of the next one. The third asks the next route among that group's operations, and the
-// issue group's where the first answer asks for a write the bar posts on an issue. A message to an
-// agent session that works on a named issue is offered no write of the agent group. Words
-// that tell the assistant nothing choose no operation, and so does a route chosen with a
-// probability under 0.4 where the words ask for one write.
+// one write; how many writes they ask for; whether they ask for a comment, a suggestion or a message
+// to an agent, which the bar posts on an issue; and whether the agent session they speak of works on
+// an issue that they or the page name. The second asks the route among the operations of the groups
+// that the first answer weighs, with an explicit answer that none fits, and, when the words ask for
+// more than one write, the group of the next one; a next group that is the group of the chosen route
+// is read as the first answer's group. The third asks the next route among that group's operations,
+// and the issue group's where the first answer asks for a write the bar posts on an issue. Where the
+// words ask for three writes, or four or more, the next group and its route are asked again, once
+// or until no other write is chosen. A message to an agent session that works on a named issue is
+// never offered the message to the session itself. Words that tell the assistant nothing choose no
+// operation, and so does a route chosen with a probability under 0.4 where the words ask for one
+// write.
 func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
 	writes := map[string][]goingapi.Operation{}
 	for _, operation := range catalogue.Operations() {
@@ -114,6 +129,7 @@ func (c chooser) choose() ([]string, error) {
 		"group":            choice(c.groupOptions(true), "%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the group of the first.", askedOn),
 		"instructs":        noul("%s", instructsQuestion),
 		"several":          noul("%s%s", askedOn, severalQuestion),
+		"count":            choice(writeCounts, "%s%s", askedOn, countQuestion),
 		"session-on-issue": noul("%s%s", askedOn, sessionOnIssueQuestion),
 	}
 	for _, rule := range postRules {
@@ -138,53 +154,101 @@ func (c chooser) choose() ([]string, error) {
 		}
 	}
 	onIssue := found.yes("rule:agent") && found.yes("session-on-issue")
-	if onIssue {
-		weighed = slices.DeleteFunc(weighed, func(held string) bool { return held == agentGroup })
+	offer := func(groups ...string) []goingapi.Operation {
+		var operations []goingapi.Operation
+		for _, held := range groups {
+			for _, operation := range c.writes[held] {
+				if !onIssue || operation.Name != sessionMessage {
+					operations = append(operations, operation)
+				}
+			}
+		}
+		return operations
 	}
-	var offered []goingapi.Operation
-	for _, held := range weighed {
-		offered = append(offered, c.writes[held]...)
-	}
+	offered := offer(weighed...)
 	second := map[string]agentloop.Question{
-		"route": choice(routeOptions(offered, "", "None of these: `request` asks for no write of these kinds."), "%s%sWhich of these writes does `request` ask the assistant to make?", askedOn, rules.String()),
+		"route": choice(routeOptions(offered, nil, "None of these: `request` asks for no write of these kinds."), "%s%sWhich of these writes does `request` ask the assistant to make?", askedOn, rules.String()),
 	}
 	several := found.yes("several")
+	more := 0
+	switch found.pick("count") {
+	case "3":
+		more = 1
+	case "4":
+		more = len(c.writes)
+	}
 	if several {
 		second["next"] = choice(c.groupOptions(false), "%sBeside a write of this kind: %s which other write in Dispatch does `request` also ask the assistant to make?",
 			askedOn, described(c.writes[group]))
 	}
-	found, err = c.decide(second)
+	routed, err := c.decide(second)
 	if err != nil {
 		return nil, err
 	}
-	route := found.pick("route")
-	if route == noRoute || !several && chosenLikelihood(found["route"]) < routeFloor {
+	route := routed.pick("route")
+	if route == noRoute || !several && chosenLikelihood(routed["route"]) < routeFloor {
 		return nil, nil
 	}
-	chosen := []string{route}
-	next := found.pick("next")
+	chosen := []goingapi.Operation{offered[slices.IndexFunc(offered, func(operation goingapi.Operation) bool { return operation.Name == route })]}
+	next := routed.pick("next")
 	if !several || next == noRoute {
-		return chosen, nil
+		return names(chosen), nil
 	}
-	done := slices.IndexFunc(offered, func(operation goingapi.Operation) bool { return operation.Name == route })
-	nextOffered := c.writes[next]
-	if onIssue && next == agentGroup {
-		nextOffered = nil
+	if next != group && chosen[0].Group == next {
+		next = group
 	}
-	if rules.Len() > 0 {
-		nextOffered = append(slices.Clone(nextOffered), c.writes[issueGroup]...)
+	for {
+		groups := []string{next}
+		if rules.Len() > 0 && next != issueGroup {
+			groups = append(groups, issueGroup)
+		}
+		nextOffered := offer(groups...)
+		routed, err = c.decide(map[string]agentloop.Question{
+			"route": choice(routeOptions(nextOffered, names(chosen), "None of these: `request` asks for no other write of these kinds."), "%s%sBeside %s which other write does `request` also ask the assistant to make?",
+				askedOn, rules.String(), beside(chosen)),
+		})
+		if err != nil {
+			return nil, err
+		}
+		also := routed.pick("route")
+		if also == noRoute {
+			break
+		}
+		chosen = append(chosen, nextOffered[slices.IndexFunc(nextOffered, func(operation goingapi.Operation) bool { return operation.Name == also })])
+		if more == 0 {
+			break
+		}
+		more--
+		routed, err = c.decide(map[string]agentloop.Question{
+			"more": choice(c.groupOptions(false), "%sBeside %s which other write in Dispatch does `request` also ask the assistant to make?", askedOn, beside(chosen)),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if next = routed.pick("more"); next == noRoute {
+			break
+		}
 	}
-	found, err = c.decide(map[string]agentloop.Question{
-		"route": choice(routeOptions(nextOffered, route, "None of these: `request` asks for no other write of these kinds."), "%s%sBeside this write: %s which other write does `request` also ask the assistant to make?",
-			askedOn, rules.String(), summary(offered[done])),
-	})
-	if err != nil {
-		return nil, err
+	return names(chosen), nil
+}
+
+func names(operations []goingapi.Operation) []string {
+	named := make([]string, len(operations))
+	for at, operation := range operations {
+		named[at] = operation.Name
 	}
-	if also := found.pick("route"); also != noRoute {
-		chosen = append(chosen, also)
+	return named
+}
+
+func beside(chosen []goingapi.Operation) string {
+	said := make([]string, len(chosen))
+	for at, operation := range chosen {
+		said[at] = summary(operation)
 	}
-	return chosen, nil
+	if len(chosen) == 1 {
+		return "this write: " + said[0]
+	}
+	return "these writes: " + strings.Join(said, "; ")
 }
 
 func (c chooser) decide(questions map[string]agentloop.Question) (answers, error) {
@@ -234,10 +298,10 @@ func (c chooser) weighed(answer agentloop.Decision) []string {
 	return weighed
 }
 
-func routeOptions(operations []goingapi.Operation, taken, unfit string) map[string]string {
+func routeOptions(operations []goingapi.Operation, taken []string, unfit string) map[string]string {
 	options := map[string]string{noRoute: unfit}
 	for _, operation := range operations {
-		if operation.Name != taken {
+		if !slices.Contains(taken, operation.Name) {
 			options[operation.Name] = summary(operation)
 		}
 	}
