@@ -47,7 +47,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -3286,7 +3285,7 @@ func (r *workerAloneRig) seedDeployFanOut() {
 		check_version, check_sha256, role, commit_sha, verdict, actor, check_subject, check_program)
 		values ($1, $1, $2, 'live', 1, 'digest', 'tester', $3, 'pass', `+workerAloneActor+`, 'production', 'worker-alone')`,
 		issue.Key, issue.Artifact, strings.Repeat("5", 40))
-	if _, created, err := delivery.RecordDeploy(r.ctx, r.db.Pool, events.NewBroker(), displaymodel.Deploy{
+	if _, created, err := delivery.RecordDeploy(r.ctx, r.db.Pool, events.NewBroker(), model.Deploy{
 		Repo: "acme/fan-out", Program: "worker-alone", Commit: strings.Repeat("5", 40),
 		DeployedAt: time.Now().UTC(), Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
 	}); err != nil || !created {

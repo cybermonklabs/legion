@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -19,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -125,38 +128,23 @@ func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {
 }
 
 func TestADeclaredWaitNamesThePersonWhoIsAskedAmongItsRecipients(t *testing.T) {
+	t.Parallel()
 	f := newPeopleReviewFixture(t)
+	api.ServerDepsForTest(f.Tour.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Tour.Database}, ids)
+	}
 	ask := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "open an ask of a person", testserver.PeopleRequest(t, f.Tour, http.MethodPost,
 		f.Path+"/asks", f.Architect, map[string]string{"question": "Which branch should ship?", "asked_of": "alice"}), http.StatusCreated))
+	declared := apitest.WantStatus(t, "declare a wait on the open ask", f.Declaration(t, ask, uuid.NewString(), nil), http.StatusOK)
+	testserver.NewTourContract(t).Hold(t, f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}"), declared)
 	answer := apitest.DecodeBody[struct {
+		workflowstore.WorkflowWait
 		Recipients *model.WriteRecipients `json:"write_recipients"`
-	}](t, apitest.WantStatus(t, "declare a wait on the open ask", f.Declaration(t, ask, uuid.NewString(), nil), http.StatusOK))
-	if answer.Recipients == nil || !answer.Recipients.Known || !slices.ContainsFunc(answer.Recipients.Items, func(item model.WriteRecipient) bool {
+	}](t, declared)
+	if answer.AskID != ask.ID || answer.Recipients == nil || !answer.Recipients.Known || !slices.ContainsFunc(answer.Recipients.Items, func(item model.WriteRecipient) bool {
 		return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
 	}) {
-		t.Fatalf("write_recipients of the declared wait = %+v, want a known audience with alice, who holds the ask in the Inbox", answer.Recipients)
-	}
-}
-
-func TestTheRecipientsOfAnEventInAPayloadFormNotReadHereAreRefused(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		event   model.Event
-		refused bool
-	}{
-		"a comment":                         {model.Event{Type: "comment.created", Payload: model.Comment{ID: "c-1"}}, true},
-		"a message":                         {model.Event{Type: "message.delivery", Payload: json.RawMessage(`{"message_id":"m-1"}`)}, true},
-		"an ask":                            {model.Event{Type: "ask.opened", Payload: model.Ask{ID: "a-1"}}, true},
-		"a review that names its ask":       {model.Event{Type: "artifact.approved", Payload: json.RawMessage(`{"ask_id":null}`)}, true},
-		"a declared wait in another form":   {model.Event{Type: "workflow.wait.declared", Payload: json.RawMessage(`{"ask_id":"a-1"}`)}, true},
-		"a declared type that names nobody": {model.Event{Type: "workflow.wait.acknowledged", Payload: model.WorkflowWaitAcknowledgedEventPayload{WaitID: "w-1"}}, false},
-	} {
-		err := new(core.Server).AddRecordedWriteRecipients(t.Context(), tc.event, func(recipient model.WriteRecipient) {
-			t.Errorf("%s: named the recipient %+v", name, recipient)
-		})
-		if (err != nil) != tc.refused {
-			t.Errorf("%s: error %v, want a refusal: %t", name, err, tc.refused)
-		}
+		t.Fatalf("the declared wait on ask %s = %+v with write_recipients %+v, want a known audience with alice, who holds the ask in the Inbox", ask.ID, answer.WorkflowWait, answer.Recipients)
 	}
 }
 

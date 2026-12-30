@@ -395,22 +395,27 @@ func TestControllerSourceWithholdingReadsExactStoredMember(t *testing.T) {
 
 func TestUndecodedPayloadSummaryNamesNoMember(t *testing.T) {
 	t.Parallel()
-	for kind, want := range map[string]string{
-		"controller.feed":  "TEST controller feed",
-		"handoff.recorded": "TEST-1 handoff recorded",
-		"plan.recorded":    "TEST-1 plan recorded",
-		"step.recorded":    "TEST-1 step recorded",
+	for _, tc := range []struct {
+		kind  string
+		actor model.Actor
+		want  string
+	}{
+		{kind: "controller.feed", want: "TEST controller feed"},
+		{kind: "handoff.recorded", want: "TEST-1 handoff recorded"},
+		{kind: "plan.recorded", want: "TEST-1 plan recorded"},
+		{kind: "project.updated", actor: model.DeliveryRankCutoverActor, want: "TEST-1 project updated: " + deliveryRankCutoverSummary},
+		{kind: "step.recorded", want: "TEST-1 step recorded"},
 	} {
 		for _, raw := range []string{
 			`{"version":1e400}`,
 			`{"version":1e400,"thread_logins":["person@example.com"]}`,
 		} {
-			item, err := envelope(model.Event{ID: 42, Type: kind, IssueKey: new("TEST-1"), Project: "TEST", Payload: model.UndecodedEventPayload(raw)}, "", nil)
+			item, err := envelope(model.Event{ID: 42, Type: tc.kind, IssueKey: new("TEST-1"), Project: "TEST", Actor: tc.actor, Payload: model.UndecodedEventPayload(raw)}, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if item.PayloadSummary != want {
-				t.Errorf("%s %s: summary=%q, want %q", kind, raw, item.PayloadSummary, want)
+			if item.PayloadSummary != tc.want {
+				t.Errorf("%s %s: summary=%q, want %q", tc.kind, raw, item.PayloadSummary, tc.want)
 			}
 		}
 	}
