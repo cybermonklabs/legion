@@ -1,10 +1,8 @@
 package claudecode_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -95,7 +93,7 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				id = conversation
 				agent.Put(id, "an old message")
 			}
-			session, err := claude.Open(t.Context(), connect(t, agent), id, tc.history)
+			session, err := claude.Open(t.Context(), agent.Connect(t), id, tc.history)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -146,44 +144,10 @@ func TestOpenOfAnUnknownConversationHasItsOwnError(t *testing.T) {
 	for _, history := range []bool{false, true} {
 		claude, settings := prepare(t)
 		agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
-		if _, err := claude.Open(t.Context(), connect(t, agent), conversation, history); !errors.Is(err, agentrun.ErrConversationGone) {
+		if _, err := claude.Open(t.Context(), agent.Connect(t), conversation, history); !errors.Is(err, agentrun.ErrConversationGone) {
 			t.Errorf("with the history %t, got %v, want ErrConversationGone", history, err)
 		}
 	}
-}
-
-type deaf struct{}
-
-func (deaf) Update(acpclient.Update) {}
-
-func (deaf) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	return acp.RequestPermissionResponse{}, errors.New("nobody answers here")
-}
-
-func (deaf) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
-	return nil, acp.NewMethodNotFound(method)
-}
-
-func connect(t *testing.T, agent *agentruntest.Agent) *acpclient.Conn {
-	t.Helper()
-	client, served := net.Pipe()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = agent.Serve(served)
-	}()
-	conn, err := acpclient.Connect(t.Context(), client, acpclient.Options{
-		Client: acp.Implementation{Name: "test", Version: "1"}, Handler: deaf{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = conn.Close()
-		_ = served.Close()
-		<-done
-	})
-	return conn
 }
 
 func TestMessagesOfClaudeCode(t *testing.T) {
@@ -301,7 +265,7 @@ func TestCostAndModelAreThoseOfTheTurn(t *testing.T) {
 	t.Parallel()
 	claude, settings := prepare(t)
 	keep(t, settings, `{"type":"cost-state","totalCostUSD":1.5}`)
-	if _, err := claude.Open(t.Context(), connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), conversation, false); err != nil {
+	if _, err := claude.Open(t.Context(), (&agentruntest.Agent{ConfigDir: settings.ConfigDir}).Connect(t), conversation, false); err != nil {
 		t.Fatal(err)
 	}
 	claude.Update(acpclient.Update{Kind: "usage_update", Raw: json.RawMessage(`{"sessionId":"` + conversation + `","update":{"sessionUpdate":"usage_update","used":18149,"size":1000000,"_meta":{"_claude/model":"anthropic/claude-haiku-5-5"}}}`)})

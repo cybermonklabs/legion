@@ -1403,16 +1403,25 @@ func TestUnderAClaimTheSourceListOfAConversationThatAnEarlierGenerationSavedStil
 func TestUnderAClaimATurnToASavedConversationPutsItsMissingSourcesBackOnTheDisk(t *testing.T) {
 	t.Parallel()
 	const unsaved = "{\"n\":2}\n"
-	known, saved := keeperOrderSourceLine(1), keeperOrderSourceLine(1)+keeperOrderSourceLine(2)
-	marked := saved + string(ompsessions.KeeperIncompleteSources(claudeSession))
+	known, saved, other := keeperOrderSourceLine(1), keeperOrderSourceLine(1)+keeperOrderSourceLine(2), keeperOrderSourceLine(3)
+	mark := string(ompsessions.KeeperIncompleteSources(claudeSession))
+	marked := saved + mark
 	foreign := known + `{"session":"session-9","comp`
+	long := fmt.Sprintf("{\"session\":%q}\n", strings.Repeat("s", ompsessions.KeeperSourcesMaxBytes-60))
 	for _, tc := range []struct{ name, saved, local, unsaved, disk, want string }{
 		{"no list", saved, "", "", saved, saved},
 		{"a list without its last entry", saved, known, "", saved, saved},
 		{"a list whose last entry was cut", saved, saved[:len(saved)-9], "", saved, saved},
 		{"a list that ends in a cut entry of another list", saved, foreign, "", foreign, marked},
+		{"a list with another entry in place of the last one", saved, known + other, "", known + other + mark, saved + other + mark},
+		{"a list that says that sources may be missing", saved, known + mark, "", known + mark, marked},
 		{"no list beside words that were not saved", saved, "", unsaved, "", marked},
-		{"a marked list without its last entries beside words that were not saved", marked, known, unsaved, known, marked},
+		{"a list without its last entry beside words that were not saved", saved, known, unsaved, known + mark, marked},
+		{"a marked list without its last entries beside words that were not saved", marked, known, unsaved, known + mark, marked},
+		{"a list with one more entry beside words that were not saved", saved, saved + other, unsaved, saved + other, saved + other},
+		{"the marked list that is over its limit", long + mark, long + mark, "", long + mark, long + mark},
+		{"another list that is over its limit", saved, long + other, "", long + other + mark, marked},
+		{"another marked list that is over its limit", saved, long + mark, "", long + mark, marked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRunKeeperRig(t)
@@ -1426,10 +1435,14 @@ func TestUnderAClaimATurnToASavedConversationPutsItsMissingSourcesBackOnTheDisk(
 			}
 			appendTo(t, first, tc.unsaved)
 			k := r.claimedKeeper("", "role-h", 2)
-			r.opens(k)(claudeSession)
-			r.save(k)
-			if got, err := os.ReadFile(list); string(got) != tc.disk || err != nil && !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("once the next generation turned to the conversation the disk holds the list %q (%v), want %q", got, err, tc.disk)
+			var found string
+			if err := r.programOpens(k, claudeSession, func() { found = r.listOnDisk(first) }); err != nil {
+				t.Fatal(err)
+			}
+			k.finish(time.Now().Add(saveTimeout))
+			if found != tc.disk {
+				t.Errorf("the program that opened the conversation found a list of %d bytes that ends in %q, want %d bytes that end in %q",
+					len(found), found[max(0, len(found)-300):], len(tc.disk), tc.disk[max(0, len(tc.disk)-300):])
 			}
 			r.wantList(first, tc.want, "once the next generation turned to the conversation")
 		})

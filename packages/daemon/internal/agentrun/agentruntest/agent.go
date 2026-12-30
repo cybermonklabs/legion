@@ -23,12 +23,15 @@ const Model = "claude-scripted-1"
 // Agent is the scripted agent. ConfigDir is the directory that Claude Code keeps its conversations
 // under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
 // Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
+// Hook is what the hooks of Claude Code do before the agent answers that it opened a conversation
+// again, and nil does nothing.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
 	ConfigDir string
 	Play      func(*Turn) Outcome
 	Refuse    func(prompt string) *acp.RequestError
+	Hook      func(conversation string)
 
 	mu       sync.Mutex
 	requests []Request
@@ -224,6 +227,9 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		if err != nil {
 			l.refuse(id, &acp.RequestError{Code: -32002, Message: "Resource not found: " + asked.Session})
 			return
+		}
+		if hook := l.agent.Hook; hook != nil {
+			hook(asked.Session)
 		}
 		l.store = kept
 		l.total = 0

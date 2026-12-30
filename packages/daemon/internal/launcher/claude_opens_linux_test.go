@@ -5,6 +5,7 @@ package launcher
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -55,10 +56,25 @@ func TestClaudeKeeperOpensTheTranscriptAsOftenForManyRowsAsForOne(t *testing.T) 
 func TestASourceThatThePluginWritesWhileTheKeeperReadsTheTranscriptKeepsItsPlace(t *testing.T) {
 	t.Parallel()
 	known, missing, added := keeperOrderSourceLine(1), keeperOrderSourceLine(2), keeperOrderSourceLine(3)
+	for try := range 5 {
+		during, list := pluginWritesDuringTheTurn(t, known, missing, added)
+		if !during {
+			t.Logf("try %d: the keeper had read the transcript before the plugin's entry was there", try)
+			continue
+		}
+		if list != known+added {
+			t.Errorf("the list on the disk is %q, want the entry that the plugin wrote during the read, and none of the saved ones behind it", list)
+		}
+		return
+	}
+	t.Fatal("no entry of the plugin was there before the keeper had read the transcript, so nothing shows its place")
+}
+
+func pluginWritesDuringTheTurn(t *testing.T, known, missing, added string) (during bool, list string) {
+	t.Helper()
 	r := newRunKeeperRig(t)
 	first := r.keptEarlier("role-m", known+missing)
-	list := ompsessions.KeeperSourcesPath(first)
-	write(t, list, known, time.Now())
+	write(t, ompsessions.KeeperSourcesPath(first), known, time.Now())
 	appendTo(t, first, strings.Repeat("\n", 32<<20))
 	k := r.claimedKeeper("", "role-m", 2)
 
@@ -67,25 +83,26 @@ func TestASourceThatThePluginWritesWhileTheKeeperReadsTheTranscriptKeepsItsPlace
 		t.Fatal(err)
 	}
 	watch := os.NewFile(uintptr(descriptor), "inotify")
-	t.Cleanup(func() { _ = watch.Close() })
-	if _, err := unix.InotifyAddWatch(descriptor, first, unix.IN_OPEN); err != nil {
+	defer watch.Close()
+	if _, err := unix.InotifyAddWatch(descriptor, first, unix.IN_OPEN|unix.IN_CLOSE_NOWRITE); err != nil {
 		t.Fatal(err)
 	}
 	wrote := make(chan error, 1)
 	go func() {
-		if _, err := watch.Read(make([]byte, 4<<10)); err != nil {
+		event := make([]byte, unix.SizeofInotifyEvent)
+		if _, err := watch.Read(event); err != nil {
 			wrote <- err
 			return
 		}
-		wrote <- pluginWrites(list, added)
+		err := pluginWrites(ompsessions.KeeperSourcesPath(first), added)
+		_, closed := unix.Read(descriptor, event)
+		during = errors.Is(closed, unix.EAGAIN)
+		wrote <- err
 	}()
 	r.opens(k)(claudeSession)
 	r.save(k)
 	if err := testwait.Receive(t, "the plugin's entry", wrote); err != nil {
 		t.Fatal(err)
 	}
-	got := local(t, list)
-	if place := strings.Index(got, added); place < 0 || strings.Index(got, missing) > place {
-		t.Errorf("the list on the disk is %q, want the entry that the plugin wrote during the read, and none of the saved ones behind it", got)
-	}
+	return during, r.listOnDisk(first)
 }
