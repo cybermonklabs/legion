@@ -153,8 +153,9 @@ create function ib_slow(k integer) returns integer language plpgsql immutable as
 		t.Fatalf("%s reads %d progress rows, %d without a table (%v); want one, without", role, rows, unread, err)
 	}
 	got := testwait.Receive(t, "the job's answer beside the build it cannot read", startBuildOwedIndexes(ctx, job, nil, nil))
-	if len(got.built) != 0 || !errors.Is(got.err, ErrIndexBuildDeferred) {
-		t.Errorf("beside the build of pid %d the job answered %q, %v; want ErrIndexBuildDeferred", pid, got.built, got.err)
+	const reason = "an index build of public.t is in progress"
+	if len(got.built) != 0 || !errors.Is(got.err, ErrIndexBuildDeferred) || !strings.Contains(got.err.Error(), reason) {
+		t.Errorf("beside the build of pid %d the job answered %q, %v; want ErrIndexBuildDeferred, since %s", pid, got.built, got.err, reason)
 	}
 	if now, valid, found := indexValidity(t, database, "t_k"); !found || valid || now != left {
 		t.Errorf("t_k is oid %d, found %t, valid %t beside the build; want the INVALID index %d", now, found, valid, left)
