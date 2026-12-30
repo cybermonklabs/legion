@@ -218,7 +218,7 @@ test("Pulls explains unknown credit coverage in an empty list", () => {
   const window = { from: "2026-12-23T00:00:00.000Z", to: "2026-12-24T00:00:00.000Z" };
   const selection: Selection = { scope: { kind: "all" }, window };
   const authoritativeRows = [quiet];
-  const detail = "The store could not verify that it has every pull request credit.";
+  const detail = "Credit coverage is unavailable for the saved source.";
 
   function renderList(rows: PullRow[]) {
     const client = new QueryClient();
@@ -268,8 +268,8 @@ test("Pulls explains unknown credit coverage in an empty list", () => {
   const omitted = renderList(authoritativeRows.filter(({ number }) => number !== 7));
   expect(full).toContain('data-total="1"');
   expect(full).toContain("<table");
-  const list = omitted.split('id="pulls-list-title"')[1]?.replace(/<[^>]+>/g, "");
-  expect(list).not.toContain("No pull requests in this scope.");
-  expect(list).not.toMatch(/\b0 pull requests credited\b/i);
-  expect(list).toContain(detail);
+  const list = omitted.split('id="pulls-list-title"')[1] ?? expect.unreachable();
+  expect(list.replace(/<[^>]+>/g, "")).not.toMatch(/\b(?:0|no) pull requests\b/i);
+  const empty = /<section\b[^>]*data-empty="scope"[^>]*>(.*?)<\/section>/s.exec(list)?.[1];
+  expect(empty).toContain(detail);
 });

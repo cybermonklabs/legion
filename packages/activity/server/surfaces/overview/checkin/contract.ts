@@ -18,6 +18,8 @@ export const checkinSections = [
 export const checkinSectionSchema = z.enum(checkinSections);
 export type CheckinSection = z.infer<typeof checkinSectionSchema>;
 
+export const buildObservationHeader = "Activity-Build-Observation";
+
 /** The issue rows the page shows before its "Show all". */
 export const doneRows = 10;
 /** The rows each Not merged group shows before its "Show all". */
@@ -310,6 +312,7 @@ export interface CheckinInput {
   since?: string;
   caller: string;
   observedAt?: number;
+  buildObservation?: boolean;
   dispatchOrigin?: string;
   window: Selection["window"];
 }

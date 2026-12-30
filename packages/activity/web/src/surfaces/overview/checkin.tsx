@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { z } from "zod";
 import {
+  buildObservationHeader,
   type Checkin,
   type CheckinChange,
   type CheckinDoneIssue,
@@ -325,7 +326,8 @@ function listReader(
         checkinPageSchema,
         receipt,
         { ...query, section, cursor, ...(reason ? { reason } : {}) },
-        signal
+        signal,
+        section === "doneByIssue" ? { [buildObservationHeader]: "1" } : undefined
       );
       if (result.section !== section)
         throw new Error("The server returned another check-in section.");

@@ -23,6 +23,7 @@ export type PullsInput = {
   searched: boolean;
   /** Whether to read how far each merge has reached the running builds of its programs. */
   production: boolean;
+  buildObservation?: boolean;
 };
 
 /** The Not merged group of each kind of hold: the Pulls holds and the Overview's prerequisite. */
@@ -195,7 +196,7 @@ export function readPulls(
       creditAtMerge: credits.get(`${row.repo}#${row.number}`) ?? null,
       mergedAt: row.mergedAt,
       production:
-        placement && production && placement.deployed !== null
+        input.buildObservation && placement && production && placement.deployed !== null
           ? { ...placement, observedAt: iso(production.readThrough) }
           : (placement ?? null),
     };

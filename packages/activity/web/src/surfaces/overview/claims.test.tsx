@@ -22,9 +22,12 @@ const pages = await (async () => {
     since: string | null = fixtureSince
   ): Promise<Page> => {
     const overview = overviewSchema.parse((await f.get("/api/overview", query)).body);
-    const checkin = checkinSchema.parse(
-      (await f.get("/api/overview/checkin", { ...query, since })).body
+    const response = await f.get(
+      "/api/overview/checkin",
+      { ...query, since },
+      { "Activity-Build-Observation": "1" }
     );
+    const checkin = checkinSchema.parse(response.body);
     return {
       overview,
       checkin,
@@ -48,6 +51,9 @@ const pages = await (async () => {
       overviewBehind: await flipped(() => f.flip.overviewBehind(fixtureCut.to - hour / 2)),
       overviewMissing: await flipped(f.flip.overviewMissing),
       pullsMissing: await flipped(f.flip.pullsMissing),
+      omittedMerge: await flipped(() => f.flip.omitPullCredit(11), { root: "DEMO-3" }),
+      omittedOpen: await flipped(() => f.flip.omitPullCredit(12), { root: "DEMO-2" }),
+      keptMerge: await read({ root: "DEMO-3" }),
       pullsLoading: await flipped(() =>
         f.flip.pullsLoading(Date.parse("2026-12-23T00:00:00.000Z"))
       ),
@@ -623,6 +629,38 @@ test("Pulls missing while the check-in is current: the Done line shows the check
   expect(kpi(container, "Done since the checkpoint").textContent).toContain(reason);
 });
 
+test("an omitted merge credit hides the count but keeps the finished issue row", () => {
+  const control = show(pages.keptMerge);
+  const merged = kpi(control, "Done since the checkpoint").querySelector('[data-figure="merged"]');
+  expect(merged?.getAttribute("data-claim")).toBe("partial");
+  expect(merged?.textContent).toMatch(/\b1\b/);
+  expect(control.querySelector('[data-merged-pull="example/overview#11"]')).not.toBeNull();
+
+  const container = show(pages.omittedMerge);
+  const done = kpi(container, "Done since the checkpoint");
+  expect(done.querySelector('[data-figure="merged"]')?.textContent).toMatch(
+    /Unknown.*every pull request credit/i
+  );
+  expect(done.querySelector('[data-figure="finished"]')?.textContent).toMatch(/\b1\b/);
+  expect(
+    kpi(container, "Not merged").querySelector('[data-figure="openPulls"]')?.textContent
+  ).toMatch(/Unknown.*every pull request credit/i);
+  const issue = container.querySelector('[data-done-issue="DEMO-3"]');
+  expect(issue).not.toBeNull();
+  expect(issue?.querySelector('[data-figure="merged"]')).toBeNull();
+  expect(issue?.querySelector("[data-row-hours]")).not.toBeNull();
+  expect(container.querySelector("#not-merged [data-empty]")).toBeNull();
+});
+
+test("an omitted open credit shows neither an empty Done list nor an empty Not merged list", () => {
+  const container = show(pages.omittedOpen);
+  expect(
+    kpi(container, "Not merged").querySelector('[data-figure="openPulls"]')?.textContent
+  ).toMatch(/Unknown.*every pull request credit/i);
+  expect(container.querySelector("#issue-rows [data-empty]")).toBeNull();
+  expect(container.querySelector("#not-merged [data-empty]")).toBeNull();
+});
+
 test("older check-in and work data: each figure keeps its number, and a pull request with no hold is in the group whose reason is not known, its row with no label", () => {
   const page = pages.overviewBehind;
   const container = show(page);
@@ -666,7 +704,7 @@ test("with the Dispatch data behind, a Pulls hold ages against the Pulls read cu
 test("a failed refresh: every read-through line keeps its time, and the page says once that the refresh failed", () => {
   const container = show(pages.refreshFailed);
   expectClaimed(container, pages.refreshFailed);
-  const detail = pages.refreshFailed.checkin.claims.doneThrough.detail ?? expect.unreachable();
+  const detail = pages.refreshFailed.checkin.claims.recordsThrough.detail ?? expect.unreachable();
   for (const line of ["doneThrough", "notMergedThrough", "recordsThrough", "workThrough"])
     expect([line, times(container.querySelector(`[data-figure="${line}"]`)).length]).toEqual([
       line,
@@ -684,14 +722,22 @@ test("an experiment selection: open work, the check-in and the forecast say that
   expect(container.querySelectorAll("[data-empty]")).toHaveLength(0);
 });
 
-test("a ready cohort with no sessions or pull requests renders its zeros as zeros", () => {
+test("a ready cohort with no pull credits renders known session and finished counts as zero", () => {
   const container = show(pages.empty);
   expectClaimed(container, pages.empty);
   expect(container.querySelector("[data-overview-ready]")?.getAttribute("data-session-count")).toBe(
     "0"
   );
-  expect(container.querySelector('[data-figure="merged"]')?.textContent).toMatch(/\b0\b/);
-  expect(container.querySelectorAll("[data-empty]").length).toBeGreaterThan(0);
+  expect(
+    kpi(container, "Done since the checkpoint").querySelector('[data-figure="finished"]')
+      ?.textContent
+  ).toMatch(/\b0\b/);
+  expect(container.querySelector('[data-figure="merged"]')?.textContent).toMatch(
+    /Unknown.*every pull request credit/i
+  );
+  expect(container.querySelector("#records [data-empty]")).not.toBeNull();
+  expect(container.querySelector("#issue-rows [data-empty]")).toBeNull();
+  expect(container.querySelector("#not-merged [data-empty]")).toBeNull();
 });
 
 test("a host whose agent records stop between the checkpoint and the window start is listed with the hosts that can hide work since the checkpoint", () => {
@@ -958,6 +1004,6 @@ test("each gap of a partial figure appears once on the page, in the line under t
       detail?.includes(shared)
     )
   ).toEqual([true, true, true]);
-  expect(seen).toContain(shared);
+  for (const gap of shared.split(sentence)) expect(seen).toContain(gap);
   expect(new Set(seen).size).toBeGreaterThan(3);
 });

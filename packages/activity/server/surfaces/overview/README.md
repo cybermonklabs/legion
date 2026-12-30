@@ -8,7 +8,7 @@ A comment does not show what you read.
 ## The page
 
 The page has two sections, one after the other, each shown whole.
-The state cards come first and answer what needs you: what got done since the checkpoint, how far those merges have reached the running builds, the open pull requests by why each is not merged, the open issues with recorded activity, and the issues that should move and do not.
+The state cards show what got done since the checkpoint, whether current production can be verified, the open pull requests grouped by their holds, the open issues with recorded activity, and the issues that should move.
 The issue rows come below them and answer where the time went.
 
 ## The issue rows
@@ -35,6 +35,7 @@ A row shows the record's reason, source, time, age at the cutoff and link, all f
 The Pull requests surface reads the pull request records and their review decisions.
 The Overview adds the open prerequisite only when the pull request has no record of its own, and dates it from the first issue snapshot that holds the link.
 A merge shows the issues it was credited to when it merged if Dispatch later moved the credit.
+When a deployment read finds a build that contains a merge, the row names when the builds were read and how many of the affected programs they cover in that read.
 
 **Done** also lists each host whose agent records are not complete through the cutoff, with the time they were read through and the receipt's detail.
 The block says once that the lists leave out work done on those hosts after those times, so an empty list there does not mean that nothing was done.
@@ -74,11 +75,11 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Issue count | Never | The Overview's own data is not current, so an issue created after the cut can be counted |
 | Session count | The read model has no session periods for the data it shows | The agent records of a host of the selection's sessions are not complete through the cutoff |
 | Hosts that can hide work | The read model has no session periods for the data it shows | A host's agent records are not complete through the cutoff: each such host shows its read time and the receipt's detail |
-| Merged pull requests | The pull request data is missing | The pull request data is older or still loading, a pull request linked to the selection has no known state, or one changed after its rows were read and is shown as last read; the credit at merge shows only when the check-in data is current |
+| Merged pull requests | The pull request data is missing, or no merge was found and the Store could not verify the credit census | The credit census may be incomplete, the pull request data is older or still loading, or a linked pull request has an unknown state or kept rows from an older read |
 | Issues done | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments; the Done line then says so too |
 | The agent hours of a row's tree | The Timeline prepared no hours of this generation for the period, so no row shows a number | Never: the hours are read for every row in one query, and the host list already says once that a lagging host can hide work |
 | The read-through line of each block | Every source of the block is missing; the reason also says when the latest refresh failed | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |
-| Not merged and its holds | The pull request data is missing | The pull request data is older or still loading, the work data is not current, a pull request linked to the selection has no known state, or one changed after its rows were read and is shown as last read. A pull request keeps its own hold record; one with none is in "Reason not known" while a source is not ready, or while its newest review record dismissed a decision, and its review decision, or "No recorded reason", decides only when every search was ready |
+| Not merged and its holds | The pull request data is missing, or no open pull request was found and the Store could not verify the credit census | The credit census may be incomplete, the pull request or work data is older or still loading, or a linked pull request has an unknown state or kept rows from an older read |
 | Changes, decisions in comments and earlier summaries | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
 | Checkpoint | The check-in data is missing: the comment history is not ready, and you can still set a checkpoint | The checkpoint is before the start of the kept comments |
 | Open-work counts and list | The work data is missing | The work data is older or still loading |
@@ -136,6 +137,8 @@ On both routes, `observedAt` sets the latest eligible receipt time.
 Both accept UTC timestamps.
 The event cutoff comes from the selected window.
 The check-in's `observedAt` is the receipt cutoff of its Dispatch records, which is earlier while those records are behind; `pullsObservedAt` is the cutoff at which the pull requests and their holds were read, and a hold's age runs to it.
+Send the request header `Activity-Build-Observation` with value `1` for `/api/overview/checkin` and its Done by issue continuation to include `production.observedAt` with positive placement.
+That time identifies the deployment read supplied with the row.
 Read each response's `claims`, keyed by figure in the shared coverage shape, before you read a figure or an empty section: a figure whose claim is unknown is null or empty.
 Read later pages from `/api/overview/checkin/page` and `/api/overview/work/page` with a section's `next` cursor and the same selection and cutoff.
 Read later pages of "Should move, does not" from `/api/overview/work/should-move/page` with `shouldMove.next` and the same `since`; on `/api/overview/work`, `since` sets the checkpoint that card reads staleness from.

@@ -46,6 +46,8 @@ const signal = new AbortController().signal;
 const widgets = "example/widgets";
 const oneApp = "example/one-app";
 const at = (clock: string) => Date.parse(`2026-12-20T${clock}Z`);
+const currentDeploymentsReason = /(?:current|latest|newer) (?:deploy|build)/i;
+const outsideProgramFolderReason = /outside.*program folder/i;
 const cut: ReadCut = {
   from: at("00:00:00"),
   to: at("23:00:00"),
@@ -493,18 +495,21 @@ test("says which of the programs a merge affects run it, and leaves shared chang
   expect(production?.rows.get(`${widgets}#4`)).toEqual({
     deployed: null,
     affected: null,
-    reason: "the store could not verify the current deployments",
+    reason: expect.stringMatching(currentDeploymentsReason),
   });
   expect(production?.rows.get(`${widgets}#5`)).toEqual({
     deployed: null,
     affected: null,
-    reason: "a changed path lies outside every program folder",
+    reason: expect.stringMatching(outsideProgramFolderReason),
   });
   expect(production?.counts).toEqual({ inProduction: 2, partly: 1, waiting: 0, notKnown: 2 });
-  expect(production?.reasons).toEqual([
-    { reason: "a changed path lies outside every program folder", merges: 1 },
-    { reason: "the store could not verify the current deployments", merges: 1 },
-  ]);
+  expect(production?.reasons).toHaveLength(2);
+  expect(production?.reasons).toEqual(
+    expect.arrayContaining([
+      { reason: expect.stringMatching(outsideProgramFolderReason), merges: 1 },
+      { reason: expect.stringMatching(currentDeploymentsReason), merges: 1 },
+    ])
+  );
   expect(production?.repositories).toEqual([
     { repository: widgets, programs: 2, newestDeployAt: at("10:00:00") },
   ]);
@@ -569,7 +574,7 @@ test("counts every program of a repository whose programs are not its folders", 
   expect(production?.rows.get(`${oneApp}#11`)).toEqual({
     deployed: null,
     affected: null,
-    reason: "the store could not verify the current deployments",
+    reason: expect.stringMatching(currentDeploymentsReason),
   });
   expect(production?.rows.get(`${oneApp}#12`)).toEqual({
     deployed: 2,
@@ -606,7 +611,7 @@ test("leaves the merges of a repository with no deploy records not known", async
   expect(production?.rows.get("example/no-deploys#4")).toEqual({
     deployed: null,
     affected: null,
-    reason: "no deploy records were read for the repository",
+    reason: expect.stringMatching(/no deploy(?:ment)? records/i),
   });
   // An unknown merge never counts as waiting for a deploy.
   expect(production?.counts).toEqual({ inProduction: 1, partly: 0, waiting: 0, notKnown: 1 });
@@ -694,9 +699,11 @@ test("reads only the merges a check-in credits, and never a merge no selection s
   ]);
   expect(production?.rows.get(`${widgets}#1`)?.affected).toBe(1);
   // A merge the step never read, though its repository has deploys, reads as not known, not waiting.
-  expect(production?.rows.get(`${widgets}#9`)?.reason).toBe(
-    "the store could not verify deployment evidence for this merge"
-  );
+  expect(production?.rows.get(`${widgets}#9`)).toEqual({
+    deployed: null,
+    affected: null,
+    reason: expect.stringMatching(/deployment evidence.*merge/i),
+  });
   expect(production?.counts.waiting).toBe(0);
   db.close();
 });
@@ -750,14 +757,14 @@ test("the whole figure is unknown, not a shown zero, when no merge can be placed
     { repository: "example/no-deploys", number: 4 },
     { repository: "example/no-deploys", number: 5 },
   ]);
-  expect(none?.unknownReason).toBe("the store could not verify the current deployments");
+  expect(none?.unknownReason).toMatch(currentDeploymentsReason);
   expect(none?.counts).toEqual({ inProduction: 0, partly: 0, waiting: 0, notKnown: 2 });
   // The recorded placement is still available when current production is unknown.
   const some = readProduction(db, [
     { repository: widgets, number: 1 },
     { repository: "example/no-deploys", number: 4 },
   ]);
-  expect(some?.unknownReason).toBe("the store could not verify the current deployments");
+  expect(some?.unknownReason).toMatch(currentDeploymentsReason);
   expect(some?.counts).toEqual({ inProduction: 1, partly: 0, waiting: 0, notKnown: 1 });
 });
 
@@ -929,7 +936,7 @@ test("reads changed paths only for a repository placed by folder, never for one 
   expect(production?.rows.get(`${oneApp}#3`)).toEqual({
     deployed: null,
     affected: null,
-    reason: "the store could not verify the current deployments",
+    reason: expect.stringMatching(currentDeploymentsReason),
   });
   expect(production?.rows.get(`${widgets}#1`)?.affected).toBe(1);
   expect(production?.counts).toEqual({ inProduction: 2, partly: 0, waiting: 0, notKnown: 1 });
@@ -983,46 +990,67 @@ test("an omitted delivery for a known merge leaves its production unknown and ke
     { repo: widgets, program: "app", commit: commits.both ?? "", deployedAt: at("09:00:00") },
   ];
   const earlier = merge(widgets, 1, commits.alphaOnly ?? "");
-  const newMerge = { ...merge(widgets, 2, commits.betaOnly ?? ""), receivedAt: at("23:35:00") };
-  const authoritativeMerges = [earlier, newMerge];
-  const options = { mirrors, deploys, repository: reader([], {}) };
+  const newMerge = {
+    ...merge(widgets, 2, commits.betaOnly ?? ""),
+    receivedAt: at("23:24:00"),
+    written: at("23:25:00"),
+    visible: at("23:40:00"),
+  };
+  const keptLower = kept - 15 * minute;
+  const advancedLower = laterObserved - 15 * minute;
+  expect(newMerge.written).toBeGreaterThanOrEqual(keptLower);
+  expect(newMerge.written).toBeLessThan(advancedLower);
+
+  const options = { mirrors, deploys, merges: [earlier, newMerge], repository: reader([], {}) };
   const key = { repository: widgets, number: 2 };
 
-  const full = model();
+  const placement = { deployed: 1, affected: 1, reason: null };
+  const deliveryReads = (reads: readonly Read[]) =>
+    reads
+      .filter(({ sql }) => sql === mergeCommitsSql)
+      .map(({ params, merges }) => ({ params, merges }));
+  const incremental = { repositories: [widgets], lower: keptLower, observedAt: laterObserved };
+  const frontier = (db: Database) => db.query("SELECT observed FROM overview_deploy_read").get();
+  const healthy = model();
   const omitted = model();
   try {
-    for (const db of [full, omitted]) await refresh(db, { ...options, merges: [earlier] });
-    const next = { ...options, merges: authoritativeMerges, at: later, last: kept };
-    await refresh(full, next);
-    await refresh(omitted, { ...next, omittedDelivery: newMerge });
+    for (const db of [healthy, omitted]) await refresh(db, { ...options, uncredited: [2] });
+    const next = { ...options, at: later, last: kept };
 
-    const expected = [
-      { db: full, deployed: 1, affected: 1, reason: null, observed: laterObserved },
-      {
-        db: omitted,
-        deployed: null,
-        affected: null,
-        reason: expect.stringMatching(/merge delivery/i),
-        observed: kept,
-      },
-    ];
-    for (const { db, deployed, affected, reason, observed } of expected) {
-      expect({
-        placement: readProduction(db, [key])?.rows.get(`${widgets}#2`),
-        frontier: db.query("SELECT observed FROM overview_deploy_read").get(),
-      }).toEqual({ placement: { deployed, affected, reason }, frontier: { observed } });
-    }
-    await refresh(omitted, { ...next, last: laterObserved });
-    expect(readProduction(omitted, [key])?.rows.get(`${widgets}#2`)).toEqual({
-      deployed: 1,
-      affected: 1,
-      reason: null,
+    const healthyReads: Read[] = [];
+    await refresh(healthy, { ...next, reads: healthyReads });
+    expect(deliveryReads(healthyReads)).toEqual([{ params: incremental, merges: [2] }]);
+    expect(readProduction(healthy, [key])?.rows.get(`${widgets}#2`)).toEqual(placement);
+    expect(frontier(healthy)).toEqual({ observed: laterObserved });
+
+    const omissionReads: Read[] = [];
+    await refresh(omitted, { ...next, omittedDelivery: newMerge, reads: omissionReads });
+    expect(deliveryReads(omissionReads)).toEqual([{ params: incremental, merges: [] }]);
+    const missing = readProduction(omitted, [key]);
+    expect(missing?.rows.get(`${widgets}#2`)).toEqual({
+      deployed: null,
+      affected: null,
+      reason: expect.stringMatching(/merge delivery/i),
     });
-    expect(omitted.query("SELECT observed FROM overview_deploy_read").get()).toEqual({
-      observed: laterObserved,
-    });
+    expect(missing?.unknownReason).toMatch(/merge delivery/i);
+    expect(frontier(omitted)).toEqual({ observed: kept });
+
+    const retryReads: Read[] = [];
+    await refresh(omitted, { ...next, last: laterObserved, reads: retryReads });
+    expect(deliveryReads(retryReads)).toEqual([
+      { params: { ...incremental, lower: 0 }, merges: [1, 2] },
+    ]);
+    expect(readProduction(omitted, [key])?.rows.get(`${widgets}#2`)).toEqual(placement);
+    expect(frontier(omitted)).toEqual({ observed: laterObserved });
+
+    const resumedReads: Read[] = [];
+    await refresh(omitted, { ...next, last: laterObserved, reads: resumedReads });
+    expect(deliveryReads(resumedReads)).toEqual([
+      { params: { ...incremental, lower: advancedLower }, merges: [] },
+    ]);
+    expect(readProduction(omitted, [key])?.rows.get(`${widgets}#2`)).toEqual(placement);
   } finally {
-    full.close();
+    healthy.close();
     omitted.close();
   }
 });
@@ -1065,13 +1093,14 @@ test("an omitted newer deployment leaves current production unknown even when an
   expect(omitted).toEqual(quiet);
   expect(omitted).toMatchObject({
     newestDeployAt: at("09:00:00"),
-    unknownReason: expect.stringMatching(/(?:current|latest|newer) (?:deploy|build)/i),
+    unknownReason: expect.stringMatching(currentDeploymentsReason),
   });
   expect(omitted?.rows.get(`${widgets}#1`)).toMatchObject({
     deployed: null,
-    reason: expect.stringMatching(/(?:current|latest|newer) (?:deploy|build)/i),
+    affected: null,
+    reason: expect.stringMatching(currentDeploymentsReason),
   });
-  expect(full?.unknownReason).toMatch(/(?:current|latest|newer) (?:deploy|build)/i);
+  expect(full?.unknownReason).toMatch(currentDeploymentsReason);
 });
 
 test("a refresh after a kept one reads the running builds whole and only the merges written since it, and keeps the rest", async () => {

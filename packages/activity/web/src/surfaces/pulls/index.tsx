@@ -31,6 +31,7 @@ import {
   pullSortLabels,
   pullSortSchema,
   pullStateSchema,
+  pullsCoverageSources,
   pullsListSchema,
   unstartedStatuses,
 } from "../../../../server/surfaces/pulls/contract";
@@ -509,7 +510,12 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
             <EmptyState
               label="Unknown pull request coverage"
               marks={{ "data-empty": q || state !== "all" ? "filters" : "scope" }}
-              message={pullCreditCoverageReason}
+              message={
+                first.receipt.coverage.find(
+                  ({ source, state }) =>
+                    source === pullsCoverageSources.credit && state !== "complete"
+                )?.detail ?? pullCreditCoverageReason
+              }
             />
           )}
           {first && rows.length > 0 && (
