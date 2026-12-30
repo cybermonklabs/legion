@@ -460,7 +460,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	for word := range x.keep {
 		x.taken[strings.ToLower(word)] = true
 	}
-	publicBranches, err := readPublicBranches(ctx, pool, tables, privateProjects)
+	publicBranches, err := readPublicBranches(ctx, pool, tables, byTable, privateProjects)
 	if err != nil {
 		return nil, err
 	}
@@ -529,7 +529,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
-	if err := documentMaps.writeBranches(ctx, tx); err != nil {
+	if err := documentMaps.nameBranches(ctx, tx); err != nil {
 		return nil, err
 	}
 
@@ -565,6 +565,9 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		}
 	}
 	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), private); err != nil {
+		return nil, err
+	}
+	if err := documentMaps.restoreBranchPaths(ctx, tx); err != nil {
 		return nil, err
 	}
 	if err := x.rewriteEventReferences(ctx, tx, x.renamedKeys(privateProjects)); err != nil {
