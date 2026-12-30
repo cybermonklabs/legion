@@ -25,7 +25,6 @@ outputs=(
   testdata/task-form-live.json
   testdata/task-form-paste.json
   testdata/typed-fence-lines.json
-  schema/editor-node-names.json
   "$answers"
 )
 scratch=$(mktemp -d)

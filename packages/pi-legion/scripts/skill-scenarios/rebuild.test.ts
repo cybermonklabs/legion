@@ -1422,6 +1422,7 @@ test.each(["stage", "run"] as const)(
     const dir = fresh();
     const checkoutDir = path.join(dir, "repo");
     await mkdir(path.join(checkoutDir, ".git"), { recursive: true });
+    await writeFile(path.join(checkoutDir, ".git", "HEAD"), "ref: refs/heads/main\n");
     const outDir = path.join(checkoutDir, "records");
     const script = path.join(import.meta.dir, "rebuild.ts");
     const proc = spawnWithin(
@@ -2767,6 +2768,22 @@ const ownerCall = (name: string, args: Readonly<Record<string, unknown>>) =>
     },
   });
 
+const ownerCommand = (tool: string, args: Readonly<Record<string, unknown>>) => [
+  ownerCall("bash", { command: `${tool} --json "$call"` }),
+  JSON.stringify({
+    type: "message",
+    id: "result-1",
+    timestamp: "2026-11-30T23:30:01.000Z",
+    message: {
+      role: "toolResult",
+      toolName: "bash",
+      toolCallId: "toolu-1",
+      details: { toolCommands: [{ tool, mode: "execute", exitCode: 0, args }] },
+      content: [{ type: "text", text: "Done." }],
+    },
+  }),
+];
+
 const REGISTER_GATE_ARGS = {
   op: "register_gate",
   issue: "DEMO-1",
@@ -2783,8 +2800,8 @@ const pythonKeywords = (args: Readonly<Record<string, unknown>>) =>
     .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
     .join(", ");
 
-const registerGateRefusal = (form: string) =>
-  `the owner's own register_gate call between its last catch-up and the moment: the session called it at 2026-11-30T23:30:00.000Z ${form}, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z`;
+const registerGateRefusal = (form: string, at = "2026-11-30T23:30:00.000Z") =>
+  `the owner's own register_gate call between its last catch-up and the moment: the session called it at ${at} ${form}, after the catch-up of 2026-11-30T23:00:00.000Z and by the moment 2026-12-01T00:00:00Z`;
 
 const relaunch = (state: string): Observed => [
   "DEMO-20",
@@ -2921,6 +2938,12 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
       ],
     },
     registerGateRefusal("through a write to xd://legion"),
+  ],
+  [
+    "the owner's register_gate call through a bash command after its last catch-up",
+    "DEMO-20",
+    { session: [...OWNER_SESSION, ...ownerCommand("legion", REGISTER_GATE_ARGS)] },
+    registerGateRefusal("through the legion tool", "2026-11-30T23:30:01.000Z"),
   ],
   [
     "the owner's register_gate call in eval code after its last catch-up",

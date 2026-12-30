@@ -544,21 +544,25 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	foreign := seedHeadIssue(t, ctx, pool, 61)
 	seedProjectRepository(t, ctx, pool, "GDGT", "Gadgets", gadgetsRepo)
+	if _, err := pool.Exec(ctx, `update project_repository_ids set recorded_at = now() - interval '1 day'`); err != nil {
+		t.Fatalf("date the repositories' ids before the read: %v", err)
+	}
 	const sha = "6161616161616161616161616161616161616161"
 	title := foreign + ": the other repository's issue, and no issue of this one"
 
 	var pullReads atomic.Int32
+	repository := map[string]any{"id": testRepositoryID(gadgetsRepo), "full_name": gadgetsRepo}
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/gadgets/pulls/61", func(w http.ResponseWriter, _ *http.Request) {
 		pullReads.Add(1)
 		mustEncode(t, w, map[string]any{
-			"number": 61, "title": title, "body": "", "html_url": "https://github.com/acme/gadgets/pull/61",
-			"state": "closed", "merged": true, "updated_at": "2026-02-07T00:00:00Z",
+			"id": testPullRequestID(gadgetsRepo, 61), "number": 61, "title": title, "body": "", "html_url": "https://github.com/acme/gadgets/pull/61",
+			"state": "closed", "merged": true, "merge_commit_sha": "6262626262626262626262626262626262626262", "updated_at": "2026-02-07T00:00:00Z",
 			"head": map[string]any{
 				"ref": "topic", "sha": sha,
-				"repo": map[string]any{"full_name": "acme/gadgets"},
+				"repo": repository,
 			},
-			"base": map[string]any{"ref": "main"},
+			"base": map[string]any{"ref": "main", "repo": repository},
 		})
 	})
 	fake.handle("GET /repos/acme/gadgets/pulls/61/commits", func(w http.ResponseWriter, _ *http.Request) {
@@ -582,14 +586,14 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 		t.Fatalf("the merged head after the first pass = %v, want nobody: %s resolves to acme/widgets, and the title names no issue of acme/gadgets",
 			head.IssueKey, foreign)
 	}
-	if head.attributionRule != AttributionRuleVersion {
-		t.Fatalf("the merged head's attribution_rule after the first pass = %d, want %d: the read stamps the rule that judged it",
-			head.attributionRule, AttributionRuleVersion)
+	if head.attributionRule != attributionRuleUncredited {
+		t.Fatalf("the merged head's attribution_rule after the first pass = %d, want %d: it names an issue that an id recorded later could credit",
+			head.attributionRule, attributionRuleUncredited)
 	}
 
 	reconcile.runOnce(ctx)
 	if reads := pullReads.Load(); reads != 1 {
-		t.Fatalf("the two passes read the merged pull request from GitHub %d times, want once: the rule that judged the row is the current one now",
+		t.Fatalf("the two passes read the merged pull request from GitHub %d times, want once: no id was recorded after the first read",
 			reads)
 	}
 	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
@@ -597,7 +601,7 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 		t.Fatalf("list the stale heads: %v", err)
 	}
 	if len(stale) != 0 {
-		t.Fatalf("a third pass would read %+v, want nothing: this rule has judged every merged row", stale)
+		t.Fatalf("a third pass would read %+v, want nothing: no id was recorded after the first read", stale)
 	}
 	if again := readHead(t, ctx, pool, "acme/gadgets", 61); again.IssueKey != nil {
 		t.Fatalf("the merged head after the second pass = %v, want nobody still", again.IssueKey)
