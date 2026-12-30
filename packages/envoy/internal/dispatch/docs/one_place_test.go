@@ -77,18 +77,18 @@ func TestEachCommentStandsOnOnePlaceOfItsOwnWords(t *testing.T) {
 		d.requireDrawnUntilSettled(t, "after the reject", "Intro. |  then , done. | Tail.")
 	})
 	t.Run("a settlement that only takes marks off", func(t *testing.T) {
-		d := newOnePlaceDocument(t, service, "Intro.\n\nA blue sky.\n\nA blue sea.\n", "blue", onePlaceComments...)
+		d := newOnePlaceDocument(t, service, "Intro.\n\nA blue sky.\n\nA green sea.\n", "blue", onePlaceComments...)
 		version := latestVersionNumber(t, service, d.artifactID)
 		alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 		editAsConnectedPeer(t, service, d.artifactID, 1, alice, func(tree *pmdoc.Node) *pmdoc.Node {
 			marks := takeRuns(t, tree.Children[1], "blue")[0].Marks
-			for _, run := range takeRuns(t, tree.Children[2], "blue") {
+			for _, run := range takeRuns(t, tree.Children[2], "green") {
 				run.Marks = marks
 			}
 			return tree
 		})
 		d.settle(t)
-		d.require(t, onePlaceWant{drawn: "Intro. | A [blue] sky. | A blue sea.", quote: "blue"})
+		d.require(t, onePlaceWant{drawn: "Intro. | A [blue] sky. | A green sea.", quote: "blue"})
 		if after := latestVersionNumber(t, service, d.artifactID); after != version {
 			t.Errorf("the settlement that took marks off left the document at version %d, want %d: it changed no text", after, version)
 		}

@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	onePersonSeeds = 16
+	onePersonSeeds = 40
 	onePersonSteps = 4
 )
 
@@ -153,7 +153,9 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 			return "the settlement marked words that are not the comment's own"
 		}
 	}
-	holdsQuote := slices.ContainsFunc(own, func(run onePersonRun) bool { return strings.Contains(run.text, comment.quote) })
+	holdsQuote := slices.ContainsFunc(own, func(run onePersonRun) bool {
+		return strings.Contains(withoutSpace(run.text), withoutSpace(comment.quote))
+	})
 	named := namedBlock(before, comment.block)
 	ownInNamed := slices.ContainsFunc(own, func(run onePersonRun) bool {
 		return slices.ContainsFunc(run.blocks, func(block int) bool { return named == fmt.Sprintf("block %d", block) })

@@ -143,13 +143,13 @@ func TestAnUploadKeepsTheCommentOnItsOwnPlace(t *testing.T) {
 				row.orphaned, row.quote, namedBlock(tree, row.block), "blue red sky", drawPlaces(tree, MarkComment, d.anchors[0].id))
 		}
 	})
-	t.Run("on the part of two that the upload does not change", func(t *testing.T) {
+	t.Run("on the part of two that the upload keeps", func(t *testing.T) {
 		d := newOnePlaceOverTwoParagraphs(t, service, "Intro.\n\nblue sky\n\ngreen sea\n\nTail.\n", 1, onePlaceOpenComment)
 		d.peerEdits(t, writeParagraph(2, "Between."))
 		d.settle(t)
-		d.upload(t, "green sea\n\n", "")
+		d.upload(t, "blue sky\n\n", "")
 		d.settle(t)
-		d.require(t, onePlaceWant{drawn: "Intro. | [blue sky] | Between. | Tail.", quote: "blue sky"})
+		d.require(t, onePlaceWant{drawn: "Intro. | Between. | [green sea] | Tail.", quote: "green sea"})
 	})
 	t.Run("on none of two parts that the upload deletes", func(t *testing.T) {
 		d := newOnePlaceOverTwoParagraphs(t, service, "Intro.\n\nblue sky\n\ngreen sea\n\nTail.\n", 1, onePlaceOpenComment)

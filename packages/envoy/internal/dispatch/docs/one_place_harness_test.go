@@ -22,6 +22,7 @@ type onePlaceKind struct {
 	name, table string
 	mark        MarkKind
 	suggests    string
+	with        string
 	closed      bool
 }
 
@@ -30,7 +31,7 @@ var (
 	onePlaceResolvedComment = onePlaceKind{name: "the resolved comment", table: "comments", mark: MarkComment, closed: true}
 	onePlaceOpenAsk         = onePlaceKind{name: "the open ask", table: "asks", mark: MarkAsk}
 	onePlaceAnsweredAsk     = onePlaceKind{name: "the answered ask", table: "asks", mark: MarkAsk, closed: true}
-	onePlaceReplace         = onePlaceKind{name: "the replace suggestion", table: "comments", mark: MarkSuggestion, suggests: "replace"}
+	onePlaceReplace         = onePlaceKind{name: "the replace suggestion", table: "comments", mark: MarkSuggestion, suggests: "replace", with: "green"}
 	onePlaceDelete          = onePlaceKind{name: "the delete suggestion", table: "comments", mark: MarkSuggestion, suggests: "delete"}
 	onePlaceInsert          = onePlaceKind{name: "the insert suggestion", table: "comments", mark: MarkSuggestion, suggests: "insert"}
 
@@ -168,7 +169,7 @@ func (d *onePlaceDocument) record(t *testing.T, kind onePlaceKind, id string, an
 		}
 	}
 	if kind.suggests != "" {
-		if _, err := tx.Exec(ctx, `update comments set suggestion = '{"replace_with":"green","accepted":null}' where id = $1`, id); err != nil {
+		if _, err := tx.Exec(ctx, `update comments set suggestion = jsonb_build_object('replace_with', $2::text, 'accepted', null) where id = $1`, id, kind.with); err != nil {
 			t.Fatalf("make %s a suggestion: %v", kind.name, err)
 		}
 	}
@@ -220,9 +221,9 @@ func (d *onePlaceDocument) state(t *testing.T) string {
 }
 
 func (d *onePlaceDocument) accept(actor model.Actor) error {
-	suggestion := d.anchors[0].id
+	suggestion := d.anchors[0]
 	return joinedWrite(d.service, func(ctx context.Context) error {
-		return d.service.AcceptSuggestion(ctx, d.artifactID, suggestion, suggestion, "green", actor)
+		return d.service.AcceptSuggestion(ctx, d.artifactID, suggestion.id, suggestion.id, suggestion.with, actor)
 	})
 }
 
@@ -337,12 +338,10 @@ func (d *onePlaceDocument) require(t *testing.T, want onePlaceWant) {
 func (d *onePlaceDocument) run(t *testing.T, steps []onePlaceStep) {
 	t.Helper()
 	for index, step := range steps {
+		t.Logf("step %d of %d", index+1, len(steps))
 		d.peerEdits(t, step.edits...)
 		d.settle(t)
 		d.require(t, step.want)
-		if t.Failed() {
-			t.Fatalf("step %d of %d failed", index+1, len(steps))
-		}
 	}
 }
 
