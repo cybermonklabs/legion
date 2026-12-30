@@ -53,6 +53,7 @@ export const SESSION_TOPIC_REASONS = [
   "limited_member",
   "raw_ci",
   "ci_not_yet",
+  "not_taken_over",
   "no_right",
   "list_full",
 ] as const;
@@ -169,14 +170,17 @@ export interface SessionListLacks {
   readonly others: boolean;
 }
 
-/** A topic of the request that is not followed, and the one to follow in its place, where there is one. */
+/**
+ * A topic of the request, or of the path before, that is not followed, and the one to follow in its place,
+ * where there is one.
+ */
 export interface SessionTopicRefusal {
   readonly topic: string;
   readonly reason: string;
   readonly instead?: string;
 }
 
-/** Topics of the request that cannot be judged now. */
+/** Topics of the request, or of the path before, that cannot be judged now. */
 export interface SessionTopicsLater {
   readonly topics: readonly string[];
   readonly retry_after_ms: number;
