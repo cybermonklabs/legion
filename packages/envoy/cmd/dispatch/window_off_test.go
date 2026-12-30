@@ -283,6 +283,10 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 			t.Fatalf("seed the issue for the queued peer: %v", err)
 		}
 	}
+	github.pulls = []map[string]any{windowOffPull(7, "ACME-1", "feature", subjectHead)}
+	if brokerRead {
+		github.pulls = append(github.pulls, windowOffPull(8, "ACME-2", "queued", github.broker.peer))
+	}
 	_, natsURL := testnats.Start(t)
 	ci := makeCIStateBucket(t, natsURL)
 	if brokerRead {
@@ -362,9 +366,9 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		bound, _ := consumer()
 		return bound
 	})
-	sequence := publishWindowOffPullRequest(t, publisher, 7, "ACME-1", "feature", subjectHead)
+	sequence := publishWindowOffPullRequest(t, publisher, github.pulls[0])
 	if brokerRead {
-		sequence = publishWindowOffPullRequest(t, publisher, 8, "ACME-2", "queued", github.broker.peer)
+		sequence = publishWindowOffPullRequest(t, publisher, github.pulls[1])
 		testwait.Eventually(t, "delivery intake to acknowledge both pull requests", func() bool {
 			_, acknowledged := consumer()
 			return acknowledged >= sequence
@@ -386,25 +390,34 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	return process, github, database
 }
 
-func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client, number int, issue, ref, head string) uint64 {
-	t.Helper()
+func windowOffPull(number int, issue, ref, head string) map[string]any {
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
-	suffix := ""
+	return map[string]any{
+		"number": number, "state": "open", "title": issue + ": Window test", "body": "Dispatch: " + issue,
+		"user": map[string]any{"login": "octocat"}, "created_at": "2026-01-01T00:00:00Z",
+		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", windowOffRepo, number),
+		"head":     map[string]any{"sha": head, "ref": ref, "repo": repo},
+		"base":     map[string]any{"ref": "main", "repo": repo},
+	}
+}
+
+func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client, pull map[string]any) uint64 {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"action": "opened", "number": pull["number"], "repository": pull["base"].(map[string]any)["repo"], "pull_request": pull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var webhook map[string]any
+	if err := json.Unmarshal(body, &webhook); err != nil {
+		t.Fatal(err)
+	}
+	number, suffix := pull["number"], ""
 	if number != 7 {
 		suffix = fmt.Sprintf("-%d", number)
 	}
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr" + suffix, EventID: "window-off-event" + suffix, TraceID: "window-off-trace" + suffix,
-		Body: map[string]any{
-			"action": "opened", "number": float64(number), "repository": repo,
-			"pull_request": map[string]any{
-				"number": float64(number),
-				"state":  "open", "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
-				"body": "Dispatch: " + issue,
-				"head": map[string]any{"sha": head, "ref": ref, "repo": repo},
-				"base": map[string]any{"ref": "main"},
-			},
-		},
+		Body: webhook,
 	}, "@legion")
 	if len(items) != 1 || items[0].Topic != fmt.Sprintf("notifications.github.acme.window.pr.%d", number) {
 		t.Fatalf("want one pull request envelope for acme/window#%d, got %+v", number, items)
@@ -425,6 +438,7 @@ type windowOffGitHub struct {
 	t       *testing.T
 	handled <-chan struct{}
 	broker  *windowOffBrokerFixture
+	pulls   []map[string]any
 	mu      sync.Mutex
 	seen    []windowOffRequest
 	refused []string
@@ -587,6 +601,9 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		label += " (" + run.Name + ")"
 		status, answer = http.StatusCreated, `{"id":1}`
 	}
+	if pull := g.pullRead(label); pull != "" {
+		window, answer = false, pull
+	}
 	g.recordRequest(label, window)
 	if answer == "" {
 		githubtest.Unexpected(g.t, w, r)
@@ -601,6 +618,29 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(status)
 	_, _ = fmt.Fprint(w, answer)
+}
+
+func (g *windowOffGitHub) pullRead(label string) string {
+	for _, pull := range g.pulls {
+		read := fmt.Sprintf("GET %s/pulls/%d", windowOffRepoPath, pull["number"])
+		var answer any
+		switch label {
+		case read:
+			answer = pull
+		case read + "/commits":
+			answer = []any{map[string]any{"sha": pull["head"].(map[string]any)["sha"], "commit": map[string]any{
+				"message": pull["title"], "author": map[string]any{"date": pull["created_at"]},
+			}}}
+		default:
+			continue
+		}
+		body, err := json.Marshal(answer)
+		if err != nil {
+			g.t.Errorf("encode the answer to %s: %v", label, err)
+		}
+		return string(body)
+	}
+	return ""
 }
 
 func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind, data string) {
