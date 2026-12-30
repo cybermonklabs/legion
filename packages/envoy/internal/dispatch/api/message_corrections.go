@@ -22,28 +22,31 @@ type editMessageInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
-func (s *server) lockedMessageForCorrection(
-	r *http.Request, tx pgx.Tx, actor model.Actor, verb, past string,
-) (model.Message, time.Time, error) {
-	message, err := s.LoadMessage(r.Context(), tx, "", r.PathValue("id"))
-	if err != nil {
-		return model.Message{}, time.Time{}, err
-	}
+func (s *server) beginMessageCorrection(
+	r *http.Request, actor model.Actor, verb, past string,
+) (pgx.Tx, model.Message, time.Time, error) {
+	var message model.Message
 	var now time.Time
-	if message.IssueKey != nil {
-		if _, err := s.LockIssue(r.Context(), tx, *message.IssueKey); err != nil {
-			return model.Message{}, time.Time{}, err
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if message, err = s.LoadMessage(ctx, tx, "", r.PathValue("id")); err != nil || message.IssueKey == nil {
+			return err
 		}
-		if message, err = core.ScanMessage(tx.QueryRow(r.Context(), `
+		if _, err = s.LockIssue(ctx, tx, *message.IssueKey); err != nil {
+			return err
+		}
+		message, err = core.ScanMessage(tx.QueryRow(ctx, `
 			select `+core.MessageColumns+`, now() from messages where id = $1
-		`, message.ID), &now); err != nil {
-			return model.Message{}, time.Time{}, err
-		}
+		`, message.ID), &now)
+		return err
+	})
+	if err != nil {
+		return nil, model.Message{}, time.Time{}, err
 	}
 	if err := messageCorrectionRefusal(message, actor, verb, past); err != nil {
-		return model.Message{}, time.Time{}, err
+		_ = tx.Rollback(r.Context())
+		return nil, model.Message{}, time.Time{}, err
 	}
-	return message, now.UTC(), nil
+	return tx, message, now.UTC(), nil
 }
 
 func (s *server) requireMessageReads(w http.ResponseWriter, r *http.Request) bool {
@@ -86,17 +89,12 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	if !s.requireMessageReads(w, r) {
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	tx, message, editedAt, err := s.beginMessageCorrection(r, actor, "edit", "edited")
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	message, editedAt, err := s.lockedMessageForCorrection(r, tx, actor, "edit", "edited")
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	previousBody := message.Body
 	history, err := postBodyHistoryStep(refs.ItemMessage, message.ID, previousBody, actor)
 	if err != nil {
@@ -194,15 +192,11 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 }
 
 func (s *server) deleteMessageAttempt(r *http.Request, actor model.Actor) (model.Message, []model.Event, error) {
-	tx, err := s.Begin(r.Context())
+	tx, message, deletedAt, err := s.beginMessageCorrection(r, actor, "delete", "deleted")
 	if err != nil {
 		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(r.Context())
-	message, deletedAt, err := s.lockedMessageForCorrection(r, tx, actor, "delete", "deleted")
-	if err != nil {
-		return model.Message{}, nil, err
-	}
 	referenceChanges, clear, err := s.clearDeletedPostBody(
 		r.Context(), tx, refs.ItemMessage, message.ID, message.Body, false, message.Author, actor, deletedAt)
 	if err != nil {

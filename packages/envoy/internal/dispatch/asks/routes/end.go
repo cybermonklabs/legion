@@ -173,29 +173,26 @@ func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.
 	if !ok {
 		return model.Actor{}, false
 	}
-	asPerson, ok := CloserActsAsPerson(writer, caller.Credential.IsPerson(), author)
-	if !ok {
-		return model.Actor{}, false
-	}
-	if !asPerson {
-		if err := h.Kit.ChargeWriter(r, session, supplied); err != nil {
-			h.Kit.Refuse(w, r, err)
+	isPerson, asker := caller.Credential.IsPerson(), model.Actor{}
+	if CloserActsAsPerson(writer, isPerson, asker) {
+		if asker, ok = author(); !ok {
 			return model.Actor{}, false
 		}
-		return writer, true
 	}
-	return h.personWithAgent(w, r, supplied)
+	if CloserActsAsPerson(writer, isPerson, asker) {
+		return h.personWithAgent(w, r, supplied)
+	}
+	if err := h.Kit.ChargeWriter(r, session, supplied); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, false
+	}
+	return writer, true
 }
 
 // CloserActsAsPerson says that writer closes the ask of another as its person: isPerson says that its
-// credential is that person's. author reads who asked, only where that decides, and known is false
-// where author could not say.
-func CloserActsAsPerson(writer model.Actor, isPerson bool, author func() (asker model.Actor, known bool)) (asPerson, known bool) {
-	if writer.Kind != "session" || !isPerson {
-		return false, true
-	}
-	asker, known := author()
-	return known && !asker.SameAs(writer), known
+// credential is that person's. With no asker it says whether who asked decides that.
+func CloserActsAsPerson(writer model.Actor, isPerson bool, asker model.Actor) bool {
+	return isPerson && writer.Kind == "session" && !asker.SameAs(writer)
 }
 
 func (h *Routes) resolve(w http.ResponseWriter, r *http.Request, closer model.Actor, id, kind, reason string, read asking.ReadBack) (asks.Ask, bool) {
