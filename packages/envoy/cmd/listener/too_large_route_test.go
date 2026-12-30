@@ -650,9 +650,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	rig.deps.privateProjects = listedCopy()
 	rig.deps.privateProjects.stale = time.Hour
 	budgetsUntilTheDeadline(t, rig.deps)
-	wakesCtx, stopWakes := context.WithCancel(context.Background())
-	t.Cleanup(stopWakes)
-	rig.deps.wakes = newWakeReporter(wakesCtx, rig.harness.client)
+	rig.deps.wakes = newTestWakeReporter(t, rig.harness.client)
 	rig.deps.senderLimit = newSenderLimit(1, 1, func() time.Time { return senderLimitStart })
 	const (
 		live, stopped, unknown, limited = "ses_413_live", "ses_413_stopped", "ses_413_unknown", "ses_413_limited"

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Developers can measure document edits through the HTTP route, with a block guard, an open page and an intervening write.
+  Test counters report stored-state decoding, rendering and block work by their place relative to the issue lock.
+time: 2026-12-29T15:18:00Z
+custom:
+  Issue: INFRA-7364

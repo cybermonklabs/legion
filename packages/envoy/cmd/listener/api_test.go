@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func requireNewAdmissionToken(t *testing.T, sessionID, before, after, what string) {
@@ -3931,9 +3932,9 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 		bus.ExceptionTopicPrefix + own,
 		"notifications.legion.ACME.controller",
 		"notifications.envoy.>",
-		bus.ListTopicPrefix + interestSession,
-		bus.ListTopicPrefix + "*",
-		bus.ListTopicPrefix + ">",
+		native.SessionListPrefix + interestSession,
+		native.SessionListPrefix + "*",
+		native.SessionListPrefix + ">",
 	}
 	answer := subscribeInterest(t, rig.mux, append([]string{githubTopic, teamTopic, own}, refused...))
 

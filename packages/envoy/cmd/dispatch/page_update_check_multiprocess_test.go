@@ -231,6 +231,8 @@ func requireCheckedPageRowsUnchanged(t *testing.T, before, after []checkedPageRo
 
 func requireCheckedPageLogCount(t *testing.T, s *checkedPageStack, id, message string, n int) {
 	t.Helper()
+	s.pair.a.awaitLinesQueuedSoFar(t)
+	s.pair.b.awaitLinesQueuedSoFar(t)
 	if lines := append(s.pair.a.linesMatching(logLine(message, "room", id)), s.pair.b.linesMatching(logLine(message, "room", id))...); len(lines) != n {
 		t.Fatalf("the processes logged %d refusal lines, want %d:\n%s", len(lines), n, rawLines(lines))
 	}
