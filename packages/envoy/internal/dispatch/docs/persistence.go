@@ -297,7 +297,7 @@ func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 // waiting, through the registry's document-room row, and answers whether it was granted; the lock
 // ends with the transaction. It is the room try that versions.Pass takes.
 func TryLockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
-	return advisorystore.LockDocumentRoom(artifactID, advisorystore.Tried, advisorystore.Transaction).Try(ctx, tx)
+	return advisorystore.LockDocumentRoom(artifactID, advisorystore.Tried, advisorystore.Session).Try(ctx, tx)
 }
 
 func historyHeadUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (historyHead, int64, error) {
