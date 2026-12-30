@@ -1,4 +1,4 @@
-/** @stack real dismiss and restore writes, bulk requests, refusals and reloads */
+/** @stack real dismiss, mute and restore writes, bulk requests, refusals and reloads */
 import { INBOX_DISMISSED_PAGE, type InboxDismissSeen, inboxThreadRow } from "@legion/contracts";
 import type { MyRepliesResponse } from "../web/src/api/types";
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
@@ -9,16 +9,21 @@ import {
   createComment,
   createIssue,
   createProject,
+  dismissInbox,
   listMyReplies,
   patchIssue,
 } from "./api";
 import { isDismissedPage } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { controlRow } from "./filters";
+import { drawnBox } from "./head-note";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import { pressDone, typeFilterCount } from "./inbox-filter";
 import {
+  headControls,
   inboxList,
   inboxPane,
+  openCardMore,
   paneScroller,
   readingView,
   selectedRow,
@@ -28,6 +33,7 @@ import {
   agentRowId,
   asSession,
   COMPACT_VIEWPORT_WIDTH,
+  expectInboxCount,
   expectSidebarInboxCount,
   holdReadMarks,
   replyRowId,
@@ -39,13 +45,15 @@ import {
 } from "./inbox-threads";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { refusePosts, WRITE_REFUSED } from "./sends";
-import { type BrowserContext, expect, type Page, type Request, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 const DISMISS_ROUTE = `**${DISMISS_PATH}`;
+const MUTE_PATH = "/api/v2/me/inbox/mute";
 
 const REPLY_SUBJECT = "How far back does a replay go?";
 
@@ -202,6 +210,463 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     await expect.poll(async () => dismissedThreads()).toBe(1);
     expect(await inboxThreads()).toBe(1);
     expect(distinctKeys(posted)).toEqual([expect.any(String)]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Seed a real Inbox, switch views, reload, and read back both session replies.
+test("a muted thread stays out of the Inbox until Move to Inbox @phone", async ({
+  browser,
+  isMobile,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = isMobile ? await alice.newPage() : await inboxPage(alice);
+    if (isMobile) {
+      await page.setViewportSize({ height: 844, width: 390 });
+      await holdReadMarks(page);
+      await page.goto("/");
+    }
+    const id = replyRowId(seeded.reply);
+    const thread = row(page, id);
+    await expect(thread).toBeVisible();
+    await expectInboxCount(page, 3);
+    const seen = await seenReplies();
+    const posted = watchWrites(page, "POST", MUTE_PATH);
+    const sent = page.waitForRequest(
+      (request) => request.method() === "POST" && new URL(request.url()).pathname === MUTE_PATH
+    );
+    if (isMobile) {
+      await selectRow(page, id);
+      await openCardMore(await headControls(page));
+      await readingView(page)
+        .getByRole("menuitem", { name: `Mute: ${REPLY_SUBJECT}` })
+        .click();
+    } else {
+      await selectRow(page, id);
+      await inboxPane(page)
+        .getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` })
+        .click();
+    }
+    await page.mouse.move(0, 0);
+    expect((await sent).postDataJSON()).toEqual({
+      seen_replies: { [id]: seen[id] },
+      threads: [id],
+    });
+    await expect.poll(dismissedThreads).toBe(1);
+    expect(distinctKeys(posted)).toEqual([expect.any(String)]);
+
+    await createComment(
+      seeded.issueKey,
+      { body: "Two hours from tonight.", reply_to: seeded.reply },
+      asSession()
+    );
+    await page.goto("/?show=done");
+    await expect(thread.getByText("Muted", { exact: true })).toBeVisible();
+    if (isMobile) {
+      await page.getByRole("button", { name: "Open navigation" }).click();
+      await expectSidebarInboxCount(page, 2);
+      await page.getByRole("button", { name: "Close navigation" }).click();
+    } else {
+      await expectInboxCount(page, 2);
+    }
+    const { rows } = await listMyReplies({ kind: ["reply"], state: "dismissed" });
+    expect(rows).toEqual([
+      expect.objectContaining({
+        thread_id: seeded.reply,
+        muted: true,
+        unread: false,
+        unread_count: 0,
+        reply: expect.objectContaining({ first_line: "Two hours from tonight." }),
+      }),
+    ]);
+    await thread.getByRole("button", { name: `Move to Inbox: ${REPLY_SUBJECT}` }).click();
+    await page.mouse.move(0, 0);
+    await expect.poll(dismissedThreads).toBe(0);
+    await page.goto("/");
+    await expect(thread).toBeVisible();
+    await expect(thread.getByText("Muted", { exact: true })).toHaveCount(0);
+    await createComment(
+      seeded.issueKey,
+      { body: "Three hours from tomorrow.", reply_to: seeded.reply },
+      asSession()
+    );
+    await expect(thread.locator("[aria-label='Unread']")).toHaveCount(1);
+    await expectInboxCount(page, 3);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Seed a dismissed row and read the write and selected row back through Done.
+test("m mutes an already dismissed thread and keeps it selected in Done", async ({ browser }) => {
+  const seeded = await seedInbox();
+  const id = replyRowId(seeded.reply);
+  const seen = await seenReplies();
+  const dismissed = await dismissInbox({ seen_replies: { [id]: seen[id] }, threads: [id] });
+  expect(dismissed.dismissed).toBe(1);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await inboxPage(alice, "/?show=done");
+    const thread = row(page, id);
+    await selectRow(page, id);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", id);
+    await expect(thread.getByText("Muted", { exact: true })).toHaveCount(0);
+    const writes = watchWrites(page, "POST", MUTE_PATH);
+    await page.keyboard.press("m");
+    await expect(thread.getByText("Muted", { exact: true })).toBeVisible();
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", id);
+    await expect(thread.getByRole("button", { name: /^Move to Inbox/ })).toBeEnabled();
+    expect(writes.map(({ input }) => input)).toEqual([
+      { seen_replies: { [id]: seen[id] }, threads: [id] },
+    ]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Read a seeded thread in the desktop pane and mute it in the drawer over its issue.
+test("the desktop pane and the Inbox drawer offer the same Mute action, and the row leaves it to the pane", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await inboxPage(alice);
+    const id = replyRowId(seeded.reply);
+    await selectRow(page, id);
+    const mute = { name: `Mute: ${REPLY_SUBJECT}` };
+    await expect(inboxPane(page).getByRole("button", mute)).toBeVisible();
+    const actions = row(page, id).locator("[data-inbox-row-actions] button");
+    await expect(actions).toHaveCount(2);
+    expect(
+      await actions.evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label")))
+    ).toEqual([expect.stringMatching(/^Copy /), `Dismiss: ${REPLY_SUBJECT}`]);
+    await page.goto(`/issues/${seeded.issueKey}`);
+    await peekTrigger(page).click();
+    const opened = drawer(page);
+    const drawn = opened.locator(`[data-inbox-row="${id}"]`);
+    await expect(drawn).toBeVisible();
+    await drawn.getByRole("button", mute).click();
+    await page.mouse.move(0, 0);
+    await expect.poll(dismissedThreads).toBe(1);
+    await expect(drawn).toHaveCount(0);
+    await expect(opened).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/issues/${seeded.issueKey}$`));
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Seed a real Inbox and mute the selected thread from the reading column's More.
+test("at the split width the reading column's More holds the thread's Mute", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
+    await holdReadMarks(page);
+    await page.goto("/");
+    const id = replyRowId(seeded.reply);
+    await expect(row(page, id)).toBeVisible();
+    const seen = await seenReplies();
+    await selectRow(page, id);
+    const writes = watchWrites(page, "POST", MUTE_PATH);
+    await (await headControls(page))
+      .getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` })
+      .click();
+    await expect.poll(dismissedThreads).toBe(1);
+    expect(writes.map(({ input }) => input)).toEqual([
+      { seen_replies: { [id]: seen[id] }, threads: [id] },
+    ]);
+    const { rows } = await listMyReplies({ kind: ["reply"], state: "dismissed" });
+    expect(rows).toEqual([expect.objectContaining({ thread_id: seeded.reply, muted: true })]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Seed a real Inbox at 390 px and read a row's controls and its reading view's More.
+test("on a phone a row leaves Mute to its reading view's More and keeps its title's room @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await holdReadMarks(page);
+    await page.goto("/");
+    const id = replyRowId(seeded.reply);
+    const thread = row(page, id);
+    await expect(thread).toBeVisible();
+    const actions = thread.locator("[data-inbox-row-actions] button");
+    await expect(actions).toHaveCount(2);
+    expect(
+      await actions.evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label")))
+    ).toEqual([expect.stringMatching(/^Copy /), `Dismiss: ${REPLY_SUBJECT}`]);
+    await expect(thread.locator("[data-inbox-mute]")).toHaveCount(0);
+    await selectRow(page, id);
+    await openCardMore(await headControls(page));
+    await expect(
+      readingView(page).getByRole("menuitem", { name: `Mute: ${REPLY_SUBJECT}` })
+    ).toBeEnabled();
+  } finally {
+    await alice.close();
+  }
+});
+
+function cardHead(card: Locator): Locator {
+  return card.locator("[data-ask-card-head]").first();
+}
+
+function headLines(card: Locator): Promise<number> {
+  return cardHead(card).evaluate((head) => {
+    const middles: number[] = [];
+    const walker = document.createTreeWalker(head, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      const box = parent?.getBoundingClientRect();
+      if ((node.textContent ?? "").trim() === "" || box === undefined || box.width <= 1) continue;
+      if (parent !== null && !parent.checkVisibility()) continue;
+      if (parent !== null && parent.closest("[data-ask-head-refusal]") !== null) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        if (rect.width > 1 && rect.height > 1) middles.push(rect.top + rect.height / 2);
+      }
+    }
+    middles.sort((a, b) => a - b);
+    let lines = 0;
+    let last = Number.NEGATIVE_INFINITY;
+    for (const middle of middles) {
+      if (middle - last > 4) {
+        lines += 1;
+        last = middle;
+      }
+    }
+    return lines;
+  });
+}
+
+async function openThreadCard(page: Page, width: number, id: string): Promise<Locator> {
+  await page.setViewportSize({ height: width < 768 ? 844 : 900, width });
+  await page.goto("/");
+  await selectRow(page, id);
+  const card = await headControls(page);
+  await expect(cardHead(card), `at ${width} px the open thread's head`).toBeVisible();
+  return card;
+}
+
+const HEAD_LINES: Readonly<Record<number, number>> = { 390: 1, 1024: 2, 1440: 2 };
+
+// SLOW(>=2s): a real Inbox seeded, then one thread's head read at three widths.
+test("the open thread's head holds Mute beside Dismiss where the band has room and in its More where it has not, and keeps its line count", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    const id = replyRowId(seeded.reply);
+    const mute = { name: `Mute: ${REPLY_SUBJECT}` };
+    for (const width of [1440, 1024, 390]) {
+      const at = `at ${width} px`;
+      const card = await openThreadCard(page, width, id);
+      const head = cardHead(card);
+      const dismiss = head.locator(`[data-inbox-dismiss="${id}"]`);
+      await expect(dismiss, `${at} the head's Dismiss`).toBeVisible();
+      const inBand = head.locator(`[data-inbox-mute="${id}"]:not([data-ask-more-menu] *)`);
+      if (width < 768) {
+        await expect(inBand, `${at} Mute out of the head band`).toHaveCount(0);
+        const menu = await openCardMore(card);
+        await expect(
+          menu.getByRole("menuitem", mute),
+          `${at} Mute as a row of the head's More`
+        ).toBeEnabled();
+        await page.keyboard.press("Escape");
+        await expect(head.locator("[data-ask-more]")).toHaveAttribute("aria-expanded", "false");
+      } else {
+        await expect(inBand, `${at} Mute in the head band`).toBeVisible();
+        await expect(inBand, `${at} Mute's name`).toHaveAccessibleName(mute.name);
+        await expect(inBand, `${at} Mute's word`).toHaveText("Mute");
+        const muteBox = await drawnBox(inBand, `${at} Mute`);
+        const dismissBox = await drawnBox(dismiss, `${at} Dismiss`);
+        expect(muteBox.right, `${at} Mute stands before Dismiss`).toBeLessThanOrEqual(
+          dismissBox.left
+        );
+        expect(
+          Math.abs(muteBox.top + muteBox.height / 2 - (dismissBox.top + dismissBox.height / 2)),
+          `${at} Mute on Dismiss's line`
+        ).toBeLessThanOrEqual(2);
+        const menu = await openCardMore(card);
+        await expect(
+          menu.getByRole("menuitem", { name: /^Mute: / }),
+          `${at} no Mute row in the head's More`
+        ).toHaveCount(0);
+        await page.keyboard.press("Escape");
+        await expect(head.locator("[data-ask-more]")).toHaveAttribute("aria-expanded", "false");
+      }
+      expect(await headLines(card), `${at} the head's lines`).toBe(HEAD_LINES[width]);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a real Inbox seeded, one thread muted from its head, then read back in Done.
+test("Done says Muted in the open thread's head status place and offers no Mute there", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    const id = replyRowId(seeded.reply);
+    const card = await openThreadCard(page, 1440, id);
+    await cardHead(card)
+      .getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` })
+      .click();
+    await page.mouse.move(0, 0);
+    await expect.poll(dismissedThreads).toBe(1);
+
+    await page.goto("/?show=done");
+    await selectRow(page, id);
+    const done = cardHead(await headControls(page));
+    const muted = done.locator("[data-ask-head-status] [data-inbox-muted]");
+    await expect(muted, "Done's head says Muted in its status place").toHaveText("Muted");
+    await expect(
+      done.locator("[data-inbox-muted]"),
+      "the head says Muted once, in the status place alone"
+    ).toHaveCount(1);
+    await expect(
+      done.getByRole("button", { name: `Move to Inbox: ${REPLY_SUBJECT}` }),
+      "Done's head keeps Move to Inbox"
+    ).toBeVisible();
+    await expect(
+      done.locator("[data-inbox-mute]"),
+      "a muted thread's head offers no Mute"
+    ).toHaveCount(0);
+    const menu = await openCardMore(await headControls(page));
+    await expect(
+      menu.getByRole("menuitem", { name: /^Mute: / }),
+      "a muted thread's More offers no Mute"
+    ).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+const MUTE_REASON = "this thread is held by a rule of the deployment, so it takes no new mute";
+
+async function mutedOnServer(thread: string): Promise<boolean | undefined> {
+  const { rows } = await listMyReplies({ kind: ["reply"], state: "dismissed" });
+  const listed = (rows ?? []).find((dismissed) => dismissed.thread_id === thread);
+  return listed === undefined ? undefined : listed.muted === true;
+}
+
+// SLOW(>=2s): a real Inbox seeded and one thread dismissed, then a refused mute and its Retry in Done.
+test("a refused mute in Done draws its note in the open thread's head, moves nothing, and Retry mutes", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const id = replyRowId(seeded.reply);
+  const seen = await seenReplies();
+  expect((await dismissInbox({ seen_replies: { [id]: seen[id] }, threads: [id] })).dismissed).toBe(
+    1
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await holdReadMarks(page);
+    let refused = false;
+    await page.route(`**${MUTE_PATH}`, async (route) => {
+      if (route.request().method() !== "POST" || refused) return route.fallback();
+      refused = true;
+      await route.fulfill({
+        json: { code: "INBOX_MUTE_HELD", error: MUTE_REASON },
+        status: 400,
+      });
+    });
+    await page.goto("/?show=done");
+    await selectRow(page, id);
+    const card = await headControls(page);
+    const head = cardHead(card);
+    await expect(head, "Done's open thread's head").toBeVisible();
+    const reply = card.getByText("One hour, then it gives up.", { exact: true });
+    const before = await drawnBox(reply, "the thread's first message");
+    const listed = await drawnBox(row(page, id), "the thread's row");
+    const lines = await headLines(card);
+    await head.getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` }).click();
+
+    const note = card.locator("[data-ask-head-refusal]");
+    await expect(note, "the head's note names Dispatch's reason").toContainText(MUTE_REASON);
+    await expect(note, "the head's note counts the threads").toContainText(
+      "Could not mute 1 thread"
+    );
+    await expect(note.getByRole("alert"), "the head's note is an alert").toContainText(MUTE_REASON);
+    expect(refused).toBe(true);
+    await expect(
+      page.locator("[data-inbox-dismiss-refused]"),
+      "no second note under the Inbox's bar once the head took it"
+    ).toHaveCount(0);
+    expect(
+      await drawnBox(row(page, id), "the thread's row"),
+      "the row stands where it stood"
+    ).toEqual(listed);
+    expect(await mutedOnServer(seeded.reply), "the thread is not muted").toBe(false);
+    expect(await headLines(card), "the head's lines under its note").toBe(lines);
+    expect(
+      await drawnBox(reply, "the thread's first message"),
+      "the refusal moved the thread's words"
+    ).toEqual(before);
+
+    await note.getByRole("button", { exact: true, name: "Retry" }).click();
+    await page.mouse.move(0, 0);
+    await expect.poll(() => mutedOnServer(seeded.reply)).toBe(true);
+    await expect(note, "the note goes once the retry lands").toBeEmpty();
+    await expect(
+      head.locator("[data-ask-head-status] [data-inbox-muted]"),
+      "the head says Muted once the retry lands"
+    ).toHaveText("Muted");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a real Inbox seeded at 390 px, then one mute refused from the list with no card open.
+test("on a phone m on a list row with no card open leaves a refused mute under the bar @phone @phone-only", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    const id = replyRowId(seeded.reply);
+    const thread = row(page, id);
+    await expect(thread).toBeVisible();
+    await expect(readingView(page), "no card is open").toHaveCount(0);
+    const refuse = await refusePosts(page, `**${MUTE_PATH}`);
+    await thread.focus();
+    await expect(thread).toBeFocused();
+    await page.keyboard.press("m");
+    refuse();
+
+    const alert = page.locator("[data-inbox-dismiss-refused]");
+    await expect(alert).toHaveRole("alert");
+    await expect(alert).toHaveText(`Could not mute 1 thread: ${WRITE_REFUSED.error}.`);
+    await expect(readingView(page), "the key opened no card").toHaveCount(0);
+    await expect(thread, "the row stands where it stood").toBeVisible();
+    expect(await dismissedThreads()).toBe(0);
   } finally {
     await alice.close();
   }

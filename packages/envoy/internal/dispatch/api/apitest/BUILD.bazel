@@ -231,6 +231,7 @@ go_library(
         "inbox_dismissed_scale.go",
         "inbox_dismissed_scale_plan.go",
         "inbox_dismissed_scale_seed.go",
+        "inbox_mute.go",
         "inbox_read.go",
         "inbox_rows.go",
         "inbox_thread_type.go",

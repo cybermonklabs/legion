@@ -192,7 +192,7 @@ export function ThreadShortRow({
                 />
                 <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
                   {copy}
-                  <DismissControl shown={selected} thread={thread} />
+                  <DismissControl mute={false} shown={selected} thread={thread} />
                 </div>
               </>
             );
