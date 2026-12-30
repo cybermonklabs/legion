@@ -1,9 +1,9 @@
 /** @stack real What a finger can reach on a phone: the bar from the navigation drawer and from the
- *  outline issue page's own Search, the tap target around a tick and around Stop, and the Close
- *  of a bar with no run. */
+ *  outline issue page's own Search, the tap target around a tick and around Stop, the Close of a
+ *  bar with no run, and Enter on a plan longer than the screen. */
 import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
-import { ask, bar, box, needsStandIns, openBar } from "./going-plan-helpers";
+import { ask, bar, box, issuesOf, needsStandIns, openBar, planReviews } from "./going-plan-helpers";
 import { expect, type Locator, type Page, test } from "./test";
 
 function headerOverlaps(): {
@@ -124,6 +124,78 @@ test("on a phone a tap beside a tick turns it off, and every tick carries a fing
     reach.bottom - reach.top + 1,
     "the height a finger can hit around that tick's label"
   ).toBeGreaterThanOrEqual(44);
+});
+
+test("on a phone Enter on a plan longer than the screen scrolls through it with a line kept, and approves only at its end and 600 ms after the last scroll @phone-only", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "LASH", name: "Lashings" });
+  const keys = await issuesOf(
+    "LASH",
+    Array.from({ length: 14 }, (_, at) => `Lashing strap ${at + 1}`)
+  );
+  await setDecisions({ picks: { "priority:*": "1" }, yes: ["op:priority"] });
+  await page.goto("/projects/LASH/issues");
+  await expect(page.getByRole("link", { name: /Lashing strap 14/u })).toBeVisible();
+  await openBar(page);
+  const reviews = planReviews(page);
+  await ask(page, `set ${keys.join(", ")} to P1`);
+  await expect(
+    bar(page).getByRole("button", { name: "Approve 14 changes" }),
+    "Approve once the plan can be read"
+  ).toBeEnabled();
+  const card = bar(page).getByTestId("plan-run");
+  const hint = bar(page)
+    .locator("p")
+    .filter({ hasText: /^Enter to / });
+  const place = () =>
+    card.evaluate((view) => {
+      const plan = view.querySelector("[data-plan-now]");
+      const rows = [...(plan?.querySelectorAll("[data-plan-row]") ?? [])];
+      const shown = view.getBoundingClientRect();
+      const foot = plan?.querySelector("[data-plan-foot]")?.getBoundingClientRect();
+      const bottom = Math.min(shown.bottom, foot?.top ?? shown.bottom);
+      const last = rows.at(-1)?.getBoundingClientRect();
+      return {
+        end: last !== undefined && last.bottom <= bottom + 1,
+        scrolled: view.scrollTop,
+        seen: rows
+          .filter((row) => {
+            const at = row.getBoundingClientRect();
+            return at.bottom > shown.top && at.top < bottom;
+          })
+          .map((row) => row.getAttribute("data-plan-row") ?? ""),
+      };
+    });
+  await box(page).focus();
+  let now = await place();
+  expect(now.end, "the end of the plan in view before any Enter").toBe(false);
+  await expect(hint, "the hint before any Enter").toHaveText("Enter to see the rest of the plan");
+  const seen = new Set(now.seen);
+  for (let presses = 1; !now.end && presses <= 20; presses += 1) {
+    const before = now;
+    await page.keyboard.press("Enter");
+    now = await place();
+    expect(now.scrolled, `the view after Enter ${presses}`).toBeGreaterThan(before.scrolled);
+    expect(
+      now.seen.filter((row) => before.seen.includes(row)),
+      `the rows still in view after Enter ${presses}`
+    ).not.toEqual([]);
+    for (const row of now.seen) seen.add(row);
+    expect(reviews, `the reviews sent by Enter ${presses}`).toEqual([]);
+  }
+  expect(now.end, "the end of the plan in view after the presses").toBe(true);
+  expect(seen.size, "the rows that passed through the view").toBe(14);
+  await expect(hint, "the hint at the end of the plan").toHaveText("Enter to approve");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  expect(reviews, "the reviews sent by an Enter just after the last scroll").toEqual([]);
+  await page.waitForTimeout(700);
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => reviews.length, { message: "the reviews sent 600 ms after the last scroll" })
+    .toBe(1);
 });
 
 test("on a phone Close shuts a bar with no run open @phone-only", async ({ page }) => {

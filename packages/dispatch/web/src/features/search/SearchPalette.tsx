@@ -962,10 +962,21 @@ function PaletteDialog({
 
   useCloseOnNavigation(true, onClose);
 
+  const reportOpened = (row: PaletteRow) => {
+    if (row.kind !== "result" || row.searchId === undefined) return;
+    reportOpenedHit({
+      id: row.result.id,
+      kind: row.result.kind,
+      login: signedInLogin(queryClient),
+      rank: row.rank,
+      searchId: row.searchId,
+    });
+  };
   const selectRow = (row: PaletteRow, press: Press = "plain") => {
     keptEnter.current = false;
     if (press === "none") return;
     if (press === OPEN_NEW_TAB_ACTION && isPageRow(row)) {
+      reportOpened(row);
       openInNewTab(rowPath(row));
       inputRef.current?.focus();
       return;
@@ -984,15 +995,7 @@ function PaletteDialog({
     if (row.kind === "action") {
       onAction(row.action.run);
     } else {
-      if (row.kind === "result" && row.searchId !== undefined) {
-        reportOpenedHit({
-          id: row.result.id,
-          kind: row.result.kind,
-          login: signedInLogin(queryClient),
-          rank: row.rank,
-          searchId: row.searchId,
-        });
-      }
+      reportOpened(row);
       navigate(rowPath(row));
     }
     onClose();
@@ -1038,6 +1041,7 @@ function PaletteDialog({
       setActive({ hits: listedQuery, id: rows[next]?.id ?? null, picked: true });
     } else if (event.key === "Enter" && (press !== "plain" || !event.shiftKey)) {
       event.preventDefault();
+      if (event.repeat) return;
       if (press === "plain" && capabilityWaits && searchText.length >= 2) {
         keptEnter.current = true;
       } else if (activeRow !== undefined) {
@@ -1140,7 +1144,7 @@ function PaletteDialog({
       />
       {runOpen ? (
         <p className={`mt-1 text-right text-xs ${textMutedOnSurface}`}>
-          <Kbd>Enter</Kbd> to send
+          <Kbd>Enter</Kbd> {changeBar.box?.enter}
         </p>
       ) : null}
     </div>

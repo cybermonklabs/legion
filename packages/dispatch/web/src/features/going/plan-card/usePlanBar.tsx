@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -82,6 +83,7 @@ export interface PlanBar {
   readonly head: { readonly issue: string | undefined; readonly title: string } | undefined;
   readonly box:
     | {
+        readonly enter: string;
         readonly label: string;
         readonly onChange: (value: string) => void;
         readonly placeholder: string;
@@ -262,17 +264,51 @@ function showNewest(view: HTMLElement): void {
   view.scrollTop += turn.getBoundingClientRect().top - view.getBoundingClientRect().top;
 }
 
-function newestInView(view: HTMLElement): boolean {
+type PlanAt = "away" | "end" | "more";
+
+const ENTER_ON_PLAN: Readonly<Record<PlanAt, string>> = {
+  away: "to see the plan",
+  end: "to approve",
+  more: "to see the rest of the plan",
+};
+
+const LINE_PX = 20;
+
+function planPlace(view: HTMLElement): {
+  readonly at: PlanAt;
+  readonly gap: number;
+  readonly page: number;
+} {
   const plan = view.querySelector<HTMLElement>("[data-plan-now]");
-  if (plan === null) return false;
+  if (plan === null) return { at: "away", gap: 0, page: 0 };
   const shown = view.getBoundingClientRect();
   const foot = plan.querySelector<HTMLElement>("[data-plan-foot]")?.getBoundingClientRect();
   const bottom = foot === undefined ? shown.bottom : Math.min(shown.bottom, foot.top);
-  return [...plan.querySelectorAll<HTMLElement>("[data-plan-row]")].some((row) => {
-    const at = row.getBoundingClientRect();
-    const whole = at.bottom <= bottom || at.height > bottom - shown.top;
-    return at.top >= shown.top && at.top < bottom + 1 && whole;
-  });
+  const rows = plan.querySelectorAll<HTMLElement>("[data-plan-row]");
+  const head = plan.querySelector<HTMLElement>("header") ?? plan;
+  const first = (rows[0] ?? head).getBoundingClientRect();
+  const last = (rows[rows.length - 1] ?? head).getBoundingClientRect();
+  const gap = last.bottom - bottom;
+  const page = bottom - shown.top;
+  if (first.top > bottom || last.bottom < shown.top) return { at: "away", gap, page };
+  return { at: gap <= 1 ? "end" : "more", gap, page };
+}
+
+function lineOf(element: HTMLElement): number {
+  const line = Number.parseFloat(getComputedStyle(element).lineHeight);
+  return Number.isFinite(line) && line > 0 ? line : LINE_PX;
+}
+
+function readOn(view: HTMLElement): boolean {
+  const { at, gap, page } = planPlace(view);
+  if (at === "end") return false;
+  if (at === "away") {
+    showNewest(view);
+    return true;
+  }
+  const line = lineOf(view);
+  view.scrollTop += Math.min(gap, Math.max(page - line, page / 2, line));
+  return true;
 }
 
 function undoOpenOf(live: Run): boolean {
@@ -296,6 +332,7 @@ function restingModel(
     edit: live.edit,
     edits: live.edits,
     ended: live.ended,
+    enter: live.approve,
     failure: undefined,
     hint: undefined,
     noteAction: undefined,
@@ -428,6 +465,28 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [input.inputRef, phase]);
   const waits = waitShown && (phase === "landing" || local.busy !== undefined);
   if (waitShown && !waits) setWaitShown(false);
+  const [planAt, setPlanAt] = useState<PlanAt>("end");
+  const reviewing = shown !== undefined && phase === "review";
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (view === null || !reviewing) return;
+    const look = () => setPlanAt(planPlace(view).at);
+    look();
+    view.addEventListener("scroll", look, { passive: true });
+    window.addEventListener("resize", look);
+    return () => {
+      view.removeEventListener("scroll", look);
+      window.removeEventListener("resize", look);
+    };
+  });
+  const enterOnPlan = () => {
+    const view = viewRef.current;
+    if (view !== null && readOn(view)) {
+      live.holdRead();
+      return;
+    }
+    approve();
+  };
 
   const carryable = (): Choices | undefined => {
     if (shown?.id === undefined) return shown?.choices;
@@ -720,10 +779,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       event.preventDefault();
       if (event.repeat) return true;
       const said = draft.trim();
-      const view = viewRef.current;
       if (said !== "") followUp(said);
-      else if (phase === "review" && view !== null && !newestInView(view)) showNewest(view);
-      else if (phase === "review") approve();
+      else if (phase === "review" && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        enterOnPlan();
+      }
     } else if (
       event.key === "Escape" &&
       (phase === "working" || phase === "landing") &&
@@ -887,6 +946,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     edit: live.edit,
     edits: live.edits,
     ended,
+    enter: enterOnPlan,
     failure: shownFailure,
     hint: waits
       ? phase === "landing"
@@ -947,6 +1007,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   return {
     head: { issue: shown.context.issue === "" ? undefined : shown.context.issue, title: asked },
     box: {
+      enter: draft.trim() === "" && phase === "review" ? ENTER_ON_PLAN[planAt] : "to send",
       label: shownPhase === "question" ? "Answer, or say what to change" : "Say what to change",
       onChange: setDraft,
       placeholder: shownPhase === "question" ? ANSWER_OR_SAY : SAY_WHAT_TO_CHANGE,

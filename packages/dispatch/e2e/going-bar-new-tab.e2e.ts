@@ -214,3 +214,57 @@ test("k-new-tab: in the command bar Shift or Alt with Ctrl+Enter on a hit opens 
   expect(opened.length, "k-new-tab: only the plain Ctrl+Enter opened a page").toBe(1);
   expect(page.url(), "k-new-tab: the first page keeps its address").toBe(before);
 });
+
+test("k-new-tab: in the command bar a held Ctrl+Enter on a hit opens one new page, and reports the hit as opened as Enter does", async ({
+  context,
+  page,
+}) => {
+  await createProject({ key: "HELD", name: "Held" });
+  const issue = await createIssue({ project: "HELD", title: "Bilge pump" });
+  await page.setViewportSize(WIDE);
+  await page.goto("/projects/HELD");
+  await openBar(page);
+  const reports: unknown[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      request.method() === "POST" &&
+      /^\/api\/v1\/search-records\/[^/]+\/opened-hits$/u.test(path)
+    ) {
+      reports.push(request.postDataJSON());
+    }
+  });
+  const pages: Page[] = [];
+  context.on("page", (opened) => pages.push(opened));
+
+  await box(page).fill(issue.key);
+  const hit = bar(page).locator(`[id="search-option-issue-${issue.key}"]`);
+  await expect(hit, "k-new-tab: the bar lists the issue").toBeVisible();
+  await highlight(page, hit, "k-new-tab: the issue's hit is highlighted");
+  await page.keyboard.down("Control");
+  for (let press = 0; press < 4; press += 1) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await page.keyboard.up("Control");
+  await expect
+    .poll(() => pages.length, { message: "k-new-tab: the pages a held Ctrl+Enter opened" })
+    .toBe(1);
+  await expect
+    .poll(() => reports.length, {
+      message: "k-new-tab: the reports of the hit opened in a new page",
+    })
+    .toBe(1);
+  await page.waitForTimeout(1_000);
+  expect(pages, "k-new-tab: the pages a held Ctrl+Enter opened, a second later").toHaveLength(1);
+  for (const opened of pages) await opened.close();
+
+  await box(page).press("Enter");
+  await expect(page, "k-new-tab: the page Enter opened").toHaveURL(
+    new RegExp(`/issues/${issue.key}$`, "u")
+  );
+  await expect
+    .poll(() => reports.length, { message: "k-new-tab: the reports once Enter opened the hit" })
+    .toBe(2);
+  expect(reports[0], "k-new-tab: the new page's report is the report Enter sends").toEqual(
+    reports[1]
+  );
+});
