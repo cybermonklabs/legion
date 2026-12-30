@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch issue-records` hides more of a private project that it does not read, also in the records of a private project that `--project` names. An event of every type loses its references to that project's items, a stopped issue's event loses the issue there that stopped it, and a check's state loses the results that were recorded there or are deleted. The `title` of a delivery is empty, and its error reads `the delivery failed`. An agent of that project reads as `dispatch` where it is the actor of an event, the author or the step's session of a hand-off, or the session or the role of a step. Inside an event's payload it reads as `dispatch` too, but a list of authors loses it, and a `session` that repeats the id of the agent beside it becomes empty.
+
+  For every caller, an event no longer carries the members that Dispatch stores for its servers alone: `result_sources`, `event_projects`, `references_changed_truncated_projects` and the `project` of each `references_changed` entry.
+time: 2026-12-30T08:30:00Z
+custom:
+  Issue: INFRA-10019
