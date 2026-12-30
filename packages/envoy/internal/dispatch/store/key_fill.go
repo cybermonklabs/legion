@@ -75,6 +75,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 		if receipt, written := errorReceipts[name]; written {
 			fills = append(fills, receipt.authorsIn(name))
 		}
+		if name == "definitions" {
+			fills = append(fills, keyFill{table: name, progress: "definitions_answer_author", statement: projectsOfAnswers})
+		}
 		fill := keyFill{table: name, rowLimit: table.FillRowLimit, unsourced: l.unsourcedRow(name)}
 		if len(table.CustomKeyColumns) != 0 {
 			fill.statement = `with changed as (
@@ -238,6 +241,25 @@ const sessionTitleWritersOfEvents = `
 	select count(*), count(*), 0 from changed
 `
 
+// projectsOfAnswers gives a definition whose keys are whole the project of the agent that answered it. The step of
+// definitions passes over such a row, which lacks that project where the answer came before the agent's use was recorded.
+const projectsOfAnswers = `
+	with owed as materialized (
+		select definition.ctid as row_place, held.project_key as project
+		from public.definitions definition
+		join public.agent_sessions held on held.id = definition.writer and held.placed_by_broker
+		where definition.ctid >= $1::tid and definition.ctid < $2::tid
+			and definition.agent_answer is not null and definition.copied_project_keys is not null
+			and held.project_key is not null and not definition.copied_project_keys @> array[held.project_key]
+	), changed as (
+		update public.definitions definition set copied_project_keys = definition.copied_project_keys || owed.project
+		from owed
+		where definition.ctid = owed.row_place
+		returning 1
+	)
+	select (select count(*) from owed), (select count(*) from changed), 0
+`
+
 type errorReceipt struct{ event, post string }
 
 var errorReceipts = map[string]errorReceipt{
@@ -351,6 +373,25 @@ func RowSecurityOwedTables() []string {
 	}
 	slices.Sort(tables)
 	return tables
+}
+
+// KeyFillStepsToBeginAgain names the steps of the key fill that begin again once a server has run that records no session's
+// use: they add an agent's project to its words in somebody else's item.
+func KeyFillStepsToBeginAgain() []string {
+	return []string{
+		"agent_sessions", "agent_sessions_projects", "agent_sessions_keys", "session_titles_writer",
+		"comment_deliveries_error_author", "comment_deliveries_error_receipts",
+		"message_deliveries_error_author", "message_deliveries_error_receipts",
+		"definitions_answer_author",
+	}
+}
+
+// KeyFillStepsEnded says whether every step of the key fill that this release knows has its done_at.
+func (s *Store) KeyFillStepsEnded(ctx context.Context) (ended bool, err error) {
+	if err := s.Pool.QueryRow(ctx, `select not exists (select `+fromKeyFillStepsLeft+`)`, keyFillSteps()).Scan(&ended); err != nil {
+		return false, fmt.Errorf("read whether the key fill's steps have ended: %w", progressRowGone(ErrKeyFillsGone, err))
+	}
+	return ended, nil
 }
 
 // KeyFillsDone says whether every key fill has its done_at, a step that only another release knows included, the fill is not paused,
@@ -479,7 +520,7 @@ func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecur
 		}
 		failed = append(failed, fmt.Errorf("fill the keys of %s: %w", fill.table, err))
 		reason := fill.faulted(err)
-		if errors.Is(err, ErrKeyFillStrayed) {
+		if errors.Is(err, ErrKeyFillStrayed) || errors.Is(err, ErrKeyFillOlderServer) {
 			reason = err.Error()
 		}
 		if reason != "" {
@@ -693,6 +734,9 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 		}
 		if marked && finished {
 			return true, nil
+		}
+		if err := s.everyServerRecordsSessions(ctx); err != nil {
+			return false, err
 		}
 		if !marked {
 			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) select mark, now() from unnest($1::text[]) mark
