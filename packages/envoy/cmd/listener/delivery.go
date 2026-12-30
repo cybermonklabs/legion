@@ -45,7 +45,7 @@ var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild"
 const (
 	exceptionPublishFailedLine = "listener exception publish failed"
 	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
-	forgedTopicRefusedLine     = "listener refused a forged message: its topic or role mark names what the subject it is stored on does not"
+	forgedTopicRefusedLine     = "listener refused a forged message: its topic or role mark names what the subject it is stored on does not, or cannot be read, or its envelope holds a doubled field"
 )
 
 const exceptionTries = 3
@@ -690,7 +690,7 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 		message.finalize(false)
 		return
 	}
-	if lane := message.frame.Lane(); message.frame.Subject() == contracts.RoleTopicPrefix+lane {
+	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}
 	if forward, ok := resolveRoleForward(cfg, item, message.frame); ok {
