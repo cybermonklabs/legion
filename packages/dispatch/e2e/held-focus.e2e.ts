@@ -779,6 +779,14 @@ for (const scope of [
   });
 }
 
+test.beforeEach(async ({ page }, info) => {
+  if (!info.title.startsWith("New token")) return;
+  await page.route("**/api/v2/me", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    await route.continue();
+  });
+});
+
 const mints = /\/api\/v1\/me\/agent-tokens$/;
 
 async function openNewToken(page: Page): Promise<Locator> {

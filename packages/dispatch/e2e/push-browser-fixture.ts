@@ -126,6 +126,7 @@ interface Shown {
 function notifications(worker: Worker): Promise<Shown[]> {
   return worker.evaluate(async () => {
     const scope = self as unknown as { registration: ServiceWorkerRegistration };
+    for (let read = 0; read < 60; read += 1) await scope.registration.getNotifications();
     return (await scope.registration.getNotifications()).map((row) => ({
       actions: Reflect.get(row, "actions"),
       body: row.body,
