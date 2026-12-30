@@ -63,11 +63,11 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	}
 	defer pool.Close()
 	databases := replayDatabases{store: pool}
-	if harnessDSN := os.Getenv(replayHarnessDSN); harnessDSN != "" {
-		harness, err := pg.Open(ctx, harnessDSN)
-		if err != nil {
-			return fmt.Errorf("open the harness database for rollback replay: %w", err)
-		}
+	harness, err := openReplayHarness(ctx)
+	if err != nil {
+		return err
+	}
+	if harness != nil {
 		defer harness.Close()
 		databases.harness = harness
 	}
@@ -85,6 +85,20 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	}
 	fmt.Fprintf(out, "%s%d\n", replayMarker, applied)
 	return nil
+}
+
+// openReplayHarness opens the harness database the replay names in LEGION_ROLLBACK_HARNESS_DSN,
+// nil when it names none.
+func openReplayHarness(ctx context.Context) (*pg.Pool, error) {
+	dsn := os.Getenv(replayHarnessDSN)
+	if dsn == "" {
+		return nil, nil
+	}
+	harness, err := pg.Open(ctx, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open the harness database for rollback replay: %w", err)
+	}
+	return harness, nil
 }
 
 // replayCandidate judges the candidate's catalog checks against the previous schema, applies the
@@ -200,10 +214,12 @@ func checkReplayCatalog(ctx context.Context, out io.Writer, databases replayData
 	return err
 }
 
-// exemptMigrations lists the embedded migrations of the previous release that the replay leaves
-// out: each that its database's schema_version records as applied, with the same checksum where
-// that table keeps one. The store's is read in tx; harness is what the harness database records,
-// nil when the replay has none, which leaves none of its migrations out.
+// exemptMigrations lists the embedded migration files of the previous release that the replay
+// leaves out: each that its database's schema_version records as applied, with the same checksum
+// where that table keeps one. Without a checksum, a version two files of one database share
+// leaves neither out, since the record cannot say which one ran. The store's is read in tx;
+// harness is what the harness database records, nil when the replay has none, which leaves none
+// of its migrations out.
 func exemptMigrations(ctx context.Context, store pg.Tx, harness *recordedVersions, embedded []embeddedMigration) (map[migrationFile]bool, error) {
 	recorded := map[string]recordedVersions{}
 	if harness != nil {
@@ -216,11 +232,22 @@ func exemptMigrations(ctx context.Context, store pg.Tx, harness *recordedVersion
 		}
 		recorded[storeDatabase] = versions
 	}
+	type version struct {
+		database string
+		number   int64
+	}
+	files := map[version]int{}
+	for _, migration := range embedded {
+		files[version{migration.Database, migration.Version}]++
+	}
 	exempt := map[migrationFile]bool{}
 	for _, migration := range embedded {
 		versions := recorded[migration.Database]
 		sum, found := versions.sums[migration.Version]
-		if found && (!versions.checksum || sum == migration.SHA256) {
+		if !found {
+			continue
+		}
+		if versions.checksum && sum == migration.SHA256 || !versions.checksum && files[version{migration.Database, migration.Version}] == 1 {
 			exempt[migration.migrationFile] = true
 		}
 	}
@@ -234,13 +261,20 @@ type recordedVersions struct {
 	sums     map[int64]string
 }
 
+// readRecordedVersions reads the schema_version an unqualified name reaches. It reads one only
+// when that is a table, as the previous release's sessionlog requires in pg_tables: a view or
+// another relation of the name records nothing.
 func readRecordedVersions(ctx context.Context, tx pg.Tx) (recordedVersions, error) {
 	var table int64
 	var checksum, text bool
 	err := tx.QueryRow(ctx, pg.Read(`
 		select coalesce(t.oid::oid::bigint, 0),
 		       coalesce(bool_or(a.attname = 'checksum'), false), coalesce(bool_or(a.attname = 'sql'), false)
-		from (select pg_catalog.to_regclass('schema_version') as oid) t
+		from (
+			select c.oid
+			from (select pg_catalog.to_regclass('schema_version') as oid) r
+			left join pg_catalog.pg_class c on c.oid = r.oid and c.relkind in ('r', 'p')
+		) t
 		left join pg_catalog.pg_attribute a on a.attrelid = t.oid and a.attnum > 0 and not a.attisdropped
 		group by t.oid
 	`)).Scan(&table, &checksum, &text)
@@ -647,16 +681,11 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 		return err
 	}
 	tree := filepath.Join(previousTree, daemon)
-	harnessDSN := ""
-	if harness := catalog.migrationsOf(harnessDatabase); len(harness) > 0 {
-		dsn, drop, err := buildHarnessDatabase(context.Background(), os.Getenv("LEGION_TEST_PG_DSN"), harness)
-		if err != nil {
-			return fmt.Errorf("build the harness database from the previous release's sessionlog migrations for rollback replay: %w", err)
-		}
-		defer drop()
-		harnessDSN = dsn
-		fmt.Fprintf(out, "The replay built the harness database from the previous release's %d sessionlog migrations\n", len(harness))
+	harnessDSN, drop, err := replayHarness(out, catalog)
+	if err != nil {
+		return err
 	}
+	defer drop()
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
 	baseline, baselineErr := runReplayTests(out, tree, overlay, binary, "", "", pending)
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
@@ -664,12 +693,34 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
 
+// replayHarness builds the harness database on LEGION_TEST_PG_DSN's server when the previous
+// release embeds sessionlog migrations. It returns the database's DSN, empty when the release has
+// none, and a function that drops it.
+func replayHarness(out io.Writer, catalog replayCatalog) (string, func(), error) {
+	harness := catalog.migrationsOf(harnessDatabase)
+	if len(harness) == 0 {
+		return "", func() {}, nil
+	}
+	dsn, drop, err := buildHarnessDatabase(context.Background(), os.Getenv("LEGION_TEST_PG_DSN"), harness)
+	if err != nil {
+		return "", nil, fmt.Errorf("build the harness database from the previous release's sessionlog migrations for rollback replay: %w", err)
+	}
+	fmt.Fprintf(out, "The replay built the harness database from the previous release's %d sessionlog migrations\n", len(harness))
+	return dsn, drop, nil
+}
+
+// replayTestEnv is what the previous release's tests add to their environment for the applier:
+// this binary, the candidate migrations, how many it must apply, and the harness database.
+func replayTestEnv(binary, migrationsDir, harnessDSN string, pending int) []string {
+	return []string{"LEGION_ROLLBACK_APPLIER=" + binary, "LEGION_ROLLBACK_MIGRATIONS=" + migrationsDir,
+		"LEGION_ROLLBACK_EXPECTED=" + strconv.Itoa(pending), replayHarnessDSN + "=" + harnessDSN}
+}
+
 func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir, harnessDSN string, pending int) (replaySuite, error) {
 	// These two tests compare the original release's exact catalog, even when later migrations exist.
 	cmd := exec.Command("go", "test", "-json", "-timeout=30m", "-count=1", "-skip", replayTestSkip, "-overlay", overlay, "./internal/store", "./internal/record")
 	cmd.Dir = tree
-	cmd.Env = append(os.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
-		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayHarnessDSN+"="+harnessDSN)
+	cmd.Env = append(os.Environ(), replayTestEnv(binary, migrationsDir, harnessDSN, pending)...)
 	cmd.Stderr = out
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

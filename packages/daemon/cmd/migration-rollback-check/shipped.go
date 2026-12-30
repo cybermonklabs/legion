@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The databases whose schema_version records the previous release's embedded migrations: the
@@ -33,10 +35,12 @@ var migrationPackages = []struct{ files, database string }{
 }
 
 // migrationFile names an embedded migration of the previous release: the database whose
-// schema_version records it, and its version. Both are empty for SQL that is not a migration.
+// schema_version records it, its version, and its path, since two files can share a version. All
+// are empty for SQL that is not a migration.
 type migrationFile struct {
 	Database string `json:",omitempty"`
 	Version  int64  `json:",omitempty"`
+	Path     string `json:",omitempty"`
 }
 
 // embeddedMigration is an embedded migration of the previous release, with the SHA-256 of its
@@ -44,7 +48,6 @@ type migrationFile struct {
 // the replay applies to build the harness database.
 type embeddedMigration struct {
 	migrationFile
-	Path   string
 	SHA256 string
 	SQL    string `json:"-"`
 }
@@ -62,11 +65,12 @@ type shippedSummary struct {
 
 // shippedCode is the part of the previous release's source that its programs build: the non-test
 // Go files of each package that a package main of the module imports, directly or through other
-// packages of the module, and the files those packages embed. It reads each file whatever its
-// build constraints say.
+// packages of the module or of a module its go.mod maps to a local directory, and the files those
+// packages embed. It reads each file whatever its build constraints say.
 type shippedCode struct {
 	files    map[string]string
 	embedded []embeddedFile
+	modules  goModules
 	summary  shippedSummary
 }
 
@@ -78,7 +82,9 @@ type embeddedFile struct {
 
 var goModule = regexp.MustCompile(`(?m)^module\s+"?([^"\s]+)"?`)
 
-var goEmbed = regexp.MustCompile(`(?m)^//go:embed\s+(.+)$`)
+// goEmbed matches a //go:embed directive as go/build finds one: at the start of a line, after
+// spaces or tabs, as in a var block.
+var goEmbed = regexp.MustCompile(`(?m)^[ \t]*//go:embed[ \t]+(.+)$`)
 
 type goPackage struct {
 	dir     string
@@ -88,31 +94,143 @@ type goPackage struct {
 	embeds  []string
 }
 
-// shippedSources finds the previous release's shipped code in its daemon source: the files of each
-// package its package main packages reach through imports of the module named in its go.mod.
-func shippedSources(sources map[string]string) (shippedCode, error) {
-	root, module := "", ""
+// goModules are the modules of the previous release's source: the one its outermost go.mod names,
+// in root, and each its go.mod maps to a local directory with a replace directive. Dirs has the
+// directory of each, by its module path.
+type goModules struct {
+	root, path string
+	dirs       map[string]string
+}
+
+// readGoModules reads the modules of the source. The main module is the one whose directory, or a
+// directory its go.mod maps a module to, holds every other go.mod that names a module: a module
+// beside it, as packages/envoy is beside packages/daemon, is in the source only because the main
+// module's go.mod maps it.
+func readGoModules(sources map[string]string) (goModules, bool) {
+	named := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
 		if path.Base(name) != "go.mod" {
 			continue
 		}
-		found := goModule.FindStringSubmatch(sources[name])
-		if found == nil {
+		if found := goModule.FindStringSubmatch(sources[name]); found != nil {
+			named[path.Dir(name)] = found[1]
+		}
+	}
+	for _, root := range slices.Sorted(maps.Keys(named)) {
+		modules := goModules{root: root, path: named[root], dirs: map[string]string{named[root]: root}}
+		for _, replace := range localReplaces(sources[path.Join(root, "go.mod")]) {
+			dir := replace[1]
+			if !strings.HasPrefix(dir, "/") {
+				dir = path.Join(root, dir)
+			}
+			modules.dirs[replace[0]] = dir
+		}
+		holdsAll := true
+		for dir := range named {
+			holdsAll = holdsAll && modules.holds(path.Join(dir, "go.mod"))
+		}
+		if holdsAll {
+			return modules, true
+		}
+	}
+	return goModules{}, false
+}
+
+// localReplaces lists the replace directives of a go.mod that map a module to a local directory,
+// one written as a path that starts with ./, ../ or /, each as the module path and the directory.
+func localReplaces(gomod string) [][2]string {
+	var found [][2]string
+	block := false
+	for line := range strings.SplitSeq(gomod, "\n") {
+		line, _, _ = strings.Cut(line, "//")
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 0:
+			continue
+		case block && fields[0] == ")":
+			block = false
+			continue
+		case !block && len(fields) == 2 && fields[0] == "replace" && fields[1] == "(":
+			block = true
+			continue
+		case !block && fields[0] == "replace":
+			fields = fields[1:]
+		case !block:
 			continue
 		}
-		if dir := path.Dir(name); module == "" || len(dir) < len(root) {
-			root, module = dir, found[1]
+		arrow := slices.Index(fields, "=>")
+		if arrow < 1 || len(fields) != arrow+2 {
+			continue
+		}
+		module, dir := unquoteModulePath(fields[0]), unquoteModulePath(fields[arrow+1])
+		if dir == "." || dir == ".." || strings.HasPrefix(dir, "./") || strings.HasPrefix(dir, "../") || strings.HasPrefix(dir, "/") {
+			found = append(found, [2]string{module, dir})
 		}
 	}
-	if module == "" {
+	return found
+}
+
+func unquoteModulePath(field string) string {
+	if unquoted, err := strconv.Unquote(field); err == nil {
+		return unquoted
+	}
+	return field
+}
+
+// dirOf is the directory of the package an import path names, when a module of the source holds
+// it: the module with the longest path the import path is in.
+func (modules goModules) dirOf(importPath string) (string, bool) {
+	best, found := "", false
+	for module := range modules.dirs {
+		if (importPath == module || strings.HasPrefix(importPath, module+"/")) && (!found || len(module) > len(best)) {
+			best, found = module, true
+		}
+	}
+	if !found {
+		return "", false
+	}
+	return path.Join(modules.dirs[best], strings.TrimPrefix(strings.TrimPrefix(importPath, best), "/")), true
+}
+
+// holds says whether name is in the directory of one of the modules.
+func (modules goModules) holds(name string) bool {
+	for _, dir := range modules.dirs {
+		if dir == "." || strings.HasPrefix(name, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// shippedSources finds the previous release's shipped code in its daemon source: the files of each
+// package its package main packages reach through imports of the module named in its go.mod, and
+// of each module that go.mod maps to a local directory, which can import the first one's packages.
+func shippedSources(sources map[string]string) (shippedCode, error) {
+	modules, ok := readGoModules(sources)
+	if !ok {
 		return shippedCode{}, errors.New("found no go.mod that names a module in the previous daemon's source, so the check cannot tell which packages it ships")
 	}
-	within := func(name string) bool { return root == "." || strings.HasPrefix(name, root+"/") }
+	// A package main is the main module's when no go.mod below the module's own holds it.
+	var moduleRoots []string
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		if path.Base(name) == "go.mod" {
+			moduleRoots = append(moduleRoots, path.Dir(name))
+		}
+	}
+	mainModule := func(dir string) bool {
+		owner := ""
+		for _, root := range moduleRoots {
+			if (root == "." || dir == root || strings.HasPrefix(dir, root+"/")) && len(root) >= len(owner) {
+				owner = root
+			}
+		}
+		return owner == modules.root
+	}
 	packages := map[string]*goPackage{}
 	byDir := map[string][]*goPackage{}
 	fileset := token.NewFileSet()
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || !within(name) {
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || !modules.holds(name) {
 			continue
 		}
 		file, err := parser.ParseFile(fileset, name, sources[name], parser.ImportsOnly)
@@ -141,7 +259,7 @@ func shippedSources(sources map[string]string) (shippedCode, error) {
 	var queue []*goPackage
 	var summary shippedSummary
 	for _, key := range slices.Sorted(maps.Keys(packages)) {
-		if pkg := packages[key]; pkg.name == "main" {
+		if pkg := packages[key]; pkg.name == "main" && mainModule(pkg.dir) {
 			reached[pkg] = true
 			queue = append(queue, pkg)
 			summary.Mains = append(summary.Mains, pkg.dir)
@@ -154,11 +272,11 @@ func shippedSources(sources map[string]string) (shippedCode, error) {
 		pkg := queue[0]
 		queue = queue[1:]
 		for _, imported := range pkg.imports {
-			rest, inModule := strings.CutPrefix(imported, module)
-			if !inModule || rest != "" && !strings.HasPrefix(rest, "/") {
+			dir, inModule := modules.dirOf(imported)
+			if !inModule {
 				continue
 			}
-			found := byDir[path.Join(root, strings.TrimPrefix(rest, "/"))]
+			found := byDir[dir]
 			if len(found) == 0 && summary.Unknown == "" {
 				summary.Unknown = fmt.Sprintf("%s, which %s imports,", imported, pkg.files[0])
 			}
@@ -175,7 +293,7 @@ func shippedSources(sources map[string]string) (shippedCode, error) {
 			reached[pkg] = true
 		}
 	}
-	code := shippedCode{files: map[string]string{}}
+	code := shippedCode{files: map[string]string{}, modules: modules}
 	seen := map[string]bool{}
 	for _, key := range slices.Sorted(maps.Keys(packages)) {
 		pkg := packages[key]
@@ -192,7 +310,7 @@ func shippedSources(sources map[string]string) (shippedCode, error) {
 					continue
 				}
 				seen[name] = true
-				code.embedded = append(code.embedded, embeddedFile{path: name, text: sources[name], migration: migrationOf(root, name)})
+				code.embedded = append(code.embedded, embeddedFile{path: name, text: sources[name], migration: migrationOf(modules.root, name)})
 			}
 		}
 	}
@@ -202,16 +320,51 @@ func shippedSources(sources map[string]string) (shippedCode, error) {
 	return code, nil
 }
 
-// embedPatterns splits the patterns of a //go:embed directive, each bare or quoted.
+// embedPatterns splits the patterns of a //go:embed directive as go/build does: separated by
+// spaces, each bare or a Go string in double quotes or backquotes, which can hold spaces. A
+// directive go/build cannot read gives none, since no build embeds it.
 func embedPatterns(text string) []string {
 	var patterns []string
-	for _, field := range strings.Fields(text) {
-		if unquoted, err := strconv.Unquote(field); err == nil {
-			field = unquoted
+	for {
+		text = strings.TrimLeftFunc(text, unicode.IsSpace)
+		if text == "" {
+			return patterns
 		}
-		patterns = append(patterns, field)
+		var pattern string
+		switch text[0] {
+		case '`':
+			end := strings.IndexByte(text[1:], '`')
+			if end < 0 {
+				return nil
+			}
+			pattern, text = text[1:1+end], text[2+end:]
+		case '"':
+			end := 1
+			for ; end < len(text) && text[end] != '"'; end++ {
+				if text[end] == '\\' {
+					end++
+				}
+			}
+			if end >= len(text) {
+				return nil
+			}
+			unquoted, err := strconv.Unquote(text[:end+1])
+			if err != nil {
+				return nil
+			}
+			pattern, text = unquoted, text[end+1:]
+		default:
+			end := strings.IndexFunc(text, unicode.IsSpace)
+			if end < 0 {
+				end = len(text)
+			}
+			pattern, text = text[:end], text[end:]
+		}
+		if next, _ := utf8.DecodeRuneInString(text); text != "" && !unicode.IsSpace(next) {
+			return nil
+		}
+		patterns = append(patterns, pattern)
 	}
-	return patterns
 }
 
 // embeddedBy lists the files a //go:embed pattern of the package in dir embeds: those it matches,
@@ -263,7 +416,7 @@ func migrationOf(root, name string) migrationFile {
 		if !found || err != nil || version <= 0 {
 			return migrationFile{}
 		}
-		return migrationFile{Database: migrations.database, Version: version}
+		return migrationFile{Database: migrations.database, Version: version, Path: name}
 	}
 	return migrationFile{}
 }
@@ -271,7 +424,7 @@ func migrationOf(root, name string) migrationFile {
 // use reads what the shipped code's Go SQL and embedded files write and which tables they name.
 func (code shippedCode) use() (sqlUse, error) {
 	reader := newSQLReader(false)
-	if err := previousSQL(code.files, reader.read); err != nil {
+	if err := previousSQL(code.files, code.modules, reader.read, reader.unknown); err != nil {
 		return sqlUse{}, err
 	}
 	for _, file := range code.embedded {
@@ -292,7 +445,7 @@ func (code shippedCode) migrations() []embeddedMigration {
 			continue
 		}
 		sum := sha256.Sum256([]byte(file.text))
-		migrations = append(migrations, embeddedMigration{migrationFile: file.migration, Path: file.path, SHA256: hex.EncodeToString(sum[:]), SQL: file.text})
+		migrations = append(migrations, embeddedMigration{migrationFile: file.migration, SHA256: hex.EncodeToString(sum[:]), SQL: file.text})
 	}
 	return migrations
 }

@@ -340,8 +340,8 @@ func readPreviousRelease(ctx context.Context, tx pg.Tx, catalog replayCatalog) (
 	return release, nil
 }
 
-// sqlFunction reads a SQL function: the statements of a BEGIN ATOMIC body, and those of each
-// string body.
+// sqlFunction reads a SQL function: the statements of its BEGIN ATOMIC body or its string body,
+// which statement reads.
 func (reader *sqlReader) sqlFunction(definition, at string) {
 	parsed, err := pgquery.Parse(definition)
 	if err != nil {
@@ -355,21 +355,6 @@ func (reader *sqlReader) sqlFunction(definition, at string) {
 			continue
 		}
 		reader.statement(create.ProtoReflect(), at)
-		for _, option := range create.GetOptions() {
-			if option.GetDefElem().GetDefname() != "as" {
-				continue
-			}
-			for _, item := range option.GetDefElem().GetArg().GetList().GetItems() {
-				body, err := pgquery.Parse(item.GetString_().GetSval())
-				if err != nil {
-					reader.unknown("a SQL function body the check cannot parse", at)
-					continue
-				}
-				for _, inner := range body.GetStmts() {
-					reader.statement(inner.GetStmt().ProtoReflect(), at)
-				}
-			}
-		}
 	}
 }
 

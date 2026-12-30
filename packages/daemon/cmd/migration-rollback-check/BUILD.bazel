@@ -22,6 +22,7 @@ go_library(
         "//packages/daemon/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_native",
+        "@com_github_pganalyze_pg_query_go_v6//parser",
         "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )
