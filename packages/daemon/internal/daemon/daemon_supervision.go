@@ -113,16 +113,6 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
 }
 
-// agentRunsOf holds the runs the launcher speaks to, including living runs whose role left the setting.
-// It is made before the runtime, so that no launcher can connect before the daemon can answer it.
-func agentRunsOf(cfg config.Config, log *slog.Logger) *taskway.Registry {
-	if len(cfg.ACPRoles) == 0 {
-		return nil
-	}
-	log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
-	return taskway.NewRegistry()
-}
-
 func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, log *slog.Logger) error {
 	p.agentRegistry, p.agentRuns, p.agentProgramRole = nil, nil, nil
 	claims, err := st.LiveClaims(ctx, p.project)

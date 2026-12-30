@@ -48,7 +48,11 @@ func TestTheSettingOfAgentRolesRefusesARuntimeThatRunsNoAgentProgram(t *testing.
 			t.Parallel()
 			cfg := config.Config{ACPRoles: tc.roles}
 			cfg.Runtime.Name = "tmux"
-			runs, err := agentRunsOf(cfg, quietLogger()), checkAgentLauncher(cfg, tc.runtime)
+			p := plan{project: "legion"}
+			if err := prepareAgentRuns(t.Context(), cfg, &p, taskCustodyTestStore(t), quietLogger()); err != nil {
+				t.Fatal(err)
+			}
+			err := checkAgentLauncher(cfg, tc.runtime)
 			switch {
 			case tc.refuses != "":
 				if err == nil || !strings.Contains(err.Error(), tc.refuses) {
@@ -56,8 +60,8 @@ func TestTheSettingOfAgentRolesRefusesARuntimeThatRunsNoAgentProgram(t *testing.
 				}
 			case err != nil:
 				t.Fatalf("checkAgentLauncher = %v, want no refusal", err)
-			case tc.holds != (runs != nil):
-				t.Fatalf("agentRunsOf held %v, want a registry %v", runs, tc.holds)
+			case tc.holds != (p.agentRegistry != nil):
+				t.Fatalf("prepared registry %v, want a registry %v", p.agentRegistry, tc.holds)
 			}
 		})
 	}
