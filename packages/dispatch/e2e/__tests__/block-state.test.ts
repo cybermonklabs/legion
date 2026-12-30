@@ -315,6 +315,11 @@ test("an array with a property beside its elements, or another shape JSON drops 
   for (const [params, fault] of [
     [{ kinds: Kinds.from(["a"]) }, "params.kinds is a Kinds"],
     [{ kinds: Object.assign(["a"], { [Symbol("scope")]: 1 }) }, "params.kinds has a symbol key"],
+    // 4294967295 is no array index (the last is 4294967294), so it is a property JSON drops.
+    [
+      { kinds: Object.assign(["a"], { "4294967295": "one" }) },
+      'params.kinds has the property "4294967295" beside its elements',
+    ],
     [
       Object.defineProperty({ size: 1 }, "scope", { value: "one" }),
       "params.scope is not enumerable",

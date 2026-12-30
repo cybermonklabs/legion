@@ -1162,10 +1162,12 @@ function notPlainJson(
   try {
     // JSON writes an array's elements alone and an object's enumerable string keys alone, and it
     // calls a getter each time it writes: any other own property would give two values one text.
+    // An element's key is a canonical index below the length; a key such as "4294967295" reads as
+    // a number but is no index, so it is a property beside the elements.
     for (const key of Reflect.ownKeys(value)) {
       if (typeof key === "symbol") return `${path} has a symbol key`;
       if (array && key === "length") continue;
-      if (array && !/^(?:0|[1-9][0-9]*)$/u.test(key)) {
+      if (array && !(/^(?:0|[1-9][0-9]*)$/u.test(key) && Number(key) < value.length)) {
         return `${path} has the property ${JSON.stringify(key)} beside its elements`;
       }
       const at = array ? `${path}[${key}]` : `${path}.${key}`;
