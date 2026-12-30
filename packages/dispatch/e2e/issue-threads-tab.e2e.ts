@@ -1854,7 +1854,7 @@ async function actsAndWords(
 }
 
 // SLOW(>=2s): six items of one issue opened at two widths, each held until a second passes with nothing redrawn.
-test("Pin, Resolve and New thread each stand once on the screen in the Threads tab, on one line that neither the read of the item nor a press of them moves, at 1440 and 390 px", async ({
+test("Pin, Resolve and New thread each stand once on the screen in the Threads tab, on one line that neither the read of the item nor a press of them moves, at 1440 and 390 px, where a question's Pin is in its More menu", async ({
   browser,
 }, testInfo) => {
   const seeded = await seedHandoffs();
@@ -1908,17 +1908,25 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
       await page.setViewportSize({ height, width });
       for (const item of items) {
         const at = `${item.name} at ${width} px`;
+        const inMenu = width === 390 && item.name === "ask";
+        const pin = (name: "Pin" | "Unpin") =>
+          pane(page).getByRole(inMenu ? "menuitem" : "button", { exact: true, name });
+        const openMenu = async () => {
+          if (inMenu) await pane(page).locator("[data-ask-more]").click();
+        };
         await page.goto(`${threadsAt(item.key, item.record)}&section=all`);
-        await expect(pane(page).getByRole("button", { exact: true, name: "Pin" })).toBeVisible();
+        await expect(inMenu ? pane(page).locator("[data-ask-more]") : pin("Pin")).toBeVisible();
         const drawn = await settledParts(page, at);
         await picture(page, testInfo, `threads-acts-${item.name}-${width}.png`);
         expectOnePlaceEach(drawn, at);
-        for (const act of item.acts) {
+        for (const act of inMenu ? [] : item.acts) {
           await expectOnScreenOnce(
             panel.getByRole("button", { exact: true, name: act }),
             `${act} of the ${at}`
           );
         }
+        if (inMenu)
+          await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toHaveCount(0);
         if (width === 1440) {
           await expectOnScreenOnce(
             panel.getByRole("button", { exact: true, name: "New thread" }),
@@ -1926,9 +1934,13 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
           );
         }
         const still = await actsAndWords(page);
-        await pane(page).getByRole("button", { exact: true, name: "Pin" }).click();
-        await expect(pane(page).getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
+        await openMenu();
+        await expectOnScreenOnce(pin("Pin"), `Pin of the ${at}`);
+        await pin("Pin").click();
+        await expect(pin("Pin")).toBeHidden();
         expect(await actsAndWords(page), `the ${at}, pinned`).toEqual(still);
+        await openMenu();
+        await expect(pin("Unpin")).toBeVisible();
         if (item.acts.includes("Resolve")) {
           await pane(page).getByRole("button", { exact: true, name: "Resolve" }).click();
           await expect(
@@ -1940,8 +1952,9 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
             pane(page).getByRole("button", { exact: true, name: "Resolve" })
           ).toBeVisible();
         }
-        await pane(page).getByRole("button", { exact: true, name: "Unpin" }).click();
-        await expect(pane(page).getByRole("button", { exact: true, name: "Pin" })).toBeVisible();
+        await pin("Unpin").click();
+        await openMenu();
+        await expect(pin("Pin")).toBeVisible();
       }
       await page.goto(threadsAt(seeded.key));
       await expect(list(page)).toBeVisible();

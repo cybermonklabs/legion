@@ -76,6 +76,7 @@ export function PinButton({
               quiet ? "" : "md:min-h-8 md:min-w-8"
             } ${look} ${className ?? ""}`
       }
+      data-card-pin={inCard ? "" : undefined}
       {...heldPress(busy !== undefined, onClick)}
       title={tooltips ? (busy ?? title ?? label) : undefined}
       type="button"

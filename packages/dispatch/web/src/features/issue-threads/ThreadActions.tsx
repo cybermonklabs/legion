@@ -54,13 +54,29 @@ export function ConversationPin({
   id,
   issueKey,
   kind,
+  onMenuPress,
 }: {
   readonly id: string;
   readonly issueKey: string;
   readonly kind: ConversationPinKind;
+  readonly onMenuPress?: (() => void) | undefined;
 }): ReactNode {
   const [pinned, toggle] = usePin(issueKey, conversationItemId(kind, id));
-  return <CardPin onPin={toggle} pinned={pinned} />;
+  if (onMenuPress === undefined) return <CardPin onPin={toggle} pinned={pinned} />;
+  return (
+    // biome-ignore lint/plugin/native-control: a row of the card head's More menu, drawn as its other rows are; the design MenuItem stands only in the design Menu
+    <button
+      className="rounded-md px-2 py-1 text-left hover:underline"
+      onClick={() => {
+        toggle();
+        onMenuPress();
+      }}
+      role="menuitem"
+      type="button"
+    >
+      {pinned ? "Unpin" : "Pin"}
+    </button>
+  );
 }
 
 function RefusedAct({
