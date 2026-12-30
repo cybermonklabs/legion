@@ -1470,8 +1470,18 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		"actor": daemon,
 	})
 	file := []byte("the bytes a deposed daemon uploads\n")
-	var message, mention, ask, root, closeWait string
+	var message, mention, direct, ask, root, closeWait string
 	daemonTarget := "session:" + fenceTestDaemon
+	sentToDaemon := func(t *testing.T, post string) {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, "the post's mention of the daemon's session and its attempt", `
+			with mention as (
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, $2, 'steer', $3)
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, $2, 1, 'steer', $3, 'pending')`, post, daemonTarget, fenceTestDaemon)
+	}
 	outagePath := "/api/v2/projects/" + fenceTestProject + "/legion-outages"
 	outageJoin := func(item, effect int) map[string]any {
 		return map[string]any{
@@ -1538,28 +1548,27 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nWritten by a deposed daemon.\n", "actor": daemon})},
 		{route: "POST /api/v1/messages/{id}/reply", before: func(t *testing.T) {
 			message = apitest.CreateIssueMessage(t, rig.Handler, issue.Key, map[string]any{"body": "A question for the daemon's session."}, apitest.BrokerTestPerson).ID
-			apitest.SeedExec(t, rig.Database, "the message's target, the daemon's session, and its attempt", `
-				with mention as (
-					insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-					values ($1, $2, 'steer', $3)
-				)
-				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-				values ($1, $2, 1, 'steer', $3, 'pending')`, message, daemonTarget, fenceTestDaemon)
+			sentToDaemon(t, message)
 		}, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v1/messages/"+message+"/reply", 2,
 				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
 		{route: "POST /api/v1/comments/{id}/reply", before: func(t *testing.T) {
 			mention = apitest.CreateThreadComment(t, rig.Handler, issue.Key, map[string]any{"body": "A mention of the daemon's session."}, apitest.BrokerTestPerson).ID
-			apitest.SeedExec(t, rig.Database, "the comment's mention of the daemon's session and its attempt", `
-				with mention as (
-					insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-					values ($1, $2, 'steer', $3)
-				)
-				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-				values ($1, $2, 1, 'steer', $3, 'pending')`, mention, daemonTarget, fenceTestDaemon)
+			sentToDaemon(t, mention)
 		}, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v1/comments/"+mention+"/reply", 2,
+				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
+		}},
+		{route: "POST /api/v2/comments/{id}/direct-replies", before: func(t *testing.T) {
+			direct = uuid.NewString()
+			apitest.SeedExec(t, rig.Database, "a direct post to the daemon's session", `
+				insert into comments (id, direct_session_id, author, body)
+				values ($1::uuid, $2, jsonb_build_object('kind', 'user', 'id', $3::text), 'A question in the conversation.')`,
+				direct, fenceTestDaemon, apitest.BrokerTestPerson)
+			sentToDaemon(t, direct)
+		}, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+direct+"/direct-replies", 2,
 				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
 		{route: "POST /api/v1/issues/{key}/comments", before: func(t *testing.T) {
