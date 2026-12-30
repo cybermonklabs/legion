@@ -91,7 +91,7 @@ var (
 )
 
 var (
-	askCountsStage       = readStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
+	askCountsStage       = readStage{"store.KeepAndSetStatementTimeout", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
 	askDetailsStage      = slices.Concat(readStage{"openedEventIDsStatement"}, askCountsStage)
 	askListDetailsStage  = slices.Concat(askDetailsStage, readStage{"inboxsql.AskRewrites"})
 	singleAskThreadStage = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "inboxsql.AskReaches"}
@@ -636,7 +636,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 	for i, stage := range r.stages {
 		for _, statement := range stage {
 			switch statement {
-			case "store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts",
+			case "store.KeepAndSetStatementTimeout", "refs.QueueAskBacklinkCounts",
 				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "inboxsql.AskRewrites", "localSettingSQL":
 				continue
 			case "askEditsAndRewriteStatement":
@@ -947,16 +947,14 @@ func requireInboxDeliveryIDs(t *testing.T, trips []storetest.RoundTrip, names ma
 	}
 }
 
-var statementTimeoutConfigPrefix = strings.TrimSuffix(store.StatementTimeoutConfig(time.Millisecond), "1', true)")
+var keepAndSetPrefix = strings.TrimSuffix(store.KeepAndSetStatementTimeout(time.Millisecond), "1' end, true)")
 
 func statementBoundName(sql string) string {
 	switch {
-	case sql == store.SaveStatementTimeout:
-		return "store.SaveStatementTimeout"
+	case strings.HasPrefix(sql, keepAndSetPrefix):
+		return "store.KeepAndSetStatementTimeout"
 	case sql == store.RestoreStatementTimeout:
 		return "store.RestoreStatementTimeout"
-	case strings.HasPrefix(sql, statementTimeoutConfigPrefix):
-		return "store.StatementTimeoutConfig"
 	}
 	return ""
 }
