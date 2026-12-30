@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -30,24 +29,23 @@ const (
 	refused = "refused"
 	data    = "data"
 	closed  = "close"
-	// left is the reason of an end without a fault. It alone reads as io.EOF.
+	// left is the reason of an end without a fault: Dispatch closed, or the agent did and all that it said
+	// is on its way. It alone reads as io.EOF.
 	left = "closed"
 
 	viewersMost = 64
 	pieceMost   = 32 << 10
 	// pieceCost is what NATS and the reader need for a piece beside its bytes.
 	pieceCost = 512
-	// A side sends only what the other one has room for. All viewers of all agents share Dispatch's one
-	// connection, and NATS cuts a client for which 64 MiB wait. So the viewers of a process share
-	// roomTotal. Each has roomLeast from the start, and between Dispatch and an agent a round trip can
-	// take 50 ms, so few viewers get more.
-	roomTotal = 16 << 20
-	roomMost  = 1 << 20
-	roomLeast = 2 * (pieceMost + pieceCost)
+	// roomEach is what a side may send before the other one took it. All viewers of all agents share
+	// Dispatch's one connection, and NATS cuts a client for which 64 MiB wait: 200 viewers fit. A round
+	// trip between Dispatch and an agent can take 50 ms, so with less room a long answer would be slow.
+	roomEach = 256 << 10
 
 	answerWait = 10 * time.Second
 	aliveEvery = 10 * time.Second
-	// How long the agent has to take what a viewer sent before it left.
+	// How long the agent has to take what a viewer sent before it left, and a viewer to get what the agent
+	// said before the program ends.
 	restWait = 2 * time.Second
 )
 
@@ -57,11 +55,6 @@ var (
 	// ErrRefused: the program is there, but has no connection to the agent.
 	ErrRefused = errors.New("acprelay: the program beside the agent refused")
 )
-
-// viewers is how many ends of connections this process has open.
-var viewers atomic.Int64
-
-func share() int { return max(roomLeast, min(roomMost, roomTotal/int(max(1, viewers.Load())))) }
 
 // Subject is a subject of the relay for one session, or for each with "*". Dispatch sends "open" and
 // "down.*", and the session's own login sends "up.*".
@@ -103,6 +96,7 @@ func under(name, prefix string) bool {
 }
 
 // Serve answers the viewers of one session until ctx ends. Each gets a connection of its own from dial.
+// It returns when each viewer has ended, and so before the caller closes nc.
 func Serve(ctx context.Context, nc *nats.Conn, session string, dial func(context.Context) (io.ReadWriteCloser, error), log *slog.Logger) error {
 	free := make(chan struct{}, viewersMost)
 	in, err := nc.Subscribe(Subject(session, "open"), func(asked *nats.Msg) {
@@ -131,7 +125,11 @@ func Serve(ctx context.Context, nc *nats.Conn, session string, dial func(context
 		return err
 	}
 	<-ctx.Done()
-	return errors.Join(ctx.Err(), in.Unsubscribe())
+	err = errors.Join(ctx.Err(), in.Unsubscribe())
+	for range viewersMost {
+		free <- struct{}{}
+	}
+	return err
 }
 
 func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(context.Context) (io.ReadWriteCloser, error)) error {
@@ -153,11 +151,22 @@ func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(cont
 	}
 	viewer := start(nc, in, up, aliveEvery)
 	opening()
-	defer context.AfterFunc(ctx, func() { _ = viewer.Close() })()
+	said := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(viewer, agent)
+		defer close(said)
+		if _, err := io.Copy(viewer, agent); err != nil {
+			viewer.end("lost", err)
+		}
 		_ = viewer.Close()
 	}()
+	// Often ctx ends because the agent did, and its last words are still on their way.
+	defer context.AfterFunc(ctx, func() {
+		select {
+		case <-said:
+		case <-time.After(restWait):
+			viewer.end("stopped", io.ErrClosedPipe)
+		}
+	})()
 	emptied := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(agent, viewer)
@@ -166,9 +175,13 @@ func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(cont
 		_, _ = io.Copy(io.Discard, viewer)
 	}()
 	<-viewer.done
-	select {
-	case <-emptied:
-	case <-time.After(restWait):
+	rest := time.After(restWait)
+	for _, last := range []chan struct{}{emptied, viewer.told} {
+		select {
+		case <-last:
+		case <-rest:
+			return nil
+		}
 	}
 	return nil
 }
@@ -180,6 +193,7 @@ type conn struct {
 	in   *nats.Subscription
 	to   string
 	done chan struct{}
+	told chan struct{} // the other side was told of the end
 
 	// patience is how long the other side may be silent, or take nothing while this one has more for it.
 	patience time.Duration
@@ -207,11 +221,10 @@ type conn struct {
 
 func start(nc *nats.Conn, in *nats.Subscription, to string, beat time.Duration) *conn {
 	c := &conn{
-		nc: nc, in: in, to: to, done: make(chan struct{}), patience: 3 * beat, quiet: true,
-		room: roomLeast, allowed: roomLeast, due: make(chan struct{}, 1),
+		nc: nc, in: in, to: to, done: make(chan struct{}), told: make(chan struct{}), patience: 3 * beat, quiet: true,
+		room: roomEach, allowed: roomEach, due: make(chan struct{}, 1),
 	}
 	c.moved = sync.NewCond(&c.mu)
-	viewers.Add(1)
 	go c.receive()
 	go c.alive(beat / 2)
 	return c
@@ -233,7 +246,7 @@ func (c *conn) Read(p []byte) (int, error) {
 		c.got = slices.Delete(c.got, 0, 1)
 		c.took += pieceCost
 	}
-	if most := share(); c.took+most-c.allowed >= most/4 {
+	if c.took+roomEach-c.allowed >= roomEach/4 {
 		select {
 		case c.due <- struct{}{}:
 		default:
@@ -303,7 +316,7 @@ func (c *conn) Write(p []byte) (int, error) {
 }
 
 // awaitRoom returns when the other side has room for a piece of that cost, or this one ended. It ends
-// this one when the other side takes nothing for too long, and not when it takes little.
+// this one when the other side takes nothing for too long.
 func (c *conn) awaitRoom(cost int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -330,7 +343,7 @@ func (c *conn) publish(what string, body []byte) error {
 	c.sent++
 	c.quiet = false
 	c.mu.Lock()
-	c.allowed = max(c.allowed, c.took+share())
+	c.allowed = c.took + roomEach
 	header := nats.Header{
 		kind: {what}, number: {strconv.FormatUint(c.sent, 10)},
 		taken: {strconv.Itoa(c.took)}, room: {strconv.Itoa(c.allowed)},
@@ -387,10 +400,10 @@ func (c *conn) endLocked(tell string, cause error) {
 		return
 	}
 	c.cause = cause
-	viewers.Add(-1)
 	close(c.done)
 	c.moved.Broadcast()
 	go func() {
+		defer close(c.told)
 		if tell != "" {
 			_ = c.publish(closed, []byte(tell))
 		}

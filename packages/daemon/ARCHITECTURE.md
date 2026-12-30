@@ -601,7 +601,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
-  A failed forward or receipt timeout queues the notice again at most three times.
+  Both go by the answer to the daemon's own publish: the daemon hears no listener's report of a role message that was not delivered, since such a report carries the text of any project's message.
+  A receipt timeout queues the notice again at most three times.
   `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
   Only Envoy's services write `notifications.envoy.kept.daemon.>`, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
   A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that the daemon forgot for it when it recorded them as told.
