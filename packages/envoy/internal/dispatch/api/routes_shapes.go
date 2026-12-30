@@ -283,23 +283,6 @@ type credentialApproverQuery struct {
 	Approver string `query:"approver"`
 }
 
-type publishFrameQuery struct {
-	As     string `query:"as"`
-	Before string `query:"before"`
-}
-
-type liveWritePauseQuery struct {
-	Wait string `query:"wait"`
-}
-
-type socketPauseQuery struct {
-	Wait string `query:"wait"`
-}
-
-type writePauseQuery struct {
-	Wait string `query:"wait"`
-}
-
 func shapelessRoutes(routes []core.ApiRoute) []string {
 	var shapeless []string
 	for _, route := range routes {

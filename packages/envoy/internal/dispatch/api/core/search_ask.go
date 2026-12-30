@@ -115,17 +115,17 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 	batch := &pgx.Batch{}
 	err = snapshot.queueBound(batch)
 	if err == nil {
-		credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
 		if posts {
+			credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
 			batch.Queue(searchPostMarksQuery, items.comments, sees).Query(items.stampSearchPostMarks)
+			if display {
+				batch.Queue(searchHitAuthorsQuery, items.comments, credential, sees).Query(items.attachItemAuthors)
+			}
 		}
 		if asked {
 			asks.QueueEndings(batch, items.asks, parameters.Who, viewer, func(found asks.Ended) {
 				items.attachAskState(found, trees)
 			})
-		}
-		if posts && display {
-			batch.Queue(searchHitAuthorsQuery, items.comments, credential, sees).Query(items.attachItemAuthors)
 		}
 		err = snapshot.tx.SendBatch(ctx, batch).Close()
 	}
