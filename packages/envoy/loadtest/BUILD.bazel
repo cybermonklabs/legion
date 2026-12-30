@@ -942,7 +942,9 @@ _CLUSTER_TOOLS = [
 # The parts of one shard share its deadline, so each of these long parts is a target of its own.
 _CLUSTER_PARTS_ALONE = [
     "counts",
+    "markers",
     "outage",
+    "outage-measures",
     "replicas",
     "roll",
     "roll-runs",
