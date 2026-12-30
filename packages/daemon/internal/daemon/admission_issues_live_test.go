@@ -62,6 +62,7 @@ func newAdmissionIssuesLive(t *testing.T) *admissionIssuesLive {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.AdmissionCap = admissionIssuesCap
+	proof.board.storedPlansOnly = true
 	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
 	if err != nil {
 		t.Fatal(err)
