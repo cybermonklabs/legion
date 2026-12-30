@@ -3680,6 +3680,9 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	dispatchSlots.reserve(t, 3)
 	pair := newPair(t)
+	if _, err := pair.database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
+		t.Fatalf("pause the key fill, whose batches read comment_deliveries too: %v", err)
+	}
 	listener := startFakeListener(t, resumeSession)
 	held := listener.hold(listenerSend)
 	type listenerArrival struct {
