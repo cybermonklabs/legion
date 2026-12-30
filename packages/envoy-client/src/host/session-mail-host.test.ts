@@ -35,6 +35,7 @@ import {
   World,
 } from "./session-mail-host-test-fixtures";
 import {
+  type CiWithoutText,
   COMMAND_NOT_RUN,
   ciEventWords,
   FOLLOWS_GONE,
@@ -382,16 +383,35 @@ describe("what the agent reads on native", () => {
     }
   });
 
+  const ciEvent = (named: Partial<CiWithoutText>, reason: string): CiWithoutText =>
+    ({ repository: "acme/widgets", commit: "abc1234", ...named, reason }) as CiWithoutText;
+
   test.each([
-    ["ended", "its text is no longer stored"],
-    ["too_large", "its text is too large"],
-    ["unavailable", "its text cannot be read now"],
-    ["a_later_reason", "a_later_reason"],
-  ])("a CI event without its text (%s) says which event it is, and why", (reason, why) => {
-    const event = { kind: "check_run", check: "unit", repository: "org/repo", commit: "abc1234" };
-    expect(ciEventWords({ ...event, reason })).toBe(
-      `CI event check_run unit in org/repo at commit abc1234: ${why}. Look it up on GitHub.`
-    );
+    {
+      event: ciEvent({ kind: "status", action: "failure", check: "unit" }, "ended"),
+      says: "status failure unit in acme/widgets at commit abc1234: its text is no longer stored",
+    },
+    {
+      event: ciEvent({ kind: "check_run", action: "completed", id: 4711 }, "too_large"),
+      says: "check_run completed 4711 in acme/widgets at commit abc1234: its text is too large",
+    },
+    {
+      event: ciEvent(
+        { kind: "workflow_run", action: "completed", id: 4711, attempt: 2 },
+        "unavailable"
+      ),
+      says: "workflow_run completed 4711, attempt 2 in acme/widgets at commit abc1234: its text cannot be read now",
+    },
+    {
+      event: ciEvent({ kind: "merge_group", action: "checks_requested" }, "ended"),
+      says: "merge_group checks_requested in acme/widgets at commit abc1234: its text is no longer stored",
+    },
+    {
+      event: ciEvent({ kind: "check_suite", action: "completed", id: 12 }, "a_later_reason"),
+      says: "check_suite completed 12 in acme/widgets at commit abc1234: a_later_reason",
+    },
+  ])("a CI event without its text says which event it is, and why: $says", ({ event, says }) => {
+    expect(ciEventWords(event)).toBe(`CI event ${says}. Look it up on GitHub.`);
   });
 
   test("a role's gap names the role, and its content nowhere", async () => {

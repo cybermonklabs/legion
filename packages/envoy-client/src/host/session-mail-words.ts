@@ -155,17 +155,23 @@ export function unreadableWords({
   return `This program cannot read message ${messageId}${format}. Its sender was told. Update this program.`;
 }
 
-export interface CiEventWithoutText {
+export interface CiWithoutText {
+  readonly reason: "ended" | "too_large" | "unavailable";
   readonly kind: string;
-  readonly check: string;
+  readonly action: string;
   readonly repository: string;
   readonly commit: string;
-  readonly reason: string;
+  readonly check?: string;
+  readonly id?: number;
+  readonly attempt?: number;
 }
 
-export function ciEventWords(event: CiEventWithoutText): string {
-  const { kind, check, repository, commit, reason } = event;
-  return `CI event ${kind} ${check} in ${repository} at commit ${commit}: ${said(WITHOUT_TEXT, reason)}. Look it up on GitHub.`;
+export function ciEventWords(event: CiWithoutText): string {
+  const { kind, action, check, id, attempt, repository, commit, reason } = event;
+  const named = check ?? id;
+  const which = named === undefined ? `${kind} ${action}` : `${kind} ${action} ${named}`;
+  const again = attempt === undefined ? "" : `, attempt ${attempt}`;
+  return `CI event ${which}${again} in ${repository} at commit ${commit}: ${said(WITHOUT_TEXT, reason)}. Look it up on GitHub.`;
 }
 
 const LIST_CHANGED = "Another program of this session changed its topics, or Envoy lost a change.";
