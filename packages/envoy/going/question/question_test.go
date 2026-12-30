@@ -567,25 +567,44 @@ func TestAListingThatAsksWhichIssuesShowsThemAndOneThatAsksHowManyCountsThem(t *
 	}
 }
 
-func TestAGroupingThatTheWordsNameGivesWayOnlyToASureWishForTheIssues(t *testing.T) {
+func TestAGroupingThatTheWordsNameGivesWayOnlyWhereTheyAskForTheIssues(t *testing.T) {
 	rows := []map[string]any{
 		{"key": "OPS-1", "title": "Backups", "status": "todo", "assignee": "femi@example.com"},
 		{"key": "OPS-2", "title": "Alerts", "status": "todo", "assignee": "ana@example.com"},
 	}
+	const table = "table of open issues by assignee"
 	for _, c := range []struct {
+		words string
 		noul  float64
 		group string
 		items bool
-	}{{0.5, "assignee", false}, {0.55, "assignee", false}, {0.84, "assignee", true}, {0.55, "none", true}} {
+	}{
+		{table, 0.5, "assignee", false},
+		{table, 0.55, "assignee", false},
+		{table, 0.86, "assignee", false},
+		{table, 0.55, "none", true},
+		{"open bugs per person", 0.8, "assignee", false},
+		{"open work by claim holder", 0.8, "assignee", false},
+		{"show me the open bugs by priority", 0.81, "assignee", false},
+		{"list the open issues by assignee", 0.95, "assignee", true},
+		{"list the open issues by assignee", 0.55, "assignee", false},
+		{"what is left, by assignee", 0.9, "assignee", true},
+		{"name the open issues of each person", 0.88, "assignee", true},
+		{"open issues sorted by priority", 0.9, "assignee", true},
+		{"which issues are open, per person", 0.7, "assignee", true},
+		{"open bugs in OPS", 0.94, "assignee", true},
+		{"bugs filed by ana", 0.9, "assignee", true},
+		{"open issues held by this agent", 0.9, "assignee", true},
+	} {
 		run := &fakeRun{}
-		a := newAnswer(run, Request{Words: "table of open issues by assignee", Now: noon})
+		a := newAnswer(run, Request{Words: c.words, Now: noon})
 		l := a.shapeListing(decisions{pickShape: {Choice: shapeTable}, pickGroup: {Choice: c.group}, pickStatus: {Choice: "any"}, pickAssignee: {Choice: "any"}, pickItems: {Noul: c.noul}}, false, "", "")
 		l.rows, l.steps, l.source = rows, []int{1}, listed{whole: true}
 		if err := a.show(t.Context(), l); err != nil {
 			t.Fatal(err)
 		}
 		if len(run.drawn) != 1 || slices.Contains(run.drawn[0].Columns, "key") != c.items {
-			t.Errorf("a wish for the issues of %.2f, grouped by %s, drew %+v; want the issues: %v", c.noul, c.group, run.drawn, c.items)
+			t.Errorf("%q, a wish for the issues of %.2f, grouped by %s, drew %+v; want the issues: %v", c.words, c.noul, c.group, run.drawn, c.items)
 		}
 	}
 }

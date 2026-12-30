@@ -211,8 +211,10 @@ func (a *answer) list(ctx context.Context, targets []string) error {
 	a.listed = true
 	asks := a.look.listsAsks()
 	byParent := a.look.children && len(targets) == 1 && !asks
-	if !byParent && !a.sayScope() {
-		return nil
+	if !byParent {
+		if found, err := a.sayScope(ctx); err != nil || !found {
+			return err
+		}
 	}
 	scope := a.scope()
 	var source listed
@@ -294,11 +296,42 @@ func (a *answer) listChildren(ctx context.Context, parent string) (listed, error
 	return out, nil
 }
 
+var (
+	groupNamed  = regexp.MustCompile(`(?i)\b(?:by|per)\s+(?:(?:claim|closed|closing|created|creation|ask)\s+)?(?:status|state|priority|assignee|person|label|tag|project|parent|epic|claim|holder|week|month|day)\b|\bper\s+(?:agent|session)\b`)
+	itemsNamed  = regexp.MustCompile(`(?i)\b(?:list\w*|names?|which|what|whose|each|every|sort\w*|order\w*|rank\w*)\b`)
+	labelNamed  = regexp.MustCompile(`(?i)([\p{L}\p{N}]+)-(?:labell?ed|tagged)\b|\bwith\s+(?:the|an?)\s+([\p{L}\p{N}_./-]+)\s+(?:label|tag)\b`)
+	labelsAsked = regexp.MustCompile(`(?i)\b(?:which|what)\s+(?:labels|tags)\b`)
+	labelNever  = map[string]bool{"un": true, "non": true, "mis": true, "re": true, "auto": true, "same": true, "top": true}
+)
+
+// wantsGroups holds a request such as open bugs by priority to its counts. The decision model takes
+// it for a list of the bugs, as it does open bugs alone.
+func (a *answer) wantsGroups() bool {
+	return groupNamed.MatchString(a.request.Words) && !itemsNamed.MatchString(a.request.Words)
+}
+
+// labelOf puts the label that the decision model picked right where the words say otherwise. It
+// picks none for zebra-labelled issues where the issues it is shown carry no such label, and at
+// times a missing one for a question that asks which labels there are.
+func (a *answer) labelOf(picked string) string {
+	words := a.request.Words
+	named := slices.ContainsFunc(labelNamed.FindAllStringSubmatch(words, -1), func(found []string) bool {
+		return !labelNever[strings.ToLower(found[1]+found[2])]
+	})
+	switch {
+	case picked == "any" && named:
+		return pickOther
+	case picked == pickOther && labelsAsked.MatchString(words):
+		return "any"
+	}
+	return picked
+}
+
 func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) listing {
 	l := listing{shape: found.pick(pickShape), group: found.pick(pickGroup), items: found.yes(pickItems), asks: asks, scope: scope, parent: parent,
 		query: url.Values{}, countable: true}
 	if groupings[l.group].field != "" {
-		l.items = found[pickItems].Noul > sure
+		l.items = found[pickItems].Noul > sure && !a.wantsGroups()
 	}
 	if scope != "" {
 		l.query.Set("project", scope)
@@ -365,7 +398,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 				l.query.Add("priority", string(priority))
 			}
 		}
-		switch label := found.pick(pickLabel); label {
+		switch label := a.labelOf(found.pick(pickLabel)); label {
 		case "", "any":
 		case pickOther:
 			l.unmatched = append(l.unmatched, "the label")
