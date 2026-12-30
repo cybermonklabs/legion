@@ -36,6 +36,8 @@ const (
 
 var copyPathColumns = map[string][]string{
 	"architecture_snapshots":    {"files"},
+	"ci_check_maps":             {"workflows"},
+	"merge_window_code_owners":  {"content"},
 	"delivery_settings":         {"deploy_workflow_path", "pr_checks_workflow_path"},
 	"pull_request_window_files": {"files"},
 }
