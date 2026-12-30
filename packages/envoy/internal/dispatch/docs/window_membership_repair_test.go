@@ -397,57 +397,46 @@ func TestWindowMembershipRepairSettlesOrdinaryZeroBlockIndexes(t *testing.T) {
 	}
 }
 
-func TestWindowMembershipRepairWaitsForOrdinaryZeroBlockIndex(t *testing.T) {
+// TestWindowMembershipRepairAsksForNoIndexOfADocumentThatCannotBeRead: ordinary indexing gives such a document an index
+// without blocks, and its window pass then removes every window.
+func TestWindowMembershipRepairAsksForNoIndexOfADocumentThatCannotBeRead(t *testing.T) {
 	t.Parallel()
 	database, writer := blockIndexService(t)
 	for _, source := range []string{"unloadable", "outside schema", "no state"} {
-		t.Run(source, func(t *testing.T) {
-			document := createOwedDocument(t, database, writer, "CORE-1", "", "unready-zero-"+strings.ReplaceAll(source, " ", "-"), "Earlier paragraph.\n", "")
-			settle(t, database, document)
-			if windowed, err := writer.windowDocument(t.Context(), document); err != nil || !windowed {
-				t.Fatalf("initial windows = %t, %v", windowed, err)
-			}
-			membershipUnreadableSource(t, database, writer, document, source)
-			reader := blockIndexProcess(t, database, "unready-zero-reader")
-			membershipRequireSource(t, reader, document, source)
-			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
-			windows := membershipWindowsOf(t, database, document)
-			if at := blockIndexAt(t, database, document); at != nil {
-				t.Fatalf("unready fixture already indexed version %d", *at)
-			}
-			if settled, err := reader.repairWindowOwner(t.Context(), "document", document); err != nil || settled {
-				t.Errorf("unready unreadable index = settled %t, %v; want normal indexing requested, not settlement", settled, err)
-			}
-			var requested bool
-			if err := database.Pool.QueryRow(t.Context(), `
-				select version is null and store_owed_at is not null
-				from document_block_versions where artifact_id = $1
-			`, document).Scan(&requested); err != nil || !requested {
-				t.Errorf("normal indexing request = %t, %v; want it retained with repair debt", requested, err)
-			}
-			if !membershipDebt(t, database, document) {
-				t.Error("unready index lost independent repair debt")
-			}
-			if after := membershipWindowsOf(t, database, document); !reflect.DeepEqual(after, windows) {
-				t.Error("requesting normal indexing changed the windows")
-			}
-			membershipIndexOrdinary(t, database, reader, document, 1)
-			if windowed, err := reader.windowDocument(t.Context(), document); err != nil || !windowed {
-				t.Fatalf("ordinary windows after indexing = %t, %v", windowed, err)
-			}
-			membershipRequireEmptyWindows(t, database, document, "1")
-			facts := membershipDocumentFacts(t, database, document)
-			if settled, err := reader.repairWindowOwner(t.Context(), "document", document); err != nil || !settled {
-				t.Errorf("ordinary indexing did not allow repair settlement: %t, %v", settled, err)
-			}
-			if membershipDebt(t, database, document) {
-				t.Error("ordinary indexing left independent repair debt")
-			}
-			membershipRequireEmptyWindows(t, database, document, "1")
-			if after := membershipDocumentFacts(t, database, document); !reflect.DeepEqual(after, facts) {
-				t.Error("post-index repair changed source or ordinary index state")
-			}
-		})
+		for _, index := range []struct{ name, statement string }{
+			{"no row of its index", `delete from document_block_versions where artifact_id = $1`},
+			{"an index without its version", `update document_block_versions set version = null where artifact_id = $1`},
+			{"an older index that names every block", `update artifact_versions set number = 2 where artifact_id = $1`},
+		} {
+			t.Run(source+", "+index.name, func(t *testing.T) {
+				document := writeIndexedDocument(t, database, writer, "unread-"+strings.NewReplacer(" ", "-", ",", "").Replace(source+" "+index.name), "Earlier paragraph.\n")
+				settle(t, database, document)
+				if windowed, err := writer.windowDocument(t.Context(), document); err != nil || !windowed {
+					t.Fatalf("initial windows = %t, %v", windowed, err)
+				}
+				membershipUnreadableSource(t, database, writer, document, source)
+				membershipExec(t, database, index.statement, document)
+				reader := blockIndexProcess(t, database, "unread-reader")
+				membershipRequireSource(t, reader, document, source)
+				membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
+				windows, facts := windowsOf(t, database, refs.DocumentWindowKind, document), documentRowsFingerprint(t, database, documentRows{"document_block_versions", `artifact_id = $1::uuid`}, document)
+				if len(windows) == 0 {
+					t.Fatal("the document has no windows to keep")
+				}
+				if settled, err := reader.repairWindowOwner(t.Context(), "document", document); settled || !errors.Is(err, refusedLoad) {
+					t.Errorf("the repair answered %t, %v, want the reason %q", settled, err, refusedLoad)
+				}
+				if reason, owed := membershipReasons(t, database)[document]; !owed || reason != string(refusedLoad) {
+					t.Errorf("the document is listed %t with the reason %q, want it listed with %q", owed, reason, refusedLoad)
+				}
+				if after := documentRowsFingerprint(t, database, documentRows{"document_block_versions", `artifact_id = $1::uuid`}, document); after != facts {
+					t.Errorf("the repair changed the state of the document's index from %s to %s, so ordinary indexing takes the document", facts, after)
+				}
+				if after := windowsOf(t, database, refs.DocumentWindowKind, document); !reflect.DeepEqual(after, windows) {
+					t.Errorf("the windows cover %v, want %v as before", after, windows)
+				}
+			})
+		}
 	}
 }
 
