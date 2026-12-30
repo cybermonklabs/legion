@@ -26,6 +26,7 @@ _LANE_LABELS = [
 ]
 
 _PREVIEW_TIMING = "e2e/preview-first-word-timing.ts"
+
 _PREVIEW_TIMING_TEST = "e2e/preview-first-word-timing.test.ts"
 
 _LOCAL_LANE_DATA = glob(
@@ -2199,7 +2200,13 @@ all_files()
 
 filegroup(
     name = "controller_scenario_inputs",
-    srcs = glob(["**"], exclude = [_PREVIEW_TIMING, _PREVIEW_TIMING_TEST]),
+    srcs = glob(
+        ["**"],
+        exclude = [
+            _PREVIEW_TIMING,
+            _PREVIEW_TIMING_TEST,
+        ],
+    ),
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
