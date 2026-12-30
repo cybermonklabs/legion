@@ -2670,6 +2670,32 @@ test("others counts a session tied to two of the project's issues once", async (
   ]);
 });
 
+test("others counts a tie of the window as a session even when it gives no period in the window", async () => {
+  using model = measuredDay();
+  withProject(model);
+  model.db.run(
+    "INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo'), ('OTHER-1', 'OTHER', 'Elsewhere', 'todo')"
+  );
+  model.db.run("UPDATE generation SET membership_claims_generation_id = id");
+  otherSession(model, ["box-1", "helper"], [{ issue: "ACME-9" }], 2);
+  // Its only claim ends before the window, so its tie gives no period in it.
+  otherSession(model, ["box-1", "claimed"], [{ issue: "ACME-9", claims: [[0, day.from]] }], 0, []);
+  const tie = (session: string, issue: string, from: number, to: number | null) =>
+    model.db.run(
+      `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+       VALUES (?, 'box-1', ?, NULL, 'helper', ?, ?, '["title"]')`,
+      [issue, session, from, to]
+    );
+  // A session with no observed span; the controls: another project's, and one that ended before.
+  tie("spanless", "ACME-9", day.from, null);
+  tie("elsewhere", "OTHER-1", day.from, null);
+  tie("earlier", "ACME-9", day.from - 2 * hour, day.from - hour);
+  const served = await get(model, liveItem, window);
+  expect(served.status).toBe(200);
+  const { sessions, sessions_unknown, usd } = served.body.others;
+  expect([sessions, sessions_unknown, usd]).toEqual([3, null, 2]);
+});
+
 test("others leave out the experiment's own session, also when it is tied to another issue of the project", async () => {
   using model = measuredDay();
   withProject(model);

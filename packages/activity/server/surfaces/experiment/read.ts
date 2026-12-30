@@ -549,13 +549,27 @@ function readOtherSessions(
          AND t.proved AND t.from_at <= p.from_at AND t.to_at >= p.to_at
      )`
   ).run({ ...window, hosts: JSON.stringify(hosts), project });
+  // A tie of the window counts as a session even when it gives no period in the window (API
+  // design: "A returned tie counts as a session even when `periods` is empty"), such as a tie
+  // whose session has no observed span; with no time, none of it is shared.
   const counted = db
-    .query<{ sessions: number; shared: number }, []>(
-      `SELECT count(DISTINCT host || char(0) || session_id) FILTER (WHERE NOT shared) AS sessions,
-         coalesce(max(shared), 0) AS shared
-       FROM temp.experiment_read_others`
+    .query<{ sessions: number; shared: number }, Bindings>(
+      `SELECT (
+           SELECT count(*) FROM (
+             SELECT host, session_id FROM temp.experiment_read_others WHERE NOT shared
+             UNION SELECT m.host, m.session_id FROM memberships m
+             WHERE m.host IN (SELECT value FROM json_each($hosts))
+               AND (m.host, m.session_id) NOT IN (${selected})
+               AND m.issue_key IN (SELECT issue_key FROM issues WHERE project = $project)
+               AND m.started_at < $to AND coalesce(m.ended_at, $to) > $from
+               AND (m.host, m.session_id) NOT IN (
+                 SELECT host, session_id FROM temp.experiment_read_others
+               )
+           )
+         ) AS sessions,
+         coalesce((SELECT max(shared) FROM temp.experiment_read_others), 0) AS shared`
     )
-    .get();
+    .get({ ...window, hosts: JSON.stringify(hosts), project });
   const unattributed = counted?.shared ? unattributedReason : null;
   const sessions = { hosts, sessions: counted?.sessions ?? 0, sessionsReason: unattributed };
   const readHosts = new Set(
