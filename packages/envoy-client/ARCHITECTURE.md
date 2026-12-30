@@ -54,6 +54,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.
 
+- A follow keeps the public spelling of its topic when the topic's project is private.
+  The consumer matches an event that arrives under `private.<PROJECT>.` by its public subject only where the wrapper, the subject and the event name one project, owner and type, and it acknowledges every other private frame unshown.
+  The one other frame it matches there is the listener's notice that such an event was too large to relay.
+
 ## Build and deploy
 
 It has no release of its own: the plugins inline it in their bundles (`README.md`).
