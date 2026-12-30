@@ -5,7 +5,8 @@ body: |-
   The advice to repair or remove a damaged record file no longer shows once the file is whole again. In
   a pod it says that a removal also loses the list of the session's earlier threads. A notice about
   missing mail is no longer lost when Codex kills the hook that was about to show it. The first row of
-  a rollout that a person puts right in place counts at once, and no longer only after a restart.
+  a rollout that a person puts right in place counts at once, and no longer only after a restart. In a
+  pod, a break in the history of the running thread no longer hides that an older thread lost a row.
 time: 2026-12-31T02:00:00Z
 custom:
   Issue: INFRA-8612

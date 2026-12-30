@@ -1220,13 +1220,10 @@ const OLDER_DAMAGE: Readonly<
     "unavailable",
   ],
   "names a history that nothing can go on from": [
-    (path, goesOn) => {
-      rmSync(goesOn)
-      const [first = "", ...rows] = readFileSync(path, "utf8").split("\n")
-      const start = JSON.parse(first) as { readonly payload: object }
-      const history_base = { thread_id: "no thread", end_ordinal_exclusive: 0, end_byte_offset: 0 }
-      const damaged = { ...start, payload: { ...start.payload, history_base } }
-      writeFileSync(path, [JSON.stringify(damaged), ...rows].join("\n"))
+    (path) => {
+      const mode = '"history_mode":"paginated"'
+      const damaged = '"history_base":{}'.padEnd(mode.length)
+      writeFileSync(path, readFileSync(path, "utf8").replace(mode, damaged))
     },
     "absent",
   ],
@@ -1259,6 +1256,27 @@ test.each(Object.keys(OLDER_DAMAGE))(
     expect((await next.findRow(POD, newer)).kind).toBe(answer)
   },
 )
+
+test("a pod's session holds its mail where an older thread has lost a recorded row, though the history of its running thread is broken", async () => {
+  const site = homes()
+  const identity = mail(POD_SESSION, "the build is green")
+  const first = await openPod(site, THREAD)
+  const card = found(await first.prepareCard(identity, cardOf("the build is green")))
+  const older = writeRollout(site.home, { thread: THREAD, made: 1 })
+  older.append(...inputRows(card))
+  await recordShown(first, identity)
+  const source = writeRollout(site.home, { thread: FORK, made: 2 })
+  source.append(...inputRows("asked before the fork"))
+  writeRollout(site.home, { thread: OTHER, made: 3, base: source.here(), forkedFrom: FORK })
+  writeFileSync(source.path, readFileSync(source.path, "utf8").replace("{", "x"))
+  const next = await openPod(site, OTHER)
+  const newer = { ...mail(POD_SESSION, "the tests are green"), eventId: "evt-newer" }
+  expect((await next.findRow(POD, newer)).kind).toBe("absent")
+
+  const whole = readFileSync(older.path, "utf8")
+  writeFileSync(older.path, whole.slice(0, whole.indexOf("\n") + 1))
+  expect((await next.findRow(POD, newer)).kind).toBe("unavailable")
+})
 
 test("a pod's session holds its mail after a restart where the recorded rollout of its running thread is deleted", async () => {
   const site = homes()

@@ -178,6 +178,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A broken row in the part of an older rollout that a later one goes on from makes the thread's records unavailable.
   Outside a pod, the minute that a fork waits for a source counts for it too.
   A broken first row ends the search for older rollouts at once, since only that row names the one before.
+  The rows behind it are then not missed, but a rollout of the session's own threads that lost a recorded row still holds the mail.
   Only a file that is still at a path can confirm a row.
 
 - `src/codex/codex-whereabouts.ts` alone answers where a message stands now, from the records, a managed role's handoffs, the inbox, the notes of its hooks, Codex's queue and the rollouts.
