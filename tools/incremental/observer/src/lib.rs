@@ -152,9 +152,6 @@ pub struct Settings {
     pub way: Way,
     /// How many threads serve the stops.
     pub threads: usize,
-    /// Whether a stopped thread gives its processor straight to the one that serves it. Without this, a machine whose
-    /// processors are all busy spends about twice the time on each stop.
-    pub hand_over: bool,
     /// A file with the digests of files whose stamp has not moved, from an earlier run.
     pub cache: Option<PathBuf>,
     /// The same from a client that keeps them itself, without the ` x` of a file that may be run.
@@ -176,7 +173,6 @@ impl Default for Settings {
             mark: None,
             way: Way::Either,
             threads: 2,
-            hand_over: true,
             cache: None,
             known: Arc::default(),
             blind: Vec::new(),
@@ -270,7 +266,7 @@ pub fn start(
         let filter = || filter::build(filter::RET_USER_NOTIF, &settings.blind);
         let keeper = child::Keeper::new(filter())?;
         let _ = world.guard.set(guard::Guard::new(filter()));
-        Some(notify::watch(keeper, &world, settings.threads, settings.hand_over))
+        Some(notify::watch(keeper, &world, settings.threads))
     } else {
         None
     };
