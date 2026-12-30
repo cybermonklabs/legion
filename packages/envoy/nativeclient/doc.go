@@ -40,7 +40,7 @@
 //     no word either, and End and Close wait for it. While
 //     Config.Presence does not return, no heartbeat goes out, and the session soon looks gone.
 //   - It forgets the number that answers gave it when it starts a new Session, which counts from 0.
-//   - It answers a gap that it has shown before with Handled.
+//   - It answers a gap that it has shown before with Handled, and so a message that cannot be read.
 //   - It keeps the last word of each role itself. A Claim for a role that the session holds already brings
 //     no new one.
 //   - It gives End the time at which its program has to be gone as a deadline. Without one the session

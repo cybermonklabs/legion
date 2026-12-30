@@ -37,19 +37,31 @@ type Host interface {
 	Tell(Word)
 }
 
-// Item is a copy of a message, or a gap in the role's mail.
+// Item is a copy of a message, a message that cannot be read, or a gap in the role's mail: exactly one of Copy,
+// Unreadable and Gap is set.
 //
-// Copy is the message, nil for a gap. Gap is when mail of the role last expired unread or can have been lost,
-// the zero time for a copy. A gap comes again until the host has answered Handled, also under a later hold of
-// the role and after a restart: any other answer puts it off.
+// Gap is when mail of the role last expired unread or can have been lost. A gap comes again until the host has
+// answered Handled, also under a later hold of the role and after a restart: any other answer puts it off.
+//
+// Unreadable comes again in the same way. The session refuses that message once the host has answered Handled, and
+// not before, since after the refusal nothing brings the word again. What is behind it waits for it like behind any
+// item that the host puts off.
 //
 // PutOffs is how many "not now"s of the role the session had taken in when it started this call. A new Session
 // counts from 0, so the host then forgets the number that the one before gave it.
 type Item struct {
-	Role    Role
-	Copy    *Copy
-	Gap     time.Time
-	PutOffs uint64
+	Role       Role
+	Copy       *Copy
+	Unreadable *UnreadableMessage
+	Gap        time.Time
+	PutOffs    uint64
+}
+
+func (i Item) isGap() bool { return !i.Gap.IsZero() }
+
+// UnreadableMessage is a message that could not be read. MessageID names it, and a repeat has the same one.
+type UnreadableMessage struct {
+	MessageID string
 }
 
 // Copy is one stored message of a role.
@@ -108,9 +120,6 @@ const (
 	WordNotAllowed WordKind = "not_allowed"
 	// WordNewerFormat says that a message of the role waits for a newer release of this library.
 	WordNewerFormat WordKind = "newer_format"
-	// WordUnreadable says that a message of the role could not be read. The session has refused it, so its sender
-	// hears of it too. It comes once for each message, also where a later hold of the role refuses it again.
-	WordUnreadable WordKind = "unreadable"
 	// WordStill says that nothing of the role, or the session's heartbeat, has had an answer since
 	// Word.Since, two minutes ago or longer.
 	WordStill WordKind = "still"

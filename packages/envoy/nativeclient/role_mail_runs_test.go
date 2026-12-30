@@ -26,10 +26,12 @@ type runsClient struct {
 	mu     sync.Mutex
 	down   bool
 	events *nativeclient.Events
+
+	unreadable map[string]bool
 }
 
 func startRunsClient(out *rolemailruns.Outside, env rolemailruns.Env) rolemailruns.Client {
-	l := &runsClient{out: out}
+	l := &runsClient{out: out, unreadable: map[string]bool{}}
 	roles := make([]nativeclient.Role, len(env.Roles))
 	for i, r := range env.Roles {
 		roles[i] = nativeclient.Role(r)
@@ -151,9 +153,20 @@ func (l *runsClient) Give(_ context.Context, item nativeclient.Item, answer func
 		return int(answer(nativeclient.Handled))
 	}
 	given := false
-	if role := rolemailruns.Role(item.Role); item.Copy == nil {
+	switch role := rolemailruns.Role(item.Role); {
+	case item.Unreadable != nil:
+		l.mu.Lock()
+		isKnown := l.unreadable[item.Unreadable.MessageID]
+		l.unreadable[item.Unreadable.MessageID] = true
+		l.mu.Unlock()
+		if !isKnown {
+			l.out.Tell(role, rolemailruns.ToldUnreadable)
+		}
+		answer(nativeclient.Handled)
+		given = true
+	case item.Copy == nil:
 		given = l.out.Gap(role, uint64(item.Gap.UnixMilli()), int(item.PutOffs), said)
-	} else {
+	default:
 		given = l.out.Handle(role, native.RoleMailCopy{
 			Copy: item.Copy.ID, FirstAt: uint64(item.Copy.StoredAt.UnixMilli()), Repeat: item.Copy.Repeat, PublicationDigest: item.Copy.Digest,
 			OriginSubject: item.Copy.OriginSubject, OriginProject: item.Copy.OriginProject, Body: item.Copy.Body,
@@ -173,7 +186,6 @@ func (l *runsClient) Tell(w nativeclient.Word) {
 		nativeclient.WordHeld: rolemailruns.ToldHeld, nativeclient.WordPending: rolemailruns.ToldPending,
 		nativeclient.WordLost: rolemailruns.ToldLost, nativeclient.WordNotAllowed: rolemailruns.ToldNotAllowed,
 		nativeclient.WordNewerFormat: rolemailruns.ToldNewer, nativeclient.WordStill: rolemailruns.ToldSilent,
-		nativeclient.WordUnreadable: rolemailruns.ToldUnreadable,
 	} {
 		if w.Kind == kind {
 			l.out.Tell(rolemailruns.Role(w.Role), told)

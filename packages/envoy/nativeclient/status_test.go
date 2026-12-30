@@ -542,7 +542,10 @@ func TestStatusNoLineHoldsAMessagesText(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := statusRig(t, nil)
-		r.host.answers = func(*given) *nativeclient.Answer {
+		r.host.answers = func(g *given) *nativeclient.Answer {
+			if g.Item.Unreadable != nil {
+				return &nativeclient.Handled
+			}
 			return &nativeclient.Never
 		}
 		origin := "envoy.roles.v1.send.session." + otherSession + ".c1"

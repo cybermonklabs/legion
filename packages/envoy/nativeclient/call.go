@@ -242,7 +242,6 @@ func (h *holder) newEnd(id string, seq uint64, reason *native.DeadLetterReason) 
 			return
 		}
 		delete(h.ends, id)
-		delete(h.unreadable, id)
 		if h.reading != nil {
 			h.doneSince[id] = true
 		}

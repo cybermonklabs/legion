@@ -60,7 +60,6 @@ type holder struct {
 	startedAt  time.Time
 	doneSince  map[string]bool
 	newer      map[string]bool
-	unreadable map[string]bool
 	savedGap   time.Time
 
 	unheardAt time.Time
@@ -79,7 +78,7 @@ func newHolder(s *Session, role Role) *holder {
 	h := &holder{
 		s: s, role: role, awake: make(chan struct{}, 1), asked: map[uint64]context.CancelFunc{}, ends: map[string]*call{},
 		pauses: map[string]time.Time{}, silences: map[string]silence{},
-		doneSince: map[string]bool{}, newer: map[string]bool{}, unreadable: map[string]bool{},
+		doneSince: map[string]bool{}, newer: map[string]bool{},
 		lease: newLease(s.cfg.Session, s.cfg.ClientInstanceID, s.cfg.PreviousSession, s.times),
 	}
 	h.row = newRow(s.cfg.Host, s.clock, s.times.PutOff, h.wake, func(gap time.Time) {
@@ -422,11 +421,14 @@ func (h *holder) takeAnswers(now time.Time) {
 	for _, a := range answers {
 		item := a.entry.item
 		switch {
-		case item.Copy == nil:
+		case item.isGap():
 			if item.Gap.After(h.savedGap) {
 				h.savedGap = item.Gap
 			}
 		case !h.owes:
+		case item.Unreadable != nil:
+			h.log().Error("a message cannot be read and is refused", "copy", a.entry.id)
+			h.end(a.entry.id, a.entry.place.seq, &native.DeadLetterReason{Kind: unreadableBody})
 		case a.answer.handled:
 			h.end(a.entry.id, a.entry.place.seq, nil)
 		default:
@@ -480,12 +482,7 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 			h.row.say(Word{Kind: WordNewerFormat, Role: h.role})
 			continue
 		case err != nil:
-			h.log().Error("a message cannot be read and is refused", "copy", c.Copy)
-			if !h.unreadable[c.Copy] {
-				h.unreadable[c.Copy] = true
-				h.row.say(Word{Kind: WordUnreadable, Role: h.role})
-			}
-			h.end(c.Copy, c.Seq, &native.DeadLetterReason{Kind: unreadableBody})
+			copies = append(copies, &entry{id: c.Copy, place: place{seq: c.Seq}, item: Item{Role: h.role, Unreadable: &UnreadableMessage{MessageID: c.Copy}}})
 			continue
 		}
 		copies = append(copies, &entry{id: c.Copy, place: place{seq: c.Seq}, item: Item{Role: h.role, Copy: &Copy{

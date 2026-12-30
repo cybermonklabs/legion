@@ -489,7 +489,7 @@ func TestCase_C8(t *testing.T) {
 				t.Errorf("%d refusals went out after the answer", n-ended)
 			}
 			counted(t, r, broken, 1)
-			wantTexts(t, r, reviewer)
+			wantTexts(t, r, reviewer, "unreadable")
 		})
 	})
 	t.Run("the role is lost", func(t *testing.T) {
@@ -498,7 +498,7 @@ func TestCase_C8(t *testing.T) {
 			epoch := r.svc.leaseOf(reviewer).epoch
 			r.svc.take(reviewer)
 			after(100 * time.Second)
-			wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordUnreadable, nativeclient.WordLost)
+			wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
 			answers()
 			lost := time.Now()
 			after(10 * time.Minute)
@@ -524,7 +524,7 @@ func TestCase_C8(t *testing.T) {
 			}
 			counted(t, r, broken, 2)
 			readingUnread(t, r, reviewer, 0)
-			wantTexts(t, r, reviewer)
+			wantTexts(t, r, reviewer, "unreadable", "unreadable")
 		})
 	})
 }

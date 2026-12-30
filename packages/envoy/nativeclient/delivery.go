@@ -203,7 +203,7 @@ func (r *row) answerLocked(e *entry, given uint64, a Answer) uint64 {
 	}
 	if e.item.Copy == nil && !a.handled && a != NotNow {
 		a = NotNow
-		if !e.never {
+		if e.item.isGap() && !e.never {
 			e.never = true
 			r.refused(e.item.Gap)
 		}
@@ -219,11 +219,11 @@ func (r *row) answerLocked(e *entry, given uint64, a Answer) uint64 {
 		if !r.rests || e.place.compare(r.restFrom) < 0 {
 			r.rests, r.restFrom = true, e.place
 		}
-		if (e.run == r.run || e.item.Copy == nil) && r.flows {
+		if (e.run == r.run || e.item.isGap()) && r.flows {
 			e.state = putOff
 			break
 		}
-		if e.item.Copy == nil {
+		if e.item.isGap() {
 			e.state = waiting
 		} else {
 			r.entries = slices.Delete(r.entries, at, at+1)
@@ -244,7 +244,7 @@ func (r *row) answerLocked(e *entry, given uint64, a Answer) uint64 {
 
 func (r *row) keepOpenLocked() {
 	r.reached = 0
-	r.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.Copy != nil })
+	r.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open && !e.item.isGap() })
 }
 
 func (r *row) say(w Word) {
@@ -323,7 +323,7 @@ func (r *row) knowsLocked(like func(*entry) bool) bool {
 func (r *row) owes(gap Item, after uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.knowsLocked(func(e *entry) bool { return e.item.Copy == nil && !e.item.Gap.Before(gap.Gap) }) {
+	if r.knowsLocked(func(e *entry) bool { return e.item.isGap() && !e.item.Gap.Before(gap.Gap) }) {
 		return
 	}
 	at := place{after, 1}
@@ -373,7 +373,7 @@ func (r *row) holds() bool {
 
 func (r *row) holdsLocked() bool {
 	return r.giving != nil && r.givingIn == r.run ||
-		slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state != open && e.item.Copy != nil })
+		slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state != open && !e.item.isGap() })
 }
 
 func (r *row) busy() bool {

@@ -463,6 +463,15 @@ func TestCase_R9(t *testing.T) {
 	})
 }
 
+func readingUnreadable(r *rig) (all []*given) {
+	for _, g := range r.host.of(reviewer) {
+		if g.Item.Unreadable != nil {
+			all = append(all, g)
+		}
+	}
+	return all
+}
+
 func TestCase_R10(t *testing.T) {
 	t.Parallel()
 	for name, broken := range map[string]string{
@@ -473,12 +482,29 @@ func TestCase_R10(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
+				isSaved := false
+				r.host.answers = func(g *given) *nativeclient.Answer {
+					if g.Item.Unreadable != nil && !isSaved {
+						return nil
+					}
+					return &nativeclient.Handled
+				}
 				refused := r.svc.storeCopy(reviewer, broken, readingOrigin, true)
 				next := r.svc.store(reviewer, "next")
 				r.start(t)
 				after(2 * time.Second)
-				wantTexts(t, r, reviewer, "next")
-				wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordUnreadable)
+				wantTexts(t, r, reviewer, "unreadable", "next")
+				if got := r.host.nth(reviewer, 1).Item; got.Unreadable == nil || *got.Unreadable != (nativeclient.UnreadableMessage{MessageID: refused}) || got.Copy != nil || !got.Gap.IsZero() {
+					t.Errorf("the host gets %+v, want the message %s alone, as one that cannot be read", got, refused)
+				}
+				if got := readingEnds(r, native.RoleCallVerbRefuse, reviewer); len(got) != 0 {
+					t.Errorf("before the host has saved the word %q were refused", got)
+				}
+				if got, want := readingEnds(r, native.RoleCallVerbReceipt, reviewer), []string{next}; !slices.Equal(got, want) {
+					t.Errorf("the receipts were for %q, want %q", got, want)
+				}
+				r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled)
+				after(time.Second)
 				if got, want := readingEnds(r, native.RoleCallVerbRefuse, reviewer), []string{refused}; !slices.Equal(got, want) {
 					t.Errorf("the refusals were for %q, want %q", got, want)
 				}
@@ -487,8 +513,99 @@ func TestCase_R10(t *testing.T) {
 						t.Errorf("the refusal's reason was %+v, want %+v", q.refuse.Reason, want)
 					}
 				}
-				if got, want := readingEnds(r, native.RoleCallVerbReceipt, reviewer), []string{next}; !slices.Equal(got, want) {
-					t.Errorf("the receipts were for %q, want %q", got, want)
+				wantHeard(t, r, reviewer, nativeclient.WordHeld)
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
+}
+
+func TestCase_R10_TheProgramEnds(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name             string
+		isSaved, isCrash bool
+	}{
+		{"before the host has saved the word, by a crash", false, true},
+		{"before the host has saved the word, in order", false, false},
+		{"before the refusal has its answer", true, true},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				isFirst := true
+				if !run.isSaved {
+					r.host.answers = nil
+				}
+				r.svc.treat = func(q request, _ int) *treatment {
+					return &treatment{loseRequest: isFirst && q.Verb == native.RoleCallVerbRefuse}
+				}
+				refused := r.svc.storeCopy(reviewer, `{"format":1,"event_id":`, readingOrigin, true)
+				r.start(t)
+				after(2 * time.Second)
+				if run.isCrash {
+					r.Close()
+				} else {
+					r.End(t.Context())
+				}
+				before := len(r.svc.sent(native.RoleCallVerbRefuse, reviewer))
+				if (before > 0) != run.isSaved {
+					t.Fatalf("%d refusals have gone out, and the host has saved the word %t", before, run.isSaved)
+				}
+				readingUnread(t, r, reviewer, 1)
+
+				r.svc.with(func() { isFirst = false; delete(r.svc.leases, reviewer) })
+				hostAnswers(r, handles)
+				r.start(t)
+				after(10 * time.Minute)
+				all := readingUnreadable(r)
+				if len(all) != 2 || all[1].Item.Unreadable.MessageID != refused {
+					t.Errorf("the host gets the word %d times over both runs, want once in each", len(all))
+				}
+				if got, want := readingEnds(r, native.RoleCallVerbRefuse, reviewer)[before:], []string{refused}; !slices.Equal(got, want) {
+					t.Errorf("the refusals of the second run were for %q, want %q", got, want)
+				}
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
+}
+
+func TestCase_R10_TheHostCannotSaveTheWord(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]nativeclient.Answer{"not now": nativeclient.NotNow, "never": nativeclient.Never} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				tries := 0
+				r.host.answers = func(g *given) *nativeclient.Answer {
+					if g.Item.Unreadable != nil {
+						if tries++; tries < 4 {
+							return &answer
+						}
+					}
+					return &nativeclient.Handled
+				}
+				refused := r.svc.storeCopy(reviewer, `{"format":1,"event_id":`, readingOrigin, true)
+				r.svc.storeCopy(reviewer, body("next"), readingOrigin, false)
+				r.start(t)
+				after(14 * time.Second)
+				wantTexts(t, r, reviewer, "unreadable", "unreadable", "unreadable")
+				if got := r.svc.sent(native.RoleCallVerbRefuse, reviewer); len(got) != 0 {
+					t.Errorf("the refusal has gone out before the host has saved the word: %+v", got)
+				}
+				after(5 * time.Second)
+				wantTexts(t, r, reviewer, "unreadable", "unreadable", "unreadable", "unreadable", "next")
+				all := readingUnreadable(r)
+				for i := range max(len(all)-1, 0) {
+					if got := all[i+1].At.Sub(all[i].At); got != 5*time.Second {
+						t.Errorf("try %d goes %s after the one before, want five seconds", i+2, got)
+					}
+				}
+				if got, want := readingEnds(r, native.RoleCallVerbRefuse, reviewer), []string{refused}; !slices.Equal(got, want) {
+					t.Errorf("the refusals were for %q, want %q", got, want)
 				}
 				readingUnread(t, r, reviewer, 0)
 			})
@@ -2596,17 +2713,20 @@ func TestCase_G1_TheGapOutlivesALossOfTheRole(t *testing.T) {
 	}
 }
 
-func TestCase_R10_TheHostHearsOnceOfEachMessage(t *testing.T) {
+func TestCase_R10_ARefusalWithoutAnAnswer(t *testing.T) {
 	t.Parallel()
-	for name, comesBack := range map[string]func(r *rig){
-		"on a new connection": func(r *rig) { r.svc.lose(nil) },
-		"in a new hold": func(r *rig) {
+	for name, run := range map[string]struct {
+		times     int
+		comesBack func(r *rig)
+	}{
+		"on a new connection": {2, func(r *rig) { r.svc.lose(nil) }},
+		"in a new hold": {4, func(r *rig) {
 			r.svc.take(reviewer)
 			pushRaw(r, reviewer.Name, r.svc.leaseOf(reviewer).epoch-1)
 			after(time.Second)
 			r.svc.with(func() { r.svc.leases[reviewer].free = true })
 			_ = r.Claim(reviewer, false)
-		},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2620,13 +2740,13 @@ func TestCase_R10_TheHostHearsOnceOfEachMessage(t *testing.T) {
 				r.svc.storeCopy(reviewer, `{"format":1,"event_id":"e"}`, readingOrigin, true)
 				r.start(t)
 				after(time.Second)
-				comesBack(r)
+				run.comesBack(r)
 				after(time.Second)
 				r.svc.with(func() { silent = false })
 				after(time.Minute)
 				readingUnread(t, r, reviewer, 0)
-				if n := len(wordsOf(r, reviewer, nativeclient.WordUnreadable)); n != 2 {
-					t.Errorf("the host hears %d times of two messages that cannot be read: %q", n, r.host.heard(reviewer))
+				if n := len(readingUnreadable(r)); n != run.times {
+					t.Errorf("the host gets %d times one of two messages that cannot be read, want %d", n, run.times)
 				}
 			})
 		})

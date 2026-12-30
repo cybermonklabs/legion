@@ -566,8 +566,11 @@ const mostAtOnce = 1000
 
 func (h *host) Give(_ context.Context, item nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
 	g := &given{At: time.Now(), Item: item, Text: "gap", answer: answer}
-	if item.Copy != nil {
+	switch {
+	case item.Copy != nil:
 		g.Text = item.Copy.Envelope.PayloadSummary
+	case item.Unreadable != nil:
+		g.Text = "unreadable"
 	}
 	h.mu.Lock()
 	h.items = append(h.items, g)
