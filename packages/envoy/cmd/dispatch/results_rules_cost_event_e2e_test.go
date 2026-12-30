@@ -387,6 +387,7 @@ func (b *costBuildEvent) restart(t *testing.T) {
 	since := len(s.github.served())
 	env := maps.Clone(s.env)
 	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
+	env["TRACE_SQL"] = "1"
 	s.process = startDispatchProcessWith(t, s.database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: s.natsURL, SkipProvision: true, Env: env, SigningKey: rulesSigningKeyEvent,
 	})

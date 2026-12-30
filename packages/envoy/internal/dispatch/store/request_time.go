@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -57,7 +60,14 @@ func endStatements(ctx context.Context) {
 	}
 }
 
-func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func tracedSQL(ctx context.Context, sql string) {
+	if os.Getenv("TRACE_SQL") != "" && accesslog.TimingOf(ctx) != nil {
+		fmt.Fprintln(os.Stderr, "SQLTRACE "+strings.Join(strings.Fields(sql), " "))
+	}
+}
+
+func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	tracedSQL(ctx, data.SQL)
 	return startTimed(ctx, 1)
 }
 
@@ -70,6 +80,9 @@ func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 	if data.Batch != nil {
 		queued, _ := CallersStatements(data.Batch)
 		statements = len(queued)
+		for _, q := range queued {
+			tracedSQL(ctx, q.SQL)
+		}
 	}
 	return startTimed(ctx, statements)
 }
