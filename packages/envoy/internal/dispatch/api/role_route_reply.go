@@ -150,7 +150,7 @@ func (s *server) sessionSuccessors(ctx context.Context, target string) (listener
 	}
 }
 
-func (call *successorLookup) run(lookups *successorLookups, client *dispatchenvoy.Client, target string) {
+func (call *successorLookup) run(lookups *successorLookups, client dispatchenvoy.Directory, target string) {
 	defer close(call.done)
 	select {
 	case lookups.slots <- struct{}{}:
