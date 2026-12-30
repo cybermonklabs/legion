@@ -1882,9 +1882,7 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 	for _, replay := range replays {
 		q.work.offerListedEvents(ctx, replay.events, replay.listed, func(rest []intake.IssueHint) { q.deferReplay(rest, replay.listed) })
 	}
-	for issue := range admissions {
-		q.work.wakeIssueReconcile(issue)
-	}
+	_ = admissions // MUTANT MNW: the paced retry no longer wakes the issue reconcile
 }
 
 func (q *taskIssueQueue) retryAfter(ctx context.Context, hint intake.IssueHint) func(error) {
