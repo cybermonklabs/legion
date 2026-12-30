@@ -117,8 +117,16 @@ func (r *Reads) saidBy(ctx context.Context, who model.Actor, filters ownhistory.
 		Project: "mine.project_key", Issue: "coalesce(mine.issue_key, mine.document_issue_key)",
 		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
 	}, refs.IssuesUnder)
+	matched := ""
+	if filters.NamesRoot() {
+		matched = `matched as materialized (
+			select mine.at, mine.event_id, mine.reply_id` + mine + `
+		), `
+		mine = `
+			from matched mine`
+	}
 	found, err := r.db.Query(ctx, `
-		with `+visibility+` counted as (
+		with `+visibility+matched+` counted as (
 			select count(*) as total`+mine+`
 		), page as materialized (
 			select mine.at, mine.event_id, mine.reply_id`+mine+`
