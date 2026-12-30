@@ -5,7 +5,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "topology",
     srcs = [
-        "catchup_names.go",
         "context_source.go",
         "control_names.go",
         "fanout_names.go",
@@ -13,6 +12,7 @@ go_library(
         "intake.go",
         "lacking_servers.go",
         "role_stores.go",
+        "session_records.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
