@@ -37,9 +37,11 @@ interface Drawing {
 
 const Drawings = createContext<Drawing>({ count: 0, claim: () => false });
 
-/** The row an address names, where the page draws it: a block address names its node by suffix,
- *  a comment or an ask names it outright. */
+/** The row an address names, where the page draws it. */
 function addressedRow(page: HTMLElement, at: { hash: string; search: string }): boolean {
+  if (page.querySelector('[data-thread-record] [data-thread-entry][tabindex="-1"]') !== null) {
+    return true;
+  }
   const block = /^#([bc]-.+)$/.exec(at.hash)?.[1];
   if (block !== undefined) {
     return page.querySelector(`[data-node-row][data-node-id$="#${block}"]`) !== null;

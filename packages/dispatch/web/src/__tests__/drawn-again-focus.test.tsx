@@ -139,8 +139,16 @@ function shellAt(
         ? [spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([decision("untied")]))]
         : [
             spyOn(api, "listCommentThreads").mockResolvedValue(commentThreads),
-            spyOn(api, "listMessageThreads").mockResolvedValue({ before: null, threads: [] }),
-            spyOn(api, "listAskThreads").mockResolvedValue({ before: null, threads: [] }),
+            spyOn(api, "listMessageThreads").mockResolvedValue({
+              before: null,
+              remaining: 0,
+              threads: [],
+            }),
+            spyOn(api, "listAskThreads").mockResolvedValue({
+              before: null,
+              remaining: 0,
+              threads: [],
+            }),
           ]),
   ];
   const client = new QueryClient({

@@ -2545,8 +2545,7 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
 // A record whose address names a message, drawn again after the shell's fallback. The row asserts
 // the page was hidden under the fallback and the same message entry survived, so a redraw, not a
 // reload, is what restores the focus.
-// SLOW(>=2s): it seeds the threads of two issues, opens a message's record, and makes one trip
-// away and back.
+// SLOW(>=2s): it seeds the threads of two issues, opens a message's record, and goes away and Back twice.
 test("an opened record drawn again after the shell's fallback focuses the address's message", async ({
   browser,
 }) => {
@@ -2554,11 +2553,13 @@ test("an opened record drawn again after the shell's fallback focuses the addres
     const message = seed.messages.agentsReply;
     const address = buildIssuePath({ id: message, key: seed.key, kind: "message" });
     const inboxCode = Promise.withResolvers<void>();
+    const inboxResponses: Promise<Response | null>[] = [];
     let asked = 0;
     await page.route(
       (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
       async (route) => {
         asked += 1;
+        inboxResponses.push(route.request().response());
         await inboxCode.promise;
         await route.continue();
       }
@@ -2597,8 +2598,38 @@ test("an opened record drawn again after the shell's fallback focuses the addres
           message: "the record drawn again leaves the focus off the address's message",
         })
         .toBe(true);
+
+      const reply = page.locator(
+        `[data-thread-record] [data-entry-reply="${seed.messages.agents}"]`
+      );
+      await reply.focus();
+      await expect(reply).toBeFocused();
+      await page
+        .getByTestId("icon-rail")
+        .getByRole("link", { exact: true, name: "Dispatch" })
+        .click();
+      await expect(page.locator("main [aria-busy='true']")).toHaveCount(1);
+      await expect(reply).toHaveCount(1);
+      await expect(reply).toBeHidden();
+      await reply.evaluate((button: HTMLButtonElement) => {
+        button.disabled = true;
+      });
+      await page.goBack();
+      await expect(reply).toBeDisabled();
+      await expect(
+        recordEntry(page, message),
+        "when the previous control cannot take focus, Back returns to the message in the address"
+      ).toBeFocused();
     } finally {
       inboxCode.resolve();
     }
+    const inboxResponse = await inboxResponses[0];
+    expect(inboxResponse?.ok(), "the held Inbox code loads after Back").toBe(true);
+    expect(await inboxResponse?.finished()).toBeNull();
+    await nextFrames(page);
+    await expect(
+      recordEntry(page, message),
+      "the addressed message keeps focus after the Inbox code loads"
+    ).toBeFocused();
   });
 });
