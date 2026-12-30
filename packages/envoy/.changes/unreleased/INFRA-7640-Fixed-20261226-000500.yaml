@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Deploys-only tokens may now call the caller-introspection routes, which tell a caller what its own
+  credential may do. Before, `GET /api/v2/openapi` refused them with `403 DEPLOYS_ONLY_TOKEN`. They
+  gain no write permission.
+time: 2026-12-26T00:05:00Z
+custom:
+    Issue: INFRA-7640

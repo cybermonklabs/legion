@@ -235,7 +235,7 @@ func createProofScenario(t *testing.T, tour *testserver.RouteTour, route core.Ap
 	} else {
 		same := first.Body.String() == again.Body.String()
 		if route.Replay != nil || route.Reread != nil {
-			same = apitest.JsonEqual(t, withoutMembers(t, again.Body.Bytes(), fixture.ReplayMoves), string(withoutMembers(t, first.Body.Bytes(), fixture.ReplayMoves)))
+			same = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), fixture.ReplayMoves), string(apitest.WithoutMembers(t, first.Body.Bytes(), fixture.ReplayMoves)))
 		}
 		if again.Code != first.Code || !apitest.Replayed(again) || !same {
 			t.Errorf("replay: %d %s replayed=%v, want original %d %s under declared replay comparison", again.Code, again.Body.String(), apitest.Replayed(again), first.Code, first.Body.String())

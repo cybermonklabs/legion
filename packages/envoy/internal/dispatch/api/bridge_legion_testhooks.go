@@ -44,6 +44,8 @@ func CheckStatesSettlerEventsForTest(v *checkStatesSettler) *events.Broker { ret
 
 func CheckStatesSettlerTaskGateForTest(v *checkStatesSettler) **GateReader { return &v.taskGate }
 
+var DelegationBodyRefusalForTest = delegationBodyRefusal
+
 var GateReaderOrdinaryTaskHeadForTest = (*GateReader).ordinaryTaskHead
 
 var GateReaderReturnTaskHeadForTest = (*GateReader).returnTaskHead
@@ -57,6 +59,8 @@ func HeadStatesPullChecksForTest(v *headStates) *[]workflowstore.PullCheckScope 
 var IsReportAcceptanceKeyForTest = isReportAcceptanceKey
 
 var IsReportRefusalKeyForTest = isReportRefusalKey
+
+type IssueDesignGateInputForTest = issueDesignGateInput
 
 type LegionAdmissionBlocksResponseForTest = legionAdmissionBlocksResponse
 

@@ -47,10 +47,9 @@ const memoryTestSigningKey = "memory-test-signing-key"
 func init() { testHooksOff = os.Getenv(memoryTestServeEnv) == "1" }
 
 type memoryHarness struct {
-	database      *store.Store
-	issue         string
-	env           []string
-	prepareWindow func(*memoryServer) (func() error, error)
+	database *store.Store
+	issue    string
+	env      []string
 }
 
 func newMemoryHarness(t *testing.T) *memoryHarness {
@@ -106,16 +105,15 @@ func (h *memoryHarness) tryWaitForSettled(ctx context.Context, testName, artifac
 var collectedLine = regexp.MustCompile(`memory test: collection (\d+) found (\d+) bytes live at GOGC=(-?\d+)\n`)
 
 type memoryServer struct {
-	command       *exec.Cmd
-	base          string
-	output        *cmdtest.LockedBuffer
-	exited        <-chan struct{}
-	waitCtx       context.Context
-	idle          int64
-	prepareWindow func() error
-	readingCtx    context.Context
-	database      *store.Store
-	writer        bool
+	command    *exec.Cmd
+	base       string
+	output     *cmdtest.LockedBuffer
+	exited     <-chan struct{}
+	waitCtx    context.Context
+	idle       int64
+	readingCtx context.Context
+	database   *store.Store
+	writer     bool
 
 	pid       int
 	testName  string
@@ -215,21 +213,6 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 			server.godebug = value
 		}
 	}
-	if prepare := h.prepareWindow; prepare != nil {
-		var closeSetup func() error
-		server.prepareWindow = func() error {
-			var err error
-			closeSetup, err = prepare(server)
-			return err
-		}
-		t.Cleanup(func() {
-			if closeSetup != nil {
-				if err := closeSetup(); err != nil {
-					t.Error(err)
-				}
-			}
-		})
-	}
 	t.Cleanup(func() { server.stop(t) })
 	return server
 }
@@ -275,9 +258,6 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 	p.gogc = strconv.Itoa(collected.gcPercent)
 	p.endMu.Unlock()
 	t.Logf("memory server start: pid=%d test=%s db=%s healthz=%s idle=%dMiB gogc=%d godebug=%s boot_gc_pct=%s", p.pid, p.testName, p.dbName, healthzDur.Round(time.Millisecond), p.idle>>20, collected.gcPercent, p.godebug, bootGC)
-	if p.prepareWindow != nil {
-		return p.prepareWindow()
-	}
 	return nil
 }
 
@@ -980,7 +960,7 @@ func (p *memoryServer) outputFrom(offset int) string {
 	return output[offset:]
 }
 
-func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssue], rollWindow bool) {
+func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssue]) {
 	t.Helper()
 	textDB, issue := writes.open(t)
 	artifactID := issue.PrimaryArtifactID
@@ -995,7 +975,7 @@ func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssu
 			return err
 		},
 	}
-	coldReadSchedule(t, group, name, run, &writes.built, textDB, artifactID, rollWindow, edit)
+	coldReadSchedule(t, group, name, run, &writes.built, textDB, artifactID, edit)
 	peak := edit.peak
 	t.Logf("%s: a cold one-word edit answered %d, %d MiB above idle", name, answer.status, peak>>20)
 	if answer.status != http.StatusOK {
@@ -1006,11 +986,8 @@ func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssu
 	}
 }
 
-func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, from *storetest.Built, textDB *memoryHarness, artifactID string, rollWindow bool, edit *memoryWindow) {
+func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, from *storetest.Built, textDB *memoryHarness, artifactID string, edit *memoryWindow) {
 	t.Helper()
-	if rollWindow {
-		textDB.prepareWindow = registerWindowEarlierBuild
-	}
 	text := &memoryWindow{
 		name: "text read", harness: textDB, kill: true,
 		during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
@@ -1018,10 +995,6 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	group.start(text)
 	afterWebsocket := memorySnapshot(t, "after websocket "+key, from, func(t *testing.T, h *memoryHarness) struct{} {
 		server := h.start(t)
-		if rollWindow {
-			other := registerOtherBuild(t, testwait.Context(t), h.database.Pool.Config().ConnString(), earlierBuildStamp, "")
-			defer other.stop()
-		}
 		peak := server.peakAboveIdle(t, func() { server.loadOverWebsocket(t, artifactID) })
 		recordColdRead(t, name, "websocket load", peak)
 		server.stop(t)
@@ -1029,10 +1002,6 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	})
 	fourDB, _ := afterWebsocket.open(t)
 	edit.harness, _ = afterWebsocket.open(t)
-	if rollWindow {
-		fourDB.prepareWindow = registerWindowEarlierBuild
-		edit.harness.prepareWindow = registerWindowEarlierBuild
-	}
 	four := &memoryWindow{
 		name: "four text reads", harness: fourDB, kill: true,
 		during: func(p *memoryServer) error { return p.tryColdTextReads(artifactID, 4) },
@@ -1043,10 +1012,6 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 
 	recordColdRead(t, name, "text read", text.peak)
 	t.Logf("%s: four cold text reads at once, %d MiB above idle", name, four.peak>>20)
-}
-
-func registerWindowEarlierBuild(p *memoryServer) (func() error, error) {
-	return tryRegisterOtherBuild(p.waitCtx, p.readingCtx, p.database.Pool.Config().ConnString(), earlierBuildStamp, "")
 }
 
 func recordColdRead(t *testing.T, name, coldName string, peak int64) {
