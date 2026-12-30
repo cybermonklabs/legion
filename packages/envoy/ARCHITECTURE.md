@@ -907,9 +907,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Source verification belongs to `accesswire`, outside the state-row lock; a generation check retries a concurrent application against the new state.
   Its pure `rights` leaf compares token-neutral authority without token encodings, database access or NATS.
   Requested keys include verified issuer omissions beside retained keys and never grant omitted authority.
-  `projectaccess.ClassifyMember` gives admission and the member-word writer one interpretation of Dispatch's member kind.
-  A `none` answer is full only for a valid address on an exact configured Workspace domain; other `none` answers and restricted members are limited.
-  An unknown kind establishes no membership.
+  `projectaccess.ClassifyMember` is the one place that decides for the login whether a person is a full or a limited member, from Dispatch's answer about them.
+  `none` is a full member's only for an address on a configured Workspace domain, and a missing or unknown answer is an error, never a kind.
+  `projectaccess.Restricted` and the token exchange ask another question, whether Dispatch restricts the person, and there `none` is no restriction for any address.
   While Dispatch cannot be asked, the hub's sign-in (`projectaccess.Client.MemberKindOrKept`) judges by the kind Dispatch last answered, whichever it is, for less than `projectaccess.KeptAnswerTTL`.
   An answer that no write kept stands there over an older kept one, and without either the sign-in is refused and tried again, never judged as a limited member's.
   Every other reader of the member kind (`MemberKind`) serves a kept full alone.
