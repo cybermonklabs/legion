@@ -174,7 +174,9 @@ export type HostRecordPayloads = {
   readonly "acceptance-attempt": {
     readonly identity: HandledIdentity;
     readonly acceptedAt: number;
+    readonly stoppedAt?: number | undefined;
   };
+  readonly "hand-over": { readonly identity: HandledIdentity };
   readonly "command-state": CommandPayload;
   readonly "person-row": { readonly identity: HandledIdentity } & (
     | { readonly attribution: PersonRowAttribution }
@@ -189,7 +191,6 @@ export type HostRecordPayloads = {
     readonly ended?: FollowTimes | undefined;
     readonly drain?:
       | {
-          readonly passed?: number | undefined;
           readonly owed: readonly {
             readonly seq: number;
             readonly subject: string;
@@ -237,6 +238,7 @@ export type RecordView = {
     { readonly identity: HandledIdentity; readonly key: string }
   >;
   readonly attempts: ReadonlyMap<string, HostRecord<"acceptance-attempt">>;
+  readonly handOvers: readonly HandledIdentity[];
   readonly personRows: ReadonlyMap<WordsKey, RowReference>;
   readonly personAttributions: ReadonlyMap<WordsKey, PersonRowAttribution>;
   readonly gaps: ReadonlyMap<string, HostRecord<"gap">>;
@@ -576,8 +578,16 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
         .object({
           identity: HandledIdentitySchema,
           acceptedAt: time,
+          stoppedAt: time.optional(),
         })
         .passthrough(),
+    })
+    .passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("hand-over"),
+      payload: z.object({ identity: HandledIdentitySchema }).passthrough(),
     })
     .passthrough(),
   z
@@ -623,7 +633,6 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
           ended: z.record(text, time).optional(),
           drain: z
             .object({
-              passed: time.optional(),
               owed: z.array(
                 z.object({ seq: ordinal, subject: text, stored_at: text }).passthrough()
               ),
@@ -659,6 +668,7 @@ const kinds: Readonly<Record<string, true>> = {
   completion: true,
   "display-confirmed": true,
   "acceptance-attempt": true,
+  "hand-over": true,
   "command-state": true,
   "person-row": true,
   gap: true,
@@ -784,6 +794,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     { readonly identity: HandledIdentity; readonly key: string }
   >();
   const attempts = new Map<string, HostRecord<"acceptance-attempt">>();
+  const handOvers: HandledIdentity[] = [];
   const personRows = new Map<WordsKey, RowReference>();
   const personAttributions = new Map<WordsKey, PersonRowAttribution>();
   const gaps = new Map<string, HostRecord<"gap">>();
@@ -820,8 +831,13 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       )
         completionByAttempt.set(words, completion);
     }
+    const key = keyOfCommand(identity) ?? "";
+    const earlier = commands.get(key);
+    if (outcome.kind === "withdrawn" && earlier?.state === "started") {
+      const isItsStart = words !== undefined && wordsKey(earlier.identity) === words;
+      if (isItsStart) commands.set(key, { ...earlier, state: "queued" });
+    }
     if (outcome.kind !== "answered-command") return;
-    const earlier = commands.get(keyOfCommand(identity) ?? "");
     setCommand({
       identity,
       command: earlier?.command ?? "!unknown",
@@ -866,9 +882,13 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       }
       case "acceptance-attempt": {
         const key = attemptKey(record.payload.identity);
-        if (key !== undefined && !attempts.has(key)) attempts.set(key, record);
+        if (key === undefined) break;
+        if (!attempts.has(key) || record.payload.stoppedAt !== undefined) attempts.set(key, record);
         break;
       }
+      case "hand-over":
+        handOvers.push(record.payload.identity);
+        break;
       case "command-state":
         setCommand(record.payload);
         break;
@@ -902,6 +922,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       commands,
       commandsByName,
       attempts,
+      handOvers,
       personRows,
       personAttributions,
       gaps,

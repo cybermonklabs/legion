@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -26,19 +26,14 @@ type MetricsDB interface {
 }
 
 type sharedMetrics struct {
-	db           MetricsDB
-	spend, turns metricRefresh
+	db        MetricsDB
+	refreshes singleflight.Group
 }
 
 type metricReading struct {
 	spend           *float64
 	turn            *time.Time
 	spendAt, turnAt time.Time
-}
-
-type metricRefresh struct {
-	mu   sync.Mutex
-	done chan struct{}
 }
 
 const readMetricSnapshot = `
@@ -112,31 +107,22 @@ func (r *Reader) readMetrics(ctx context.Context, sessions []Session) map[string
 		return nil
 	}
 	if needSpend {
-		r.startMetricRefresh(&r.metrics.spend, spendMetric, r.cfg.SpendTable, SpendTTL)
+		r.startMetricRefresh(spendMetric, r.cfg.SpendTable, SpendTTL)
 	}
 	if needTurns {
-		r.startMetricRefresh(&r.metrics.turns, turnsMetric, r.cfg.CallsTable, TurnsTTL)
+		r.startMetricRefresh(turnsMetric, r.cfg.CallsTable, TurnsTTL)
 	}
 	return result
 }
 
-func (r *Reader) startMetricRefresh(refresh *metricRefresh, metric, source string, cadence time.Duration) {
-	refresh.mu.Lock()
-	defer refresh.mu.Unlock()
-	if refresh.done != nil || r.lifetime.Err() != nil {
+func (r *Reader) startMetricRefresh(metric, source string, cadence time.Duration) {
+	if r.lifetime.Err() != nil {
 		return
 	}
-	done := make(chan struct{})
-	refresh.done = done
-	go func() {
-		defer func() {
-			refresh.mu.Lock()
-			defer refresh.mu.Unlock()
-			refresh.done = nil
-			close(done)
-		}()
+	r.metrics.refreshes.DoChan(metric, func() (any, error) {
 		r.refreshMetric(metric, source, cadence)
-	}()
+		return nil, nil
+	})
 }
 
 // The cadence and the lease are written before contacting BigQuery. duty.Exclusive records

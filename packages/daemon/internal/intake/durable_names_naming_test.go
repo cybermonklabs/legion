@@ -56,7 +56,7 @@ func TestTheDaemonCreatorNamesAsTheFamilyTable(t *testing.T) {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: metadata}}
 	}
 	logicals := fixedNames(spec.Project)
-	keys := append(slices.Clone(logicals), "legion-go-"+spec.Project+"-ready", WakeConsumerName("OTHER"), "listener-m", consumernames.DispatchDeliveryDurable, "")
+	keys := append(slices.Clone(logicals), "legion-go-"+spec.Project+"-ready", wakeConsumerName("OTHER"), "listener-m", consumernames.DispatchDeliveryDurable, "")
 	for i, logical := range logicals {
 		table, err := consumernames.FamilyNaming(family, logical)
 		if err != nil {
