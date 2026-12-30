@@ -958,6 +958,7 @@ filegroup(
         "//packages/dispatch-client:dispatch_cli",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",

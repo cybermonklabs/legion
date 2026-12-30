@@ -112,7 +112,7 @@ func insertSearchAsk(id, question string) searchItemsStatement {
 }
 
 func settleSearchAsk(id, text string) searchItemsStatement {
-	return searchItemsSQL(`update asks set state = 'answered', answer = $2::jsonb, resolution = null where id = $1::uuid`,
+	return searchItemsSQL(`select by_hand.settle($1::uuid, 'answered', $2::jsonb)`,
 		id, fmt.Sprintf(`{"user":"alice","selected":[],"text":%q,"at":"2026-12-01T00:00:00Z"}`, text))
 }
 

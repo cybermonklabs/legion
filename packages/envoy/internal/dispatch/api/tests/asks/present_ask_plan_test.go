@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -46,6 +47,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		t.Fatalf("mark the answer delivered: %s, %v", tag, err)
 	}
 	types := asof.AskStateTypes()
+	facts.LetRowsDiffer(t, db.Pool)
 	if _, err := db.Pool.Exec(ctx, `
 		with other_asks as (
 			insert into asks (id, issue_key, author, question, options)

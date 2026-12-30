@@ -375,9 +375,9 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 			return err
 		}
 		_, err := tx.Exec(context.Background(), `
-			insert into comments (id, issue_key, author, body, reply_to, node_kind, node_address)
-			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'The chain''s end.', $3::uuid, $4, $1)
-		`, chainEnd, f.issue, texts.id("tI1"), graphstore.KindComment)
+			insert into comments (id, issue_key, author, body, created_at, reply_to, node_kind, node_address)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'The chain''s end.', $5, $3::uuid, $4, $1)
+		`, chainEnd, f.issue, texts.id("tI1"), graphstore.KindComment, at)
 		return err
 	}); err != nil {
 		t.Fatalf("seed the end of a chain of replies: %v", err)
