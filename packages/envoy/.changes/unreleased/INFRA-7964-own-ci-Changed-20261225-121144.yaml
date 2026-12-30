@@ -7,8 +7,8 @@ body: |-
   While `main` does not require `ci`, a `ci` that stopped at the limit of `Build and test` that
   `DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES` sets also counts (with no limit set, no stop counts), where the run has one attempt, its annotations name that timeout, and its
   artifact `bazel-bep` holds `event.json` naming this pull request and its base branch, Bazel
-  streams with no failed or aborted target and no failed test, and a comparison base equal to the
-  merge base of the head with the event's base commit. Any other state keeps the pull request
+  streams with no failed or aborted target and no failed test, and a comparison base in the Bazel
+  streams equal to the `base` in `event.json`, the first parent of the merge commit the run tested. Any other state keeps the pull request
   out, and a record that cannot be read or tied to it reads as an unread fact. `ci.yaml` writes
   `event.json` on each `pull_request` run.
 time: 2026-12-25T12:11:44Z
