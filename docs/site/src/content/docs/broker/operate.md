@@ -576,9 +576,11 @@ and calls, within the account's own quota.
 BROKER_SERVICE_ACCOUNT_SECRETS="GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com DEV_ADA=dev-ada@example-project.iam.gserviceaccount.com"
 ```
 
-The name is the stored secret's name, uppercase or dotted, as a session asks for it, not its store id or its
-slug, and never a profile's: a profile of a bound secret mints under its source's binding, whatever
+In `BROKER_SERVICE_ACCOUNT_SECRETS` the name is the stored secret's name, uppercase or dotted, as a session asks for it, not its store id or its
+slug, and not a profile's: a profile of a bound secret mints under its source's binding, whatever
 its own name, and `BROKER_AZURE_LOGIN_SECRET` names the stored `azure-login` secret in the same way.
+A profile has an entry of its own here only where `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` (below) also names that profile, and
+that entry must name the same account as its source's.
 The account is a user-managed service account, `<account id>@<project id>.iam.gserviceaccount.com`
 in lowercase. The broker refuses to start, naming the entry, on a name no agent secret can carry,
 an address that is not a user-managed account, a Google-managed service agent (Google's own
@@ -600,10 +602,12 @@ bound to must carry the tag too (below).
 
 Set the secret store tag or annotation `one-live-token` to `true` on a human-tier `google-service-account` secret to allow one live token across all broker replicas that share the database.
 Upgrade every serving replica before enabling the tag. For an existing account, stop token issuance and wait for all outstanding tokens to expire before enabling the tag and resuming issuance.
+Do the same for the new account before you move a tagged secret's `BROKER_SERVICE_ACCOUNT_SECRETS` entry to another account: the broker has no record of the tokens that account issued before.
 Before rolling back to a build that ignores the tag, stop issuance and drain outstanding tokens. Keep issuance stopped through the rollback.
 Once the broker has loaded a change of a secret's tag, adding it included, each grant of that secret or of a profile over it that was decided before the change ends at its next release, or when a new request would reuse it, also when the tag has been put back by then. The session asks again.
 The broker refuses an untagged binding of a tagged account with `one-live-token-account`.
-It refuses a proxied tagged secret or profile with `one-live-token-proxy`.
+Where two active 1Password items have one title, the tag on either of them protects the account.
+The broker refuses a proxied tagged secret or profile with `one-live-token-proxy`.
 `profiles check --secrets-json` checks the tag's value, type, tier and proxy use.
 When `--config` and `--against-config` supply policy descriptors, it also checks the candidate configuration's account bindings and aliases.
 Without descriptors it reports those checks as `UNKNOWN` for tagged secrets.
@@ -627,7 +631,7 @@ A client that loses the response waits for the token to expire and makes a new r
 The one-hour token lifetime runs from minting.
 The broker allows one minute of clock skew when it validates Google's expiry.
 
-Set `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` only for Google access-token names that must call IAM as another service account. It takes whitespace-separated `NAME=account` entries, where the name is the stored secret's or the profile's name as a session asks for it. Each name must also have an entry of its own in `BROKER_SERVICE_ACCOUNT_SECRETS`, and the source must differ from the account that entry names. The broker needs permission to get the source's token, and the source needs permission to get the target's token. If Google refuses the source token, the broker stops. Other names still use the broker's default Google credentials. The broker never returns the source token. Do not name an account that a `one-live-token` secret is bound to as a source: the broker refuses the name with `one-live-token-mint-source` (above).
+Set `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` only for Google access-token names that must call IAM as another service account. It takes whitespace-separated `NAME=account` entries. In this setting, unlike in `BROKER_SERVICE_ACCOUNT_SECRETS`, the name is the stored secret's or the profile's, whichever a session asks for. Each name must also have an entry of its own in `BROKER_SERVICE_ACCOUNT_SECRETS`, and the source must differ from the account that entry names. The broker needs permission to get the source's token, and the source needs permission to get the target's token. If Google refuses the source token, the broker stops. Other names still use the broker's default Google credentials. The broker never returns the source token. Do not name an account that a `one-live-token` secret is bound to as a source: the broker refuses the name with `one-live-token-mint-source` (above).
 
 `BROKER_KMS_APP_SECRETS` binds each `github-app-kms` secret to the one Cloud KMS key version the
 broker may sign that App's JSON Web Token with, whitespace-separated

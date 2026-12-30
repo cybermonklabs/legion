@@ -215,9 +215,9 @@ func TestSweeperDeletesOnlyExpiredGoogleAccountTokens(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
 	if _, err := m.Store.Pool.Exec(t.Context(), `insert into google_account_live_tokens (account, grant_id, reservation_id, released, expires_at)
-		values ('expired@example-project.iam.gserviceaccount.com', gen_random_uuid(), null, true, clock_timestamp() - interval '1 minute'),
+		values ('expired@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), true, clock_timestamp() - interval '1 minute'),
 		       ('expired-pending@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), false, clock_timestamp() - interval '1 second'),
-		       ('live@example-project.iam.gserviceaccount.com', gen_random_uuid(), null, true, clock_timestamp() + interval '1 hour'),
+		       ('live@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), true, clock_timestamp() + interval '1 hour'),
 		       ('live-pending@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), false, clock_timestamp() + interval '1 minute')`); err != nil {
 		t.Fatal(err)
 	}

@@ -440,13 +440,9 @@ func googleTokenHold(row pgx.Row) error {
 // account refuses the release, tagged or not.
 //
 // The reservation's transaction holds the account's lock, which refuses every other reservation of
-// the account, so PostgreSQL itself ends a transaction whose COMMIT never arrives within the
-// reservation's minute, whatever becomes of this process or its connection. The minute runs from
-// the start of the insert, and the insert and the wait for the COMMIT each last at most 15 seconds.
-// Both settings are local to the transaction, and both exist on a server older than PostgreSQL 17,
-// which has no transaction_timeout. Neither ends a COMMIT that has arrived, since PostgreSQL turns
-// statement_timeout off for it: while the server's disk or a synchronous standby holds that COMMIT
-// up, a release of the account gets ErrAccountTokenPending.
+// the account, so it takes boundGoogleTokenHold's limits. The minute runs from the start of the
+// insert, and the insert and the wait for the COMMIT each last at most 15 seconds, so a transaction
+// whose COMMIT never arrives ends within that minute.
 func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served policy.Secret, grantID string) (googleTokenReservation, error) {
 	account := served.GoogleAccount
 	if account == "" {
@@ -463,8 +459,8 @@ func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served po
 	reservation := googleTokenReservation{account: account, id: uuid.NewString()}
 	inserted := false
 	err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '15s', true), set_config('idle_in_transaction_session_timeout', '15s', true)`); err != nil {
-			return fmt.Errorf("bound the Google service account reservation: %w", err)
+		if err := boundGoogleTokenHold(ctx, tx); err != nil {
+			return err
 		}
 		var locked bool
 		if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(`+googleTokenLockKey+`)`, account).Scan(&locked); err != nil {
@@ -507,13 +503,30 @@ func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served po
 	return reservation, nil
 }
 
+// boundGoogleTokenHold has PostgreSQL itself end tx, a transaction that locks an account or its row,
+// once one of its statements has run for 15 seconds or it has waited 15 seconds for the next one,
+// whatever becomes of this process or its connection: a COMMIT that never arrives would otherwise
+// hold the account for as long as the server keeps the session. Both settings are local to tx, and
+// both exist on a server older than PostgreSQL 17, which has no transaction_timeout. Neither ends a
+// COMMIT that has arrived, since PostgreSQL turns statement_timeout off for it: while the server's
+// disk or a synchronous standby holds that COMMIT up, a release of the account is refused.
+func boundGoogleTokenHold(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '15s', true), set_config('idle_in_transaction_session_timeout', '15s', true)`); err != nil {
+		return fmt.Errorf("bound the hold of a Google service account: %w", err)
+	}
+	return nil
+}
+
 type googleAccountTokenReader interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func checkGoogleAccountBundle(ctx context.Context, db googleAccountTokenReader, set *policy.Set, names []string, requester func() (policy.Requester, error)) error {
+// checkGoogleAccountBundle refuses names, one request's, where two of them use one Google account
+// that a one-live-token secret protects or that a live token or a reserved mint holds
+// (ErrDuplicateGoogleAccount). duplicate is then the first of the two.
+func checkGoogleAccountBundle(ctx context.Context, db googleAccountTokenReader, set *policy.Set, names []string, requester func() (policy.Requester, error)) (duplicate string, err error) {
 	if len(names) < 2 {
-		return nil
+		return "", nil
 	}
 	first := make(map[string]string)
 	for _, name := range names {
@@ -533,26 +546,26 @@ func checkGoogleAccountBundle(ctx context.Context, db googleAccountTokenReader, 
 			case err == nil:
 				continue
 			case !errors.Is(err, ErrAccountTokenPending) && !errors.Is(err, ErrAccountTokenLive):
-				return err
+				return "", err
 			}
 		}
 		caller, err := requester()
 		if err != nil {
-			return err
+			return "", err
 		}
 		left, err := set.Evaluate(other, caller)
 		if err != nil {
-			return err
+			return "", err
 		}
 		right, err := set.Evaluate(name, caller)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if left.Outcome != policy.Deny && right.Outcome != policy.Deny {
-			return fmt.Errorf("%w: %s and %s; request them separately", ErrDuplicateGoogleAccount, other, name)
+			return other, fmt.Errorf("%w: %s and %s; request one at a time, each once no token of the account is live", ErrDuplicateGoogleAccount, other, name)
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // dropGoogleTokenReservation deletes reservation's row, whether or not its release has confirmed
@@ -560,7 +573,8 @@ func checkGoogleAccountBundle(ctx context.Context, db googleAccountTokenReader, 
 // a COMMIT that the server has yet to apply ends before the delete reads: without the wait the
 // delete would find no row and the COMMIT would leave one. A committed reservation's row is there
 // to delete, so its delete waits for no other holder of that lock. It runs after ctx is cancelled
-// too, under its own bound, and a row it cannot delete lapses at its expiry.
+// too, under its own bound, and a row it cannot delete lapses at its expiry. That bound ends the
+// broker's wait alone, so the transaction takes boundGoogleTokenHold's limits as well.
 func (m *Machine) dropGoogleTokenReservation(ctx context.Context, reservation googleTokenReservation) {
 	if reservation.id == "" {
 		return
@@ -570,6 +584,9 @@ func (m *Machine) dropGoogleTokenReservation(ctx context.Context, reservation go
 	// READ COMMITTED, whatever the pool's default, so the delete reads what the transaction it
 	// waited for left.
 	err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := boundGoogleTokenHold(ctx, tx); err != nil {
+			return err
+		}
 		if !reservation.committed {
 			if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+googleTokenLockKey+`)`, reservation.account); err != nil {
 				return err
@@ -742,7 +759,9 @@ func releasedNames(read []releasedName) []string {
 // values were read or minted, or an observation PolicyAgeLimit old, writes no row and answers
 // errPolicyBehind or policy.ErrPolicyStale, and the caller gives back what it minted before it
 // runs again or refuses. Then the stored values are checked against the live policy
-// (recheckStoredSources), whose end of the grant commits in this transaction.
+// (recheckStoredSources), whose end of the grant commits in this transaction. A release that
+// reserved a Google account confirms its token here, which locks the account's row, so its
+// transaction takes boundGoogleTokenHold's limits; no other release's does.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName) error {
 	fields := use.recorded(checked.reason)
 	if revision := revisionText(checked.set.Head.Revision); revision != "" {
@@ -763,6 +782,11 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if slices.ContainsFunc(read, func(released releasedName) bool { return released.reservation.id != "" }) {
+		if err := boundGoogleTokenHold(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
 		return tx.finish(ctx, err)
 	}

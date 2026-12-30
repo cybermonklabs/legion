@@ -494,13 +494,21 @@ func (l Loader) effective(set *Set) *Set {
 }
 
 // observedTags reads a policy name's raw tags from set's source observations, refused and pending
-// sources included, and nil for a name the set observed no source of.
+// sources included, and nil for a name the set observed no source of. For a name more than one
+// secret holds, they are the tags of one that protects its account (TagsProtectAccount), where any
+// does, since refusing that name (ReasonNameDuplicated) refuses no other name of the account.
 func (l Loader) observedTags(set *Set) func(string) map[string]string {
 	return func(name string) map[string]string {
-		if observation := set.observed[l.Configuration.Prefix+slugOf(name)]; observation != nil {
-			return observation.Tags
+		observation := set.observed[l.Configuration.Prefix+slugOf(name)]
+		if observation == nil {
+			return nil
 		}
-		return nil
+		for _, tags := range observation.DuplicateTags {
+			if TagsProtectAccount(tags) {
+				return tags
+			}
+		}
+		return observation.Tags
 	}
 }
 
@@ -1023,7 +1031,7 @@ const oneLiveTokenValue = "true"
 // a google-service-account secret whose one-live-token tag holds the one value the load accepts.
 // It reads the tags alone, so a tagged secret the load refuses for another reason still answers
 // true. It is the one reader of the tag's value beside oneLiveTokenTag: the account rules
-// (protectedAccounts) and `envoy-broker profiles check` ask it.
+// (observedTags, protectedAccounts) and `envoy-broker profiles check` ask it.
 func TagsProtectAccount(tags map[string]string) bool {
 	return tags[TagOneLiveToken] == oneLiveTokenValue && TypeFromTags(tags) == TypeGoogleServiceAccount
 }

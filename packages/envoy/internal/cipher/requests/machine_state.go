@@ -1151,7 +1151,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
 		answer.FromContext(ctx).NoteSecrets(chosen)
 	}
-	if err := checkGoogleAccountBundle(ctx, m.Store.Pool, set, names, func() (policy.Requester, error) {
+	if _, err := checkGoogleAccountBundle(ctx, m.Store.Pool, set, names, func() (policy.Requester, error) {
 		return m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
 	}); err != nil {
 		return Request{}, err
@@ -3181,9 +3181,9 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 			return Decision{}, false, err
 		}
 		if approve && mayGrant && denied == nil {
-			err := checkGoogleAccountBundle(ctx, tx, set, identifiers, func() (policy.Requester, error) { return requester, nil })
+			duplicate, err := checkGoogleAccountBundle(ctx, tx, set, identifiers, func() (policy.Requester, error) { return requester, nil })
 			if errors.Is(err, ErrDuplicateGoogleAccount) {
-				denied = &policyDenial{name: identifiers[0], reason: err.Error()}
+				denied = &policyDenial{name: duplicate, reason: err.Error()}
 			} else if err != nil {
 				return Decision{}, false, err
 			}

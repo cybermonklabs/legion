@@ -141,7 +141,10 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	if err == nil && deleted > 0 {
 		s.logger().Info("broker sweeper: deleted the placeholders of grants that have ended", "count", deleted)
 	}
-	_, err = s.Machine.Store.Pool.Exec(ctx, `delete from google_account_live_tokens where expires_at <= statement_timestamp()`)
+	_, err = s.Machine.Store.Pool.Exec(ctx, `delete from google_account_live_tokens where account in (
+			select account from google_account_live_tokens
+			where expires_at <= statement_timestamp()
+			for update skip locked)`)
 	s.settle(ctx, sweepExpiredGoogleTokens, err)
 	if s.Machine.Wakes != nil {
 		s.settle(ctx, sweepOwedWakes, s.Machine.Wakes.SendOwed(ctx, now))

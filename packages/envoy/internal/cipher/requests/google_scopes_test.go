@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -581,7 +582,7 @@ func TestOneLiveTokenRefusesABundleOfTwoNamesBeforeApproval(t *testing.T) {
 			first, second := f.broker(t), f.broker(t)
 			enrollment, key := newEnrollment(t, first.Store, "session", "first", new(fixtureOperator), nil)
 			req, err := second.Create(t.Context(), fixturePrincipal(t, second, enrollment), signRequest(t, second, key, "read both", names...), "")
-			if err == nil || !strings.Contains(err.Error(), "request them separately") || req.RecordID != nil || f.calls.Load() != 0 {
+			if err == nil || !strings.Contains(err.Error(), "request one at a time, each once no token of the account is live") || req.RecordID != nil || f.calls.Load() != 0 {
 				t.Fatalf("Create(%v) = %+v, %v with %d IAM calls; want duplicate-account refusal before approval", names, req, err, f.calls.Load())
 			}
 		})
@@ -902,9 +903,10 @@ func TestOneLiveTokenRefusesApprovalOfABundleAfterRetagging(t *testing.T) {
 	}
 	alias.Tags[policy.TagOwner], alias.Tags[policy.TagRequesters] = fixtureOperator, fixtureOperator
 	local.Put(alias)
+	local.Put(policytest.Secret("OTHER_KEY", fixtureOperator, policy.TierHuman, "other"))
 	first, second := f.broker(t), f.broker(t)
 	enrollment, key := newEnrollment(t, first.Store, "session", "first", new(fixtureOperator), nil)
-	request, err := first.Create(t.Context(), fixturePrincipal(t, first, enrollment), signRequest(t, first, key, "read both", "GCP_FIRST", "GCP_SECOND"), "")
+	request, err := first.Create(t.Context(), fixturePrincipal(t, first, enrollment), signRequest(t, first, key, "read all three", "OTHER_KEY", "GCP_FIRST", "GCP_SECOND"), "")
 	if err != nil || request.State != "pending" || request.RecordID == nil {
 		t.Fatalf("create before retag = %+v, %v; want a pending request", request, err)
 	}
@@ -923,8 +925,11 @@ func TestOneLiveTokenRefusesApprovalOfABundleAfterRetagging(t *testing.T) {
 		t.Fatal(err)
 	}
 	decision, err := second.ApplyDecision(t.Context(), *request.RecordID, true, fixtureOperator)
-	if err != nil || decision.State != "denied" || decision.GrantID != "" || !strings.Contains(decision.Detail, "request them separately") {
+	if err != nil || decision.State != "denied" || decision.GrantID != "" {
 		t.Fatalf("approve after retag = %+v, %v; want denial with no grant", decision, err)
+	}
+	if !strings.HasPrefix(decision.Detail, "GCP_FIRST: ") || !strings.Contains(decision.Detail, "GCP_FIRST and GCP_SECOND") {
+		t.Errorf("the denial's detail is %q; want it to name GCP_FIRST, one of the two names of the account, and then both", decision.Detail)
 	}
 }
 
@@ -1036,8 +1041,8 @@ type commitLoss struct {
 	// meanwhile that its connection failed. Without it PostgreSQL has applied the COMMIT when the
 	// broker is told.
 	inFlight bool
-	// shortIdle has PostgreSQL end a reservation's transaction that says nothing after 3 seconds,
-	// still longer than the broker's cleanup waits, in place of 15.
+	// shortIdle has PostgreSQL end a transaction that holds an account and says nothing after 3
+	// seconds, still longer than the broker's cleanup waits, in place of 15.
 	shortIdle bool
 	armed     atomic.Bool
 	sent      chan struct{} // closed when the broker sends the COMMIT
@@ -1294,5 +1299,118 @@ func TestOneLiveTokenFreesTheAccountOfAReservationWhoseCommitNeverArrives(t *tes
 		if err != nil || len(kept) != 0 {
 			t.Errorf("a connection that made a reservation keeps the limits %v (%v); want each at its default", kept, err)
 		}
+	}
+}
+
+// newLapsingTokenFixture is a one-live-token fixture and a broker of it, whose first reservation
+// lapses 3 seconds after IAM is asked, in place of a minute after the reservation was made.
+func newLapsingTokenFixture(t *testing.T) (*singleTokenFixture, *Machine) {
+	t.Helper()
+	var m *Machine
+	f := newSingleTokenFixture(t, true, false, func(call int32) {
+		if call != 1 {
+			return
+		}
+		tag, err := m.Store.Pool.Exec(context.Background(), `update google_account_live_tokens set expires_at = statement_timestamp() + interval '3 seconds'
+			where account = $1 and not released`, singleTokenAccount)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Errorf("shorten the reservation: %d rows, %v; want 1", tag.RowsAffected(), err)
+		}
+	})
+	m = f.broker(t)
+	return f, m
+}
+
+// TestOneLiveTokenFreesTheAccountWhenItsLastCommitNeverArrives: the last COMMIT of a release does
+// not reach PostgreSQL, so its transaction still locks the account's record when the reservation
+// has lapsed. PostgreSQL ends that transaction by itself, and the next release then mints.
+//   - the token's record: the release minted, and the COMMIT records its token.
+//   - the cleared reservation: the mint failed, and the COMMIT deletes the reservation.
+func TestOneLiveTokenFreesTheAccountWhenItsLastCommitNeverArrives(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, statement string
+		mintFails       bool
+	}{
+		{"the token's record", "update google_account_live_tokens set released = true", false},
+		{"the cleared reservation", "delete from google_account_live_tokens where account", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f, m := newLapsingTokenFixture(t)
+			loss := &commitLoss{statement: c.statement, inFlight: true, shortIdle: true}
+			cut := f.brokerLosing(t, loss)
+			t.Cleanup(func() { close(loss.send) })
+			if c.mintFails {
+				inner := cut.Minters[policy.TypeGoogleServiceAccount]
+				cut.Minters[policy.TypeGoogleServiceAccount] = TypeMinter{Mint: func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+					if _, err := inner.Mint(ctx, req); err != nil {
+						return secrets.Minted{}, err
+					}
+					return secrets.Minted{}, fmt.Errorf("%w: the fixture refuses the mint", secrets.ErrMintUpstream)
+				}}
+			}
+			enrollment, key := newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
+			grant := approvedSingleTokenGrant(t, m, "GCP_FIRST", enrollment, fixtureOperator, key)
+			loss.armed.Store(true)
+			release, err := cut.Values(t.Context(), grant, enrollment, ReleaseCall{})
+			if err == nil || len(release.Values) != 0 || f.calls.Load() != 1 || errors.Is(err, ErrMintFailed) != c.mintFails {
+				t.Fatalf("Values with its last COMMIT held back = %v, %v with %d IAM calls; want an error, a failed mint %t, and no token handed out", release.Values, err, f.calls.Load(), c.mintFails)
+			}
+			testwait.Receive(t, "the broker to send the COMMIT", loss.sent)
+			err = testwait.Until(t, "the reservation to lapse", func() (error, bool) {
+				release, err = m.Values(t.Context(), grant, enrollment, ReleaseCall{})
+				return err, !errors.Is(err, ErrAccountTokenPending)
+			})
+			if err != nil || release.Values["GCP_FIRST"] != "minted-2" {
+				t.Fatalf("the next release = %v, %v; want minted-2", release.Values, err)
+			}
+		})
+	}
+}
+
+// TestOneLiveTokenSweepPassesOverTheRecordAStalledReleaseLocks: the COMMIT that records a
+// release's token does not reach PostgreSQL, so its transaction still locks the account's lapsed
+// record while a sweep runs. The tick leaves that record to a later one and ends before the
+// transaction does, and its next sweep runs: the session of a request that expired is woken.
+func TestOneLiveTokenSweepPassesOverTheRecordAStalledReleaseLocks(t *testing.T) {
+	t.Parallel()
+	f, m := newLapsingTokenFixture(t)
+	loss := &commitLoss{statement: "update google_account_live_tokens set released = true", inFlight: true}
+	cut := f.brokerLosing(t, loss)
+	t.Cleanup(func() { close(loss.send) })
+	enrollment, key := newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
+	grant := approvedSingleTokenGrant(t, m, "GCP_FIRST", enrollment, fixtureOperator, key)
+	second, secondKey := newEnrollment(t, m.Store, "session", "second", new(fixtureOperator), nil)
+	m.PendingTTL = -time.Hour
+	overdue, err := m.Create(t.Context(), fixturePrincipal(t, m, second), signRequest(t, m, secondKey, "read the project", "GCP_FIRST"), "")
+	if err != nil || overdue.State != "pending" {
+		t.Fatalf("Create(overdue) = %+v, %v; want it pending", overdue, err)
+	}
+	woken := wakesOf(t, m)
+	loss.armed.Store(true)
+	if release, err := cut.Values(t.Context(), grant, enrollment, ReleaseCall{}); err == nil || len(release.Values) != 0 || f.calls.Load() != 1 {
+		t.Fatalf("Values with its last COMMIT held back = %v, %v with %d IAM calls; want an error and no token handed out", release.Values, err, f.calls.Load())
+	}
+	testwait.Receive(t, "the broker to send the COMMIT", loss.sent)
+	testwait.Until(t, "the reservation to lapse", func() (bool, bool) {
+		var lapsed bool
+		if err := m.Store.Pool.QueryRow(t.Context(), `select expires_at <= statement_timestamp() from google_account_live_tokens where account = $1`, singleTokenAccount).Scan(&lapsed); err != nil {
+			t.Fatal(err)
+		}
+		return lapsed, lapsed
+	})
+	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
+	sweeper.Tick(t.Context())
+	var records, unlocked int
+	if err := m.Store.Pool.QueryRow(t.Context(), `with unlocked as (select account from google_account_live_tokens where account = $1 for update skip locked)
+		select (select count(*) from google_account_live_tokens where account = $1), (select count(*) from unlocked)`, singleTokenAccount).Scan(&records, &unlocked); err != nil {
+		t.Fatal(err)
+	}
+	if records != 1 || unlocked != 0 {
+		t.Errorf("after the tick the account has %d records, %d of them unlocked; want 1 that the stalled release still locks, or the tick waited for its end", records, unlocked)
+	}
+	if calls := woken(); len(calls) != 1 || calls[0].requestID != overdue.ID {
+		t.Errorf("the tick woke %+v; want the session of the expired request %s", calls, overdue.ID)
 	}
 }

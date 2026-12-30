@@ -77,5 +77,6 @@ type Listing struct {
 	PurgeWindow                         string
 	Versions                            map[string][]string
 	Duplicates                          []string
+	DuplicateTags                       map[string]map[string]string
 	Held                                bool
 }
