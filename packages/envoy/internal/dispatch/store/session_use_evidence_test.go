@@ -176,7 +176,7 @@ func TestBrokerGetsBackEachRecordThatItsMessageLacks(t *testing.T) {
 		{name: "every record", returned: []int64{10, 20, 30, 40, 50}, complete: true},
 		{name: "below, between and above", carried: []oauthwire.NumberedUse{held[20], held[40]}, newest: 40, returned: []int64{10, 30, 50}, confirmed: 40, complete: true},
 		{name: "after a confirmed number", after: 20, carried: []oauthwire.NumberedUse{held[40]}, newest: 40, returned: []int64{30, 50}, confirmed: 40, complete: true},
-		{name: "a page before the last", carried: []oauthwire.NumberedUse{held[20]}, newest: 40, returned: []int64{10, 50}, confirmed: 20},
+		{name: "a page before the last", carried: []oauthwire.NumberedUse{held[20]}, newest: 40, returned: []int64{10}, confirmed: 20},
 	} {
 		t.Run(message.name, func(t *testing.T) {
 			answer := evidenceBatch(t, database, oauthwire.NumberedUses{After: message.after, Uses: message.carried, BrokerNewest: message.newest})
@@ -201,6 +201,7 @@ func TestBrokerThatLostMoreThanOneAnswerHoldsGetsEverythingBack(t *testing.T) {
 	}{
 		{"more records", 2*oauthwire.MaxNumberedUses + 1, ""},
 		{"more bytes", 5, strings.Repeat("x", oauthwire.MaxUseBytes/4)},
+		{"more bytes in the answer than in the database", 5, strings.Repeat("<", oauthwire.MaxUseBytes/4/len(`\u003c`))},
 	} {
 		t.Run(lost.name, func(t *testing.T) {
 			t.Parallel()
@@ -227,16 +228,12 @@ func TestBrokerThatLostMoreThanOneAnswerHoldsGetsEverythingBack(t *testing.T) {
 						t.Fatalf("a message after %d was reset to %d and complete %t, want %d and false", after, answer.Confirmed, answer.BrokerComplete, after)
 					}
 				}
-				size := 0
-				for _, use := range answer.BrokerUses {
-					body, err := json.Marshal(use)
-					if err != nil {
-						t.Fatal(err)
-					}
-					size += len(body)
+				body, err := json.Marshal(answer.BrokerUses)
+				if err != nil {
+					t.Fatal(err)
 				}
-				if len(answer.BrokerUses) > oauthwire.MaxNumberedUses || size > oauthwire.MaxUseBytes {
-					t.Fatalf("one answer returned %d records of %d bytes", len(answer.BrokerUses), size)
+				if len(answer.BrokerUses) > oauthwire.MaxNumberedUses || len(body) > oauthwire.MaxUseBytes {
+					t.Fatalf("one answer returned %d records in a list of %d bytes", len(answer.BrokerUses), len(body))
 				}
 				broker, after = append(broker, answer.BrokerUses...), answer.Confirmed
 				slices.SortFunc(broker, func(left, right oauthwire.NumberedUse) int { return int(left.Number - right.Number) })
@@ -564,8 +561,8 @@ func TestRestoreRequiresTheExactOwnRecordNotAHigherNumber(t *testing.T) {
 	}
 	plant(t, database, "projects", map[string]any{"key": "AFTER"})
 	request := evidenceBatch(t, database, oauthwire.NumberedUses{})
-	if !slices.Contains(request.MissingOwn, first) {
-		t.Fatal(request.MissingOwn)
+	if !slices.Contains(request.MissingOwn, first) || !request.OwnComplete {
+		t.Fatalf("the answer asks for %v and says that it sends every record of its own: %t, want %d and true", request.MissingOwn, request.OwnComplete, first)
 	}
 	evidenceBatch(t, database, oauthwire.NumberedUses{NotHeldOwn: []int64{first}, OwnNewest: request.OwnNewest})
 	if got := evidenceSQL(t, database, `select count(*)::text from session_use_closures`); got != "1" {

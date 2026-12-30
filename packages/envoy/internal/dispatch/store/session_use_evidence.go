@@ -839,7 +839,7 @@ func sessionUseReceiptIn(ctx context.Context, tx pgx.Tx, batch oauthwire.Numbere
 	}
 	var unsent bool
 	answer.BrokerUses, unsent, err = sessionUseReplay[oauthwire.NumberedUse](ctx, tx, `select number,payload as body,number<$2 as in_range from public.session_use_broker_records
-		where number>$1 and number<$2 and number<>all($3::bigint[]) or number>$4 and number<=$5`, batch.After, last, carried, batch.BrokerNewest, answer.BrokerNewest)
+		where number>$1 and number<$2 and number<>all($3::bigint[]) or $2=$4 and number>$4 and number<=$5`, batch.After, last, carried, batch.BrokerNewest, answer.BrokerNewest)
 	if err != nil {
 		return answer, err
 	}
@@ -872,21 +872,34 @@ func sessionUseReceiptIn(ctx context.Context, tx pgx.Tx, batch oauthwire.Numbere
 	return answer, err
 }
 
+// sessionUseReplay returns the missing rows that fit into one list of an answer, from the lowest number on, and whether
+// the first row that it leaves out is in the range of the message. The bound counts the JSON that the answer writes, which
+// escapes what the database's text of a row does not. A first row that is larger goes alone.
 func sessionUseReplay[Use any](ctx context.Context, tx pgx.Tx, missing string, arguments ...any) (uses []Use, unsent bool, err error) {
-	rows, err := tx.Query(ctx, fmt.Sprintf(`with missing as (%s order by number limit %d), measured as (
-			select number,body,in_range,row_number() over sent=1 or row_number() over sent<=%d and sum(octet_length(body::text)) over sent<=%d as fits
-			from missing window sent as (order by number)
-		) select body,coalesce((select bool_or(in_range) from measured where not fits),false) from measured where fits order by number`,
-		missing, oauthwire.MaxNumberedUses+1, oauthwire.MaxNumberedUses, oauthwire.MaxUseBytes), arguments...)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`select body,in_range from (%s) missing order by number limit %d`, missing, oauthwire.MaxNumberedUses+1), arguments...)
 	if err != nil {
 		return nil, false, err
 	}
-	uses, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Use, error) {
+	defer rows.Close()
+	uses = []Use{}
+	size := len("[")
+	for rows.Next() {
 		var use Use
-		err := row.Scan(&use, &unsent)
-		return use, err
-	})
-	return uses, unsent, err
+		var inRange bool
+		if err := rows.Scan(&use, &inRange); err != nil {
+			return nil, false, err
+		}
+		body, err := json.Marshal(use)
+		if err != nil {
+			return nil, false, err
+		}
+		size += len(body) + len(",")
+		if len(uses) == oauthwire.MaxNumberedUses || len(uses) != 0 && size > oauthwire.MaxUseBytes {
+			return uses, inRange, nil
+		}
+		uses = append(uses, use)
+	}
+	return uses, false, rows.Err()
 }
 
 func storeHistoricalAccounts(ctx context.Context, tx pgx.Tx, accounts []oauthwire.HistoricalAccount) (bool, error) {
