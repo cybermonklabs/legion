@@ -1,4 +1,5 @@
 import type { SessionList, SessionListBase } from "@legion/contracts/envoy-native";
+import { scatteredBits } from "../random";
 import { A, B, C, HOUR, type Program } from "./bench";
 
 export type Mode = "public" | "fanout-events";
@@ -54,11 +55,16 @@ export interface ServiceCaller {
   nullBase: boolean;
 }
 export interface ServiceAnswer {
+  /** @internal The answer has mail or a list. A page with the gaps of a full record has neither, so the call waits. */
   readonly gives: boolean;
   readonly absent: boolean;
   readonly waits: boolean;
+  readonly isStored?: boolean;
   readonly confirmed?: SessionListBase;
 }
+
+export const isListCall = (event: ServiceOrderEvent): event is ServiceCall =>
+  "program" in event && event.kind !== "heartbeat" && event.kind !== "mail";
 
 export function checked(options: ServiceOrderOptions): ServiceOrderOptions {
   const { seed, count, steps } = options;
@@ -109,12 +115,12 @@ export async function askService(
   }
   if (event.kind === "mail") {
     const answer = await program.mail();
-    const code = "code" in answer ? answer.code : undefined;
-    return {
-      gives: code === undefined,
-      absent: code === "no_list",
-      waits: code === "unavailable",
-    };
+    if (!("code" in answer)) {
+      const isFull = answer.gaps_full === true;
+      return { gives: !isFull, absent: false, waits: isFull };
+    }
+    const { code } = answer;
+    return { gives: false, absent: code === "no_list", waits: code === "unavailable" };
   }
   const whole = event.kind === "list" && caller.whole;
   const added = event.kind === "add-topic" ? [event.topic] : [];
@@ -128,7 +134,8 @@ export async function askService(
   });
   const absent = "status" in answer && answer.status === "no_list";
   if (absent) caller.whole = true;
-  if (!("list" in answer)) return { gives: false, absent, waits: false };
+  if (!("list" in answer))
+    return { gives: false, absent, waits: "code" in answer && answer.code === "unavailable" };
   caller.saved = answer.list;
   caller.whole = false;
   caller.nullBase = false;
@@ -136,17 +143,12 @@ export async function askService(
     caller.start = false;
     caller.fresh = false;
   }
-  return { gives: true, absent, waits: false };
+  return { gives: true, absent, waits: false, isStored: answer.status === "stored" };
 }
 
 export function random(seed: number) {
-  let state = seed >>> 0;
-  return (length: number) => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = Math.imul(state ^ (state >>> 15), state | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) % length;
-  };
+  const bits = scatteredBits(seed);
+  return (length: number) => bits() % length;
 }
 
 export function choose(
