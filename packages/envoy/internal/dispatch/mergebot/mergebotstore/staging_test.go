@@ -141,6 +141,31 @@ func TestIntendPushRefusesAPushNumberBelowOne(t *testing.T) {
 		}
 	})
 }
+
+// The store refuses an intent whose number is not the one after the newest push: a first push at
+// 2, and after push 1 a push at 3 or at 1 again. It keeps no push row for any of them.
+func TestIntendPushRefusesANumberOtherThanTheNext(t *testing.T) {
+	t.Parallel()
+	s, p, g := builtStaging(t)
+	ref := func(n int) string { return fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, n) }
+	refused := func(after, n int) {
+		t.Helper()
+		push := mergebot.StagingPush{N: n, Ref: ref(n), Reason: mergebot.PushOutsideCancel}
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, after, 0, push); ok || err == nil || !strings.Contains(err.Error(), "another number or ref") {
+			t.Fatalf("intent after %d at n = %d = %t, %v; want the store's refusal", after, n, ok, err)
+		}
+	}
+	refused(0, 2)
+	if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 0, 0, mergebot.StagingPush{N: 1, Ref: ref(1), Reason: mergebot.PushFirst}); !ok || err != nil {
+		t.Fatalf("first push at n = 1 = %t, %v", ok, err)
+	}
+	refused(1, 3)
+	refused(1, 1)
+	var n int
+	if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_pushes where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("push rows = %d, %v; want the first push alone", n, err)
+	}
+}
 func TestObserveCancelsCountsEachWorkOnce(t *testing.T) {
 	t.Parallel()
 	s, _, g := pushStaging(t)
