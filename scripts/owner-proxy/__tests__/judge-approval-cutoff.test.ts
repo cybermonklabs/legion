@@ -185,7 +185,10 @@ test("a project document uses its original request from a legacy single-document
     actor,
     notify: false,
     created_at: opened,
-    payload: { ...ask, approval: spec },
+    payload: {
+      ...ask,
+      approval: { artifact_id: specId, name: "spec.md", version: 2 },
+    },
   };
   const get = async (path: string, cut?: string) => {
     const url = new URL(path, "http://dispatch.test");

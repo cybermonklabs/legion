@@ -4,17 +4,20 @@ import { field, stringField } from "./json.ts";
 type DocumentVersions = readonly { artifact_id: string; version: number }[];
 
 function requestsDocuments(approval: unknown, documents: DocumentVersions): boolean {
-  const bindings = field(approval, "documents") ?? [approval];
+  const listed = field(approval, "documents");
+  const bindings = listed === undefined ? [approval] : listed;
   return (
     Array.isArray(bindings) &&
     bindings.length === documents.length &&
     documents.every(({ artifact_id, version }) =>
-      bindings.some(
-        (binding) =>
+      bindings.some((binding) => {
+        const requested = field(binding, "requested_version");
+        return (
           field(binding, "artifact_id") === artifact_id &&
           field(binding, "version") === version &&
-          field(binding, "requested_version") === version
-      )
+          (requested === version || (listed === undefined && requested === undefined))
+        );
+      })
     )
   );
 }
