@@ -123,12 +123,6 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 	return bounded, func() { cancel(nil) }
 }
 
-func (c *Client) lifeEndGateForTest() {
-	if c != nil && c.lifeEndGate != nil {
-		c.lifeEndGate()
-	}
-}
-
 func lostWithConnection(ctx context.Context) bool {
 	return errors.Is(context.Cause(ctx), ErrRequestLostWithConnection)
 }
