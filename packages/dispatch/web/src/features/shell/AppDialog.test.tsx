@@ -389,6 +389,63 @@ test("a dialog whose code comes while its panel is hidden waits for the panel", 
   await waitFor(() => expect(dialog()).toBeVisible());
 });
 
+function Sheet() {
+  const [open, setOpen] = useState(false);
+  return (
+    <KeymapProvider>
+      {["Open the sheet", "Open it from here"].map((name) => (
+        <button key={name} onClick={() => setOpen(true)} type="button">
+          {name}
+        </button>
+      ))}
+      <AppDialog
+        keepMounted
+        label="Sheet"
+        onClose={() => setOpen(false)}
+        open={open}
+        placement="full"
+      >
+        <button type="button">Back</button>
+        <input aria-label="Reply" />
+      </AppDialog>
+    </KeymapProvider>
+  );
+}
+
+const sheet = () => screen.queryByRole("dialog", { name: "Sheet" });
+
+test("a closed sheet says nothing while the code comes, and opens at once after it", async () => {
+  const user = userEvent.setup();
+  render(<Sheet />);
+  expect(screen.queryByRole("status")).toBeNull();
+  await arrives();
+  expect(sheet()).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "Open the sheet" }));
+  expect(screen.queryByRole("status")).toBeNull();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Back" })).toHaveFocus());
+});
+
+test("a sheet keeps its typed text while it is closed, and gives the focus back to each opener in turn", async () => {
+  const user = userEvent.setup();
+  render(<Sheet />);
+  await arrives();
+  for (const [name, words] of [
+    ["Open the sheet", ""],
+    ["Open it from here", "On it"],
+  ] as const) {
+    const opener = screen.getByRole("button", { name });
+    await user.click(opener);
+    const reply = await screen.findByRole("textbox", { name: "Reply" });
+    expect(reply).toHaveValue(words);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Back" })).toHaveFocus());
+    if (words === "") await user.type(reply, "On it");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(sheet()).toBeNull());
+    await waitFor(() => expect(opener).toHaveFocus());
+  }
+});
+
 function ArrowKey({ onMove }: { onMove: (key: string) => void }) {
   useKeymap(DIALOG_SCOPE, [
     {
