@@ -1037,13 +1037,24 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   );
   await expect(docked).toContainText("Replying to");
 
+  const selected = Promise.withResolvers<void>();
+  await page.route(`**/api/v1/me/agents/${THREAD_SESSION.session_id}/state`, async (route) => {
+    await selected.promise;
+    await route.continue();
+  });
   await page.goto("/agents");
   const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
   await row.locator("[data-agent-toggle]").click();
   const reply = row.locator(".dispatch-markdown").filter({ hasText: "Both hold" });
   await expect(reply).toBeVisible();
   await releaseFocus(page);
+  await expect(row).toHaveAttribute("data-agent-section", "needs-you");
   await selectAcross(reply, "Both hold", reply, ".");
+  selected.resolve();
+  await expect(row, "the agent read on this page stays in Needs you").toHaveAttribute(
+    "data-agent-section",
+    "active"
+  );
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
   const composer = row.locator("[data-agent-composer]");
