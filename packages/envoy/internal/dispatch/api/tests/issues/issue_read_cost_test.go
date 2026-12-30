@@ -254,30 +254,32 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 	}
 }
 
-func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int) []storetest.SentStatement {
+func countIssueReadStatements(t *testing.T, sent *storetest.SentStatements, mark int) int {
 	t.Helper()
 	if blind := sent.Blind(); len(blind) > 0 {
 		t.Fatalf("SentStore was blind to %d event(s): %v", len(blind), blind)
 	}
-	all := sent.Statements()
-	out := make([]storetest.SentStatement, 0, len(all)-mark)
-	for _, stmt := range all[mark:] {
+	count := 0
+	for _, stmt := range sent.StatementsSince(mark) {
 		sql := strings.TrimSpace(stmt.SQL)
 		if sql == storetest.PoolPing || stmt.ConnectHook() {
 			continue
 		}
-		out = append(out, stmt)
+		count++
 	}
-	return out
+	if count == 0 {
+		t.Fatal("SentStore recorded no statement for the issue read")
+	}
+	return count
 }
 
 func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	t.Parallel()
 
 	database := storetest.Open(t)
-	single := storetest.SingleConnection(t, database)
+	seedStarted := time.Now()
 	ctx := context.Background()
-	if _, err := single.Pool.Exec(ctx, `alter table artifact_versions set (autovacuum_enabled = false)`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `alter table artifact_versions set (autovacuum_enabled = false)`); err != nil {
 		t.Fatalf("disable autovacuum on artifact_versions: %v", err)
 	}
 
@@ -299,16 +301,19 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	seeded := make([]seededCostIssue, len(shapes))
 	byName := map[string]seededCostIssue{}
 	for index, shape := range shapes {
-		seeded[index] = seedCostShape(t, single.Pool, shape, specMarkdown, specUpdate)
+		seeded[index] = seedCostShape(t, database.Pool, shape, specMarkdown, specUpdate)
 		byName[shape.name] = seeded[index]
 	}
-	raceIssue := seedCostShape(t, single.Pool, raceShape, specMarkdown, specUpdate)
+	raceIssue := seedCostShape(t, database.Pool, raceShape, specMarkdown, specUpdate)
 
-	if _, err := single.Pool.Exec(ctx, `analyze`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze seeded shapes: %v", err)
 	}
+	t.Logf("seeded and analyzed the six issue shapes in %s", time.Since(seedStarted))
 
-	singleHandler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+	sent := &storetest.SentStatements{}
+	single := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Store:         single,
 		DocumentClock: clocktest.Held(),
 	})
@@ -331,6 +336,22 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 				delta.indexEntries, delta.tableRows)
 		}
 	})
+
+	if warm := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+byName["small"].key, nil, "alice"); warm.Code != http.StatusOK {
+		t.Fatalf("warm-up read on SentStore: status=%d body=%s", warm.Code, warm.Body.String())
+	}
+	measure := func(t *testing.T, path string) (http.Header, []byte, int, artifactVersionStats) {
+		t.Helper()
+		before := readArtifactVersionStats(t, single.Pool)
+		mark := sent.StatementCount()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", path, response.Code, response.Body.String())
+		}
+		statements := countIssueReadStatements(t, sent, mark)
+		delta := readArtifactVersionStats(t, single.Pool).sub(before)
+		return response.Header(), response.Body.Bytes(), statements, delta
+	}
 
 	type costRow struct {
 		name            string
@@ -560,12 +581,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		})
 	}
 
-	type singleMeasure struct {
-		stats  artifactVersionStats
-		header http.Header
-		body   []byte
-	}
-	measuredStats := map[string]map[string]singleMeasure{}
 	resolveIssues := func(names []string) []seededCostIssue {
 		if len(names) == 0 {
 			return seeded
@@ -575,23 +590,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			out = append(out, byName[name])
 		}
 		return out
-	}
-
-	for _, row := range rows {
-		measuredStats[row.name] = map[string]singleMeasure{}
-		for _, issue := range resolveIssues(row.sizes) {
-			before := readArtifactVersionStats(t, single.Pool)
-			resp := apitest.DispatchRequest(t, singleHandler, http.MethodGet, row.path(issue), nil, "alice")
-			delta := readArtifactVersionStats(t, single.Pool).sub(before)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("%s on %s (SingleConnection): status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
-			}
-			measuredStats[row.name][issue.shape.name] = singleMeasure{
-				stats:  delta,
-				header: resp.Header().Clone(),
-				body:   append([]byte(nil), resp.Body.Bytes()...),
-			}
-		}
 	}
 
 	type cutCase struct {
@@ -657,30 +655,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		}
 		return fmt.Sprintf("/api/v1/artifacts/%s/versions/%d?%s", c.issue.deepestID, c.version, q.Encode())
 	}
-	cutMeasures := make([]singleMeasure, len(cutCases))
-	for index, tc := range cutCases {
-		before := readArtifactVersionStats(t, single.Pool)
-		resp := apitest.DispatchRequest(t, singleHandler, http.MethodGet, cutPath(tc), nil, "alice")
-		delta := readArtifactVersionStats(t, single.Pool).sub(before)
-		if resp.Code != http.StatusOK {
-			t.Fatalf("%s (SingleConnection): status=%d body=%s", tc.name, resp.Code, resp.Body.String())
-		}
-		cutMeasures[index] = singleMeasure{
-			stats:  delta,
-			header: resp.Header().Clone(),
-			body:   append([]byte(nil), resp.Body.Bytes()...),
-		}
-	}
-
-	sent := &storetest.SentStatements{}
-	sentStore := storetest.SentStore(t, database, sent)
-	sentHandler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Store:         sentStore,
-		DocumentClock: clocktest.Held(),
-	})
-	if warm := apitest.DispatchRequest(t, sentHandler, http.MethodGet, "/api/v1/issues/"+byName["small"].key, nil, "alice"); warm.Code != http.StatusOK {
-		t.Fatalf("warm-up read on SentStore: status=%d body=%s", warm.Code, warm.Body.String())
-	}
 
 	for _, row := range rows {
 		row := row
@@ -689,62 +663,49 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			var baselineCount int
 			var baselineSize string
 			for index, issue := range issues {
-				mark := len(sent.Statements())
-				resp := apitest.DispatchRequest(t, sentHandler, http.MethodGet, row.path(issue), nil, "alice")
-				stmts := sentStatementsSince(t, sent, mark)
-				if resp.Code != http.StatusOK {
-					t.Fatalf("%s on %s: status=%d body=%s", row.name, issue.shape.name, resp.Code, resp.Body.String())
-				}
-				m := measuredStats[row.name][issue.shape.name]
+				header, body, statements, stats := measure(t, row.path(issue))
 				t.Logf("%-36s size=%-6s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
-					row.name, issue.shape.name, len(stmts), m.stats.indexEntries, m.stats.tableRows)
+					row.name, issue.shape.name, statements, stats.indexEntries, stats.tableRows)
 
 				if index == 0 {
-					baselineCount = len(stmts)
+					baselineCount = statements
 					baselineSize = issue.shape.name
-				} else if len(stmts) != baselineCount {
+				} else if statements != baselineCount {
 					t.Errorf("%s: statement count grew across sizes: %s=%d, %s=%d",
-						row.name, baselineSize, baselineCount, issue.shape.name, len(stmts))
+						row.name, baselineSize, baselineCount, issue.shape.name, statements)
 				}
 
 				if row.maxVersionStats != nil {
-					maxIdx, maxRows := row.maxVersionStats(issue, m.body)
-					if m.stats.indexEntries > maxIdx || m.stats.tableRows > maxRows {
+					maxIdx, maxRows := row.maxVersionStats(issue, body)
+					if stats.indexEntries > maxIdx || stats.tableRows > maxRows {
 						t.Errorf("%s on %s: artifact_versions idx_tup_read=%d (max %d), table_rows=%d (max %d)",
-							row.name, issue.shape.name, m.stats.indexEntries, maxIdx, m.stats.tableRows, maxRows)
+							row.name, issue.shape.name, stats.indexEntries, maxIdx, stats.tableRows, maxRows)
 					}
 				}
 
 				if row.checkResponse != nil {
-					row.checkResponse(t, issue, m.header, m.body)
+					row.checkResponse(t, issue, header, body)
 				}
 			}
 		})
 	}
 
-	for index, tc := range cutCases {
-		index, tc := index, tc
+	for _, tc := range cutCases {
 		t.Run(tc.name, func(t *testing.T) {
-			mark := len(sent.Statements())
-			resp := apitest.DispatchRequest(t, sentHandler, http.MethodGet, cutPath(tc), nil, "alice")
-			stmts := sentStatementsSince(t, sent, mark)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("%s: status=%d body=%s", tc.name, resp.Code, resp.Body.String())
-			}
-			m := cutMeasures[index]
+			header, body, statements, stats := measure(t, cutPath(tc))
 			t.Logf("%-62s stmts=%-2d idx_tup_read=%-5d table_rows=%-5d",
-				tc.name, len(stmts), m.stats.indexEntries, m.stats.tableRows)
-			if m.stats.indexEntries > tc.maxIdx || m.stats.tableRows > tc.maxRows {
+				tc.name, statements, stats.indexEntries, stats.tableRows)
+			if stats.indexEntries > tc.maxIdx || stats.tableRows > tc.maxRows {
 				t.Errorf("%s: artifact_versions idx_tup_read=%d (max %d), table_rows=%d (max %d)",
-					tc.name, m.stats.indexEntries, tc.maxIdx, m.stats.tableRows, tc.maxRows)
+					tc.name, stats.indexEntries, tc.maxIdx, stats.tableRows, tc.maxRows)
 			}
 			if tc.download {
 				want := core.AttachmentDispositionForTest(tc.wantFilename)
-				if got := m.header.Get("Content-Disposition"); got != want {
+				if got := header.Get("Content-Disposition"); got != want {
 					t.Errorf("%s: Content-Disposition = %q, want %q", tc.name, got, want)
 				}
 			} else {
-				checkVersionJSON(tc.version)(t, tc.issue, m.header, m.body)
+				checkVersionJSON(tc.version)(t, tc.issue, header, body)
 			}
 		})
 	}
