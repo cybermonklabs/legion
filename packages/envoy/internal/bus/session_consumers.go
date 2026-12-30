@@ -31,6 +31,10 @@ const (
 	// SessionConsumerMaxAckPending is how many of a session's messages can be delivered and not yet
 	// acked at once; the server delivers no more until one is.
 	SessionConsumerMaxAckPending = 1024
+	// SessionConsumerCallTimeout is how long one call on a session consumer waits for the server's
+	// answer. The server weighs every two filters of a consumer at each write of it, whichever
+	// setting the write changes, so a write of the longest filter list takes seconds.
+	SessionConsumerCallTimeout = 5 * time.Second
 	// SessionConsumerInactiveThreshold is how long a session consumer outlives its last pull
 	// before the server removes it: the backstop for a consumer no listener deletes, not the
 	// bound on how long one holds a slot of the stream's consumer cap (streamMaxConsumers). A
@@ -118,6 +122,7 @@ type SessionConsumers struct {
 	logger                     *slog.Logger
 	pendingMu                  sync.Mutex
 	pending                    map[string]uint64
+	unansweredRequeues         map[string]unansweredRequeue
 	createFault                func(consumer string) error
 	updateFault                func(consumer string) error
 	deleteAnswerFault          func(consumer string) error
@@ -452,10 +457,40 @@ func (s *SessionConsumers) logRecreate(sessionID string, info *jetstream.Consume
 }
 
 const (
-	requeueAckWait     = 100 * time.Millisecond
-	requeueWait        = 250 * time.Millisecond
-	requeueRestoreWait = 2 * time.Second
+	requeueAckWait = 100 * time.Millisecond
+	requeueWait    = 250 * time.Millisecond
 )
+
+type unansweredRequeue struct {
+	created time.Time
+	sent    uint64
+}
+
+func (r unansweredRequeue) of(info *jetstream.ConsumerInfo) bool {
+	return r.created.Equal(info.Created) && r.sent == info.Delivered.Consumer
+}
+
+func (s *SessionConsumers) setUnansweredRequeue(name string, requeue unansweredRequeue) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.unansweredRequeues == nil {
+		s.unansweredRequeues = map[string]unansweredRequeue{}
+	}
+	s.unansweredRequeues[name] = requeue
+}
+
+func (s *SessionConsumers) takeUnansweredRequeue(name string) unansweredRequeue {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	requeue := s.unansweredRequeues[name]
+	delete(s.unansweredRequeues, name)
+	return requeue
+}
+
+func answeredOrTimedOut(err error) bool {
+	return err == nil || errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, ErrReconnecting) && !errors.Is(err, ErrRequestLostWithConnection)
+}
 
 func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
 	if errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
@@ -464,15 +499,19 @@ func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, err
 	return SessionConsumerStart{}, "", nil, err
 }
 
-func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, found *jetstream.ConsumerInfo, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	s.pendingMu.Lock()
 	fault, hold := s.requeueFault, s.requeueHold
 	s.pendingMu.Unlock()
-	short := config
-	if fault == nil || !fault() {
-		short.AckWait = requeueAckWait
+	info := found
+	var err error
+	if found.Config.AckWait != requeueAckWait {
+		short := config
+		if fault == nil || !fault() {
+			short.AckWait = requeueAckWait
+		}
+		info, err = s.upsert(ctx, name, short, "update")
 	}
-	info, err := s.upsert(ctx, name, short, "update")
 	if err == nil && info.NumWaiting == 0 {
 		if hold == nil {
 			err = clock.Real().Sleep(ctx, requeueWait)
@@ -480,11 +519,15 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 			err = hold(ctx)
 		}
 	}
-	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), requeueRestoreWait)
+	restore, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
 	defer cancel()
 	restored, restoreErr := s.upsert(restore, name, config, "update")
-	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {
-		return nil, err
+	err = namedOn(ctx, s.client.Connection(), err)
+	if failed := errors.Join(err, restoreErr); failed != nil {
+		if answeredOrTimedOut(err) && answeredOrTimedOut(restoreErr) {
+			s.setUnansweredRequeue(name, unansweredRequeue{created: found.Created, sent: cmp.Or(info, found).Delivered.Consumer})
+		}
+		return nil, failed
 	}
 	restored.NumWaiting = max(info.NumWaiting, restored.NumWaiting)
 	return restored, nil
@@ -569,13 +612,16 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		}
 		return SessionConsumerStart{}, recreatePastStreamEnd, &judgedEnd{seq: startSeq, read: state}, nil
 	}
-	if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
-		return keepFailed(err)
-	}
 	redeliver := info.NumAckPending > 0
-	if redeliver {
-		config, _ := s.updated(info.Config, filters)
-		requeued, err := s.requeueUnacked(ctx, name, config)
+	earlier := s.takeUnansweredRequeue(name)
+	config, changed := s.updated(info.Config, filters)
+	switch {
+	case !redeliver:
+		if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
+			return keepFailed(err)
+		}
+	case changed || !earlier.of(info):
+		requeued, err := s.requeueUnacked(ctx, name, info, config)
 		if err != nil {
 			return keepFailed(err)
 		}
@@ -1214,9 +1260,7 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 	if s.narrowed == nil {
 		return nil, nil
 	}
-	kept := func(subject string) bool {
-		return slices.ContainsFunc(filters, func(filter string) bool { return SubjectContains(filter, subject) })
-	}
+	kept := containedInOne(filters)
 	passedOver := map[string]uint64{}
 	for _, subject := range append(slices.Clone(info.Config.FilterSubjects), info.Config.FilterSubject) {
 		if subject == "" || kept(subject) {
@@ -1249,6 +1293,22 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 		}
 	}
 	return passedOver, nil
+}
+
+func containedInOne(filters []string) func(subject string) bool {
+	listed := make(map[string]struct{}, len(filters))
+	patterns := make([][]string, len(filters))
+	for index, filter := range filters {
+		listed[filter] = struct{}{}
+		patterns[index] = strings.Split(filter, ".")
+	}
+	return func(subject string) bool {
+		if _, ok := listed[subject]; ok {
+			return true
+		}
+		tokens := strings.Split(subject, ".")
+		return slices.ContainsFunc(patterns, func(pattern []string) bool { return TokensContain(pattern, tokens) })
+	}
 }
 
 func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subject string, filters []string, from uint64) (uint64, error) {
@@ -1707,6 +1767,7 @@ func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.Cons
 var errDeleteUnanswered = errors.New("bus: the delete of a session consumer brought no answer")
 
 func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error) {
+	s.takeUnansweredRequeue(name)
 	var response struct {
 		Error *jetstream.APIError `json:"error"`
 	}

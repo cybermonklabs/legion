@@ -149,6 +149,102 @@ func sessionFilters(session string, follows []string) []string {
 	return SessionConsumerFilters(SessionOwnSubjects(session), follows)
 }
 
+func weighEveryPair(subjects []filterSubject) ([]filterSubject, bool) {
+	for i := 0; i < len(subjects); i++ {
+		for j := i + 1; j < len(subjects); {
+			a, b := subjects[i], subjects[j]
+			switch {
+			case !tokensOverlap(a.tokens, b.tokens):
+				j++
+			case TokensContain(a.tokens, b.tokens):
+				subjects = slices.Delete(subjects, j, j+1)
+			case TokensContain(b.tokens, a.tokens):
+				subjects = slices.Delete(subjects, i, i+1)
+				j = i + 1
+			case strings.HasPrefix(a.subject, contracts.PrivatePrefix) && strings.HasPrefix(b.subject, contracts.PrivatePrefix):
+				j++
+			default:
+				fed := slices.Concat(a.fed, b.fed)
+				subjects = slices.Delete(slices.Delete(subjects, j, j+1), i, i+1)
+				for _, tokens := range mergeTokens(a, b) {
+					subjects = append(subjects, filterSubject{subject: strings.Join(tokens, "."), tokens: tokens, fed: fed})
+				}
+				return subjects, true
+			}
+		}
+	}
+	return subjects, false
+}
+
+func requireThePassOfEveryPair(t *testing.T, subjects []string) {
+	t.Helper()
+	pass := make([]filterSubject, len(subjects))
+	for i, subject := range subjects {
+		pass[i] = filterSubject{subject: subject, tokens: strings.Split(subject, "."), fed: []int{i}}
+	}
+	for merged := true; merged; {
+		slices.SortStableFunc(pass, func(a, b filterSubject) int { return strings.Compare(a.subject, b.subject) })
+		pass = compactFilters(pass)
+		want, wantMerged := weighEveryPair(slices.Clone(pass))
+		pass, merged, _ = reduceFilterPairs(pass)
+		same := slices.EqualFunc(pass, want, func(a, b filterSubject) bool {
+			return a.subject == b.subject && slices.Equal(a.tokens, b.tokens) && slices.Equal(a.fed, b.fed)
+		})
+		if merged != wantMerged || !same {
+			t.Fatalf("a pass over %q left %v, merged %t; one that weighs every pair leaves %v, merged %t", subjects, pass, merged, want, wantMerged)
+		}
+	}
+}
+
+func TestAPassThatSkipsPairsLeavesWhatOneThatWeighsEveryPairLeaves(t *testing.T) {
+	t.Parallel()
+	t.Run("drawn follow sets", func(t *testing.T) {
+		t.Parallel()
+		for _, set := range slices.Concat(drawnFollowSets(3, 200, 3), drawnFollowSets(4, 100, 8), [][]string{propertyFollows}) {
+			forms, _ := sessionConsumerForms(set, false)
+			requireThePassOfEveryPair(t, forms)
+		}
+	})
+	t.Run("drawn subjects", func(t *testing.T) {
+		t.Parallel()
+		draw := rand.New(rand.NewPCG(5, 9529))
+		tokens := []string{"*", "*", "!", "0", "a", "aa", "b", "private"}
+		for range 3000 {
+			subjects := make([]string, 1+draw.IntN(12))
+			for i := range subjects {
+				subject := make([]string, 1+draw.IntN(4))
+				for at := range subject {
+					subject[at] = tokens[draw.IntN(len(tokens))]
+				}
+				if draw.IntN(3) == 0 {
+					subject[len(subject)-1] = ">"
+				}
+				subjects[i] = strings.Join(subject, ".")
+			}
+			requireThePassOfEveryPair(t, subjects)
+		}
+	})
+}
+
+func TestAFilterListContainsASubjectExactlyWhenOneOfItsFiltersDoes(t *testing.T) {
+	t.Parallel()
+	subjects := slices.Clone(propertyFollows)
+	for _, tokens := range propertySubjects() {
+		subjects = append(subjects, strings.Join(tokens, "."))
+	}
+	for _, set := range slices.Concat(drawnFollowSets(6, 40, 3), [][]string{propertyFollows}) {
+		for _, filters := range [][]string{set, sessionFilters(propertySession, set)} {
+			contained := containedInOne(filters)
+			for _, subject := range slices.Concat(subjects, filters) {
+				want := slices.ContainsFunc(filters, func(filter string) bool { return SubjectContains(filter, subject) })
+				if got := contained(subject); got != want {
+					t.Fatalf("the filters %q contain %s: %t; one of them does: %t", filters, subject, got, want)
+				}
+			}
+		}
+	}
+}
+
 func permutations(follows []string) [][]string {
 	var all [][]string
 	var permute func(int)

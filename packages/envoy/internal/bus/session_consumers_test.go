@@ -233,6 +233,34 @@ func TestReducingTheLargestRegistrationInProductionWeighsEachPairOnce(t *testing
 	}
 }
 
+func TestAPassOverTheLargestValidListWeighsFewerPairsThanItHoldsFilters(t *testing.T) {
+	t.Parallel()
+	follows := []string{contracts.LegacyAgentSubject("ses_largest_list")}
+	for issue := range 800 {
+		for _, project := range []string{"AA", "INFRA"} {
+			follows = append(follows, fmt.Sprintf("%s%s-%d.>", contracts.DispatchIssueTopicPrefix, project, issue+1))
+		}
+	}
+	forms, _ := sessionConsumerForms(follows, false)
+	pass := make([]filterSubject, 0, len(forms))
+	for _, form := range forms {
+		pass = append(pass, filterSubject{subject: form, tokens: strings.Split(form, ".")})
+	}
+	slices.SortFunc(pass, func(a, b filterSubject) int { return strings.Compare(a.subject, b.subject) })
+	pass = compactFilters(pass)
+	subjects := len(pass)
+	if subjects < 4800 {
+		t.Fatalf("the case built %d filters, want the three of each of 1600 issues", subjects)
+	}
+	reduced, merged, weighed := reduceFilterPairs(pass)
+	if merged || len(reduced) != subjects {
+		t.Fatalf("the pass over %d filters of which no two overlap kept %d, merged %t; want all of them", subjects, len(reduced), merged)
+	}
+	if weighed >= subjects {
+		t.Fatalf("the pass over %d filters of which no two overlap weighed %d pairs, want fewer than it holds filters", subjects, weighed)
+	}
+}
+
 func TestSessionConsumerName(t *testing.T) {
 	t.Parallel()
 	if name, ok := SessionConsumerName("ses_abc-123"); !ok || name != "s-ses_abc-123" {
@@ -284,12 +312,17 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
 	uri := testnats.URL(t)
+	return sessionConsumersThrough(t, uri, uri)
+}
+
+func sessionConsumersThrough(t *testing.T, uri, through string, options ...ConnectOption) (*Client, *SessionConsumers) {
+	t.Helper()
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, owner) })
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+	consumers, err := ConnectSessionConsumers([]string{through}, 0, nil, answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
@@ -858,6 +891,112 @@ func TestARestartPutsUnackedMessagesBackAfterAnotherStoppedBetweenItsTwoUpdates(
 			}
 		})
 	}
+}
+
+func leaveOneUnconfirmed(t *testing.T, owner *Client, consumers *SessionConsumers, session string, filters []string) uint64 {
+	t.Helper()
+	if _, err := consumers.Ensure(testwait.Context(t), session, filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	held := publishStored(t, owner, filters[0], "held")
+	pull := pullSession(t, consumers, session)
+	requireNext(t, pull, held, "the message stored for the session")
+	pull.Stop()
+	waitUntil(t, "the message to await its ack with no pull request waiting", func() (bool, string) {
+		info := consumerInfo(t, consumers, session)
+		return info.NumAckPending == 1 && info.NumWaiting == 0, fmt.Sprintf("NumAckPending %d, NumWaiting %d", info.NumAckPending, info.NumWaiting)
+	})
+	return held
+}
+
+func TestARestartWhoseTwoUpdatesWereAnsweredTooLateLeavesTheNextOneNothingToSend(t *testing.T) {
+	t.Parallel()
+	const session = "ses_answered_too_late"
+	ctx := testwait.Context(t)
+	uri := testnats.URL(t)
+	hold := testnats.StartReplyHold(t, uri)
+	fake := clocktest.New(time.Now())
+	owner, consumers := sessionConsumersThrough(t, uri, hold.URL(), WithClock(fake))
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	held := leaveOneUnconfirmed(t, owner, consumers, session, filters)
+	update := consumerAPI("CREATE", fixedName(t, session))
+
+	call, cancel := clock.WithShownTimeout(fake, ctx, SessionConsumerCallTimeout)
+	defer cancel()
+	first := hold.Hold(update)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := consumers.RestartAtFloor(call, session, filters)
+		ended <- err
+	}()
+	testwait.Receive(t, "the server's answer to the first update to be withheld", first.Withheld())
+	if err := clock.Real().Sleep(ctx, requeueWait); err != nil {
+		t.Fatalf("give the server the time to put the message back that a restart gives it: %v", err)
+	}
+	second := hold.Hold(update)
+	fake.Advance(SessionConsumerCallTimeout)
+	testwait.Receive(t, "the server's answer to the second update to be withheld", second.Withheld())
+	fake.AwaitArmedAt(t, "the second update's wait for its answer", fake.Now().Add(SessionConsumerCallTimeout))
+	fake.Advance(SessionConsumerCallTimeout)
+	if err := testwait.Receive(t, "the restart to end with its second call", ended); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the restart whose two updates went unanswered = %v, want the end of its calls", err)
+	}
+	hold.Release()
+	requireAckWait(t, consumers, session, consumers.ackWait)
+
+	calls := spyOnConsumerCalls(t, owner.Connection())
+	start, err := consumers.RestartAtFloor(ctx, session, filters)
+	if err != nil || start.Created || !start.Redeliver || start.Requeued != 1 {
+		t.Fatalf("the next restart = %+v, %v; want the consumer kept with its one message put back", start, err)
+	}
+	calls.settle(t, owner.Connection())
+	calls.mu.Lock()
+	written := slices.Clone(calls.creates)
+	calls.mu.Unlock()
+	if len(written) != 0 {
+		t.Fatalf("the next restart wrote the consumers %q, want no write: the server had made both updates, and a list whose update always outlasts its call would be written without end", written)
+	}
+	requireNext(t, pullSession(t, consumers, session), held, "the unconfirmed message, which the restart before had the server put back")
+}
+
+func TestARestartAfterOneWhoseSecondUpdateWasLostSendsThatUpdateAlone(t *testing.T) {
+	t.Parallel()
+	const session = "ses_second_update_lost"
+	ctx := testwait.Context(t)
+	uri := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("CREATE", fixedName(t, session)))
+	fake := clocktest.New(time.Now())
+	owner, consumers := sessionConsumersThrough(t, uri, relay.URL(), WithClock(fake))
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	held := leaveOneUnconfirmed(t, owner, consumers, session, filters)
+
+	relay.PassThenDrop(1, 1)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := consumers.RestartAtFloor(ctx, session, filters)
+		ended <- err
+	}()
+	testwait.Until(t, "the second update to be lost", func() (string, bool) {
+		sent := relay.Sent()
+		return fmt.Sprintf("%d updates sent", sent), sent == 2
+	})
+	fake.AwaitArmedAt(t, "the second update's wait for its answer", fake.Now().Add(SessionConsumerCallTimeout))
+	fake.Advance(SessionConsumerCallTimeout)
+	if err := testwait.Receive(t, "the restart to end with its second call", ended); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the restart whose second update was lost = %v, want the end of that call", err)
+	}
+	requireAckWait(t, consumers, session, requeueAckWait)
+
+	relay.PassThenDrop(0, 0)
+	start, err := consumers.RestartAtFloor(ctx, session, filters)
+	if err != nil || start.Created || !start.Redeliver || start.Requeued != 1 {
+		t.Fatalf("the next restart = %+v, %v; want the consumer kept with its one message put back", start, err)
+	}
+	if sent := relay.Sent(); sent != 1 {
+		t.Fatalf("the next restart sent %d updates, want the lost one alone: the consumer still has the short ack wait, so the server has put the message back", sent)
+	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
+	requireNext(t, pullSession(t, consumers, session), held, "the unconfirmed message, which the restart before had the server put back")
 }
 
 func TestAPullHandsOnReturnedMessagesInStreamOrderWhateverOrderTheyReachedTheQueue(t *testing.T) {
