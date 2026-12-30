@@ -253,14 +253,10 @@ func searchAsOfEditedAt(posts, id string) string {
 	return "(select x.edited_at from " + posts + " x where x.id = " + id + ")"
 }
 
-func searchAsOfWrittenSince(edited, created string) string {
-	return `
-     and (case when q.updated_since is null or ` + created + ` >= q.updated_since then true
-               else coalesce(` + edited + `, ` + created + `) >= q.updated_since end)`
-}
-
 func searchAsOfPostRowFilters(status, post, edited string) string {
-	return searchStatusFilter(status) + searchAuthorFilter(post+".author") + searchAsOfWrittenSince(edited, post+".created_at")
+	return searchStatusFilter(status) + searchAuthorFilter(post+".author") + `
+     and (case when q.updated_since is null or ` + post + `.created_at >= q.updated_since then true
+               else coalesce(` + edited + `, ` + post + `.created_at) >= q.updated_since end)`
 }
 
 var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentProject + `)`
@@ -289,13 +285,13 @@ func searchAsOfDocumentLegs(cut string) string {
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
-    from document_search d
+    from q cross join document_search d
     join artifacts a on a.id = d.artifact_id
     cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
                          where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
                          order by n.number desc limit 1) v
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key, q
+    left join lateral (select x.* from issues x where x.key = a.issue_key and v.search @@ q.tsq offset 0) i on true
+    join projects p on p.key = a.project_key
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
@@ -368,10 +364,7 @@ func searchAsOfHiddenNode(kind string, seen int) string {
                       and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))
 }
 
-const (
-	searchAsOfEntryIssue     = `(entry.kept->>'issue_key')`
-	searchAsOfEntryCreatedAt = `(entry.kept->>'created_at')::timestamptz`
-)
+const searchAsOfEntryIssue = `(entry.kept->>'issue_key')`
 
 func searchAsOfEntryIssueAtCut(cut string) string {
 	return asof.IssueAtCut(searchAsOfEntryIssue, cut)
@@ -406,12 +399,8 @@ func searchAsOfOwnedReadable(owned, project, session string) string {
 const searchAsOfAskSessionNow = `(select owned_document.session_id from public.artifacts owned_document
                    where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))`
 
-const searchAsOfProjectIssues = `(select present_issue.key from public.issues present_issue where present_issue.project_key = $2)`
-
-var searchAsOfAsksOfProject = `($2 = '' or k.issue_key in ` + searchAsOfProjectIssues + `
+var searchAsOfAsksOfProject = `($2 = '' or ` + searchAsOfIssueProject("k.issue_key") + ` = $2
                    or case when k.issue_key is null then ` + searchAsOfAskDocumentProject + ` = $2 end)`
-
-const searchAsOfMessagesOfProject = `($2 = '' or m.issue_key in ` + searchAsOfProjectIssues + `)`
 
 var searchAsOfAsksOfEveryProject = `($2 = '' or coalesce(` + searchAsOfIssueProject("k.issue_key") + `, ` + searchAsOfAskDocumentProject + `) = $2
                    or case when k.issue_key is not null then ` + searchAsOfAskBlockProject + ` = $2 end)`
@@ -428,9 +417,11 @@ func searchAsOfIssueStatusOf(key, cut string) string {
 		" from public.issues present_issue where present_issue.key = " + key + ")"
 }
 
-func searchAsOfPostFilters(posts, cut string) string {
-	return searchStatusFilter(searchAsOfIssueStatusOf(searchAsOfEntryIssue, cut)) +
-		searchAsOfWrittenSince(searchAsOfEditedAt(posts, windowItemUUID), searchAsOfEntryCreatedAt)
+func searchAsOfPostFilters(posts, post, cut string) string {
+	return searchStatusFilter(searchAsOfIssueStatusOf(post+".issue_key", cut)) + `
+                 and (case when q.updated_since is null or ` + post + `.created_at >= q.updated_since then true
+                           when ` + post + `.edited_at >= q.updated_since then ` + searchAsOfEditedAt(posts, post+".id") + ` >= q.updated_since
+                           else false end)`
 }
 
 func searchAsOfIssueThen(cut string, columns ...string) string {
