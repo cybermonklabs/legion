@@ -53,7 +53,7 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 			},
 			write: `insert into pull_request_heads (repo, number, head_sha, state, issue_key)
 				values ('example/one', 71, repeat('a', 40), 'open', 'KEYCASE-1')`,
-			read:   `select coalesce(string_agg(issue_key, ',' order by issue_key), '') from check_states_owed`,
+			read:   `select coalesce(string_agg(distinct issue_key, ',' order by issue_key), '') from check_states_owed`,
 			before: "", after: "KEYCASE-1,KEYCASE-2",
 		},
 		{

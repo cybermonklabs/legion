@@ -302,9 +302,9 @@ func unstoredSources(tables []string) []unstoredSource {
 	carried := excused(add("check_results", "the pass that it carries", with(result, columnValues{"issue_key": "KXA-1", "commit_sha": "c2", "carried_from": "c1", "event_seq": 20}), "check_results"), "the server reads the earlier pass before it stores the copy")
 	carried.source.values = with(result, columnValues{"id": unstoredID, "issue_key": "KXB-1", "commit_sha": "c1", "event_seq": 10})
 	filing := homesOf["issue_filings"]
-	excused(add("issue_facts", "the root", with(homesOf["issue_facts"], columnValues{"root_key": unstoredIssue}), "issues"), "the root is a stored issue above this one")
-	excused(add("issue_filings", "the root", with(filing, columnValues{"root_key": unstoredIssue}), "issues"), "the root is a stored issue above the filed one")
-	excused(add("issue_filings", "the filer's issue", with(filing, columnValues{"filer_issue": unstoredIssue}), "issues"), "a filing stands in the project that the key of its filer's issue names")
+	add("issue_facts", "the root", with(homesOf["issue_facts"], columnValues{"root_key": unstoredIssue}), "issues")
+	add("issue_filings", "the root", with(filing, columnValues{"root_key": unstoredIssue}), "issues")
+	add("issue_filings", "the filer's issue", with(filing, columnValues{"filer_issue": unstoredIssue}), "issues")
 
 	key := columnValues{"login": unstoredLogin, "idempotency_key": "key", "method": "POST", "path": "/path"}
 	for _, bound := range []struct {

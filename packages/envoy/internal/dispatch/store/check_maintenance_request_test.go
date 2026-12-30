@@ -249,6 +249,7 @@ func TestCheckMaintenanceDoesNotGrantDirectRequestWorkAccess(t *testing.T) {
 	database := openTestStore(t)
 	seedContentCheckMaintenance(t, database)
 	closeTheLaterTables(t, database, "check_states_owed")
+	contentExec(t, database, `delete from check_states_owed`)
 	for _, statement := range []string{
 		`insert into check_states_owed (issue_key) values ('KEYCASE-1')`,
 		`select public.check_states_owe('KEYCASE-1')`,
@@ -322,6 +323,7 @@ func TestCheckMaintenanceRollbackKeepsTheAccessBeforeIt(t *testing.T) {
 			if test.joined {
 				apply(relationshipKeys)
 			}
+			changeRow(t, database, `revoke execute on function public.merge_window_workflow_rows(), public.check_states_owe_ci_role_holders() from public`)
 			before := readCheckMaintenanceAccess(t, database.Pool)
 			if before[workflow].private() != test.joined {
 				t.Fatalf("%s before the maintenance migration = %+v, want private=%t", workflow, before[workflow], test.joined)

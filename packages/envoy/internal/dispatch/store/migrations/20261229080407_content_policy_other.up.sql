@@ -4,6 +4,7 @@ lock table "public"."agent_sessions",
   "public"."answer_agreements",
   "public"."architecture_sources",
   "public"."artifact_version_counts",
+  "public"."artifact_version_pass_owed",
   "public"."artifact_version_pass_sweep",
   "public"."ask_block_state",
   "public"."ask_rewrites",
@@ -116,6 +117,10 @@ alter table only "public"."artifact_version_counts" enable row level security;
 create policy dispatch_row_security on "public"."artifact_version_counts" to dispatch_app using ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[]))))) with check ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))));
 create policy dispatch_other_roles on "public"."artifact_version_counts" using (not (select public.dispatch_request_role()));
 create policy dispatch_open_role on "public"."artifact_version_counts" to dispatch_open using (true) with check (true);
+alter table only "public"."artifact_version_pass_owed" enable row level security;
+create policy dispatch_row_security on "public"."artifact_version_pass_owed" to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on "public"."artifact_version_pass_owed" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
+revoke select, insert, update, delete on "public"."artifact_version_pass_owed" from dispatch_app;
 alter table only "public"."artifact_version_pass_sweep" enable row level security;
 create policy dispatch_row_security on "public"."artifact_version_pass_sweep" to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on "public"."artifact_version_pass_sweep" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));

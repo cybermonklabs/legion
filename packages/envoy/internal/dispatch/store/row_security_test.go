@@ -53,8 +53,9 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 			t.Errorf("installed row-security relation %s is absent from the migrated catalog", name)
 			continue
 		}
-		if !slices.Contains(installed, name) {
-			t.Errorf("installed row-security relation %s has no enabled request policy", name)
+		open := entry.ClosedLater != ""
+		if slices.Contains(installed, name) == open {
+			t.Errorf("row-security relation %s has an enabled request policy: %t, want %t, because %q keeps it open", name, open, !open, entry.ClosedLater)
 		}
 		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, name)
 		if err != nil {
@@ -65,6 +66,9 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 			if !slices.Contains(relation.Columns, column.Name) {
 				t.Errorf("installed row-security relation %s lacks key column %s", name, column.Name)
 			}
+		}
+		if open {
+			continue
 		}
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			differences, err := contentPolicyDifferences(t.Context(), tx, name, metadata.Policies)

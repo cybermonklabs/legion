@@ -1,4 +1,4 @@
--- PUBLIC gets no trigger function back: 20261229060000_check_scope_trigger_owners took that right from each of them, so that
+-- PUBLIC gets no trigger function back: 20261229060000_trigger_functions_closed took that right from each of them, so that
 -- no other login can have its own table run one.
 alter function public.record_project_made_private() security invoker;
 alter function public.record_project_made_private() reset search_path;

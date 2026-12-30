@@ -234,6 +234,7 @@ func TestNoRequestReadsOrChangesWhenSessionHistoryIsComplete(t *testing.T) {
 	t.Parallel()
 	database, request := openSessionHistoryStore(t)
 	setSessionHistory(t, database, "-infinity")
+	changeRow(t, database, asksAsStepTwo)
 	ctx := WithViewer(t.Context(), Viewer{Person: "dave", Open: true})
 	for _, statement := range []string{
 		`select complete_from from public.session_history_complete`,

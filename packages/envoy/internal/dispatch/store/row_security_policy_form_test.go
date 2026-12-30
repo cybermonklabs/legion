@@ -479,7 +479,7 @@ func TestOnlyARuleForRequestsAsksWhatIsPublic(t *testing.T) {
 	other := requestRowViewer
 	other.Projects, other.AllPublic = "array(select key from public.projects where visibility = 'public')", ""
 	for name := range RowSecurityClasses {
-		if table := RowSecurityClasses[name]; table.TargetOnly || len(table.CustomKeyColumns) != 0 && name != "search_records" && name != "search_opened_hits" {
+		if table := RowSecurityClasses[name]; table.Class == RowSecurityOpen || table.TargetOnly || len(table.CustomKeyColumns) != 0 && name != "search_records" && name != "search_opened_hits" {
 			continue
 		}
 		rule, err := RowSecurityPredicate(RowSecurityClasses, name, "", other)

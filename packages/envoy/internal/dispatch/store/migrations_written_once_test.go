@@ -141,6 +141,7 @@ var writtenAgain = map[string]string{
 	"trigger delivery_rank_finalization_inputs on events":              "the first one queues a wake for a protected outcome alone, and no row keeps which outcomes queued one",
 	"function dispatch_privacy_active":                                 "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
 	"function dispatch_role_for_build":                                 "the release that made it answers its own servers by the first form",
+	"function workflow_truncate_step_order":                            "the first one also empties two tables that a later release turns into views",
 }
 
 var (

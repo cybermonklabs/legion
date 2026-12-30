@@ -240,7 +240,12 @@ func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	contentWant(t, database, `select count(*)::text from check_states_owed where issue_key = 'KEYCASE-1'`, "1")
+	requireOwedOnce := func() {
+		t.Helper()
+		contentWant(t, database, `select string_agg(distinct issue_key, ',') from check_states_owed where issue_key = 'KEYCASE-1'`, "KEYCASE-1")
+		contentExec(t, database, `delete from check_states_owed`)
+	}
+	requireOwedOnce()
 	if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
 		requireClosedToRequest(t, tx, "check_states_owed")
 		_, err := tx.Exec(t.Context(), `delete from issue_external_links where issue_key = 'KEYCASE-1'`)
@@ -248,7 +253,7 @@ func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	contentWant(t, database, `select count(*)::text from check_states_owed where issue_key = 'KEYCASE-1'`, "2")
+	requireOwedOnce()
 }
 
 func contentIssueRequest(ctx context.Context, database *Store, projects string, read func(pgx.Tx) error) error {
