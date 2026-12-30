@@ -21,7 +21,7 @@ import {
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { heldNotDisabled, tabComesBackTo } from "../../__tests__/held-press";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
@@ -881,6 +881,7 @@ test("IssuePage disables Unsubscribe and explains why for a subscriber reachable
     );
     await userEvent.click(unsubscribeButton);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(await tabComesBackTo(userEvent.setup(), unsubscribeButton)).toBe(false);
   } finally {
     view.unmount();
     restore();
@@ -1244,7 +1245,9 @@ test("IssuePage requests an agent's unsubscribe after confirming the dialog, and
   try {
     const subscribed = await openSubscribedAgents(1);
     await within(subscribed).findByText("Planner (live)");
-    await user.click(within(subscribed).getByRole("button", { name: "Unsubscribe" }));
+    const button = within(subscribed).getByRole("button", { name: "Unsubscribe" });
+    expect(await tabComesBackTo(user, button)).toBe(true);
+    await user.click(button);
 
     const dialog = await screen.findByRole("dialog", { name: "Unsubscribe" });
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));

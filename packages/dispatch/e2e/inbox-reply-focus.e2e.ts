@@ -27,6 +27,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { inboxRead } from "./pick-writes";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { type APIResponse, expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
@@ -67,15 +68,9 @@ async function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void
   void after.then(() => {
     answered = true;
   });
-  const request = await page.waitForRequest((request) => {
-    const url = new URL(request.url());
-    return (
-      answered &&
-      request.method() === "GET" &&
-      url.pathname === "/api/v1/me/replies" &&
-      url.searchParams.get("state") === "inbox"
-    );
-  });
+  const request = await page.waitForRequest(
+    (request) => answered && request.method() === "GET" && inboxRead(new URL(request.url()))
+  );
   const response = await request.response();
   expect(response?.ok(), "the page read its Inbox back after the Reply's response").toBe(true);
   await response?.finished();
@@ -94,14 +89,18 @@ async function openColumnOf(page: Page, listed: readonly string[], thread: strin
   await expect(inboxPane(page).getByRole("textbox", { name: "Reply" })).toBeVisible();
 }
 
-async function sendHeldReply(
+async function holdReply(
   page: Page,
-  commentsPath: string
-): Promise<{ committed: APIResponse; held: Route }> {
-  const post = await holdFirstRequest(page, new RegExp(`${commentsPath}$`), { method: "POST" });
-  await page.keyboard.press("Enter");
-  const held = await post.held;
-  return { committed: await held.fetch(), held };
+  issueKey: string
+): Promise<() => Promise<{ committed: APIResponse; held: Route }>> {
+  const post = await holdFirstRequest(page, new RegExp(`/api/v1/issues/${issueKey}/comments$`), {
+    method: "POST",
+  });
+  return async () => {
+    await page.keyboard.press("Enter");
+    const held = await post.held;
+    return { committed: await held.fetch(), held };
+  };
 }
 
 async function expectReplyHeld(
@@ -161,6 +160,7 @@ for (const { dismissWhilePending, title } of cases) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
+      const sendReply = await holdReply(page, issue.key);
       await openColumnOf(page, [thread, next], thread);
       const pane = inboxPane(page);
       const box = pane.getByRole("textbox", { name: "Reply" });
@@ -169,12 +169,7 @@ for (const { dismissWhilePending, title } of cases) {
       await page.keyboard.type(REPLY);
       const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
       await tab(send, "Tab reaches the reply box's Send");
-      const post = await holdFirstRequest(page, new RegExp(`${commentsPath}$`), {
-        method: "POST",
-      });
-      await page.keyboard.press("Enter");
-      const held = await post.held;
-      const committed = await held.fetch();
+      const { committed, held } = await sendReply();
       let released = false;
       try {
         expect(committed.ok(), "the server committed the Reply whose response is held").toBe(true);
@@ -264,6 +259,7 @@ test("another tab dismissing the Inbox's one thread while its Reply is pending l
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const sendReply = await holdReply(page, issue.key);
     await openColumnOf(page, [thread], thread);
     const pane = inboxPane(page);
     const box = pane.getByRole("textbox", { name: "Reply" });
@@ -272,7 +268,7 @@ test("another tab dismissing the Inbox's one thread while its Reply is pending l
     await page.keyboard.type(REPLY);
     const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
     await tab(send, "Tab reaches the reply box's Send");
-    const { committed, held } = await sendHeldReply(page, `/api/v1/issues/${issue.key}/comments`);
+    const { committed, held } = await sendReply();
     let released = false;
     try {
       await expectReplyHeld(send, committed);
@@ -316,6 +312,7 @@ test("another tab dismissing the Inbox's one thread open in the phone reading vi
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const sendReply = await holdReply(page, issue.key);
     await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/");
     await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(1);
@@ -327,7 +324,7 @@ test("another tab dismissing the Inbox's one thread open in the phone reading vi
     await box.fill(REPLY);
     const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
     await tabWalk(page, 40)(send, "Tab reaches the reply box's Send");
-    const { committed, held } = await sendHeldReply(page, `/api/v1/issues/${issue.key}/comments`);
+    const { committed, held } = await sendReply();
     let released = false;
     try {
       await expectReplyHeld(send, committed);
@@ -380,6 +377,7 @@ test("after a step to the next thread and a pick back, another tab dismissing a 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const sendReply = await holdReply(page, issue.key);
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto("/");
     await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(2);
@@ -401,7 +399,7 @@ test("after a step to the next thread and a pick back, another tab dismissing a 
     await page.keyboard.type(REPLY);
     const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
     await tab(send, "Tab reaches the reply box's Send");
-    const { committed, held } = await sendHeldReply(page, `/api/v1/issues/${issue.key}/comments`);
+    const { committed, held } = await sendReply();
     let released = false;
     try {
       await expectReplyHeld(send, committed);
@@ -456,6 +454,7 @@ for (const layout of ["reading column", "phone reading view"] as const) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
+      const sendReply = await holdReply(page, issue.key);
       const opened = async () => {
         if (layout === "reading column") {
           await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", replyRowId(ask.id));
@@ -482,7 +481,7 @@ for (const layout of ["reading column", "phone reading view"] as const) {
       await box.fill(REPLY);
       const reply = pane.getByRole("button", { name: /^(Reply|Replying…)$/ });
       await tabWalk(page, 40)(reply, "SETUP: Tab reaches the Reply under the ask's record");
-      const { committed, held } = await sendHeldReply(page, `/api/v1/issues/${issue.key}/comments`);
+      const { committed, held } = await sendReply();
       try {
         await expectReplyHeld(reply, committed, "Replying…");
         const focused = await reply.evaluateHandle((node) => node);

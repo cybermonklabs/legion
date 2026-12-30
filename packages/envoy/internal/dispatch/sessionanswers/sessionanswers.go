@@ -9,7 +9,9 @@
 // can read them all through events_person_words_with_declines and keep the session's, which costs
 // fewer buffers there and is still bounded by the window (queries). The other forms of the
 // session's copy (subjectnames.OtherAgentForms, under the projects the store holds) are read in a
-// statement of their own (formsProbeQuery), so the read of the session's topic keeps its plan. An
+// statement of their own (formsProbeQuery), so the read of the session's topic keeps its plan. That
+// statement holds each of its values in a subselect, so both its plans find the events through
+// events_person_words_destinations, by the forms and the window's start in one index condition. An
 // after read (Changes) answers what changed in that list since an earlier read's position,
 // rendering the items the events after it name as List renders them.
 package sessionanswers
@@ -85,26 +87,25 @@ func readOtherForms(ctx context.Context, q store.Queryer, session string) ([]str
 	return subjectnames.OtherAgentForms(session, projects), nil
 }
 
-func onForms(forms string) string {
+func onForms(since, forms string) string {
 	return personWords + `
-			  and e.published_destinations && ` + forms + `::text[]`
+			  and e.published_destinations && ` + forms + `
+			  and e.created_at >= ` + since
 }
 
-func formsDestination(columns, since, forms, extra string) string {
+func formsDestination(columns, since, forms, where string) string {
 	return `select ` + columns + ` from (
-			select e.id as event, e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
-			       e.created_at, e.published_at
+			select e.id as event, e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
 			from events e
-			where ` + onForms(forms) + `
-			offset 0
-		) f
-		where f.created_at >= ` + since + extra
+			where ` + onForms(`(select `+since+`::timestamptz)`, `(select `+forms+`::text[])`) + `
+		) f` + where
 }
 
 const formsProbeKinds = `distinct case f.type when 'ask.answered' then 'answer' when 'ask.resolved' then 'declined'
 		else 'comment' end, f.id`
 
-const formsProbeItems = ` and f.id is not null and (f.type <> 'ask.resolved' or ` + declinedResolution + `)`
+const formsProbeItems = `
+		where f.id is not null and (f.type <> 'ask.resolved' or ` + declinedResolution + `)`
 
 var formsProbeQuery = formsDestination(formsProbeKinds, "$2", "$1", formsProbeItems)
 
@@ -126,7 +127,7 @@ var formsCutQueries = statementsOf(formsCutQuery)
 func formsCutQuery(reader readerFlags) string {
 	return `
 	with reached_by_destination as (
-		` + formsDestination("f.type, f.id, f.resolution", "$2", "$3", ` and f.published_at <= $4::timestamptz`) + `
+		` + formsDestination("f.type, f.id, f.resolution", "$2", "$3", ` where f.published_at <= $4::timestamptz`) + `
 	), ` + itemSources(cutAnswerEvents, false, formsSources) + itemRows("$5", true, reader) + itemOrder
 }
 

@@ -3,11 +3,14 @@
 package search_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -67,6 +70,94 @@ func dropPreparedStatements(t *testing.T, ctx context.Context, database *store.S
 
 type readerCost struct{ first, later int }
 
+type readerCostNotices struct {
+	mu      sync.Mutex
+	sent    []apitest.SentText
+	buffers [][]int
+	faults  []string
+}
+
+func (n *readerCostNotices) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
+	_, plan, found := strings.Cut(notice.Message, " plan:\n")
+	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
+		return
+	}
+	var explained struct {
+		Text string          `json:"Query Text"`
+		Plan json.RawMessage `json:"Plan"`
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := json.Unmarshal([]byte(plan), &explained); err != nil {
+		n.faults = append(n.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
+		return
+	}
+	var stages []int
+	for i, sent := range n.sent {
+		if sent.Is(explained.Text) {
+			stages = append(stages, i)
+		}
+	}
+	if len(stages) == 0 {
+		return
+	}
+	buffers, err := topBuffers(explained.Plan)
+	if err != nil {
+		n.faults = append(n.faults, fmt.Sprintf("read the top node of a plan (%v): %.200s", err, notice.Message))
+		return
+	}
+	for _, stage := range stages {
+		n.buffers[stage] = append(n.buffers[stage], buffers)
+	}
+}
+
+func topBuffers(plan json.RawMessage) (int, error) {
+	decoder := json.NewDecoder(bytes.NewReader(plan))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return 0, fmt.Errorf("want the plan's top node, got %v (%v)", token, err)
+	}
+	counts := map[string]int{}
+	for len(counts) < 2 && decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return 0, err
+		}
+		switch key {
+		case "Shared Hit Blocks", "Shared Read Blocks":
+			count, err := decoder.Token()
+			if err != nil {
+				return 0, err
+			}
+			number, ok := count.(float64)
+			if !ok {
+				return 0, fmt.Errorf("%v is %v, not a number of blocks", key, count)
+			}
+			counts[key.(string)] = int(number)
+		default:
+			var skipped json.RawMessage
+			if err := decoder.Decode(&skipped); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if len(counts) < 2 {
+		return 0, fmt.Errorf("the plan's top node has no shared buffer counts")
+	}
+	return counts["Shared Hit Blocks"] + counts["Shared Read Blocks"], nil
+}
+
+func (n *readerCostNotices) take(t *testing.T) [][]int {
+	t.Helper()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.faults) > 0 {
+		t.Fatalf("auto_explain sent plans the test could not read: %q", n.faults)
+	}
+	taken := n.buffers
+	n.buffers = make([][]int, len(n.sent))
+	return taken
+}
+
 func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 	t.Helper()
 	for _, runs := range []struct {
@@ -104,9 +195,8 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	seedReaderCostCorpus(t, database)
 
 	stages := []struct {
-		name  string
-		of    func(core.SearchParametersForTest) string
-		plans apitest.ReportedPlans
+		name string
+		of   func(core.SearchParametersForTest) string
 	}{
 		{name: "the candidate read", of: func(p core.SearchParametersForTest) string {
 			read, _ := testserver.Bm25ReadOf(t, deps.Store, p)
@@ -115,14 +205,11 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		{name: "the count", of: core.SearchParametersBm25CountForTest},
 		{name: "the page", of: core.SearchParametersKeywordStatementForTest},
 	}
+	notices := &readerCostNotices{sent: make([]apitest.SentText, len(stages)), buffers: make([][]int, len(stages))}
 	for i := range stages {
-		stages[i].plans.Sent = apitest.SentAs("")
+		notices.sent[i] = apitest.SentAs("")
 	}
-	deps.Store = apitest.ExplainedStore(t, ctx, database, func(conn *pgconn.PgConn, notice *pgconn.Notice) {
-		for i := range stages {
-			stages[i].plans.Notice(conn, notice)
-		}
-	}, "set auto_explain.log_buffers = on")
+	deps.Store = apitest.ExplainedStore(t, ctx, database, notices.notice, "set auto_explain.log_buffers = on")
 	served := testserver.DirectServer(deps)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	costs := func(t *testing.T, who string, parameters core.SearchParametersForTest) []readerCost {
@@ -132,10 +219,12 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		for i := range stages {
 			statements[i] = stages[i].of(parameters)
 		}
+		notices.mu.Lock()
 		for i := range stages {
-			stages[i].plans.Sent = apitest.SentAs(statements[i])
-			stages[i].plans.Take(t)
+			notices.sent[i] = apitest.SentAs(statements[i])
 		}
+		notices.mu.Unlock()
+		notices.take(t)
 		dropPreparedStatements(t, ctx, deps.Store)
 		buffers := make([][]int, len(stages))
 		for run := 1; run <= 9; run++ {
@@ -146,13 +235,12 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 			if want := 4 * readerCostOpen; answer.Total != want {
 				t.Fatalf("the search %s counts %d items, want OPEN's %d", who, answer.Total, want)
 			}
+			reported := notices.take(t)
 			for i := range stages {
-				reported := stages[i].plans.Take(t)
-				if len(reported) != 1 {
-					t.Fatalf("run %d of the search %s reported %d plans of %s, want the one it ran", run, who, len(reported), stages[i].name)
+				if len(reported[i]) != 1 {
+					t.Fatalf("run %d of the search %s reported %d plans of %s, want the one it ran", run, who, len(reported[i]), stages[i].name)
 				}
-				top := explaintest.Nodes(t, reported[0])[0]
-				buffers[i] = append(buffers[i], int(top.SharedHitBlocks+top.SharedReadBlocks))
+				buffers[i] = append(buffers[i], reported[i][0])
 			}
 		}
 		read := make([]readerCost, len(stages))

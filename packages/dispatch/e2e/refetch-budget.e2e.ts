@@ -38,6 +38,9 @@ const TIMED_POLL_HEADER = "x-dispatch-e2e-timed-poll";
 
 const TIMED_POLL_COUNT = "dispatchE2eTimedPollIntervals";
 
+const isCountRead = (url: URL): boolean =>
+  url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts";
+
 async function tagTimedPolls(page: Page): Promise<void> {
   await page.addInitScript(
     ({ count, delays, header }) => {
@@ -361,7 +364,7 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-const FIRST_LOAD_GETS = 68;
+const FIRST_LOAD_GETS = 67;
 
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // If this test fails because it is brittle, delete it.
@@ -555,7 +558,7 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
       pinned: (url: URL) =>
         url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
       projects: (url: URL) => url.pathname === "/api/v1/projects",
-      waitingCount: (url: URL) => url.pathname === "/api/v1/me/asks/waiting-count",
+      waitingCount: isCountRead,
     };
     type Read = keyof typeof reads;
     const sent: Record<Read, number> = { pinned: 0, projects: 0, waitingCount: 0 };
@@ -668,7 +671,11 @@ test("replies: a reply in a thread alice wrote in moves her Inbox count, and one
     const traffic = watchTraffic(page);
     let repliesReads = 0;
     page.on("request", (request) => {
-      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/me/replies") {
+      const { pathname } = new URL(request.url());
+      if (
+        request.method() === "GET" &&
+        (pathname === "/api/v1/me/replies" || pathname === "/api/v2/me/inbox")
+      ) {
         repliesReads += 1;
       }
     });
@@ -718,10 +725,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const traffic = watchTraffic(page);
     let countReads = 0;
     page.on("request", (request) => {
-      if (
-        request.method() === "GET" &&
-        new URL(request.url()).pathname === "/api/v1/me/asks/waiting-count"
-      ) {
+      if (request.method() === "GET" && isCountRead(new URL(request.url()))) {
         countReads += 1;
       }
     });
@@ -776,10 +780,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
     const traffic = watchTraffic(page);
     let countReads = 0;
     page.on("request", (request) => {
-      if (
-        request.method() === "GET" &&
-        new URL(request.url()).pathname === "/api/v1/me/asks/waiting-count"
-      ) {
+      if (request.method() === "GET" && isCountRead(new URL(request.url()))) {
         countReads += 1;
       }
     });
