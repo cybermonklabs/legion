@@ -189,14 +189,35 @@ func requireListedEligibility(t *testing.T, handler http.Handler, what, dependen
 	if got == nil || got.Eligible != eligible || !slices.Equal(got.BlockedBy, unmet) {
 		t.Errorf("%s: workflow admission of %s is %+v, want eligible %t and blocked_by %#v", what, dependent, got, eligible, unmet)
 	}
+	issuePath, listPath := "/api/v2/issues/"+dependent, "/api/v2/issues?key="+dependent
+	items := decodeV2IssueListPage(t, wantStatus(t, "list "+listPath,
+		dispatchRequest(t, handler, http.MethodGet, listPath, nil, "alice"), http.StatusOK)).Items
+	if len(items) != 1 {
+		t.Fatalf("%s: GET %s lists %d issues, want %s alone", what, listPath, len(items), dependent)
+	}
 	for read, got := range map[string]model.IssueEligibility{
-		"issue": readTestIssue(t, handler, dependent).IssueEligibility,
-		"list":  listedIssue(t, handler, "/api/v1/issues?project="+legionProjectOf(dependent), dependent).IssueEligibility,
+		"issue": decodeBody[model.IssueEligibility](t, wantStatus(t, "read "+issuePath,
+			dispatchRequest(t, handler, http.MethodGet, issuePath, nil, "alice"), http.StatusOK)),
+		"list": items[0].IssueEligibility,
+		"/api/v2 list": listedV2Issue(t, handler,
+			"/api/v2/issues?limit=250&project="+legionProjectOf(dependent), dependent).IssueEligibility,
 	} {
 		if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
 			t.Errorf("%s: %s eligibility of %s is %+v, want eligible %t and unmet_blockers %#v", what, read, dependent, got, eligible, unmet)
 		}
 	}
+}
+
+func listedV2Issue(t *testing.T, handler http.Handler, target, key string) v2IssueListTestItem {
+	t.Helper()
+	page := decodeV2IssueListPage(t, wantStatus(t, "read "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK))
+	for _, item := range page.Items {
+		if item.Key == key {
+			return item
+		}
+	}
+	t.Fatalf("GET %s answers no %s among its %d issues", target, key, len(page.Items))
+	return v2IssueListTestItem{}
 }
 
 func createBlockerAndWaiter(t *testing.T, handler http.Handler) (string, string) {
@@ -295,7 +316,8 @@ func TestACancelledChildSuppliesNoDelivery(t *testing.T) {
 }
 
 // A delegated result waits for the actual child close: where the blocker is the dependent's own
-// child, its protected merges do not meet the wait, and only its done does.
+// child, its protected merges do not meet the wait, and only its done does. Another dependent of
+// the same blocker, on the same list page, is met by those merges.
 //
 // No sequence of writes reaches that shape through the API. Dispatch refuses a blocked_by link
 // that makes a parent wait on its descendant (TestIssueBlockedByRefusesDependencyCycles), and it
@@ -316,6 +338,7 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 	storeDeliveryHead(t, rig, blocker, 91, "main", "merged")
 	seedExec(t, rig.database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
 	dependent := newDeliveryWaiter(t, rig, blocker)
+	other := newDeliveryWaiter(t, rig, blocker)
 	requireListedEligibility(t, rig.handler, "with "+blocker+" delivered and not yet a child", dependent, true, []string{})
 
 	refusedParent := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+blocker, map[string]any{"parent": dependent}, "alice")
@@ -326,6 +349,7 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 	seedExec(t, rig.database, "delegate "+blocker+" to "+dependent, `update issues set parent_key = $2 where key = $1`, blocker, dependent)
 	requireDeliveryCounts(t, rig.database, "with both planned merges on the protected base", blocker, 2, 2, 0)
 	requireListedEligibility(t, rig.handler, "with "+blocker+" delegated to "+dependent, dependent, false, []string{blocker})
+	requireListedEligibility(t, rig.handler, "with "+blocker+" delegated to "+dependent, other, true, []string{})
 
 	seedExec(t, rig.database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
 	requireListedEligibility(t, rig.handler, "with the delegated child done", dependent, true, []string{})

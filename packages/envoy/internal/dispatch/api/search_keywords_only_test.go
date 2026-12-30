@@ -39,8 +39,8 @@ func TestSearchKeywordsOnlyMakesNoEmbeddingCall(t *testing.T) {
 
 	before = embedderCalls(embedder)
 	meaning := searchResponse(t, handler, url.Values{"q": {"wibbleflorp"}}.Encode())
-	if made := embedderCalls(embedder) - before; made != 1 {
-		t.Fatalf("a search without keywords_only made %d embedding calls, want exactly 1", made)
+	if made := embedderCalls(embedder) - before; made != queryEmbeddingCalls {
+		t.Fatalf("a search without keywords_only made %d embedding calls, want one query embedding's %d", made, queryEmbeddingCalls)
 	}
 	if len(meaning.Results) != 1 || meaning.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v, want exactly one result: the issue %q the meaning leg found", meaning.Results, issue.Key)
@@ -61,8 +61,8 @@ func TestSearchKeywordsOnlyFalseSearchesByMeaning(t *testing.T) {
 
 	before := embedderCalls(embedder)
 	response := searchResponse(t, handler, url.Values{"q": {"wibbleflorp"}, "keywords_only": {"false"}}.Encode())
-	if made := embedderCalls(embedder) - before; made != 1 {
-		t.Fatalf("keywords_only=false made %d embedding calls, want exactly 1", made)
+	if made := embedderCalls(embedder) - before; made != queryEmbeddingCalls {
+		t.Fatalf("keywords_only=false made %d embedding calls, want one query embedding's %d", made, queryEmbeddingCalls)
 	}
 	if len(response.Results) != 1 || response.Results[0].ID != issue.Key {
 		t.Fatalf("Results = %+v, want the issue %q the meaning leg found", response.Results, issue.Key)

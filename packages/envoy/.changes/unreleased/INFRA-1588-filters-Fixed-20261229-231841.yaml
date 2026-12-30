@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar answer no longer drops a limit it cannot apply. When the question names a person, a label, an agent session or, as in \"in project ZEBRA\", a project that Dispatch finds nowhere, the answer says so and gives no number for all items instead. A word that may be no project, such as PDF, is answered for every project, and the answer says that. A question that names asks, such as \"open asks by project\", is answered with asks, not with issues. A table by assignee, status or another group counts each group. The count of all asks holds the answered ones too, the open asks are the ones that Dispatch lists as open, and a list that was read in part never says that there are none."
+time: 2026-12-29T23:18:41Z
+custom:
+  Issue: INFRA-1588

@@ -261,6 +261,13 @@ export const handoffsQuery = (key: string) =>
     queryFn: () => api.listHandoffs(key),
   });
 
+export const handoffQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["handoff", id],
+    queryFn: () => api.getHandoff(id),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
 export const artifactBlocksQuery = (id: string) =>
   queryOptions({
     queryKey: ["artifact", id, "blocks"],

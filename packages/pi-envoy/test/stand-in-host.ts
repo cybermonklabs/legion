@@ -40,6 +40,7 @@ export type SessionContext = {
   readonly sessionManager: {
     readonly getSessionId: () => string;
     readonly getSessionName?: () => string | undefined;
+    readonly getHeader?: () => object | null;
     readonly getBranch?: () => readonly unknown[];
     readonly getEntries: () => readonly unknown[];
     readonly getSessionFile: () => string | undefined;

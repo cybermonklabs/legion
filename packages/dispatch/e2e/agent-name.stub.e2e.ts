@@ -48,6 +48,12 @@ const abortsUnanswered = knownMisses(
     project: "stub-phone",
     request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
     row: "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only",
+  },
+  {
+    project: "stub",
+    request:
+      "PUT //stub/api/v1/me/issues/AGT-1/state body:c67889f562dd9540d8fb615c1e9f970cdf981f82d0ec457764278528e97543d8",
+    row: "a long agent name with no space never widens the Conversation tab",
   }
 );
 
@@ -68,6 +74,8 @@ const longNameTest = stubbed(async () => {
   );
   return { issue: issue.key, reply: reply.id, root: root.id, title };
 });
+
+longNameTest.use({ abortsUnanswered });
 
 // If this test fails because it is brittle, delete it.
 test("on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only", async ({

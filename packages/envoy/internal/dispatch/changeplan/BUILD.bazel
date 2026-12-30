@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "decisions.go",
         "planner.go",
+        "wants.go",
         "words.go",
         "writer.go",
     ],
@@ -27,6 +28,7 @@ go_test(
         "planner_test.go",
         "requests_test.go",
         "turns_test.go",
+        "wants_test.go",
     ],
     embed = [":changeplan"],
     deps = ["//packages/envoy/agentloop"],

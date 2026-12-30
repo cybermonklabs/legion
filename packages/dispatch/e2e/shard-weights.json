@@ -1678,9 +1678,9 @@
         "Tab narrows the chip to the block the cursor is in and Backspace widens it to the project @phone": 2.31,
         "an empty input lists the person's recent items and the actions of that page @phone": 4.04,
         "slash and g p open the same bar as Ctrl+K (Cmd+K on a Mac) @phone": 2.57,
-        "the bar acts on the issues the table has selected, and leaving the table clears them @phone": 2.7,
         "the bar opened on a project page that has not settled survives that page's own redirect": 2.5,
-        "the chip names what the bar will act on, and nothing where the page names nothing @phone": 5.33
+        "the chip names what the bar will act on, and nothing where the page names nothing @phone": 5.33,
+        "with issues ticked the bar names their project, and leaving the table clears the ticks @phone": 2.7
       },
       "going-handoff.e2e.ts": {
         "on an issue no live session holds the action is absent @phone": 2.18,
@@ -3868,8 +3868,8 @@
         "Tab narrows the chip to the block the cursor is in and Backspace widens it to the project @phone": 2.41,
         "an empty input lists the person's recent items and the actions of that page @phone": 4.21,
         "slash and g p open the same bar as Ctrl+K (Cmd+K on a Mac) @phone": 2.69,
-        "the bar acts on the issues the table has selected, and leaving the table clears them @phone": 3.27,
-        "the chip names what the bar will act on, and nothing where the page names nothing @phone": 4.94
+        "the chip names what the bar will act on, and nothing where the page names nothing @phone": 4.94,
+        "with issues ticked the bar names their project, and leaving the table clears the ticks @phone": 3.27
       },
       "going-handoff.e2e.ts": {
         "on an issue no live session holds the action is absent @phone": 2.65,

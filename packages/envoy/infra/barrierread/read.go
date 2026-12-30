@@ -27,8 +27,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats-server/v2/conf"
-
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -198,7 +196,7 @@ func Read(ctx context.Context, src Source, rel Release, in Inputs) (Result, erro
 			return Result{}, err
 		}
 	}
-	callout, err := hasCallout(authConf)
+	callout, err := core.HasCallout(authConf)
 	if err != nil {
 		return Result{}, invalidAuthConf(in, err)
 	}
@@ -227,7 +225,7 @@ func StepRead(ctx context.Context, src Source, rel Release, in Inputs) (Result, 
 	if err != nil {
 		return Result{}, err
 	}
-	callout, err := hasCallout(authConf)
+	callout, err := core.HasCallout(authConf)
 	if err != nil {
 		return Result{}, invalidAuthConf(in, err)
 	}
@@ -321,24 +319,6 @@ func admittingUsers(users []core.ConfUser, admitted func(*core.Rules) []string) 
 	return admitting
 }
 
-func hasCallout(authConf []byte) (bool, error) {
-	parsed, err := conf.Parse(string(authConf))
-	if err != nil {
-		return false, err
-	}
-	authorization, _ := confKey(parsed, "authorization").(map[string]any)
-	return confKey(authorization, "auth_callout") != nil || confKey(authorization, "auth_hook") != nil, nil
-}
-
-func confKey(fields map[string]any, key string) any {
-	for k, v := range fields {
-		if strings.EqualFold(k, key) {
-			return v
-		}
-	}
-	return nil
-}
-
 func restartRemedy(statefulSet string) string {
 	return fmt.Sprintf("a rollout restart of the hub's pods (kubectl rollout restart statefulset/%s), once the auth service's rollout has ended, satisfies it", statefulSet)
 }
@@ -420,15 +400,15 @@ func checkExpectedRender(path string) error {
 	}
 	users, err := core.ConfUsers(text)
 	if err != nil {
-		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s does not parse: %v", path, err)}
+		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
 	}
-	callout, err := hasCallout(text)
+	callout, err := core.HasCallout(text)
 	if err != nil {
-		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s does not parse: %v", path, err)}
+		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
 	}
 	if !callout {
 		return &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,
-			message: fmt.Sprintf("the expected render %s has no authorization block holding a callout, auth_callout or auth_hook, as a step's render does", path)}
+			message: fmt.Sprintf("the expected render %s has no authorization block holding an auth_callout, as a step's render does", path)}
 	}
 	if len(users) == 0 {
 		return &Refusal{Rule: RuleExpectedRenderNoUser, Object: path,

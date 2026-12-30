@@ -335,7 +335,7 @@ func TestAutoReviewLiveJudgment(t *testing.T) {
 				verdict := goingAutoReviewVerdict(result.Answers, j)
 				c.answers[j] = verdict
 				id := fmt.Sprintf("row_%d", j)
-				report = append(report, map[string]any{"case": c.name, "request": c.state.Request, "row": goingRowWords(row.row, c.titles),
+				report = append(report, map[string]any{"case": c.name, "request": c.state.Request, "row": goingReviewRowWords(row.row, c.titles),
 					"asked": row.asked, "verdict": verdict, "choice": result.Answers[id].Choice, "directed": result.Answers[id+"_directed"].Noul,
 					"now": result.Answers[id+"_now"].Noul, "decided": result.Answers[id+"_decided"].Noul})
 			}
@@ -356,7 +356,7 @@ func TestAutoReviewLiveJudgment(t *testing.T) {
 			}
 			misses++
 			if c.answers[j] == reviewAsked {
-				t.Errorf("%s: the judgment passed a change the words do not ask for: %s", c.name, goingRowWords(row.row, c.titles))
+				t.Errorf("%s: the judgment passed a change the words do not ask for: %s", c.name, goingReviewRowWords(row.row, c.titles))
 			}
 		}
 	}

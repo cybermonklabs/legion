@@ -6,6 +6,7 @@ import {
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamSubagent,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts";
 import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
@@ -123,7 +124,11 @@ function reader(
   storage: HostSessionStorage | undefined,
   sessionFile: () => string | undefined = () => PARENT
 ) {
-  const transcripts = new SubagentTranscripts({ sessionFile, storage: () => storage });
+  const transcripts = new SubagentTranscripts({
+    sessionFile,
+    sources: async () => () => UNKNOWN_TRANSCRIPT_SOURCES,
+    storage: () => storage,
+  });
   const children = new AgentStreamChildren();
   return {
     children,
@@ -309,6 +314,7 @@ describe("a subagent's record in the session store", () => {
       frames: [],
       kind: "history",
       session_id: SESSION,
+      transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
       v: 1,
     };
     const stored = reader(new StoredSessions());
@@ -357,6 +363,68 @@ describe("a subagent's record in the session store", () => {
       written(4);
       expect(await replies()).toBe(4);
     }
+  });
+
+  describe("longer than one read of the store", () => {
+    const filler = "x".repeat(1024 * 1024);
+    const filled = rowsOf(19).map((each) => ({ ...each, filler }));
+    const cut = filled.map((each, index) => (index < 5 ? { ...each, filler: "" } : each));
+    const [long, shortened] = [lines([header, ...filled]), lines([header, ...cut])];
+    const every = ["Read the relay", ...filled.slice(1).map((_, index) => `reply ${index + 1}`)];
+
+    function changedAfterRead(
+      change: (read: number, key: string, sessions: StoredSessions) => void,
+      sessionFile?: () => string
+    ) {
+      const { key, sessions } = storedChild("Scout", filled);
+      let reads = 0;
+      const readTextFrom: StoredSessions["readTextFrom"] = async (...window) => {
+        const page = await sessions.readTextFrom(...window);
+        reads += 1;
+        change(reads, key, sessions);
+        return page;
+      };
+      const { children, cursor } = reader(
+        { readText: sessions.readText, readTextFrom },
+        sessionFile
+      );
+      return { before: cursor(key), children, reads: () => reads };
+    }
+
+    test("a record rewritten between two of its reads keeps every message", async () => {
+      for (const rewritten of [1, 2]) {
+        const { before, children } = changedAfterRead((read, key, sessions) => {
+          if (read === rewritten) sessions.write(key, shortened);
+        });
+        expect(words((await read(children, before)).frames)).toEqual(every);
+        expect(words((await read(children, before)).frames)).toEqual(every);
+      }
+    });
+
+    test("a record rewritten at every read gives no answer after a few tries, and the whole record once it rests", async () => {
+      let writing = true;
+      const { before, children, reads } = changedAfterRead((read, key, sessions) => {
+        if (writing && read <= 50) sessions.write(key, read % 2 === 1 ? shortened : long);
+      });
+      expect(await children.history(SESSION, before).catch(() => undefined)).toBeUndefined();
+      expect(reads()).toBeLessThan(10);
+      writing = false;
+      expect(words((await read(children, before)).frames)).toEqual(every);
+    });
+
+    test("a record that moves with its session between two of its reads is never answered as empty", async () => {
+      let parent = PARENT;
+      const { before, children } = changedAfterRead(
+        (read, key, sessions) => {
+          if (read !== 1) return;
+          parent = `/stored-sessions/elsewhere/${path.basename(PARENT)}`;
+          sessions.move(key, path.join(parent.replace(/\.jsonl$/u, ""), "Scout.jsonl"));
+        },
+        () => parent
+      );
+      expect(await children.history(SESSION, before).catch(() => undefined)).toBeUndefined();
+      expect(words((await read(children, before)).frames)).toEqual(every);
+    });
   });
 
   test("a path or a made-up cursor reads nothing", async () => {

@@ -1,0 +1,184 @@
+/** @stack real The bar's first line comes from the real server: Do for a change, Ask for a
+ *  question, File as a new issue, and the first hit when the words only name a thing to find. */
+import { createIssue, createProject } from "./api";
+import { setDecisions } from "./fake-decider-helpers";
+import { pressOnceTheShellListens } from "./keyboard";
+import { modKey } from "./keyboard-palette";
+import { searchable } from "./search";
+import { expect, type Locator, type Page, test } from "./test";
+
+function needsStandIns(): void {
+  test.skip(
+    process.env.DISPATCH_E2E_MODELS !== "fake" || process.env.DISPATCH_E2E_DECISIONS !== "fake",
+    "the server names a line only with its decision model: DISPATCH_E2E_MODELS=fake and DISPATCH_E2E_DECISIONS=fake"
+  );
+}
+
+function bar(page: Page): Locator {
+  return page.getByRole("dialog", { name: "Search" });
+}
+
+function box(page: Page): Locator {
+  return bar(page).getByRole("combobox");
+}
+
+async function openBar(page: Page): Promise<void> {
+  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
+  await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
+}
+
+const LINES = "/api/v2/going-lines";
+
+function linesAsked(page: Page): string[] {
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === LINES) {
+      const body: unknown = request.postDataJSON();
+      asked.push(
+        body !== null && typeof body === "object" && "words" in body ? String(body.words) : ""
+      );
+    }
+  });
+  return asked;
+}
+
+async function lineFor(page: Page, words: string): Promise<string> {
+  const answered = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === LINES
+  );
+  await box(page).fill(words);
+  const response = await answered;
+  expect(response.status(), `the server's line for “${words}”`).toBe(200);
+  const body = (await response.json()) as { readonly line?: string };
+  return body.line ?? "";
+}
+
+function lead(page: Page) {
+  return bar(page).getByRole("option").first();
+}
+
+test("the line on top follows the server's answer for the words: Ask, Do, File as a new issue in the project, or the first hit", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "CORE", name: "Core" });
+  await createIssue({ project: "CORE", title: "Hull plating survey" });
+  const astrolabe = (await createIssue({ project: "CORE", title: "Astrolabe history" })).key;
+  const asked = linesAsked(page);
+  await page.goto("/projects/CORE/issues");
+  await expect(page.getByRole("link", { name: /Astrolabe history/u })).toBeVisible();
+  const capability = (await (await page.request.get("/api/v1/going/capability")).json()) as {
+    readonly can_answer?: boolean;
+  };
+  await openBar(page);
+
+  const rowOf = async (line: string, words: string, hit: string): Promise<void> => {
+    const chosen = bar(page).getByRole("option", { selected: true });
+    if (line === "do") {
+      await expect(
+        lead(page),
+        `the row on top for “${words}”, which the server calls a change`
+      ).toHaveId("search-option-do");
+      return;
+    }
+    if (line === "ask") {
+      await expect(
+        lead(page),
+        `the row on top for “${words}”, which the server calls a question`
+      ).toHaveId("search-option-ask");
+      return;
+    }
+    if (line === "file") {
+      await expect(
+        lead(page),
+        `the row on top for “${words}”, which the server calls a new issue`
+      ).toHaveId("search-option-new-issue");
+      await expect(lead(page)).toContainText("CORE");
+      return;
+    }
+    await expect(
+      chosen,
+      `the row chosen for Enter for “${words}”, which the server calls a search`
+    ).toHaveId(hit);
+  };
+
+  const warmUp = "warm the decision model before the clock matters";
+  await lineFor(page, warmUp);
+
+  await setDecisions({ picks: {}, yes: ["op:priority"] });
+  const change = "bump the hull survey to P1";
+  const changeLine = await lineFor(page, change);
+  expect(changeLine, `the line the server named for “${change}”`).toBe("do");
+  await rowOf(changeLine, change, "");
+
+  await setDecisions({ picks: {}, yes: ["asks"] });
+  const question = "who owns the hull survey";
+  const questionLine = await lineFor(page, question);
+  expect(questionLine, `the line the server named for “${question}”`).toBe("ask");
+  if (capability.can_answer === true) {
+    await rowOf(questionLine, question, "");
+  } else {
+    await expect(
+      bar(page).locator("#search-option-ask"),
+      "no Ask row on a server that answers no question"
+    ).toHaveCount(0);
+  }
+
+  await setDecisions({ picks: {}, yes: ["op:create"] });
+  const filed = "pdf export times out on boards";
+  const filedLine = await lineFor(page, filed);
+  expect(filedLine, `the line the server named for “${filed}”`).toBe("file");
+  await rowOf(filedLine, filed, "");
+
+  await setDecisions({ picks: {}, yes: [] });
+  const found = "astrolabe";
+  const foundLine = await lineFor(page, found);
+  expect(foundLine, `the line the server named for “${found}”`).toBe("search");
+  await rowOf(foundLine, found, `search-option-issue-${astrolabe}`);
+
+  expect(asked, "the words the bar asked the server about, once each").toEqual([
+    warmUp,
+    change,
+    question,
+    filed,
+    found,
+  ]);
+});
+
+test("the hits show while the server names the line, and the line follows when it answers", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "CORE", name: "Core" });
+  const hull = await createIssue({ project: "CORE", title: "Hull plating survey" });
+  await searchable("hull survey", "issue", hull.key);
+  await setDecisions({ picks: {}, yes: ["asks"] });
+  await page.goto("/projects/CORE/issues");
+  await expect(page.getByRole("link", { name: /Hull plating survey/u })).toBeVisible();
+  let asked = false;
+  const held = Promise.withResolvers<void>();
+  await page.route(`**${LINES}`, async (route) => {
+    asked = true;
+    await held.promise;
+    await route.continue();
+  });
+  await openBar(page);
+  await box(page).fill("hull survey");
+  await expect
+    .poll(() => asked, { message: "the page asks the server to name the line for the words" })
+    .toBe(true);
+  await expect(
+    bar(page).getByRole("option", { name: /Hull plating survey/u }),
+    "the hit, drawn while the server is still naming the line"
+  ).toBeVisible();
+  held.resolve();
+  const capability = (await (await page.request.get("/api/v1/going/capability")).json()) as {
+    readonly can_answer?: boolean;
+  };
+  if (capability.can_answer === true) {
+    await expect(lead(page), "the row on top once the server answered").toHaveId(
+      "search-option-ask"
+    );
+  }
+});

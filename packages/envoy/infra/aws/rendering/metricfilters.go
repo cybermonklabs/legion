@@ -63,18 +63,22 @@ var ListenerLogSignals = []LogSignal{
 			{"webhook-publish-refused-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack, verb=publish, result=refused*, ...]`},
 			{"ci-record-refused-filter", `%^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+record\s+refused` +
 				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+head\s+record\s+refused` +
-				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+suite\s+record\s+refused%`},
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+suite\s+record\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+suite\s+event\s+record\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+ci\s+status\s+record\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+CI\s+job\s+attempt\s+refused` +
+				`|^\s*\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+github\s+dropped\s+CI\s+run\s+note\s+refused%`},
 		},
-		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused` " +
-			"or `github ci suite record refused`, answered 422), so every attempt is refused. A GitHub delivery " +
-			"is counted at its first refusal in each listener task; Dispatch's redelivery sweep asks for it again " +
-			"for 72 hours, each later refusal logged `redelivery <delivery>: <action> refused` and not counted. " +
-			"A refused CI record leaves its commit overflowed, never settling. Read %s for the reason. An " +
-			"envelope past what NATS takes or a CI record past its bound needs a cap in legion's normalizer or " +
-			"a CI bound deployed within those hours, not larger NATS limits. `X-GitHub-Delivery is no GUID` " +
-			"means a signed body was replayed under a forged header: if the GitHub App's recent deliveries " +
-			"hold none at that time, rotate the webhook secret. A held CI refusal counts too; the refusal " +
-			"alone does not fail its delivery.",
+		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, answered 422, so " +
+			"every attempt is refused) or a CI write (`github ci record refused`, its `suite`, `suite event`, " +
+			"`status` or `head` form, or `github CI job attempt` or `github dropped CI run note` refused). " +
+			"A CI record past its bound with nothing to trim overflows, never settles and is answered 200. " +
+			"A GitHub delivery is counted at its first refusal in each listener task; " +
+			"Dispatch's redelivery sweep asks for a 422 again for 72 hours, each later refusal logged " +
+			"`redelivery <delivery>: <action> refused` and not counted. Read " +
+			"%s for the reason. An envelope past what NATS takes needs a cap in legion's normalizer, not larger " +
+			"NATS limits. `X-GitHub-Delivery is no GUID` means a signed body was replayed under a forged header: " +
+			"if the GitHub App's recent deliveries hold none at that time, rotate the webhook secret.",
 	},
 	{
 		alarm:  "reconnect-hooks-stalled",
@@ -113,27 +117,29 @@ var ListenerLogSignals = []LogSignal{
 			{"durable-refused-filter", `{ $.level = "ERROR" && $.msg = "subscribe refused, shutting down" }`},
 		},
 		description: "An Envoy listener start refused its durable consumer (`subscribe refused, shutting " +
-			"down`), so every replacement task exits 1 while the old task keeps serving, until the " +
-			"circuit breaker rolls the deployment back and the apply fails. Read the line's `error` in " +
-			"%s: a durable carrying an idle heartbeat or an ack policy other than explicit, which NATS " +
-			"cannot change in place, is recreated by the recipe in cybermonklabs/legion " +
-			"packages/envoy/deploy/README.md (Recreating a listener's durable), which keeps its cursor; " +
-			"`bus: NATS denied the publish to \"<subject>\"` is the listener's NATS grant refusing the " +
-			"durable's read, create or update, which the grant must allow.",
+			"down`): the durable carries an idle heartbeat or an ack policy other than explicit, " +
+			"which NATS cannot change in place, so every replacement task exits 1 while the old task " +
+			"keeps serving, until the circuit breaker rolls the deployment back and the apply fails. " +
+			"Read %s for the " +
+			"durable and the setting, then recreate the durable by the recipe in cybermonklabs/legion " +
+			"packages/envoy/deploy/README.md (Recreating a listener's durable), which keeps its cursor.",
 	},
 	{
 		alarm:  "subscribe-exhausted",
 		metric: "SubscribesExhausted",
 		filters: []struct{ name, pattern string }{
-			{"subscribe-exhausted-filter", `{ $.level = "ERROR" && $.msg = "subscribe failed after max attempts, shutting down" }`},
+			{"subscribe-exhausted-filter", `{ $.level = "ERROR" && $.msg = "lease holder cannot deliver from the durable" }`},
 		},
-		description: "An Envoy listener start gave up setting up its durable subscription 135 s after its first " +
-			"attempt (`subscribe failed after max attempts, shutting down`). ECS had already stopped the " +
-			"old task, so every replacement exits 1 the same way once its own bind gives up. Read the " +
-			"line's `error` in %s: `consumer is already bound to a subscription` " +
-			"means something still holds the durable's push binding (find it with `nats consumer " +
-			"info ENVOY_NOTIFICATIONS listener-<machine id>`, push_bound, and stop it); any other " +
-			"error is JetStream failing the consumer lookup, create or update.",
+		description: "An Envoy listener cannot decide delivery (`lease holder cannot deliver from the durable`): " +
+			"135 s, again every 5 min, or at an earlier monitor exit. Read `reason` and `waited_ms` in %s. " +
+			"A pod and lease call name a failed read, take or renewal; a never-read copy also alarms, " +
+			"although agent messages still flow. A standby can alarm while another pod delivers. " +
+			"Check `/healthz` and the NATS grant for `envoy_listener`. Reason " +
+			"`another subscriber holds the durable's push binding`: usually a build from before the lease. " +
+			"Find it with `nats consumer info ENVOY_NOTIFICATIONS listener-<machine id>` " +
+			"(push_bound; with fresh names, use the consumer key `durable.listener-<machine id>` " +
+			"of `envoy_session_consumers` names) and stop it. Other reasons name a failed durable call. " +
+			"The holder gives the lease up unless the NATS grant refuses the call.",
 	},
 	{
 		alarm:  "bucket-missing",
@@ -218,8 +224,6 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	return filters
 }
 
-// The stream warning is from Dispatch binaries that owned the stream; the pool
-// error is from Dispatch's text log. The broker caller writes an unstructured line.
 var dispatchMetricFilters = []struct {
 	name, pattern, metric string
 	broker                bool

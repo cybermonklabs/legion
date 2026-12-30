@@ -38,8 +38,8 @@ func (startup *startupState) buildAppContext() bool {
 	built.ParentStatusRule = parentStatusRule
 	built.StagedCI = true
 	recipientDeps := startup.roleHolderDeps(database)
-	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
+	built.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, recipientDeps, ids)
 	}
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",

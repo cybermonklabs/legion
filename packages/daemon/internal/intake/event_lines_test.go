@@ -78,6 +78,40 @@ func TestAMissingStreamWritesTheLinesOfIntakeOpenAndWakeRecreate(t *testing.T) {
 	}
 }
 
+type goneAfterStreamRead struct{ jetstream.JetStream }
+
+func (js goneAfterStreamRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	stream, err := js.JetStream.Stream(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return stream, js.DeleteStream(ctx, name)
+}
+
+// The read of the stream's deleted sequences asks for the stream's info a second time, and a stream
+// that is gone by then writes one line for that answer.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestARefusedReadOfTheStreamsDeletedSequencesWritesOneLine(t *testing.T) {
+	js, stream := testJetStream(t)
+	ctx := testwait.Context(t)
+	first := publish(t, js, "notifications.test.first", []byte("first")).Sequence
+	deleted := publish(t, js, "notifications.test.deleted", []byte("deleted")).Sequence
+	last := publish(t, js, "notifications.test.last", []byte("last")).Sequence
+	if err := stream.DeleteMsg(ctx, deleted); err != nil {
+		t.Fatalf("delete message %d: %v", deleted, err)
+	}
+	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
+	consumers := &Consumers{js: goneAfterStreamRead{js}}
+	if _, err := consumers.taskStreamSequenceMissing(ctx, first, last); !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatalf("the read of a stream that is gone = %v, want %v", err, jetstream.ErrStreamNotFound)
+	}
+	want := []eventlinetest.APIError{{Family: "STREAM.INFO", Code: int(jetstream.JSErrCodeStreamNotFound), Caller: "readDeletedSequences"}}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Fatalf("the refused read wrote the API error lines %+v, want %+v", got, want)
+	}
+}
+
 // A scoped daemon's consumers each read one filter. The acknowledgement of a project event the
 // daemon does not follow and that of a private Dispatch event write one line each, with the lane's
 // logical name and the family dispatch.

@@ -40,6 +40,24 @@ func PlanFrame(ctx context.Context, tx pgx.Tx, id string, number int, state stri
 	return err
 }
 
+// RowFrame announces what became of one approved change: done, failed or skipped
+// when it was carried out, reversed or kept when an Undo reached it. Reason, when
+// given, says in words why it was not made or not reversed. The caller holds the
+// run row lock and stores the change's new state in the same transaction.
+func RowFrame(ctx context.Context, tx pgx.Tx, id string, plan, row int, state, reason string) error {
+	body, err := json.Marshal(struct {
+		Plan   int    `json:"plan"`
+		Row    int    `json:"row"`
+		State  string `json:"state"`
+		Reason string `json:"reason,omitempty"`
+	}{plan, row, state, reason})
+	if err != nil {
+		return err
+	}
+	_, err = appendFrames(ctx, tx, id, []Frame{{Name: frameRow, Data: body}})
+	return err
+}
+
 // ResumePlan releases the previous worker's lease and makes the original run
 // claimable, or parks it for review. A claimable run starts its work with no crash of its
 // planning counted. The caller holds the run row lock.

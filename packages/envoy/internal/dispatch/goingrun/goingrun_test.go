@@ -227,9 +227,9 @@ func TestRunRetainsFirstStepAndFirstTextTimes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	appendFrame("tool", `{}`)
+	appendFrame("call", `{}`)
 	if first := read(); first.FirstStepAt != nil || first.FirstTextAt != nil {
-		t.Fatalf("tool frame set first times: %+v", first)
+		t.Fatalf("call frame set first times: %+v", first)
 	}
 	step(1, Frame{Name: "reply", Data: []byte(`{"text":""}`)})
 	first := read()
@@ -414,3 +414,27 @@ func TestARunThatEndsUnfinishedNamesEachApprovedChangeItDidNotMake(t *testing.T)
 }
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+
+func TestAnEarlierTurnHoldsEveryReplyOfItsRun(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	login := "every-reply"
+	run := createTestRun(t, pool, login)
+	execTest(t, pool, `insert into going_run_events (run_id, sequence, name, data) values
+		($1, 1, 'reply', jsonb_build_object('text', 'The first answer.')),
+		($1, 2, 'reply', jsonb_build_object('text', 'The question back.'))`, run.ID)
+	if err := Stop(t.Context(), pool, run.ID, login, "ended"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := createRun(t.Context(), pool, login, &run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns, err := EarlierTurns(t.Context(), pool, next.ID, login, 8)
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("earlier turns = %+v, %v; want one", turns, err)
+	}
+	if !strings.Contains(turns[0].Reply, "The first answer.") || !strings.Contains(turns[0].Reply, "The question back.") {
+		t.Errorf("the earlier turn holds %q, want both replies of its run", turns[0].Reply)
+	}
+}

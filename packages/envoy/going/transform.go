@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -516,6 +518,9 @@ func fieldValue(row map[string]any, path string) (any, bool) {
 
 func chainValue(row map[string]any, field string) (any, bool) {
 	value, held := fieldValue(row, field)
+	if field == FieldProject && !held {
+		return keyProject(row)
+	}
 	if field != FieldPriority || value != nil {
 		return value, held
 	}
@@ -523,6 +528,16 @@ func chainValue(row map[string]any, field string) (any, bool) {
 		return resolved, true
 	}
 	return value, held
+}
+
+func keyProject(row map[string]any) (any, bool) {
+	for _, field := range []string{"key", "issue_key"} {
+		if key, isText := row[field].(string); isText && text.IsIssueKey(key) {
+			project, _, _ := strings.Cut(key, "-")
+			return project, true
+		}
+	}
+	return nil, false
 }
 
 func valueText(value any) (string, bool) {

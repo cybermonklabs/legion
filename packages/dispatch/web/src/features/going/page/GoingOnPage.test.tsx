@@ -1,0 +1,264 @@
+import { afterEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { holdStreams } from "../../../__tests__/held-streams";
+import { api } from "../../../api/client";
+import { whoAmIQuery } from "../../../api/queries";
+import { forgetOpenAsk, openRunAsked } from "../open-ask";
+import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
+import { choicePlan } from "../plan-card/plan-review";
+import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
+import { keepChoices, keepRun, keptRuns, resetKeptRun } from "../plan-card/run-store";
+import { GoingOnPage } from "./GoingOnPage";
+import { PlanDrawingPage, PlannedChanges } from "./Planned";
+import { resetPagePlan } from "./page-plan";
+
+const LOGIN = "ana@example.com";
+
+const RUN_ROUTE = "/api/v2/going-runs/{id}";
+
+interface Page {
+  readonly onOpen: Mock<() => void>;
+  readonly reads: string[];
+  readonly sent: { readonly method: string; readonly path: string; readonly body: unknown }[];
+  stop(): void;
+}
+
+let open: Page | undefined;
+
+afterEach(() => {
+  open?.stop();
+  open = undefined;
+  act(() => {
+    resetKeptRun();
+    resetPagePlan();
+    forgetOpenAsk();
+  });
+  jest.useRealTimers();
+});
+
+function showPage({
+  barOpen = false,
+  draws,
+  run,
+}: {
+  readonly barOpen?: boolean;
+  readonly draws?: string;
+  readonly run: ChangeRun;
+}): Page {
+  const sent: { method: string; path: string; body: unknown }[] = [];
+  const reads: string[] = [];
+  const spies = [
+    spyOn(api, "get").mockImplementation(((pattern: string) => {
+      if (pattern !== RUN_ROUTE) return Promise.reject(new Error(`nothing answers ${pattern}`));
+      reads.push(pattern);
+      return Promise.resolve(structuredClone(run));
+    }) as unknown as typeof api.get),
+    spyOn(api, "send").mockImplementation(((request: {
+      readonly body: unknown;
+      readonly method: string;
+      readonly path: string;
+    }) => {
+      sent.push({ body: request.body, method: request.method, path: request.path });
+      return Promise.resolve(run.plan === undefined ? {} : { ...run.plan, state: "approved" });
+    }) as unknown as typeof api.send),
+  ];
+  const held = holdStreams();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: LOGIN,
+  });
+  keepRun({ id: run.id, login: LOGIN, typed: run.words });
+  const onOpen = jest.fn(() => {});
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <Navigator />
+        {draws === undefined ? null : <FirstPage item={draws} />}
+        <GoingOnPage barOpen={barOpen} onOpen={onOpen} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    onOpen,
+    reads,
+    sent,
+    stop: () => {
+      for (const spy of spies) spy.mockRestore();
+      held.readStream.mockRestore();
+      view.unmount();
+      queryClient.clear();
+    },
+  };
+}
+
+function FirstPage({ item }: { readonly item: string }): React.ReactNode {
+  if (useLocation().pathname !== "/") return null;
+  return (
+    <PlanDrawingPage>
+      <PlannedChanges item={item} />
+    </PlanDrawingPage>
+  );
+}
+
+let goTo: ((path: string) => void) | undefined;
+
+function Navigator(): null {
+  goTo = useNavigate();
+  return null;
+}
+
+function waitingPlan(): ChangePlan {
+  return changePlan([planRow(0)]);
+}
+
+async function chip(): Promise<HTMLElement> {
+  return waitFor(() => screen.getByTestId("going-chip"));
+}
+
+test("a run that is still working shows a chip that says so", async () => {
+  open = showPage({ run: changeRun({ words: "set DEMO-15 to P1" }) });
+  const seen = await chip();
+  expect(seen).toHaveAttribute("data-state", "working");
+  expect(screen.getByTestId("going-chip-text")).toHaveTextContent("Working · set DEMO-15 to P1");
+});
+
+test("a plan waiting on a page that draws none of it says it needs approval", async () => {
+  open = showPage({ run: changeRun({ plan: waitingPlan() }) });
+  expect(await chip()).toHaveAttribute("data-state", "approval");
+  expect(screen.queryByTestId("going-page-bar")).toBeNull();
+});
+
+test("a run that is done, failed or stopped says which", async () => {
+  for (const [state, word] of [
+    ["done", "Done"],
+    ["failed", "Failed"],
+    ["stopped", "Stopped"],
+  ] as const) {
+    open = showPage({ run: changeRun({ state }) });
+    const seen = await chip();
+    expect(seen).toHaveAttribute("data-state", state === "done" ? "done" : state);
+    expect(screen.getByTestId("going-chip-text")).toHaveTextContent(word);
+    open.stop();
+    open = undefined;
+    act(() => {
+      resetKeptRun();
+    });
+  }
+});
+
+async function runRead(page: Page): Promise<void> {
+  await waitFor(() => {
+    expect(page.reads.length).toBeGreaterThan(0);
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+test("the open bar holds the run, so the page draws no chip of its own", async () => {
+  open = showPage({ barOpen: true, run: changeRun({ state: "done" }) });
+  await runRead(open);
+  expect(screen.queryByTestId("going-chip")).toBeNull();
+});
+
+test("the open bar holds the plan, so the page draws no plan bar", async () => {
+  open = showPage({ barOpen: true, draws: "DEMO-15", run: changeRun({ plan: waitingPlan() }) });
+  await waitFor(() => screen.getByTestId("going-planned"));
+  expect(screen.queryByTestId("going-page-bar")).toBeNull();
+  expect(screen.queryByTestId("going-chip")).toBeNull();
+});
+
+test("the page that drew the plan's changes offers the plan bar, not the chip", async () => {
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan: waitingPlan() }) });
+  const bar = await waitFor(() => screen.getByTestId("going-page-bar"));
+  expect(bar).toHaveAttribute("data-phase", "review");
+  expect(screen.getByTestId("going-page-bar-drawn")).toHaveTextContent(
+    "The one change is drawn on the page"
+  );
+  expect(screen.queryByTestId("going-chip")).toBeNull();
+});
+
+test("the page bar holds Approve until the plan can be read, as the card does", async () => {
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan: waitingPlan() }) });
+  await waitFor(() => screen.getByTestId("going-page-bar"));
+  const button = screen.getByRole("button", { name: /Approve/u });
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  await userEvent.setup().click(button);
+  expect(open.sent).toHaveLength(0);
+});
+
+test("Approve on the page bar writes the review the card writes", async () => {
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan: waitingPlan() }) });
+  await waitFor(() => screen.getByTestId("going-page-bar"));
+  const button = screen.getByRole("button", { name: /Approve/u });
+  await waitFor(() => {
+    expect(button).not.toHaveAttribute("aria-disabled");
+  });
+  await userEvent.setup().click(button);
+  await waitFor(() => {
+    expect(open?.sent.length ?? 0).toBeGreaterThan(0);
+  });
+  const write = open.sent[0];
+  expect(write?.method).toBe("PUT");
+  expect(write?.path).toBe("/api/v2/going-runs/run-1/plan-review");
+  expect(write?.body).toMatchObject({ decision: "approve", plan: 1 });
+});
+
+test("the chip opens its own run, not the list of kept runs", async () => {
+  open = showPage({ run: changeRun({}) });
+  await chip();
+  await userEvent.setup().click(screen.getByTestId("going-chip-open"));
+  expect(open.onOpen).toHaveBeenCalled();
+  expect(openRunAsked()).toBe("run-1");
+});
+
+test("a run that ended can be hidden, and hiding it forgets the run", async () => {
+  open = showPage({ run: changeRun({ state: "done" }) });
+  await chip();
+  await userEvent.setup().click(screen.getByTestId("going-chip-hide"));
+  await waitFor(() => {
+    expect(screen.queryByTestId("going-chip")).toBeNull();
+  });
+  expect(keptRuns()).toHaveLength(0);
+});
+
+test("a run that still works cannot be hidden from the page", async () => {
+  open = showPage({ run: changeRun({}) });
+  await chip();
+  expect(screen.queryByTestId("going-chip-hide")).toBeNull();
+});
+
+test("the page bar counts only the changes the person kept ticked", async () => {
+  const plan = changePlan([planRow(0), planRow(1, { issue: "DEMO-1", item: "DEMO-1" })]);
+  act(() => {
+    keepChoices("run-1", { edits: {}, notKept: [], on: choicePlan(plan), ticks: { 1: false } });
+  });
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan }) });
+  await waitFor(() => screen.getByTestId("going-page-bar"));
+  expect(screen.getByTestId("going-page-bar-drawn")).toHaveTextContent(
+    "The one change is drawn on the page"
+  );
+});
+
+test("a run whose plan the server has not made yet still shows its chip", async () => {
+  open = showPage({ run: { ...changeRun({}), plan: null } as unknown as ChangeRun });
+  expect(await chip()).toHaveAttribute("data-state", "working");
+});
+
+test("a page that draws none of the plan leaves it to the chip, however the page before drew it", async () => {
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan: waitingPlan() }) });
+  await waitFor(() => screen.getByTestId("going-page-bar"));
+  act(() => {
+    goTo?.("/agents");
+  });
+  await waitFor(() => {
+    expect(screen.queryByTestId("going-page-bar")).toBeNull();
+  });
+  expect(screen.getByTestId("going-chip")).toHaveAttribute("data-state", "approval");
+});

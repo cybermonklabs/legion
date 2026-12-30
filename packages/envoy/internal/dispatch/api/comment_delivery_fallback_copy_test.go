@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -177,6 +177,7 @@ func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, 
 }
 
 type recordingOutboxPublisher struct {
+	envoybustest.NoBatches
 	mu    sync.Mutex
 	items []contracts.Envelope
 }
@@ -185,9 +186,9 @@ func (p *recordingOutboxPublisher) Connected() bool { return true }
 
 func (p *recordingOutboxPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
-func (p *recordingOutboxPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *recordingOutboxPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
-func (p *recordingOutboxPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *recordingOutboxPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return p.PublishAsync(item)
 }
 

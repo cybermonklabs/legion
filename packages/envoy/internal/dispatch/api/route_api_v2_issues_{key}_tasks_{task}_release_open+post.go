@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/release/open", Caller: callerRule{Kind: callerTaskRelease}, Versions: onlyV2,
-		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
+		Sight: sightPath, OutsideTeam: OutsideTeamWithAttempt, Scope: scopeProject, ProjectOf: projectPathIssue,
 		Description: "Open a closed task for a fresh take using its standing release ID, as a signed-in person or as its executing team's proven daemon. " +
 			"The executing daemon sends the team run and each confirmed launch with its binding ID after the work ends. " +
 			"A signed-in person who verifies that the executing daemon and task processes have stopped sends the team run and launch identities with verified_team_stop. " +

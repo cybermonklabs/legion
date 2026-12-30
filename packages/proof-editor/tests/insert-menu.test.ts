@@ -16,7 +16,7 @@ import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 const CELL = "Before\n\n| H |\n| --- |\n| Blank |\n| Other |";
 
 function active(view: EditorView): string | null | undefined {
-  return menu(view)?.querySelector('[role="menuitem"][data-active]')?.textContent;
+  return menu(view)?.querySelector('[role="menuitem"][data-highlighted]')?.textContent;
 }
 
 function inEmptyLine(run: (editor: MarksEditor) => void | Promise<void>): Promise<void> {
