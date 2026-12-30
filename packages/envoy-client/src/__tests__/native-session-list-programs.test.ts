@@ -234,6 +234,19 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     expect(changed(rig)).toBe(sent + 1);
   });
 
+  test("a sign-in that is stored after two tries ends the row, also where a follow comes with that answer", () => {
+    const rig = new Rig().event({ kind: "up" }).run();
+    changed(rig);
+    changed(rig);
+    waits(rig, 5_000);
+    const { call } = rig.last("list");
+    const result = { ...STORED, list: { ...list, list_seq: seq + 1n } };
+    rig.event({ kind: "answer", call, answer: { request_id: "x", result } });
+    saveAll(follows(rig, "T"));
+    const sent = rig.calls("list").length;
+    expect(changed(rig)).toBe(sent + 1);
+  });
+
   test("a sign-in is spaced out as well, and a new connection does not shorten its pause", () => {
     const rig = new Rig().event({ kind: "up" }).run();
     expect(changed(rig)).toBe(2);

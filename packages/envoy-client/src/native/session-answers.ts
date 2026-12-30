@@ -153,7 +153,8 @@ function fit(turn: Turn, verb: "list" | "mail" | "receipt" | "refuse"): void {
 
 /** Whether a sign-in takes the place of this list, or a newer try has done so. */
 const isAbandoned = ({ follows }: Session, attempt: Attempt): boolean =>
-  attempt.kind === "list" && isSignInOwed(follows) && !attempt.list.signIn;
+  attempt.kind === "list" &&
+  (attempt.list.version !== follows.version || (isSignInOwed(follows) && !attempt.list.signIn));
 
 function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): void {
   const isEnded = attempt.kind === "mail" && isPast(turn.state.mailbox, attempt.read);
@@ -300,7 +301,7 @@ function listAnswered(
   attempt: Extract<Attempt, { kind: "list" }>,
   result: SessionListResult
 ): void {
-  const { call } = attempt;
+  const { call, list } = attempt;
   if (!["stored", "changed", "no_list"].includes(result.status)) {
     malformed(turn, call);
     return;
@@ -324,21 +325,19 @@ function listAnswered(
   if (!isNew) return;
   if (isLost) owesRead(turn);
   fit(turn, "list");
-  if (result.status === "stored" && attempt.list.changes.length > 0)
-    update(turn, { changedTries: 0, lostTries: 0 });
   if (result.status === "changed" && !isPassive(follows, turn.now)) {
     const changedTries = turn.state.changedTries + 1;
     update(turn, { changedTries });
-    const { list } = turn.state.lanes;
-    lane(turn, "list", overtaken(list, changedTries, turn.now, turn.random));
+    lane(turn, "list", overtaken(turn.state.lanes.list, changedTries, turn.now, turn.random));
   }
-  const { list } = attempt;
-  if (isLost && !list.start) update(turn, { lostTries: turn.state.lostTries + 1 });
-  if (result.status === "stored" && list.start) {
-    const { lanes, lostTries } = turn.state;
-    lane(turn, "list", overtaken(lanes.list, lostTries, turn.now, turn.random));
+  if (isLost && !list.start) {
+    const tries = turn.state.lost.tries + 1;
+    update(turn, { lost: { tries, pace: overtaken({}, tries, turn.now, turn.random) } });
   }
-  if (result.status === "stored" && !turn.state.ready) {
+  if (result.status !== "stored") return;
+  if (list.changes.length > 0 || follows.changes.size === 0)
+    update(turn, { changedTries: 0, lost: { tries: 0, pace: {} } });
+  if (!turn.state.ready) {
     update(turn, { ready: true });
     turn.acts.push({ kind: "ready" });
   }

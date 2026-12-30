@@ -14,6 +14,7 @@ import {
   Rig,
   STORED,
   saveAll,
+  withOptions,
 } from "../../test/native/session-bench";
 import { heartbeatFence } from "../native/session";
 
@@ -228,6 +229,24 @@ test("rules 7 and 12: while the follow before it has no answer, the topic's two 
   wishes(rig, "c1", "follow");
   wishes(rig.advance(MINUTE), "c2", "unfollow").advance(2 * MINUTE);
   expect(changesSilent(rig)).toEqual([0]);
+});
+
+test("rule 12: a removal that answers only the newest follow of a topic ends no silence of the end before it", () => {
+  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: [T] };
+  const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
+  saveAll(rig.answer("list", { ...STORED, list: { ...list, topics: [T] } }));
+  wishes(rig, "c1", "unfollow").advance(2 * MINUTE);
+  expect(changesSilent(rig)).toEqual([0]);
+  const changes = [{ id: "c2", topic: T, kind: "follow", wasFollowed: true }] as const;
+  rig.event({ kind: "changes", changes }).run();
+  beat(rig, { ...known(), list_seq: 2n, taken_off: new Map([["project_removed", [T]]]) });
+  expect(rig.state.follows.news[0]?.news.answered).toEqual(["c2"]);
+  const answered = (): boolean =>
+    rig.acts.some((act) => act.kind === "tell" && act.notice.kind === "changes-answered");
+  expect(answered()).toBe(false);
+  saveAll(rig);
+  expect([...rig.state.follows.changes.values()].map(({ id }) => id)).toEqual(["c1"]);
+  expect([answered(), changesSilent(rig)]).toEqual([false, [0]]);
 });
 
 test.each(["follow", "unfollow"] as const)(

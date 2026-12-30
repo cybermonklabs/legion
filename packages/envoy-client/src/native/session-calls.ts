@@ -39,7 +39,7 @@ import {
   update,
   waiting,
 } from "./session-state";
-import { canGo, idle, opened, type Pace, sent, wanted } from "./session-waits";
+import { canGo, idle, opened, type Pace, regular, sent, wanted } from "./session-waits";
 
 const END_AGAIN_MS = 250;
 
@@ -54,6 +54,7 @@ export function callList(turn: Turn): void {
   if (end !== undefined && (end.forever || !isMailHeld(turn.state.follows) || !owed(turn.state)))
     return;
   if (!can(turn, turn.state.lanes.list)) return;
+  if (!isMailHeld(turn.state.follows) && !can(turn, turn.state.lost.pace)) return;
   const follows = retryList(turn.state.follows);
   const next = startList(follows, turn.now);
   if (next === undefined) {
@@ -140,18 +141,25 @@ function hasReceipt(state: Session): boolean {
   );
 }
 
-/** Whether a session that ends waits for a receipt or a refusal: one is out, or it can go before the bound. */
+/**
+ * Whether a session that ends waits for a receipt or a refusal: one is out, or it can go before the end of the presence.
+ * A call that the service refuses counts as one that can go, since a heartbeat can still come.
+ */
 function owed(state: Session): boolean {
   const { attempts, elsewhere, end, follows, lanes, mailbox, refusals } = state;
-  const { last = Infinity } = end ?? {};
+  const { sendAt = Infinity } = end ?? {};
   const isHeld = (kind: "receipt" | "refuse", store = ""): boolean =>
-    elsewhereUntil(elsewhere, { kind, store }) >= last;
-  const goes = ({ wait }: Pace): boolean => wait === undefined || wait.until < last;
+    elsewhereUntil(elsewhere, { kind, store }) > sendAt;
+  const opensAt = (pace: Pace): number => regular(pace, -Infinity).wait?.until ?? -Infinity;
+  const goes = (pace: Pace): boolean => opensAt(pace) <= sendAt;
   const isOut = (which: Attempt["kind"]): boolean => attempts.some(({ kind }) => kind === which);
+  const isReadOut = attempts.some(
+    (open) => open.kind === "mail" && open.read.moment > mailbox.readsFrom
+  );
   const isReadable =
     mailbox.reading !== "none" ||
-    ((!isMailHeld(follows) || goes(lanes.list) || isOut("list")) &&
-      ((goes(lanes.mail) && (pageWait(mailbox) ?? 0) < last) || isOut("mail")));
+    ((!isMailHeld(follows) || opensAt(lanes.list) < sendAt || isOut("list")) &&
+      (Math.max(opensAt(lanes.mail), pageWait(mailbox) ?? 0) < sendAt || isReadOut));
   if (!isReadable) return false;
   return (
     [...refusals.pending].some(
@@ -183,11 +191,11 @@ export function restLanes(turn: Turn): void {
   if (
     !wants.list &&
     !isListHeldBack(follows) &&
-    turn.state.changedTries + turn.state.lostTries > 0
+    turn.state.changedTries + turn.state.lost.tries > 0
   ) {
     if (!turn.state.attempts.some(({ kind }) => kind === "list"))
       lane(turn, "list", opened(turn.state.lanes.list, turn.now));
-    update(turn, { changedTries: 0, lostTries: 0 });
+    update(turn, { changedTries: 0, lost: { tries: 0, pace: {} } });
   }
   update(turn, {
     attempts: turn.state.attempts.filter(

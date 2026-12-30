@@ -450,7 +450,7 @@ export function takePage(
   if (
     isOfOther ||
     (goesOn
-      ? ![...page.through].some(([name, { seq }]) => seq > (after.after.get(name) ?? -1n))
+      ? through === undefined || through.seq <= (from ?? -1n)
       : through === undefined && page.retry_after_ms === undefined)
   )
     return { kind: "unreadable", state: ended, gaps: [], copies: [] };

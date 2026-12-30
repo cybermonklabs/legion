@@ -17,6 +17,7 @@ import {
   STORED,
   saveAll,
   saves,
+  session,
   withOptions,
 } from "../../test/native/session-bench";
 import { isHostAsked } from "../native/follows";
@@ -690,6 +691,45 @@ test("rule 7: such pauses begin anew once a change is stored, also with another 
   loses(rig, ["A"]);
   expect(asked(rig)).toMatchObject({ add: ["B"], whole: false });
 });
+
+const beatOf = (rig: Rig, other: object) =>
+  beat(rig, { ...known(), list_seq: rig.state.follows.base?.list_seq ?? null, ...other });
+
+test.each([
+  ["a heartbeat of another log", "l2", (rig: Rig) => beatOf(rig, { log_id: "l2" })],
+  [
+    "a heartbeat that asks for the replaced sessions",
+    "l1",
+    (rig: Rig) => beatOf(rig, { replaces_wanted: true }),
+  ],
+  [
+    "the no_list of a read",
+    "l1",
+    (rig: Rig) =>
+      beatOf(rig, { newest: new Map([[session, 1n]]) }).event({
+        kind: "answer",
+        call: rig.last("mail").call,
+        answer: { request_id: "r", refusal: { code: "no_list" } },
+      }),
+  ],
+] as const)(
+  "rule 7: a wish that waits after no_list holds back no sign-in for %s, and keeps its own time",
+  (_, log_id, needs) => {
+    const rig = lostList().answer("mail", page());
+    wish(rig, "w1", "A");
+    loses(rig);
+    loses(rig);
+    loses(rig.advance(5_000));
+    const sent = rig.calls("list").length;
+    needs(rig.advance(7_000)).run();
+    expect(rig.calls("list")).toHaveLength(sent + 1);
+    expect(asked(rig)).toMatchObject({ start: true, whole: false, add: [] });
+    rig.answer("list", { ...STORED, list: { ...list, log_id, list_seq: 9n, topics: ["T"] } });
+    saveAll(rig);
+    expect(rig.advance(14_999).calls("list")).toHaveLength(sent + 1);
+    expect(asked(rig.advance(15_000))).toMatchObject({ start: false, add: ["A"] });
+  }
+);
 
 test("rule 7: a whole list that hears no_list itself does not lengthen the pause of the wish behind it", () => {
   const rig = lostList();

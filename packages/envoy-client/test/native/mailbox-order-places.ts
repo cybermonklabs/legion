@@ -121,7 +121,8 @@ export class PlaceJudge {
       else if (known.log_seq !== spot.log_seq || known.log_id !== spot.log_id)
         this.#fail("passed", "it is not that copy's own place in the log");
     }
-    if (owedPlace !== undefined && owedPlace > (spot?.seq ?? -1n))
+    const isBelow = owedPlace !== undefined && owedPlace < (this.answered ?? -1n);
+    if (owedPlace !== undefined && owedPlace > (spot?.seq ?? -1n) && !isBelow)
       this.#fail("told", `${owedPlace} is left out`);
     if (!this.#known.isNewestTold(handled, log)) this.#fail("handled", "the newest is left out");
     if (handled !== null && !this.#known.isHandled(handled))

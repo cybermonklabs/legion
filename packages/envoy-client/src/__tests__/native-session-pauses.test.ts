@@ -111,6 +111,23 @@ test.each(SIGN_INS)(
   }
 );
 
+for (const how of ["a heartbeat", "a live copy"] as const)
+  test(`rule 11: a bad_request to a sign-in that ${how} of another log has overtaken lets the new one go after its pause`, () => {
+    const rig = idle().event({ kind: "rights" }).event({ kind: "up" }).run();
+    const old = rig.last("list");
+    expect(old.request.request).toMatchObject({ start: false, add: [] });
+    if (how === "a heartbeat") beat(rig, { ...known(), log_id: "l2" });
+    else comes(rig, copy(1, { log_id: "l2" }));
+    expect(rig.last("list").call).toBe(old.call);
+    const before = rig.acts.length;
+    answerTo(rig, old, refusal("bad_request"));
+    expect(rig.acts.slice(before)).toEqual([]);
+    const sent = rig.calls("list").length;
+    expect(rig.advance(4_999).calls("list")).toHaveLength(sent);
+    expect(rig.advance(5_000).calls("list")).toHaveLength(sent + 1);
+    expect(rig.last("list").request.request).toMatchObject({ start: true });
+  });
+
 test.each(SIGN_INS)(
   "rule 11: a wait that the service names for a list that a sign-in for $why has replaced holds the sign-in's repeat",
   ({ beatOf }) => {

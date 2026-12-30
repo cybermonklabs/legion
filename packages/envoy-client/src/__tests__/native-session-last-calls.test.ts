@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import type { SessionCallRefusal } from "@legion/contracts/envoy-native";
 import {
   answerTo,
   copy,
   idle,
+  known,
   page,
   Rig,
   reconnect,
@@ -12,7 +14,7 @@ import {
   under,
 } from "../../test/native/session-bench";
 import { Actor, type TimeEvent } from "../native/actor";
-import { hasEnded, newSession, openCalls, step } from "../native/session";
+import { hasEnded, heartbeatFence, newSession, openCalls, step } from "../native/session";
 import type { Session, SessionAct, SessionEvent } from "../native/session-state";
 
 const ENDS = ["close", "end"] as const;
@@ -158,3 +160,53 @@ test("rule 14: an end waits for no receipt whose sign-in can go only after the b
   rig.event({ kind: "close", withinMs: 20_000 }).run();
   expect(rig.acts.filter(({ kind }) => kind === "end-presence")).toHaveLength(1);
 });
+
+/** The host has finished a message, and a new connection has no page yet. */
+function unread(): Rig {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  saveAll(rig);
+  rig.word("m1", "handled");
+  return reconnect(rig);
+}
+
+const refuses = (rig: Rig, call: { readonly call: number }, refusal: SessionCallRefusal): Rig =>
+  answerTo(rig, call, { refusal });
+
+const isOver = (rig: Rig): boolean => rig.acts.some(({ kind }) => kind === "end-presence");
+
+test("rule 14: an end waits for no receipt whose first read could go only when the presence has to end", () => {
+  const rig = unread();
+  refuses(rig, rig.last("mail"), { code: "unavailable", retry_after_ms: 19_000 });
+  expect(isOver(rig.event({ kind: "end", withinMs: 20_000 }).run())).toBe(true);
+});
+
+test("rule 14: an end waits for no page that a no_list of the list has made worthless", () => {
+  const rig = unread();
+  const first = rig.last("mail");
+  refuses(rig.advance(5_000), rig.last("mail"), { code: "unavailable", retry_after_ms: 60_000 });
+  rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
+  rig.answer("list", { status: "no_list" });
+  saveAll(rig);
+  rig.answer("list", STORED);
+  saveAll(rig);
+  expect(rig.state.attempts.map(({ call }) => call)).toContain(first.call);
+  expect(isOver(rig.event({ kind: "close", withinMs: 20_000 }).run())).toBe(true);
+});
+
+test.each([1, 3])(
+  "rule 14: an end waits for the heartbeat that lets a refused first read go again, try %d",
+  (tries) => {
+    const rig = unread();
+    for (const at of [5_000, 15_000].slice(0, tries - 1)) {
+      refuses(rig, rig.last("mail"), { code: "other_mailbox", mailbox_id: "m1" });
+      rig.advance(at);
+    }
+    refuses(rig, rig.last("mail"), { code: "bad_request" });
+    rig.event({ kind: "end", withinMs: 15_000 }).run();
+    expect(isOver(rig)).toBe(false);
+    const fence = heartbeatFence(rig.state);
+    rig.event({ kind: "heartbeat", regular: true, fence, mail: known() }).run();
+    rig.answer("mail", page([], 1n));
+    expect(rig.last("receipt").request.request).toMatchObject({ mailbox_id: "m1" });
+  }
+);
