@@ -1,7 +1,10 @@
 kind: Removed
 body: >-
-  The `legion` tool no longer offers `stop_task`. Ask an authorized person to
-  move the issue to Backlog in Dispatch to stop its local team.
+  The `legion` tool removes `stop_task`.
+  To cancel an individual task, add a `cancellations` entry to the task-form
+  plan and submit that version with `register_plan`.
+  To stop the issue's local team, an authorized person moves the issue to
+  Backlog in Dispatch.
 time: 2026-12-30T06:32:01Z
 custom:
   Issue: INFRA-3570
