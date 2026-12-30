@@ -626,9 +626,9 @@ PostgreSQL allows no column list on a trigger with transition tables, so the cle
 The owner repair first reads, without the owner's key, which copies of the owner are stale and which are missing or differ from their source, and then repairs those in batches of one transaction each.
 A batch holds the owner's key for about 150 ms and one step more, which is a page of deletes with the question after it or one write, so a write of a vector waits for one batch and not for the whole owner.
 So a read can meet an owner whose vectors are repaired in part: a search that reads this table has to expect that.
-The claim takes only entries that were seen before its bound: the start of the oldest open transaction, and never later than the claim's own look at the open transactions.
+The claim takes only entries that were seen before its bound: the start of the oldest open transaction of the Dispatch login, and never later than the claim's own look at those transactions.
 Without the second half a claim that sees no open transaction would also take an entry that another server saw a moment later, while a transaction that this entry has to wait for is still open.
-So by the read every transaction that was open when the entry was seen has ended, and no copy of an older project is still to come.
+So by the read every transaction of the Dispatch login that was open when the entry was seen has ended, and none of them still brings a copy of an older project.
 A copy that is right at the read needs no second look: a move or a deletion of the owner queues an entry, and so does a new owner that has a source, and a writer of a source repairs its copy.
 A copy that is wrong at the read is decided again under the key: a writer compares the model and the vector alone, so a source that comes back with the same vector leaves the copy as an earlier owner had it.
 So after each page of deletes the batch asks which of the page's ids have a source now, whatever the read found, and writes those too, each id once.
@@ -647,7 +647,8 @@ An owner gets one turn in a pass, which is its read and then about a second of b
 An owner that a writer keeps out of its turn does not count towards the limit, and its entries keep their place and their times.
 After the read a batch that finds a writer on the key is tried again after 20 ms, until the turn ends.
 Entries that are gone mean that another server has finished the owner, and it counts as done.
-An error of one owner does not end the pass: the pass goes on with the next owner and returns the errors at its end.
+An error from PostgreSQL in one owner does not end the pass: the pass goes on with the next owner and returns the errors at its end.
+A lost connection ends it.
 When the turn of an unfinished or a failed owner ends, its entries go to the end of the queue at once, also when the pass is cancelled during that turn.
 That write has 2 s of its own, also after the end of the pass, and waits up to a second for the entries' rows, because a cancelled batch lets go of them a moment after the cancel, and `skip locked` would leave the owner first.
 They get a new `queued_at` too, because the warning about a stalled repair takes an old one as a sign that an open transaction holds it up.
@@ -657,7 +658,7 @@ How far a pass reads a long owner depends on what the database has in its cache.
 The repair deletes only copies whose own id belongs to the owner that is queued, because `owner_id` alone does not tell: a source with a mistake in its id, such as `comment/<id>/x#1`, queues an owner that names no comment, and the part behind the slash is still the id of one.
 Every writer of `meaning_vectors` gives a copy the id of its source, so an entry still reaches all copies of its owner.
 The function `meaning_vectors_repair_owner` stays for the servers of the previous release.
-The owner repair relies on the convention that the Dispatch login writes vectors; an operator's manual vector insert under another login is not waited for.
+The owner repair relies on the convention that the Dispatch login writes owners and vectors: PostgreSQL hides the start of another login's transaction from it, so an operator's manual write of an owner or a vector under another login is not waited for.
 
 To run the first fill:
 

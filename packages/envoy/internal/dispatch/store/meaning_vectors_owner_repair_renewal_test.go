@@ -80,6 +80,9 @@ func TestAPassLeavesAnOwnerThatAnotherServerFinished(t *testing.T) {
 		return copies, copies != 0
 	})
 	execFixture(t, ctx, db, "finish the owner on another server", `delete from meaning_vectors_owner_repairs`)
+	if written := copiesOf(t, db, repairedDocument, "second"); written >= 20 {
+		t.Fatalf("control: the pass had written %d of 20 copies when another server finished the owner, want it in the middle", written)
+	}
 	if pass := testwait.Receive(t, "the pass whose owner is finished", ended); pass.err != nil || pass.repaired != 1 {
 		t.Errorf("the pass whose owner another server finished ends with %d owners done, %v; want 1, not an owner that it waits for", pass.repaired, pass.err)
 	}

@@ -172,8 +172,8 @@ func TestAnInterruptedRepairGoesOnAndDropsNoLaterEntry(t *testing.T) {
 	repair := claimedRepair(t, ctx, db)
 	execFixture(t, ctx, db, "queue the owner again", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', $1)`, repairedDocument)
 	finishTurn(t, ctx, db, repair)
-	if left := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); left != 1 {
-		t.Errorf("once the owner is repaired %d entries are queued, want the one that was queued meanwhile", left)
+	if left := queuedEntries(t, db); len(left) != 1 || holdsAny(left, repair.entries) {
+		t.Errorf("once the owner is repaired the entries %d are queued, want the one that was queued after the claim of %d", left, repair.entries)
 	}
 	repairRun(t, db, 10, 1)
 	if copies := copiesOf(t, db, repairedDocument, "second"); copies != 10 {

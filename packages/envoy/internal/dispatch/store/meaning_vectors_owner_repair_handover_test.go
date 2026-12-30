@@ -54,6 +54,10 @@ func queuedEntries(t *testing.T, db *Store) []int64 {
 	return entries
 }
 
+func holdsAny(entries, of []int64) bool {
+	return slices.ContainsFunc(entries, func(entry int64) bool { return slices.Contains(of, entry) })
+}
+
 func observeRepairs(t *testing.T, ctx context.Context, db *Store) {
 	t.Helper()
 	if err := observeMeaningVectorOwnerRepairs(ctx, db.Pool, 10); err != nil {
@@ -223,8 +227,8 @@ func TestASourceRestoredAfterTheReadGetsACopyOfItsOwner(t *testing.T) {
 			if held := heldCopies(t, db); held != owner.want {
 				t.Errorf("after the turn the copies are %s, want %s", held, owner.want)
 			}
-			if left := queuedEntries(t, db); writes != owner.writes || len(left) != owner.left {
-				t.Errorf("the turn wrote %d times and left the entries %d, want %d writes and %d entries", writes, left, owner.writes, owner.left)
+			if left := queuedEntries(t, db); writes != owner.writes || len(left) != owner.left || holdsAny(left, repair.entries) {
+				t.Errorf("the turn wrote %d times and left the entries %d, want %d writes and %d entries that are none of %d", writes, left, owner.writes, owner.left, repair.entries)
 			}
 			finishRepairs(t, ctx, db)
 			if held := heldCopies(t, db); held != owner.want {

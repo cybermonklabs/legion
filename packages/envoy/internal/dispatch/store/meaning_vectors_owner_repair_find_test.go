@@ -338,8 +338,8 @@ func TestARepairEndsEveryEntryThatItsReadCovers(t *testing.T) {
 	repair := claimedRepair(t, ctx, db)
 	queue(1, "clock_timestamp()")
 	finishTurn(t, ctx, db, repair)
-	if left := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs`); left != 2 {
-		t.Errorf("after the repair %d entries of the owner are left, want the one that no pass had seen and the one queued after the claim", left)
+	if left := queuedEntries(t, db); len(left) != 2 || holdsAny(left, repair.entries) {
+		t.Errorf("after the repair the entries %d are left, want the one that no pass had seen and the one queued after the claim, and none of the %d claimed", left, len(repair.entries))
 	}
 }
 
