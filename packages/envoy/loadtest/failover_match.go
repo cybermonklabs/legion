@@ -28,7 +28,7 @@ const (
 	failoverDoubleWait   = time.Minute
 )
 
-var failoverPlainComment = []string{"id", "issue_key", "author", "body", "created_at", "search", "node_kind", "node_address"}
+var failoverPlainComment = []string{"id", "issue_key", "author", "body", "created_at", "search", "node_kind", "node_address", "project_key"}
 
 type matchCount struct {
 	Acknowledged   int `json:"acknowledged"`
