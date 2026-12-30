@@ -2,9 +2,6 @@ load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-# Every file of the package but the build's outputs (dist/, legion/) and .cache/. The whole-package
-# glob each target held before also left out every `*.test.ts` file; this one does not, and
-# _TEST_MAIN_DATA leaves them out itself. No target takes it whole; the lists below pick from it.
 _PACKAGE_FILES = glob(
     ["**"],
     exclude = [
@@ -14,23 +11,6 @@ _PACKAGE_FILES = glob(
     ],
 )
 
-# The license and notice files at the package root, in any case, and each file under a root
-# entry so named. Three readers read some of them. scripts/build.ts writes each root file named
-# LICENSE, LICENCE, COPYING or NOTICE, alone or followed by `.` or `-` and more, into
-# THIRD_PARTY_NOTICES, and it reads the names of the root entries to decide whether the package
-# has a license file (scripts/third-party-notices.ts). Prepack (scripts/pack-skills.sh) sets the
-# modes of each root entry named LICENSE* or LICENCE*, in any case, a directory with every file in
-# it. `bun pm pack` ships each root file named LICENSE or LICENCE, alone or followed by `.` and
-# more, whatever package.json's `files` names. _LICENSES takes more than they read, and _CODE
-# takes _LICENSES, so most targets here hold all of it, among them :built, :pack and each Bun
-# test target.
-#
-# So no `*.test.ts` file that Bun finds may be among them: each test:main target would hold it,
-# and Bun would run it in each, not only in the one target whose `srcs` hold it. Left out of
-# _LICENSES, it would be missing for the readers. Loading this package fails on such a file. Bun
-# does not look under a directory whose name starts with a dot or is node_modules, so a file
-# there loads, and the readers keep it. Other test names, such as `x.TEST.TS` or `x.spec.ts`,
-# reach each test:main target wherever they are in the package (_TEST_MAIN_DATA).
 _LICENSES = [
     fail(
         ("packages/claude-envoy/%s is a test file under a root license or notice name. _CODE " +
@@ -40,14 +20,12 @@ _LICENSES = [
     ) if path.endswith(".test.ts") and not [
         directory
         for directory in path.split("/")[:-1]
-        if directory.startswith(".") or directory == "node_modules"
+        if directory.startswith(".") or directory.lower() == "node_modules"
     ] else path
     for path in _PACKAGE_FILES
     if path.split("/")[0].lower().startswith(("licen", "copying", "notice"))
 ]
 
-# The READMEs at the package root, in any case: prepack (scripts/pack-skills.sh) lists README*,
-# and `bun pm pack` ships each README file there whatever package.json's `files` names.
 _READMES = [
     path
     for path in _PACKAGE_FILES
@@ -89,9 +67,6 @@ _PACKED_SCRIPTS = glob(
     exclude = ["scripts/build.ts"],
 )
 
-# Every TypeScript file tsconfig.json's `include` names in this package, so :typecheck reads each
-# of them, this package's one `scripts/` TypeScript file among them. The one include outside the
-# package, ../pi-shared/src/omp-host.d.ts, comes with //packages/pi-shared:srcs.
 _TYPESCRIPT = glob([
     "bin/**/*.ts",
     "hooks/**/*.ts",
@@ -109,7 +84,6 @@ _TEST_FILES = glob(
     ],
 )
 
-# The guides package.json's `files` ships beside README.md, which _READMES holds.
 _GUIDES = [
     "AGENTS.md",
     "ARCHITECTURE.md",
@@ -157,14 +131,6 @@ _TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + _RELEASE_SCRIPTS + [
     "//scripts:daemon-contract.sh",
 ]
 
-# test:main runs `bun test` with no file named. Bun picks a file by its name: <stem>.test.<ext>,
-# <stem>_test.<ext>, <stem>.spec.<ext> or <stem>_spec.<ext>, where <ext> is js, jsx, ts, tsx, mjs,
-# cjs, mts or cts, and the whole name matches in any case (`p.SPEC.TS` runs). It skips each
-# directory whose name starts with a dot. _TEST_MAIN_DATA adds each file of _PACKAGE_FILES whose
-# lowercased path ends so, but for the `*.test.ts` files and those that _TEST_DATA already holds
-# (under src/, tests/ and the other directories of _CODE). So each test:main target here holds
-# each of them, as each did when each target held the whole package. Bun runs each that is not
-# under a dot directory or under a path that test:main names with --path-ignore-patterns.
 _BUN_TEST_ENDINGS = tuple([
     kind + "." + extension
     for kind in [
@@ -235,10 +201,6 @@ bun_script_test(
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    # `biome check src/ hooks/ scripts/` (package.json) walks those three directories, so :lint
-    # holds every file in them, not the TypeScript ones alone: _CODE holds src/ and hooks/ but for
-    # their `*.test.ts` files, which the glob here adds, and _PACKED_SCRIPTS holds the files of
-    # scripts/ beside scripts/build.ts, which _CODE holds.
     data = _CODE + _PACKED_SCRIPTS + glob(
         [
             "hooks/**/*.test.ts",
