@@ -156,12 +156,14 @@ func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue str
 				continue
 			}
 			p.ReleasedAt = nil
-			// A claim on another session or generation no longer holds the captured process. The import keeps
-			// that process unbound, as an import of a live claim does, and the claim's own launch goes on.
-			if c.Session != p.Session || c.Generation != p.Generation {
+			// A claim on another session, or a later generation that holds a process, no longer holds the captured
+			// process. The import keeps that process unbound, as an import of a live claim does, and the claim's own
+			// launch goes on. A released claim with no process on the captured session still owes the captured
+			// process's end, also after custody refused a release restart that advanced its generation.
+			if c.Session != p.Session || c.Generation != p.Generation && (!c.ProjectReleased() || c.Locator != nil) {
 				continue
 			}
-			ended, err := w.releasedTaskImportEnd(ctx, c)
+			ended, err := w.releasedTaskImportEnd(ctx, c, p.Generation)
 			if err != nil {
 				return err
 			}
@@ -171,16 +173,17 @@ func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue str
 	})
 }
 
-// releasedTaskImportEnd answers when the captured process of a released architect ended. The release that
-// stopped it started after its launch and lists the claim. That release, or a later one an operator runs
-// after it left the issue's Sandbox, deleted the Sandbox and was ended by a boot. The stop line may lack its
-// end when the release was interrupted or could not read its claims; the deleted Sandbox still ended the
-// process. Without that evidence the import waits, since the old process may still run on the kept session.
-func (w *workflowRuntime) releasedTaskImportEnd(ctx context.Context, c supervise.Claim) (*time.Time, error) {
+// releasedTaskImportEnd answers when the captured process of a released architect, at generation, ended. The
+// release that stopped it started after that generation's launch and lists the claim. That release, or a later
+// one an operator runs after it left the issue's Sandbox, deleted the Sandbox and was ended by a boot. The stop
+// line may lack its end when the release was interrupted or could not read its claims; the deleted Sandbox
+// still ended the process. Without that evidence the import waits, since the old process may still run on the
+// kept session.
+func (w *workflowRuntime) releasedTaskImportEnd(ctx context.Context, c supervise.Claim, generation uint64) (*time.Time, error) {
 	if !c.ProjectReleaseStopped && (c.State != supervise.StateQueued || c.Locator != nil) {
 		return nil, nil
 	}
-	waiting := fmt.Errorf("task import of %s waits for the end of released claim %s generation %d", c.Issue, c.Token, c.Generation)
+	waiting := fmt.Errorf("task import of %s waits for the end of released claim %s generation %d", c.Issue, c.Token, generation)
 	var noProof error
 	if c.ProjectReleaseStopped {
 		noProof = waiting
@@ -191,7 +194,7 @@ func (w *workflowRuntime) releasedTaskImportEnd(ctx context.Context, c supervise
 			from project_releases r
 			join processed_events l on l.source = $3 and l.event_id = $4 and l.processed_at <= r.started_at
 			where r.project = $1 order by r.id`,
-			c.Project, store.ProjectReleaseEndedByBoot, terminalSource, launchEventID(c.Token, c.Generation))
+			c.Project, store.ProjectReleaseEndedByBoot, terminalSource, launchEventID(c.Token, generation))
 		if err != nil {
 			return nil, err
 		}
