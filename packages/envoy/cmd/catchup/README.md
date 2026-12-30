@@ -52,6 +52,7 @@ So the replica renews both together, at a random moment 4 to 6 minutes before th
 So no heartbeat is lost.
 While the token in the file would not outlast the login that stands, the replica looks again every 5 seconds.
 A renewal that does not get in within 10 seconds is tried again after 5, and the log says so once, with the reason.
+At least 1 minute is left for further tries, however short the login was drawn. The end that the log names is the latest one.
 If none gets in before the end, the hub cuts the old login and it signs in again by itself, with a gap of usually less than a second.
 
 ## Who takes a heartbeat

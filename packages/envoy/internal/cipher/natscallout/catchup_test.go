@@ -75,7 +75,7 @@ func TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins(t *testing.T) {
 			} {
 				decision, err := Decide(t.Context(), deps, catchupServices(t), requestAs(user, "token"))
 				require.NoError(t, err, user)
-				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: grant, Expires: now.Add(row.login)}, decision)
+				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: grant, Expires: now.Add(row.login), Drawn: true}, decision)
 				require.Equal(t, grant, issued(fixtureInventory(t), decision), "the grant that %s is issued", user)
 				require.Nil(t, guard(config.GlobalNATSAccount, decision), user)
 			}
