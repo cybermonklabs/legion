@@ -69,10 +69,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The host can request a reconnect when a document's window gains focus, so a waiting retry or a socket that stopped answering cannot leave a rebuilt document stale.
   The transport keeps ownership of the socket and pending edits: with no socket open or handshaking it dials at once while retries are wanted.
-  A focus replaces a socket at once where its time is up, and otherwise when that time ends; a later focus does not put that off, and with no focus this timing replaces nothing.
-  A handshake has ten seconds from its dial.
-  The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to eighty seconds, until an admission puts ten seconds back.
-  A socket that opened has five seconds from then to send its first message, and any message ends that limit.
+  A focus replaces a socket at once where the time for its handshake or its first message is up, and otherwise when that time ends; a later focus does not put that off, and with no focus this timing replaces nothing.
+  The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to a bound, until an admission puts the first time back.
+  Any message ends the time for the first one.
   It asks an admitted and synced socket one question, and replaces it only when nothing arrives in two seconds, because each needless redial makes the server settle the document of its last page and hides the reader's cursor from others.
   A replacement keeps the document, awareness and pending edits, takes the old socket's listeners off first, ignores what that socket still reports, and leaves the random retry as fallback.
 

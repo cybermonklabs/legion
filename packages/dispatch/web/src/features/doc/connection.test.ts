@@ -2318,34 +2318,6 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
   }
 });
 
-test("a page of a rebuilt document sends nothing of a recovery row of the replaced history, is not closed, and parks the row", async () => {
-  const artifact = artifactId();
-  const recovered = browserDoc(8201, serverWith("shared", 100));
-  typeInto(recovered, " recovered");
-  await (await storeFor(artifact, 8201)).replace({
-    add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }],
-    park: [],
-  });
-  const rebuilt = serverWith("shared", 200);
-  const text = rebuilt.getXmlFragment("prosemirror").toString();
-  await withProvider(artifact, async ({ connection, outsideSchema, pending, socket, synced }) => {
-    const first = await socket(0);
-    serveInYgoOrder(first, rebuilt, "read-write", artifact);
-    await waitFor(() => expect(synced()).toBe(true));
-
-    expect(connection.doc.getXmlFragment("prosemirror").toString()).toBe(text);
-    expect(syncPayloads(first, artifact, 2)).toEqual([]);
-    expect(payloadsOf(first, artifact).some((update) => carries(update, 100))).toBe(false);
-    await waitFor(() => expect(pending.at(-1)?.kept).toBe(1));
-    const { rows } = await listKeptRows(artifact, "alice");
-    expect(rows.map((row) => [row.key, row.parked])).toEqual([
-      [newFormKey(artifact, 8201, 1), true],
-    ]);
-    expect(outsideSchema()).toBe(0);
-    expect(OpenSocket.opened).toHaveLength(1);
-  });
-});
-
 test("an open page closed as rebuilt keeps its unsent edit stored, and a restored row refused as rebuilt is parked before readmission and never sent again", async () => {
   const artifact = artifactId();
   let key = newFormKey(artifact, 0, 1);

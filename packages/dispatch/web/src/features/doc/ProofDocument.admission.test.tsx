@@ -54,6 +54,7 @@ import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-to
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { pendingNotice } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
+import { liveTextQueryOptions } from "./live-text";
 import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
 import { compiledSchemaCreatable } from "./schema";
@@ -1375,6 +1376,36 @@ test("a page shows why the server refused its rebuild, and keeps the button", as
   }
 });
 
+test("a rebuild refused because another person's rebuild made the document load opens the document", async () => {
+  const user = userEvent.setup();
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+  );
+  const rebuild = spyOn(api, "rebuildArtifact").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_LOADS", error: "the document loads" })
+  );
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const { connections, view } = renderProofDocument();
+  try {
+    const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+    getText.mockResolvedValue({
+      markdown: "Rebuilt text",
+      token: "sha256:rebuilt",
+      version: 1,
+      unsettled: false,
+    });
+    await user.click(pressed);
+    await waitFor(() => expect(connections).toHaveLength(1));
+    expect(pressed).not.toBeInTheDocument();
+    expect(rebuild).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    confirm.mockRestore();
+    rebuild.mockRestore();
+    getText.mockRestore();
+  }
+});
+
 test("a rebuild whose answer was lost opens the document and says that it was made", async () => {
   const user = userEvent.setup();
   const getText = spyOn(api, "getArtifactText").mockRejectedValue(
@@ -1865,9 +1896,14 @@ test("ProofDocument shows content this build cannot show yet without a replace d
 test("a pane draws neither prompt for a blocked admission", async () => {
   const repair = new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL });
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(repair);
-  const schema = renderProofDocument({ surface: "pane" });
+  const schemaClient = createQueryClient();
+  const schema = renderProofDocument({ queryClient: schemaClient, surface: "pane" });
   try {
-    await waitFor(() => expect(getArtifactText).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(schemaClient.getQueryState(liveTextQueryOptions(artifact.id).queryKey)?.status).toBe(
+        "error"
+      )
+    );
     await afterFrameAndTasks();
     expect(
       screen.queryByText("Upload markdown to replace and repair this document.")
@@ -1882,9 +1918,14 @@ test("a pane draws neither prompt for a blocked admission", async () => {
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
   );
-  const history = renderProofDocument({ surface: "pane" });
+  const queryClient = createQueryClient();
+  const history = renderProofDocument({ queryClient, surface: "pane" });
   try {
-    await waitFor(() => expect(getArtifactText).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(queryClient.getQueryState(liveTextQueryOptions(artifact.id).queryKey)?.status).toBe(
+        "error"
+      )
+    );
     await afterFrameAndTasks();
     expect(screen.queryByRole("button", { name: "Rebuild this document" })).not.toBeInTheDocument();
     expect(history.connections).toHaveLength(0);

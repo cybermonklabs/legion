@@ -1913,7 +1913,6 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
   }
 }
 
-/** What a new version of `document` refreshes, for a page that learns of it without its event. */
 export function newVersionTargets(document: Artifact, signedInLogin?: string): RefreshTarget[] {
   const version = {
     authors: [],

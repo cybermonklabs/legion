@@ -115,14 +115,13 @@ function openPlace(inPane: boolean) {
 
 const PROMPTED_PAGE = "a page that shows its prompt";
 const OPENING_PAGE = "a page that is still opening";
-const CLOSED_PAGE = "a page whose connection the server closed";
 const DRAWN_PANE = "an Inbox pane that shows the document";
 const FALLBACK_PANE = "an Inbox pane that shows its question alone";
 const BEFORE = "before that read fails";
 const AFTER = "after that read failed";
 
 test.each(
-  [PROMPTED_PAGE, OPENING_PAGE, CLOSED_PAGE, DRAWN_PANE, FALLBACK_PANE].flatMap((place) =>
+  [PROMPTED_PAGE, OPENING_PAGE, DRAWN_PANE, FALLBACK_PANE].flatMap((place) =>
     [BEFORE, AFTER].map((focus) => [place, focus] as const)
   )
 )(
@@ -165,11 +164,6 @@ test.each(
       seed.text = NEW_TEXT;
       server.read = async () => textRead(NEW_TEXT);
       const connections = page.connections.length;
-      if (place === CLOSED_PAGE) {
-        await act(async () => page.refuse());
-        await waitFor(() => expect(page.connections[0]?.destroyed).toBe(true));
-        await afterFrameAndTasks();
-      }
 
       if (focus === BEFORE) await focusWindow();
       await act(async () => {
@@ -194,28 +188,72 @@ test.each(
   }
 );
 
-test("a page that the server closed after a rebuild refreshes the document's blocks where no read of its text failed", async () => {
+test("a page that the server closed after a rebuild shows the rebuilt text with no focus where a read from before the rebuild is still out", async () => {
+  const old = Promise.withResolvers<ArtifactText>();
   const opened = openPlace(false);
   const page = opened.render();
   try {
     await page.sync();
     await waitFor(() => expect(page.view.container).toHaveTextContent(OLD_TEXT));
-    const otherView = screen.getByLabelText("Blocks in another view");
-    expect(otherView).toHaveTextContent("old-block");
+    opened.server.read = () => old.promise;
+    await opened.readTextAgain();
+    expect(opened.client.getQueryState(queryKey)?.fetchStatus, "the old read is out").toBe(
+      "fetching"
+    );
     opened.seed.text = NEW_TEXT;
     opened.server.read = async () => textRead(NEW_TEXT);
 
     await act(async () => page.refuse());
+    await waitFor(() => expect(page.connections[0]?.destroyed).toBe(true));
+    await afterFrameAndTasks();
+    await act(async () => old.reject(unloadable()));
 
     await waitFor(() => expect(page.connections).toHaveLength(2));
     act(() => opened.fake.sync());
     await waitFor(() => expect(page.view.container).toHaveTextContent(NEW_TEXT));
-    await waitFor(() => expect(otherView).toHaveTextContent("rebuilt-block"));
+    expect(page.view.container).not.toHaveTextContent(OLD_TEXT);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Blocks in another view")).toHaveTextContent("rebuilt-block")
+    );
   } finally {
     page.view.unmount();
     opened.restore();
   }
 });
+
+test.each([
+  ["and its text was not read again before the close", false],
+  ["and its text was read again before the close", true],
+])(
+  "a page that the server closed after a rebuild refreshes the document's blocks where no read of its text failed %s",
+  async (_when, readBefore) => {
+    const opened = openPlace(false);
+    const page = opened.render();
+    try {
+      await page.sync();
+      await waitFor(() => expect(page.view.container).toHaveTextContent(OLD_TEXT));
+      const otherView = screen.getByLabelText("Blocks in another view");
+      expect(otherView).toHaveTextContent("old-block");
+      opened.seed.text = NEW_TEXT;
+      opened.server.read = async () => textRead(NEW_TEXT);
+      if (readBefore) {
+        await opened.readTextAgain();
+        await waitFor(() => expect(opened.client.getQueryData(queryKey)?.markdown).toBe(NEW_TEXT));
+        expect(otherView).toHaveTextContent("old-block");
+      }
+
+      await act(async () => page.refuse());
+
+      await waitFor(() => expect(page.connections).toHaveLength(2));
+      act(() => opened.fake.sync());
+      await waitFor(() => expect(page.view.container).toHaveTextContent(NEW_TEXT));
+      await waitFor(() => expect(otherView).toHaveTextContent("rebuilt-block"));
+    } finally {
+      page.view.unmount();
+      opened.restore();
+    }
+  }
+);
 
 test("a focus that comes while a page's text read is out starts no second read where that read succeeds", async () => {
   const opened = openPlace(false);

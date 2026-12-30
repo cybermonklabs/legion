@@ -1222,6 +1222,21 @@ test("while the storage fails, the list names each document this tab keeps an ed
   }
 });
 
+test("while the storage fails and this tab keeps no edit, the list says so and loads no more", async () => {
+  await save(documentId(), alice, [" stored"], 0);
+  quietConsoleError();
+  const failing = failEveryTransaction();
+  try {
+    renderSignedIn("alice", <KeptEditsView artifactId={undefined} waitingReadOnly={false} />);
+
+    await screen.findByText(STORAGE_FAILED);
+    expect(screen.queryByText("Loading unsent edits…")).toBeNull();
+    expect(screen.queryByText("No unsent edits are kept in this browser.")).toBeNull();
+  } finally {
+    failing.mockRestore();
+  }
+});
+
 test("while the storage fails, a list with no document to name does not say that no edit is kept", async () => {
   const artifactId = documentId();
   written.push(artifactId);

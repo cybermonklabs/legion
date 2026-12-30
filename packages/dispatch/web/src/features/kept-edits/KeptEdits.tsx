@@ -105,8 +105,8 @@ function useKeptDocuments(): {
   });
   return {
     documents: query.data?.documents ?? [],
-    loaded: query.isSuccess,
-    storageFailed: query.data?.storageFailed ?? false,
+    loaded: !query.isPending,
+    storageFailed: query.isError || (query.data?.storageFailed ?? false),
   };
 }
 

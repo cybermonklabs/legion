@@ -27,6 +27,7 @@ import { Link, useLocation } from "react-router-dom";
 import {
   api,
   isArtifactDeleted,
+  isDocumentLoads,
   isDocumentNewerContent,
   isDocumentRemoved,
   isDocumentSchemaError,
@@ -456,6 +457,10 @@ export function ProofDocument({
       ),
       press
     );
+  const readRebuilt = (press: WritePress | undefined) =>
+    press === undefined
+      ? queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] })
+      : recoverAfterWrite(press);
   const repairUpload = useArtifactUpload(uploadOwner, {
     name: artifact.name,
     refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
@@ -566,10 +571,9 @@ export function ProofDocument({
     method: "POST",
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
     onMutate: tooltips ? pressOfWrite : undefined,
-    onSuccess: (_result, _variables, press) =>
-      tooltips
-        ? recoverAfterWrite(press)
-        : queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] }),
+    onError: (error, _variables, press) =>
+      isDocumentLoads(error) ? readRebuilt(press) : undefined,
+    onSuccess: (_result, _variables, press) => readRebuilt(press),
   });
   const liveMarkdown = liveTextQuery.data?.markdown ?? "";
   const versionMarkdown =
@@ -995,11 +999,10 @@ export function ProofDocument({
       );
       refusals += 1;
     };
+    let openedToken: string | undefined;
     const admit = (reopening = false) => {
       let deleteCount: number | undefined;
-      let anotherText = false;
-      const textQueryKey = liveTextQueryOptions(artifact.id).queryKey;
-      const shownToken = queryClient.getQueryData(textQueryKey)?.token;
+      let token: string | undefined;
       const textRead = (
         reopening
           ? readLiveTextAnew(queryClient, artifact.id)
@@ -1007,7 +1010,7 @@ export function ProofDocument({
       ).then(
         (text) => {
           deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
-          anotherText = text.token !== shownToken;
+          token = text.token;
           return undefined;
         },
         (error: unknown) => admissionBlock(error)
@@ -1041,9 +1044,10 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
-          if (reopening && anotherText) {
+          if (reopening && token !== openedToken) {
             refreshReadsBesideText(queryClient, artifactRef.current);
           }
+          openedToken = token;
           const sync = { synced: false };
           currentSync = sync;
           if (syncWaitOver) setSyncGivenUp(true);

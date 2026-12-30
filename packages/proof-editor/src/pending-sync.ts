@@ -919,7 +919,7 @@ export function startPendingSync({
         try {
           await edits.park(parked.map((row) => row.key));
         } catch (error) {
-          console.error("Could not keep document edits of another history apart", error);
+          console.error("Could not keep apart document edits that no longer fit", error);
           await keepInMemory(artifactId, parked, deleteCount, writer);
         }
       }
@@ -1261,11 +1261,23 @@ export function startPendingSync({
       }
       restoredRows = restoredRows.filter((restored) => restored !== row);
       repairs = repairs.filter((repair) => repair.through < row.ordinal);
+      const edits = await ready;
       try {
-        const edits = await ready;
         await edits.park([row.key]);
       } catch (error) {
-        console.error("Could not keep a pending document edit saved before a rebuild", error);
+        console.error("Could not keep apart a document edit saved before a rebuild", error);
+        await keepInMemory(
+          artifactId,
+          [
+            {
+              key: row.key,
+              update: row.sent,
+              ...(row.recovery ? { kind: "recovery" as const } : {}),
+            },
+          ],
+          deleteCount,
+          writer
+        );
       }
       await report();
     },
