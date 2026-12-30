@@ -1108,7 +1108,9 @@ test.each([
     const clock = { at: Date.now() }
     let isSilent = true
     let refusals = 0
-    let unanswered = 0
+    let isLeft = false
+    const left = Promise.withResolvers<never>()
+    left.promise.catch(() => undefined)
     const answers: boolean[] = []
     const dropped = Promise.withResolvers<SubmitResult>()
     const mod = await startMod({
@@ -1140,13 +1142,14 @@ test.each([
       }),
       link: {
         connected: mod.server.connected,
-        request: (...call) =>
-          mod.server.request(...call).catch((error: unknown) => {
-            if (error instanceof ModRequestUnansweredError) unanswered += 1
-            throw error
-          }),
+        request: (...call) => {
+          const answer = mod.server.request(...call)
+          if (isPrompt || isLeft || call[0] !== "session.message") return answer
+          isLeft = true
+          answer.catch(() => undefined)
+          return left.promise
+        },
       },
-      ...(isPrompt ? {} : { showMs: 50 }),
     })
     const turnId = isPrompt ? "next" : TURN
     const carried = (isDone: () => boolean) =>
@@ -1167,8 +1170,9 @@ test.each([
       await mod.run("turn.complete", { ...aborted, turnId: TURN })
       await mod.run("turn.start", { text: "go on", turnId })
       await mod.request(turnId)
-    } else await until("the request to go unanswered", () => unanswered === 1)
+    }
     await until("the store to refuse the save twice", () => refusals > 1)
+    left.reject(new ModRequestUnansweredError("the mod did not answer in time"))
     clock.at += 75_000
     isSilent = false
     await until("the answer to the save", () => answers.length === 1)
