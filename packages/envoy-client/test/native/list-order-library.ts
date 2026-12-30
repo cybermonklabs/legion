@@ -115,7 +115,6 @@ export class ListLibrary {
       {
         firstList: this.#state.firstList,
         now: 0,
-        isOwn: true,
         isFree: true,
         isKnown: false,
         hasWaiting: false,

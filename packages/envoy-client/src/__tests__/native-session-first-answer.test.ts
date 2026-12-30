@@ -11,8 +11,9 @@ import {
   STORED,
   saveAll,
   session,
+  textOf,
 } from "../../test/native/session-bench";
-import { heartbeatFence, openCalls, type SessionEvent, textOf } from "../native/session";
+import { heartbeatFence, openCalls, type SessionEvent } from "../native/session";
 
 for (const first of ["page", "unavailable"] as const) {
   test(`RD10.${first === "page" ? "2" : "3"}: the first ${first} answer alone controls its request`, () => {

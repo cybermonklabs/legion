@@ -19,15 +19,23 @@ export function newRemovals(told: ToldRemovals, takenOff: TopicsByReason): reado
   );
 }
 
+/** The newest notice that the host had saved when a call went out, and the newest one that was queued by then. */
+export interface NewsMoment {
+  readonly savedNews: number;
+  readonly heardNews: number;
+}
+
 /**
  * The removals that stay told after an answer: those that it names, and those whose notice was saved only after its
- * call had gone out, unless a newer list has the topic again. A stored answer to a try that itself added the topic ends
- * each, whatever became of the topic there and whatever the log is called: the service took the removal away with it.
+ * call had gone out, unless a list that is newer than the removal has the topic again. A higher number of the same log
+ * is newer, and so is the answer to each call that went out after the library had heard of the removal. A stored answer
+ * to a try that itself added the topic ends each, whatever became of the topic there and whatever the log is called: the
+ * service took the removal away with it.
  */
 export function stillTold(
   told: ToldRemovals,
   word: NamedList & Pick<SessionList, "taken_off"> & { readonly topics?: readonly string[] },
-  savedNews: number,
+  { savedNews, heardNews }: NewsMoment,
   added: readonly string[] = []
 ): ToldRemovals {
   const { log_id, list_seq, taken_off, topics = [] } = word;
@@ -42,8 +50,11 @@ export function stillTold(
           ? removal
           : { ...removal, list: { log_id, list_seq } }
       );
-    else if (savedNews < removal.notice && !(topics.includes(topic) && isOlder(removal.list, word)))
-      next.set(topic, removal);
+    else {
+      const isNewer = heardNews >= removal.notice || isOlder(removal.list, word);
+      if (savedNews < removal.notice && !(isNewer && topics.includes(topic)))
+        next.set(topic, removal);
+    }
   }
   return next;
 }
