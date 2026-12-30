@@ -5,10 +5,10 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
-  createNamedVersion,
   createProject,
   editArtifact,
   getInbox,
+  latestVersion,
   patchIssue,
   requestApproval,
   reviewArtifact,
@@ -451,9 +451,14 @@ function rolloutNote(number: number, words: string): { find: string; op: "replac
   };
 }
 
-async function cutVersion(id: string, summary: string, number: number): Promise<void> {
-  const cut = await createNamedVersion(id, summary, agent);
-  expect(cut.number, `${summary} is version ${number}`).toBe(number);
+async function reword(
+  id: string,
+  summary: string,
+  number: number,
+  ops: Parameters<typeof editArtifact>[1]["ops"]
+): Promise<void> {
+  await editArtifact(id, { ops, summary }, agent);
+  expect(await latestVersion(id), `${summary} is version ${number}`).toBe(number);
 }
 
 interface TwoDocuments {
@@ -477,44 +482,24 @@ async function seedTwoDocuments(): Promise<TwoDocuments> {
   for (const id of [spec, verification]) {
     await reviewArtifact(id, { state: "approved" }, { login: "alice" });
   }
-  await editArtifact(
-    spec,
+  await reword(spec, "Two notes reworded", 2, [
+    rolloutNote(3, "the ledger hands the lease to the mirror."),
+    rolloutNote(20, "the ledger waits a day after the mirror."),
+  ]);
+  await reword(spec, "One note reworded, one added", 3, [
+    rolloutNote(25, "the mirror reads the clock before the ledger writes it."),
     {
-      ops: [
-        rolloutNote(3, "the ledger hands the lease to the mirror."),
-        rolloutNote(20, "the ledger waits a day after the mirror."),
-      ],
+      find: ROLLOUT_NOTES[9] ?? "",
+      op: "replace",
+      with: `${ROLLOUT_NOTES[9]}\n\nAdded note: the lease moves with the ledger, never the mirror.`,
     },
-    agent
-  );
-  await cutVersion(spec, "Two notes reworded", 2);
-  await editArtifact(
-    spec,
-    {
-      ops: [
-        rolloutNote(25, "the mirror reads the clock before the ledger writes it."),
-        {
-          find: ROLLOUT_NOTES[9] ?? "",
-          op: "replace",
-          with: `${ROLLOUT_NOTES[9]}\n\nAdded note: the lease moves with the ledger, never the mirror.`,
-        },
-      ],
-    },
-    agent
-  );
-  await cutVersion(spec, "One note reworded, one added", 3);
-  await editArtifact(
-    verification,
-    { ops: [{ find: "One check.", op: "replace", with: "One check, run twice." }] },
-    agent
-  );
-  await cutVersion(verification, "The first check runs twice", 2);
-  await editArtifact(
-    verification,
-    { ops: [{ find: "Two checks.", op: "replace", with: "Two checks, run once." }] },
-    agent
-  );
-  await cutVersion(verification, "The second check runs once", 3);
+  ]);
+  await reword(verification, "The first check runs twice", 2, [
+    { find: "One check.", op: "replace", with: "One check, run twice." },
+  ]);
+  await reword(verification, "The second check runs once", 3, [
+    { find: "Two checks.", op: "replace", with: "Two checks, run once." },
+  ]);
   const { ask } = withOpenedAsk(
     await requestApproval(spec, { include_verification: true, summary: "The pair." }, agent)
   );
