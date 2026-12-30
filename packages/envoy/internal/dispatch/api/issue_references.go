@@ -59,7 +59,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("encode the issue's references: %w", err))
 		return
 	}
-	if core.AnswerNotModified(w, r, s.referencesETag(answer.Bytes(), latestOnly, trees)) {
+	if core.AnswerNotModified(w, r, core.SightedTag(r.Context(), s.referencesETag(answer.Bytes(), latestOnly, trees))) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

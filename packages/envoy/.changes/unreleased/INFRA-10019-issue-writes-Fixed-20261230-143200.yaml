@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The answer and each refusal of a status change leave out every issue that the caller may not see.
+  An issue hears that a plan task it waits on is gone, also where the person who removed the task may not see that issue.
+  A second report and the end of an outage of a private project reach its issue. Each repeated until the request ran out before.
+  The references of an issue and the reference targets answer `200` in place of a wrong `304` once a project that the reader could see is private.
+time: 2026-12-30T14:32:00Z
+custom:
+  Issue: INFRA-10019

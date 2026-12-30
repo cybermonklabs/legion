@@ -146,6 +146,26 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	return answer, true, err
 }
 
+// ProjectIssueAnswer is answer, which the mounted route gives at status, without each issue that its reader may not see.
+func (s *Server) ProjectIssueAnswer(ctx context.Context, status int, answer any) (any, error) {
+	route, mounted := mountedRoute(ctx)
+	if !mounted || s.Deps.Store == nil || !ViewerHidesRows(ctx) {
+		return answer, nil
+	}
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return nil, err
+	}
+	projected, changed, err := projectKeptIssueMembers(ctx, s.Deps.Store.Pool, route.Shape, status, body)
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return answer, nil
+	}
+	return json.RawMessage(projected), nil
+}
+
 func ReadsEveryIssue(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (bool, error) {
 	if len(keys) == 0 {
 		return true, nil

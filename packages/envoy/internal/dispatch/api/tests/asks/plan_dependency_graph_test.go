@@ -528,6 +528,57 @@ func TestAPlanWriteTellsAWaitingIssueItsWriterCannotSee(t *testing.T) {
 	}
 }
 
+func TestARemovedTaskIsToldToAWaitingIssueItsWriterCannotSee(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	storetest.TurnRowSecurityOn(t, tour.Database)
+	apitest.SeedExec(t, tour.Database, "hide each plan whose issue the request does not see", `
+		alter table public.workflow_nodes enable row level security;
+		create policy plans_of_seen_issues on public.workflow_nodes to dispatch_app using (not exists (
+			select from public.workflow_tuples held
+			where held.from_kind = workflow_nodes.kind and held.from_id = workflow_nodes.id
+			  and held.kind = 'part_of' and held.to_kind = 'issue'
+			  and not exists (select from public.issues i where i.key = held.to_id))) with check (true);
+		create policy the_open_role on public.workflow_nodes to dispatch_open using (true);`)
+	for _, step := range []struct {
+		name   string
+		hidden bool
+	}{{"waiting issue the daemon sees", false}, {"waiting issue hidden from the daemon", true}} {
+		t.Run(step.name, func(t *testing.T) {
+			producer := testserver.NewDependencyPlanIssue(t, tour, "target", "independent")
+			waiter := testserver.NewDependencyPlanIssue(t, tour, "wait")
+			apitest.WantStatus(t, "wait for the task", tour.Serve(waiter.Selection(t, uuid.NewString(), 2,
+				apitest.GraphTask("wait", producer.Need("target")))), http.StatusOK)
+			waitingProject, sees := core.LegionProjectOfForTest(waiter.Issue.Key), http.StatusOK
+			if step.hidden {
+				testserver.MakeDependencyNoticeProjectPrivate(t, tour, waitingProject)
+				sees = http.StatusNotFound
+			}
+			apitest.WantStatus(t, "read the waiting issue as the writer of the plan",
+				testserver.TaskWorkflowRig{RouteTour: tour, Issue: waiter.Issue, Daemon: producer.Daemon}.Call(t, http.MethodGet, "", producer.Daemon, nil), sees)
+			answer := apitest.WantStatus(t, "remove the task that the issue waits for",
+				tour.Serve(producer.Selection(t, uuid.NewString(), 2, apitest.GraphTask("independent"))), http.StatusOK)
+			if step.hidden && (strings.Contains(answer.Body.String(), waiter.Issue.Key) || strings.Contains(answer.Body.String(), waitingProject+"-")) {
+				t.Errorf("the plan write names the hidden %s: %s", waiter.Issue.Key, answer.Body)
+			}
+			if told := apitest.CountRows(t, tour.Database, `
+				select count(*) from events e join delivery_intents d on d.event_id = e.id
+				where e.issue_key = $1 and e.type = 'comment.created' and d.target = $2 and e.payload->>'body' like '%' || $3 || '%'`,
+				waiter.Issue.Key, "role:"+api.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"), producer.Need("target")); told != 1 {
+				t.Errorf("the plan write told %s of the removed task %d times, want once", waiter.Issue.Key, told)
+			}
+			for person, status := range map[string]int{"alice": http.StatusOK, "bob": sees} {
+				read := apitest.WantStatus(t, "read the waiting issue's comments as "+person,
+					apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v1/issues/"+waiter.Issue.Key+"/comments", nil, person), status)
+				if got := strings.Contains(read.Body.String(), producer.Need("target")); got != (status == http.StatusOK) {
+					t.Errorf("%s reads the removal of the task: %t, with status %d: %s", person, got, status, read.Body)
+				}
+			}
+		})
+	}
+}
+
 func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	for _, planFirst := range []bool{true, false} {

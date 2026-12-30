@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -220,13 +221,39 @@ func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
 		}
 		return nil
 	})
+	r.Served.RequestKeyRunLimit = 15 * time.Second
 	joined := r.Send(t, "private-join", apitest.OutageJoin(1, 21, "A/x", "launch refused: no pod"))
 	if joined.Code != http.StatusOK {
 		t.Fatalf("the daemon's join on private %s, its person %s not listed: %d %s, want 200", apitest.BrokerTestProject, apitest.BrokerTestPerson, joined.Code, joined.Body.String())
 	}
-	if opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, joined); opened.Issue == "" ||
+	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, joined)
+	if opened.Issue == "" ||
 		apitest.CountRows(t, r.Database, "select count(*) from issues where key=$1 and project_key=$2", opened.Issue, apitest.BrokerTestProject) != 1 {
 		t.Fatalf("the join answered %s, want the outage issue it opened in %s", joined.Body.String(), apitest.BrokerTestProject)
+	}
+	want := core.LegionOutageRecordForTest{Project: apitest.BrokerTestProject, Item: 1, Issue: opened.Issue}
+	second := r.Send(t, "private-second-join", apitest.OutageJoin(1, 22, "B/y", "another launch refused"))
+	if second.Code != http.StatusOK || apitest.DecodeBody[core.LegionOutageRecordForTest](t, second) != want {
+		t.Fatalf("the daemon's second join of the item: %d %s, want 200 %+v", second.Code, second.Body.String(), want)
+	}
+	want.Ended = true
+	if ended := r.Send(t, "private-end", map[string]any{"action": "end", "item": 1, "effect": 23}); ended.Code != http.StatusOK || apitest.DecodeBody[core.LegionOutageRecordForTest](t, ended) != want {
+		t.Fatalf("the daemon's end of the item: %d %s, want 200 %+v", ended.Code, ended.Body.String(), want)
+	}
+	for _, check := range []struct {
+		name, query, argument string
+		want                  int64
+	}{
+		{"issues of the project", "select count(*) from issues where project_key=$1", apitest.BrokerTestProject, 1},
+		{"comments on the outage issue", "select count(*) from comments where issue_key=$1", opened.Issue, 2},
+		{"closed outage issues", "select count(*) from issues where key=$1 and status='done'", opened.Issue, 1},
+	} {
+		if got := apitest.CountRows(t, r.Database, check.query, check.argument); got != check.want {
+			t.Errorf("%s after two joins and an end = %d, want %d", check.name, got, check.want)
+		}
+	}
+	if read := r.AsPerson(t, http.MethodGet, "/api/v1/issues/"+opened.Issue, nil); read.Code != http.StatusNotFound {
+		t.Errorf("the daemon's person reads the private outage issue: %d %s, want 404", read.Code, read.Body.String())
 	}
 }
 

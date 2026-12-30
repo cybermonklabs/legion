@@ -351,13 +351,18 @@ func (s *Server) supersededApprovalAdvice(
 	artifactID string,
 	version int,
 ) *displaymodel.SupersededApproval {
-	if review, queued := ledger.PendingReview(artifactID); queued {
+	review, queued := ledger.PendingReview(artifactID)
+	if queued && !ViewerHidesRows(ctx) {
 		return supersededBy(&review, version)
 	}
 	var approval *displaymodel.SupersededApproval
 	var gates []displaymodel.SupersededApprovalGate
 	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
 		var err error
+		if queued {
+			approval, err = supersededBySeen(ctx, adviceTx, &review, version)
+			return err
+		}
 		if approval, err = newestReviewAsApproval(ctx, adviceTx, artifactID, version); err != nil || approval == nil {
 			return err
 		}
@@ -409,7 +414,22 @@ func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID str
 	if err != nil {
 		return nil, fmt.Errorf("read the document's newest review: %w", err)
 	}
-	return supersededBy(review, version), nil
+	return supersededBySeen(ctx, q, review, version)
+}
+
+func supersededBySeen(ctx context.Context, q store.Queryer, review *model.ArtifactReview, version int) (*displaymodel.SupersededApproval, error) {
+	approval := supersededBy(review, version)
+	if approval == nil {
+		return nil, nil
+	}
+	hides, err := HiddenActorsOf(ctx, q, review.Actor)
+	if err != nil {
+		return nil, fmt.Errorf("read whether the reader sees the approver: %w", err)
+	}
+	if hides(review.Actor) {
+		approval.ApprovedBy = contracts.DispatchHiddenWorkflowActorID
+	}
+	return approval, nil
 }
 
 func supersededBy(review *model.ArtifactReview, version int) *displaymodel.SupersededApproval {
@@ -502,7 +522,7 @@ func movedApprovalArtifacts(
 	}
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts`+docs.ArtifactDeletionJoin+` where id::text = any($1::text[])
+		from artifacts`+docs.ArtifactDeletionJoin+` where id = `+CanonicalIDs("$1")+`
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an approval request names: %w", err)

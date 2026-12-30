@@ -279,8 +279,11 @@ func planRemovalWaiters(ctx context.Context, tx pgx.Tx, previous *workflowstore.
 	if len(removed) == 0 {
 		return nil, nil
 	}
-	plans, err := workflowstore.DependentTaskPlans(ctx, tx, previous.Issue)
-	if err != nil {
+	var plans []workflowstore.Plan
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerDerivesIssueEvents, func(q store.Queryer) (err error) {
+		plans, err = workflowstore.DependentTaskPlans(ctx, q, previous.Issue)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	waiting := make(removedTaskWaits)

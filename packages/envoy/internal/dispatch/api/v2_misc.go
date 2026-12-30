@@ -170,7 +170,7 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees.Resolve()
 	answer := core.PageOf(targets, query.PageQuery)
-	if core.AnswerNotModified(w, r, referenceTargetsV2ETag(answer)) {
+	if core.AnswerNotModified(w, r, core.SightedTag(r.Context(), referenceTargetsV2ETag(answer))) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)

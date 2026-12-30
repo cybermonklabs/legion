@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -34,7 +35,12 @@ func validateIssueRef(ref string) error {
 	return err
 }
 
-const issueRefKeysQuery = `
+const githubLinkHolders = `issue_external_links l join issues i on i.key = l.issue_key
+	where l.url = any(array(select found.url from public.dispatch_external_link_keys($1) found))`
+
+const issueRefKeysQuery = `select distinct i.key from ` + githubLinkHolders + ` order by i.key`
+
+const issueRefKeysAtCutQuery = `
 	select distinct i.key from issue_external_links l join issues i on i.key=l.issue_key
 	where lower(l.url) = any($1) order by i.key
 `
@@ -56,7 +62,11 @@ func IssueRefKeysOn(ctx context.Context, q Queryer, ref string) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, issueRefKeysQuery, externalURLs(repo, number))
+	query := issueRefKeysQuery
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		query = issueRefKeysAtCutQuery
+	}
+	rows, err := q.Query(ctx, query, externalURLs(repo, number))
 	if err != nil {
 		return nil, err
 	}
@@ -84,8 +94,7 @@ type importHolder struct {
 func resolveImportHolder(ctx context.Context, q store.Queryer, external, repo, number string) (*importHolder, error) {
 	var holders []importHolder
 	read := func(q store.Queryer) error {
-		rows, err := q.Query(ctx, `select distinct i.key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
-			where lower(l.url) = any($1) order by i.key`, externalURLs(repo, number))
+		rows, err := q.Query(ctx, `select distinct i.key, i.project_key from `+githubLinkHolders+` order by i.key`, externalURLs(repo, number))
 		if err != nil {
 			return err
 		}
