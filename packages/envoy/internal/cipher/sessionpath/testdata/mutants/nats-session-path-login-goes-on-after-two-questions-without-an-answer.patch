@@ -1,0 +1,24 @@
+# nats-session-path-login-goes-on-after-two-questions-without-an-answer: a copy whose database gives two questions no answer goes on, whoever serves, and refuses the sessions that the hub sends it.
+# package: ./cmd/cipherd/
+# must fail: TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase/2-no-database-answers-at-its-address
+--- a/packages/envoy/cmd/cipherd/login_database.go
++++ b/packages/envoy/cmd/cipherd/login_database.go
+@@ -87,7 +87,7 @@
+ // keepPreparing ends the process where the database refuses this release, except where the copy went on because the
+ // database was away: by the time that it answers, such a copy has let the operator in and given out tokens for a while.
+ func (l *loginDatabase) keepPreparing(ctx context.Context) {
+-	failing, refusing := false, false
++	failing, refusing, unanswered := false, false, 0
+ 	for {
+ 		err := l.prepare(ctx)
+ 		refusal := pgmigrate.IsRefusal(err)
+@@ -103,6 +103,9 @@
+ 		if !failing || refusal && !refusing {
+ 			slog.Error("the NATS login's database is not ready: until it is, this copy waits while another one serves, and else goes on: at the hub it lets the operator alone in, and its tokens name no mail path", "error", err)
+ 			failing, refusing = true, refusal
++		}
++		if unanswered++; unanswered == 2 {
++			l.goOn()
+ 		}
+ 		if clock.Real().Sleep(ctx, loginDatabasePause) != nil {
+ 			return

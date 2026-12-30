@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -113,5 +114,31 @@ func TestAMigrationThatWorksForLongKeepsItsConnection(t *testing.T) {
 	}
 	if got := recordedVersions(t, s); len(got) != 1 {
 		t.Errorf("the versions %v are recorded, want the one that took 23 seconds", got)
+	}
+}
+
+func TestASilentConnectionIsEndedByItsStartAndNotByItsProcessNumberAlone(t *testing.T) {
+	t.Parallel()
+	s := emptySchemaStore(t)
+	idle, err := s.ConnectApart(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = idle.Close(testwait.Context(t)) }()
+	var own session
+	if err := idle.QueryRow(t.Context(), `select pid, backend_start from pg_stat_activity where pid = pg_backend_pid()`).Scan(&own.process, &own.began); err != nil {
+		t.Fatal(err)
+	}
+	if !s.endIdle(testwait.Context(t), session{own.process, own.began.Add(-time.Second)}, 0) {
+		t.Fatal("a connection that is gone counts as one that is still there")
+	}
+	if err := idle.Ping(t.Context()); err != nil {
+		t.Fatalf("a connection that took the process number of a lost one was ended for it: %v", err)
+	}
+	if !s.endIdle(testwait.Context(t), own, 0) {
+		t.Fatal("the lost connection is still there")
+	}
+	if err := idle.Ping(t.Context()); err == nil {
+		t.Error("the lost connection still answers after it was ended")
 	}
 }
