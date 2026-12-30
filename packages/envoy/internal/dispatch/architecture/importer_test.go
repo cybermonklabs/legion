@@ -1025,10 +1025,11 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(database, client, events.NewBroker())
+	statementsOfB := &storetest.StatementRecorder{}
+	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(storetest.TracedStore(t, database, statementsOfB), client, events.NewBroker())
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
-	held := make(chan pgx.Tx, 1)
+	held := make(chan struct{})
 	release := make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(letGo)
@@ -1036,32 +1037,34 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	var locks atomic.Int32
 	for _, process := range []*Importer{a, b} {
 		process.afterFailureSuperseded = func() { dropped.Add(1) }
-		process.afterSourcesLocked = func(tx pgx.Tx) {
+		process.afterSourcesLocked = func(pgx.Tx) {
 			if locks.Add(1) == 1 {
-				held <- tx
+				close(held)
 			}
 			<-release
 		}
 	}
 
 	answeredA := syncInBackground(a)
-	holder := testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
+	testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
 	answeredB := syncInBackground(b)
-	met := testwait.Until(t, "process B's projection to queue behind A's lock of the source rows (what was last read)", func() (string, bool) {
+	met := testwait.Until(t, "process B's projection to find A's lock of the source rows and to try again (what was last read)", func() (string, bool) {
 		select {
 		case answer := <-answeredB:
-			t.Fatalf("process B's sync answered %+v (err %v) while A held the lock of the source rows; want it queued behind that lock",
+			t.Fatalf("process B's sync answered %+v (err %v) while A held the lock of the source rows; want it to wait for that lock",
 				answer.source, answer.err)
 		default:
 		}
 		if locks.Load() >= 2 {
 			t.Fatalf("process B's projection passed the lock of the source rows while A held it: the projection takes no lock")
 		}
-		waiters, err := storetest.LockWaiters(ctx, holder)
-		if err != nil {
-			t.Fatal(err)
+		tries := 0
+		for _, statement := range statementsOfB.Statements() {
+			if strings.Contains(statement, "from architecture_sources where project_key = $1 order by id for update") {
+				tries++
+			}
 		}
-		return fmt.Sprintf("%d backends queued behind A's lock", waiters), waiters >= 1
+		return fmt.Sprintf("B tried %d times to lock the source rows", tries), tries >= 2
 	})
 	t.Logf("as A held the lock of the source rows: %s", met)
 	letGo()
