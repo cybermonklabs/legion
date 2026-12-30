@@ -76,7 +76,7 @@ func recordInsertedText(
 	}
 	if check := newLossCheck(live.clientID, since, blocks(candidates), inserted); check != nil {
 		check.suggestion, check.rejected = suggestion, rejected
-		live.loss = check
+		ledgerFrom(ctx).stageLoss(live, check)
 	}
 	return nil
 }
