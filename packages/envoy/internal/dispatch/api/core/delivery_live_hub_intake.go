@@ -8,12 +8,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 func (h *DeliveryHub) intake(g *hubGeneration) {
-	var feed RelaySubscription
+	var feed events.RelaySubscription
 	var held, open bool
 	defer func() {
 		if held {
@@ -28,7 +29,7 @@ func (h *DeliveryHub) intake(g *hubGeneration) {
 	}
 	close(g.ready)
 	for {
-		var events <-chan RelayedEvent
+		var events <-chan events.RelayedEvent
 		if open {
 			events = feed.Events
 		}
@@ -66,7 +67,7 @@ func (h *DeliveryHub) intake(g *hubGeneration) {
 }
 
 type hubEventFeed struct {
-	feed RelaySubscription
+	feed events.RelaySubscription
 	p0   map[string]struct{}
 }
 
@@ -129,7 +130,7 @@ func (h *DeliveryHub) readChangeCursor(g *hubGeneration) bool {
 func (h *DeliveryHub) catchUp(g *hubGeneration) {
 	if err := h.catchUpChanges(g); err != nil && g.ctx.Err() == nil {
 		slog.Warn("dispatch: delivery live hub could not read the delivery changes; retrying", "error", err)
-		time.AfterFunc(EventRelayRetry, func() { Signal(g.wakeChanges) })
+		time.AfterFunc(events.EventRelayRetry, func() { Signal(g.wakeChanges) })
 	}
 }
 

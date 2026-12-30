@@ -47,6 +47,7 @@ The three share one module, which pins their dependency versions, and one image;
   It keeps a clone of each listed repository and writes default-branch commits, forward merges, conflicts, review fixes and approvals.
   Git fetches no object from one object format into another, so a run reads its origin's format before it fetches: it replaces a kept clone of another format and refuses an origin that names no ref.
   After a repository's first run, it reads pull request facts from the event store alone.
+  `event-jobs merge-proofs-job` replaces a kept clone of another object format in the same way, and takes the format from the commit that its walk starts after.
 
 - `event-jobs merge-proofs-job` alone writes `events.git_merge_proofs`.
   It compares first-parent commits of each bound default branch through the tip of its last successful `git-facts` run.
@@ -699,6 +700,11 @@ The three share one module, which pins their dependency versions, and one image;
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
   The Legion facts consumer and keyword fill retry a held event horizon (`horizonRetry` and `rereadFirst`): the transaction holding it back can roll back, and PostgreSQL sends notifications only at commit, so a rollback wakes neither loop.
   A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
+
+- A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.
+  The API supplies that shared state to the relay in `internal/dispatch/events`.
+  A separate horizon or set of marks would repeat observations and break that reuse.
+  The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
@@ -1575,6 +1581,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store.
   `topology`'s table adds only the stores that have no row of their own.
 
+- The grants of a listener, a webhook listener and Dispatch subscribe `_INBOX_envoy.listener.<machine id>.<word>.>` for the word of each store account that `natslayout` declares, and no grant holds that machine's prefix whole.
+  The role service answers a listener under the same prefix, and a listener whose own projects differ from its entry has to be refused those answers.
+  `natslayout` imports `natsgrant`, so each caller of these builders passes them the words.
+
 - No account relays a service: the verifier refuses an account that exports a service subject which overlaps the local name of one of its own service imports, except under `$JS.FC.`.
   The declaration has no account mappings, and a change that adds them extends that rule, since a mapping from an exported subject onto an imported one relays too.
 
@@ -1760,7 +1770,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The reservation holds no database connection across the secret-store read or the upstream mint.
   The committed grant-use record and Google's token expiry are written in the same transaction before the broker releases the token.
 
-- An ask write, a review and a handoff on its own route take an ask block unrefused, where a comment, a message or a broadcast with one is refused `DECISION_BLOCK_IN_BODY` (`blockBoundError`, `internal/dispatch/api/server.go`).
+- An ask write, a review and a handoff on its own route take an ask block unrefused, where a comment, a message or a broadcast with one is refused `DECISION_BLOCK_IN_BODY` (`BlockBoundError`, `internal/dispatch/api/core/server.go`).
   An ask already reaches a person, so a block in its words is ugly and not silent, and refusing a person's answer would stop them from answering.
   A review's reason can answer an open approval request, so it is taken as an answer's text is.
 

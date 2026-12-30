@@ -761,7 +761,7 @@ var RowSecurityClasses = RowSecurityList{
 	"project_privacy_preparations": {Class: RowSecurityProject, Placed: projectsOwn},
 	"project_rank_orders":          {Class: RowSecurityProject, Placed: projectsOwn},
 	"project_role_holder_marks":    {Class: RowSecurityProject, Placed: projectsOwn},
-	"projects":                     {Class: RowSecurityProject, Placed: projectsOwn, Key: "key", FixedKeys: "the key is the row's own name, is there from the insert, and searchlabel refuses code that updates it", KeyOrder: []string{"key"}, LockOrder: 20},
+	"projects":                     {Class: RowSecurityProject, Placed: projectsOwn, Key: "key", FixedKeys: "the key is the row's own name, is there from the insert, and a foreign key refuses an update of it once an issue names the project", KeyOrder: []string{"key"}, LockOrder: 20},
 	"question_project_revisions":   {Class: RowSecurityProject, Placed: projectsOwn},
 	"related_checks":               {Class: RowSecurityProject, Placed: "its writer: the project of the text that was checked"},
 	"repo_projects":                {Class: RowSecurityProject, Placed: projectsOwn, Key: "project", KeyOrder: []string{"repo"}, LockOrder: 2200},

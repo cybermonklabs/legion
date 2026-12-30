@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -156,7 +157,7 @@ func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
-	wake := hubtest.Wakes(t, database, core.EventsChannel)[0]
+	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return api.SearchItemsWorkerForTest(database, wake, clock.Real())
 	})
@@ -195,7 +196,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	seed = append(seed, insertSearchDocument(document.id, "", "field-notes-md", "field-notes.md", "Notes on the pelican.")...)
 	seed = append(seed, searchItemsSQL(`delete from document_search where artifact_id = $1`, document.id))
 	searchItemsCommit(t, database, "seed an ask, and a document with no document_search row", seed)
-	wake := hubtest.Wakes(t, database, core.EventsChannel)[0]
+	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return api.SearchItemsWorkerForTest(database, wake, clock.Real())
 	})
@@ -392,7 +393,7 @@ func seedSearchItemsTheLimitEnds(t *testing.T, database *store.Store, most int, 
 func TestOnlyAQueueInsertThatQueuedARowNotifies(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	wakes := hubtest.Wakes(t, database, core.EventsChannel, "search_items_queue_test_marker")
+	wakes := hubtest.Wakes(t, database, events.EventsChannel, "search_items_queue_test_marker")
 	queued, marker := wakes[0], wakes[1]
 	testwait.Receive(t, "the queue's wake once its LISTEN stands", queued)
 	testwait.Receive(t, "the marker's wake once its LISTEN stands", marker)
