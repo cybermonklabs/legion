@@ -18,8 +18,8 @@ import {
   sendPlace,
   standingPlace,
 } from "./mailbox";
-import { forget, hostIsDone } from "./row";
-import { free, hasWaiting } from "./session-delivery";
+import { hostIsDone } from "./row";
+import { forgetMail, free, hasWaiting } from "./session-delivery";
 import { paced } from "./session-refusals";
 import {
   lane,
@@ -172,7 +172,7 @@ export function callReceipt(turn: Turn): void {
     if (turn.state.mailbox.reading === "again") return;
     update(turn, {
       mailbox: reread(turn.state.mailbox),
-      row: forget(turn.state.row, (item) => "mail" in item),
+      row: forgetMail(turn.state.row),
       hostPause: pace.wait?.until,
     });
     return;

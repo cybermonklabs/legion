@@ -7,7 +7,16 @@ import type {
 } from "@legion/contracts/envoy-native";
 import { underLog } from "./follows";
 import type { HostWord } from "./host";
-import { complete, hasPassed, isComplete, isNext, otherMailbox, reread, saveGap } from "./mailbox";
+import {
+  complete,
+  endWait,
+  hasPassed,
+  isComplete,
+  isNext,
+  otherMailbox,
+  reread,
+  saveGap,
+} from "./mailbox";
 import { readSessionCopy } from "./read-session-copy";
 import {
   forget,
@@ -19,6 +28,7 @@ import {
   put,
   putBefore,
   putNext,
+  type Row,
   reached,
   takeWord,
 } from "./row";
@@ -45,10 +55,19 @@ function gapKey(gap: SessionMailGap): string {
   ]);
 }
 
+/** No gap waits for a copy that the library no longer holds. */
+function gapsFirst(row: Row<Queued>): Row<Queued> {
+  const gone = row.entries.findIndex(({ place }) => place.kind === "gone");
+  return gone === -1 ? row : putBefore(row, gone, (item) => "gap" in item);
+}
+
+export const forgetMail = (row: Row<Queued>): Row<Queued> =>
+  gapsFirst(forget(row, (item) => "mail" in item));
+
 export function movedStore(turn: Turn): void {
   update(turn, {
     refusals: restoreRefusals(turn.state.refusals, turn.state.mailbox.store ?? ""),
-    row: forget(turn.state.row, (item) => "mail" in item),
+    row: forgetMail(turn.state.row),
     atHost: 0n,
     handledAnswered: null,
     gapDemand: undefined,
@@ -57,9 +76,10 @@ export function movedStore(turn: Turn): void {
   });
 }
 
-export function restore(turn: Turn, store: string): void {
+/** The answer to a call that went out after `pages` pages names the present mailbox. */
+export function restore(turn: Turn, store: string, pages: number): void {
   const before = turn.state.mailbox.store;
-  update(turn, { mailbox: otherMailbox(turn.state.mailbox, store) });
+  update(turn, { mailbox: otherMailbox(endWait(turn.state.mailbox, store, pages), store) });
   if (before !== turn.state.mailbox.store) movedStore(turn);
 }
 
@@ -257,7 +277,7 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
     update(turn, {
       mailbox: reread(mailbox),
       hostPause: isOfPresent ? turn.now + PUT_OFF_MS : hostPause,
-      row: forgetFrom(turn.state.row, 0, (entry) => "mail" in entry),
+      row: gapsFirst(forgetFrom(turn.state.row, 0, (entry) => "mail" in entry)),
     });
     later(turn, turn.now + PUT_OFF_MS);
   }

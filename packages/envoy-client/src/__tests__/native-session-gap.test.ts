@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   ack,
+  beat,
   copy,
   currentReceipt,
   gap,
@@ -322,4 +323,31 @@ test("GP6: a future gap kind is shown unchanged ahead of the page's messages", (
   ]);
   giveGap(rig, "handled");
   expect(currentReceipt(rig).gaps).toEqual([value]);
+});
+
+test("rule 9: a gap that was put off comes again after its five seconds, though a new connection has dropped the copy before it", () => {
+  const rig = new Rig().start().answer("mail", page([copy(3)], 3n));
+  beat(rig, { ...known(3n), gaps: true }).answer("mail", page([], 3n, { gaps: [gap()] }));
+  rig.word("m3", "not-now");
+  giveGap(rig, "not-now");
+  reconnect(rig).answer("mail", page([], 2n, { gaps: [gap()], more: true }));
+  const gaps = () => rig.given().filter(({ item }) => item.kind === "gap").length;
+  expect(rig.last("mail").request).toMatchObject({ request: { reach: 3n } });
+  rig.advance(4_999);
+  expect(gaps()).toBe(1);
+  rig.advance(5_000);
+  expect(gaps()).toBe(2);
+});
+
+test("rule 9: so it does where the copies around it are put off and have to be read again", () => {
+  const rig = new Rig().start().answer("mail", page([copy(5)]));
+  reconnect(rig).answer("mail", page([copy(3), copy(5)], 5n, { gaps: [gap()] }));
+  rig.word("m3", "not-now");
+  giveGap(rig, "not-now");
+  rig.word("m5", "not-now");
+  const gaps = () => rig.given().filter(({ item }) => item.kind === "gap").length;
+  expect(gaps()).toBe(1);
+  rig.advance(5_000);
+  expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+  expect(gaps()).toBe(2);
 });

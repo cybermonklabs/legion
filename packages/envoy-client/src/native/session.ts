@@ -11,8 +11,8 @@ import {
 } from "./follows";
 import { wholeList } from "./list-answer";
 import { askEndFailed, endAsk, saveNews } from "./list-save";
-import { cut, endWait, hearReach, isNext, newMailbox } from "./mailbox";
-import { EMPTY_ROW, forget, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
+import { cut, hearReach, isNext, newMailbox } from "./mailbox";
+import { EMPTY_ROW, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
 import { answer, malformed } from "./session-answers";
 import {
   callEnds,
@@ -22,7 +22,15 @@ import {
   callRefusals,
   restLanes,
 } from "./session-calls";
-import { give, live, movedStore, restore, takeCapabilities, word } from "./session-delivery";
+import {
+  forgetMail,
+  give,
+  live,
+  movedStore,
+  restore,
+  takeCapabilities,
+  word,
+} from "./session-delivery";
 import { paced, reconnect as reconnectRefusals } from "./session-refusals";
 import {
   type HeartbeatFence,
@@ -181,7 +189,7 @@ function reset(turn: Turn, rights: boolean): void {
     version: state.version + 1,
     mailbox: cut(state.mailbox),
     follows: rights ? signIn(state.follows, "rights") : reconnectFollows(state.follows),
-    row: forget(state.row, (item) => "mail" in item),
+    row: forgetMail(state.row),
     attempts: [],
     lanes: {
       list: reconnect(state.lanes.list, turn.now),
@@ -222,9 +230,8 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
   update(turn, {
     unknownSince: undefined,
     follows: followsBeat(turn.state.follows, event.fence.list, mail, turn.state.end?.forever),
-    mailbox: endWait(turn.state.mailbox, mail.mailbox_id, event.fence.pages),
   });
-  restore(turn, mail.mailbox_id);
+  restore(turn, mail.mailbox_id, event.fence.pages);
   const newest = mail.newest.get(turn.state.name) ?? 0n;
   update(turn, { mailbox: hearReach(turn.state.mailbox, mail.mailbox_id, newest) });
   if (

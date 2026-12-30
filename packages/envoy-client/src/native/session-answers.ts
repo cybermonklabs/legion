@@ -136,7 +136,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
       settleRead(turn, attempt, false);
       update(turn, { mailbox: giveUpRead(turn.state.mailbox, attempt.read) });
     }
-    restore(turn, refusal.mailbox_id);
+    restore(turn, refusal.mailbox_id, attempt.pages);
     if (attempt.kind === "receipt") {
       const { store, otherStores } = turn.state.mailbox;
       const isSettled = before !== store || otherStores === undefined;
@@ -382,7 +382,7 @@ function receiptAnswered(
 ): void {
   const { call } = attempt;
   if (result.mailbox_id !== attempt.request.mailbox_id) {
-    restore(turn, result.mailbox_id);
+    restore(turn, result.mailbox_id, attempt.pages);
     settle(turn, "receipt", call);
     return;
   }

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  answerTo,
   beat,
   comes,
   copy,
@@ -72,5 +73,39 @@ test.each(CASES)(
     comes(rig, copy(2), other);
     rig.event({ kind: "heartbeat", fence, mail: { ...known(1n), mailbox_id: other } }).run();
     expect(reads(rig)).toBe(sent);
+  }
+);
+
+const ELSEWHERE = { refusal: { code: "other_mailbox", mailbox_id: "m1" } } as const;
+const PLACES = { result: { mailbox_id: "m1", log_id: "l1", places: new Map() } };
+const WORDS = [
+  { what: "a receipt that is refused", call: "receipt", word: "handled", answer: ELSEWHERE },
+  { what: "a receipt with places", call: "receipt", word: "handled", answer: PLACES },
+  { what: "a refusal", call: "refuse", word: "never", answer: ELSEWHERE },
+] as const;
+
+/** The present mailbox m2 asks for a wait, and the host's word on message 1 goes out before or after its page. */
+function hearsOther({ call, word, answer }: (typeof WORDS)[number], isAfter: boolean): Rig {
+  const rig = comes(onSecond(), copy(3), "m2");
+  if (!isAfter) rig.word("m1", word);
+  rig.answer("mail", page([], 1n, { mailbox_id: "m2", retry_after_ms: LONG }));
+  if (isAfter) rig.word("m1", word);
+  expect(rig.calls("mail")).toHaveLength(SENT);
+  return answerTo(rig, rig.last(call), answer);
+}
+const SENT = 4;
+
+test.each(WORDS)(
+  "rule 11, RD13: a page's wait ends where $what went out after the page and hears of the other mailbox",
+  (one) => {
+    expect(hearsOther(one, true).calls("mail")).toHaveLength(SENT + 1);
+  }
+);
+
+test.each(WORDS)(
+  "rule 11, RD13: a page's wait stays where $what went out before the page and hears of a mailbox that was left",
+  (one) => {
+    const rig = hearsOther(one, false);
+    expect(rig.advance(rig.now + LONG - 1).calls("mail")).toHaveLength(SENT);
   }
 );
