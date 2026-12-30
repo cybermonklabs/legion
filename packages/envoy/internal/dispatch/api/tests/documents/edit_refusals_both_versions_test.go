@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -52,6 +53,14 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 			refused("a delete with a number that no float holds", typed.PrimaryArtifactID, map[string]any{
 				"ops": []map[string]any{{"op": "delete", "find": "After.", "attributes": pastFloat}},
 			}, http.StatusBadRequest, "INVALID_JSON")
+			noObject := edit(typed.PrimaryArtifactID, map[string]any{
+				"ops": []map[string]any{{"op": "retype", "block": paragraph, "type": "plan_task", "attributes": "large"}},
+			})
+			if message := apitest.DecodeBody[struct {
+				Error string `json:"error"`
+			}](t, noObject).Error; noObject.Code != http.StatusBadRequest || !strings.HasSuffix(message, "of type map[string]interface {}") {
+				t.Fatalf("a retype whose attributes are no object: status=%d body=%s, want 400 naming the type map[string]interface {}", noObject.Code, noObject.Body.String())
+			}
 
 			list := apitest.CreateInteractionIssue(t, handler, "LIST", "Marker delete guard", "- Parent\n  - Child\n- Other\n")
 			artifact := list.PrimaryArtifactID
