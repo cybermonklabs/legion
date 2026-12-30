@@ -290,7 +290,9 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 
 func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
 	s.roomLoads.CompareAndDelete(room, load)
-	s.failRoom(room, cause)
+	if !errors.Is(cause, errLoadTimedOut) {
+		s.failRoom(room, cause)
+	}
 }
 
 var errLoadPanic = errors.New("panic")
@@ -387,7 +389,10 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 }
 
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
-	defer s.logLoadFailure(room, "on_load_document", &err)
+	defer func() {
+		err = clientEndedLoad(ctx, err)
+		s.logLoadFailure(room, "on_load_document", &err)
+	}()
 	load, held := s.roomLoads.Load(room)
 	defer func() {
 		if err != nil && held {
@@ -623,6 +628,7 @@ var errUnobservedCommit = errors.New("the document's room holds a commit no obse
 
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
 	if logged.Unobserved {
+		instance.failDelivery(errUnobservedCommit)
 		instance.cursor.dropRefused()
 		s.failRoom(room, errUnobservedCommit)
 		return false, false, false

@@ -40,6 +40,7 @@ type Admission struct {
 	project           string
 	log               *slog.Logger
 	now               func() time.Time
+	stalledTreeNotice time.Duration
 	rank              rankReads
 	experiments       []config.Experiment
 	taskReader        func(string)
@@ -94,6 +95,10 @@ type operation struct {
 	rankNeedsTaskRead bool
 }
 
+func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
+	a.stalledTreeNotice = bound
+}
+
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 	a.lingerWake = wake
 }
@@ -132,6 +137,7 @@ type taskAdmissionReadKey struct{}
 
 type taskAdmissionRead struct {
 	facts            dispatch.WorkflowAdmission
+	visibleBlockers  []string
 	revision         int64
 	status           string
 	parent           string
@@ -143,6 +149,10 @@ type taskAdmissionRead struct {
 	entryPlan        *dispatch.WorkflowPlan
 	canResumeInSlot  bool
 	err              error
+}
+
+func (r taskAdmissionRead) fromOlderWire() bool {
+	return dispatch.NoRouteAtV2(r.err) || r.err == nil && r.positionalPlan
 }
 
 // ReadTaskAdmission gets Dispatch's answers before the admission transaction takes its lock.
@@ -185,7 +195,7 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 				a.log.Warn("could not read task wait ownership for admission", "issue", key, "error", waitErr)
 			}
 		}
-		positional := snapshot.PositionalPlan()
+		positional, visible := snapshot.PositionalPlan(), snapshot.Admission.BlockedBy
 		if !positional {
 			snapshot.Admission.BlockedBy = nil
 		}
@@ -194,7 +204,7 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 			snapshot.Plan.ID == workflow.PlanID(key, uint64(snapshot.Plan.Generation)) {
 			entryPlan = snapshot.Plan
 		}
-		readings[key] = taskAdmissionRead{facts: snapshot.Admission, revision: snapshot.Revision, status: snapshot.Status,
+		readings[key] = taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
 			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
 			ownsStandingWait: ownsWait, waitKnown: waitKnown,
 			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status)}
@@ -212,9 +222,8 @@ func (a *Admission) UsesTypedAdmission(ctx context.Context, issue string) bool {
 	if a.taskAdmission == nil {
 		return false
 	}
-	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
-	read, known := readings[issue]
-	return !known || !dispatch.NoRouteAtV2(read.err) && (read.err != nil || !read.positionalPlan)
+	read, known := taskAdmissionReadOf(ctx, issue)
+	return !known || !read.fromOlderWire()
 }
 
 func (a *Admission) usesLegacyChildWaits(ctx context.Context, issue record.Issue) bool {
@@ -222,7 +231,7 @@ func (a *Admission) usesLegacyChildWaits(ctx context.Context, issue record.Issue
 		return true
 	}
 	read, known := knownTaskAdmission(ctx, issue)
-	return known && (dispatch.NoRouteAtV2(read.err) || read.err == nil && read.positionalPlan)
+	return known && read.fromOlderWire()
 }
 
 func (a *Admission) readTaskAfterCommit(ctx context.Context, issue string) {
@@ -300,7 +309,8 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 		log = slog.Default()
 	}
 	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
-		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
+		stalledTreeNotice: config.DefaultStalledTreeNotice,
+		pending:           make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
 		waitsLogged: make(map[string][]string), answeredReadAfter: afterFunc}
 }
 
@@ -1709,7 +1719,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			return err
 		}
 	}
-	if err := a.keepStaleApproval(ctx, tx, stored.Key); err != nil {
+	if err := KeepStaleApproval(ctx, tx, a.store, a.engine.GatedSteps(), stored); err != nil {
 		return err
 	}
 	return a.engine.ClearTreeGeneration(ctx, tx, stored.Tree, oldGeneration, a.now())
@@ -1796,32 +1806,44 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 	return nil
 }
 
-func (a *Admission) keepStaleApproval(ctx context.Context, tx pgx.Tx, key string) error {
-	steps := a.engine.GatedSteps()
-	if len(steps) == 0 {
-		return a.store.DropReadmittedApproval(ctx, tx, key)
-	}
-	gates, err := a.store.GatesOf(ctx, tx, key)
-	if err != nil {
-		return fmt.Errorf("read the gate of re-admitted %s: %w", key, err)
-	}
-	unregistered := false
-	for _, step := range record.TreeSteps(steps, gates) {
-		gate, ok := gates[step]
-		if !ok {
-			unregistered = true
-			continue
+// KeepStaleApproval decides, for a root that is admitted again as root, on the approval of each gated step
+// that has a gate: it keeps one that a person gave below its document's latest version for the new run, and
+// drops one that the gate no longer bears out. A step without a gate says nothing about its approval, so
+// the one that an earlier run owes stays owed. ClearTreeGeneration clears the gates after it.
+func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) error {
+	decided := record.DesignSteps()
+	var stale *record.KeptApproval
+	if len(steps) > 0 {
+		gates, err := store.GatesOf(ctx, tx, root.Key)
+		if err != nil {
+			return fmt.Errorf("read the gate of re-admitted %s: %w", root.Key, err)
 		}
-		if approved := gate.ApprovedByPerson(); approved != nil && approved.Version < gate.LatestVersion &&
-			!record.GateOpen(record.CloseBasis(gate)) {
-			return a.store.KeepReadmittedApproval(ctx, tx, key, record.KeptApproval{
-				Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion})
+		decided = nil
+		for _, step := range record.TreeSteps(steps, gates) {
+			gate, ok := gates[step]
+			if !ok {
+				continue
+			}
+			decided = append(decided, step)
+			if approved := gate.ApprovedByPerson(); stale == nil && approved != nil && approved.Version < gate.LatestVersion &&
+				!record.GateOpen(record.CloseBasis(gate)) {
+				stale = &record.KeptApproval{Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion}
+			}
 		}
 	}
-	if unregistered {
-		return nil
+	for _, step := range decided {
+		if err := record.MarkApprovalDecided(ctx, tx, store, root, step); err != nil {
+			return err
+		}
 	}
-	return a.store.DropReadmittedApproval(ctx, tx, key)
+	switch {
+	case stale != nil:
+		return store.KeepReadmittedApproval(ctx, tx, root.Key, *stale)
+	case len(steps) == 0:
+		return store.DropReadmittedApproval(ctx, tx, root.Key)
+	default:
+		return store.DropReadmittedApprovalOf(ctx, tx, root.Key, decided)
+	}
 }
 
 func lockIssueForAdmission(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
@@ -2227,6 +2249,9 @@ func (a *operation) settleRetainedTrees(ctx context.Context, tx pgx.Tx, respectH
 }
 
 func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error {
+	if err := store.LockAdmission(ctx, tx); err != nil {
+		return err
+	}
 	paused, err := a.paused(ctx, tx)
 	if err != nil {
 		return err
@@ -2293,6 +2318,50 @@ func (a *operation) observePendingRank(ctx context.Context, tx pgx.Tx) error {
 	return a.observeRankFact(ctx, tx, fact)
 }
 
+func (a *operation) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	if len(readings) == 0 {
+		return nil
+	}
+	kept, err := a.store.VisibleBlockers(ctx, tx, a.project)
+	if err != nil {
+		return err
+	}
+	seen := make(map[string]record.VisibleBlockers, len(kept)+len(readings))
+	maps.Copy(seen, kept)
+	for key, read := range readings {
+		if read.err == nil && read.revision < seen[key].Revision {
+			continue
+		}
+		switch {
+		case read.fromOlderWire():
+			delete(seen, key)
+		case read.err == nil:
+			seen[key] = record.VisibleBlockers{Revision: read.revision, Keys: read.visibleBlockers}
+		}
+	}
+	same := func(a, b record.VisibleBlockers) bool {
+		return a.Revision == b.Revision && slices.Equal(a.Keys, b.Keys)
+	}
+	if maps.EqualFunc(seen, kept, same) {
+		return nil
+	}
+	recorded, err := a.store.IssuesOf(ctx, tx, a.project, slices.Sorted(maps.Keys(seen)))
+	if err != nil {
+		return err
+	}
+	shown := make(map[string]record.VisibleBlockers, len(recorded))
+	for _, issue := range recorded {
+		if !record.OutOfWorkflow(issue.Status) {
+			shown[issue.Key] = seen[issue.Key]
+		}
+	}
+	if maps.EqualFunc(shown, kept, same) {
+		return nil
+	}
+	return a.store.PutVisibleBlockers(ctx, tx, a.project, shown)
+}
+
 func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (admitted int, released []string, err error) {
 	var moves passMoves
 	defer a.logPassMoves(ctx, &moves)
@@ -2318,6 +2387,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]int64)
 	if err := a.observePendingRank(ctx, tx); err != nil {
+		return 0, nil, err
+	}
+	if err := a.keepVisibleBlockers(ctx, tx); err != nil {
 		return 0, nil, err
 	}
 	run := a.beginPass()
@@ -2393,6 +2465,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, err
 	}
 	if err := a.tellChildrenFirst(ctx, tx, issues, facts); err != nil {
+		return 0, released, err
+	}
+	if err := a.tellStalledTrees(ctx, tx, judgement, gate); err != nil {
 		return 0, released, err
 	}
 	if !facts.RankCurrent {
@@ -3098,6 +3173,13 @@ func (a *Admission) Holds() uint64 {
 	return a.holds
 }
 
+// HoldTarget snapshots the hold version and its required stream position.
+func (a *Admission) HoldTarget() (uint64, int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.holds, a.target
+}
+
 type heldSummary struct {
 	summary intake.DispatchIssue
 	stamp   uint64
@@ -3188,6 +3270,9 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[string]heldSummary {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if position.HoldVersion != a.holds {
+		position.CoveredThrough, position.Idle = 0, false
+	}
 	if len(a.pending) == 0 || !position.Reached(a.target) {
 		return nil
 	}

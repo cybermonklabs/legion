@@ -3,8 +3,10 @@ package cipherclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -148,6 +151,48 @@ func TestACleanBrokerURLStillPrintsAsWritten(t *testing.T) {
 	}
 }
 
+func TestATradesFailurePrintsNoCodeThatHoldsACredential(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusFound, http.StatusBadRequest, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for _, c := range []struct{ name, code, rest, printed string }{
+			{"a code", "slow_down", "}", "slow_down"},
+			{"a URL in its place", "https://demouser7q:demopass9z-not-a-secret@id.example.test", "}", ""},
+			{"an answer cut at the read limit", "slow_down", `,"error_description":"DEMO"}` + strings.Repeat(" ", redact.AnswerLimit), ""},
+		} {
+			t.Run(strconv.Itoa(status)+", "+c.name, func(t *testing.T) {
+				base := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte(`{"error":"` + c.code + `"` + c.rest))
+				})
+				client, err := New(Config{BrokerURL: cipheraddr.New(base), Key: testKey(t), Subject: projectedStub(), HTTP: ownHTTPClient(t)})
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				_, failure := client.Token(context.Background())
+				if failure == nil {
+					t.Fatal("the trade landed")
+				}
+				var refused *RefusedError
+				if status/100 == 4 && (!errors.As(failure, &refused) || refused.Code != c.code) {
+					t.Errorf("the failure %v holds no refusal of the code %q, which a caller decides by", failure, c.code)
+				}
+				_, attrs := retriedTrade(failure)
+				for what, text := range map[string]string{
+					"the error": failure.Error(), "the retry's fields": fmt.Sprint(attrs...), "the placeholder's error": unquotedAnswer(failure).Error(),
+				} {
+					if marker := leakedMarker(text); marker != "" || strings.Contains(text, "DEMO") {
+						t.Errorf("%s = %q, which holds the answer's words", what, text)
+					}
+					if !strings.Contains(text, strconv.Itoa(status)) || strings.Contains(text, "slow_down") != (c.printed != "") {
+						t.Errorf("%s = %q, want the status %d and the code %q", what, text, status, c.printed)
+					}
+				}
+			})
+		}
+	}
+}
+
 //nolint:paralleltest // its "the default client" rows send on http.DefaultTransport through New's http.DefaultClient, which another test's httptest.Server.Close cuts
 func TestATradeFollowsNoRedirect(t *testing.T) {
 	for _, status := range []int{
@@ -187,14 +232,16 @@ func TestATradeFollowsNoRedirect(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARefusedSignInsLogNamesItsCodeOnlyBesideACleanAddress(t *testing.T) {
 	t.Parallel()
-	repeated := strings.Join(credentialMarkers, " ")
 	var asked atomic.Int64
-	base := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
-		asked.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"error":"` + repeated + `","error_description":"this sign-in was revoked"}`))
-	})
+	answering := func(code, after string) string {
+		return newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+			asked.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"` + code + `","error_description":"this sign-in was revoked"}` + after))
+		})
+	}
+	base := answering(strings.Join(credentialMarkers, " "), "")
 	refused := func(t *testing.T, address string) string {
 		t.Helper()
 		rig := newSignInRig(t, nil)
@@ -226,8 +273,14 @@ func TestARefusedSignInsLogNamesItsCodeOnlyBesideACleanAddress(t *testing.T) {
 		})
 	}
 	t.Run("beside a clean address", func(t *testing.T) {
-		if logged := refused(t, base); !strings.Contains(logged, repeated) {
+		if logged := refused(t, base); leakedMarker(logged) != "" || !strings.Contains(logged, `code=""`) {
+			t.Errorf("the sign-in's log prints a code that is not of a code's form:\n%s", logged)
+		}
+		if logged := refused(t, answering("invalid_grant", "")); !strings.Contains(logged, "code=invalid_grant") {
 			t.Errorf("the sign-in's log does not name the broker's code:\n%s", logged)
+		}
+		if logged := refused(t, answering("invalid_grant", strings.Repeat(" ", redact.AnswerLimit))); !strings.Contains(logged, `code=""`) {
+			t.Errorf("the sign-in's log prints the code of an answer cut at the read limit:\n%s", logged)
 		}
 	})
 }

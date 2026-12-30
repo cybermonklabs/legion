@@ -1,8 +1,10 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -47,6 +49,40 @@ func TestAPublishWhoseMessageIDIsStillInProcessIsNamedErrDuplicateInProcess(t *t
 			}
 			if !row.inProcess && !row.full && named != row.err {
 				t.Fatalf("%v came back as %v, want it as it was", row.err, named)
+			}
+		})
+	}
+}
+
+func TestPublishUnansweredHoldsNoRefusal(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.agent.ses_unanswered"
+	denied := deniedPublishError(topic, nats.ErrPermissionViolation)
+	for _, row := range []struct {
+		name       string
+		err        error
+		unanswered bool
+	}{
+		{name: "no acknowledgement of a publish that was sent", err: unacknowledged(nats.ErrTimeout, true), unanswered: true},
+		{name: "a denied resend of a publish that may be stored", err: unacknowledged(denied, true), unanswered: true},
+		{name: "an earlier publish under the id still in process", err: storedRefusal(&nats.APIError{Code: 409, ErrorCode: jsStreamDuplicateMessageConflict}), unanswered: true},
+		{name: "no leader of the stream", err: nats.ErrNoStreamResponse, unanswered: true},
+		{name: "a send refused while the client reconnects", err: Reconnecting(nats.ErrConnectionReconnecting), unanswered: true},
+		{name: "a connection lost before the send", err: &connectionLost{unsent: true}, unanswered: true},
+		{name: "a connection lost after the send", err: &connectionLost{}, unanswered: true},
+		{name: "a dial or a write that failed", err: &net.OpError{Op: "write", Net: "tcp", Err: net.ErrClosed}, unanswered: true},
+		{name: "a client that is stopped", err: errStopped, unanswered: true},
+		{name: "a caller that ended before the send", err: context.Canceled, unanswered: true},
+		{name: "a message past the server's limit", err: pastMaxPayload(2<<20, 1<<20)},
+		{name: "a subject NATS does not accept", err: checkSubject("notifications.agent.a b")},
+		{name: "a subject the deployed stream lacks", err: subjectNotDeployed(topic)},
+		{name: "a full stream", err: storedRefusal(&nats.APIError{Code: 503, ErrorCode: jsStreamStoreFailed, Description: maxBytesExceeded})},
+		{name: "a denied publish", err: denied},
+		{name: "another refusal of the server", err: &nats.APIError{Code: 400, ErrorCode: 10157, Description: "pedantic mode: refused"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := PublishUnanswered(fmt.Errorf("queue the message: %w", row.err)); got != row.unanswered {
+				t.Fatalf("PublishUnanswered(%v) = %t, want %t", row.err, got, row.unanswered)
 			}
 		})
 	}

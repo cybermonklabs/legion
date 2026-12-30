@@ -298,12 +298,16 @@ func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRep
 	if err != nil || len(due) == 0 {
 		return !more, err
 	}
-	started, err := r.windowClock(ctx)
-	if err != nil {
+	var started time.Time
+	var owed []int
+	var owedAt []time.Time
+	if err := r.pool.QueryRow(ctx, `
+		select clock_timestamp(), array_agg(number), array_agg(owed_at)
+		from merge_window_repairs where repo = $1 and number = any($2)`, repo.full, due).Scan(&started, &owed, &owedAt); err != nil {
 		return false, err
 	}
 	readErr := r.readDirect(ctx, repo, due, cost)
-	if err := r.endWindowRepairs(ctx, repo.full, due, started); err != nil {
+	if err := r.endWindowRepairs(ctx, repo.full, owed, owedAt, started); err != nil {
 		return false, errors.Join(readErr, err)
 	}
 	if readErr != nil {
@@ -358,13 +362,13 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 	return due, false, nil
 }
 
-func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, numbers []int, started time.Time) error {
+func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, numbers []int, owedAt []time.Time, started time.Time) error {
 	_, err := duty.ExecFenced(ctx, r.pool, `
-		delete from merge_window_repairs d
-		where d.repo = $1 and d.number = any($2) and d.owed_at <= $3
-			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $3
-				and (d.reason <> $4 or f.mergeable_head = f.head_sha or f.conflicting_head = f.head_sha))`,
-		repo, numbers, started, windowRepairMergeable)
+		delete from merge_window_repairs d using unnest($2::int[], $3::timestamptz[]) as read(number, owed_at)
+		where d.repo = $1 and d.number = read.number and d.owed_at = read.owed_at
+			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $4
+				and (d.reason <> $5 or f.mergeable_head = f.head_sha or f.conflicting_head = f.head_sha))`,
+		repo, numbers, owedAt, started, windowRepairMergeable)
 	return err
 }
 

@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/reviews", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/reviews"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/reviews", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/reviews"),
 		Description: "List a document's reviews, newest first in the order their events committed: each {id, " +
 			"artifact_id, version, state, kind (person or plan_review), carries_version, actor, reason, ask_id, created_at, " +
 			"content_sha256, content_sha256_source}" +
@@ -17,11 +19,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"whatever its reason says" +
 			"; a file or an image has none. limit 1 to 200 (default 50) and offset" +
 			". 404 ARTIFACT_NOT_FOUND.",
-		Handler:  s.listArtifactReviewsV2,
-		Resource: "reviews", Kind: kindCollection, Key: "{id}",
+		Handler:  (&server{Server: s}).listArtifactReviewsV2,
+		Resource: "reviews", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:    artifactReviewsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[artifactReviewRead]{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ArtifactReviewRead]{}},
 		IDs:      v2DocumentIDs(),
-		Refusals: listRefusals(documentMissingRefusal),
+		Refusals: core.ListRefusals(core.DocumentMissingRefusal),
 	}
 })
