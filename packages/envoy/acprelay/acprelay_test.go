@@ -258,7 +258,7 @@ func TestASideThatReadsNothingStillEnds(t *testing.T) {
 		name, why string
 		beat      time.Duration
 		pieces    int
-	}{{"the other side is silent", "silent", 100 * time.Millisecond, 2}, {"the other side sends more than it may", "more than it may", time.Minute, 3}} {
+	}{{"the other side is silent", "silent", 100 * time.Millisecond, 2}, {"the other side sends more than it may", "more than it may", time.Minute, 1 + roomEach/pieceMost}} {
 		t.Run(row.name, func(t *testing.T) {
 			in, err := nc.SubscribeSync(at)
 			require.NoError(t, err)
