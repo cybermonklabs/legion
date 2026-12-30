@@ -9,10 +9,10 @@ import (
 	"log/slog"
 
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 
@@ -58,13 +58,8 @@ type RosterCache struct {
 	mu        sync.Mutex
 	built     RouteRoster
 	builtSent time.Time
-	fetch     *rosterFetch
-	waiting   atomic.Int32
-}
 
-type rosterFetch struct {
-	done   chan struct{}
-	roster RouteRoster
+	fetches singleflight.Group
 }
 
 func (s *Server) ReadRouteRoster(ctx context.Context) (RouteRoster, error) {
@@ -82,25 +77,14 @@ func (s *Server) finishRouteRoster(ctx context.Context, roster RouteRoster, fres
 	if fresh {
 		return roster
 	}
-	cache := &s.Rosters
-	cache.mu.Lock()
-	fetch := cache.fetch
-	if fetch == nil {
-		if cache.builtSent.After(seen) && cache.builtExpires().After(now) {
-			roster = cache.built
-			cache.mu.Unlock()
-			return roster
-		}
-		fetch = &rosterFetch{done: make(chan struct{})}
-		cache.fetch = fetch
-		s.GoReadWorker(func() { s.fetchRouteRoster(s.Lifetime, fetch, now) })
+	if built, held := s.Rosters.builtAfter(seen, now); held {
+		return built
 	}
-	cache.waiting.Add(1)
-	cache.mu.Unlock()
-	defer cache.waiting.Add(-1)
+	fetched := make(chan RouteRoster, 1)
+	s.GoReadWorker(func() { fetched <- s.fetchRouteRoster(seen, now) })
 	select {
-	case <-fetch.done:
-		return fetch.roster
+	case answer := <-fetched:
+		return answer
 	case <-ctx.Done():
 		return RouteRoster{Reason: model.RouteReasonUnreachable, Err: fmt.Errorf("%w: %w", envoy.ErrUnavailable, ctx.Err())}
 	}
@@ -185,6 +169,12 @@ func (read *queuedRouteRoster) finish(ctx context.Context, s *Server) (RouteRost
 	return roster, nil
 }
 
+func (cache *RosterCache) builtAfter(seen, now time.Time) (RouteRoster, bool) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return cache.built, cache.builtSent.After(seen) && cache.builtExpires().After(now)
+}
+
 func (cache *RosterCache) builtExpires() time.Time {
 	if cache.built.Answered {
 		return cache.builtSent.Add(cache.Ttl)
@@ -253,13 +243,15 @@ func (c *RosterCache) keep(sent time.Time, roster RouteRoster) {
 	}
 }
 
-func (s *Server) fetchRouteRoster(ctx context.Context, fetch *rosterFetch, sent time.Time) {
-	fetch.roster = s.storeRouteRoster(ctx, sent, s.ListRouteRoster(ctx))
-	cache := &s.Rosters
-	cache.mu.Lock()
-	cache.fetch = nil
-	cache.mu.Unlock()
-	close(fetch.done)
+func (s *Server) fetchRouteRoster(seen, now time.Time) RouteRoster {
+	fetched, _, _ := s.Rosters.fetches.Do("", func() (any, error) {
+		// A fetch can end between its caller's look at the cache and this call.
+		if built, held := s.Rosters.builtAfter(seen, now); held {
+			return built, nil
+		}
+		return s.storeRouteRoster(s.Lifetime, now, s.ListRouteRoster(s.Lifetime)), nil
+	})
+	return fetched.(RouteRoster)
 }
 
 const storeRouteRosterQuery = `

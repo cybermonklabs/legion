@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// horizonFlight is no singleflight call, since a caller takes only an observation numbered after its
+// own point, and none that its starter abandoned or that ran past its bound, and Safe takes no
+// horizon that began before a Reset. singleflight joins a caller to whichever call runs.
 type horizonFlight struct {
 	number                            uint64
 	generation                        uint64

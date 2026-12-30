@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -323,13 +322,9 @@ type RiskTextsForTest = RiskTexts
 
 func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.builtSent }
 
-func RosterCacheFetchForTest(v *RosterCache) *rosterFetch { return v.fetch }
-
 type RosterCacheForTest = RosterCache
 
 var RosterCacheRememberForTest = (*RosterCache).remember
-
-func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.waiting }
 
 func RouteRosterAnsweredForTest(v *RouteRoster) bool { return v.Answered }
 
@@ -468,6 +463,8 @@ const IssueKeyStatementRandomPageCostForTest = issueKeyStatementRandomPageCost
 const IssueListFiltersV2WithAccessParametersForTest = issueListFiltersV2WithAccessParameters
 
 var V2OrdersForTest = v2Orders
+
+var ServerFetchRouteRosterForTest = (*Server).fetchRouteRoster
 
 var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 

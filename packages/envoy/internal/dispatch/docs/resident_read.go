@@ -17,6 +17,9 @@ type residentRendering struct {
 	flight     *residentReadFlight
 }
 
+// residentReadFlight is no singleflight call, since a reader finds that no read runs and takes its
+// snapshot in one view of the document, and builds from it after that view. singleflight's Do would
+// hold the view for the whole build, and its DoChan would take the snapshot in a later view.
 type residentReadFlight struct {
 	done       chan struct{}
 	read       *documentRead

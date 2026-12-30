@@ -26,8 +26,6 @@ func GitHubSnippetFilesGenerationsForTest(v *GitHubSnippetFiles) map[string]int6
 	return v.generations
 }
 
-func GitHubSnippetFilesJoinedForTest(v *GitHubSnippetFiles) *func(key string) { return &v.joined }
-
 func GitHubSnippetFilesLostForTest(v *GitHubSnippetFiles) *func(key string) { return &v.lost }
 
 func GitHubSnippetFilesMuForTest(v *GitHubSnippetFiles) *sync.Mutex { return &v.mu }

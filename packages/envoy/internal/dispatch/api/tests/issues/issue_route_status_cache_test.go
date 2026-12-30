@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,12 +48,18 @@ type rosterRead struct {
 }
 
 func startRosterRead(served *api.ServerForTest) <-chan rosterRead {
-	answer := make(chan rosterRead, 1)
-	go func() {
-		roster, err := api.ServerReadRouteRosterForTest(served, context.Background())
-		answer <- rosterRead{roster: roster, err: err}
-	}()
+	_, answer := startRosterReader(served, context.Background())
 	return answer
+}
+
+func startRosterReader(served *api.ServerForTest, ctx context.Context) (reader uint64, answer <-chan rosterRead) {
+	ids, answers := make(chan uint64, 1), make(chan rosterRead, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		roster, err := api.ServerReadRouteRosterForTest(served, ctx)
+		answers <- rosterRead{roster: roster, err: err}
+	}()
+	return <-ids, answers
 }
 
 func receiveRoster(t *testing.T, what string, answer <-chan rosterRead) core.RouteRosterForTest {
@@ -78,14 +86,32 @@ func heldRosterServerOn(t *testing.T, options testserver.TestServerOptions) (ser
 	return served, calls, release
 }
 
-func awaitRosterWaits(t *testing.T, served *api.ServerForTest, calls *atomic.Int32, want int32) {
+// rosterWaits counts the readers whose worker runs the fetch in flight or waits for it. A reader's own
+// goroutine can wait before its worker has joined.
+func rosterWaits(readers ...uint64) int {
+	waits := 0
+	for _, trace := range goroutinetest.Traces() {
+		if !strings.Contains(trace, "singleflight.(*Group).doCall(") &&
+			!(strings.Contains(trace, "singleflight.(*Group).Do(") && strings.Contains(trace, "sync.(*WaitGroup).Wait(")) {
+			continue
+		}
+		if slices.ContainsFunc(readers, func(reader uint64) bool {
+			return strings.Contains(trace, fmt.Sprintf(" in goroutine %d\n", reader))
+		}) {
+			waits++
+		}
+	}
+	return waits
+}
+
+func awaitRosterWaits(t *testing.T, calls *atomic.Int32, readers ...uint64) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%d reads to wait on the fetch in flight (the reads waiting)", want), func() (int32, bool) {
+	testwait.Until(t, fmt.Sprintf("%d reads to wait on the fetch in flight (the reads waiting)", len(readers)), func() (int, bool) {
 		if seen := calls.Load(); seen > 1 {
 			t.Fatalf("the listener saw %d calls while it held the first, want 1: a read started a fetch of its own rather than wait on the one in flight", seen)
 		}
-		waiting := core.RosterCacheWaitingForTest(api.ServerRostersForTest(served)).Load()
-		return waiting, waiting == want
+		waiting := rosterWaits(readers...)
+		return waiting, waiting == len(readers)
 	})
 }
 
@@ -382,12 +408,13 @@ func TestConcurrentReadsOnAColdCacheMakeOneListenerCall(t *testing.T) {
 	t.Parallel()
 	served, calls, release := heldRosterServer(t)
 	const readers = 16
+	ids := make([]uint64, readers)
 	answers := make([]<-chan rosterRead, readers)
 	for index := range answers {
-		answers[index] = startRosterRead(served)
+		ids[index], answers[index] = startRosterReader(served, context.Background())
 	}
 	apitest.AwaitCalls(t, calls, 1)
-	awaitRosterWaits(t, served, calls, readers)
+	awaitRosterWaits(t, calls, ids...)
 	release()
 	what := fmt.Sprintf("the %d reads to answer once the listener answered its one call", readers)
 	results := make([]core.RouteRosterForTest, readers)
@@ -407,33 +434,22 @@ func TestConcurrentReadsOnAColdCacheMakeOneListenerCall(t *testing.T) {
 func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	t.Parallel()
 	served, calls, release := heldRosterServer(t)
-	read := func(ctx context.Context) <-chan core.RouteRosterForTest {
-		answer := make(chan core.RouteRosterForTest, 1)
-		go func() {
-			roster, _ := api.ServerReadRouteRosterForTest(served, ctx)
-			answer <- roster
-		}()
-		return answer
-	}
 	leaderCtx, cancelLeader := context.WithCancel(context.Background())
-	leader := read(leaderCtx)
+	leaderID, leader := startRosterReader(served, leaderCtx)
 	apitest.AwaitCalls(t, calls, 1)
 	joinerCtx, cancelJoiner := context.WithCancel(context.Background())
-	joiner := read(joinerCtx)
-	patient := read(context.Background())
-	awaitRosterWaits(t, served, calls, 3)
+	joinerID, joiner := startRosterReader(served, joinerCtx)
+	patientID, patient := startRosterReader(served, context.Background())
+	awaitRosterWaits(t, calls, leaderID, joinerID, patientID)
 
 	cancelLeader()
 	cancelJoiner()
-	for name, answer := range map[string]<-chan core.RouteRosterForTest{"the read that started the fetch": leader, "a read that joined it": joiner} {
-		if roster := testwait.Receive(t, "the answer of "+name+" once its request ended", answer); core.RouteRosterAnsweredForTest(&roster) {
+	for name, answer := range map[string]<-chan rosterRead{"the read that started the fetch": leader, "a read that joined it": joiner} {
+		if read := testwait.Receive(t, "the answer of "+name+" once its request ended", answer); core.RouteRosterAnsweredForTest(&read.roster) {
 			t.Fatalf("%s answered a roster though the listener has not answered yet", name)
 		}
 	}
-	core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
-	inFlight := core.RosterCacheFetchForTest(api.ServerRostersForTest(served)) != nil
-	core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()
-	if !inFlight {
+	if rosterWaits(patientID) == 0 {
 		t.Fatal("the reads whose requests ended returned only once the shared fetch had ended, not when their requests did")
 	}
 	select {
@@ -443,7 +459,7 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	}
 
 	release()
-	if got := sreReach(testwait.Receive(t, "the answer of the read that waited, once the listener answered", patient)); got != "live ses-sre" {
+	if got := sreReach(receiveRoster(t, "the answer of the read that waited, once the listener answered", patient)); got != "live ses-sre" {
 		t.Fatalf("the read that waited read %s, want live ses-sre", got)
 	}
 	if got := sreReach(readRoster(t, served, context.Background())); got != "live ses-sre" {
@@ -451,5 +467,22 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("four reads made %d listener calls, want 1", got)
+	}
+}
+
+func TestAFetchThatBeginsAfterAnotherFilledTheCacheAsksTheListenerNothing(t *testing.T) {
+	t.Parallel()
+	served, calls, release := heldRosterServer(t)
+	release()
+	if got := sreReach(readRoster(t, served, t.Context())); got != "live ses-sre" {
+		t.Fatalf("the read that fills the cache read %s, want live ses-sre", got)
+	}
+	var sawNoAnswer time.Time
+	now := testserver.DatabaseNow(t, api.ServerDepsForTest(served).Store.Pool)
+	if got := sreReach(core.ServerFetchRouteRosterForTest(served.Server, sawNoAnswer, now)); got != "live ses-sre" {
+		t.Errorf("the late reader's fetch read %s, want the cached live ses-sre", got)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("the two reads made %d listener calls, want 1: the cache was filled when the late reader's fetch began", got)
 	}
 }
