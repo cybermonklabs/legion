@@ -1028,7 +1028,7 @@ test("a fallback binding takes the press only where no other binding of its scop
   expect(ran).toEqual(["back", "close"]);
 });
 
-test("a fallback in an inner scope takes a letter that begins an outer scope's chord, with no conflict; in its own scope it still conflicts", () => {
+test("a fallback in an inner scope takes a letter that begins an outer scope's chord, with no conflict", () => {
   const { keymap, press } = harness();
   const inbox = binding("go-inbox", "g i");
   const letters = binding("letters", ["g", "i"], { fallback: true });
@@ -1040,8 +1040,32 @@ test("a fallback in an inner scope takes a letter that begins an outer scope's c
   expect(letters.fired()).toBe(2);
   expect(inbox.fired()).toBe(0);
   expect(keymap.pending()).toBe("");
+});
+
+test("in its own scope a fallback's letter that begins a chord waits for the chord's next press, with no conflict; a fallback's chord that a key begins still conflicts", () => {
+  const { advance, keymap, press } = harness();
+  const edit = binding("edit", "m m");
+  const letters = binding("letters", ["m", "x"], { fallback: true });
+  expect(() => keymap.register("tree", [edit.definition, letters.definition])).not.toThrow();
+  keymap.pushScope("tree");
+  expect(press("m")).toBe(true);
+  expect(keymap.pending()).toBe("m");
+  expect(press("m")).toBe(true);
+  expect({ edit: edit.fired(), letters: letters.fired() }).toEqual({ edit: 1, letters: 0 });
+
+  expect(press("m")).toBe(true);
+  expect(press("x"), "a press that does not continue the chord is read afresh").toBe(true);
+  expect({ edit: edit.fired(), letters: letters.fired() }).toEqual({ edit: 1, letters: 1 });
+  expect(press("m")).toBe(true);
+  advance(1000);
+  expect(keymap.pending()).toBe("");
+  expect({ edit: edit.fired(), letters: letters.fired() }).toEqual({ edit: 1, letters: 1 });
+
   expect(() =>
-    keymap.register("global", [binding("global-letters", "g", { fallback: true }).definition])
+    keymap.register("tree", [
+      binding("next", "j").definition,
+      binding("longer-letters", "j z", { fallback: true }).definition,
+    ])
   ).toThrow(/prefix/);
 });
 

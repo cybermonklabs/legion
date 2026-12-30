@@ -183,3 +183,84 @@ test("a second shortcut keeps an action in the command bar", () => {
     hook.unmount();
   }
 });
+
+test("a held key runs each action of the Conversation tab's tree again, as each of the tree's keys did before the catalogue held them", () => {
+  const tree = KEYMAP_ACTIONS.filter((action) => catalogueEntry(action).scope === "tree");
+  expect(tree, "the tree's actions").toHaveLength(13);
+  const ran: string[] = [];
+  const hook = renderHook(() =>
+    useKeymap(
+      "tree",
+      tree.map((action) => ({
+        action,
+        effect: "moves nothing" as const,
+        run: () => ran.push(action),
+      }))
+    )
+  );
+  const leave = appKeymap.pushScope("tree");
+  try {
+    const held = tree.filter((action) => {
+      const { fixedKeys = [], keys } = catalogueEntry(action);
+      const key = [...keys, ...fixedKeys].find((each) => !each.includes("$mod"));
+      if (key === undefined) throw new Error(`${action} has no key without $mod`);
+      ran.length = 0;
+      for (const repeat of [false, true, true]) {
+        appKeymap.handleKeyDown(new KeyboardEvent("keydown", { cancelable: true, key, repeat }));
+      }
+      return ran.length === 3 && ran.every((each) => each === action);
+    });
+    expect(held).toEqual(tree);
+  } finally {
+    leave();
+    hook.unmount();
+  }
+});
+
+test("a key the Conversation tab's tree and the issue page both hold is accepted with the notice that the issue page's action does not work in the tree, but a letter both hold gives none", () => {
+  const titleNotice = "Edit the title does not work on the Conversation tab's tree.";
+  expect(refusalOf("tree.zoom-in", ["F8"], { "issue.title": ["F8"] })).toEqual({
+    kind: "accepted",
+    notices: [titleNotice],
+  });
+  expect(refusalOf("issue.title", ["F8"], { "tree.zoom-in": ["F8"] })).toEqual({
+    kind: "accepted",
+    notices: [titleNotice],
+  });
+  expect(refusalOf("tree.first", ["Alt+F9"], { "issue.tab-artifacts": ["Alt+F9"] })).toEqual({
+    kind: "accepted",
+    notices: ["Artifacts tab does not work on the Conversation tab's tree."],
+  });
+  // In the tree its letters fallback keeps every letter, with or without Shift, so an issue
+  // page's letter never works there, whichever key the tree's action has.
+  for (const [action, key, personKeys] of [
+    ["tree.edit", "e", {}],
+    ["issue.title", "e", {}],
+    ["tree.accept", "Shift+P", {}],
+    ["issue.title", "x", { "tree.edit": ["x"] }],
+  ] as const) {
+    expect(refusalOf(action, [key], personKeys), `${action} on ${key}`).toEqual({
+      kind: "accepted",
+      notices: [],
+    });
+  }
+});
+
+test("no default key gets the notice that an action does not work in the Conversation tab's tree: Next open question leaves q to Quote while words are selected", () => {
+  expect(refusalOf("global.quote", ["q"], {})).toEqual({ kind: "accepted", notices: [] });
+  expect(refusalOf("tree.next-question", ["q"], {})).toEqual({ kind: "accepted", notices: [] });
+  const withKeys = KEYMAP_ACTIONS.filter((action) => catalogueEntry(action).keys.length > 0);
+  expect(
+    withKeys.filter((action) => action.startsWith("tree.")),
+    "the tree's actions"
+  ).toHaveLength(13);
+  const told = withKeys.flatMap((action) => {
+    const verdict = refusalOf(action, catalogueEntry(action).keys, {});
+    return verdict.kind === "accepted"
+      ? verdict.notices
+          .filter((notice) => notice.includes("the Conversation tab's tree"))
+          .map((notice) => `${action}: ${notice}`)
+      : [];
+  });
+  expect(told).toEqual([]);
+});
