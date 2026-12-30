@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -302,11 +303,67 @@ func TestDispatchSendsToARoleOfAPrivateProject(t *testing.T) {
 	rig.makePrivate(t, "PRIV")
 	rig.send(t, passOf(t, passSession(passSender, "INFRA"), passEnvelope(role, "agent", passSender, "private-"+id.New(), "not its project"))).
 		require(t, "a session of another project", http.StatusForbidden)
-	for _, item := range []contracts.Envelope{passPost(role), passEvent(role)} {
+	event := passEvent(role)
+	event.Payload = formsEnvelope(t, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "for the role")), event.Topic, "")).Payload
+	for _, item := range []contracts.Envelope{passPost(role), event} {
 		rig.send(t, passOf(t, passDispatch(), item)).require(t, item.PayloadSummary+" of Dispatch's", http.StatusAccepted)
 	}
+	kept := rig.stored(t, bus.KeptRoleSubject(role))
 	rig.claimed(t, privOwner, role, "PRIV")
 	rig.send(t, passOf(t, passDispatch(), passEvent(role))).require(t, "an event for the live holder", http.StatusOK)
+	testwait.Eventually(t, "the holder to be sent both kept messages and the event", func() bool { return len(rig.forwards(t, privOwner)) == 3 })
+	private := func() ([]string, bool) { return []string{"PRIV"}, true }
+	for _, stored := range append(kept, rig.stored(t, contracts.LegacyAgentSubject(privOwner))...) {
+		scope := copyScopeOf(privOwner, stored.Subject, stored.Keep.Origin, stored.Data)
+		for _, reader := range []struct {
+			project string
+			sees    bool
+		}{{"PRIV", true}, {"INFRA", false}} {
+			for rule, read := range map[string]struct {
+				verdict frameVerdict
+				sees    bool
+			}{
+				"the private-project rule": {privateFrameVerdict(sessionScope{known: true, projects: []string{reader.project}}, private, scope), reader.sees},
+				"the edge rule":            {edgeFrameVerdict(nil, []string{reader.project}, scope), reader.sees && scope.text.Event != nil},
+			} {
+				if (read.verdict.action != frameDrop) != read.sees {
+					t.Errorf("by %s a reader of %s gets %s on %s from %s as %+v, want it seen %t", rule, reader.project, stored.Data, stored.Subject, stored.Keep.Origin, read.verdict, read.sees)
+				}
+			}
+		}
+	}
+}
+
+func TestDispatchsRepeatFindsACopyThatNamesTheRolesTopicAsItsOrigin(t *testing.T) {
+	t.Parallel()
+	for name, item := range map[string]contracts.Envelope{"a post": passPost(passRole), "an event": passEvent(passRole)} {
+		for _, held := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, held %t", name, held), func(t *testing.T) {
+				t.Parallel()
+				rig := newPassRig(t)
+				subject, status := bus.KeptRoleSubject(passRole), http.StatusAccepted
+				if held {
+					subject, status = contracts.LegacyAgentSubject(passHolder), http.StatusOK
+					rig.claimed(t, passHolder, passRole, "INFRA")
+				}
+				now := rig.deps.delivery
+				before := *now
+				before.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+					return now.keepPublish(ctx, subject, item, msgID, bus.ForwardKeep(contracts.RoleTopicPrefix+passRole, keep))
+				}
+				before.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+					return now.forwardRole(ctx, subject, item, msgID, timeout, bus.ForwardKeep(contracts.RoleTopicPrefix+passRole, keep))
+				}
+				rig.deps.delivery = &before
+				rig.send(t, passOf(t, passDispatch(), item)).require(t, "the first send", status)
+				rig.deps.delivery = now
+				rig.send(t, passOf(t, passDispatch(), item)).requireOwnRepeat(t, "the same send again", item.EventID)
+				if stored := rig.stored(t, subject); len(stored) != 1 || stored[0].Keep.Origin != item.Topic {
+					t.Fatalf("%s holds %+v, want the first send's copy alone, from the origin %s", subject, stored, item.Topic)
+				}
+			})
+		}
+	}
 }
 
 func TestAnIssuesEventIsKeptAndNeverHandedToADaemonInPlaceOfItsAgent(t *testing.T) {
