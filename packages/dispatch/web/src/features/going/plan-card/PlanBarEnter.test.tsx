@@ -151,6 +151,22 @@ test("a kept Enter whose capability read fails opens the highlighted hit, as Ent
   }
 });
 
+test("Enter on the hit of a plain search opens it while Dispatch has not said what the bar can do", async () => {
+  const capability = heldCapability();
+  const bar = openBar({ capabilityAfter: capability.gate, hits: [astrolabe] });
+  try {
+    await typeWords(bar, "astrolabe history");
+    await flush();
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(bar.onClose).toHaveBeenCalled();
+    expect(started(bar)).toEqual([]);
+  } finally {
+    capability.answer();
+    bar.restore();
+  }
+});
+
 test("a kept Enter in a bar that cannot change things opens the highlighted hit", async () => {
   const capability = heldCapability();
   const bar = openBar({ canChange: false, capabilityAfter: capability.gate, hits: [astrolabe] });
