@@ -144,9 +144,80 @@ func TestADialerConnectsAgain(t *testing.T) {
 	conns[1].Close()
 	_, err = io.ReadAll(viewer)
 	require.Error(t, err)
+	require.Eventually(t, func() bool {
+		_, err = d.Dial(t.Context(), session+"-0")
+		return err == nil
+	}, 5*time.Second, time.Millisecond)
+	require.Len(t, conns, 3)
+}
+
+// While one connection stalls, nats.go holds its lock. Each dial on it ends at its time and keeps its place,
+// and the next viewer gets another connection.
+func TestAConnectionThatStallsHoldsNoOtherViewer(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	agents(t, url, 1)
+	stalled := testnats.StartHandshakeHold(t, url)
+	var opened atomic.Int32
+	first := make(chan *nats.Conn, 1)
+	d := &Dialer{Connect: func() (*nats.Conn, error) {
+		if opened.Add(1) > 1 {
+			return nats.Connect(url)
+		}
+		nc, err := nats.Connect(stalled.URL())
+		first <- nc
+		return nc, err
+	}}
+	t.Cleanup(d.Close)
+	_, err := d.Dial(t.Context(), session+"-0")
+	require.NoError(t, err)
+	nc := <-first
+	release := stalled.HoldWriteLock(t, nc)
+	const held = 5
+	short, stop := context.WithCancel(t.Context())
+	defer stop()
+	ended := make(chan error, held+1)
+	for range held {
+		go func() {
+			_, err := d.Dial(short, session+"-0")
+			ended <- err
+		}()
+	}
+	go func() {
+		_, err := Dial(short, nc, session+"-0")
+		ended <- err
+	}()
+	require.Eventually(t, func() bool { return d.of(0).viewers == 1+held }, 10*time.Second, time.Millisecond, "a dial waits for the connection that stalls")
+	stop()
+	for range held + 1 {
+		select {
+		case err := <-ended:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(5 * time.Second):
+			t.Fatal("a dial goes on after its time")
+		}
+	}
+	require.Eventually(t, func() bool { return d.of(0).held == held }, 10*time.Second, time.Millisecond)
+	require.Equal(t, 1+held, d.of(0).viewers)
+
+	soon, end := context.WithTimeout(t.Context(), 5*time.Second)
+	defer end()
+	_, err = d.Dial(soon, session+"-0")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, opened.Load())
+
+	release()
+	require.Eventually(t, func() bool { return d.of(0).viewers == 1 && d.of(0).held == 0 }, 10*time.Second, time.Millisecond, "the late dials keep their places")
 	_, err = d.Dial(t.Context(), session+"-0")
 	require.NoError(t, err)
-	require.Len(t, conns, 3)
+	require.Equal(t, 2, d.of(0).viewers)
+	require.EqualValues(t, 2, opened.Load())
+}
+
+func (d *Dialer) of(n int) link {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return *d.links[n]
 }
 
 func TestADialerThatConnectsHoldsNobodyPastItsTime(t *testing.T) {

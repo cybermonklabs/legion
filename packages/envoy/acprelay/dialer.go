@@ -25,6 +25,7 @@ type Dialer struct {
 	// Connect opens one more connection with the login of the process.
 	Connect func() (*nats.Conn, error)
 
+	// mu is never held for a call of nats.go, which can wait for a connection that stalls.
 	mu     sync.Mutex
 	links  []*link
 	closed bool
@@ -36,6 +37,8 @@ type link struct {
 	nc      *nats.Conn
 	err     error
 	viewers int
+	// held is how many dials did not come back at the end of their time.
+	held int
 }
 
 // Dial opens a connection to the agent of a session.
@@ -44,16 +47,22 @@ func (d *Dialer) Dial(ctx context.Context, session string) (io.ReadWriteCloser, 
 	if err != nil {
 		return nil, err
 	}
-	viewer, err := l.dial(ctx, session)
-	if err != nil {
-		d.leave(l)
-		return nil, err
-	}
-	go func() {
-		<-viewer.done
-		d.leave(l)
-	}()
-	return viewer, nil
+	return within(ctx, func() (*conn, error) {
+		back := context.AfterFunc(ctx, func() { d.count(l, 0, 1) })
+		viewer, err := l.dial(ctx, session)
+		if !back() {
+			d.count(l, 0, -1)
+		}
+		if err != nil {
+			d.count(l, -1, 0)
+			return nil, err
+		}
+		go func() {
+			<-viewer.done
+			d.count(l, -1, 0)
+		}()
+		return viewer, nil
+	})
 }
 
 // Close ends every viewer.
@@ -77,9 +86,8 @@ func (d *Dialer) take() (*link, error) {
 	if d.closed {
 		return nil, nats.ErrConnectionClosed
 	}
-	d.links = slices.DeleteFunc(d.links, (*link).ended)
 	for _, l := range d.links {
-		if l.viewers < viewersEach {
+		if l.viewers < viewersEach && l.held <= 0 {
 			l.viewers++
 			return l, nil
 		}
@@ -89,27 +97,36 @@ func (d *Dialer) take() (*link, error) {
 	}
 	l := &link{ready: make(chan struct{}), viewers: 1}
 	d.links = append(d.links, l)
-	go func() {
-		defer close(l.ready)
-		l.nc, l.err = d.Connect()
-	}()
+	go d.connect(l)
 	return l, nil
 }
 
-func (d *Dialer) leave(l *link) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	l.viewers--
+// connect opens the connection of a link, and forgets the link once the connection does not come back.
+func (d *Dialer) connect(l *link) {
+	if l.nc, l.err = d.Connect(); l.err != nil {
+		d.forget(l)
+		close(l.ready)
+		return
+	}
+	close(l.ready)
+	closed := l.nc.StatusChanged(nats.CLOSED)
+	if !l.nc.IsClosed() {
+		<-closed
+	}
+	d.forget(l)
 }
 
-// ended reports a connection that never came or does not come back.
-func (l *link) ended() bool {
-	select {
-	case <-l.ready:
-		return l.err != nil || l.nc.IsClosed()
-	default:
-		return false
-	}
+func (d *Dialer) forget(l *link) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.links = slices.DeleteFunc(d.links, func(each *link) bool { return each == l })
+}
+
+func (d *Dialer) count(l *link, viewers, held int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l.viewers += viewers
+	l.held += held
 }
 
 func (l *link) dial(ctx context.Context, session string) (*conn, error) {

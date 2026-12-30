@@ -64,11 +64,35 @@ func Subject(session, part string) string { return "envoy.acp." + session + "." 
 
 // Dial opens a connection to the agent of a session. At most a hundred fit on nc; a Dialer counts them.
 func Dial(ctx context.Context, nc *nats.Conn, session string) (io.ReadWriteCloser, error) {
-	viewer, err := dial(ctx, nc, session)
-	if err != nil {
-		return nil, err
+	return within(ctx, func() (*conn, error) { return dial(ctx, nc, session) })
+}
+
+// within answers at the end of ctx also while nats.go holds a connection that stalls, for up to a minute. It
+// closes a viewer that open brings after that.
+func within(ctx context.Context, open func() (*conn, error)) (io.ReadWriteCloser, error) {
+	type opened struct {
+		viewer *conn
+		err    error
 	}
-	return viewer, nil
+	came := make(chan opened, 1)
+	go func() {
+		viewer, err := open()
+		came <- opened{viewer, err}
+	}()
+	select {
+	case now := <-came:
+		if now.err != nil {
+			return nil, now.err
+		}
+		return now.viewer, nil
+	case <-ctx.Done():
+		go func() {
+			if late := <-came; late.err == nil {
+				_ = late.viewer.Close()
+			}
+		}()
+		return nil, fmt.Errorf("acprelay: no connection to the agent in time: %w", ctx.Err())
+	}
 }
 
 func dial(ctx context.Context, nc *nats.Conn, session string) (*conn, error) {
