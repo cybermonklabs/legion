@@ -229,6 +229,8 @@ func heldService(t *testing.T, shutDown bool, hold func(*testing.T, *Service) fu
 	return builtService{service: weak.Make(service), test: t.Name()}, hold(t, service)
 }
 
+var clearedByTheRuntime int
+
 func stoppedTimerHolds(t *testing.T, service *Service) func() {
 	held := weak.Make(service)
 	procs := runtime.GOMAXPROCS(1)
@@ -242,6 +244,11 @@ func stoppedTimerHolds(t *testing.T, service *Service) func() {
 		running = append(running, time.AfterFunc(2*time.Hour, func() {}))
 	}
 	stopped.Stop()
+	if clearedByTheRuntime++; clearedByTheRuntime%2 == 1 {
+		due := time.AfterFunc(time.Hour, func() {})
+		due.Reset(0)
+		time.Sleep(5 * time.Millisecond)
+	}
 	runtime.GC()
 	runtime.GC()
 	if held.Value() == nil {
