@@ -478,7 +478,7 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, record
 }
 
 func (w *workflowRuntime) listingWaitsForMissedStop(ctx context.Context, recorded record.Issue, revision, provenTodo int64) (bool, error) {
-	if claim.IsTreeRoot(recorded.Key, recorded.Tree) || recorded.Project != w.dispatchProject || !recorded.Behind(revision-1) {
+	if !settlesAsChild(recorded) || recorded.Project != w.dispatchProject || !recorded.Behind(revision-1) {
 		return false, nil
 	}
 	missed, _, err := intake.ReadTaskMissedStops(ctx, w.dispatch.EventsPage, recorded.Key, recorded.LastDispatchSeq, revision)

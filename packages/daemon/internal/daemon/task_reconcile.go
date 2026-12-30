@@ -1209,6 +1209,10 @@ func (q *taskIssueQueue) lateTodo(ctx context.Context, snapshot dispatch.Workflo
 	return !ofTree, err
 }
 
+func settlesAsChild(issue record.Issue) bool {
+	return !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Parent != nil && record.ClosedByItsRecord(issue)
+}
+
 type missedNotice struct {
 	source  string
 	reached bool
@@ -1243,7 +1247,7 @@ func (q *taskIssueQueue) missedStopNotices(ctx context.Context, local record.Iss
 		switch {
 		case !applied[intake.DispatchEventID(event.Notice.Event)]:
 			notice.source = "dispatch"
-		case !claim.IsTreeRoot(local.Key, local.Tree) && !notice.reached:
+		case settlesAsChild(local) && !notice.reached:
 			notice.source = lostStopNoticeSource
 		}
 		notices[event.Notice.Event] = notice
@@ -1285,7 +1289,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil {
 		return err
 	}
-	child := !claim.IsTreeRoot(local.Key, local.Tree)
+	child := settlesAsChild(*local)
 	if child && local.Behind(snapshot.Revision-1) {
 		through = snapshot.Revision
 	}
