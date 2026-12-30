@@ -287,9 +287,11 @@ var markMade = strconv.Itoa(markVisibility|markState) +
 	` + case when project_key is not null then ` + strconv.Itoa(markProject) + ` else 0 end` +
 	` + case when parties is not null then ` + strconv.Itoa(markParties) + ` else 0 end`
 
+const documentHeld = `(select held from documents) -> (case when kind = '` + blockKind + `' and strpos(id, '#') > 0 then split_part(id, '#', 1) end)`
+
 var markInserted = `((` + markMade + `)` +
-	` & ~(case when visibility = document_visibility then ` + strconv.Itoa(markVisibility) + ` else 0 end` +
-	` + case when project_key = document_project then ` + strconv.Itoa(markProject) + ` else 0 end))`
+	` & ~(case when visibility = ` + documentHeld + ` ->> 'visibility' then ` + strconv.Itoa(markVisibility) + ` else 0 end` +
+	` + case when project_key = ` + documentHeld + ` ->> 'project' then ` + strconv.Itoa(markProject) + ` else 0 end))`
 
 var nodeMarks atomic.Int64
 
@@ -333,8 +335,9 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 	var shared, projectArgs, scopeArgs, provenance []any
 	markParam, documentsParam := "$"+strconv.Itoa(len(nodeArrayTypes)+1), "$"+strconv.Itoa(len(nodeArrayTypes)+2)
 	b.QueueBuilt("write graph nodes", `
-		with documents (document_id, document_visibility, document_project) as materialized (
-			select document.id, document.visibility, document.project_key
+		insert into graph_nodes (`+nodeColumns+`)
+		with documents (held) as materialized (
+			select jsonb_object_agg(document.id, jsonb_build_object('visibility', document.visibility, 'project', document.project_key))
 			from unnest(`+documentsParam+`::text[]) as named(id)
 			cross join lateral (
 				select g.id, g.visibility, g.project_key from graph_nodes g
@@ -342,11 +345,9 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 				offset 0
 			) document
 		)
-		insert into graph_nodes (`+nodeColumns+`)
 		select kind, id, supertag, visibility, state, attributes, made_at, made_by, `+markSQL(markParam, markInserted)+`,
 		       project_key, string_to_array(parties, ' ')
 		from unnest(`+nodeArrays(1)+`) as node(`+nodeColumns+`)
-		left join documents on kind = '`+blockKind+`' and strpos(id, '#') > 0 and document_id = split_part(id, '#', 1)
 		order by kind, id
 		on conflict (kind, id) do update set source_event = graph_nodes.source_event
 		where false
