@@ -1510,4 +1510,6 @@ var WriteReasoningNodesForTest = WriteReasoningNodes
 
 type WriteRecipientFieldsForTest = writeRecipientFields
 
+var ErrSearchOutOfTimeForTest = errSearchOutOfTime
+
 var AdmitCallerForTest = AdmitCaller
