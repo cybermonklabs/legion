@@ -5,6 +5,7 @@
 //! `link …`, with where it leads: an output that is a link is kept as that link, and not as what it leads to.
 
 use crate::accept;
+use crate::answers::Said;
 use crate::apart::apart;
 use crate::facts::{Map, Mix, Set};
 use crate::foreseen::{Answered, Entry, Foreseen, Reach, START, StartPut, kind_in_list, listed_with};
@@ -29,7 +30,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The answer for something that is there and may not be read.
@@ -88,6 +89,8 @@ pub struct World {
     /// before it.
     first: RefCell<HashMap<(u64, u64), (Stamp, u64)>>,
     accepted: Vec<String>,
+    /// What the programs of the accepts that rest on an answer said ([`crate::answers`]).
+    said: Arc<Said>,
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     given: Option<Vec<String>>,
     /// The plug-in with its arguments.
@@ -843,6 +846,7 @@ impl World {
             is_after: Cell::new(false),
             first: RefCell::default(),
             accepted: Vec::new(),
+            said: Arc::default(),
             given: None,
             command: Vec::new(),
             hosts: RefCell::default(),
@@ -1280,6 +1284,13 @@ impl World {
         self
     }
 
+    /// Says what the programs said on which accepts rest ([`crate::answers`]): a text that such an accept takes has the
+    /// answer `accepted <digest>`, so a record with another one does not hold.
+    pub fn answering(mut self, said: Arc<Said>) -> Self {
+        self.said = said;
+        self
+    }
+
     /// Says how the plug-in is started: which variables it gets beside `PATH`, or `None` where it gets all, and its command.
     pub fn starting(mut self, given: Option<Vec<String>>, command: Vec<OsString>) -> Self {
         (self.given, self.command) = (given, command);
@@ -1310,8 +1321,15 @@ impl World {
         Ok(())
     }
 
-    /// This answer as it may go into a store: without the value where the question is about a variable or the arguments.
+    /// This answer as it may go into a store: without the value where the question is about a variable or the arguments, and
+    /// with the answer of the program on which an accepted text rests ([`World::answering`]).
     pub fn hide(&self, question: &Question, answer: Answer) -> Result<Answer> {
+        if let (Question::Accepted(what), Answer::Found(text)) = (question, &answer)
+            && text == ACCEPTED
+            && let Some(said) = self.said.answer(what)
+        {
+            return Ok(said);
+        }
         let (Some(name), Answer::Found(value)) = (hidden::name_of(question), &answer) else { return Ok(answer) };
         // Without an engine there is no store to have a key of, and nothing that it could be the same as.
         self.hide_with(Key::random)?;
@@ -1543,7 +1561,9 @@ impl World {
                 self.hosts.borrow_mut().entry(name.clone()).or_insert_with(|| now.clone());
                 return Some(now);
             }
-            Question::Accepted(what) if accept::takes(&self.accepted, what) => Ok(ACCEPTED.to_owned()),
+            Question::Accepted(what) if accept::takes(&self.accepted, what) => {
+                return Some(self.said.answer(what).unwrap_or_else(|| Answer::Found(ACCEPTED.to_owned())));
+            }
             Question::Accepted(_) => return Some(Answer::Absent),
             Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
             Question::Load(name) => return Some(self.loads.borrow().get(name).cloned().unwrap_or(Answer::Unknown)),

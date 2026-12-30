@@ -45,6 +45,10 @@ const WRITES_WITHIN: Duration = Duration::from_secs(1);
 /// ([`Store::collect`]), because a host can promise its users the results of more runs than that.
 pub const LOOKED_AT: usize = 16;
 
+/// The directory of the store with a file for each run that found the same answers of `--answers` after its last unit as
+/// before its first ([`Store::confirm`]).
+const ANSWERS: &str = "answers";
+
 /// A time in milliseconds since 1970.
 fn millis(time: SystemTime) -> u64 {
     let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
@@ -237,6 +241,8 @@ pub struct Store {
     /// Whether another writer stood still when this one wrote last ([`Store::writes_alone`]).
     is_passed: bool,
     withdrawn: RefCell<Rc<Withdrawn>>,
+    /// The digests that each run noted after its second look, as far as they were read ([`Store::confirmed`]).
+    confirmed: RefCell<HashMap<String, Rc<BTreeSet<String>>>>,
     files: HashSet<String>,
     /// For each file, the records in it that count by what a later file says of them, by [`Record::first`].
     stated_again: HashMap<String, HashSet<String>>,
@@ -310,6 +316,7 @@ impl Store {
             timed: HashSet::new(),
             is_passed: false,
             withdrawn: RefCell::default(),
+            confirmed: RefCell::default(),
             files: HashSet::new(),
             stated_again: HashMap::new(),
             forgotten: 0,
@@ -602,6 +609,11 @@ impl Store {
         }
         let place = of_unit.partition_point(|other| order(other) > order(&record));
         of_unit.insert(place, Rc::new(record));
+    }
+
+    /// When the newest record that this store has was written, in milliseconds since 1970. Each that is written later is newer.
+    pub fn newest(&self) -> u64 {
+        self.newest
     }
 
     /// The newest records of a unit, the newest first.
@@ -946,6 +958,32 @@ impl Store {
         };
         remove(&scratch)?;
         placed
+    }
+
+    /// Notes that the run of this name ([`crate::answers::RUN`]) found the same answers of `--answers` after its last unit as
+    /// before its first: these digests. Only then does a record of that run that rests on one of them hold for another run.
+    pub fn confirm(&self, run: &str, digests: &BTreeSet<String>) -> Result<()> {
+        let dir = self.dir.join(ANSWERS);
+        fs::create_dir_all(&dir).on(dir.display())?;
+        let scratch = self.scratch();
+        let text: String = digests.iter().map(|digest| format!("{digest}\n")).collect();
+        fs::write(&scratch, text).on(scratch.display())?;
+        fs::File::open(&scratch).and_then(|file| file.sync_all()).on(scratch.display())?;
+        fs::rename(&scratch, dir.join(run)).on(dir.display())
+    }
+
+    /// The digests that the run of this name noted ([`Store::confirm`]), here or in one of the other stores. None where it
+    /// noted nothing, as where it was killed or stopped before its second look, and none for a name that no run gives.
+    pub fn confirmed(&self, run: &str) -> Rc<BTreeSet<String>> {
+        if let Some(known) = self.confirmed.borrow().get(run) {
+            return known.clone();
+        }
+        let is_name = !run.is_empty() && run.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let read = |dir: &PathBuf| fs::read_to_string(dir.join(ANSWERS).join(run)).ok();
+        let text = is_name.then(|| std::iter::once(&self.dir).chain(&self.others).find_map(read)).flatten();
+        let digests = Rc::new(text.unwrap_or_default().lines().map(str::to_owned).collect::<BTreeSet<_>>());
+        self.confirmed.borrow_mut().insert(run.to_owned(), digests.clone());
+        digests
     }
 
     fn object(&self, digest: &str) -> PathBuf {
@@ -1500,7 +1538,18 @@ impl Store {
         for part in OLDER_PARTS {
             remove(&self.dir.join(part))?;
         }
+        // The note of a run that its answers held goes with the last record of that run.
+        let runs: HashSet<String> = self
+            .records
+            .values()
+            .flatten()
+            .filter(|record| !goes.contains(&record.id))
+            .filter_map(|record| record.maker.by.get(crate::answers::RUN).cloned())
+            .collect();
         let records = self.take_out(&goes)?;
+        if self.dir.join(ANSWERS).is_dir() {
+            self.sweep(ANSWERS, |name, written| !runs.contains(name) && written < day)?;
+        }
         let objects = self.sweep("objects", |name, written| !named.contains(name) && written < day)?;
         self.sweep("scratch", |_, written| written < day)?;
         Ok(Collected { records, objects })

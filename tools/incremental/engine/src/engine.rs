@@ -1,5 +1,6 @@
 //! What both ways to run the engine share: which units hold, and the records of what ran.
 
+use crate::answers;
 use crate::clock::Clock;
 use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
@@ -608,6 +609,11 @@ impl<'a> Engine<'a> {
     /// The store.
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// Who runs this engine, as each record that it writes says.
+    pub fn maker(&self) -> &Maker {
+        &self.maker
     }
 
     /// What the layers did.
@@ -3026,7 +3032,28 @@ impl<'a> Engine<'a> {
             let what = format!("{} {} made it, and this is {} {}", then.plugin, then.version, now.plugin, now.version);
             return Some(Excluded::new(NotUsed::Version, what));
         }
+        if let Some(why) = self.unconfirmed(record) {
+            return Some(Excluded::new(NotUsed::Withdrawn, why));
+        }
         withdrawn.forbids(record.first()).map(|why| Excluded::new(NotUsed::Withdrawn, why))
+    }
+
+    /// Why a record that rests on an answer of `--answers` may not be used: its run did not find that answer again after its
+    /// last unit, as where it was killed or stopped before ([`crate::answers`]). A record of this run itself holds in it.
+    fn unconfirmed(&self, record: &Record) -> Option<String> {
+        let run = record.maker.by.get(answers::RUN)?;
+        if self.maker.by.get(answers::RUN) == Some(run) {
+            return None;
+        }
+        let confirmed = self.store.confirmed(run);
+        let facts = &self.store.facts;
+        let mut notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note));
+        let is_held = |note: &Note| {
+            answers::rested_on(facts.questions.get(note.question), &note.answer)
+                .is_none_or(|digest| confirmed.contains(digest))
+        };
+        let why = "its run did not find the same answer of --answers after its last unit, or was ended before it asked";
+        (!notes.all(is_held)).then(|| why.to_owned())
     }
 
     fn excluded(&self, record: &Record, withdrawn: &Withdrawn) -> Option<Excluded> {

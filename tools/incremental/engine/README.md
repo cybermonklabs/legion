@@ -538,6 +538,32 @@ No other beginning counts: `--accept "network: 127.0.0.1:5432"` takes neither `n
 An accept that takes nothing in a run while a text begins with it is named at the end of the run, on standard error.
 Each record then has the question `{"accepted": "host: cpus"}` with the text that was taken, and it holds only for a client that still accepts that.
 
+An accepted gap can rest on an answer.
+A unit that talks with a server outside the project has the gap `network: 127.0.0.1:5432: what it answers is not in the record`; a program can still say what that server is, by its version, its settings and the content of its template.
+Name such programs in a file and give it with `--answers <file>`:
+
+```json
+[{"accept": "network: 127.0.0.1:5432: *", "program": ["tools/server-identity.sh", "--port", "5432"],
+  "says": "rest on the server at 127.0.0.1:5432; what one leaves there for another isn't seen"}]
+```
+
+- `accept` is the very text of an `--accept` of the run. A line for any other text is refused at the start, in one line, and its program does not run: only `--accept` accepts.
+- The program's path counts from the root. It runs in the root, with `PATH` and the variables of `--give` and no others, once before the first unit and once after the last, never for each unit.
+- A record that rests on the accept has the answer `accepted <digest>` in place of `accepted`. The digest is of the program's bytes, its arguments and what it said; the store has never what it said. So the record holds only while the same program with the same arguments says the same.
+  A record made with the plain answer `accepted`, before the file had that line, runs once more.
+- Where the program fails, says nothing or takes more than 10 seconds, one line says why, and no unit that rests on the accept is kept in that run.
+  For a program that failed, the line gives its exit status or signal, how long it ran and the `says` of its line, and never what it printed on either output: a connection string with a password can stand there.
+- The variables that the program gets are no part of the answer: only what it prints counts. A watched unit asks for each variable of `--give` itself, and its record has a digest of the value made with the key of `--key` (without the key only for a variable of `--plain`), never the value.
+- Where it says something else after the last unit than before the first, a unit of the run changed what it describes: the run withdraws each record that it wrote and that rests on the accept, and says so in one line.
+- A record that rests on an answer holds for another run only once its own run found the same answer after its last unit. The record names its run in `by`, under `answers`, and the run then notes the answers that held in the store, in `answers/<run>`. `--by answers=…` is refused.
+  A run that is killed or stopped before that second look notes nothing: the next run runs each unit that rests on such an answer, and keeps a unit that rests on none. `check` notes nothing, so a record that `check` writes and that rests on an answer holds for no other run.
+- A line that no gap of the run used is named at the end of the run, so that a typing error in it is seen.
+- The run ends with a line for each answer, such as `636 units rest on the server at 127.0.0.1:5432; what one leaves there for another isn't seen`.
+
+Without the file, and for an accept that has no line in it, all is as before: a record has no `answers` in `by`, and the store gets no `answers/`. `--answers` is for `run`, `status` and `check`.
+
+Nothing that counts rests on `--answers` yet. The tests of Legion that use PostgreSQL (`packages/envoy/internal/testpg/server-identity.sh`) rest on it in a run that counts only once Sami has approved the spec; until then, a run with it is a measurement.
+
 Watching costs time, so it is a choice for each run.
 A run without `--watch` still uses the records of watched runs.
 If your program does not vouch for its units, such a run makes results and no record that can be used.
