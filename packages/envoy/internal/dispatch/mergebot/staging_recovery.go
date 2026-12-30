@@ -18,7 +18,7 @@ func (c StagingConfig) recoveryOf(jobs []RunJob, failures []FailedJob) Recovery 
 	// name are no publisher, and a cancellation of either must run the group again.
 	publisher := c.reportJobs(jobs) == 1
 	verdictJob := c.VerdictJob
-	if SingleJobRun(c, jobs, func(j RunJob) string { return j.Name }) {
+	if c.StagingCIIndex(jobs) >= 0 {
 		verdictJob = ""
 	}
 	restart, setup, test := false, false, false

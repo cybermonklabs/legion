@@ -16,7 +16,27 @@ const stagingBranches = "automation/merge-bot/**"
 const (
 	ciReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
 	ciReadyName      = "${{ (" + ciReadyCondition + ") && 'ci' || 'ci (not run)' }}"
+
+	ciPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')"
 )
+
+// packageJobNames reads the two package jobs the settings name: the job that reads the selection,
+// and the job that runs each part of it. No job name is a literal here, as none is anywhere else
+// in this check.
+func (target requiredSetTarget) packageJobNames() (prepare, part string, ok bool) {
+	if len(target.PackageJobs) != 2 {
+		return "", "", false
+	}
+	return target.PackageJobs[0], target.PackageJobs[1], true
+}
+
+func ciPartCondition(prepare string) string {
+	return fmt.Sprintf("github.event_name == 'pull_request' && needs.%s.outputs.parts != ''", prepare)
+}
+
+func ciJoinCondition(prepare, part string) string {
+	return fmt.Sprintf("(!cancelled() || needs.%s.result == 'cancelled' || needs.%s.result == 'cancelled') && (%s)", prepare, part, ciReadyCondition)
+}
 
 var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
 
@@ -85,14 +105,23 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	}
 	jobs := top.Field("jobs")
 	reportNamed := 0
+	// The pull-request workflow may split its test selection across the package jobs the settings
+	// name. A staging push runs none of them, and its run lists every one of them skipped, so the
+	// workflow holds all of them or none.
+	partitioned := len(target.PackageJobs) > 0
+	for _, name := range target.PackageJobs {
+		partitioned = partitioned && !jobs.Field(name).Missing()
+	}
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
-		if job != contracts.CIJob {
-			// A staging push's run lists ci, and the one configured job beside it, and no other
-			// job, since GitHub lists a job its condition skips too. GitHub lists a job under its
-			// display name, or its key where it has none, and one job of a matrix for each entry.
-			// A job that takes ci's check name would make a run list ci twice. A name this check
-			// cannot read leaves the job unread, and the count of the configured name with it.
+		packageJob := partitioned && slices.Contains(target.PackageJobs, job)
+		if job != contracts.CIJob && !packageJob {
+			// A staging push's run lists ci, the one configured job beside it, and the package
+			// jobs where the workflow holds them all, and no other job, since GitHub lists a job
+			// its condition skips too. GitHub lists a job under its display name, or its key where
+			// it has none, and one job of a matrix for each entry. A job that takes ci's check
+			// name would make a run list ci twice. A name this check cannot read leaves the job
+			// unread, and the count of the configured name with it.
 			judgeEvidence(out, func() {
 				name := fields.Field("name").OptionalText()
 				listed := cmp.Or(name, job)
@@ -110,8 +139,8 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 				case name == contracts.CIJob || name == ciReadyName:
 					out.fail("%s job %q takes the check name %s, so a run would list two jobs named %s", target.Workflow, job, contracts.CIJob, contracts.CIJob)
 				case target.ReportJob == "" || listed != target.ReportJob:
-					out.fail("%s has the job %q; a staging push's run lists %s%s, and no other job, since GitHub lists a job it skips too",
-						target.Workflow, listed, contracts.CIJob, besideCIJob(target.ReportJob))
+					out.fail("%s has the job %q; a staging push's run lists %s%s%s, and no other job, since GitHub lists a job it skips too",
+						target.Workflow, listed, contracts.CIJob, besideCIJob(target.ReportJob), besidePackageJobs(target.PackageJobs))
 				case reportNamed > 1:
 					out.fail("%s has two jobs GitHub lists as %q; a staging push's run lists that job once, and nothing tells two of them apart",
 						target.Workflow, target.ReportJob)
@@ -125,7 +154,9 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 			if len(fields.Keys()) == 0 {
 				fields.Unread(fmt.Sprintf("job %q enumerated no fields", job))
 			}
-			if !fields.Field("needs").Missing() {
+			if partitioned {
+				target.checkPackageJob(out, job, fields)
+			} else if !fields.Field("needs").Missing() {
 				out.fail("%s job %q must not depend on other jobs", target.Workflow, job)
 			}
 		})
@@ -134,10 +165,15 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 				checkCIExecution(fields)
 			}
 		})
-		draftName := false
-		nameRead := judgeEvidence(out, func() {
-			draftName = target.checkCIJob(out, job, fields)
-		})
+		if job != contracts.CIJob {
+			continue
+		}
+		draftName, nameRead := partitioned, true
+		if !partitioned {
+			nameRead = judgeEvidence(out, func() {
+				draftName = target.checkCIJob(out, job, fields)
+			})
+		}
 		if hasPullRequest {
 			target.checkPullRequestTrigger(out, job, config.Field("pull_request"), draftName, nameRead)
 		}
@@ -153,6 +189,70 @@ func besideCIJob(report string) string {
 		return ""
 	}
 	return fmt.Sprintf(", and may list %q", report)
+}
+
+// besidePackageJobs names the configured package jobs, which the workflow holds all of or none.
+func besidePackageJobs(packages []string) string {
+	if len(packages) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", and may list %s together", strings.Join(packages, " and "))
+}
+
+func (target requiredSetTarget) checkPackageJob(out *result, job string, fields evidence.Value) {
+	prepareJob, partJob, ok := target.packageJobNames()
+	if !ok {
+		return
+	}
+	if !fields.Field("continue-on-error").Missing() {
+		out.fail("%s job %q must not set continue-on-error", target.Workflow, job)
+	}
+	name, needs, strategy := fields.Field("name"), fields.Field("needs"), fields.Field("strategy")
+	if job != contracts.CIJob && !name.Missing() {
+		out.fail("%s job %q must not set a name", target.Workflow, job)
+	}
+	if job != partJob && !strategy.Missing() {
+		out.fail("%s job %q must not set a strategy", target.Workflow, job)
+	}
+	var wantCondition string
+	switch job {
+	case prepareJob:
+		wantCondition = ciPrepareCondition
+		if !needs.Missing() {
+			out.fail("%s job %q must not depend on other jobs", target.Workflow, job)
+		}
+	case partJob:
+		wantCondition = ciPartCondition(prepareJob)
+		if needs.Missing() || !needs.MatchesText(prepareJob, "is not a readable dependency") {
+			out.fail("%s job %q must have needs: %s", target.Workflow, job, prepareJob)
+		}
+		if !hasPackagePartMatrix(strategy, prepareJob) {
+			out.fail("%s job %q must have strategy.matrix.part as its only matrix dimension", target.Workflow, job)
+		}
+	case contracts.CIJob:
+		wantCondition = ciJoinCondition(prepareJob, partJob)
+		if name.OptionalText() != ciReadyName {
+			out.fail("%s job %q must use the name %s", target.Workflow, job, ciReadyName)
+		}
+		if !needs.IsList() || !slices.Equal(needs.TextList(true, "is not a dependency list"), []string{prepareJob, partJob}) {
+			out.fail("%s job %q must have needs: [%s, %s]", target.Workflow, job, prepareJob, partJob)
+		}
+	}
+	if condition := fields.Field("if"); condition.Missing() || !condition.MatchesText(wantCondition, "is not a readable condition") {
+		out.fail("%s job %q must run with if: %s", target.Workflow, job, wantCondition)
+	}
+}
+
+func hasPackagePartMatrix(strategy evidence.Value, prepareJob string) bool {
+	if !strategy.IsObject() {
+		return false
+	}
+	matrix := strategy.Field("matrix")
+	if !matrix.IsObject() || !slices.Equal(matrix.Keys(), []string{"part"}) {
+		return false
+	}
+	part := matrix.Field("part")
+	return part.IsText() && part.Text() == fmt.Sprintf("${{ fromJSON(needs.%s.outputs.parts) }}", prepareJob)
 }
 
 func checkCIExecution(job evidence.Value) {

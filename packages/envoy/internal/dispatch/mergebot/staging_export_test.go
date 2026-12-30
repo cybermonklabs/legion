@@ -131,31 +131,39 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 	}
 }
 
-func TestSingleJobRunReadsTheLayout(t *testing.T) {
+func TestStagingCIIndexReadsTheLayout(t *testing.T) {
 	t.Parallel()
 	split := StagingConfig{SingleJob: "ci", VerdictJob: "ci-ok"}
+	publisher := StagingConfig{SingleJob: "ci", VerdictJob: "ci-ok", ReportJob: "report / report", ExemptJob: "private-names"}
 	same := StagingConfig{SingleJob: "V", VerdictJob: "V"}
 	for _, tc := range []struct {
 		name   string
 		config StagingConfig
 		jobs   []string
-		want   bool
+		want   int
 	}{
-		{"the single job alone", split, []string{"ci"}, true},
-		{"the single job beside another job", split, []string{"report", "ci"}, true},
-		{"the single job beside the verdict job", split, []string{"ci", "ci-ok"}, false},
-		{"the single job twice", split, []string{"ci", "ci"}, false},
-		{"no single job", split, []string{"report"}, false},
-		{"no single job configured", StagingConfig{VerdictJob: "ci-ok"}, []string{"ci"}, false},
-		{"only the single job configured, beside another job", StagingConfig{SingleJob: "ci"}, []string{"ci", "report"}, true},
-		{"the same name for both, alone", same, []string{"V"}, true},
-		{"the same name for both, beside a leg", same, []string{"test (1)", "V"}, false},
-		{"the same name for both, twice", same, []string{"V", "V"}, false},
+		{"the single job alone", split, []string{"ci"}, 0},
+		{"the single job beside a job no setting names", split, []string{"report / report", "ci"}, -1},
+		{"the single job beside the publisher", publisher, []string{"report / report", "ci"}, 1},
+		{"the single job beside the exempt job", publisher, []string{"ci", "private-names"}, -1},
+		{"the single job beside two jobs of the publisher's name", publisher, []string{"ci", "report / report", "report / report"}, -1},
+		{"the single job beside the verdict job", split, []string{"ci", "ci-ok"}, -1},
+		{"the single job twice", split, []string{"ci", "ci"}, -1},
+		{"no single job", split, []string{"report / report"}, -1},
+		{"no single job configured", StagingConfig{VerdictJob: "ci-ok"}, []string{"ci"}, -1},
+		{"only the single job configured, beside a job no setting names", StagingConfig{SingleJob: "ci"}, []string{"ci", "report / report"}, -1},
+		{"the same name for both, alone", same, []string{"V"}, 0},
+		{"the same name for both, beside a leg", same, []string{"test (1)", "V"}, -1},
+		{"the same name for both, twice", same, []string{"V", "V"}, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := SingleJobRun(tc.config, tc.jobs, func(name string) string { return name }); got != tc.want {
-				t.Fatalf("SingleJobRun(%+v, %v) = %t, want %t", tc.config, tc.jobs, got, tc.want)
+			jobs := make([]RunJob, len(tc.jobs))
+			for i, name := range tc.jobs {
+				jobs[i] = RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: "success"}
+			}
+			if got := tc.config.StagingCIIndex(jobs); got != tc.want {
+				t.Fatalf("StagingCIIndex(%+v, %v) = %d, want %d", tc.config, tc.jobs, got, tc.want)
 			}
 		})
 	}
@@ -182,15 +190,15 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		{"one-job workflow skipped", []RunJob{job(contracts.CIJob, "skipped")}, RunIncomplete},
 		{"one-job verdict at another head", []RunJob{{Name: contracts.CIJob, HeadSHA: "other", Status: "completed", Conclusion: "success"}}, RunIncomplete},
 		{"one-job verdict with no head", []RunJob{{Name: contracts.CIJob, Status: "completed", Conclusion: "success"}}, RunIncomplete},
-		{"ci beside another job", []RunJob{job("ci", "success"), job("lint", "success")}, RunGreen},
-		{"ci passed beside a skipped job", []RunJob{job("ci", "success"), job("report", "skipped")}, RunGreen},
-		{"ci failed beside a passed job", []RunJob{job("ci", "failure"), job("report", "success")}, RunRed},
-		{"ci failed beside a skipped job", []RunJob{job("ci", "failure"), job("report", "skipped")}, RunRed},
-		{"ci passed beside a failed job", []RunJob{job("ci", "success"), job("report", "failure")}, RunRed},
+		{"ci beside a job no setting names", []RunJob{job("ci", "success"), job("lint", "success")}, RunIncomplete},
+		{"ci passed beside a skipped job no setting names", []RunJob{job("ci", "success"), job("report", "skipped")}, RunIncomplete},
+		{"ci failed beside a passed job no setting names", []RunJob{job("ci", "failure"), job("report", "success")}, RunIncomplete},
+		{"ci failed beside a skipped job no setting names", []RunJob{job("ci", "failure"), job("report", "skipped")}, RunIncomplete},
+		{"ci passed beside a failed job no setting names", []RunJob{job("ci", "success"), job("report", "failure")}, RunIncomplete},
 		{"ci skipped beside a passed job", []RunJob{job("ci", "skipped"), job("report", "success")}, RunIncomplete},
 		{"ci beside a running job", []RunJob{job("ci", "success"), {Name: "report", HeadSHA: "sha", Status: "in_progress"}}, RunIncomplete},
 		{"two ci jobs", []RunJob{job("ci", "success"), job("ci", "success")}, RunIncomplete},
-		{"ci beside the verdict job reads the verdict job", []RunJob{job("ci", "success"), job(contracts.CIOKJob, "failure")}, RunRed},
+		{"ci beside the verdict job is a layout the reader does not know", []RunJob{job("ci", "success"), job(contracts.CIOKJob, "failure")}, RunIncomplete},
 		{"legacy verdict cannot be replaced by ci", []RunJob{job(contracts.CIOKJob, "skipped"), job("ci", "success")}, RunIncomplete},
 		{"failed private names", []RunJob{job(contracts.CIOKJob, "success"), job("private-names", "failure")}, RunGreen},
 		{"failed ci-ok", []RunJob{job(contracts.CIOKJob, "failure"), job("private-names", "success")}, RunRed},
@@ -210,6 +218,101 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 }
 
 var judgeNames = StagingConfig{VerdictJob: "ci-ok", SingleJob: "ci", ExemptJob: "private-names"}
+
+// One rule reads the job layout of a staging run: the single job, the publisher beside it, and the
+// package jobs where every one of them is skipped at the single job's head. The exempt job runs in
+// the split workflow, so a run that lists it is a layout this rule does not read.
+func TestStagingCIIndexAndVerdictWithPackageJobs(t *testing.T) {
+	t.Parallel()
+	names := judgeNames
+	names.ReportJob = "report / report"
+	names.PackageJobs = []string{"prepare-packages", "package-part"}
+	ci := RunJob{Name: "ci", HeadSHA: "sha", Status: "completed", Conclusion: "success", Steps: 4}
+	prepare := RunJob{Name: "prepare-packages", HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}
+	part := RunJob{Name: "package-part", HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}
+	rollup := RunJob{Name: "ci-ok", HeadSHA: "sha", Status: "completed", Conclusion: "success"}
+	report := RunJob{Name: "report / report", HeadSHA: "sha", Status: "completed", Conclusion: "success"}
+	other := RunJob{Name: "lint", HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}
+	for _, test := range []struct {
+		name string
+		jobs []RunJob
+		want int
+	}{
+		{"sole ci", []RunJob{ci}, 0},
+		{"ci first", []RunJob{ci, prepare, part}, 0},
+		{"ci middle", []RunJob{part, ci, prepare}, 1},
+		{"ci last", []RunJob{prepare, part, ci}, 2},
+		{"ci beside the publisher", []RunJob{ci, report}, 0},
+		{"ci beside the publisher and both package jobs", []RunJob{report, ci, prepare, part}, 1},
+		{"no jobs", nil, -1},
+		{"no ci", []RunJob{prepare, part}, -1},
+		{"missing prepare", []RunJob{ci, part}, -1},
+		{"missing part", []RunJob{ci, prepare}, -1},
+		{"duplicate prepare", []RunJob{ci, prepare, prepare}, -1},
+		{"duplicate part", []RunJob{ci, part, part}, -1},
+		{"duplicate ci", []RunJob{ci, ci, part}, -1},
+		{"unknown skipped job", []RunJob{ci, other, part}, -1},
+		{"extra skipped job", []RunJob{ci, prepare, part, other}, -1},
+		{"mixed verdicts", []RunJob{ci, rollup}, -1},
+		{"rollup in place of ci", []RunJob{rollup, prepare, part}, -1},
+		{"extra rollup", []RunJob{ci, prepare, part, rollup}, -1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := names.StagingCIIndex(test.jobs); got != test.want {
+				t.Fatalf("StagingCIIndex = %d, want %d", got, test.want)
+			}
+			want := RunGreen
+			if test.want < 0 {
+				want = RunIncomplete
+			}
+			if got := names.JudgeRun(test.jobs, "sha"); got != want {
+				t.Fatalf("JudgeRun = %s, want %s", got, want)
+			}
+		})
+	}
+	for _, change := range []struct {
+		name string
+		edit func(*RunJob)
+	}{
+		{"unfinished", func(job *RunJob) { job.Status = "in_progress" }},
+		{"passed", func(job *RunJob) { job.Conclusion = "success" }},
+		{"neutral", func(job *RunJob) { job.Conclusion = "neutral" }},
+		{"failed", func(job *RunJob) { job.Conclusion = "failure" }},
+		{"no conclusion", func(job *RunJob) { job.Conclusion = "" }},
+		{"has steps", func(job *RunJob) { job.Steps = 1 }},
+		{"different head", func(job *RunJob) { job.HeadSHA = "other" }},
+		{"missing head", func(job *RunJob) { job.HeadSHA = "" }},
+	} {
+		for _, index := range []int{0, 2} {
+			jobs := []RunJob{prepare, ci, part}
+			t.Run(jobs[index].Name+"/"+change.name, func(t *testing.T) {
+				change.edit(&jobs[index])
+				if names.StagingCIIndex(jobs) != -1 || names.JudgeRun(jobs, "sha") != RunIncomplete {
+					t.Fatalf("accepted malformed placeholder: %+v", jobs[index])
+				}
+			})
+		}
+	}
+	jobs := []RunJob{prepare, ci, part}
+	for index := range jobs {
+		jobs[index].HeadSHA = ""
+	}
+	if names.StagingCIIndex(jobs) != -1 {
+		t.Fatal("accepted three jobs without a head")
+	}
+	jobs = []RunJob{prepare, ci, part}
+	if names.JudgeRun(jobs, "other") != RunIncomplete {
+		t.Fatal("accepted ci from a different staging head")
+	}
+	jobs[1].Conclusion = "failure"
+	if names.JudgeRun(jobs, "sha") != RunRed {
+		t.Fatal("lost the ci failure")
+	}
+	jobs[1].Conclusion, jobs[1].Steps = "skipped", 0
+	if names.JudgeRun(jobs, "sha") != RunIncomplete {
+		t.Fatal("accepted a skipped ci with skipped package jobs")
+	}
+}
 
 // The broad reading of a failed report job belongs to the staging transition, which knows it reads
 // a staging run. JudgeRun keeps its contract for every caller: a report job that did not pass

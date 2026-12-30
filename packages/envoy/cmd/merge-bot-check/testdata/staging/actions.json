@@ -4,6 +4,7 @@
   "singleJob": "ci",
   "exemptJob": "private-names",
   "reportJob": "report",
+  "packageJobs": ["prepare-packages", "package-part"],
   "failedTargetsStep": "Judge this leg",
   "buildStep": "Build and test",
   "setupSteps": ["Set up job", "Initialize containers", "Run actions/checkout"],

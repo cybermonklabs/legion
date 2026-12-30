@@ -36,7 +36,9 @@ The ruleset has no merge_queue rule, a strict_required_status_checks_policy of f
 The bypass list passes only with exactly one entry, RepositoryRole 5 (actor_type RepositoryRole, actor_id 5) in bypass_mode always. A second entry, a different actor type, ID or mode fails. An unread or empty list is UNKNOWN.
 Every rule GitHub applies to the branch must come from the selected ruleset. The rules and all their parameters must match that ruleset. A rule from any other ruleset fails, as do merge_queue and workflows rules.
 Classic branch protection must require no status check. A 404 "Branch not protected" states that there is no protection unless it also contains enabled: true or a check object, which is UNKNOWN. An HTTP 200 protection object with enabled: false disables any checks still listed there. An HTTP 200 with active or unspecified protection must record required_status_checks explicitly. A null value records that it has no classic checks. An active check object must contain both contexts and checks and enumerate a check name. An unreadable protection response does not hide the results of the other checks.
-The pull-request workflow must trigger on pull_request. Under cutover, cutover-rollback and cutover-rollback-unwritten it also triggers on pushes to automation/merge-bot/**, with automation/merge-bot/** among the push trigger's branches and no other filter beside branches. The merge bot judges the run of each group it pushes there, so a push trigger whose branches do not name that pattern fails, and so does an exclusion in the list that takes those pushes back, read in the order GitHub reads the patterns against several staging refs, two stagings with a first push and a later one of each, where * matches no /, ** matches any characters, and ? and + repeat the character before them, so an exclusion that takes only some of those pushes back fails, and so does a tag filter or a path filter. Another branch beside it, such as main, passes. Under trigger-removed any push trigger fails. The workflow holds ci and the job --report-job names, and no other job, since GitHub lists a job its condition skips too and a staging push's run must list ci alone or beside that one job. A job is read under the name GitHub lists, its name where it has one and its key where it has none, and a strategy on the job --report-job names fails, since GitHub lists one job for each entry of a matrix. --report-job may not name ci. A job beside ci that takes the check name ci fails, since its run would list ci twice. ci waits for no job and runs on every staging push and every pull request that is ready for review, at each of its heads. Under the name ci, or with no name, it has no if, and its pull_request types include opened, synchronize and reopened (GitHub's default when types is left out). To skip a draft, the job must use the name ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}, which GitHub evaluates only when the job runs, with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft, and types that also include ready_for_review, since a draft marked ready with no new commit starts only a ready_for_review run. Any other if fails. GitHub reports a skipped job as a passing check, so the draft if under the name ci fails, and so does the draft name with any other if. A pull_request filter applies to the whole workflow, and ci must run for every pull request into the selected branch, so any branches, branches-ignore, paths or paths-ignore filter fails. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
+The pull-request workflow must trigger on pull_request. Under cutover, cutover-rollback and cutover-rollback-unwritten it also triggers on pushes to automation/merge-bot/**, with automation/merge-bot/** among the push trigger's branches and no other filter beside branches. The merge bot judges the run of each group it pushes there, so a push trigger whose branches do not name that pattern fails, and so does an exclusion in the list that takes those pushes back, read in the order GitHub reads the patterns against several staging refs, two stagings with a first push and a later one of each, where * matches no /, ** matches any characters, and ? and + repeat the character before them, so an exclusion that takes only some of those pushes back fails, and so does a tag filter or a path filter. Another branch beside it, such as main, passes. Under trigger-removed any push trigger fails. The workflow holds ci, the job --report-job names, and the jobs --package-jobs names where it holds every one of them, and no other job, since GitHub lists a job its condition skips too and a staging push's run must list ci alone, beside that one job, or with every package job skipped at ci's head. A job is read under the name GitHub lists, its name where it has one and its key where it has none, and a strategy on the job --report-job names fails, since GitHub lists one job for each entry of a matrix. --report-job may not name ci. A job beside ci that takes the check name ci fails, since its run would list ci twice. ci waits for no job and runs on every staging push and every pull request that is ready for review, at each of its heads. Under the name ci, or with no name, it has no if, and its pull_request types include opened, synchronize and reopened (GitHub's default when types is left out). To skip a draft, the job must use the name ${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}, which GitHub evaluates only when the job runs, with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft, and types that also include ready_for_review, since a draft marked ready with no new commit starts only a ready_for_review run. Any other if fails. GitHub reports a skipped job as a passing check, so the draft if under the name ci fails, and so does the draft name with any other if.
+The other layout the check reads has ci and the two jobs --package-jobs names, each with a runner and steps, which split a pull request's test selection across runners. None of the three may set continue-on-error. Neither package job may set a name, and only the second may set a strategy. The first has no needs and uses if: `+ciPrepareCondition+`. The second has needs on the first, part as its only matrix dimension, read from the first job's parts output, and runs on a pull request where that output is not empty. ci uses the draft name, needs on both package jobs, and a condition that lets it run where they fail, skip or are cancelled. A staging push skips both package jobs, so its run lists them with no step beside ci.
+A pull_request filter applies to the whole workflow, and ci must run for every pull request into the selected branch, so any branches, branches-ignore, paths or paths-ignore filter fails. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
 The checker resolves YAML aliases. The saved workflow must match the selected repository, branch and path, and its text must match its Git blob hash.
 Each saved branch response records the repository and branch from its GitHub request. A repository-owned ruleset observation must corroborate the exact repository. Organization sources corroborate the owner alone. Enterprise sources cannot corroborate the repository. A check whose required evidence is absent or empty returns UNKNOWN and names the unread evidence. Replay refuses ambiguous keys, unknown fields in the recording envelope, target, branch response scopes or workflow descriptor, and conflicting target flags. GitHub responses may contain additional fields. Use --record to capture complete evidence for the current GitHub state.`,
 		collectRequiredSet, func(run *requiredSetRun, _ options) result {
@@ -51,6 +53,15 @@ Each saved branch response records the repository and branch from its GitHub req
 		fs.StringVar(&o.requiredSet.Branch, "branch", "", "branch to audit (defaults to the GitHub repository's default branch for a live read)")
 		fs.StringVar(&o.requiredSet.Workflow, "workflow", "", "a .yml or .yaml file directly under .github/workflows/")
 		fs.StringVar(&o.requiredSet.ReportJob, "report-job", "", "exact name of the one job the pull-request workflow may hold beside ci, from the bot's staging settings")
+		fs.Func("package-jobs", "comma-separated exact names of the two jobs that split the pull-request workflow's test selection, from the bot's staging settings", func(value string) error {
+			o.requiredSet.PackageJobs = nil
+			for _, name := range strings.Split(value, ",") {
+				if name = strings.TrimSpace(name); name != "" {
+					o.requiredSet.PackageJobs = append(o.requiredSet.PackageJobs, name)
+				}
+			}
+			return nil
+		})
 		fs.Int64Var(&o.requiredSet.CIAppID, "ci-app-id", 0, "GitHub App ID that writes the ci check")
 		fs.Int64Var(&o.requiredSet.MergeBotAppID, "merge-bot-app-id", 0, "GitHub App ID that writes the merge-bot check")
 	}
@@ -84,12 +95,13 @@ Each saved branch response records the repository and branch from its GitHub req
 }
 
 type requiredSetTarget struct {
-	RulesetID     int64  `json:"ruleset_id"`
-	Branch        string `json:"branch"`
-	Workflow      string `json:"workflow"`
-	ReportJob     string `json:"report_job,omitempty"`
-	CIAppID       int64  `json:"ci_app_id"`
-	MergeBotAppID int64  `json:"merge_bot_app_id"`
+	RulesetID     int64    `json:"ruleset_id"`
+	Branch        string   `json:"branch"`
+	Workflow      string   `json:"workflow"`
+	ReportJob     string   `json:"report_job,omitempty"`
+	PackageJobs   []string `json:"package_jobs,omitempty"`
+	CIAppID       int64    `json:"ci_app_id"`
+	MergeBotAppID int64    `json:"merge_bot_app_id"`
 }
 
 func (target requiredSetTarget) checkInputs() error {
@@ -101,6 +113,10 @@ func (target requiredSetTarget) checkInputs() error {
 		return errors.New("--workflow must name a .yml or .yaml file directly under .github/workflows/")
 	case target.ReportJob == contracts.CIJob:
 		return fmt.Errorf("--report-job cannot name the job %s", contracts.CIJob)
+	case len(target.PackageJobs) != 0 && len(target.PackageJobs) != 2:
+		return errors.New("--package-jobs must name the two jobs that split the test selection, or none")
+	case slices.Contains(target.PackageJobs, contracts.CIJob) || slices.Contains(target.PackageJobs, target.ReportJob):
+		return fmt.Errorf("--package-jobs cannot name %s or the report job", contracts.CIJob)
 	case target.CIAppID <= 0:
 		return errors.New("--ci-app-id must be a positive GitHub App ID")
 	case target.MergeBotAppID <= 0:

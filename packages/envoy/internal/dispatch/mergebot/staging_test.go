@@ -29,6 +29,7 @@ const stagingRepo = "acme/widgets"
 
 var stagingNames = mergebot.StagingConfig{
 	Workflow: "ci.yaml", VerdictJob: "ci-ok", SingleJob: "ci", ExemptJob: "private-names",
+	PackageJobs:       []string{"prepare-packages", "package-part"},
 	FailedTargetsStep: "Judge this leg", BuildStep: "Build and test",
 	SetupSteps: []string{
 		"Set up job",
@@ -78,6 +79,22 @@ var stagingNames = mergebot.StagingConfig{
 		"Warn that this leg's evidence was not kept",
 	},
 	SingleSetupSteps: []string{"Set up job", "Complete job", "Run actions/checkout", "Run ./.github/actions/setup-bazel", "Run actions/upload-artifact"},
+}
+
+// The setup steps are a setting, so the guard is on the list the deployment gives the bot: these
+// identities of the graph checks must stay in it, or a failure in one of them reads as failed test
+// work and splits the group.
+func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"Download this run's selection", "Pull the test container images",
+		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
+		"Set up Bazel", "Generate en_US.UTF-8 where the runner lacks it",
+	} {
+		if !stagingNames.IsSetupStep(name, false) {
+			t.Errorf("setup identity %q is not in the settings' setup steps", name)
+		}
+	}
 }
 
 func greenStagingJobs() []mergebot.RunJob {

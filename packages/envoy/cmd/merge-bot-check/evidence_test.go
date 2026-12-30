@@ -532,13 +532,11 @@ func TestGoalReadsTheSingleJobBesideOtherJobs(t *testing.T) {
 		{name: "a failed test beside a passed job", jobs: listing(report("success"), failedCI), target: true},
 		{name: "a failed test beside a skipped job", jobs: listing(failedCI, report("skipped")), target: true},
 		{name: "a passed single job beside a failed report job", jobs: listing(passedCI, report("failure")), clean: true},
-		{name: "a passed single job beside the failed exempt job", jobs: listing(passedCI, exemptFailed)},
 		{name: "a passed single job beside a cancelled report job", jobs: listing(passedCI, report("failure")), ended: "cancelled", clean: true},
 		{name: "a passed single job beside a cancelled report job in a failed run", jobs: listing(passedCI, report("cancelled")), clean: true},
 		{name: "a passed single job beside a timed-out report job in a failed run", jobs: listing(passedCI, report("timed_out")), clean: true},
 		{name: "a passed single job beside a timed-out report job", jobs: listing(passedCI, report("failure")), ended: "timed_out", clean: true},
 		{name: "a passed single job beside a passed job", jobs: listing(passedCI, report("failure")), ended: "success", clean: true},
-		{name: "a passed single job beside the failed exempt job in a passed run", jobs: listing(passedCI, exemptFailed), run: "success", clean: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := oneJobFailedTestServerListing(t, tc.jobs)
@@ -576,6 +574,21 @@ func TestGoalReadsTheSingleJobBesideOtherJobs(t *testing.T) {
 				t.Fatalf("failures = %q, unknown = %q, summary = %q; want a landing despite the failed run, naming %s: %t", out.failures, out.unknown, out.summary, label, tc.target)
 			}
 		})
+	}
+}
+
+// The exempt job runs in the split workflow, not beside the single job: a staging run that lists
+// it has a layout no reader of this check knows, so the evidence is unread rather than judged.
+func TestGoalLeavesTheExemptJobBesideTheSingleJobUnread(t *testing.T) {
+	t.Parallel()
+	const passedCI = `{"id":157289092452,"name":"ci","status":"completed","conclusion":"success","steps":[{"name":"Build and test","number":6,"status":"completed","conclusion":"success"}]}`
+	const exemptFailed = `{"id":157289092453,"name":"private-names","status":"completed","conclusion":"failure","steps":[]}`
+	server := oneJobFailedTestServerListing(t, fmt.Sprintf(`{"total_count":2,"jobs":[%s,%s]}`, passedCI, exemptFailed))
+	defer server.Close()
+	c := &apiClient{http: server.Client(), github: server.URL}
+	_, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, *fixtureActions(t), "", "")
+	if err == nil || !strings.Contains(err.Error(), `does not list the configured job "ci" exactly once`) {
+		t.Fatalf("evidence error = %v; want the run's layout refused", err)
 	}
 }
 

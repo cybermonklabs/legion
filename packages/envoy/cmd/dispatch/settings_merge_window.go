@@ -17,6 +17,7 @@ const (
 	stagingSingle            = "ENVOY_MERGE_BOT_STAGING_SINGLE_JOB"
 	stagingExempt            = "ENVOY_MERGE_BOT_STAGING_EXEMPT_JOB"
 	stagingReport            = "ENVOY_MERGE_BOT_STAGING_REPORT_JOB"
+	stagingPackageJobs       = "ENVOY_MERGE_BOT_STAGING_PACKAGE_JOBS"
 	stagingFailedTargetsStep = "ENVOY_MERGE_BOT_STAGING_FAILED_TARGETS_STEP"
 	stagingBuildStep         = "ENVOY_MERGE_BOT_STAGING_BUILD_STEP"
 	stagingSetupSteps        = "ENVOY_MERGE_BOT_STAGING_SETUP_STEPS"
@@ -125,6 +126,7 @@ func readMergeBotActions(env settingValues, modes mergebot.Modes, problems *sett
 		Workflow:   workflow(stagingWorkflow),
 		VerdictJob: text(stagingVerdict, false), SingleJob: text(stagingSingle, false), ExemptJob: text(stagingExempt, false),
 		ReportJob:         text(stagingReport, false),
+		PackageJobs:       stepList(stagingPackageJobs),
 		FailedTargetsStep: text(stagingFailedTargetsStep, false), BuildStep: text(stagingBuildStep, false),
 		SetupSteps: stepList(stagingSetupSteps), SingleSetupSteps: stepList(stagingSingleSetupSteps),
 	}
@@ -142,6 +144,14 @@ func readMergeBotActions(env settingValues, modes mergebot.Modes, problems *sett
 	// both settings would land a run the exempt job failed.
 	if staging.ReportJob != "" && staging.ReportJob == staging.ExemptJob {
 		problems.invalid(stagingReport, fmt.Errorf("%s cannot name the job %s names", stagingReport, stagingExempt))
+	}
+	// A package job that names a job the bot reads another way would be read twice, and a staging
+	// run that lists it would read as a run of a layout it is not.
+	for _, name := range staging.PackageJobs {
+		if name == staging.VerdictJob || name == staging.SingleJob || name == staging.ExemptJob || name == staging.ReportJob {
+			problems.invalid(stagingPackageJobs, fmt.Errorf("%s cannot name a job the other settings name", stagingPackageJobs))
+			break
+		}
 	}
 	own := mergebot.OwnCIConfig{Workflow: workflow(ownCIWorkflow), Job: text(ownCIJob, enabled), BuildStep: text(ownCIBuildStep, enabled)}
 	return staging, own

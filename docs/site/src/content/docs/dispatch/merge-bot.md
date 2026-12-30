@@ -374,7 +374,9 @@ The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker 
 public API routes.
 
 Legion's `.github/workflows/ci.yaml` runs its job `ci` on pull requests and on the bot's
-pushes to `automation/merge-bot/**`. On a staging push, `ci` builds the targets the group affects
+pushes to `automation/merge-bot/**`. On a pull request, `prepare-packages` can divide the tests
+among `package-part` jobs. On a staging push, every package job is skipped. Only `ci` builds the
+targets the group affects
 against the `main` commit the group is built on and runs their small tests.
 `.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`: its `select` job
 selects the affected targets, and one `main-cache` job builds and tests each part of them.
@@ -383,7 +385,8 @@ selects the affected targets, and one `main-cache` job builds and tests each par
 The staging reader uses `ENVOY_MERGE_BOT_STAGING_WORKFLOW` to find the push run at the intended branch and staged commit.
 It chooses the lowest matching run ID and reads attempt 1.
 Set `ENVOY_MERGE_BOT_STAGING_VERDICT_JOB` to the exact verdict job of a split run, or `ENVOY_MERGE_BOT_STAGING_SINGLE_JOB` to the exact name of the single job.
-A run that lists the single job exactly once and no verdict job is a one-job run. When the two settings name the same job, only a run that lists that job alone is a one-job run. Other jobs can run beside the single job, such as a job that only sends a report: the bot reads the single job's work and setup failures and the run's `bazel-bep` artifact as it does when the job runs alone. A failed or cancelled job beside it that is not exempt makes the run red, and a failure of that job leaves the run's evidence missing, so the run names no member.
+A run that lists the single job exactly once and no verdict job is a one-job run. When the two settings name the same job, only a run that lists that job alone is a one-job run. Other jobs can run beside the single job only where a setting names them: `ENVOY_MERGE_BOT_STAGING_REPORT_JOB` for the job that publishes the run's results, `ENVOY_MERGE_BOT_STAGING_EXEMPT_JOB` for the job whose failure the bot ignores, and `ENVOY_MERGE_BOT_STAGING_PACKAGE_JOBS` for the jobs that split a pull request's test selection, which a staging push skips.
+A run lists every package job, each completed, skipped, with no steps and at the single job's head, or it lists none; one that ran is a layout the reader does not know, and the run stays incomplete.
 A completed failed run is red even when it published no verdict job.
 With no matching run after **10 database-time minutes** from the send, the reader takes the `start` restart below.
 `ENVOY_MERGE_BOT_OWN_CI_WORKFLOW`, `ENVOY_MERGE_BOT_OWN_CI_JOB` and `ENVOY_MERGE_BOT_OWN_CI_BUILD_STEP` select the separate pull request CI evidence, including in print mode.
@@ -1106,9 +1109,14 @@ retains the collected evidence, including an unsuccessful check.
   from classic branch protection. It verifies the selected workflow by its Git blob hash. The
   workflow must trigger on pull requests and, under every profile but `trigger-removed`, on
   pushes to `automation/merge-bot/**` alone, and
-  it must have a job `ci`. Other jobs may run beside `ci`: the bot reads `ci` among a staging
-  run's jobs and counts a failure of another job as missing evidence. A job beside `ci` that takes
-  the check name `ci` fails, since its run would list `ci` twice. The current workflow runs `ci` on every staging push and on pull requests that are
+  it must have a job `ci`. A job runs beside `ci` only where a setting names it: the report job
+  the check takes in `--report-job`, and the two package jobs it takes in `--package-jobs`, which
+  the workflow holds together or not at all. The bot reads `ci` among a staging run's jobs and
+  counts a failure of another job as missing evidence. A job beside `ci` that takes the check name
+  `ci` fails, since its run would list `ci` twice. GitHub lists skipped jobs. On a staging push,
+  every package job must be complete, skipped, without steps and on the same commit as `ci`. A
+  successful run with the package jobs needs complete build and test records.
+  The current workflow runs `ci` on every staging push and on pull requests that are
   not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
   job's name expression only when the job runs. The check refuses a `ci` job that could pass a
   skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a

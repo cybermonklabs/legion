@@ -20,24 +20,28 @@ import (
 )
 
 const (
-	ciBuildStep     = "Build and test"
-	ciInventoryStep = "Check test inventory against the comparison base"
-	ciSelectionStep = "Select affected targets with bazel-diff"
-	ciOOMStep       = "Check for runner out-of-memory kills"
+	ciBuildStep      = "Build and test"
+	ciInventoryStep  = "Check test inventory against the comparison base"
+	ciSelectionStep  = "Select affected targets with bazel-diff"
+	ciOOMStep        = "Check for runner out-of-memory kills"
+	ciSelectionStart = "success() || (!cancelled() && github.event_name == 'push' &&"
+	ciSelectionEnd   = "github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')"
 )
 
 func TestCurrentSingleJobInventory(t *testing.T) {
 	t.Parallel()
 	text := readRepositoryCIWorkflow(t)
 	const (
-		waitLine      = "      - wait: free-disk\n"
-		oomLine       = "      - name: " + ciOOMStep + "\n"
-		freeDiskLine  = "      - name: Free disk space\n"
-		buildLine     = "      - name: " + ciBuildStep + "\n"
-		inventoryLine = "      - name: " + ciInventoryStep + "\n"
-		selectionLine = "      - name: " + ciSelectionStep + "\n"
-		ignoresError  = "        continue-on-error: true\n"
-		skipLine      = "        if: false\n"
+		waitLine       = "      - wait: free-disk\n"
+		oomLine        = "      - name: " + ciOOMStep + "\n"
+		freeDiskLine   = "      - name: Free disk space\n"
+		buildLine      = "      - name: " + ciBuildStep + "\n"
+		inventoryLine  = "      - name: " + ciInventoryStep + "\n"
+		selectionLine  = "      - name: " + ciSelectionStep + "\n"
+		selectionIf    = "        if: >-\n          " + ciSelectionStart + "\n          " + ciSelectionEnd + "\n"
+		selectionError = `step "Select affected targets with bazel-diff" must run on success or after a failed main inventory check`
+		ignoresError   = "        continue-on-error: true\n"
+		skipLine       = "        if: false\n"
 	)
 	for _, tc := range []struct {
 		name, old, replacement string
@@ -51,7 +55,9 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		{"inventory_continues_on_error", inventoryLine, inventoryLine + ignoresError, []string{`step "Check test inventory against the comparison base" continues on error`}},
 		{"inventory_skips_successful_runs", inventoryLine, inventoryLine + skipLine, []string{`step "Check test inventory against the comparison base" must use the default success condition`}},
 		{"selection_continues_on_error", selectionLine, selectionLine + ignoresError, []string{`step "Select affected targets with bazel-diff" continues on error`}},
-		{"selection_skips_successful_runs", selectionLine, selectionLine + skipLine, []string{`step "Select affected targets with bazel-diff" must use the default success condition`}},
+		{"selection_skips_successful_runs", selectionIf, skipLine, []string{selectionError}},
+		{"selection_recovers_on_another_branch", selectionIf, strings.Replace(selectionIf, "refs/heads/main", "refs/heads/other", 1), []string{selectionError}},
+		{"selection_stops_after_inventory_failure", selectionIf, "", []string{selectionError}},
 		{"renamed_build_step", buildLine, "      - name: Replacement build\n", []string{`ci has no step "Build and test"`}},
 		{"added_executable_step", freeDiskLine, "      - name: Check something new\n        run: 'true'\n" + freeDiskLine, nil},
 	} {
@@ -122,7 +128,13 @@ func checkCurrentSingleJobInventory(t *testing.T, text string) result {
 					out.fail("step %q continues on error", name)
 					return
 				}
-				if name != ciOOMStep && !usesDefaultSuccessCondition(step.Field("if")) {
+				condition := step.Field("if")
+				if name == ciSelectionStep {
+					if condition.Missing() || !condition.IsText() || condition.Text() != ciSelectionStart+" "+ciSelectionEnd {
+						out.fail("step %q must run on success or after a failed main inventory check", name)
+						return
+					}
+				} else if name != ciOOMStep && !usesDefaultSuccessCondition(condition) {
 					out.fail("step %q must use the default success condition", name)
 					return
 				}
@@ -309,10 +321,10 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"trigger-removed-with-the-report-job", removed, withCI(untriggerd + "  report: {runs-on: ubuntu-24.04}\n"), nil, 0, ""},
 		{"cutover-rollback-with-the-report-job", rollback, withCI(triggered + "  report: {runs-on: ubuntu-24.04}\n"), nil, 0, ""},
 		{"cutover-rollback-unwritten-with-the-report-job", unwritten, withCI(triggered + "  report: {runs-on: ubuntu-24.04}\n"), nil, 0, ""},
-		{"cutover-with-another-job", cutover, withCI(triggered + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and no other job`},
-		{"trigger-removed-with-another-job", removed, withCI(untriggerd + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and no other job`},
-		{"cutover-rollback-with-another-job", rollback, withCI(triggered + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and no other job`},
-		{"cutover-rollback-unwritten-with-another-job", unwritten, withCI(triggered + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and no other job`},
+		{"cutover-with-another-job", cutover, withCI(triggered + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and may list prepare-packages and package-part together, and no other job`},
+		{"trigger-removed-with-another-job", removed, withCI(untriggerd + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and may list prepare-packages and package-part together, and no other job`},
+		{"cutover-rollback-with-another-job", rollback, withCI(triggered + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and may list prepare-packages and package-part together, and no other job`},
+		{"cutover-rollback-unwritten-with-another-job", unwritten, withCI(triggered + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and may list prepare-packages and package-part together, and no other job`},
 
 		{"cutover-with-the-trigger-absent", cutover, withCI(untriggerd), nil, 1, "has no push trigger for automation/merge-bot/**"},
 		{"trigger-removed-with-the-trigger-present", removed, withCI(triggered), nil, 1, "has a push trigger, but under the profile trigger-removed it has none"},

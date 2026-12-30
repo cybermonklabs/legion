@@ -161,7 +161,7 @@ func (c *apiClient) windowRuns(ctx context.Context, repo string, actions mergebo
 		if out[i].Jobs, out[i].JobsTotal, err = c.windowJobs(ctx, repo, run.ID); err != nil {
 			return nil, nil, err
 		}
-		if out[i].JobsTotal == nil || *out[i].JobsTotal != len(out[i].Jobs) || !mergebot.SingleJobRun(actions, out[i].Jobs, jobName) {
+		if out[i].JobsTotal == nil || *out[i].JobsTotal != len(out[i].Jobs) || stagingCIIndex(out[i].Jobs, actions) < 0 {
 			continue
 		}
 		artifacts, err := c.artifacts(ctx, repo, run.ID)
@@ -467,6 +467,7 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		out.fail("run %d is on branch %q, need %q", id, r.Run.HeadBranch, p.branch())
 	}
 	var ci *job
+	ciIndex := stagingCIIndex(r.Jobs, actions)
 	switch {
 	case len(r.Jobs) == 0:
 		out.unread("run %d enumerated no attempt-1 jobs", id)
@@ -474,7 +475,7 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		out.unread("run %d's attempt-1 jobs record no total_count, so the list may be partial", id)
 	case *r.JobsTotal != len(r.Jobs):
 		out.unread("run %d's attempt-1 jobs list %d of their total_count %d", id, len(r.Jobs), *r.JobsTotal)
-	case !mergebot.SingleJobRun(actions, r.Jobs, jobName):
+	case ciIndex < 0:
 		names := make([]string, len(r.Jobs))
 		for i, j := range r.Jobs {
 			names[i] = j.Name
@@ -482,11 +483,19 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		if actions.VerdictJob != "" && slices.Contains(names, actions.VerdictJob) && slices.Contains(names, actions.SingleJob) {
 			out.fail("run %d lists the jobs %v, and the verdict job %s makes it a run of the split workflow, not of the one job %s", id, names, actions.VerdictJob, actions.SingleJob)
 		} else {
-			out.fail("run %d lists the jobs %v, not one job named %s", id, names, actions.SingleJob)
+			found := len(out.failures)
+			if slices.Contains(names, actions.SingleJob) {
+				checkStagingRunJobs(out, id, r.Jobs, actions)
+			}
+			if len(out.failures) == found {
+				out.fail("run %d lists the jobs %v, not one job named %s alone, beside the configured jobs, or with every package job skipped on its head", id, names, actions.SingleJob)
+			}
 		}
 	default:
-		ci = &r.Jobs[slices.IndexFunc(r.Jobs, func(j job) bool { return j.Name == actions.SingleJob })]
-		checkStagingRunJobs(out, id, r.Jobs, actions)
+		ci = &r.Jobs[ciIndex]
+		if ci.HeadSHA != "" && ci.HeadSHA != r.Run.HeadSHA {
+			out.fail("run %d's %s job tests %s, not the run head %s", id, ci.Name, ci.HeadSHA, r.Run.HeadSHA)
+		}
 		steps := 0
 		for _, step := range ci.Steps {
 			if step.Name == buildStep {
@@ -515,21 +524,33 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 	if ci == nil {
 		return
 	}
-	if bep := r.BazelBEP; bep != nil && r.Run.HeadSHA != "" && bep.Identity == (cacheIdentity{RunID: id, HeadSHA: r.Run.HeadSHA}) {
-		if !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "build" }) {
-			out.unread("the %s artifact of run %d holds no build invocation, so the cache settings of the build before its test are unread", runner.BazelBEPArtifact, id)
-		}
-		if windowStepConclusion([]job{*ci}, buildStep) == cievidence.ConclusionSuccess && !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "test" }) {
-			out.unread("run %d's %q step succeeded, and its %s artifact holds no test invocation, so the cache settings of its bazel test are unread", id, buildStep, runner.BazelBEPArtifact)
+	if conclusion := cievidence.Conclusion(ci.Conclusion); ci.Status != "" && (ci.Status != "completed" || !conclusion.Ended()) {
+		out.unread("run %d's %s job is %s with conclusion %q, not completed with one, so its result is unread", id, ci.Name, cmp.Or(ci.Status, "unread"), ci.Conclusion)
+	}
+	build := windowStepConclusion(ci.Steps, buildStep)
+	// A run that split its selection across the package jobs uploads the build and the test of
+	// every part as one artifact, so the artifact of such a run carries both commands.
+	packageSuccess := stagingPackageJobsListed(r.Jobs, actions) && cievidence.Conclusion(ci.Conclusion) == cievidence.ConclusionSuccess
+	if bep := r.BazelBEP; bep != nil && !bep.EmptyPart && r.Run.HeadSHA != "" && bep.Identity == (cacheIdentity{RunID: id, HeadSHA: r.Run.HeadSHA}) {
+		if packageSuccess {
+			checkStagingBuildAndTest(out, id, *bep)
+		} else {
+			if !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "build" }) {
+				out.unread("the %s artifact of run %d holds no build invocation, so the cache settings of the build before its test are unread", runner.BazelBEPArtifact, id)
+			}
+			if build == cievidence.ConclusionSuccess && !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "test" }) {
+				out.unread("run %d's %q step succeeded, and its %s artifact holds no test invocation, so the cache settings of its bazel test are unread", id, buildStep, runner.BazelBEPArtifact)
+			}
 		}
 		checkNativeCache(fmt.Sprintf("%s of run %d", runner.BazelBEPArtifact, id), bep.Invocations, out)
 	} else {
-		build := windowStepConclusion([]job{*ci}, buildStep)
 		stepless := ci.Steps == nil
 		switch {
 		case evidence:
 			out.fail("run %d is the run staging %s ended on with verdict %s, and it has no %s artifact of that run and commit", id, s.ID, s.Verdict, runner.BazelBEPArtifact)
 		case !ended:
+		case packageSuccess:
+			out.fail("run %d's %s job succeeded, but the run has no %s artifact of that run and commit", id, ci.Name, runner.BazelBEPArtifact)
 		case stepless:
 			out.unread("run %d has no %s artifact, and its attempt-1 job record holds no steps, so its %q step and its loss are unread", id, runner.BazelBEPArtifact, buildStep)
 		case build == cievidence.ConclusionSuccess || build == cievidence.ConclusionFailure:
@@ -538,7 +559,7 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 				note = " (the journal records it lost)"
 			}
 			out.fail("run %d's %q step concluded %s, and the run has no %s artifact of that run and commit%s", id, buildStep, build, runner.BazelBEPArtifact, note)
-		case lost && !windowLossShown([]job{*ci}, buildStep):
+		case lost && !windowLossShown(*ci, buildStep):
 			out.fail("the journal records run %d lost and it has no %s artifact, but its attempt-1 record of job %s shows no failed step before %q, no cancellation and no lost runner", id, runner.BazelBEPArtifact, ci.Name, buildStep)
 		}
 	}
@@ -639,38 +660,31 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 	}
 }
 
-func windowStepConclusion(jobs []job, name string) cievidence.Conclusion {
-	for _, j := range jobs {
-		for _, step := range j.Steps {
-			if step.Name == name && step.Status == "completed" && step.Conclusion != nil {
-				return cievidence.Conclusion(*step.Conclusion)
-			}
+func windowStepConclusion(steps []runStep, name string) cievidence.Conclusion {
+	for _, step := range steps {
+		if step.Name == name && step.Status == "completed" && step.Conclusion != nil {
+			return cievidence.Conclusion(*step.Conclusion)
 		}
 	}
 	return ""
 }
 
-func windowLossShown(jobs []job, buildStep string) bool {
-	for _, j := range jobs {
-		conclusion := cievidence.Conclusion(j.Conclusion)
-		if conclusion == cievidence.ConclusionCancelled {
-			return true
-		}
-		build := slices.IndexFunc(j.Steps, func(step runStep) bool { return step.Name == buildStep })
-		failed := 0
-		for i, step := range j.Steps {
-			if step.Conclusion != nil && cievidence.Conclusion(*step.Conclusion).IsExactFailure() {
-				failed++
-				if i < build {
-					return true
-				}
+func windowLossShown(ci job, buildStep string) bool {
+	conclusion := cievidence.Conclusion(ci.Conclusion)
+	if conclusion == cievidence.ConclusionCancelled {
+		return true
+	}
+	build := slices.IndexFunc(ci.Steps, func(step runStep) bool { return step.Name == buildStep })
+	failed := 0
+	for index, step := range ci.Steps {
+		if step.Conclusion != nil && cievidence.Conclusion(*step.Conclusion).IsExactFailure() {
+			failed++
+			if index < build {
+				return true
 			}
 		}
-		if conclusion.IsExactFailure() && failed == 0 {
-			return true
-		}
 	}
-	return false
+	return conclusion.IsExactFailure() && failed == 0
 }
 
 func activeIn(s *stagingRead, w *stagingWindowRecord) bool {

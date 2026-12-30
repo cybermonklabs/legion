@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,11 +17,11 @@ import (
 )
 
 func stagingCommand() subcommand {
-	command := newSubcommand("staging", `Checks GitHub Actions evidence for a merge bot staging push of the configured workflow at its expected SHA.
+	command := newSubcommand("staging", `Checks GitHub Actions evidence for a merge bot staging push of the configured workflow at its expected SHA. This does not read the deployment's legion/full-suite status.
 The run and its configured verdict job must pass. The actor and triggering actor must be the bot user of App 5341240.
-A run lists the single job and, at most once, the job reportJob names, and no other job. The report job publishes the run's results and tests nothing of the group: a run that failed in that job alone lands the staging, as the bot judges it, and a staging recorded passed, or any verdict but lands, for such a run fails the check. A failure of any other job keeps the staging red.
+A run lists the single job; it may list, at most once, the job reportJob names, and it may list the two package jobs where it skipped both; and it lists no other job. The report job publishes the run's results and tests nothing of the group: a run that failed in that job alone lands the staging, as the bot judges it, and a staging recorded passed, or any verdict but lands, for such a run fails the check. A failure of any other job keeps the staging red.
 Each build, test or run invocation must name a remote cache and enable native cache writes. It must not disable cache reads or test result reuse.
-Evidence: GitHub's run, jobs and attempt number, and the canonical cache options for each Bazel invocation. For a one-job run, the check reads the complete invocation from root bep.json in bazel-bep. For a split run, it reads ordinary/bep.json or the empty-part marker in each leg's artifact.`,
+Evidence: GitHub's run, jobs and attempt number, and the canonical cache options for each Bazel invocation. When both package jobs skip and ci succeeds, bazel-bep must contain a complete build in build.json and a complete test in bep.json. For ci alone, the single-run check reads only bep.json. For ci-ok, it reads ordinary/bep.json or the empty-part marker in each leg's artifact.`,
 		collectStaging, checkStaging)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		actionsConfigFlag(fs, o)
@@ -93,10 +94,33 @@ const cacheArtifact = "bazel-bep-"
 
 func jobName(j job) string { return j.Name }
 
-// runVerdictJob names the job that gives the run's verdict: the configured single job of a one-job
-// run (mergebot.SingleJobRun), which other jobs can run beside, or else the configured verdict job.
+// stagingCIIndex reads the run's job layout with the one rule the bot reads it with
+// (mergebot.StagingConfig.StagingCIIndex): the single job, the publisher's report job and the
+// exempt job beside it, and the two package jobs where both are skipped at the single job's head.
+func stagingCIIndex(jobs []job, actions mergebot.StagingConfig) int {
+	runJobs := make([]mergebot.RunJob, len(jobs))
+	for index, entry := range jobs {
+		runJobs[index] = mergebot.RunJob{
+			Name: entry.Name, HeadSHA: entry.HeadSHA, Status: entry.Status,
+			Conclusion: entry.Conclusion, Steps: len(entry.Steps),
+		}
+	}
+	return actions.StagingCIIndex(runJobs)
+}
+
+// stagingPackageJobsListed reports whether the run lists the jobs that split the pull-request
+// workflow's test selection. In that layout the single job uploads the group's build and test
+// evidence as one artifact, where a run without them uploads one artifact for each leg.
+func stagingPackageJobsListed(jobs []job, actions mergebot.StagingConfig) bool {
+	return len(actions.PackageJobs) > 0 && slices.ContainsFunc(jobs, func(j job) bool {
+		return slices.Contains(actions.PackageJobs, j.Name)
+	})
+}
+
+// runVerdictJob names the job that gives the run's verdict: the configured single job of a run
+// whose layout the bot reads (stagingCIIndex), or else the configured verdict job.
 func runVerdictJob(jobs []job, actions mergebot.StagingConfig) (string, bool) {
-	if mergebot.SingleJobRun(actions, jobs, jobName) {
+	if stagingCIIndex(jobs, actions) >= 0 {
 		return actions.SingleJob, true
 	}
 	for _, j := range jobs {
@@ -155,9 +179,9 @@ func reportOnlyFailure(jobs []job, actions mergebot.StagingConfig) bool {
 	return report
 }
 
-// extraStagingJobs names the jobs of a one-job staging run that are neither the single job nor the
-// one configured report job. A staging run lists no such job. GitHub lists the report job even
-// where its condition skips it, and a run lists it at most once.
+// extraStagingJobs names the jobs of a staging run that the layout rule does not know: a job that
+// is neither the single job, nor the one configured report job, nor a package job the run skipped.
+// GitHub lists the report job even where its condition skips it, and a run lists it at most once.
 func extraStagingJobs(jobs []job, actions mergebot.StagingConfig) []string {
 	var extra []string
 	reports := 0
@@ -168,6 +192,9 @@ func extraStagingJobs(jobs []job, actions mergebot.StagingConfig) []string {
 			if reports++; reports > 1 {
 				extra = append(extra, j.Name)
 			}
+		case stagingCIIndex(jobs, actions) >= 0:
+			// The layout rule knows this job: it is a package job the run skipped at the single
+			// job's head, which runs no test of the group.
 		default:
 			extra = append(extra, j.Name)
 		}
@@ -175,18 +202,22 @@ func extraStagingJobs(jobs []job, actions mergebot.StagingConfig) []string {
 	return extra
 }
 
-// checkStagingRunJobs fails for every job of a one-job staging run beside the single job and the
-// configured report job.
+// checkStagingRunJobs fails for a staging run whose job layout the bot does not read: a job beside
+// the single job, the configured report job and the two skipped package jobs.
 func checkStagingRunJobs(out *result, id int64, jobs []job, actions mergebot.StagingConfig) {
+	if stagingCIIndex(jobs, actions) >= 0 {
+		return
+	}
 	extra := extraStagingJobs(jobs, actions)
 	if len(extra) == 0 {
 		return
 	}
 	if actions.ReportJob == "" {
-		out.fail("run %d lists the jobs %v beside %s; a staging run lists %s and no other job", id, extra, actions.SingleJob, actions.SingleJob)
+		out.fail("run %d lists the jobs %v beside %s; a staging run lists %s, and may list the two package jobs where it skipped both, and no other job",
+			id, extra, actions.SingleJob, actions.SingleJob)
 		return
 	}
-	out.fail("run %d lists the jobs %v beside %s; a staging run lists %s, and may list %s, and no other job",
+	out.fail("run %d lists the jobs %v beside %s; a staging run lists %s, and may list %s and the two package jobs where it skipped both, and no other job",
 		id, extra, actions.SingleJob, actions.SingleJob, actions.ReportJob)
 }
 
@@ -202,8 +233,8 @@ func wrongStagingJob(name, forbid string, actions mergebot.StagingConfig) bool {
 		(base == actions.VerdictJob || base == actions.ExemptJob)
 }
 
-func stagingCacheMatches(name string, singleJob bool) bool {
-	if singleJob {
+func stagingCacheMatches(name string, nativeCI bool) bool {
+	if nativeCI {
 		return name == runner.BazelBEPArtifact
 	}
 	return strings.HasPrefix(name, cacheArtifact)
@@ -266,15 +297,19 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 		return err
 	}
 	r.Caches = map[string]stagingCache{}
-	_, singleJob := runVerdictJob(r.Jobs, *o.actions)
+	_, nativeCI := runVerdictJob(r.Jobs, *o.actions)
+	readCache := c.cacheEvidence
+	if nativeCI && stagingPackageJobsListed(r.Jobs, *o.actions) {
+		readCache = c.windowBEP
+	}
 	for _, a := range artifacts {
-		if !stagingCacheMatches(a.Name, singleJob) {
+		if !stagingCacheMatches(a.Name, nativeCI) {
 			continue
 		}
 		if _, duplicate := r.Caches[a.Name]; duplicate {
 			return fmt.Errorf("run %d has multiple %s artifacts", o.run, a.Name)
 		}
-		evidence, err := c.cacheEvidence(ctx, o.repo, a)
+		evidence, err := readCache(ctx, o.repo, a)
 		if err != nil {
 			return err
 		}
@@ -286,6 +321,18 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 	}
 	r.LatestAttempt = latest.Attempt
 	return nil
+}
+
+func checkStagingBuildAndTest(out *result, run int64, evidence stagingCache) {
+	invocations := evidence.Invocations
+	switch {
+	case evidence.EmptyPart || len(invocations) == 0 || invocations[0].Command != "build":
+		out.unread("run %d's %s artifact holds no build invocation in %s", run, runner.BazelBEPArtifact, windowBuildFile)
+	case len(invocations) == 1 || invocations[1].Command != "test":
+		out.unread("run %d's %s artifact holds no test invocation in %s", run, runner.BazelBEPArtifact, runner.BazelBEPFile)
+	case len(invocations) != 2 || !invocations[0].BEPComplete || !invocations[1].BEPComplete:
+		out.unread("run %d's %s artifact has incomplete Bazel invocation evidence: expected exactly one complete build and one complete test", run, runner.BazelBEPArtifact)
+	}
 }
 
 func checkStaging(r *stagingRecord, o options) result {
@@ -344,6 +391,7 @@ func checkStaging(r *stagingRecord, o options) result {
 		out.fail("run head_sha %s differs from staging %s", r.Run.HeadSHA, expected)
 	}
 	present := make(map[string]job, len(r.Jobs))
+	var nativeJob string
 	for _, j := range r.Jobs {
 		if _, duplicate := present[j.Name]; duplicate {
 			out.unread("run has duplicate job %s", j.Name)
@@ -352,36 +400,51 @@ func checkStaging(r *stagingRecord, o options) result {
 		if wrongStagingJob(j.Name, forbid, *actions) {
 			out.fail("job %s is not a job of the merge bot's push run", j.Name)
 		}
+		if j.Name == actions.SingleJob || slices.Contains(actions.PackageJobs, j.Name) {
+			nativeJob = j.Name
+		}
 	}
-	verdict, singleJob := runVerdictJob(r.Jobs, *actions)
+	verdict, nativeCI := runVerdictJob(r.Jobs, *actions)
 	if verdict == "" {
-		if actions.VerdictJob == "" {
+		switch {
+		case actions.VerdictJob == "":
 			out.fail("run %d does not list the configured job %s exactly once", r.Run.ID, actions.SingleJob)
-		} else {
+		case nativeJob != "":
+			found := len(out.failures)
+			checkStagingRunJobs(&out, r.Run.ID, r.Jobs, *actions)
+			if len(out.failures) == found {
+				out.fail("run %d must list %s alone, beside the publisher's job, or with every package job skipped at its head", r.Run.ID, actions.SingleJob)
+			}
+		default:
 			out.fail("missing job %s", actions.VerdictJob)
 		}
 		return out
 	}
-	if singleJob {
+	if nativeCI {
 		checkStagingRunJobs(&out, r.Run.ID, r.Jobs, *actions)
 	}
 	j := present[verdict]
+	if j.HeadSHA != "" && r.Run.HeadSHA != "" && j.HeadSHA != r.Run.HeadSHA {
+		out.fail("job %s tests %s, not the run head %s", verdict, j.HeadSHA, r.Run.HeadSHA)
+	}
 	if j.Status != "completed" || j.Conclusion == "" {
 		out.unread("required job %s (%d) is not completed with a conclusion", j.Name, j.ID)
 	} else if cievidence.Conclusion(j.Conclusion).Class() != cievidence.ClassPass {
 		out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
+	} else if !nativeCI && nativeJob != "" {
+		out.fail("job %s cannot appear with %s", nativeJob, verdict)
 	}
 	artifactKind := cacheArtifact
-	if singleJob {
+	if nativeCI {
 		artifactKind = runner.BazelBEPArtifact
 	}
 	names := make([]string, 0, len(r.Caches))
 	for name := range r.Caches {
-		if stagingCacheMatches(name, singleJob) {
+		if stagingCacheMatches(name, nativeCI) {
 			names = append(names, name)
 		}
 	}
-	if singleJob && len(names) == 0 {
+	if nativeCI && len(names) == 0 {
 		out.unread("run %d uploaded no %s artifact, so its native cache use is unread", r.Run.ID, artifactKind)
 	} else if len(names) == 0 {
 		out.unread("run %d uploaded no %s<job>-<leg> artifact, so its native cache use is unread", r.Run.ID, cacheArtifact)
@@ -397,7 +460,9 @@ func checkStaging(r *stagingRecord, o options) result {
 		if identity.RunID != r.Run.ID || r.Run.HeadSHA == "" || identity.HeadSHA != r.Run.HeadSHA {
 			out.unread("artifact %s is not this run's: run %d head %q", name, identity.RunID, identity.HeadSHA)
 		}
-		if singleJob && (evidence.EmptyPart || len(evidence.Invocations) != 1 || !evidence.Invocations[0].BEPComplete) {
+		if nativeCI && stagingPackageJobsListed(r.Jobs, *actions) && cievidence.Conclusion(j.Conclusion) == cievidence.ConclusionSuccess {
+			checkStagingBuildAndTest(&out, r.Run.ID, evidence)
+		} else if nativeCI && len(r.Jobs) == 1 && (evidence.EmptyPart || len(evidence.Invocations) != 1 || !evidence.Invocations[0].BEPComplete) {
 			out.unread("artifact %s has incomplete Bazel invocation evidence", name)
 		}
 		if evidence.EmptyPart && len(evidence.Invocations) == 0 {
@@ -406,7 +471,7 @@ func checkStaging(r *stagingRecord, o options) result {
 		tested++
 		checkNativeCache(name, evidence.Invocations, &out)
 	}
-	if !singleJob && len(names) > 0 && tested == 0 {
+	if !nativeCI && len(names) > 0 && tested == 0 {
 		out.unread("run %d's %s artifacts are all empty legs, so its native cache use is unread", r.Run.ID, cacheArtifact)
 	}
 	return out

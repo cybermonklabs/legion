@@ -265,9 +265,9 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// A mention waits behind an earlier event of its owner that its recipient may take first, until
-// model.IntentMaxRetryAge at the latest. Each failed attempt to publish that earlier event logs
-// dispatch outbox: publish event at ERROR.
+// A mention waits behind an earlier event of its owner that its recipient may take first, until its
+// own bound at the latest (model.DeliveryIntent.RetryDeadline). Each failed attempt to publish that
+// earlier event logs dispatch outbox: publish event at ERROR.
 //
 // envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
 // readable documents made without a version guard. Dispatch accepts them until every deployed
@@ -738,8 +738,8 @@
 // with its reason. api/going_grant.go's goingTokenCaller takes its token row's lock clause as a
 // parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the grant,
 // and passes from its token case); it reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the row locks above
-// that do other work do.
+// projects, revocation and expiry, in a materialized with) under the role's default, as the row
+// locks above that do other work do.
 //
 // # Caller share of database time
 //

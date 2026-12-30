@@ -24,7 +24,7 @@ import (
 )
 
 func goalCommand() subcommand {
-	command := newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed sole work job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
+	command := newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed ci job that ran alone or with both package jobs skipped, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
 		collectGoal, checkGoal)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		actionsConfigFlag(fs, o)
@@ -542,6 +542,12 @@ func goalRunVerdict(e runEvidence, actions mergebot.StagingConfig) (string, bool
 	if len(e.Jobs) == 0 {
 		return "", false, fmt.Errorf("run %d enumerated no jobs", e.Run.ID)
 	}
+	listed := func(wanted string) bool {
+		return wanted != "" && slices.ContainsFunc(e.Jobs, func(j job) bool { return j.Name == wanted })
+	}
+	if actions.SingleJob != actions.VerdictJob && listed(actions.SingleJob) && listed(actions.VerdictJob) {
+		return "", false, fmt.Errorf("run %d lists both %s and %s, so which workflow ran is unread", e.Run.ID, actions.SingleJob, actions.VerdictJob)
+	}
 	name, single := runVerdictJob(e.Jobs, actions)
 	if name == "" {
 		return "", false, fmt.Errorf("run %d does not list the configured job %q exactly once, and has no %q verdict job", e.Run.ID, actions.SingleJob, actions.VerdictJob)
@@ -558,6 +564,19 @@ func goalRunVerdict(e runEvidence, actions mergebot.StagingConfig) (string, bool
 	}
 	if !single && len(e.Jobs) == 1 {
 		return "", false, fmt.Errorf("run %d has aggregate %q but no work jobs", e.Run.ID, name)
+	}
+	if single {
+		ci := singleJobOf(e.Jobs, name)
+		// Only the bot's own push skips the package jobs, and the run's head is what tells the
+		// skipped jobs apart from a pull request's, so that layout needs a staging push with a
+		// head this check can read. Whatever the layout, the single job tests the run's head.
+		if stagingPackageJobsListed(e.Jobs, actions) &&
+			(e.Run.Event != stagingEvent || !stagingRef.MatchString(e.Run.HeadBranch) || ci.HeadSHA == "") {
+			return "", false, fmt.Errorf("run %d job %s with skipped package jobs needs a staging push of %s with a known head", e.Run.ID, ci.Name, workflowPath(actions.Workflow))
+		}
+		if ci.HeadSHA != "" && ci.HeadSHA != e.Run.HeadSHA {
+			return "", false, fmt.Errorf("run %d job %s tests %s, not the run head %s", e.Run.ID, ci.Name, ci.HeadSHA, e.Run.HeadSHA)
+		}
 	}
 	return name, single, nil
 }
@@ -789,6 +808,11 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, action
 	}
 	e.FailedTargets = map[string]*mergebot.FailedTargetsFile{}
 	if single {
+		verdictJob := singleJobOf(e.Jobs, verdict)
+		ci := &verdictJob
+		if e.Run.ID != run || e.Run.Path != workflowPath(actions.Workflow) || e.Run.Status != "completed" || e.Run.Attempt != 1 {
+			return e, fmt.Errorf("evidence run %d job %s has no completed attempt 1 of %s", run, ci.Name, workflowPath(actions.Workflow))
+		}
 		failed, err := goalCIFailure(e, verdict, actions.BuildStep, actions)
 		if err != nil {
 			return e, fmt.Errorf("evidence run %d: %w", run, err)
@@ -796,9 +820,9 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, action
 		if failed {
 			file, err := c.goalBazelEvidence(ctx, repo, e.Run, runner.BazelBEPArtifact)
 			if err != nil {
-				return e, fmt.Errorf("evidence run %d job %s: %w", run, verdict, err)
+				return e, fmt.Errorf("evidence run %d job %s: %w", run, ci.Name, err)
 			}
-			e.FailedTargets[strconv.FormatInt(singleJobOf(e.Jobs, verdict).ID, 10)] = file
+			e.FailedTargets[strconv.FormatInt(ci.ID, 10)] = file
 			if e.Run.Event == "push" && stagingRef.MatchString(e.Run.HeadBranch) && !e.Run.CreatedAt.IsZero() {
 				e.MainCI, err = c.mainBazelContext(ctx, repo, mainCacheWorkflow, mainCacheJob, e.Run, file.Targets)
 				if err != nil {

@@ -62,6 +62,16 @@ func setSteps(r *windowRun, jobConclusion string, steps map[string]string) {
 	}
 }
 
+func addWindowPackageJobs(run *windowRun) {
+	run.Jobs = stagingPackageJobs(run.Jobs[0], run.Run.HeadSHA)
+	run.JobsTotal = new(len(run.Jobs))
+	if run.BazelBEP != nil {
+		for index := range run.BazelBEP.Invocations {
+			run.BazelBEP.Invocations[index].BEPComplete = true
+		}
+	}
+}
+
 func runStagingWindow(t *testing.T, w stagingWindowRecord) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(w)
@@ -88,6 +98,57 @@ func TestStagingWindowFromFile(t *testing.T) {
 		fault string
 	}{
 		{"window-pass", nil, 0, "3 pushes under automation/merge-bot/ in 2 stagings, 3 runs of .github/workflows/ci.yaml; verdicts: passed 1, splits 1"},
+		{"package-jobs-pass-retry-and-split", func(t *testing.T, window *stagingWindowRecord) {
+			for _, id := range []int64{9001, 9002, 9003} {
+				addWindowPackageJobs(windowRunOf(t, window, id))
+			}
+		}, 0, "verdicts: passed 1, splits 1"},
+		{"package-jobs-partial", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.JobsTotal = new(4)
+		}, 3, "attempt-1 jobs list 3 of their total_count 4"},
+		{"package-jobs-missing-artifact", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP = nil
+		}, 1, "no bazel-bep artifact of that run and commit"},
+		{"package-jobs-missing-test", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP.Invocations = entry.BazelBEP.Invocations[:1]
+		}, 3, "bazel-bep artifact holds no test invocation"},
+		{"package-jobs-missing-build", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP.Invocations = entry.BazelBEP.Invocations[1:]
+		}, 3, "bazel-bep artifact holds no build invocation"},
+		{"package-jobs-incomplete-build", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP.Invocations[0].BEPComplete = false
+		}, 3, "incomplete Bazel invocation evidence"},
+		{"package-jobs-success-before-retry-without-artifact", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9002)
+			addWindowPackageJobs(entry)
+			entry.Run.Conclusion, entry.Jobs[1].Conclusion = "success", "success"
+			entry.Jobs[1].Steps = nil
+		}, 1, "ci job succeeded, but the run has no bazel-bep artifact"},
+		{"package-jobs-failed-build-only", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9003)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP.Invocations = entry.BazelBEP.Invocations[:1]
+		}, 0, "PASS: staging"},
+		{"package-jobs-missing-ci-steps", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9002)
+			addWindowPackageJobs(entry)
+			entry.Jobs[1].Steps = nil
+		}, 3, "attempt-1 job record holds no steps"},
+		{"package-jobs-do-not-prove-loss", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9002)
+			setSteps(entry, "failure", map[string]string{"Run actions/checkout": "success", "Run actions/upload-artifact": "failure"})
+			addWindowPackageJobs(entry)
+		}, 1, "shows no failed step before"},
 		{"red-group-lands", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "lands" }, 0, "lands 1"},
 		{"red-group-leaves", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "leaves" }, 0, "leaves 1"},
 		{"red-group-unknown", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "unknown" }, 0, "unknown 1"},
@@ -165,21 +226,21 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "main-cache", Status: "completed", Conclusion: "success"})
 			r.JobsTotal = new(2)
-		}, 1, "run 9001 lists the jobs [main-cache] beside ci; a staging run lists ci, and may list report, and no other job"},
+		}, 1, "run 9001 lists the jobs [main-cache] beside ci; a staging run lists ci, and may list report and the two package jobs where it skipped both, and no other job"},
 		{"run-lists-ci-report-and-a-third-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append(r.Jobs,
 				job{ID: 79101, Name: "report", Status: "completed", Conclusion: "success"},
 				job{ID: 79102, Name: "publish", Status: "completed", Conclusion: "success"})
 			r.JobsTotal = new(3)
-		}, 1, "run 9001 lists the jobs [publish] beside ci; a staging run lists ci, and may list report, and no other job"},
+		}, 1, "run 9001 lists the jobs [publish] beside ci; a staging run lists ci, and may list report and the two package jobs where it skipped both, and no other job"},
 		{"run-lists-two-jobs-named-report", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append(r.Jobs,
 				job{ID: 79101, Name: "report", Status: "completed", Conclusion: "success"},
 				job{ID: 79102, Name: "report", Status: "completed", Conclusion: "success"})
 			r.JobsTotal = new(3)
-		}, 1, "run 9001 lists the jobs [report] beside ci; a staging run lists ci, and may list report, and no other job"},
+		}, 1, "run 9001 lists the jobs [report] beside ci; a staging run lists ci, and may list report and the two package jobs where it skipped both, and no other job"},
 		{"verdict-from-ci-not-from-report", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs[0].Conclusion, r.Run.Conclusion = "failure", "failure"
@@ -259,7 +320,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
-		}, 1, "run 9003 lists the jobs [private-names] beside ci; a staging run lists ci, and may list report, and no other job"},
+		}, 1, "run 9003 lists the jobs [private-names] beside ci; a staging run lists ci, and may list report and the two package jobs where it skipped both, and no other job"},
 		{"split-run-with-ci-passed-beside-a-passed-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
@@ -270,7 +331,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
-		}, 1, "run 9001 lists the jobs [private-names] beside ci; a staging run lists ci, and may list report, and no other job"},
+		}, 1, "run 9001 lists the jobs [private-names] beside ci; a staging run lists ci, and may list report and the two package jobs where it skipped both, and no other job"},
 		{"split-run-after-ci-was-cancelled", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion, r.Run.Conclusion = "cancelled", "cancelled"
@@ -509,6 +570,11 @@ func writeWindowStream(t *testing.T, z *zip.Writer, name string, invocations []c
 		if err := bep.Encode(map[string]any{"structuredCommandLine": map[string]any{"commandLineLabel": "canonical", "sections": []any{map[string]any{"sectionLabel": "command options", "optionList": map[string]any{"option": list}}}}}); err != nil {
 			t.Fatal(err)
 		}
+		if invocation.BEPComplete {
+			if err := bep.Encode(map[string]any{"finished": map[string]any{"exitCode": map[string]any{"name": "SUCCESS", "code": 0}}, "lastMessage": true}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
@@ -624,10 +690,13 @@ func sscan(path, format string, id *int64) bool {
 }
 
 func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
-	config := writeAuditActions(t, `{"workflow":"verify-group.yml","singleJob":"Verify group","reportJob":"report","buildStep":"Run group tests"}`)
+	const settings = `{"workflow":"verify-group.yml","singleJob":"Verify group","reportJob":"report"%s,"buildStep":"Run group tests"}`
+	config := writeAuditActions(t, fmt.Sprintf(settings, ""))
+	configPackages := writeAuditActions(t, fmt.Sprintf(settings, `,"packageJobs":["prepare-packages","package-part"]`))
 	// fixtureOf renames the window fixture for config. With beside, each run also lists a passed job
-	// that builds nothing beside the single job.
-	fixtureOf := func(beside bool) stagingWindowRecord {
+	// that builds nothing beside the single job. With packages, the first run also lists the two
+	// package jobs, skipped at its head, as a staging push of the split workflow does.
+	fixtureOf := func(beside, packages bool) stagingWindowRecord {
 		fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
 		for i := range fixture.Pushes {
 			for j := range fixture.Pushes[i].Runs {
@@ -646,6 +715,9 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 				}
 			}
 		}
+		if packages {
+			addWindowPackageJobs(windowRunOf(t, &fixture, 9001))
+		}
 		return fixture
 	}
 	for _, tc := range []struct {
@@ -654,25 +726,31 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 		buildOff          bool
 		hiddenRuns        int
 		beside            bool
+		packages          bool
 	}{
-		{"pass", "", "PASS: staging", 0, false, 0, false},
-		{"pass-with-a-job-beside-the-single-job", "", "PASS: staging", 0, false, 0, true},
-		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1, false},
-		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0, false},
-		{"build-json-without-shared-cache-beside-another-job", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0, true},
-		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0, false},
-		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0, false},
-		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0, false},
+		{"pass", "", "PASS: staging", 0, false, 0, false, false},
+		{"pass-with-a-job-beside-the-single-job", "", "PASS: staging", 0, false, 0, true, false},
+		{"pass-with-the-package-jobs-skipped", "", "PASS: staging", 0, false, 0, false, true},
+		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1, false, false},
+		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0, false, false},
+		{"build-json-without-shared-cache-beside-another-job", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0, true, false},
+		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0, false, false},
+		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0, false, false},
+		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := fixtureOf(tc.beside)
+			fixture := fixtureOf(tc.beside, tc.packages)
+			settings := config
+			if tc.packages {
+				settings = configPackages
+			}
 			standIn := &windowStandIn{fail: tc.fail, buildOff: tc.buildOff, hiddenRuns: tc.hiddenRuns}
 			server := httptest.NewServer(standIn.handler(t, fixture))
 			defer server.Close()
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "window.json")
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"staging", "--actions-config", config, "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+			code := run(t.Context(), []string{"staging", "--actions-config", settings, "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			stdout.Reset()

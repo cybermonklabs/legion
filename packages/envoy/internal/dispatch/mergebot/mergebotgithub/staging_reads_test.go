@@ -26,6 +26,7 @@ import (
 
 var stagingNames = mergebot.StagingConfig{
 	Workflow: "ci.yaml", VerdictJob: "ci-ok", SingleJob: "ci", ExemptJob: "private-names",
+	ReportJob: "report", PackageJobs: []string{"prepare-packages", "package-part"},
 	FailedTargetsStep: "Judge this leg", BuildStep: "Build and test",
 	SetupSteps:       []string{"Set up job", "Initialize containers", "Stop containers", "Complete job", "Run actions/checkout", "Run actions/setup-node", "Run ./.github/actions/setup-bun", "Set up Bazel", "Set up Bazel for the graph checks", "Download this run's selection", "Pull the test container images", "Check the service allows the tests' Dispatch processes", "Keep this leg's evidence"},
 	SingleSetupSteps: []string{"Set up job", "Complete job", "Run actions/checkout", "Run ./.github/actions/setup-bazel", "Run actions/upload-artifact"},
@@ -135,6 +136,67 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 const oneJobTestBEP = `{"id":{"started":{}},"started":{"command":"test"}}
 {"id":{"testSummary":{"label":"//pkg:x_test"}},"testSummary":{"overallStatus":"FAILED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}`
+
+func TestStagingPackageJobsSelectNativeSetupAndBEP(t *testing.T) {
+	t.Parallel()
+	zipped := stagingZip(t, "bep.json", []byte(oneJobTestBEP))
+	for _, test := range []struct {
+		name, partHead  string
+		staging, native bool
+	}{
+		{"staging", head, true, true},
+		{"different package head", "other", true, false},
+		{"ordinary queue", head, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs", "/repos/" + repo + "/actions/runs/101/attempts/1/jobs":
+					step := "Build and test"
+					if strings.Contains(r.URL.Path, "/100/") {
+						step = "Run ./.github/actions/setup-bazel"
+					}
+					_, _ = fmt.Fprintf(w, `{"total_count":3,"jobs":[
+						{"name":"prepare-packages","head_sha":%q,"status":"completed","conclusion":"skipped"},
+						{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":%q,"status":"completed","conclusion":"failure"}]},
+						{"name":"package-part","head_sha":%q,"status":"completed","conclusion":"skipped","steps":[]}
+					]}`, head, head, step, test.partHead)
+				case "/repos/" + repo + "/actions/runs/100/artifacts":
+					_, _ = fmt.Fprint(w, `{"total_count":0,"artifacts":[]}`)
+				case "/repos/" + repo + "/actions/runs/101/artifacts":
+					_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":1,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
+				case "/repos/" + repo + "/actions/artifacts/1/zip":
+					if !test.native {
+						t.Error("downloaded bazel-bep outside the native staging layout")
+					}
+					w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
+					w.WriteHeader(http.StatusFound)
+				case "/storage/1":
+					_, _ = w.Write(zipped)
+				case "/repos/" + repo + "/actions/runs/101":
+					_, _ = fmt.Fprint(w, `{"id":101,"run_attempt":1}`)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			})
+			if test.staging {
+				reads = reads.ForStaging(nil)
+			}
+			jobs, err := reads.RunJobs(t.Context(), repo, 100)
+			if err != nil || len(jobs) != 3 || jobs[1].Name != "ci" || jobs[1].FailedInSetupStep != test.native {
+				t.Fatalf("setup jobs = %+v, %v, want native setup = %t", jobs, err, test.native)
+			}
+			setup, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1})
+			if err != nil || len(setup.Jobs) != 1 || setup.Jobs[0].SetupOnly != test.native {
+				t.Fatalf("setup evidence = %+v, %v, want setup only = %t", setup, err, test.native)
+			}
+			build, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 101, Attempt: 1})
+			if err != nil || len(build.Jobs) != 1 || build.Jobs[0].Name != "ci" || build.Jobs[0].Evidence.Present() != test.native {
+				t.Fatalf("build evidence = %+v, %v, want bazel-bep = %t", build, err, test.native)
+			}
+		})
+	}
+}
 
 func TestFailedTargetsUsesTheSetupInventoryForTheWholeJobLayout(t *testing.T) {
 	t.Parallel()

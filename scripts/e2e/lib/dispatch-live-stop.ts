@@ -2220,6 +2220,97 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
   }
 }
 
+async function claudeAdmissionHold(proof: Proof): Promise<void> {
+  const host = await claudeHost(proof, "tmux", "claude-tmux-admission-hold");
+  try {
+    const turn = await claudeStart(proof, host, "admission-hold");
+    const queued = await claudeSend(
+      proof,
+      host,
+      `Create ${host.cwd}/queued-2, then reply with ${claudeToken("NEVER_RUN")}.`
+    );
+    await until("the queued Send's row request to the mod", UI_MS, () =>
+      host.askedModFor(queued.id) ? true : undefined
+    );
+    host.holdStateAnswers();
+    const held = await claudeSend(
+      proof,
+      host,
+      `Create ${host.cwd}/queued-3, then reply with ${claudeToken("NEVER_RUN")}.`
+    );
+    const delivered = await until("the held Send in the session's delivery stream", UI_MS, () =>
+      proof.deliveries.find((row) => row.session === host.id && row.data.includes(held.id))
+    );
+    const hold = await until("a state answer held after the held Send arrived", UI_MS, () =>
+      host.stateHolds.find((seen) => seen.receivedAt >= delivered.at)
+    );
+    recordClaude(host, "admission-hold", { queued: queued.id, held: held.id, hold });
+    let answer: Awaited<ClickResult["result"]>;
+    let press: ClickResult;
+    try {
+      press = await proof.clickStop({
+        caller_kind: "person",
+        outcome: "stopped",
+        person: "alice",
+        session_id: host.id,
+        session_plugin: CLAUDE_PLUGIN,
+        turn_id: turn.id,
+      });
+      const endedAt = await host.aborted(turn.id, turn.events, turn.startedAt);
+      answer = await press.result;
+      recordClaude(host, "admission-hold-stop", { clickedAt: press.clickedAt, endedAt, answer });
+    } finally {
+      host.releaseStateAnswers();
+    }
+    const withdrawn = [...(answer.withdrawn ?? [])];
+    note(
+      `${host.label}: ${host.stateHolds.length} state answers held; Stop withdrew ${JSON.stringify(withdrawn)}; queued ${queued.id}, held ${held.id}`
+    );
+    await Bun.sleep(Math.max(0, press.clickedAt + CAPTURE_MS - Date.now()));
+    const fates = [];
+    for (const [name, sent, marker] of [
+      ["queued", queued, `${host.cwd}/queued-2`],
+      ["held", held, `${host.cwd}/queued-3`],
+    ] as const) {
+      const deliveries = proof.deliveries
+        .filter((row) => row.session === host.id && row.data.includes(sent.id))
+        .map((row) => row.at - press.clickedAt);
+      const stored = await proof.message(sent.id);
+      const rows = stored.message.deliveries.filter((row) => row.session_id === host.id);
+      const receipts = rows.map((row) => ({ state: row.state, error: row.error }));
+      const accepted = rows.map((row) => row.accepted_as);
+      const ran = existsSync(marker) || claudeToolNamesMarker(host, turn.rows, marker);
+      const row = proof.page
+        .locator('[data-testid="agent-message-user"], [data-testid="agent-message-other"]')
+        .filter({ hasText: sent.body });
+      const shown = (await row.count()) > 0 ? await row.first().innerText() : null;
+      const mark = shown?.replace(sent.body, "").trim() ?? null;
+      fates.push({ name, id: sent.id, deliveries, receipts, accepted, ran, mark });
+    }
+    await proof.page.screenshot({ path: `${host.evidence}/admission-hold.png` });
+    recordClaude(host, "admission-hold-fate", { fates });
+    note(`${host.label}: ${CAPTURE_MS / 1000} s after Stop: ${JSON.stringify(fates)}`);
+    const [queuedFate, heldFate] = fates;
+    expect(
+      fates.every((fate) => !fate.ran),
+      `A Send ran after the Stop: ${JSON.stringify(fates)}`
+    );
+    expect(
+      withdrawn.includes(queued.id) && withdrawn.includes(held.id),
+      `Stop did not withdraw both the queued and the held Send: it withdrew ${JSON.stringify(withdrawn)}`
+    );
+    expect(
+      JSON.stringify(heldFate?.receipts) === JSON.stringify(queuedFate?.receipts) &&
+        heldFate?.mark === queuedFate?.mark,
+      `Dispatch and the page do not show the held Send as they show the queued one: ${JSON.stringify(fates)}`
+    );
+  } finally {
+    host.releaseStateAnswers();
+    await proof.page.screenshot({ path: `${host.evidence}/browser.png` }).catch(() => undefined);
+    await host.close();
+  }
+}
+
 function claudeToolNamesMarker(host: ClaudeHost, from: number, marker: string): boolean {
   const encodedMarker = JSON.stringify(marker).slice(1, -1);
   return host
@@ -2707,6 +2798,7 @@ const checks = [
   ["claude-bridge-live", (proof: Proof) => claudeLive(proof, "bridge")],
   ["claude-tmux-live", (proof: Proof) => claudeLive(proof, "tmux")],
   ["claude-tmux-command-after-stop", claudeCommandAfterStop],
+  ["claude-tmux-admission-hold", claudeAdmissionHold],
   ["claude-tmux-note-control", (proof: Proof) => claudeLive(proof, "tmux", true)],
   [
     "claude-no-bridge-cannot-stop",

@@ -9,7 +9,6 @@ export const CONTROL = Object.freeze({
   moreMenu: "more-menu",
   pager: "pager",
   panelTrigger: "panel-trigger",
-  peoplePicker: "people-picker",
   searchBox: "search-box",
   segmentedControl: "segmented-control",
   selectionBar: "selection-bar",

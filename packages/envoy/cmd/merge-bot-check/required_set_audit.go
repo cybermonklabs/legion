@@ -47,6 +47,9 @@ func (a *requiredSetAudit) bind(root evidence.Value) error {
 		Workflow: t.Field("workflow").Text(), ReportJob: t.Field("report_job").OptionalText(),
 		CIAppID: t.Field("ci_app_id").Positive(), MergeBotAppID: t.Field("merge_bot_app_id").Positive(),
 	}
+	if packages := t.Field("package_jobs"); !packages.Missing() && !packages.Null() {
+		a.target.PackageJobs = packages.TextList(true, "package_jobs is not a list of job names")
+	}
 	if err := a.target.checkInputs(); err != nil {
 		return err
 	}

@@ -229,13 +229,14 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 }
 
 // RunFailuresOf keeps one-job failures as work failures, not as a roll-up. In a one-job run
-// (mergebot.SingleJobRun), the run's build-event artifact is the single job's evidence. A job
+// (mergebot.StagingConfig.StagingCIIndex), the run's build-event artifact is the single job's
+// evidence. A job
 // beside the single job has no evidence and is never setup-only, so its failure leaves the run's
 // evidence missing.
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, config mergebot.StagingConfig, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0
-	oneJob := singleJobRun(jobs, config)
+	_, oneJob := runJobLayout(jobs, staging, config)
 	for _, job := range jobs {
 		if job.Conclusion != nil {
 			switch cievidence.Conclusion(*job.Conclusion).Class() {
