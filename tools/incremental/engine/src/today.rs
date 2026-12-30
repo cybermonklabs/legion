@@ -289,11 +289,14 @@ impl Today {
             // that sees the list, the engine looks at once for all units (`Engine::look_at_seen`).
             Question::View(_) if from.lists.contains_key(&key.1) => Since::Same,
             Question::MayKeep(_) | Question::Made(()) | Question::View(_) => Since::CannotTell,
-            _ => match from.world.since(question, moment, is_known && self.is_steady(key.1)) {
-                Since::Same => Since::Same,
-                _ if made == Made::All && from.is_made(question) => Since::Same,
-                is => is,
-            },
+            _ => {
+                let then = self.for_all(key.1).map(|found| &found.answer);
+                match since_of(from, question, then, moment, is_known && self.is_steady(key.1)) {
+                    Since::Same => Since::Same,
+                    _ if made == Made::All && from.is_made(question) => Since::Same,
+                    is => is,
+                }
+            }
         };
         seen.insert(key, is);
         is
@@ -305,7 +308,8 @@ impl Today {
     /// What the engine answers itself is read again, and only another answer counts: a new stamp with the same content,
     /// kind, mode and target is no change, as when another environment hard-links the same file (contract, draft 29). An
     /// answer of the plug-in that rests on a file that changed since the attempt began still counts as changed: the plug-in
-    /// may have read other content than the engine did, and nobody can compare that.
+    /// may have read other content than the engine did, and nobody can compare that. A right is no content: what rests on
+    /// one counts as changed only where the right does ([`since_of`]).
     ///
     /// Where looks are kept, what the engine found with them is the answer of the look, and is not asked again.
     pub fn changed(&self, from: &Sources) -> Set<Key> {
@@ -318,7 +322,12 @@ impl Today {
                 if !is_same {
                     other.insert(*key);
                 }
-                seen.insert(*key, if is_same { from.world.since(question, began, true) } else { Since::Changed });
+                let since = if is_same {
+                    since_of(from, question, Some(&self.found[key].answer), began, true)
+                } else {
+                    Since::Changed
+                };
+                seen.insert(*key, since);
             }
         }
         let changed = |key: &&Key| {
@@ -947,6 +956,22 @@ impl Sources<'_> {
         let question = self.world.question(output, content);
         matches!(self.world.has(output, content), Ok(true))
             && unit.at.is_some_and(|at| self.world.since(&question, at, true) == Since::Same)
+    }
+}
+
+/// How an answer of the engine's own is since a moment, `then` being the answer of its look, where `is_known` says that this
+/// answer was looked up at that moment and is the same now ([`World::since`]). The kernel answers a right from the mode,
+/// owner and access list of what it is about, not from its times, so somebody who writes to a file leaves its rights as
+/// they were: where its times moved, the right is looked at once more, and only another answer counts
+/// ([`World::right_since`]). Rights are asked of each unit's record, and of what the plug-in answers about them, and this
+/// is so for both.
+fn since_of(from: &Sources, question: &Question, then: Option<&Answer>, moment: Moment, is_known: bool) -> Since {
+    match (question, then) {
+        (Question::May(..), Some(then)) => match from.world.since(question, moment, false) {
+            Since::Same => Since::Same,
+            _ => from.world.right_since(question, then, moment),
+        },
+        _ => from.world.since(question, moment, is_known),
     }
 }
 
