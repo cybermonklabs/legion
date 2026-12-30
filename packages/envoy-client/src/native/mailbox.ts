@@ -15,6 +15,13 @@ export type Spot = SessionPlace;
 /** @internal A number that is gone over: a copy, the end of a page behind its last visible copy, or a settled place. */
 export type Passed = SessionCopyId | (Spot & { readonly message_id?: undefined });
 
+interface Dropped {
+  readonly id: string;
+  readonly store: string;
+  readonly seq: bigint;
+  readonly since: number;
+}
+
 export interface Mailbox {
   readonly session: string;
   readonly reads: number;
@@ -29,12 +36,9 @@ export interface Mailbox {
   readonly lastHandled: ReadonlyMap<string, SessionCopyId>;
   readonly identities: ReadonlyMap<
     string,
-    {
-      readonly numbers: ReadonlyMap<string, bigint>;
-      readonly dropped?: ReadonlyMap<string, number>;
-      readonly completed?: "host" | "library";
-    }
+    { readonly numbers: ReadonlyMap<string, bigint>; readonly completed?: "host" | "library" }
   >;
+  readonly dropped: readonly Dropped[];
   readonly savedGaps: readonly SessionMailGap[];
   readonly confirmedGaps: readonly SessionMailGap[];
   readonly reach: bigint;
@@ -43,6 +47,7 @@ export interface Mailbox {
   readonly answered?: Spot;
   readonly sentPlace?: bigint;
   readonly isReadOwed?: true;
+  readonly hasNumberAhead?: true;
 }
 
 export interface LiveGate {
@@ -86,6 +91,7 @@ export function newMailbox(session: string): Mailbox {
     passed: [],
     lastHandled: new Map(),
     identities: new Map(),
+    dropped: [],
     savedGaps: [],
     confirmedGaps: [],
     reach: 0n,
@@ -245,44 +251,35 @@ function hear(
 }
 
 function drop(state: Mailbox, store: string, copies: Parameters<typeof hear>[2]): Mailbox {
-  const heard = hear(state, store, copies);
   const answered = state.store === store ? (state.answered?.seq ?? -1n) : -1n;
-  const identities = new Map(heard.identities);
-  for (const { message_id: id, seq } of copies) {
-    const one = identities.get(id);
-    if (one === undefined || one.completed !== undefined || seq <= answered) continue;
-    identities.set(id, { ...one, dropped: new Map(one.dropped).set(store, state.reads) });
-  }
-  return { ...heard, identities };
+  const words = copies
+    .filter(({ message_id: id, seq }) => seq > answered && !isComplete(state, id))
+    .map(({ message_id: id, seq }) => ({ id, store, seq, since: state.reads }));
+  const isAgain = (one: Dropped): boolean =>
+    words.some(({ id, seq }) => one.store === store && one.id === id && one.seq === seq);
+  return {
+    ...hear(state, store, copies),
+    dropped: [...state.dropped.filter((one) => !isAgain(one)), ...words],
+  };
 }
 
 function goOver(state: Mailbox, read: ReadCall, page: SessionMailPage): Mailbox {
-  const { mailbox_id: store, copies } = page;
   const from = read.after.get(state.session) ?? -1n;
   const through = page.through.get(state.session)?.seq ?? from;
-  const shown = new Set(copies.map(({ message_id }) => message_id));
-  const identities = new Map(state.identities);
-  for (const [id, one] of identities) {
-    const since = one.dropped?.get(store);
-    const seq = one.numbers.get(store);
-    if (since === undefined || seq === undefined) continue;
-    if (!shown.has(id) && (since >= read.moment || seq <= from || seq > through)) continue;
-    const dropped = new Map(one.dropped);
-    dropped.delete(store);
-    identities.set(id, { ...one, dropped });
-  }
-  return { ...state, identities };
+  const isOver = ({ id, store, seq, since }: Dropped): boolean =>
+    store === page.mailbox_id &&
+    (page.copies.some(({ message_id }) => message_id === id) ||
+      (since < read.moment && seq > from && seq <= through));
+  return { ...state, dropped: state.dropped.filter((one) => !isOver(one)) };
 }
 
-function lowestDropped({ store = "", identities, passed }: Mailbox): bigint | undefined {
-  let lowest: bigint | undefined;
-  for (const [id, { dropped, numbers }] of identities) {
-    const seq = numbers.get(store);
-    if (seq === undefined || !dropped?.has(store) || (lowest !== undefined && seq >= lowest))
-      continue;
-    if (!passed.some(({ message_id }) => message_id === id)) lowest = seq;
-  }
-  return lowest;
+function lowestDropped({ store, dropped }: Mailbox): bigint | undefined {
+  return dropped
+    .filter((one) => one.store === store)
+    .reduce<bigint | undefined>(
+      (lowest, { seq }) => (reaches(seq, lowest) ? lowest : seq),
+      undefined
+    );
 }
 
 const reaches = (seq: bigint, lowest: bigint | undefined): boolean =>
@@ -291,7 +288,12 @@ const reaches = (seq: bigint, lowest: bigint | undefined): boolean =>
 const isFromStartOwed = (state: Mailbox): boolean =>
   state.reading !== "stands" ||
   state.otherStores !== undefined ||
-  reaches(state.number.seq, lowestDropped(state));
+  state.dropped.some(
+    ({ id, store, seq }) =>
+      store === state.store &&
+      seq <= state.number.seq &&
+      !state.passed.some(({ message_id }) => message_id === id)
+  );
 
 export function readWanted(
   state: Mailbox,
@@ -310,7 +312,7 @@ export function readWanted(
   const checkingStore = state.otherStores !== undefined;
   const fromPlace = isFromStartOwed(state);
   if (!fromPlace && !state.isReadOwed && (!options.isFree || options.hasWaiting)) return undefined;
-  const hasUnread = state.hasMore || state.reach > state.number.seq;
+  const hasUnread = state.hasMore || state.hasNumberAhead || state.reach > state.number.seq;
   if (!fromPlace && !hasUnread && !state.isReadOwed && !options.gaps) return undefined;
   return {
     moment: state.reads + 1,
@@ -435,10 +437,14 @@ export function takePage(
     if (!known.has(copy.message_id)) fresh.push(copy);
     known.add(copy.message_id);
   }
-  const { otherStores, isReadOwed, ...reading } = hear(
+  const { otherStores, isReadOwed, hasNumberAhead, ...reading } = hear(
     goOver(current, after, page),
     page.mailbox_id,
     page.copies
+  );
+  const isAhead = reading.dropped.some(
+    ({ store, seq, since }) =>
+      store === page.mailbox_id && since >= after.moment && seq > number.seq
   );
   const next: Mailbox = {
     ...reading,
@@ -459,6 +465,7 @@ export function takePage(
     ),
     lastHandled: newestHandled(current),
     hasMore,
+    ...(isAhead ? { hasNumberAhead: true } : {}),
   };
   return {
     kind: "page",
@@ -534,7 +541,7 @@ export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
     numbers: before?.numbers ?? new Map(),
     completed: byHost || before?.completed === "host" ? "host" : "library",
   });
-  return { ...state, identities };
+  return { ...state, identities, dropped: state.dropped.filter((one) => one.id !== id) };
 }
 
 export function isComplete(state: Mailbox, id: string): boolean {

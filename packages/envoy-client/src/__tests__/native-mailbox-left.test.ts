@@ -91,4 +91,52 @@ describe("rule 2: each word about a mailbox that was left asks for a read that g
     run.reads([], 0, { mailbox_id: "m2" });
     expect(run.isReadDue()).toBe(false);
   });
+
+  test("a copy of it that comes while its page is on the way brings one more read, which names no number", () => {
+    const run = leaves("m1", "m2");
+    run.names("m1");
+    const read = run.asks();
+    expect(run.hears(copy(1, "a"), "m1")).toBe("read");
+    run.isAnswered(read, [], 0);
+    expect(run.state.store).toBe("m1");
+    expect(run.isReadDue()).toBe(true);
+    expect(run.isReadDue({ isFree: false })).toBe(false);
+    const lost = run.asks();
+    run.givesUp(lost);
+    expect(run.isReadDue()).toBe(true);
+    const next = run.asks();
+    expect([next.after.get("s"), next.reach]).toEqual([0n, undefined]);
+    run.isAnswered(next, [], 0);
+    expect(run.isReadDue()).toBe(false);
+  });
+
+  test("a live copy that is the next one is given while that one more read is owed", () => {
+    const run = leaves("m1", "m2");
+    run.names("m1");
+    const read = run.asks();
+    run.hears(copy(2, "b"), "m1");
+    run.isAnswered(read, [], 0);
+    expect(run.isReadDue()).toBe(true);
+    expect(run.hears(copy(1, "a"), "m1")).toBe("give");
+    expect(run.isReadDue()).toBe(true);
+  });
+
+  test("a second copy of an open message that comes while a read is out brings no more read", () => {
+    const run = new MailboxRun();
+    run.reads([copy(1, "a")], 1);
+    const read = run.asks({ gaps: true });
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    run.isAnswered(read, [], 1);
+    expect(run.isReadDue()).toBe(false);
+  });
+
+  test("a dropped copy of the mailbox that a page leaves brings no read of the next one", () => {
+    const run = leaves("m1", "m2");
+    run.hears(copy(1, "a"), "m1");
+    const read = run.asks();
+    expect(run.hears(copy(5, "e"), "m2")).toBe("read");
+    run.isAnswered(read, [], 0, { mailbox_id: "m3" });
+    expect(run.state.store).toBe("m3");
+    expect(run.isReadDue()).toBe(false);
+  });
 });

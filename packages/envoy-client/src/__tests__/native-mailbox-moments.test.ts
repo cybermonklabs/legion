@@ -439,4 +439,29 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     run.handles("b");
     expect(run.sends()?.place).toBe(2n);
   });
+
+  test("a message heard of under two numbers holds the place at the lower one too", () => {
+    const run = new MailboxRun();
+    const read = run.asks();
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    expect(run.hears(copy(2, "a"))).toBe("read");
+    run.isAnswered(read, [], 1);
+    expect(run.sends()).toBeUndefined();
+    const again = run.asks();
+    expect(again.after).toEqual(new Map());
+    run.isAnswered(again, [copy(1, "a")], 2);
+    expect(run.given).toEqual(["a"]);
+  });
+
+  test("a message that comes live under a higher number holds the lower one until the host has finished it", () => {
+    const run = new MailboxRun();
+    const read = run.asks();
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    run.isAnswered(read, [], 1);
+    expect(run.hears({ ...copy(2, "a"), before: 1n })).toBe("give");
+    expect(run.sends()).toBeUndefined();
+    expect(run.isReadDue()).toBe(false);
+    run.handles("a");
+    expect(run.sends()?.place).toBe(2n);
+  });
 });
