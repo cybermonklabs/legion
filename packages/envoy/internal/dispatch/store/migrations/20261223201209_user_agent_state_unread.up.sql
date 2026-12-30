@@ -12,6 +12,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.user_agent_unread_state_owed() from public;
 
 create trigger user_agent_unread_state_inserted_owed after insert on public.user_agent_state
   for each row execute function public.user_agent_unread_state_owed();

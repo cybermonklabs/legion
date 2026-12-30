@@ -18,6 +18,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.agent_activity_asks_owed() from public;
 
 create function public.agent_activity_asks_truncated() returns trigger language plpgsql as $$
 begin
@@ -26,6 +27,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.agent_activity_asks_truncated() from public;
 
 create trigger agent_activity_ask_opened_owed after insert on public.asks
   for each row when (new.author->>'kind' = 'session' and new.state = 'open')

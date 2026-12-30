@@ -402,6 +402,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.user_agent_unread_refresh_every_pair() from public;
 
 -- Existing kept keys must also be visited so a rebuild removes counts whose source roots are gone.
 -- Limit each indexed input before merging, so the batch holds at most size pairs.

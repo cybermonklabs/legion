@@ -58,6 +58,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.agent_roster_kept() from public;
 
 create function public.agent_roster_cleared() returns trigger language plpgsql as $$
 begin
@@ -71,6 +72,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.agent_roster_cleared() from public;
 
 -- Holding the source row prevents the fill from replacing a newer stored answer.
 create function public.agent_roster_fill() returns integer language plpgsql as $$

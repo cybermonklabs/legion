@@ -12,6 +12,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.agent_activity_events_owed() from public;
 
 create function public.agent_activity_events_truncated() returns trigger language plpgsql as $$
 begin
@@ -20,6 +21,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.agent_activity_events_truncated() from public;
 
 create trigger agent_activity_event_written_owed after insert on public.events
   for each row when (new.actor->>'kind' = 'session')

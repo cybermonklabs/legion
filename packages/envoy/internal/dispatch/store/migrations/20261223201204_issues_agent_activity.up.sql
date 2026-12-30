@@ -8,6 +8,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.agent_activity_issue_closed_owed() from public;
 
 create trigger agent_activity_issue_closed_owed after update of closed_at on public.issues
   for each row when ((old.closed_at is null) <> (new.closed_at is null))

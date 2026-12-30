@@ -11,6 +11,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.user_agent_unread_reply_read_owed() from public;
 
 create trigger user_agent_unread_reply_read_inserted_owed after insert on public.user_agent_reply_read
   for each row execute function public.user_agent_unread_reply_read_owed();

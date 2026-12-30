@@ -40,6 +40,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.user_agent_unread_messages_owed() from public;
 
 create function public.user_agent_unread_messages_truncated() returns trigger language plpgsql as $$
 begin
@@ -48,6 +49,7 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.user_agent_unread_messages_truncated() from public;
 
 create trigger user_agent_unread_message_inserted_owed after insert on public.messages
   for each row when (new.in_reply_to is not null)

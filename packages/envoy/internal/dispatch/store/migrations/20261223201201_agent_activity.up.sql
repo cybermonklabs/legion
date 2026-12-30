@@ -257,3 +257,4 @@ begin
   return null;
 end;
 $$;
+revoke execute on function public.kept_values_settle() from public;
