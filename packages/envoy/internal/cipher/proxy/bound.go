@@ -708,10 +708,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if why != "" {
 			// A key that read released in another shape than the one the request was prepared
 			// for, a session token or a secret key gone, is a credential that changed.
-			if !maps.Equal(again.Slots, secret.Slots) {
-				refuseChanged()
-				return
-			}
+			// MUTANT: every key that cannot sign is answered as a call that cannot be signed.
 			refuse(http.StatusForbidden, codeAWSSignature, why)
 			return
 		}
