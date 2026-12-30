@@ -106,7 +106,11 @@ function queryFields(api: Api, item: PathItem, operation: Operation) {
 
 function openApiWrites() {
   const schemas = path.join(import.meta.dir, "../../../contracts/schemas");
-  return ["dispatch-openapi.json", "dispatch-openapi-v2.json"].flatMap((file) => {
+  return [
+    "dispatch-openapi.json",
+    "dispatch-openapi-v2.json",
+    "dispatch-openapi-test-hooks.json",
+  ].flatMap((file) => {
     const api: Api = JSON.parse(readFileSync(path.join(schemas, file), "utf8"));
     const methods = ["post", "put", "patch", "delete"] as const;
     return Object.entries(api.paths).flatMap(([path, item]) =>
