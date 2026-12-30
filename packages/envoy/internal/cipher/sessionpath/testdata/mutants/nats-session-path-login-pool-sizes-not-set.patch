@@ -3,9 +3,9 @@
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -622,7 +622,7 @@
- 			Member:           paths.member,
+@@ -621,7 +621,7 @@
  		}
+ 		deps.Member, deps.EachMember = paths.memberKinds()
  		if cfg.NATS.HoldRead {
 -			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 +			holdPool, err := login.OpenPool("the hold read", 2, natshold.Store{Schema: login.Schema}.PrepareRead)

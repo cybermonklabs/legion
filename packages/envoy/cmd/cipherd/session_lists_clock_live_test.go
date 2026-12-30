@@ -232,7 +232,7 @@ func TestADependentLoginEndsWithTheContactWhateverTheAuthServicesClockSays(t *te
 			s.serve(t, map[string]oauthwire.Introspection{
 				"private": s.answer(t, "ses_private", project, tokenLasts), "public": s.answer(t, "ses_public", otherProject, tokenLasts),
 			}, natscallout.Deps{
-				Clock:  s.clock,
+				Clock: s.clock, EachMember: true,
 				Member: func(context.Context, string) (rights.Member, error) { return rights.MemberFull, nil },
 				ServiceToken: func(context.Context, string) (identity.Caller, error) {
 					return identity.Caller{Account: platform, IssuedAt: s.clock.Now(), Expiry: s.clock.Now().Add(tokenLasts)}, nil

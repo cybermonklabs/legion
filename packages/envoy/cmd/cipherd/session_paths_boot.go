@@ -89,11 +89,9 @@ func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSess
 }
 
 func (p *sessionPaths) withDispatch(cfg config.Config, client *projectaccess.Client) {
-	if cfg.NATS.AccessKeys == nil {
+	if client == nil {
 		return
 	}
-	access := &people.Access{Keys: *cfg.NATS.AccessKeys, CutOn: cfg.NATS.ServerNames != nil}
-	p.store.Access, p.lists.Access = access, access
 	domains := cfg.WorkspaceDomains()
 	p.member = func(ctx context.Context, person string) (rights.Member, error) {
 		kind, err := client.MemberKindOrKept(ctx, person)
@@ -102,6 +100,15 @@ func (p *sessionPaths) withDispatch(cfg config.Config, client *projectaccess.Cli
 		}
 		return projectaccess.ClassifyMember(kind, person, domains)
 	}
+	if cfg.NATS.AccessKeys == nil {
+		return
+	}
+	access := &people.Access{Keys: *cfg.NATS.AccessKeys, CutOn: cfg.NATS.ServerNames != nil}
+	p.store.Access, p.lists.Access = access, access
+}
+
+func (p sessionPaths) memberKinds() (member sessionpath.MemberOf, each bool) {
+	return p.member, p.store.Access != nil
 }
 
 func (p sessionPaths) reading(ctx context.Context) func(error) {
@@ -116,7 +123,7 @@ func (p sessionPaths) reading(ctx context.Context) func(error) {
 }
 
 func (p sessionPaths) inTokens() oauth.PathSettings {
-	return oauth.PathSettings{
+	settings := oauth.PathSettings{
 		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
 			reading := p.reading(ctx)
 			told, err := p.store.Tell(ctx, p.rules, r)
@@ -128,8 +135,11 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 		Hub:         config.NATSAuthReader(),
 		ListDiffers: p.listDiffers,
 		Install:     p.text,
-		Member:      p.member,
 	}
+	if member, each := p.memberKinds(); each {
+		settings.Member = member
+	}
+	return settings
 }
 
 func (p sessionPaths) standing(ask func(context.Context, sessionpath.Rules, sessionpath.Login) (sessionpath.Standing, error)) func(context.Context, sessionpath.Login) (sessionpath.Standing, error) {

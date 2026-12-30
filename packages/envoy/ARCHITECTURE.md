@@ -910,11 +910,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `projectaccess.ClassifyMember` gives admission and the member-word writer one interpretation of Dispatch's member kind.
   A `none` answer is full only for a valid address on an exact configured Workspace domain; other `none` answers and restricted members are limited.
   An unknown kind establishes no membership.
+  The broker can ask for a kind wherever Dispatch's address for access is set, but the sign-in at the hub (`natscallout.Deps.EachMember`) and the check of a token for a listener ask only where the applied list judges.
   While Dispatch cannot be asked, the hub's sign-in (`projectaccess.Client.MemberKindOrKept`) judges by the kind Dispatch last answered, whichever it is, for less than `projectaccess.KeptAnswerTTL`.
   An answer that no write kept stands there over an older kept one, and without either the sign-in is refused and tried again, never judged as a limited member's.
   Every other reader of the member kind (`MemberKind`) serves a kept full alone.
   Old stored facts without a kind are compared as a full member's, but a personless session has no member kind to lose.
-  Every admitted person's connection carries its own keyed member label, on either mail path; a connection from an older login has none.
+  Where that list judges, every admitted person's connection carries its own keyed member label, on either mail path; a connection from an older login has none.
   A personless session carries no member label.
 
 - The follower in `internal/login/people` (`Follower`) keeps the applied Dispatch list up to date.
