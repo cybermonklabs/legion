@@ -2154,8 +2154,8 @@ func TestAListAnEarlierBuildCalledWholeStillShowsTheResultItLacks(t *testing.T) 
 			bound := getState(t, r.store, h.owner, h.repo, h.number, h.sha).LastEventAt + heldBound.Milliseconds()
 			awaitRowAtStored(t, r.store, h)
 			r.pass(bound)
-			if _, asked := readRequestOf(t, r.store, h); !asked {
-				t.Fatal("the head asked for no listing of its runs")
+			if _, asked := readRequestOf(t, r.store, h); asked {
+				t.Fatal("the head asked for a listing of its runs, though its settlement says that it is incomplete")
 			}
 			writer := &Writer{store: r.store}
 			carried := func() bool {
@@ -2167,7 +2167,7 @@ func TestAListAnEarlierBuildCalledWholeStillShowsTheResultItLacks(t *testing.T) 
 				return carriage.Carried
 			}
 			if carried() {
-				t.Fatal("the record carries its head by itself, so Dispatch would skip the listing that it asked for")
+				t.Fatal("the record carries its head by itself, so a pass of Dispatch would skip the listing that it lacks")
 			}
 			if !getState(t, r.store, h.owner, h.repo, h.number, h.sha).RunsWhole {
 				t.Fatal("the stored mark changed, which Dispatch reads to decide required checks")
@@ -2298,8 +2298,8 @@ func TestARepeatedDeliveryAfterAnEarlierBuildsWriteIsNoNews(t *testing.T) {
 				t.Fatalf("unchanged deliveries moved the snapshot from %.12s to %.12s, the generation from %d to %d, or left the record whole %t", told.Hash(), st.Hash(), told.Generation, st.Generation, st.holdsEveryRun())
 			}
 			r.pass(st.LastEventAt + heldBound.Milliseconds())
-			if _, asked := readRequestOf(t, r.store, h); !asked {
-				t.Fatal("the head no longer asks for a listing of its runs")
+			if _, asked := readRequestOf(t, r.store, h); asked {
+				t.Fatal("the head asked for a listing of its runs, though its settlement says that it is incomplete")
 			}
 			r.record(of("test", 103, "57789", "success", "2026-11-19T15:59:00Z"))
 			details := listedRuns(SummaryOf(getState(t, r.store, h.owner, h.repo, h.number, h.sha)))
