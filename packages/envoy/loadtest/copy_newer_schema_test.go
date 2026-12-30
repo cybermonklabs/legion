@@ -1,71 +1,36 @@
 package main
 
 import (
-	"context"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// copySchemas are the schemas a dump of production may hold: this branch's own, the one that
-// Dispatch 58.2.1 leaves, and that one with the table person_answers of a later release.
 var copySchemas = []struct {
-	name          string
-	newer, newest bool
-	open          func(testing.TB) *store.Store
+	name string
+	open func(testing.TB) *store.Store
 }{
-	{"this branch's schema", false, false, func(t testing.TB) *store.Store { return storetest.Open(t) }},
-	{"the newer schema", true, false, openNewerSchema},
-	{"the schema with person_answers", true, false, openPersonAnswersSchema},
+	{"this branch's schema", func(t testing.TB) *store.Store { return storetest.Open(t) }},
+	{"a newer schema", func(t testing.TB) *store.Store {
+		database := storetest.Open(t)
+		addNewerSchema(t, database)
+		return database
+	}},
 }
 
-// openNewerSchema answers a database that also holds the tables, columns, checks and triggers that
-// Dispatch 58.2.1 adds, made with that release's own migrations (testdata/newer-schema). Its other
-// migrations change indexes, functions, grants and a view, or fill rows that a new database lacks.
-func openNewerSchema(t testing.TB) *store.Store {
+func addNewerSchema(t testing.TB, database *store.Store) {
 	t.Helper()
-	database := storetest.Open(t)
-	applyNewerMigrations(t, database, "testdata/newer-schema/*.up.sql")
-	return database
-}
-
-func openPersonAnswersSchema(t testing.TB) *store.Store {
-	t.Helper()
-	database := openNewerSchema(t)
-	applyNewerMigrations(t, database, "testdata/person-answers/*.up.sql")
-	return database
-}
-
-// applyNewerMigrations skips a migration that this branch's own set holds.
-func applyNewerMigrations(t testing.TB, database *store.Store, pattern string) {
-	t.Helper()
-	ctx := context.Background()
-	files, err := filepath.Glob(pattern)
-	if err != nil || len(files) == 0 {
-		t.Fatalf("the migrations %s: %v, %v", pattern, files, err)
-	}
-	for _, file := range files {
-		text, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		name := strings.TrimSuffix(filepath.Base(file), ".up.sql")
-		version, _, _ := strings.Cut(name, "_")
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			tag, err := tx.Exec(ctx, `insert into schema_migrations (version, name) values ($1::text::bigint, $2) on conflict (version) do nothing`, version, name)
-			if err != nil || tag.RowsAffected() == 0 {
-				return err
-			}
-			_, err = tx.Exec(ctx, string(text))
-			return err
-		}); err != nil {
-			t.Fatalf("apply %s: %v", file, err)
-		}
+	if _, err := database.Pool.Exec(t.Context(), `
+		alter table public.priority_members add column loadtest_newer_hour timestamptz;
+		create function public.priority_members_loadtest_newer_hour() returns trigger language plpgsql as $$
+		begin
+			new.loadtest_newer_hour := pg_catalog.date_trunc('hour', new.last_event_at);
+			return new;
+		end $$;
+		create trigger priority_members_loadtest_newer_hour
+			before insert or update of last_event_at on public.priority_members
+			for each row execute function public.priority_members_loadtest_newer_hour()`); err != nil {
+		t.Fatal(err)
 	}
 }

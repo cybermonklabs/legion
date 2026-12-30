@@ -50,14 +50,15 @@ func TestCopyImageMigratedRefusesAnUnknownTableBeforeWriting(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
+	addNewerSchema(t, database)
 	installSupportedCopyLedger(t, database, 0)
 	if _, err := database.Pool.Exec(ctx, `create table image_unknown_table (id integer)`); err != nil {
 		t.Fatal(err)
 	}
 	opts := imageMigratedCopyOptions(t, database.Pool.Config().ConnString())
 	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
-	if err == nil || !strings.Contains(err.Error(), "image_unknown_table") {
-		t.Fatalf("an image-migrated database with an unruled table returned %v", err)
+	if err == nil || !strings.Contains(err.Error(), "image_unknown_table") || strings.Contains(err.Error(), "loadtest_newer_hour") {
+		t.Fatalf("an image-migrated database of a newer schema with an unruled table returned %v, want a refusal of the table alone", err)
 	}
 	var progress bool
 	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.loadtest_copy_progress') is not null`).Scan(&progress); err != nil {
@@ -111,7 +112,7 @@ func TestCopyImageMigratedWritesDisplayTreesOnlyWithOptIn(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "TREES", 1)
-	applyCopyBehaviorMigration(t, database)
+	addNewerSchema(t, database)
 	installSupportedCopyLedger(t, database, 0)
 	opts := imageMigratedCopyOptions(t, database.Pool.Config().ConnString(),
 		"-multiple", "2", "-write-display-trees", "-after-copy-fill", "search_items")

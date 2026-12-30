@@ -218,6 +218,10 @@ func keptTextColumns(ctx context.Context, pool *store.Pool) (map[string][]copyRe
 	return byTable, nil
 }
 
+func copyHoldsColumn(byTable map[string][]copyRepoColumn, table, name string) bool {
+	return slices.ContainsFunc(byTable[table], func(c copyRepoColumn) bool { return c.name == name })
+}
+
 func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRepoColumn, renames []copyRename, form copyNameForm) ([]string, error) {
 	if len(renames) == 0 {
 		return nil, nil
