@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -312,6 +314,94 @@ func TestMeaningVectorRepairWaitsForWritersButNotMaintenanceIdentities(t *testin
 				t.Fatal(err)
 			}
 			finishRepairs(t, ctx, db)
+		})
+	}
+}
+
+// TestMaintenanceCountsNowhereInTheReadOfOpenWriters: a claim reads three things of the open transactions: the oldest start
+// with its session, which the warning names, its own bound, and the transactions whose start is hidden. Beside an
+// ordinary transaction, an older one of a maintenance session changes none of the three. The view stands in for
+// PostgreSQL's own only to hide a start, because PostgreSQL hides one of the claim's own login for a moment alone.
+func TestMaintenanceCountsNowhereInTheReadOfOpenWriters(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "list each session as the marks say", `
+		create table public.marked_sessions (pid integer, command text, hides boolean);
+		create view public.pg_stat_progress_vacuum as select pid from public.marked_sessions where command = 'VACUUM';
+		create view public.pg_stat_progress_create_index as select pid, command from public.marked_sessions where command <> 'VACUUM';
+		create view public.pg_stat_activity as
+			select a.datid, a.datname, a.pid, a.leader_pid, a.usesysid, a.usename, a.application_name, a.backend_xid, a.state,
+				case when a.pid not in (select pid from public.marked_sessions where hides) then a.xact_start end as xact_start
+			from pg_catalog.pg_stat_activity a`)
+	config := db.Pool.Config()
+	config.ConnConfig.RuntimeParams["search_path"] = "public, pg_catalog"
+	reader, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reader.Close)
+	type read struct {
+		oldest, bound time.Time
+		pid           int32
+		hidden        []string
+	}
+	look := func(t *testing.T) (seen read) {
+		t.Helper()
+		if err := reader.QueryRow(ctx, meaningVectorOpenWritersQuery, nil, nil).Scan(&seen.oldest, &seen.bound, &seen.hidden, &seen.pid); err != nil {
+			t.Fatalf("read the open transactions: %v", err)
+		}
+		return seen
+	}
+	begin := func(t *testing.T, application string) (pid int32, start time.Time) {
+		t.Helper()
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+		if err := tx.QueryRow(ctx, `select pg_backend_pid(), now() from set_config('application_name', $1, true)`, application).Scan(&pid, &start); err != nil {
+			t.Fatal(err)
+		}
+		return pid, start
+	}
+	for _, session := range []struct {
+		name, application, command string
+		counts                     bool
+	}{
+		{name: "an index build's session", application: MaintenanceIndexBuildApplication},
+		{name: "an owed index build's session", application: IndexBuildApplication},
+		{name: "a VACUUM", command: "VACUUM"},
+		{name: "a CREATE INDEX CONCURRENTLY", command: "CREATE INDEX CONCURRENTLY"},
+		{name: "a REINDEX CONCURRENTLY", command: "REINDEX CONCURRENTLY"},
+		{name: "control: a CREATE INDEX", command: "CREATE INDEX", counts: true},
+		{name: "control: an ordinary session", counts: true},
+	} {
+		t.Run(session.name, func(t *testing.T) {
+			older, olderStart := begin(t, session.application)
+			writer, writerStart := begin(t, "")
+			execFixture(t, ctx, db, "mark the older session", `insert into public.marked_sessions values ($1, nullif($2, ''), false)`, older, session.command)
+			t.Cleanup(func() {
+				execFixture(t, context.WithoutCancel(ctx), db, "forget the mark", `delete from public.marked_sessions`)
+			})
+			pid, start := writer, writerStart
+			if session.counts {
+				pid, start = older, olderStart
+			}
+			seen := look(t)
+			if seen.pid != pid || !seen.oldest.Equal(start) {
+				t.Errorf("the oldest start is %v of session %d, want %v of session %d", seen.oldest, seen.pid, start, pid)
+			}
+			if !seen.bound.Equal(start) {
+				t.Errorf("the claim's bound is %v, want %v", seen.bound, start)
+			}
+			if len(seen.hidden) != 0 {
+				t.Errorf("the starts of %q are hidden, want none", seen.hidden)
+			}
+			execFixture(t, ctx, db, "hide the start of the older session", `update public.marked_sessions set hides = true`)
+			if hidden := look(t).hidden; (len(hidden) != 0) != session.counts {
+				t.Errorf("with its start hidden the read holds the transactions %q back, want it held = %t", hidden, session.counts)
+			}
 		})
 	}
 }

@@ -653,29 +653,36 @@ const missingIndexesOfSearchItemsSQL = `select coalesce(array_agg(w.name order b
 	where not exists (select from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = to_regclass('search_items') and c.relname = w.name and ` + searchIndexReadable + `)`
 
-func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) (missing []string, age time.Duration, err error) {
+type missingSearchIndex struct {
+	name string
+	age  time.Duration
+}
+
+func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) ([]missingSearchIndex, error) {
 	ranking, err := s.SearchRanking(ctx, q)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	var names []string
 	for _, index := range ranking.needs(searchIndexes) {
 		names = append(names, index.Name)
 	}
-	if err := q.QueryRow(ctx, missingIndexesOfSearchItemsSQL, names).Scan(&missing); err != nil {
-		return nil, 0, fmt.Errorf("read which search indexes are missing: %w", err)
-	}
-	if len(missing) == 0 {
-		s.searchIndexesMissingSince.Store(nil)
-		return nil, 0, nil
+	if err := q.QueryRow(ctx, missingIndexesOfSearchItemsSQL, names).Scan(&names); err != nil {
+		return nil, fmt.Errorf("read which search indexes are missing: %w", err)
 	}
 	now := s.clk().Now()
-	since := s.searchIndexesMissingSince.Load()
-	if since == nil {
-		since = &now
-		s.searchIndexesMissingSince.Store(since)
+	missing, since := make([]missingSearchIndex, len(names)), make(map[string]time.Time, len(names))
+	s.searchIndexesMissing.Lock()
+	defer s.searchIndexesMissing.Unlock()
+	for i, name := range names {
+		first, known := s.searchIndexesMissing.since[name]
+		if !known {
+			first = now
+		}
+		since[name], missing[i] = first, missingSearchIndex{name: name, age: now.Sub(first)}
 	}
-	return missing, now.Sub(*since), nil
+	s.searchIndexesMissing.since = since
+	return missing, nil
 }
 
 // SearchIndexesReady is whether BuildSearchIndexes has nothing to do: each of searchIndexes is on

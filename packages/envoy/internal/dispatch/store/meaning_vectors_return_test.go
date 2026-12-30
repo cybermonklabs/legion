@@ -288,6 +288,36 @@ func TestTheNewerVectorWinsAfterASwitchBackThatFindsAPassedOverOne(t *testing.T)
 	p.requireVectors(t, "after the way back", p.partition, "MVNEWER-1", "")
 }
 
+// TestTheWayBackKeepsWhichCopiesRepeatAText: a batch on the way back moves each copy with its text_repeat. Where an older
+// copy stands in the partition already, the mark of the newer one stays. The step that attaches the partition moves the
+// copies of a project with few of them, and TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent holds its marks.
+func TestTheWayBackKeepsWhichCopiesRepeatAText(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVMARKS", 5)
+	p.attach(t)
+	execFixture(t, ctx, db, "mark two copies", `update meaning_vectors set text_repeat = true where id in ('MVMARKS-1', 'MVMARKS-4')`)
+	marks := func(table string) []string {
+		return p.rows(t, `select id || ' ' || text_repeat from public.`+table+` where project_key = $1 order by id`, p.key)
+	}
+	want := []string{"MVMARKS-1 true", "MVMARKS-2 false", "MVMARKS-3 false", "MVMARKS-4 true", "MVMARKS-5 false"}
+	p.hide(t)
+	if out := marks("meaning_vectors_default"); !slices.Equal(out, want) {
+		t.Fatalf("out of the partition the copies are %q, want %q", out, want)
+	}
+	p.record(t, "public", 2, "cancelled")
+	p.takeSlice(t, 2)
+	execFixture(t, ctx, db, "leave older copies in the partition", `insert into public.`+p.partition+` (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
+		select project_key, kind, id, owner_id, author_kind, model, embedding, not text_repeat from meaning_vectors_default where id in ('MVMARKS-4', 'MVMARKS-5')`)
+	for p.rowsIn(t, "meaning_vectors_default") > 0 {
+		p.takeSlice(t, 2)
+	}
+	if back := marks(p.partition); p.attached(t) || !slices.Equal(back, want) {
+		t.Errorf("before the attach (attached = %t) the copies are %q, want %q", p.attached(t), back, want)
+	}
+}
+
 func TestTheComparisonQueuesTheOwnerWhoseKeyAWriterHolds(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -798,7 +828,7 @@ func TestTheWayBackFindsTheProjectsVectorsByThePrimaryKey(t *testing.T) {
 				return repairCount(t, db, `select count(*) from meaning_vectors_default where project_key <> 'MVINDEX'`)
 			}
 			unrelated := others()
-			if left, graph := p.rowsIn(t, table), repairCount(t, db, `select count(*) from pg_class where relname = $1`, p.partition+"_hnsw"); left != 4 || graph != 1 {
+			if left, graph := p.rowsIn(t, table), repairCount(t, db, `select count(*) from pg_class where relname = $1`, p.partition+"_issue_hnsw"); left != 4 || graph != 1 {
 				t.Fatalf("before the way back the default partition holds %d vectors of the project and the partition %d graphs, want 4 and 1", left, graph)
 			}
 			back := &meaningVectorReturn{key: p.key, step: fillMeaningVectors}

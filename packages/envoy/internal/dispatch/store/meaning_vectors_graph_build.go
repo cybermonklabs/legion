@@ -438,7 +438,7 @@ func (s *Store) deferGraphsToOwedIndexes(ctx context.Context, q Queryer, within 
 	if err != nil {
 		return err
 	}
-	missing, age, err := s.searchIndexesMissingFor(ctx, q)
+	missing, err := s.searchIndexesMissingFor(ctx, q)
 	if err != nil {
 		return err
 	}
@@ -448,8 +448,10 @@ func (s *Store) deferGraphsToOwedIndexes(ctx context.Context, q Queryer, within 
 			first = append(first, index.Name().String())
 		}
 	}
-	if age < within {
-		first = append(first, missing...)
+	for _, index := range missing {
+		if index.age < within {
+			first = append(first, index.name)
+		}
 	}
 	if len(first) == 0 {
 		return nil
