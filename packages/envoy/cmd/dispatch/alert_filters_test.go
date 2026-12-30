@@ -157,8 +157,11 @@ func alertFilterPayload(filter string) (string, error) {
 
 func alertLogEntries(line string) (text, structured map[string]any, err error) {
 	read, err := dispatchlog.TextLine(line)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%q is no line of slog's text handler: %w", line, err)
+	structuredLine := err != nil
+	if structuredLine {
+		if read, err = dispatchlog.CloudLine(line); err != nil {
+			return nil, nil, fmt.Errorf("%q is no line of slog's text handler or of the cloud handler: %w", line, err)
+		}
 	}
 	stamp, _ := read.Field(slog.TimeKey)
 	at, err := time.Parse(time.RFC3339Nano, stamp)
@@ -186,7 +189,15 @@ func alertLogEntries(line string) (text, structured map[string]any, err error) {
 	}
 	severity := payload["severity"]
 	delete(payload, "severity")
-	return map[string]any{"severity": "ERROR", "textPayload": line},
+	textLine := line
+	if structuredLine {
+		var rendered bytes.Buffer
+		if err := slog.NewTextHandler(&rendered, nil).Handle(context.Background(), record); err != nil {
+			return nil, nil, fmt.Errorf("write the text of %q: %w", line, err)
+		}
+		textLine = strings.TrimSuffix(rendered.String(), "\n")
+	}
+	return map[string]any{"severity": "ERROR", "textPayload": textLine},
 		map[string]any{"severity": severity, "jsonPayload": payload}, nil
 }
 

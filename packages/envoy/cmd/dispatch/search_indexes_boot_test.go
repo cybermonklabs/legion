@@ -225,9 +225,9 @@ func TestMigrateLeavesTheSearchIndexesToTheWorkersWhileAnotherSessionHoldsTheirK
 	}
 	releaseProcessExit(t, process, 0)
 	output := process.Output.String()
-	deferred := `level=INFO msg="` + searchIndexesMigrateDeferredLine + `"`
-	if !strings.Contains(output, deferred) || !strings.Contains(output, "store.SearchIndexLockKey") {
-		t.Fatalf("migrate beside H logged no %s naming store.SearchIndexLockKey:\n%s", deferred, output)
+	deferred := logLine(searchIndexesMigrateDeferredLine).at("INFO").holding("why", "store.SearchIndexLockKey")
+	if !deferred.in(output) {
+		t.Fatalf("migrate beside H logged no line of %s:\n%s", deferred, output)
 	}
 	if strings.Contains(output, "dispatch: building a search index") {
 		t.Fatalf("migrate beside H started a search index build:\n%s", output)

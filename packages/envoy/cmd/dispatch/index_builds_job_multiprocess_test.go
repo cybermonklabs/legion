@@ -3,7 +3,6 @@
 package main
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +24,7 @@ func TestIndexBuildMigrateRecordsALargeBuildAndTheServerIsReadyBeforeItEnds(t *t
 	env := rig.env(indexBuildMigrations(t, thingsTable, thingsKind), 1)
 	code, output, took := rig.migrate(t, env)
 	requireMigrateRan(t, code, output, took, 0, 10*time.Second)
-	if !holdsAll(output, `msg="`+largeBuildOwedLine+`"`, " index=public.ib_things_kind ") {
+	if !logLine(largeBuildOwedLine, "index", "public.ib_things_kind").in(output) {
 		t.Errorf("migrate logged no line %q of public.ib_things_kind", largeBuildOwedLine)
 	}
 	requireVersionsRecorded(t, rig.database, indexBuildVersion(2))
@@ -97,13 +96,14 @@ func TestIndexBuildGoesOnAcrossMigrationsThatDoNotBlockItAndAProcessRestart(t *t
 	requireBuilds(t, rig.database, "ib_things_kind", pid, "once P1 has exited")
 	p2 := startDispatchProcessWith(t, rig.url, jobProcessEnv(later))
 	p2.waitHealthy(t)
-	p2.awaitLog(t, `msg="`+owedIndexBuildWaitsLine+`"`, "another session holds the owed index build's advisory lock")
-	t.Log(p2.logLines(`msg="` + owedIndexBuildWaitsLine + `"`)[0])
+	waits := logLine(owedIndexBuildWaitsLine).holding("why", "another session holds the owed index build's advisory lock")
+	p2.awaitLoggedLine(t, waits)
+	t.Log(p2.linesMatching(waits)[0].Raw)
 	requireBuilds(t, rig.database, "ib_things_kind", pid, "once P2 has found the job's key held")
 	release()
 	awaitValidIndexWithin(t, rig.database, "ib_things_kind", time.Now(), time.Minute)
-	if lines := p2.logLines(`msg="`+owedIndexBuildingLine+`"`, " index=public.ib_things_kind "); len(lines) != 0 {
-		t.Errorf("P2 logged %q; want no second build of ib_things_kind", lines)
+	if lines := p2.linesMatching(logLine(owedIndexBuildingLine, "index", "public.ib_things_kind")); len(lines) != 0 {
+		t.Errorf("P2 logged %q; want no second build of ib_things_kind", rawLines(lines))
 	}
 }
 
@@ -132,36 +132,38 @@ insert into ib_dupes_y select generate_series(1, 10);
 	holdABuildOf(t, rig.database, "ib_dupes_y")
 	process := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 	process.waitHealthy(t)
-	failed := []string{"level=ERROR", " index=public.ib_dupes_k ", " sqlstate=23505 "}
-	process.awaitLog(t, failed...)
-	line := process.logLines(failed...)[0]
-	t.Log(line)
-	if !strings.Contains(line, ` msg="`+indexBuildFailedLine+`" `) {
-		t.Errorf("the process wrote %q for the failed build of ib_dupes_k; want the line %q", line, indexBuildFailedLine)
+	failed := logLineStarting("", "index", "public.ib_dupes_k", "sqlstate", "23505").at("ERROR")
+	process.awaitLoggedLine(t, failed)
+	line := process.linesMatching(failed)[0]
+	t.Log(line.Raw)
+	if line.Message != indexBuildFailedLine {
+		t.Errorf("the process wrote %q for the failed build of ib_dupes_k; want the line %q", line.Raw, indexBuildFailedLine)
 	}
-	rounds := []string{`msg="` + owedIndexBuildWaitsLine + `"`, "public.ib_dupes_y_k: an index build of public.ib_dupes_y is in progress"}
-	testwait.Until(t, "five rounds of the job after the failed line", func() (withOutput[int], bool) {
-		output := process.Output.String()
-		after := 0
-		if at := strings.Index(output, line); at >= 0 {
-			for later := range strings.Lines(output[at+len(line):]) {
-				if holdsAll(later, rounds...) {
-					after++
-				}
-			}
-		}
-		return readWith(after, process.Output), after >= 5
-	})
-	if lines := process.logLines(failed...); len(lines) != 1 {
-		t.Errorf("after five more rounds the process holds %d failed lines of ib_dupes_k; want one: %q", len(lines), lines)
+	awaitFiveWaitingRounds(t, process, process.logIndex(failed), "public.ib_dupes_y_k: an index build of public.ib_dupes_y is in progress")
+	if lines := process.linesMatching(failed); len(lines) != 1 {
+		t.Errorf("after five more rounds the process holds %d failed lines of ib_dupes_k; want one: %q", len(lines), rawLines(lines))
 	}
-	if lines := process.logLines(`msg="`+owedIndexBuildingLine+`"`, " index=public.ib_dupes_k "); len(lines) != 1 {
-		t.Errorf("after five more rounds the process logged %q; want one build of ib_dupes_k", lines)
+	if lines := process.linesMatching(logLine(owedIndexBuildingLine, "index", "public.ib_dupes_k")); len(lines) != 1 {
+		t.Errorf("after five more rounds the process logged %q; want one build of ib_dupes_k", rawLines(lines))
 	}
 	if _, _, found := indexState(t, rig.database, "ib_dupes_k"); found {
 		t.Error("ib_dupes_k stands; want the failed build's INVALID index dropped")
 	}
-	checkAlertFilters(t, line, "failed")
+	checkAlertFilters(t, line.Raw, "failed")
+}
+
+func awaitFiveWaitingRounds(t *testing.T, process *dispatchProcess, after int, why string) {
+	t.Helper()
+	waits := logLine(owedIndexBuildWaitsLine).holding("why", why)
+	testwait.Until(t, "five rounds of the job after its last failed line", func() (withOutput[int], bool) {
+		rounds := 0
+		for _, line := range process.serverLines()[after+1:] {
+			if waits.holds(line) {
+				rounds++
+			}
+		}
+		return readWith(rounds, process.Output), rounds >= 5
+	})
 }
 
 // c-index-builds part (4), the builds a later migration broke. At bound 1, the marked builds of
@@ -203,40 +205,27 @@ insert into ib_hold_t select generate_series(1, 10);
 		{"public.ib_drop_k", "public.ib_drop_t", "42P01"},
 		{"public.ib_move_k", "public.ib_move_t", "42P01"},
 	}
-	failedLine := func(index, table, sqlstate string) []string {
-		return []string{`msg="` + indexBuildFailedLine + `"`, " index=" + index + " ", " table=" + table + " ", " sqlstate=" + sqlstate + " "}
+	failedLine := func(index, table, sqlstate string) lineWant {
+		return logLine(indexBuildFailedLine, "index", index, "table", table, "sqlstate", sqlstate)
 	}
-	var last string
+	last := 0
 	for _, failure := range failures {
-		process.awaitLog(t, failedLine(failure.index, failure.table, failure.sqlstate)...)
-		line := process.logLines(failedLine(failure.index, failure.table, failure.sqlstate)...)[0]
-		t.Log(line)
-		if !strings.Contains(line, "level=ERROR") {
-			t.Errorf("the failed line of %s is %q; want it at ERROR", failure.index, line)
+		failed := failedLine(failure.index, failure.table, failure.sqlstate)
+		process.awaitLoggedLine(t, failed)
+		line := process.linesMatching(failed)[0]
+		t.Log(line.Raw)
+		if line.Level != "ERROR" {
+			t.Errorf("the failed line of %s is %q; want it at ERROR", failure.index, line.Raw)
 		}
-		if at := strings.Index(process.Output.String(), line); at > strings.Index(process.Output.String(), last) {
-			last = line
-		}
+		last = max(last, process.logIndex(failed))
 	}
-	rounds := []string{`msg="` + owedIndexBuildWaitsLine + `"`, "public.ib_hold_k: an index build of public.ib_hold_t is in progress"}
-	testwait.Until(t, "five rounds of the job after the last failed line", func() (withOutput[int], bool) {
-		output := process.Output.String()
-		after := 0
-		if at := strings.Index(output, last); at >= 0 {
-			for later := range strings.Lines(output[at+len(last):]) {
-				if holdsAll(later, rounds...) {
-					after++
-				}
-			}
-		}
-		return readWith(after, process.Output), after >= 5
-	})
+	awaitFiveWaitingRounds(t, process, last, "public.ib_hold_k: an index build of public.ib_hold_t is in progress")
 	for _, failure := range failures {
-		if lines := process.logLines(failedLine(failure.index, failure.table, failure.sqlstate)...); len(lines) != 1 {
-			t.Errorf("after five more rounds the process holds %d failed lines of %s; want one: %q", len(lines), failure.index, lines)
+		if lines := process.linesMatching(failedLine(failure.index, failure.table, failure.sqlstate)); len(lines) != 1 {
+			t.Errorf("after five more rounds the process holds %d failed lines of %s; want one: %q", len(lines), failure.index, rawLines(lines))
 		}
-		if lines := process.logLines(`msg="`+owedIndexBuildingLine+`"`, " index="+failure.index+" "); len(lines) != 1 {
-			t.Errorf("after five more rounds the process logged %q; want one build of %s", lines, failure.index)
+		if lines := process.linesMatching(logLine(owedIndexBuildingLine, "index", failure.index)); len(lines) != 1 {
+			t.Errorf("after five more rounds the process logged %q; want one build of %s", rawLines(lines), failure.index)
 		}
 	}
 }
@@ -339,6 +328,6 @@ func TestIndexBuildAServerThatMigratesInItsStartServesBeforeALargeBuildEnds(t *t
 	requireVersionsRecorded(t, rig.database, indexBuildVersion(2))
 	requireNotValid(t, rig.database, "ib_things_kind", "once the server is ready")
 	release()
-	server.awaitLog(t, `msg="`+owedIndexBuildingLine+`"`, " index=public.ib_things_kind ")
+	server.awaitLoggedLine(t, logLine(owedIndexBuildingLine, "index", "public.ib_things_kind"))
 	awaitValidIndex(t, rig.database, "ib_things_kind")
 }
