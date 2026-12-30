@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -131,11 +130,19 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	}
 
 	// SettleNow arms each sibling's settlement with no delay, so it runs at once, on the fake too,
-	// and queues on the issue row behind the held write holding a connection.
 	for _, artifactID := range siblings {
 		service.SettleNow(artifactID)
 	}
-	waitForAcquiredConns(t, database, maxConns)
+	testwait.Until(t, "each sibling's settlement to wait with only the held write's connection out (settlements that wait, connections out)", func() ([2]int, bool) {
+		waiting := 0
+		for _, artifactID := range siblings {
+			if service.SettlementWaitsForTest(artifactID) {
+				waiting++
+			}
+		}
+		out := int(database.Pool.Stat().AcquiredConns())
+		return [2]int{waiting, out}, waiting == len(siblings) && out == 1
+	})
 
 	release()
 	testwait.Returns(t, "the held anchored write and the write queued behind it to answer once released (a wedged pool never lets them)", writes.Wait)
@@ -146,12 +153,4 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 			t.Errorf("anchored write %d: status=%d, want 201", index, status)
 		}
 	}
-}
-
-func waitForAcquiredConns(t *testing.T, database *store.Store, want int32) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the pool to hand out %d connections (the connections it had out)", want), func() (int32, bool) {
-		acquired := database.Pool.Stat().AcquiredConns()
-		return acquired, acquired >= want
-	})
 }
