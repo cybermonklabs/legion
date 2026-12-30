@@ -1,0 +1,19 @@
+# nats-people-past-hold-refuses-for-good: the row of a hold keeps its person out after Dispatch has lifted the hold.
+# package: ./cmd/cipherd/
+# must fail: TestHoldLiftSurvivesCipherHistoryChange
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -175,6 +175,13 @@
+ 	}
+ 	reading := p.reading(ctx)
+ 	admission, refused, err := p.store.Admit(ctx, p.rules, login)
++	var held bool
++	if err == nil && refused == nil {
++		err = p.store.Pool.QueryRow(ctx, `select exists (select from `+p.store.Schema+`.nats_cuts where kind = 'dispatch-hold' and 'person:' || record = $1)`, login.Holder).Scan(&held)
++	}
++	if held {
++		refused = &sessionpath.Refused{Code: sessionpath.RefusedByAccessList, Cause: rights.ErrHeld}
++	}
+ 	reading(err)
+ 	return admission, refused, err
+ }

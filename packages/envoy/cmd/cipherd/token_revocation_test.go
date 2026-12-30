@@ -163,7 +163,7 @@ func (l *liveBroker) machineLoginAs(t *testing.T, key *ecdsa.PrivateKey, bearer,
 	deviceCode, _ := body["device_code"].(string)
 	userCode, _ := body["user_code"].(string)
 	if status != http.StatusOK || deviceCode == "" || userCode == "" {
-		t.Fatalf("the machine login's device authorization = %d with a device code %t and a user code %t, want 200 with both", status, deviceCode != "", userCode != "")
+		t.Fatalf("the machine login's device authorization = %d (%v) with a device code %t and a user code %t, want 200 with both", status, body["error_description"], deviceCode != "", userCode != "")
 	}
 	status, body = l.postJSON(t, "/v1/machine-logins/lookup", map[string]any{"code": userCode}, bearer)
 	recordID, _ := body["record_id"].(string)

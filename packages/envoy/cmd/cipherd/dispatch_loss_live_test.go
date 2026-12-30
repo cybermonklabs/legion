@@ -143,7 +143,7 @@ type personMachine struct {
 func (s *pathStand) personMachine(t *testing.T, who string, asked *atomic.Int64) personMachine {
 	t.Helper()
 	key := proofKey(t)
-	access, _ := newLiveBroker(s.brokers[0].Addr, key).machineLoginAs(t, key, accountToken(t, s.cluster, s.key, apiAccount), who, "machine-of-"+who)
+	access, _ := newLiveBroker(s.brokers[0].Addr, key).machineLoginAs(t, key, accountToken(t, s.cluster, s.key, apiAccount), who, "machine-of-"+strings.ReplaceAll(who, "@", "."))
 	return personMachine{s, key, access, asked}
 }
 

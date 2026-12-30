@@ -1,0 +1,17 @@
+# nats-people-preparation-finished-by-key: finishing one preparation also finishes every revision of its project.
+# package: ./cmd/cipherd/
+# must fail: TestEachRevisionOfAPreparationFinishesByItself
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -120,7 +120,10 @@
+ 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+ }, numbers []int64) error {
+ 	if _, err := on.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
+-		where number = any($1) and finished_at is null`, numbers); err != nil {
++		where finished_at is null and (number = any($1) or
++			kind = 'dispatch-preparation' and split_part(record, ' ', 1) in
++			(select split_part(record, ' ', 1) from `+s.table("nats_cuts")+`
++				where number = any($1) and kind = 'dispatch-preparation'))`, numbers); err != nil {
+ 		return fmt.Errorf("ends: finish the rows without a connection: %w", err)
+ 	}
+ 	return nil
