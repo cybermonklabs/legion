@@ -1078,13 +1078,10 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	s.stopSettleTimer(state.settle)
 	timerID := s.nextSettleTimer.Add(1)
 	s.registerSettleTimer(timerID)
-	owner, record := weak.Make(s), weak.Make(state)
+	_, record := weak.Make(s), weak.Make(state)
 	due := s.clock.Now().Add(delay)
 	timer := s.clock.AfterFunc(delay, func() {
-		s := owner.Value()
-		if s == nil {
-			return
-		}
+		s := s
 		defer s.settles.Done()
 		defer func() {
 			s.unregisterSettleTimer(timerID)
