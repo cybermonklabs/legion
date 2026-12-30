@@ -5,6 +5,7 @@ import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
 import type { SubscribeResult } from "@legion/envoy-client/transport";
 import { CHILD_STOPPED_UNANSWERED, ChildHoldsMailError } from "./ended-subagent-mail";
+import type { FollowSaves } from "./follow-saves";
 
 type SubagentTopicFrame = Pick<ConsumerFrame, "data" | "subject" | "streamID" | "streamSeq">;
 
@@ -27,17 +28,26 @@ export interface SubagentTopicTarget {
 export interface SubagentTopicRelay {
   subscribe(
     target: SubagentTopicTarget,
-    topics: readonly string[]
+    topics: readonly string[],
+    saves?: FollowSaves
   ): Promise<{
     readonly answer: SubscribeResult;
     readonly added: string[];
     readonly already: string[];
     readonly refused: string[];
   }>;
-  directAddress(target: SubagentTopicTarget, childID: string): Promise<string | undefined>;
+  directAddress(
+    target: SubagentTopicTarget,
+    childID: string,
+    saves?: FollowSaves
+  ): Promise<string | undefined>;
   attachDirect(target: SubagentTopicTarget, childID: string): void;
   detachDirect(target: SubagentTopicTarget, childID: string): Promise<void>;
-  unsubscribe(target: SubagentTopicTarget, topics: readonly string[]): Promise<string[]>;
+  unsubscribe(
+    target: SubagentTopicTarget,
+    topics: readonly string[],
+    saves?: FollowSaves
+  ): Promise<string[]>;
 }
 
 interface EnvoySessionRecord {

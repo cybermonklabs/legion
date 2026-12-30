@@ -383,6 +383,7 @@ import {
   type SubagentTopicTarget,
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
+import { FOLLOW_NOT_SAVED, FollowSaves } from "../src/follow-saves";
 import { cardIdentity, type HandledOutcome } from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import { listenerRoleKey } from "../src/listener-role-name";
@@ -1196,7 +1197,11 @@ interface EnvoyExtensionLater {
     turns?: Map<string, Promise<void>>
   ) => Promise<T>;
   makeSubagentTopicRelay: (parentID: string) => SubagentTopicRelay;
-  releaseSubagentInterests: (parentID: string, topics: readonly string[]) => Promise<void>;
+  releaseSubagentInterests: (
+    parentID: string,
+    topics: readonly string[],
+    saves?: FollowSaves
+  ) => Promise<void>;
   releaseEndedSubagent: (topic: string) => void;
   nameDirectSubagent: (route: DirectSubagent) => void;
   subagentInbox: SubagentInbox;
@@ -1208,7 +1213,8 @@ interface EnvoyExtensionLater {
   execute: (
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
-    context: SessionContext
+    context: SessionContext,
+    signal: AbortSignal | undefined
   ) => Promise<ToolResult>;
 }
 
@@ -5269,7 +5275,8 @@ function installDelivery(
                 shortRegistryKeys: shortRegistryKeysFor(id),
               })
               .then(
-                () => (sessionOpen(id) ? ledger?.released(removed) : undefined),
+                () =>
+                  sessionOpen(id) ? new FollowSaves().settle(ledger?.released(removed)) : undefined,
                 (error: unknown) =>
                   logger.warn(
                     isBusUnanswered(error)
@@ -8272,7 +8279,7 @@ function installReconcile(
           for (const topic of removal) shortKeys?.delete(topic);
           for (const key of exactShortKeys) shortKeys?.delete(normalizeSubscriptionTopic(key));
           if (needsRelease || (pendingShortKeys?.length ?? 0) > 0)
-            await ledger?.released(removal, pendingShortKeys);
+            await new FollowSaves().settle(ledger?.released(removal, pendingShortKeys));
         },
         later.sharedInterestTurns
       );
@@ -9106,7 +9113,7 @@ function installSubagentRelays(
   const directAddressError = "Envoy could not register the task subagent's direct reply address";
 
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
-    directAddress: async (target, childID) => {
+    directAddress: async (target, childID, saves = new FollowSaves()) => {
       const parentID = vars.sessionID;
       const parentOpen = () => !vars.shuttingDown && parentID !== "" && sessionOpen(parentID);
       if (!parentOpen()) return undefined;
@@ -9138,7 +9145,7 @@ function installSubagentRelays(
         [topic],
         async () => {
           try {
-            await ledgerFollowedChanged();
+            await saves.settle(ledgerFollowedChanged());
             if (parentOpen() && target.open()) {
               const answer = await registerSession();
               if (parentOpen() && target.open() && directSubagents.get(topic) === child) {
@@ -9201,7 +9208,7 @@ function installSubagentRelays(
         sharedInterestTurns
       );
     },
-    subscribe: (target, topics) =>
+    subscribe: (target, topics, saves = new FollowSaves()) =>
       inTopicTurns(
         topics,
         async () => {
@@ -9224,7 +9231,7 @@ function installSubagentRelays(
           subagentTargets.add(target);
           vars.hasRelayedSubagentTopics = true;
           try {
-            await ledgerFollowedChanged();
+            await saves.settle(ledgerFollowedChanged());
             if (!target.open() || !sessionOpen(parentID))
               throw new Error("the subscribing session closed");
             const answer = await registerSession();
@@ -9247,10 +9254,10 @@ function installSubagentRelays(
         },
         sharedInterestTurns
       ),
-    unsubscribe: (target, topics) =>
+    unsubscribe: (target, topics, saves) =>
       inTopicTurns(
         expandSubscriptionTopics(topics),
-        () => removeSubagentTopics(target, topics),
+        () => removeSubagentTopics(target, topics, saves),
         sharedInterestTurns
       ),
   });
@@ -9258,7 +9265,8 @@ function installSubagentRelays(
 
   const removeSubagentTopics = async (
     target: SubagentTopicTarget,
-    topics: readonly string[]
+    topics: readonly string[],
+    saves?: FollowSaves
   ): Promise<string[]> => {
     if (!subagentTargets.has(target)) return [];
     const parentID = vars.sessionID;
@@ -9266,13 +9274,14 @@ function installSubagentRelays(
     if (target.topics.size === 0) subagentTargets.delete(target);
     if (removed.length === 0 || vars.shuttingDown || !sessionOpen(parentID)) return removed;
     for (const topic of removed) pendingSubagentRemovals.add(topic);
-    await releaseSubagentInterests(parentID, removed);
+    await releaseSubagentInterests(parentID, removed, saves);
     return removed;
   };
 
   const releaseSubagentInterests = async (
     parentID: string,
-    topics: readonly string[]
+    topics: readonly string[],
+    saves = new FollowSaves()
   ): Promise<void> => {
     await registrations.onWire(parentID);
     if (vars.shuttingDown || !sessionOpen(parentID) || active === undefined) return;
@@ -9302,7 +9311,7 @@ function installSubagentRelays(
     for (const topic of topics) pendingSubagentRemovals.delete(topic);
     if (release.length > 0) {
       vars.relay?.delivery.unfollow(release);
-      await ledger?.released(release);
+      await saves.settle(ledger?.released(release));
     }
   };
   later.releaseSubagentInterests = releaseSubagentInterests;
@@ -9343,7 +9352,8 @@ function installSubagentRelays(
   const replyAddress = async (
     context: SessionIdentityContext,
     liveSessionID = "",
-    subagent?: boolean
+    subagent?: boolean,
+    signal?: AbortSignal
   ): Promise<string> => {
     if (vars.sessionID !== "") return liveSessionID || vars.sessionID;
     if (!(subagent ?? (await isSubagent(context)))) return liveSessionID;
@@ -9352,7 +9362,12 @@ function installSubagentRelays(
       context.sessionManager.getSessionFile(),
       vars.subagentID
     );
-    return (await vars.parentTopicRelay?.directAddress(subagentTopicTarget, vars.subagentID)) ?? "";
+    const address = await vars.parentTopicRelay?.directAddress(
+      subagentTopicTarget,
+      vars.subagentID,
+      new FollowSaves(signal)
+    );
+    return address ?? "";
   };
 
   return { isSubagent, subagentInbox, subagentTopicTarget, replyAddress };
@@ -9859,8 +9874,8 @@ function installEnvoyToolsAndCardTimes(
         description: spec.description,
         parameters: schemaFor(pi, spec.operation),
         lenientArgValidation: true,
-        execute: async (_id, parameters, _signal, _onUpdate, context) =>
-          execute(spec.operation, parameters, context),
+        execute: async (_id, parameters, signal, _onUpdate, context) =>
+          execute(spec.operation, parameters, context, signal),
       });
     }
     registerEnvoyWhoamiCommand(pi, replyAddress);
@@ -10324,7 +10339,8 @@ function installEnvoyToolExecute(
   async function execute(
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
-    context: SessionContext
+    context: SessionContext,
+    signal: AbortSignal | undefined
   ): Promise<ToolResult> {
     try {
       const parameters: Record<string, unknown> = parseEnvoyToolArguments(operation, rawParameters);
@@ -10332,6 +10348,7 @@ function installEnvoyToolExecute(
       switch (operation) {
         case EnvoyToolOperation.subscribe: {
           requireInbound();
+          const saves = new FollowSaves(signal);
           const named = namedTopicsFor(parameters) ?? [];
           const requested = expandSubscriptionTopics(named);
           if (vars.sessionID === "" && (await isSubagent(context))) {
@@ -10343,9 +10360,11 @@ function installEnvoyToolExecute(
               throw new Error("no parent Envoy relay was found");
             const { answer, added, already, refused } = await vars.parentTopicRelay.subscribe(
               subagentTopicTarget,
-              requested
+              requested,
+              saves
             );
-            return subscribedTopics(added, already, refused, warningsForNamedTopics(answer, named));
+            const warnings = warningsForNamedTopics(answer, named);
+            return subscribedTopics(added, already, refused, warnings, undefined, saves);
           }
           const visit = registrations.visit();
           const subscribe = async () => {
@@ -10355,7 +10374,8 @@ function installEnvoyToolExecute(
                 [],
                 [],
                 [],
-                messageFor(new RegistrationSessionChangedError())
+                messageFor(new RegistrationSessionChangedError()),
+                saves
               );
             }
             const added: string[] = [];
@@ -10386,27 +10406,31 @@ function installEnvoyToolExecute(
               pendingSubscriptions.delete(dropped);
             }
             if (registrations.visit() !== visit) {
-              return subscribedTopics([], already, [], [], registrationError);
+              return subscribedTopics([], already, [], [], registrationError, saves);
             }
             const refused = added.filter((topic) =>
               expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))
             );
             const kept = added.filter((topic) => !refused.includes(topic));
-            if (added.length > 0 || claimed) await ledgerFollowedChanged();
-            return subscribedTopics(kept, already, refused, warnings, registrationError);
+            if (added.length > 0 || claimed) await saves.settle(ledgerFollowedChanged());
+            return subscribedTopics(kept, already, refused, warnings, registrationError, saves);
           };
           return await inTopicTurns(requested, subscribe);
         }
         case EnvoyToolOperation.unsubscribe: {
           if (vars.shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
+          const saves = new FollowSaves(signal);
           if (vars.sessionID === "" && (await isSubagent(context))) {
             if (vars.parentTopicRelay === undefined)
               throw new Error("no parent Envoy relay was found");
             const removed = await vars.parentTopicRelay.unsubscribe(
               subagentTopicTarget,
-              topicsFor(parameters, [...subagentTopicTarget.topics.keys()])
+              topicsFor(parameters, [...subagentTopicTarget.topics.keys()]),
+              saves
             );
-            return toolSuccess(`Unsubscribed: ${removed.join(", ") || "(none)"}`, { removed });
+            return unsubscribedTopics([`Unsubscribed: ${removed.join(", ") || "(none)"}`], saves, {
+              removed,
+            });
           }
           const target = vars.sessionID;
           const inbox = legacyAgentSubject(target);
@@ -10438,7 +10462,7 @@ function installEnvoyToolExecute(
               );
               const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()];
               if (removed.length > 0 || released.length > 0 || registryOnly !== undefined)
-                await ledgerFollowedChanged(publicRemoved, exactShortKeys);
+                await saves.settle(ledgerFollowedChanged(publicRemoved, exactShortKeys));
               let registrationError: string | undefined;
               if (registryRemoved.length > 0 || exactShortKeys.length > 0) {
                 try {
@@ -10460,7 +10484,7 @@ function installEnvoyToolExecute(
                   }
                   if (registryOnly !== undefined) removed.push(...registryOnly.keys());
                   if (target === vars.sessionID) {
-                    await ledger?.released(registryRemoved, exactShortKeys);
+                    await saves.settle(ledger?.released(registryRemoved, exactShortKeys));
                     if (registryRemoved.length > 0) await registerSession();
                   }
                 } catch (error) {
@@ -10473,10 +10497,14 @@ function installEnvoyToolExecute(
                 held !== undefined
                   ? `holds role ${held}`
                   : `claims role ${roleTopicFollows.role()?.role}`;
-              return toolSuccess(
-                kept.length === 0
-                  ? unsubscribed
-                  : `${unsubscribed}\nKept (they last while this session ${lastsFor}): ${kept.join(", ")}`,
+              return unsubscribedTopics(
+                [
+                  unsubscribed,
+                  ...(kept.length === 0
+                    ? []
+                    : [`Kept (they last while this session ${lastsFor}): ${kept.join(", ")}`]),
+                ],
+                saves,
                 {
                   removed,
                   ...(kept.length === 0 ? {} : { kept }),
@@ -10526,7 +10554,7 @@ function installEnvoyToolExecute(
           const targetSessionID = stringFor(parameters, "session_id");
           const idempotencyKey = parameters.idempotency_key;
           const result = await client.send({
-            sourceSessionID: await replyAddress(context),
+            sourceSessionID: await replyAddress(context, "", undefined, signal),
             targetSessionID,
             message: stringFor(parameters, "message"),
             ...(typeof idempotencyKey === "string" ? { idempotencyKey } : {}),
@@ -10642,7 +10670,7 @@ function installEnvoyToolExecute(
         }
         case EnvoyToolOperation.whoami: {
           const inSubagent = await isSubagent(context);
-          const address = await replyAddress(context, "", inSubagent);
+          const address = await replyAddress(context, "", inSubagent, signal);
           const direct = isTaskSubagentAddress(address);
           const subagent = inSubagent
             ? {
@@ -10757,7 +10785,8 @@ function subscribedTopics(
   already: string[],
   refused: string[],
   warnings: readonly string[],
-  registrationError?: string
+  registrationError: string | undefined,
+  saves: FollowSaves
 ): ToolResult {
   const lines = [
     registrationError === undefined
@@ -10768,11 +10797,24 @@ function subscribedTopics(
     lines.push(`Refused by the listener for this session's projects: ${refused.join(", ")}`);
   }
   if (warnings.length > 0) lines.push(`Warnings: ${warnings.join("; ")}`);
+  if (saves.isLate) lines.push(FOLLOW_NOT_SAVED);
   return toolSuccess(lines.join("\n"), {
     added,
     already,
     ...(refused.length === 0 ? {} : { refused }),
     ...(warnings.length === 0 ? {} : { warnings }),
     ...(registrationError === undefined ? {} : { registrationError }),
+    ...(saves.isLate && { saved: false }),
+  });
+}
+
+function unsubscribedTopics(
+  lines: readonly string[],
+  { isLate }: FollowSaves,
+  details: Readonly<Record<string, unknown>>
+): ToolResult {
+  return toolSuccess([...lines, ...(isLate ? [FOLLOW_NOT_SAVED] : [])].join("\n"), {
+    ...details,
+    ...(isLate && { saved: false }),
   });
 }
