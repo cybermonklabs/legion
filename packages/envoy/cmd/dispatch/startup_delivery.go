@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (state *startupState) startDelivery() (waitIntakes func()) {
+func (state *startupState) startDelivery() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	broker, attributor, boot := state.broker, state.attributor, state.boot
 	recordGitHubRead := state.recordGitHubRead
@@ -29,11 +29,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	cancel := state.cancel
 	hasIntakes := state.startsIntakes()
 	intakeGitHub := state.deliveryGitHubReader()
-	waitIntakes = func() {}
 	returned := false
 	defer func() {
 		if !returned && hasIntakes {
-			stopIntakesOnExit(cancel, waitIntakes)
+			stopIntakesOnExit(cancel, func() { waitAll(state.intakeStops) })
 		}
 	}()
 	var reconcile *delivery.Reconcile
@@ -126,18 +125,16 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopCIIntake = stop
 			runner.recordJob(jobCIIntake)
 		}
-		waitIntakes = func() {
-			stopIntakes()
-			stopLegionIntake()
-			stopCIIntake()
+		state.intakeStops = []stopStep{
+			{jobs[jobDeliveryIntakes].name, stopIntakes},
+			{jobs[jobLegionIntake].name, stopLegionIntake},
+			{jobs[jobCIIntake].name, stopCIIntake},
 		}
 	} else if runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake) {
 		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
-	state.waitIntakes = waitIntakes
 	returned = true
-	return waitIntakes
 }
 
 func (state *startupState) connectIntake(extra ...bus.ConnectOption) func(name string) (*bus.Client, error) {

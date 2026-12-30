@@ -188,7 +188,7 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 	return serveErr
 }
 
-func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
+func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, progress *stopProgress, server *http.Server, serveErr <-chan error,
 	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waits []stopStep, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
 	lines *accesslog.Lines) (time.Time, error) {
 	var refused error
@@ -202,7 +202,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	beginStop(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waits, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(progress, server, documentService, pool, waits, deregister, outboxStopped, httpDrain, exitDeadline, probes)
 	closeAccessLines(lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
 	select {
 	case err := <-serveErr:
@@ -212,11 +212,10 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 }
 
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waits []stopStep, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
-	var now currentStep
-	late := c.AfterFunc(exitDeadline.Add(stopReportAfter).Sub(c.Now()), func() { now.report(c, pool, exitDeadline) })
-	defer late.Stop()
-	now.begin(c, "requests in flight")
+func shutdown(progress *stopProgress, server *http.Server, documentService *docs.Service, pool *store.Pool, waits []stopStep, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+	c := progress.clock
+	progress.reportPast(exitDeadline, pool)
+	progress.begin("requests in flight")
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -229,23 +228,21 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	case <-c.After(httpDrain):
 		slog.Warn("dispatch: settle documents with requests still in flight")
 	}
-	now.begin(c, "document service")
+	progress.begin("document service")
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
 	defer cancelDocuments()
 	if err := documentService.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
 	for _, step := range waits {
-		now.begin(c, step.name)
-		step.wait()
+		progress.wait(step.name, step.wait)
 	}
-	now.begin(c, "connections in use")
+	progress.beginNamed(func() string { return stillOpen(drained, pool) })
 	if waitUntilIdle(drained, pool, probes) {
-		now.begin(c, "events outbox")
+		progress.begin("events outbox")
 		waitForOutbox(c, outboxStopped, exitDeadline)
-		now.begin(c, "registry entry")
-		deregister()
-		now.begin(c, "close of the connection pools")
+		progress.wait("registry entry", deregister)
+		progress.begin("close of the connection pools")
 		closePool(pool, probes)
 	}
 }
@@ -257,30 +254,75 @@ type stopStep struct {
 	wait func()
 }
 
-type currentStep struct {
+func waitAll(steps []stopStep) {
+	for _, step := range steps {
+		step.wait()
+	}
+}
+
+type stopProgress struct {
+	clock clock.Clock
+
 	mu    sync.Mutex
-	name  string
+	name  func() string
 	began time.Time
+	late  clock.Timer
 }
 
-func (s *currentStep) begin(c clock.Clock, name string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.name, s.began = name, c.Now()
+func (p *stopProgress) begin(name string) { p.beginNamed(func() string { return name }) }
+
+func (p *stopProgress) beginNamed(name func() string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.name, p.began = name, p.clock.Now()
 }
 
-func (s *currentStep) report(c clock.Clock, pool *store.Pool, exitDeadline time.Time) {
-	s.mu.Lock()
-	name, began := s.name, s.began
-	s.mu.Unlock()
+func (p *stopProgress) wait(name string, wait func()) {
+	p.begin(name)
+	wait()
+}
+
+func (p *stopProgress) reportPast(exitDeadline time.Time, pool *store.Pool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.late = p.clock.AfterFunc(exitDeadline.Add(stopReportAfter).Sub(p.clock.Now()), func() { p.report(exitDeadline, pool) })
+}
+
+func (p *stopProgress) end() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.late != nil {
+		p.late.Stop()
+	}
+}
+
+const probesPool = "health"
+
+func (p *stopProgress) report(exitDeadline time.Time, pool *store.Pool) {
+	p.mu.Lock()
+	name, began := p.name, p.began
+	p.mu.Unlock()
 	var inUse []string
 	for _, stats := range pool.Stats() {
-		if n := stats.Stat.AcquiredConns(); n > 0 {
+		if n := stats.Stat.AcquiredConns(); n > 0 && stats.Name != probesPool {
 			inUse = append(inUse, fmt.Sprintf("%s=%d", stats.Name, n))
 		}
 	}
-	slog.Warn("dispatch: the stop still waits after its exit deadline", "waits_for", name, "waited", c.Now().Sub(began).String(),
+	slog.Warn("dispatch: the stop still waits after its exit deadline", "waits_for", name(), "waited", p.clock.Now().Sub(began).String(),
 		"connections_in_use", strings.Join(inUse, " "), "deadline", exitDeadline)
+}
+
+func stillOpen(drained <-chan struct{}, pool *store.Pool) string {
+	const requests, connections = "requests in flight", "connections in use"
+	select {
+	case <-drained:
+		return connections
+	default:
+	}
+	if pool.Use().InUse > 0 {
+		return requests + ", " + connections
+	}
+	return requests
 }
 
 func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {

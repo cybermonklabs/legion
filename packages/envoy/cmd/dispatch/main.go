@@ -126,13 +126,14 @@ func (state *startupState) killAfter(arrived time.Time) time.Time {
 
 func runDispatch(startup *startupState) {
 	defer startup.startLogLines()()
+	defer startup.stopping.end()
 	defer startup.reportStopEnded()
 	defer startup.stopSignals()
 	defer startup.cancel()
-	defer startup.startAccessLines()()
+	defer startup.stopping.wait("access lines", startup.startAccessLines())
 	closeStream, closeNATS := startup.connectMessageBus()
-	defer closeNATS()
-	defer closeStream()
+	defer startup.stopping.wait("NATS connections", closeNATS)
+	defer startup.stopping.wait("NATS connection of the agent stream", closeStream)
 	startup.listenWhileStarting()
 	defer startup.stopEarlyHTTP()
 	startup.openDatabase()
@@ -151,16 +152,18 @@ func runDispatch(startup *startupState) {
 	startup.configureWakes()
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
-	defer closeTogether(closePrivateProjects, startup.closeRooms)
+	defer startup.stopping.wait("NATS connections of the rooms and the private projects", func() {
+		closeTogether(closePrivateProjects, startup.closeRooms)
+	})
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()
-		stopGitHubLoops()
-		startup.stopGitHubRate()
+		startup.stopping.wait(jobs[jobCIReconcile].name+", "+jobs[jobCIVerify].name, stopGitHubLoops)
+		startup.stopping.wait(jobs[jobGitHubRatePublisher].name, startup.stopGitHubRate)
 	}()
-	waitIntakes := startup.startDelivery()
+	startup.startDelivery()
 	if startup.startsIntakes() {
-		defer stopIntakesOnExit(startup.cancel, waitIntakes)
+		defer stopIntakesOnExit(startup.cancel, func() { waitAll(startup.intakeStops) })
 	}
 	startup.prepareServer()
 	startup.startOutbox(outboxPool)

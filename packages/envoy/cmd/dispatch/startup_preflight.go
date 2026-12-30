@@ -115,6 +115,7 @@ func prepareStartup(build buildOptions) *startupState {
 		declaredCallers: declaredCallers,
 		met:             metrics.New(),
 		log:             log,
+		stopping:        stopProgress{clock: clock.Real()},
 	}
 	state.lines.Watch(signals, state.killAfter)
 	state.cancel = func() {

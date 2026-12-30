@@ -67,7 +67,7 @@ func TestAWaitForAnExitThatDoesNotComePrintsTheEndOfTheOutputAndTheStacks(t *tes
 		if err == nil {
 			t.Fatalf("the wait for an exit that does not come passed:\n%s", stdout)
 		}
-		for _, want := range []string{"gave up waiting for the process to exit after SIGTERM", "the last line", "cmdtest.refuseToExit"} {
+		for _, want := range []string{"gave up waiting for the process to exit after SIGTERM", "the last line", "cmdtest.refuseToExit", "(exit status 2)"} {
 			if !strings.Contains(stdout, want) {
 				t.Errorf("the wait that gave up does not print %q:\n%s\nstderr:\n%s", want, stdout, stderr)
 			}

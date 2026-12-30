@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -122,7 +123,7 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	waitIntakes, waitCancel := state.waitIntakes, state.waitCancel
+	waitCancel := state.waitCancel
 	leases, runner, shares := state.leases, &state.runner, state.shares
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	var announcements startup.Publisher
@@ -141,7 +142,7 @@ func (state *startupState) prepareServer() {
 		if err := background.PrepareOpenAPI(); err != nil {
 			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
 			cancel()
-			waitIntakes()
+			waitAll(state.intakeStops)
 			state.stopGitHubRate()
 			state.exitBoot()
 		}
@@ -184,9 +185,9 @@ func (state *startupState) prepareServer() {
 	upkeepRecountStopped := runner.startTrackedJob(jobSearchUpkeepRecount, func() {
 		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	})
-	waitCounts := func() {
-		waitForJob(countsStopped)
-		waitForJob(upkeepRecountStopped)
+	state.countStops = []stopStep{
+		{jobs[jobSearchCoverageCounts].name, func() { waitForJob(countsStopped) }},
+		{jobs[jobSearchUpkeepRecount].name, func() { waitForJob(upkeepRecountStopped) }},
 	}
 	waitPush := state.startPush()
 	runner.startShares(ctx, shares)
@@ -199,9 +200,9 @@ func (state *startupState) prepareServer() {
 	waitKeepWarm := func() { waitForJob(keepWarmStopped) }
 	exitAfterIntakes := func() {
 		cancel()
-		waitIntakes()
+		waitAll(state.intakeStops)
 		waitFill()
-		waitCounts()
+		waitAll(state.countStops)
 		waitCancel()
 		state.waitMergeReads()
 		waitPush()
@@ -212,7 +213,6 @@ func (state *startupState) prepareServer() {
 	state.background = background
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
-	state.waitCounts = waitCounts
 	state.waitPush = waitPush
 	state.waitKeepWarm = waitKeepWarm
 	state.exitAfterIntakes = exitAfterIntakes
@@ -231,7 +231,7 @@ func (state *startupState) serve() {
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
-	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
+	waitFill := state.waitFill
 	waitCancel := state.waitCancel
 	waitKeepWarm := state.waitKeepWarm
 	outboxStopped := state.outboxStopped
@@ -268,9 +268,9 @@ func (state *startupState) serve() {
 		}
 		if state.registration, err = state.joinProcessRegistry(); err != nil {
 			if state.signals.Err() != nil && errors.Is(err, context.Canceled) {
-				waitIntakes()
+				waitAll(state.intakeStops)
 				waitFill()
-				waitCounts()
+				waitAll(state.countStops)
 				waitKeepWarm()
 				waitCancel()
 				state.waitMergeReads()
@@ -338,30 +338,29 @@ func (state *startupState) serve() {
 	})
 	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	close(serving)
-	waits := []stopStep{
-		{"background work of requests", background.Wait},
+	waits := slices.Concat([]stopStep{
+		{"background work of the API", background.Wait},
 		{jobs[jobBootRepairs].name, repairWorkers.Wait},
-		{"architecture import", func() { appCtx.Architecture().Close() }},
+		{jobs[jobArchitectureImport].name, func() { appCtx.Architecture().Close() }},
 		{jobs[jobKeywordFill].name, waitFill},
-		{jobs[jobSearchCoverageCounts].name + ", " + jobs[jobSearchUpkeepRecount].name, waitCounts},
+	}, state.countStops, []stopStep{
 		{jobs[jobEmbedderKeepWarm].name, waitKeepWarm},
 		{jobs[jobMergeGroupCancel].name, waitCancel},
 		{jobs[jobMergeStateReads].name, state.waitMergeReads},
 		{jobs[jobSearchUpkeep].name, func() { waitForJob(upkeepStopped) }},
 		{jobs[jobEmbeddingQueue].name, func() { waitForJob(embeddingStopped) }},
 		{jobs[jobPushSender].name, state.waitPush},
-		{"delivery intakes", waitIntakes},
-	}
+	}, state.intakeStops)
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waits,
+	exitDeadline, err := serveUntilStopped(ctx, cancel, &state.stopping, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waits,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
-		state.stopGitHubRate()
+		state.stopping.wait(jobs[jobGitHubRatePublisher].name, state.stopGitHubRate)
 		state.exit(1)
 	}
 }
