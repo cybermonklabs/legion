@@ -75,7 +75,7 @@ export function commentDeliveries(
   }));
 }
 
-function isClosedComment(comment: CommentWithTrees): boolean {
+export function isClosedComment(comment: CommentWithTrees): boolean {
   return comment.resolved || (comment.suggestion !== null && comment.suggestion.accepted !== null);
 }
 

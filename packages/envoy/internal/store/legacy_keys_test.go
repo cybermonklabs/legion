@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +68,68 @@ func TestARegistryOverKeysAnEarlierListenerStoredOpensAndReapsThem(t *testing.T)
 		}
 	}
 	assertRoleHolder(t, registry, "reviewer", "ses_live")
+}
+
+func TestAnEdgeReadsTheClaimOfTheLongestRoleASharedListenerWrites(t *testing.T) {
+	t.Parallel()
+	for _, machineBytes := range []int{30, 42, 53} {
+		t.Run(strconv.Itoa(machineBytes), func(t *testing.T) {
+			t.Parallel()
+			longest := strings.Repeat("r", 3968)
+			hub, rawInterests, _ := openRegistryOver(t, func(natsgo.JetStreamContext, natsgo.KeyValue, natsgo.KeyValue) {})
+			if within, past := hub.roles().RefusesWrite(longest), hub.roles().RefusesWrite(longest+"r"); within != nil || past == nil {
+				t.Fatalf("setup: a shared listener refuses a role of %d bytes with %v and one a byte longer with %v, want only the longer refused", len(longest), within, past)
+			}
+			stale := registryClockStart.Add(-time.Hour).UnixMilli()
+			for role, holder := range map[string]string{longest: "ses_live", "planner": "ses_gone"} {
+				claim, err := json.Marshal(RoleClaim{HolderSessionID: holder, ClaimedAt: stale})
+				if err != nil {
+					t.Fatalf("encode claim: %v", err)
+				}
+				if _, err := hub.roles().Put(role, claim); err != nil {
+					t.Fatalf("store the %d-byte role as a shared listener does: %v", len(role), err)
+				}
+			}
+			putInterest(t, rawInterests, Interest{SessionID: "ses_live", MachineID: "hub", Topics: []string{"notifications.agent.ses_live"}, UpdatedAt: stale}, nil)
+
+			client, err := bus.Connect([]string{hub.roles().Conn().ConnectedUrl()}, bus.WithInboxPrefix("_INBOX_envoy_edge_"+strings.Repeat("e", machineBytes)), bus.WithStreamMessageReads())
+			if err != nil {
+				t.Fatalf("connect the edge: %v", err)
+			}
+			t.Cleanup(client.Close)
+			edge, err := openOnScanClock(t, t.Context(), client.Conn, WithReplicas(1), WithClock(clocktest.New(registryClockStart).Now))
+			if err != nil {
+				t.Fatalf("open the edge's registry: %v", err)
+			}
+			if err := edge.WaitForCacheReady(testwait.Context(t)); err != nil {
+				t.Fatalf("wait for the edge's cache: %v", err)
+			}
+			sweep, err := edge.ReapRoleClaims(t.Context(), func(sessionID string) bool { return sessionID == "ses_live" }, 0, 0)
+			if err != nil || sweep.Reaped != 1 {
+				t.Errorf("the edge's role reaper = %+v, %v; want the gone session's claim deleted and no other", sweep, err)
+			}
+			assertRoleHolder(t, hub, "planner", "")
+			assertRoleHolder(t, hub, longest, "ses_live")
+			claim, err := edge.roles().Get(longest)
+			if err != nil {
+				t.Fatalf("read the claim to renew it: %v", err)
+			}
+			if _, err := edge.roles().Update(longest, claim.Value(), claim.Revision()); err != nil {
+				t.Errorf("the edge cannot renew the claim of a role of %d bytes: %v", len(longest), err)
+			}
+			outage := errors.New("the list of private projects did not answer")
+			for _, sessionID := range []string{"ses_live", strings.Repeat("s", 3960)} {
+				if recorded := edge.RecordRenewalFailures(sessionID, outage, nil, HolderEpochs{longest: 1}); !slices.Equal(recorded, []string{longest}) {
+					t.Errorf("the edge recorded %d roles of an outage for a session id of %d bytes that states a role of %d bytes, want that role", len(recorded), len(sessionID), len(longest))
+				}
+			}
+			sweep, err = edge.ReapRoleClaims(t.Context(), func(string) bool { return false }, 0, 0)
+			if err != nil || sweep.Reaped != 1 {
+				t.Errorf("the edge's role reaper = %+v, %v; want the longest role's claim deleted", sweep, err)
+			}
+			assertRoleHolder(t, hub, longest, "")
+		})
+	}
 }
 
 func TestAClaimOfARoleAnEarlierListenersSessionHeldSucceeds(t *testing.T) {

@@ -176,35 +176,21 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     <ArchitectureTreeView
       onRefresh={(repo) => refresh.mutate(repo)}
       project={project}
-      refresh={
-        refresh.isPending
-          ? {
-              error: null,
-              pending: true,
-              repo: refresh.variables,
-            }
-          : null
-      }
+      refreshingRepo={refresh.isPending ? refresh.variables : null}
       tree={tree.data}
     />
   );
 }
 
-interface RefreshState {
-  readonly error: string | null;
-  readonly pending: boolean;
-  readonly repo: string;
-}
-
 function ArchitectureTreeView({
   onRefresh,
   project,
-  refresh,
+  refreshingRepo,
   tree,
 }: {
   onRefresh: (repo: string) => void;
   project: string;
-  refresh: RefreshState | null;
+  refreshingRepo: string | null;
   tree: ArchitectureTree;
 }): ReactNode {
   const { component: selectedId, componentLink, moveTo, setView, view } = usePaneState();
@@ -360,7 +346,7 @@ function ArchitectureTreeView({
             key={source.repo}
             now={now}
             onRefresh={() => onRefresh(source.repo)}
-            refresh={refresh}
+            refreshingRepo={refreshingRepo}
             source={source}
           />
         ))}
@@ -503,17 +489,16 @@ function ArchitectureTreeView({
 function SourceLine({
   now,
   onRefresh,
-  refresh,
+  refreshingRepo,
   source,
 }: {
   now: number;
   onRefresh: () => void;
-  refresh: RefreshState | null;
+  refreshingRepo: string | null;
   source: ArchitectureTreeSource;
 }): ReactNode {
   const state = sourceState(source, now);
-  const mine = refresh !== null && refresh.repo === source.repo;
-  const refreshing = mine && refresh.pending;
+  const refreshing = refreshingRepo === source.repo;
   return (
     <div data-testid="architecture-source">
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11">
@@ -544,16 +529,14 @@ function SourceLine({
             armHeldClick(event);
             onRefresh();
           }}
-          pending={refresh?.pending === true}
+          pending={refreshing}
+          refused={
+            refreshingRepo === null || refreshing ? undefined : "Another source is refreshing."
+          }
           variant="link"
         >
           {refreshing ? "Refreshing…" : "Refresh"}
         </Button>
-        {mine && refresh.error !== null ? (
-          <span className={`text-xs ${dangerText}`} role="alert">
-            {refresh.error}
-          </span>
-        ) : null}
       </p>
       {source.last_error === null ? null : (
         <div

@@ -61,6 +61,7 @@ import type {
   Message,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { LATEST_TAP_CLICK_MS } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -505,31 +506,35 @@ test("an emptied draft takes its pills with it at once", async () => {
   }
 });
 
-test("pills the draft's reading draws while a press is down wait until that press's click has run", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { view } = renderComposer();
+for (const [pointerType, waits] of [
+  ["mouse", 0],
+  ["touch", LATEST_TAP_CLICK_MS],
+] as const) {
+  test(`pills the draft's reading draws while a ${pointerType} press is down wait until that press's click is no longer awaited`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { view } = renderComposer();
 
-  try {
-    const field = screen.getByLabelText("Comment");
-    await user.click(field);
-    await user.paste("See CORE-2");
-    const send = screen.getByRole("button", { name: "Send" });
-    // run the task after it in the same call: the press is fired, which moves no clock.
-    fireEvent.pointerDown(send);
-    await settleRefPickerSearch();
-    await tick(20);
-    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
-    // The same press's release, fired as its start is.
-    fireEvent.pointerUp(send);
-    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
-    await jump(1);
-    expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
-  } finally {
-    realClock();
-    view.unmount();
-  }
-});
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste("See CORE-2");
+      const send = screen.getByRole("button", { name: "Send" });
+      fireEvent.pointerDown(send, { pointerType });
+      await settleRefPickerSearch();
+      await tick(20);
+      expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+      fireEvent.pointerUp(send, { pointerType });
+      if (waits > 0) await jump(waits / 2);
+      expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+      await jump(Math.max(waits / 2, 1));
+      expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
+    } finally {
+      realClock();
+      view.unmount();
+    }
+  });
+}
 
 test("a press whose context menu takes its pointerup lets go of the pills a task after the menu", async () => {
   jest.useFakeTimers();

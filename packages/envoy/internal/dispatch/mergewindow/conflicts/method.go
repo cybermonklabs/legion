@@ -179,7 +179,7 @@ func parseConflictMessages(result *mergeResult, fields [][]byte, i int) (int, bo
 }
 
 func (g *gitRunner) squash(ctx context.Context, parent, tree string) (string, error) {
-	return g.squashMessage(ctx, parent, tree, "priority-conflicts\n")
+	return g.squashMessage(ctx, parent, tree, "merge window landing\n")
 }
 
 func (g *gitRunner) squashMessage(ctx context.Context, parent, tree, message string) (string, error) {

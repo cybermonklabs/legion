@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,7 +37,7 @@ func priorityPageRequest(query url.Values, ids []string, none, some bool) (strin
 
 func (s *server) servesPriorityPage(ctx context.Context) bool {
 	_, atCut := asof.CutFrom(ctx)
-	return !atCut && !s.priorityPageOff
+	return !atCut && !s.PriorityPageOff
 }
 
 const (
@@ -55,7 +56,7 @@ type priorityPageCursor struct {
 }
 
 func priorityPageCursorOf(issue displaymodel.IssueSummary) string {
-	cursor := priorityPageCursor{Status: issueStatusOutsidePlace, Rank: issue.Rank, CreatedAt: issue.CreatedAt.UTC(), Key: issue.Key}
+	cursor := priorityPageCursor{Status: core.IssueStatusOutsidePlace, Rank: issue.Rank, CreatedAt: issue.CreatedAt.UTC(), Key: issue.Key}
 	if place := slices.Index(model.IssueStatuses, issue.Status); place >= 0 {
 		cursor.Status = place + 1
 	}
@@ -67,7 +68,7 @@ func priorityPageCursorOf(issue displaymodel.IssueSummary) string {
 }
 
 func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
-	refusal := errorf(apicode.InvalidQuery, priorityPageAfterUndecoded)
+	refusal := core.Errorf(apicode.InvalidQuery, priorityPageAfterUndecoded)
 	if len(values) != 1 {
 		return nil, refusal
 	}
@@ -84,7 +85,7 @@ func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 	if err := json.Unmarshal(raw, &read); err != nil || read.Status == nil || read.Rank == nil || read.CreatedAt == nil || read.Key == nil || *read.Key == "" {
 		return nil, refusal
 	}
-	if *read.Status < 1 || *read.Status > issueStatusOutsidePlace {
+	if *read.Status < 1 || *read.Status > core.IssueStatusOutsidePlace {
 		return nil, refusal
 	}
 	if !text.Storable(*read.Rank) || !text.Storable(*read.Key) {
@@ -94,7 +95,7 @@ func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 }
 
 var (
-	priorityPageStatusOrder = issueStatusOrderSQL("m.status", true)
+	priorityPageStatusOrder = core.IssueStatusOrderSQL("m.status", true)
 	priorityPageOrder       = priorityPageStatusOrder + `, m.rank, m.created_at, m.issue_key`
 )
 
@@ -145,7 +146,7 @@ func (s *server) readPriorityPage(ctx context.Context, priority string, open boo
 func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, priority string, open bool, page *issuePage) {
 	issues, total, more, err := s.readPriorityPage(r.Context(), priority, open, page)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !s.finishIssueListing(w, r, issues, true, nil) {
@@ -156,5 +157,5 @@ func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, priori
 	if more && len(issues) > 0 {
 		answer.NextAfter = priorityPageCursorOf(issues[len(issues)-1])
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
