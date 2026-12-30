@@ -27,6 +27,9 @@ A listener that receives webhooks takes them like any other.
 Where the auth service does not give the grant, the listener stays ready, serves everything else and logs `role pass refused`.
 It takes role sends within 15 minutes of an upgrade of the auth service, when it signs in to NATS again, or at once after a restart.
 It loses them within the same time after the auth service goes back a release.
+Each reconnect ends the authority of the subscription for these sends, since a message that waited in it can have come over a server that asked for no credential.
+The listener makes a new one after each reconnect to a server that asks for one, and answers a role send that comes before that with `503`.
+On a server that asks for none it answers each with `503`, stays ready, serves everything else and logs `role pass stopped`.
 At a stop it takes no new one and answers each that runs.
 
 ## Core pieces
@@ -824,7 +827,7 @@ A kept role message records `accepted` because the listener answers 202.
 `role_unclaimed` and `role_lapsed` name sends that the listener could not keep or deliver.
 `role_no_source_session` names a publish or role-marked send that named no source session and was not kept.
 
-A send that the role service hands over gets a record too, with `credential` `role_pass`: its `outcome` is one of publish's, or `role_pass_busy` where the listener already serves as many of them as it takes at once.
+A send that the role service hands over gets a record too, with `credential` `role_pass`: its `outcome` is one of publish's, or `role_pass_busy` where the listener already serves as many of them as it takes at once, is stopping, or received it through a subscription of an earlier NATS connection lifetime.
 As on the publish route, a refusal that would hide a forward that may be stored is `503` with that forward's outcome, `bus_unavailable` or `earlier_attempt_in_process`.
 At a hand-over the same holds for a success answer that would hide another sender's copy.
 Where the stream holds the message and no copy of it can be read, its answer always has the code `maybe_stored`.

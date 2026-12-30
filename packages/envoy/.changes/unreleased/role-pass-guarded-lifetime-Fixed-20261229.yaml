@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Role-service hand-overs are admitted only by the guarded NATS connection lifetime
+  that received them. A reconnect fences the old callback queue, and guarded
+  recovery replaces its subscription so queued untrusted requests cannot borrow
+  the listener's later credentials. Ordinary listener routes remain available.
+time: 2026-12-29T00:00:00Z
+custom:
+    Issue: INFRA-9913

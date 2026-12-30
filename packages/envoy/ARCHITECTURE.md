@@ -590,6 +590,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   On any other hub each client could forge a hand-over in another's name, so the listener takes none there, and an edge listener and the listener beside Dispatch, which hold narrower rights, take none anywhere.
   The grants are not enough alone, because a consumer of a stream can deliver a stored message onto a subject that its owner may not publish: the listener also ignores a hand-over whose reply address is not in the role service's own inbox.
   A hand-over that names no complete caller, or a kind of caller that the listener does not know, is refused, and never read as a caller with no limits.
+  Nor is it enough that the present connection is guarded, because the NATS client keeps a subscription's unread messages over a reconnect and marks none with the connection that brought it: one that anybody sent on an open hub could be read after the listener is back on a guarded one.
+  So each subscription for hand-overs serves only the connection, and the count of its reconnects, on which it was made while the server asked for a credential, and after any reconnect it refuses what it still holds or receives.
+  The listener makes a new subscription, which ends the earlier one, once its reconnect hooks run on a guarded hub.
+  Until then a hand-over is answered `503`, after a renewed login too, and the rest of the listener serves as before.
+  Stopping joins any subscription installation already underway before it waits on the installed subscription's close, so retiring the earlier subscription cannot finish shutdown while its replacement still receives.
 
 - A hand-over of Dispatch does not overtake an older message that is kept for the same role without a keep time of its own.
   A Legion daemon that says that it answers for its stopped agents, which none does today (`legionProjectAnswers`), takes a comment or a message for one at once, so on its stack that one can come before an older event.

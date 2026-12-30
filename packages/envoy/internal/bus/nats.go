@@ -375,6 +375,8 @@ type Client struct {
 	beforeConfirmedPublish      atomic.Pointer[func(requestCtx context.Context)]
 	beforeCoreSendFlush         func()
 	afterCoreSendFlush          func()
+	beforeCoreSubscription      atomic.Pointer[func()]
+	afterCoreSubscription       atomic.Pointer[func(*nats.Subscription)]
 	signalledRecordRead         func(found error)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	afterPublishTransport       func(topic string, jetStream bool)
@@ -1233,7 +1235,16 @@ func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
-	return c.registerSubscription(next, conn, js)
+	if before := c.beforeCoreSubscription.Load(); before != nil {
+		(*before)()
+	}
+	sub, err := c.registerSubscription(next, conn, js)
+	if err == nil {
+		if after := c.afterCoreSubscription.Load(); after != nil {
+			(*after)(sub)
+		}
+	}
+	return sub, err
 }
 
 func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
