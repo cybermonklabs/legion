@@ -1013,3 +1013,82 @@ test("T4 a source copy at another place cannot prove a refusal's cutoff without 
     rows: ["old", "newest"],
   });
 });
+
+const dispatchFirst = (sourceEntryId: string, timestamp: number, content: string) => ({
+  content,
+  id: "omp:dispatch-first",
+  note: true,
+  origin: "runtime",
+  role: "event",
+  sourceEntryId,
+  timestamp,
+});
+
+interface ProofOutcome {
+  readonly failures: string[];
+  readonly older: string[];
+  readonly rows: string[];
+}
+
+test.each<[string, number, ProofOutcome]>([
+  [
+    "at the held copy's place",
+    2,
+    { failures: [], older: ["old", "e:omp:dispatch-first"], rows: ["newest"] },
+  ],
+  ["at another place", 10, { failures: ["row-over-budget"], older: [], rows: ["old", "newest"] }],
+])(
+  "T4 a refused note replacement proves the cut only where its source copy stands: %s",
+  async (_place, at, expected) => {
+    const failures: string[] = [];
+    const old = row("old", 1, "older source");
+    const replacement = dispatchFirst("revised", 2, "r".repeat(6_000));
+    const newest = row("newest", 3, "tail");
+    const source = { ...replacement, timestamp: at };
+    const stream = new agentStream.AgentStreamPublisher({
+      failed: (_error, kind) => failures.push(kind),
+      now: () => 1_000,
+      publish: () => undefined,
+      ringBytes: 5_000,
+      transcriptSources: () => ({ kind: "none" }),
+    });
+    stream.attachHistory(
+      SESSION,
+      { read: () => materializedHistory(at === 2 ? [old, source, newest] : [old, newest, source]) },
+      () => false,
+      SECRET
+    );
+    stream.noteViewer();
+    stream.record(SUBJECT, old, false, undefined, "journal");
+    stream.record(SUBJECT, dispatchFirst("previous", 2, "small"), false, undefined, "journal");
+    expect(ids(stream.replay(SESSION).frames)).toEqual(["old", "e:omp:dispatch-first"]);
+    stream.record(SUBJECT, replacement, false, undefined, "journal");
+    stream.record(SUBJECT, newest, false, undefined, "journal");
+    const replay = stream.replay(SESSION);
+    const earlier = replay.earlier ? ids((await older(stream, replay.earlier)).frames) : [];
+    expect({ failures, older: earlier, rows: ids(replay.frames) }).toEqual(expected);
+  }
+);
+
+test("T4 exception 24: a refusal's proof reads each source message once", () => {
+  let reads = 0;
+  const old = row("old", 1, "older source");
+  const refused = row("refused", 2, "r".repeat(6_000));
+  const messages = new Proxy([old, refused], {
+    get(target, property, receiver) {
+      if (typeof property === "string" && /^\d+$/u.test(property)) reads += 1;
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const stream = publisher(5_000);
+  stream.attachHistory(SESSION, { read: () => materializedHistory(messages) }, () => false, SECRET);
+  stream.noteViewer();
+  stream.record(SUBJECT, old, false, undefined, "journal");
+  reads = 0;
+  stream.record(SUBJECT, refused, false, undefined, "journal");
+  const proofReads = reads;
+  expect({ proofReads, rows: ids(stream.replay(SESSION).frames) }).toEqual({
+    proofReads: messages.length,
+    rows: [],
+  });
+});

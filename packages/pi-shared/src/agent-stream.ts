@@ -797,31 +797,30 @@ export class AgentStreamPublisher {
     cursorPrefix = ""
   ): void {
     this.#seq += 1;
-    const walkedAt = (messages: readonly M[], key: string): number | undefined => {
-      const walk = transcriptWalk();
-      for (const candidate of messages) {
-        const entry = this.#placeNext(walk, candidate, undefined);
-        if (entry?.key === key) return entry.at;
-      }
-      return undefined;
-    };
     const member = (
       transcript: AgentStreamHistoryRead<M, Body> | undefined,
       row: OrderedHistoryEntry,
-      raw?: unknown
+      raw?: unknown,
+      cut = false
     ): boolean => {
       if (transcript === undefined) return false;
-      const matches = (candidate: M) => readSlot(candidate, row.at)?.key === row.key;
-      const first = transcript.messages.find(matches);
-      const selected = transcript.messages.findLast(matches);
-      return (
-        first !== undefined &&
-        selected !== undefined &&
-        (raw === undefined || selected === raw) &&
-        (transcript.positionOf === undefined
-          ? walkedAt(transcript.messages, row.key)
-          : transcript.positionOf(first)?.at) === row.at
-      );
+      const { positionOf } = transcript;
+      const walk = positionOf === undefined ? transcriptWalk() : undefined;
+      const heldAt = cut ? (key: string) => this.#heldAfterCut(key, row) : undefined;
+      let walkedAt: number | undefined;
+      let first: { readonly message: M } | undefined;
+      let selected: unknown;
+      for (const candidate of transcript.messages) {
+        if (walk !== undefined && walkedAt === undefined) {
+          const entry = this.#placeNext(walk, candidate, undefined, undefined, heldAt);
+          if (entry?.key === row.key) walkedAt = entry.at;
+        }
+        if (readSlot(candidate, row.at)?.key !== row.key) continue;
+        first ??= { message: candidate };
+        selected = candidate;
+      }
+      if (first === undefined || (raw !== undefined && selected !== raw)) return false;
+      return (positionOf === undefined ? walkedAt : positionOf(first.message)?.at) === row.at;
     };
     const placed = (
       transcript: AgentStreamHistoryRead<M, Body>
@@ -859,12 +858,12 @@ export class AgentStreamPublisher {
       coversAsync: (row) => {
         try {
           const transcript = source.read();
-          if (!(transcript instanceof Promise)) return member(transcript, row);
+          if (!(transcript instanceof Promise)) return member(transcript, row, undefined, true);
           return transcript
             .then(
               async (read) =>
                 read !== undefined &&
-                member(read, row) &&
+                member(read, row, undefined, true) &&
                 (await read.withMessageBodies(async () => true)) === true
             )
             .catch(() => false);
@@ -1782,10 +1781,17 @@ export class AgentStreamPublisher {
   #cutBefore(entry: OrderedHistoryEntry): void {
     this.#raiseFloor(entry);
     for (const row of this.#history.values()) {
-      if (row.live === undefined && (row.key === entry.key || compareHistory(row, entry) <= 0)) {
-        this.#drop(row.key);
-      }
+      if (!this.#keptByCut(row, entry)) this.#drop(row.key);
     }
+  }
+
+  #keptByCut(row: RingEntry, entry: OrderedHistoryEntry): boolean {
+    return row.live !== undefined || (row.key !== entry.key && compareHistory(row, entry) > 0);
+  }
+
+  #heldAfterCut(key: string, entry: OrderedHistoryEntry): number | undefined {
+    const row = this.#history.get(key);
+    return row !== undefined && this.#keptByCut(row, entry) ? row.at : undefined;
   }
 
   #liveChargeExcept(key: string): number {
@@ -2399,7 +2405,8 @@ export class AgentStreamPublisher {
     walk: TranscriptWalk,
     raw: M,
     positionOf: ((message: M) => { readonly at: number } | undefined) | undefined,
-    indexed?: TranscriptRows
+    indexed?: TranscriptRows,
+    heldAt: (key: string) => number | undefined = (key) => this.#history.get(key)?.at
   ): TranscriptEntry<M> | undefined {
     const { order, walked } = walk;
     const position = positionOf?.(raw);
@@ -2410,8 +2417,7 @@ export class AgentStreamPublisher {
     if (key === walk.restartAt) order.reset();
     const tie = indexed === undefined ? undefined : historyTie({ key, at: 0 });
     const first = tie === undefined ? walked.get(key) : indexed?.atOfTie(tie);
-    const at =
-      this.#history.get(key)?.at ?? first ?? position?.at ?? order.next(message.timestamp, key);
+    const at = heldAt(key) ?? first ?? position?.at ?? order.next(message.timestamp, key);
     order.count({ at, key });
     if (first === undefined && tie === undefined) walked.set(key, at);
     return { at, key, raw, ...(tie !== undefined && { historyTie: tie }) };
