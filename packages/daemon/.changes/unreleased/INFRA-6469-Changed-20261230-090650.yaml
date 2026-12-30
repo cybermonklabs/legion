@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Every role, the controller included, is told never to close and reopen a pull request or flip it to draft and back to start its CI again. Apart from one rerun of a failure the code did not cause, a red run is restarted only when it tested an older base that lacks a fix now on the target branch and the same head passes the failed target on the current base, and then with one rerun of all jobs only where the repository's guide says that such a rerun tests the head on the current base.
+  Every role, the controller included, is told never to close and reopen a pull request or flip it to draft and back to start its CI again. Apart from a pod role's one rerun of a failure the code did not cause, a red run is restarted with one rerun of all jobs only while it is at its first attempt, when it tested an older base that lacks a fix now on the target branch, the failed check passes at a pushed merge of the same head into the target branch's tip, and the repository's guide says that a rerun of all jobs of that workflow tests the head on the current base for a run whose first attempt ran that version of the workflow.
 time: 2026-12-30T09:06:50Z
 custom:
   Issue: INFRA-6469
