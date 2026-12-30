@@ -154,7 +154,7 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
 });
 
 // SLOW(>=2s): two questions and a thread seeded, then four taps, each after the press audit.
-test("the phone Inbox bar's Open navigation, Search, Close search and Options are 36 px, and each takes a tap in 44 px of its own @phone @phone-only", async ({
+test("the phone Inbox bar's Open navigation, Search, Close search and Options are 36 px, and each takes a tap in 44 px of its own, as does the check box of each row under it @phone @phone-only", async ({
   browser,
 }) => {
   await seedPhoneInbox();
@@ -162,6 +162,20 @@ test("the phone Inbox bar's Open navigation, Search, Close search and Options ar
   try {
     const page = await openPhoneInbox(alice, "/?type=question", 2);
     const bar = page.locator("[data-inbox-phone-bar]");
+    const checkBoxes = page.locator("[data-inbox-row-head] label");
+    await expect(checkBoxes).toHaveCount(2);
+    const heights = await checkBoxes.evaluateAll((labels) =>
+      labels.map((label) => {
+        const { left, width } = label.getBoundingClientRect();
+        return Array.from({ length: window.innerHeight }, (_, y) =>
+          label.contains(document.elementFromPoint(left + width / 2, y + 0.5))
+        ).filter(Boolean).length;
+      })
+    );
+    expect(
+      Math.min(...heights),
+      `the least height that takes a tap for a row's check box, of ${heights.join(" and ")} px`
+    ).toBeGreaterThanOrEqual(44);
     const tapAboveFace = async (name: string) => {
       const button = bar.getByRole("button", { exact: true, name });
       const face = await button.boundingBox();

@@ -34,7 +34,8 @@ export function MarkCheckbox({
   if (!pressSquare) return box;
   return (
     <label
-      className="relative -my-3.5 -mr-2 -ml-5 flex shrink-0 py-3.5 pr-2 pl-5"
+      // biome-ignore lint/plugin/literal-style: a press area of 44 px around the box, not a gap; in the first row on a phone it goes down instead of up, since the press areas of the bar end where that row begins
+      className="relative -my-3.5 -mr-2 -ml-5 flex shrink-0 py-3.5 pr-2 pl-5 max-md:group-first:-mt-1 max-md:group-first:-mb-6 max-md:group-first:pt-1 max-md:group-first:pb-6"
       htmlFor={inputId}
     >
       {box}
