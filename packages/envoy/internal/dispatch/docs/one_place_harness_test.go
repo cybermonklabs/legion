@@ -95,13 +95,28 @@ func newOnePlaceDocument(t *testing.T, service *Service, markdown, quote string,
 
 func (d *onePlaceDocument) anchorOn(t *testing.T, quote string, kind onePlaceKind) {
 	t.Helper()
+	d.anchorOnOccurrence(t, quote, nil, kind)
+}
+
+func newOnePlaceDocumentOnOccurrence(t *testing.T, service *Service, markdown, quote string, occurrence int, kinds ...onePlaceKind) *onePlaceDocument {
+	t.Helper()
+	d := newOnePlaceText(t, service, markdown)
+	for _, kind := range kinds {
+		d.anchorOnOccurrence(t, quote, &occurrence, kind)
+	}
+	settleCurrentGeneration(t, service, d.artifactID)
+	return d
+}
+
+func (d *onePlaceDocument) anchorOnOccurrence(t *testing.T, quote string, occurrence *int, kind onePlaceKind) {
+	t.Helper()
 	mark := MarkSpec{Kind: kind.mark, ID: uuid.NewString(), By: model.Actor{Kind: "user", ID: "alice"}}
 	if kind.suggests != "" {
 		mark.Attrs = &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
 			ID: pmdoc.Some(mark.ID), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some(kind.suggests),
 		}}
 	}
-	anchored, err := joinedMarkQuote(d.service, d.artifactID, mark, quote, nil)
+	anchored, err := joinedMarkQuote(d.service, d.artifactID, mark, quote, occurrence)
 	if err != nil {
 		t.Fatalf("mark %q for %s: %v", quote, kind.name, err)
 	}
@@ -586,6 +601,38 @@ func unmarkWords(at int, words string) onePlaceEdit {
 		for _, run := range takeRuns(t, onePlaceTextblocks(tree)[at], words) {
 			run.Marks = nil
 		}
+	}
+}
+
+func leaveMarkOn(at int, word string, numbers ...int) onePlaceEdit {
+	return func(t *testing.T, tree *pmdoc.Node) {
+		block := onePlaceTextblocks(tree)[at]
+		var marks []pmdoc.Mark
+		for _, run := range block.Children {
+			if len(run.Marks) > 0 {
+				marks, run.Marks = run.Marks, nil
+			}
+		}
+		if marks == nil {
+			t.Fatalf("the block %q holds no marked word", pmdoc.TextContent(block))
+		}
+		var runs []*pmdoc.Node
+		rest := block.Children
+		for number := 1; ; number++ {
+			from := strings.Index(pmdoc.TextContent(&pmdoc.Node{Type: "paragraph", Children: rest}), word)
+			if from < 0 {
+				break
+			}
+			before, found := splitRuns(rest, from)
+			taken, after := splitRuns(found, len(word))
+			if slices.Contains(numbers, number) {
+				for _, run := range taken {
+					run.Marks = slices.Clone(marks)
+				}
+			}
+			runs, rest = slices.Concat(runs, before, taken), after
+		}
+		block.Children = slices.Concat(runs, rest)
 	}
 }
 

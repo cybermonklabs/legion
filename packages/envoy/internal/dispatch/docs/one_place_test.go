@@ -297,6 +297,7 @@ func TestAWordThatLostTheMarkStaysInTheQuote(t *testing.T) {
 	const text, phrase = "Intro.\n\nSay ba be bi now.\n\nTail.\n", "ba be bi"
 	for _, row := range []struct{ word, drawn string }{
 		{"ba", "Intro. | Say ba[ be bi] now. | Tail."},
+		{"be", "Intro. | Say [ba ]be[ bi] now. | Tail."},
 		{"bi", "Intro. | Say [ba be ]bi now. | Tail."},
 	} {
 		t.Run(row.word, func(t *testing.T) {
@@ -311,6 +312,100 @@ func TestAWordThatLostTheMarkStaysInTheQuote(t *testing.T) {
 		newOnePlaceDocument(t, service, text, phrase, onePlaceComments...).run(t, []onePlaceStep{
 			{[]onePlaceEdit{deleteWords(1, "ba ")}, onePlaceWant{drawn: "Intro. | Say [be bi] now. | Tail.", quote: "be bi"}},
 		})
+	})
+	for _, row := range []struct {
+		name string
+		edit onePlaceEdit
+		want onePlaceWant
+	}{
+		{"the middle word, then Enter before the phrase", splitBlock(1, "ba"),
+			onePlaceWant{drawn: "Intro. | Say  | [ba ]be[ bi] now. | Tail.", quote: phrase}},
+		{"the middle word, then Enter after the phrase", splitBlock(1, " now"),
+			onePlaceWant{drawn: "Intro. | Say [ba ]be[ bi] |  now. | Tail.", quote: phrase}},
+		{"the middle word, then a copy of the paragraph above it", copyBlock(1, 0, freshBlockID),
+			onePlaceWant{drawn: "Say ba be bi now. | Intro. | Say [ba ]be[ bi] now. | Tail.", quote: phrase}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			newOnePlaceDocument(t, service, text, phrase, onePlaceComments...).run(t, []onePlaceStep{
+				{[]onePlaceEdit{unmarkWords(1, "be"), row.edit}, row.want},
+			})
+		})
+	}
+	t.Run("each word cut and pasted back, one after the other", func(t *testing.T) {
+		d := newOnePlaceDocument(t, service, text, phrase, onePlaceComments...)
+		d.run(t, []onePlaceStep{
+			{[]onePlaceEdit{unmarkWords(1, "ba")}, onePlaceWant{drawn: "Intro. | Say ba[ be bi] now. | Tail.", quote: phrase}},
+			{[]onePlaceEdit{unmarkWords(1, "be")}, onePlaceWant{drawn: "Intro. | Say ba[ ]be[ bi] now. | Tail.", quote: phrase}},
+			{[]onePlaceEdit{unmarkWords(1, "bi")}, onePlaceWant{drawn: "Intro. | Say ba[ ]be[ ]bi now. | Tail.", quote: phrase}},
+		})
+		d.anchors = d.anchors[:1]
+		d.upload(t, "Tail.", "Tail, changed.")
+		d.settle(t)
+		d.require(t, onePlaceWant{drawn: "Intro. | Say [ba be bi] now. | Tail, changed.", quote: phrase})
+	})
+}
+
+func TestAPhraseThatOverlapsItselfHasOnePlaceWhereItsPartsTogetherHaveOne(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	const (
+		four   = "Intro.\n\nSay ha ha ha ha now.\n\nTail.\n"
+		five   = "Intro.\n\nSay ha ha ha ha ha now.\n\nTail.\n"
+		phrase = "ha ha ha"
+	)
+	for _, row := range []struct {
+		name, markdown string
+		edits          []onePlaceEdit
+		want           onePlaceWant
+	}{
+		{"four words, the first and the third marked", four, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 3)},
+			onePlaceWant{drawn: "Intro. | Say [ha] ha [ha] ha now. | Tail.", quote: phrase}},
+		{"four words, the first and the last marked", four, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 4)},
+			onePlaceWant{drawn: "Intro. | Say ha ha ha ha now. | Tail.", quote: phrase, keeps: "Say ha ha ha ha now."}},
+		{"four words, copied with a block id of the copy's own", four, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 3), copyBlock(1, 0, freshBlockID)},
+			onePlaceWant{drawn: "Say ha ha ha ha now. | Intro. | Say [ha] ha [ha] ha now. | Tail.", quote: phrase}},
+		{"four words, copied with the original's block id", four, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 3), copyBlock(1, 0, sameBlockID)},
+			onePlaceWant{drawn: "Say ha ha ha ha now. | Intro. | Say ha ha ha ha now. | Tail.", quote: phrase, cleared: true}},
+		{"five words, the first and the third marked", five, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 3)},
+			onePlaceWant{drawn: "Intro. | Say [ha] ha [ha] ha ha now. | Tail.", quote: phrase}},
+		{"five words, the second and the fourth marked", five, []onePlaceEdit{leaveMarkOn(1, "ha", 2, 4)},
+			onePlaceWant{drawn: "Intro. | Say ha [ha] ha [ha] ha now. | Tail.", quote: phrase}},
+		{"five words, the first and the last marked", five, []onePlaceEdit{leaveMarkOn(1, "ha", 1, 5)},
+			onePlaceWant{drawn: "Intro. | Say ha ha ha ha ha now. | Tail.", quote: phrase, keeps: "Say ha ha ha ha ha now."}},
+		{"five words, the second and the third marked", five, []onePlaceEdit{leaveMarkOn(1, "ha", 2, 3)},
+			onePlaceWant{drawn: "Intro. | Say ha [ha] [ha] ha ha now. | Tail.", quote: "ha ha"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			newOnePlaceDocumentOnOccurrence(t, service, row.markdown, phrase, 0, onePlaceComments...).run(t, []onePlaceStep{{row.edits, row.want}})
+		})
+	}
+	for _, row := range []struct {
+		name  string
+		edits []onePlaceEdit
+		want  onePlaceWant
+	}{
+		{"an upload", nil, onePlaceWant{drawn: "Intro. | Say [ha ha ha] ha now. | Tail, changed.", quote: phrase}},
+		{"an upload beside a copy with a block id of its own", []onePlaceEdit{copyBlock(1, 0, freshBlockID)},
+			onePlaceWant{drawn: "Say ha ha ha ha now. | Intro. | Say [ha ha ha] ha now. | Tail, changed.", quote: phrase}},
+		{"an upload beside a copy with the original's block id", []onePlaceEdit{copyBlock(1, 0, sameBlockID)},
+			onePlaceWant{drawn: "Say ha ha ha ha now. | Intro. | Say ha ha ha ha now. | Tail, changed.", quote: phrase, cleared: true}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newOnePlaceDocumentOnOccurrence(t, service, four, phrase, 0, onePlaceOpenComment)
+			d.peerEdits(t, append([]onePlaceEdit{leaveMarkOn(1, "ha", 1, 3)}, row.edits...)...)
+			d.upload(t, "Tail.", "Tail, changed.")
+			d.settle(t)
+			d.require(t, row.want)
+		})
+	}
+}
+
+func TestMarkedWordsOnBothSidesOfAParagraphBorderAreTwoPlaces(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	newOnePlaceDocumentOnOccurrence(t, service, "Intro words\n\nOther beta two\n\nbeta own\n\nOutro\n", "beta", 1, onePlaceComments...).run(t, []onePlaceStep{
+		{[]onePlaceEdit{pasteUnmarked(1, "two", " "), copyWords(2, "beta", 1, "two ")},
+			onePlaceWant{drawn: "Intro words | Other beta two beta | [beta] own | Outro", quote: "beta"}},
 	})
 }
 
