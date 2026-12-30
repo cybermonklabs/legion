@@ -258,7 +258,10 @@ var generatedDelimiters = []string{"---", ":--", ":-:", "--:"}
 
 func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	t.Parallel()
-	const insertsPerHost, storedPerHost = 1200, 1000
+	insertsPerHost, storedPerHost := 1200, 1000
+	if raceEnabled {
+		insertsPerHost, storedPerHost = 300, 250
+	}
 	seed := uint64(4345)
 	if given := os.Getenv("DOCS_ROW_INSERT_SEED"); given != "" {
 		parsed, err := strconv.ParseUint(given, 10, 64)

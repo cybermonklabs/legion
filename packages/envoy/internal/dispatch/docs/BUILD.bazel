@@ -206,6 +206,7 @@ _CONDITIONAL_PLACEMENT_REBUILD = ["TestAConditionalInsertRefusedPastTheDecodeCap
 _RENDER_STORMS = [
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+    "TestGeneratedRowInsertsReadBackAsTheLiveDocument",
 ]
 
 # keep
