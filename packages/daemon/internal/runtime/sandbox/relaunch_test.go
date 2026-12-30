@@ -1527,6 +1527,53 @@ func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 	}
 }
 
+func TestFailedNativeLaunchOnlySuspendsItsOwnRunningSandbox(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		newVersion bool
+		wantMode   string
+	}{
+		{name: "unchanged Sandbox", wantMode: modeSuspended},
+		{name: "newer Sandbox", newVersion: true, wantMode: modeRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := clocktest.New(rigNow)
+			g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = 300 * time.Millisecond }))
+			g.r.clock = fc
+			g.setHold(true)
+			g.dyn.PrependReactor("patch", "sandboxes", fenceSandboxMergePatches(g))
+			spec := workerSpec(t)
+			spec.TaskScope = true
+			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+				return errors.New("the fixture holds creation of the Pod")
+			}
+			name := SandboxName(spec.Claim)
+			result := make(chan error, 1)
+			go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
+			awaitArmedAt(t, fc, "the native launch's wait for its new Pod", fc.Now().Add(g.r.bootTimeout), nil)
+			running := g.sandbox(name)
+			if running.mode() != modeRunning || running.ResourceVersion == "" {
+				t.Fatalf("the native launch did not write a versioned Running Sandbox: %+v", running)
+			}
+			version := running.ResourceVersion
+			if tc.newVersion {
+				version = nextRigVersion()
+				setResourceVersion(g, name, version)
+			}
+			fc.Advance(g.r.bootTimeout)
+			if err := testwait.Receive(t, "the native launch", result); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
+				t.Fatalf("Spawn: %v, want the new Pod's timeout", err)
+			}
+			current := g.sandbox(name)
+			if current.UID != running.UID || current.mode() != tc.wantMode || tc.newVersion && current.ResourceVersion != version {
+				t.Fatalf("failed native launch left Sandbox %s at version %s in mode %s, want %s and a newer version untouched",
+					current.UID, current.ResourceVersion, current.mode(), tc.wantMode)
+			}
+		})
+	}
+}
+
 func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 	t.Parallel()
 	blocked := metav1.Condition{

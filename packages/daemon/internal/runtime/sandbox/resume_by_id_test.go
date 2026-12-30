@@ -138,7 +138,7 @@ func TestNativeTaskCanStartFreshAfterTheLauncherRefusesItsSavedSession(t *testin
 		case start.ID == refused:
 			result.Error = "launcher_start reused an id with a different payload"
 		default:
-			result.OK = true
+			result.OK, result.RunningGeneration = true, start.Generation
 		}
 		return result
 	})

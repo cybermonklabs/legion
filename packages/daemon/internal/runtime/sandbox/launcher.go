@@ -420,12 +420,18 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 	return d.requestSession(ctx, session, frame, id)
 }
 
+type launcherRequestNotWritten struct{ error }
+
+func (e launcherRequestNotWritten) Unwrap() error { return e.error }
+
+var errLauncherClosedBeforeWrite = launcherRequestNotWritten{errors.New("launcher connection closed")}
+
 func (d *launchers) requestSession(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string) (shimwire.Frame, *launcherSession, error) {
 	waiter := make(chan shimwire.Frame, 1)
 	session.mu.Lock()
 	if session.closed || session.write == nil {
 		session.mu.Unlock()
-		return nil, nil, errors.New("launcher connection closed")
+		return nil, nil, errLauncherClosedBeforeWrite
 	}
 	session.waiters[id] = waiter
 	deadline := time.Now().Add(apiTimeout)
@@ -437,6 +443,8 @@ func (d *launchers) requestSession(ctx context.Context, session *launcherSession
 	if err == nil {
 		err = d.writeFrame(ctx, session, frame)
 		_ = session.conn.SetWriteDeadline(time.Time{})
+	} else {
+		err = launcherRequestNotWritten{err}
 	}
 	session.mu.Unlock()
 	defer func() {

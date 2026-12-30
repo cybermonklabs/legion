@@ -1101,9 +1101,12 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 type taskProcessPreparation struct{}
 type refusedTaskStart struct{}
 
-func RefusedTaskStartBinding(ctx context.Context) string {
-	binding, _ := ctx.Value(refusedTaskStart{}).(string)
-	return binding
+func RefusedTaskStartBinding(ctx context.Context, generation uint64) string {
+	refusal, _ := ctx.Value(refusedTaskStart{}).(taskStartRefusal)
+	if refusal.generation != generation {
+		return ""
+	}
+	return refusal.binding
 }
 
 var errTaskPreparation = runtime.ErrTaskPreparation
@@ -1246,10 +1249,15 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	var missing runtime.MissingCheckout
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
+		var refusal taskStartRefusal
 		if binding != "" && errors.Is(err, errTaskPreparation) {
-			starting = context.WithValue(starting, refusedTaskStart{}, binding)
+			refusal = taskStartRefusal{binding: binding, generation: m.claim.Generation}
+			starting = context.WithValue(starting, refusedTaskStart{}, refusal)
 		}
 		if unwritten := m.persist(starting); unwritten != nil {
+			if refusal.binding != "" && m.owedWrite != nil && writeFailureOf(unwritten) == WriteOwed {
+				m.owedWrite.startRefusal = refusal
+			}
 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
 		}
 		return err
@@ -2735,6 +2743,11 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 }
 
 func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (token string, err error) {
+	if m.owedWrite != nil && m.owedWrite.startRefusal.binding != "" {
+		if err := m.persist(starting); err != nil {
+			return "", err
+		}
+	}
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++

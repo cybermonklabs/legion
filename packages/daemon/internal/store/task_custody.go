@@ -832,7 +832,7 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 		}
 	}
 	if c.Locator == nil {
-		if binding := supervise.RefusedTaskStartBinding(ctx); binding != "" {
+		if binding := supervise.RefusedTaskStartBinding(ctx, c.Generation); binding != "" {
 			if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
 				select 'task-start-refusal', l.binding_id::text || ':' || l.process_generation::text
 				from task_agent_launches l

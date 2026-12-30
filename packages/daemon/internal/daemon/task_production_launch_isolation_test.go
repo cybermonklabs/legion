@@ -49,9 +49,9 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 	t.Helper()
 	ctx := t.Context()
 	nativeSlot := cut == "native_room" || cut == "native_no_room"
-	wantPod := newProductionPod
+	availablePod := newProductionPod
 	if cut == "native_room" {
-		wantPod = oldProductionPod
+		availablePod = oldProductionPod
 	}
 	const repo, reviewerAgent, model = "acme/widgets", "review-worker", "first/first-model"
 	const task = "generated/production/1/default/second"
@@ -65,7 +65,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 		r.sup.deps.Clock = waitClock
 	}
 	r.sup.store, r.sup.deps.Store = st, st
-	pods := &productionPodRuntime{Runtime: r.rt, nativeSlot: nativeSlot, startPod: wantPod}
+	pods := &productionPodRuntime{Runtime: r.rt, nativeSlot: nativeSlot, startPod: availablePod}
 	r.sup.deps.Runtime = pods
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 	stateDir := t.TempDir()
@@ -312,10 +312,12 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 		launch.ProcessGeneration == 0 || launch.ProcessLocator == nil || launch.ProcessLocator.Claim != launch.Claim {
 		t.Fatalf("production verification did not start a distinct, bound worker: %+v found=%t err=%v", launch, found, err)
 	}
+	current := m.View().Claim
 	if launch.TaskLaunch != held.TaskLaunch || launch.TaskLaunchProof != held.TaskLaunchProof || launch.Claim != held.Claim ||
 		!nativeSlot && launch.ProcessGeneration <= first.Generation ||
-		launch.ProcessGeneration != m.View().Claim.Generation || launch.ProcessLocator.Sandbox == nil ||
-		launch.ProcessLocator.Sandbox.PodUID != wantPod || m.View().Claim.AwaitsPod != nil {
+		launch.ProcessGeneration != current.Generation || current.AwaitsPod != nil ||
+		pods.prepared == nil || !reflect.DeepEqual(launch.ProcessLocator, pods.prepared) ||
+		!reflect.DeepEqual(current.Locator, pods.prepared) {
 		t.Fatalf("retry changed the selected launch or left its Pod wait standing: held %+v, next %+v", held, launch)
 	}
 	spawns := r.rt.CallsOf("Spawn")
@@ -363,6 +365,7 @@ type productionPodRuntime struct {
 	held         bool
 	nativeSlot   bool
 	startPod     string
+	prepared     *runtime.Locator
 	findErr      error
 	finds        []uint64
 	duringFind   func()
@@ -410,6 +413,7 @@ func (r *productionPodRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec
 		if err := spec.PrepareTaskPodStart(ctx, pod); err != nil {
 			return runtime.Locator{}, errors.Join(runtime.ErrTaskPreparation, err)
 		}
+		r.prepared = &pod
 		if r.afterPrepare != nil {
 			r.afterPrepare()
 			return runtime.Locator{}, ctx.Err()

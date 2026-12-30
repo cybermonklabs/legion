@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -10,7 +11,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
@@ -76,6 +79,103 @@ func TestALaunchThatReplacesAPodWhoseStreamMovedSaysWhatItTook(t *testing.T) {
 		t.Fatalf("Resume kept the pod %s, whose launchers dial a stream this daemon does not serve", loc.Sandbox.PodUID)
 	}
 	took.want(t, takenBy(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "")
+}
+
+func TestNativeTaskRechecksReplacementAfterRecordingTheTake(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"unchanged", "pod became running", "sandbox changed", "sandbox changed at write"} {
+		t.Run(change, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := workerSpec(t)
+			original := g.spawn(spec)
+			name := original.Sandbox.Name
+			g.editPod(name, "the original pod to be waiting for its node", notReadyToStart(*g.now.Load()))
+			g.advance(2 * g.r.bootTimeout)
+
+			var takes int
+			g.r.launchTakes = func(_ context.Context, take runtime.TakenPod) error {
+				takes++
+				if take.PodUID != original.Sandbox.PodUID {
+					t.Fatalf("the take named %s, want the original Pod %s", take.PodUID, original.Sandbox.PodUID)
+				}
+				switch change {
+				case "pod became running":
+					g.update(g.pod(name), func(pod *corev1.Pod) {
+						pod.Status = runningStatusOf(pod.Spec)
+						pod.ResourceVersion = nextRigVersion()
+					})
+				case "sandbox changed":
+					object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
+					if err != nil {
+						return err
+					}
+					s := object.(*unstructured.Unstructured).DeepCopy()
+					s.SetResourceVersion(nextRigVersion())
+					return g.dyn.Tracker().Update(sandboxGVR, s, testNamespace)
+				}
+				return nil
+			}
+			suspend := errors.New("the launch attempted to suspend its judged Sandbox")
+			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				patch := a.(k8stesting.PatchAction)
+				if patch.GetName() == name && modePatched(t, string(patch.GetPatch()), modeSuspended) {
+					if change == "sandbox changed at write" {
+						object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
+						if err != nil {
+							return true, nil, err
+						}
+						current := object.(*unstructured.Unstructured).DeepCopy()
+						version := current.GetResourceVersion()
+						current.SetResourceVersion(nextRigVersion())
+						if err := g.dyn.Tracker().Update(sandboxGVR, current, testNamespace); err != nil {
+							return true, nil, err
+						}
+						var submitted string
+						switch patch.GetPatchType() {
+						case types.JSONPatchType:
+							var ops []jsonPatchOp
+							if err := json.Unmarshal(patch.GetPatch(), &ops); err != nil {
+								return true, nil, err
+							}
+							for _, op := range ops {
+								if op.Op == "test" && op.Path == "/metadata/resourceVersion" {
+									submitted, _ = op.Value.(string)
+								}
+							}
+						case types.MergePatchType:
+							var body struct{ Metadata metav1.ObjectMeta }
+							if err := json.Unmarshal(patch.GetPatch(), &body); err != nil {
+								return true, nil, err
+							}
+							submitted = body.Metadata.ResourceVersion
+						}
+						if version == "" || submitted != version {
+							return true, nil, suspend
+						}
+						return true, nil, apierrors.NewConflict(sandboxGVR.GroupResource(), name, errors.New("the judged revision changed"))
+					}
+					return true, nil, suspend
+				}
+				return false, nil, nil
+			})
+			spec = nextGeneration(spec, 2)
+			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+				t.Error("the replacement check reached task preparation")
+				return nil
+			}
+			_, err := g.r.Spawn(g.ctx, spec)
+			if takes != 1 {
+				t.Fatalf("the launch reached %d take callbacks, want one before reporting %v", takes, err)
+			}
+			want := runtime.ErrTaskPodHeld
+			if change == "unchanged" {
+				want = suspend
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("replace after %s: %v, want %v", change, err, want)
+			}
+		})
+	}
 }
 
 func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *testing.T) {

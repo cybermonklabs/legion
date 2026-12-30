@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -432,6 +435,7 @@ func TestLocalOwnerReviewReservesTheSelectedRoleBeforeItsStart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t, nil)
+			original := g.spawn(workerSpec(t))
 			spec := rootSpec(t)
 			spec.TaskScope, spec.ReviewTask = true, new(true)
 			g.launcher(spec.Claim)
@@ -449,13 +453,86 @@ func TestLocalOwnerReviewReservesTheSelectedRoleBeforeItsStart(t *testing.T) {
 			}
 			if commands := commandsOf(g.sent(spec.Claim)); commands != tc.want ||
 				len(prepared) != 1 || prepared[0].Sandbox == nil || prepared[0].Claim != spec.Claim ||
-				prepared[0].Sandbox.Generation != spec.Generation {
+				prepared[0].Sandbox.Generation != spec.Generation || prepared[0].Sandbox.PodUID != original.Sandbox.PodUID {
 				t.Fatalf("start commands = %q, prepared = %+v, want %q and one binding for %s generation %d",
 					commands, prepared, tc.want, spec.Claim, spec.Generation)
 			}
 			if tc.err == nil && (loc.Sandbox == nil || prepared[0].Sandbox.PodUID != loc.Sandbox.PodUID ||
 				prepared[0].Incarnation != loc.Incarnation) {
 				t.Fatalf("reserved role = %+v, started role = %+v", prepared[0], loc)
+			}
+		})
+	}
+}
+
+type refusedLaunchWriteDeadline struct {
+	net.Conn
+	err error
+}
+
+func (c refusedLaunchWriteDeadline) SetWriteDeadline(time.Time) error { return c.err }
+
+func TestNativeTaskRechecksItsPodAfterLaunchConfirmation(t *testing.T) {
+	t.Parallel()
+	deadlineRefused := errors.New("the launcher write deadline could not be set")
+	for _, change := range []string{"unchanged", "pod deleting", "sandbox deleting", "launcher closed", "write deadline refused"} {
+		t.Run(change, func(t *testing.T) {
+			g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = 3 * time.Second }))
+			original := g.spawn(rootSpec(t))
+			spec := workerSpec(t)
+			spec.TaskScope, spec.ReviewTask = true, new(true)
+			g.launcher(spec.Claim)
+			var prepared runtime.Locator
+			spec.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error {
+				prepared = loc
+				switch change {
+				case "pod deleting":
+					g.update(g.pod(loc.Sandbox.Name), func(pod *corev1.Pod) {
+						now := metav1.Now()
+						pod.DeletionTimestamp = &now
+					})
+				case "sandbox deleting":
+					object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, loc.Sandbox.Name)
+					if err != nil {
+						return err
+					}
+					s := object.(*unstructured.Unstructured).DeepCopy()
+					now := metav1.Now()
+					s.SetDeletionTimestamp(&now)
+					s.SetResourceVersion(nextRigVersion())
+					return g.dyn.Tracker().Update(sandboxGVR, s, testNamespace)
+				case "launcher closed", "write deadline refused":
+					session := launcherSessionOf(g, spec.Claim)
+					if session == nil {
+						t.Fatal("the selected launcher was not connected at confirmation")
+					}
+					if change == "launcher closed" {
+						session.close()
+					} else {
+						session.mu.Lock()
+						session.conn = refusedLaunchWriteDeadline{Conn: session.conn, err: deadlineRefused}
+						session.mu.Unlock()
+					}
+				}
+				return nil
+			}
+			loc, err := g.r.Spawn(g.ctx, spec)
+			if prepared.Sandbox == nil || prepared.Claim != spec.Claim || prepared.Sandbox.PodUID != original.Sandbox.PodUID {
+				t.Fatalf("the test never prepared the task's exact process: %+v, %v", prepared, err)
+			}
+			starts := startsSent(g, spec.Claim, 0)
+			if change == "unchanged" {
+				if err != nil || len(starts) != 1 || loc.Sandbox == nil || loc.Sandbox.PodUID != prepared.Sandbox.PodUID {
+					t.Fatalf("unchanged selected Pod start: locator %+v, frames %v, error %v", loc, starts, err)
+				}
+				return
+			}
+			if change == "write deadline refused" && !errors.Is(err, deadlineRefused) {
+				t.Fatalf("the launcher did not reach the injected write-deadline failure: %v", err)
+			}
+			if len(starts) != 0 || loc.Sandbox != nil || !errors.Is(err, runtime.ErrTaskPreparation) {
+				t.Fatalf("want a definite refusal before Start after %s, got locator %+v, %d Start frames and error %v",
+					change, loc, len(starts), err)
 			}
 		})
 	}

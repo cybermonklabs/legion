@@ -436,7 +436,7 @@ func (r *Runtime) makeGuest(ctx context.Context, repo ghrepo.Repository, taken m
 		return fmt.Errorf("write warm pod %s's pool Secret: %w", name, err)
 	}
 	// No annotation is named: a merge patch's null annotations would remove the repository's.
-	if _, err := r.mergePatch(creating, s, modeRunning, map[string]*string{}); err != nil {
+	if _, err := r.mergePatch(creating, s, modeRunning, map[string]*string{}, false); err != nil {
 		return fmt.Errorf("start warm pod %s: %w", name, err)
 	}
 	r.log.Info("sandbox runtime: made a warm pod", "sandbox", name, "repo", repo.String())

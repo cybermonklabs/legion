@@ -9,10 +9,23 @@ import (
 )
 
 type owedClaimWrite struct {
-	reports    []owedReport
-	retire     string
-	completion PhaseCompletion
-	after      afterRecord
+	reports      []owedReport
+	retire       string
+	completion   PhaseCompletion
+	after        afterRecord
+	startRefusal taskStartRefusal
+}
+
+type taskStartRefusal struct {
+	binding    string
+	generation uint64
+}
+
+func (m *Machine) withOwedTaskStartRefusal(ctx context.Context) context.Context {
+	if m.owedWrite != nil && m.owedWrite.startRefusal.binding != "" {
+		return context.WithValue(ctx, refusedTaskStart{}, m.owedWrite.startRefusal)
+	}
+	return ctx
 }
 
 type owedReport struct {

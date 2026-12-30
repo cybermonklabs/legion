@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -158,6 +159,62 @@ func TestAStartRefusedAfterItsFailedResumeStartsFromAPacedRead(t *testing.T) {
 			})
 		}
 	}
+}
+
+type refusedStartClaimWrite struct {
+	supervise.Store
+	cut error
+	hit atomic.Bool
+}
+
+func (s *refusedStartClaimWrite) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
+	if supervise.RefusedTaskStartBinding(ctx, c.Generation) != "" && s.hit.CompareAndSwap(false, true) {
+		return false, s.cut
+	}
+	return s.Store.PutClaim(ctx, c)
+}
+
+func TestARefusedTaskStartKeepsItsReceiptWhenTheQueuedClaimWriteIsRepaired(t *testing.T) {
+	t.Parallel()
+	r := newResumedBuild(t)
+	worker, err := claim.AgentToken(r.project, custodyTestIssue, claim.Agent(taskAgentKey(*r.dispatch.snapshot, r.dispatch.snapshot.Attempts[0])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, found, err := r.st.ReadClaim(r.ctx, worker)
+	if err != nil || !found {
+		t.Fatalf("read the worker before launch: found=%t, %v", found, err)
+	}
+	fault := &refusedStartClaimWrite{Store: r.st, cut: &pgconn.PgError{Code: "57P03", Message: "the database system is starting up"}}
+	r.sup.deps.Store = fault
+	r.restartFrom(before)
+	r.refuseTheFreshStart(staleLaunch)
+	if err := r.deliver(); !errors.Is(err, fault.cut) || !fault.hit.Load() {
+		t.Fatalf("cut the refused start's claim write before commit: hit=%t, error=%v", fault.hit.Load(), err)
+	}
+	bound := r.launch()
+	if bound.ProcessGeneration == 0 || bound.ProcessLocator != nil || len(r.rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("the launch was not held with its original binding and no process: %+v", bound)
+	}
+	m, found := r.sup.Machine(worker)
+	if !found {
+		t.Fatal("the worker's supervisor did not keep its launch decision")
+	}
+	if err := m.Handle(r.ctx, supervise.Timer{Claim: worker, Kind: supervise.TimerWindowEnd}); err != nil {
+		t.Fatalf("repair the owed claim write: %v", err)
+	}
+	stored, found, err := r.st.ReadClaim(r.ctx, worker)
+	if err != nil || !found || stored.Generation != bound.ProcessGeneration || stored.State != supervise.StateQueued {
+		t.Fatalf("the claim repair persisted %+v, found=%t, %v, want queued at generation %d", stored, found, err, bound.ProcessGeneration)
+	}
+	var receipts int
+	eventID := fmt.Sprintf("%s:%d", bound.BindingID, bound.ProcessGeneration)
+	if err := r.st.Pool().QueryRow(r.ctx, `select count(*) from processed_events where source = 'task-start-refusal' and event_id = $1`, eventID).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("the repaired queued claim retained %d exact refusal receipts, error %v, want one", receipts, err)
+	}
+	r.restartFrom(stored)
+	r.nextPacedRead(3)
+	r.startedAfterItsSearch(bound)
 }
 
 func TestAnImportedStartRefusedAfterItsFailedResumeIsDeliveredOnce(t *testing.T) {
