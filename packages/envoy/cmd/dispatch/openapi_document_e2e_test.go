@@ -18,8 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -373,13 +374,17 @@ func openAPILiveRepresentations(t *testing.T, client *http.Client, process *disp
 
 func requireOpenAPICache(t *testing.T, answer serviceDescReply, tag string) {
 	t.Helper()
-	if got := answer.header.Get("Cache-Control"); got != "max-age=300" {
-		t.Errorf("%s: Cache-Control = %q, want max-age=300", answer.request, got)
+	wantCache := "max-age=300"
+	if answer.header.Get("Dispatch-Caller") != "" {
+		wantCache = "private, no-cache"
+	}
+	if got := answer.header.Get("Cache-Control"); got != wantCache {
+		t.Errorf("%s: Cache-Control = %q, want %s", answer.request, got, wantCache)
 	}
 	if got := answer.header.Get("ETag"); got != tag {
 		t.Errorf("%s: ETag = %q, want %q", answer.request, got, tag)
 	}
-	for _, key := range []string{"Accept-Encoding", "Dispatch-Trees"} {
+	for _, key := range []string{"Accept-Encoding", "Dispatch-Trees", "Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"} {
 		count := 0
 		for _, line := range answer.header.Values("Vary") {
 			for _, field := range strings.Split(line, ",") {
@@ -478,9 +483,9 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	return ciphertoken.Introspection{
 		Active: true, Session: "ci-results:" + workflow, Person: liveOpenAPIPerson,
-		ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{"DESC"}, Scope: ciphertoken.ScopeResults,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
-		CI: &ciphertoken.CIRun{Repository: repository, WorkflowRef: workflow + "@refs/heads/topic", Ref: "refs/heads/topic",
+		ProjectScope: cipheroauth.ProjectScopeResults, Projects: []string{"DESC"}, Scope: cipheroauth.ScopeResults,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: jkt,
+		CI: &cipheroauth.CIRun{Repository: repository, WorkflowRef: workflow + "@refs/heads/topic", Ref: "refs/heads/topic",
 			SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97"},
 	}
 }
