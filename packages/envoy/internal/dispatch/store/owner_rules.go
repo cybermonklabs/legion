@@ -17,7 +17,7 @@ type OwnerRule string
 // OwnerReadsAccess resolves authoritative grants without relying on the caller's content visibility.
 const OwnerReadsAccess OwnerRule = "resolve what a caller sees"
 
-// ErrOwnerRuleNotDeclared refuses an owner operation not declared by its route.
+// ErrOwnerRuleNotDeclared refuses an owner operation outside its route's authority.
 var ErrOwnerRuleNotDeclared = errors.New("store: the route does not declare this owner rule")
 
 type ownerRulesKey struct{}
@@ -28,6 +28,7 @@ type declaredRules struct {
 
 // WithOwnerRules declares the narrow owner operations allowed on a route.
 // Contexts with no declaration are system work and permit every rule.
+// A declaration cannot extend a rule's route or read-only bounds.
 func WithOwnerRules(ctx context.Context, route string, rules []OwnerRule) context.Context {
 	return context.WithValue(ctx, ownerRulesKey{}, &declaredRules{route: route, rules: rules})
 }
@@ -42,8 +43,8 @@ func RouteOf(ctx context.Context) string {
 
 var undeclaredRuleObserver func(ctx context.Context, route string, rule OwnerRule)
 
-// ObserveUndeclaredRulesForTest has observe hear each refusal of a rule that a route does not declare. A
-// test binary sets it before its tests run.
+// ObserveUndeclaredRulesForTest has observe hear each refusal of a route's owner operation.
+// A test binary sets it before its tests run.
 func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route string, rule OwnerRule)) {
 	undeclaredRuleObserver = observe
 }
@@ -55,9 +56,24 @@ func RequireOwnerRule(ctx context.Context, rule OwnerRule) error {
 
 func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules)
-	if declared == nil || slices.Contains(declared.rules, rule) {
+	if declared == nil || (slices.Contains(declared.rules, rule) && (rule != OwnerReadsMergeReports ||
+		declared.route == "GET /api/v1/merge-window/repos/{owner}/{name}/tail")) {
 		return nil
 	}
+	return refuseOwnerRule(ctx, declared, rule)
+}
+
+func checkOwnerRuleOutsideTransactionQueryer(ctx context.Context, rule OwnerRule) error {
+	if err := checkOwnerRule(ctx, rule); err != nil {
+		return err
+	}
+	if declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules); declared != nil && rule == OwnerReadsMergeReports {
+		return refuseOwnerRule(ctx, declared, rule)
+	}
+	return nil
+}
+
+func refuseOwnerRule(ctx context.Context, declared *declaredRules, rule OwnerRule) error {
 	if undeclaredRuleObserver != nil {
 		undeclaredRuleObserver(ctx, declared.route, rule)
 	}
@@ -96,7 +112,7 @@ const (
 // It refuses an fn that leaves a savepoint of tx.Begin open: a later rollback to it would bring the owner's role back. It
 // does not see a savepoint that fn sets in SQL.
 func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) error) error {
-	if err := checkOwnerRule(ctx, rule); err != nil {
+	if err := checkOwnerRuleOutsideTransactionQueryer(ctx, rule); err != nil {
 		return err
 	}
 	role := txRoleOf(tx)
@@ -280,11 +296,19 @@ func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(Queryer) 
 		}
 		return fn(ownerReads{tx: q})
 	case *Pool:
+		if err := checkOwnerRuleOutsideTransactionQueryer(ctx, rule); err != nil {
+			return err
+		}
 		if !q.IsRequest() {
 			return fn(q)
 		}
 		return fn(ownerStatements{pool: q})
-	case ownerReads, ownerStatements:
+	case ownerStatements:
+		if err := checkOwnerRuleOutsideTransactionQueryer(ctx, rule); err != nil {
+			return err
+		}
+		return fn(q)
+	case ownerReads:
 		return fn(q)
 	}
 	return fmt.Errorf("run as the owner for the rule %q: %T is neither a pool nor a transaction", rule, q)
@@ -294,7 +318,7 @@ func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(Queryer) 
 // caller sends on tx with other reads, so the change of role costs no round trip. A read that fails aborts tx, and
 // the rollback gives the role back.
 func QueueReadAsOwner(ctx context.Context, tx pgx.Tx, b *pgx.Batch, rule OwnerRule, queue func(b *pgx.Batch)) error {
-	if err := checkOwnerRule(ctx, rule); err != nil {
+	if err := checkOwnerRuleOutsideTransactionQueryer(ctx, rule); err != nil {
 		return err
 	}
 	if requestRoleOf(tx) == nil {
@@ -414,7 +438,7 @@ func (n nestedRule) check(ctx context.Context, tx pgx.Tx) error {
 	if role == nil || role.asOwner && (role.owner == n.rule || slices.Contains(n.outer, role.owner)) {
 		return nil
 	}
-	return checkOwnerRule(ctx, n.rule)
+	return checkOwnerRuleOutsideTransactionQueryer(ctx, n.rule)
 }
 
 func (b *WriteBatch) queueAsOwner(rule OwnerRule, queue func(*WriteBatch)) {

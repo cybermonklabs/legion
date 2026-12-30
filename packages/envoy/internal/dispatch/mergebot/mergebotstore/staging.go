@@ -62,7 +62,7 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	return r, err
 }
 func (s *Store) stagings(ctx context.Context, query string, args ...any) ([]stagingRead, error) {
-	rows, err := s.pool.Query(ctx, query, args...)
+	rows, err := s.q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +120,6 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Serialize starts even when the preceding in-flight row ends between reads.
 	if err = lockStagingStarts(ctx, tx, staging.Repo); err != nil {
 		return false, err
 	}

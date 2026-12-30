@@ -114,3 +114,34 @@ func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 		})
 	}
 }
+
+func TestALineNamesNoLenderThatItsReaderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	line := func(r mergewindow.DeliveryRank) string {
+		_, v := verdictOf(t, evaluate(window(pull(1, issueAt("ACME", 35)), pull(2, r)), conflictEdges(headOf(1), headOf(2))...).Heads, 1)
+		return v.Line
+	}
+	fromAnother := line(inherits(issueAt("ACME", 29), issueAt("OTHER", 5)))
+	const want = "#1 (ACME-35 at board rank 0035; approved at h1): #1 would add a conflict to #2 (ACME-29 at board rank 0029, inheriting the rank of OTHER-5 " +
+		"at board rank 0005, which waits on it through blocked_by; approved at h2) in `s.txt`. " +
+		"#2 merges first: wait for it to merge, then merge main into this branch and resolve the conflict there."
+	if fromAnother != want {
+		t.Fatalf("the line of a pull request held by one with a rank of OTHER-5 is\n%q\nwant\n%q", fromAnother, want)
+	}
+	ofAPrivateProject := issueAt("OTHER", 5)
+	ofAPrivateProject.Ranked.Effective.Private = true
+	unnamed := line(inherits(issueAt("ACME", 29), ofAPrivateProject))
+	fromItsOwn := line(inherits(issueAt("ACME", 29), issueAt("ACME", 5)))
+	path := strings.Replace(fromAnother, "`s.txt`", "`x, inheriting the rank of ACME-1 at board rank 0`", 1)
+	for _, tc := range []struct{ name, line, sees, want string }{
+		{"a reader of both projects", fromAnother, "ACME OTHER", fromAnother},
+		{"a reader of the pull requests' project", fromAnother, "ACME", unnamed},
+		{"a lender of their own project", fromItsOwn, "ACME", fromItsOwn},
+		{"a path that begins with the same words", path, "ACME", strings.Replace(path, "the rank of OTHER-5 at board rank 0005, which", "a higher rank from an unfinished issue that", 1)},
+	} {
+		got := mergewindow.WithoutHiddenLenders(tc.line, func(project string) bool { return slices.Contains(strings.Fields(tc.sees), project) })
+		if got != tc.want {
+			t.Errorf("%s reads\n%q\nwant\n%q", tc.name, got, tc.want)
+		}
+	}
+}

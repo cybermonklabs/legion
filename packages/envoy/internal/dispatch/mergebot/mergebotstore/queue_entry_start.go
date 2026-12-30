@@ -2,10 +2,7 @@ package mergebotstore
 
 import (
 	"context"
-	"errors"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const queueEntryPresentSQL = `groups @> jsonb_build_array(jsonb_build_object(
@@ -16,61 +13,54 @@ const queueReadUnnamedSQL = `jsonb_path_exists(groups, '$[*].entries[*] ? (!exis
 const queueEntryAbsentSQL = `not (` + queueEntryPresentSQL + `) and not (` + queueReadUnnamedSQL + `)`
 
 const queueEntryLastAbsenceSQL = `select read_at from merge_bot_queue_reads
-	where repo = $1 and read_at <= $4 and ` + queueEntryAbsentSQL + `
+	where repo = $1` + admitted + ` and read_at <= $4 and ` + queueEntryAbsentSQL + `
 	order by read_at desc limit 1`
 
 const queueEntryFirstPresenceSQL = `select read_at from merge_bot_queue_reads
-	where repo = $1 and read_at > coalesce($5::timestamptz, '-infinity'::timestamptz)
+	where repo = $1` + admitted + ` and read_at > coalesce($5::timestamptz, '-infinity'::timestamptz)
 		and read_at <= $4 and ` + queueEntryPresentSQL + `
 	order by read_at limit 1`
 
 const queueEntryPreviousEndSQL = `select read_at from merge_bot_queue_reads
-	where repo = $1 and read_at < $4 and ` + queueEntryAbsentSQL + `
+	where repo = $1` + admitted + ` and read_at < $4 and ` + queueEntryAbsentSQL + `
 		and read_at > (
 			select read_at from merge_bot_queue_reads
-			where repo = $1 and read_at < $4 and ` + queueEntryPresentSQL + `
+			where repo = $1` + admitted + ` and read_at < $4 and ` + queueEntryPresentSQL + `
 			order by read_at desc limit 1)
 	order by read_at limit 1`
 
 const queueEntryAmbiguousSQL = `select read_at from merge_bot_queue_reads
-	where repo = $1 and read_at > coalesce($5::timestamptz, '-infinity'::timestamptz)
+	where repo = $1` + admitted + ` and read_at > coalesce($5::timestamptz, '-infinity'::timestamptz)
 		and read_at <= $4 and ` + queueReadUnnamedSQL + ` and not (` + queueEntryPresentSQL + `)
 	order by read_at limit 1`
 
 func (s *Store) QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error) {
-	var missing time.Time
 	var after *time.Time
-	err := s.pool.QueryRow(ctx, queueEntryLastAbsenceSQL, repo, number, head, at).Scan(&missing)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	missing, found, err := s.readQueueReadTime(ctx, repo, queueEntryLastAbsenceSQL, repo, number, head, at)
+	if err != nil {
 		return time.Time{}, nil, false, false, err
 	}
-	if err == nil {
+	if found {
 		after = &missing
 	}
-	var first time.Time
-	err = s.pool.QueryRow(ctx, queueEntryFirstPresenceSQL, repo, number, head, at, after).Scan(&first)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, nil, false, false, nil
-	}
-	if err != nil {
+	first, found, err := s.readQueueReadTime(ctx, repo, queueEntryFirstPresenceSQL, repo, number, head, at, after)
+	if err != nil || !found {
 		return time.Time{}, nil, false, false, err
 	}
 	var previousEnd *time.Time
 	if after != nil {
-		var removed time.Time
-		err = s.pool.QueryRow(ctx, queueEntryPreviousEndSQL, repo, number, head, first).Scan(&removed)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		removed, found, err := s.readQueueReadTime(ctx, repo, queueEntryPreviousEndSQL, repo, number, head, first)
+		if err != nil {
 			return time.Time{}, nil, false, false, err
 		}
-		if err == nil {
+		if found {
 			removed = removed.UTC()
 			previousEnd = &removed
 		}
 	}
-	var ambiguousAt time.Time
-	err = s.pool.QueryRow(ctx, queueEntryAmbiguousSQL, repo, number, head, at, previousEnd).Scan(&ambiguousAt)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	_, ambiguous, err := s.readQueueReadTime(ctx, repo, queueEntryAmbiguousSQL, repo, number, head, at, previousEnd)
+	if err != nil {
 		return time.Time{}, nil, false, false, err
 	}
-	return first.UTC(), previousEnd, true, err == nil, nil
+	return first.UTC(), previousEnd, true, ambiguous, nil
 }

@@ -448,15 +448,25 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 	public := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", Priority: &priority, BoardRank: "a1",
 		Ranked: deliveryrank.Ranked{Own: publicOwn, Effective: publicOwn}}
 	records := &shadowRecords{
-		groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), Size: 10, Mode: mergebot.ModePrint,
-			Members: []mergebot.Member{{Number: 21, Head: "h21", Rank: private}, {Number: 22, Head: "h22", Rank: public}},
-			LeftOut: []mergebot.LeftOut{{Number: 23, Rank: private, Reason: mergebot.LeftOutCheckNotPassed, Check: "e2e PRIV-23"}}}},
-		reads: []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 59), "g1", 21, 22, 23)},
+		groups: []mergebot.Group{
+			{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), Size: 10, Mode: mergebot.ModePrint,
+				Members: []mergebot.Member{{Number: 21, Head: "h21", Rank: private}, {Number: 22, Head: "h22", Rank: public}},
+				LeftOut: []mergebot.LeftOut{{Number: 23, Rank: private, Reason: mergebot.LeftOutCheckNotPassed, Check: "e2e PRIV-23"}}},
+			{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(1, 30), Size: 10, Mode: mergebot.ModePrint,
+				Members: []mergebot.Member{{Number: 22, Head: "h22", Rank: public}}},
+		},
+		reads: []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 59), "g1", 21, 22, 23), shadowQueueRead(shadowAt(1, 59), "g2", 22)},
 	}
-	handler, database := shadowServer(t, records,
-		[]shadowRun{{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-22-base1", created: shadowAt(1, 0), conclusion: "success"}}, nil)
+	handler, database := shadowServer(t, records, []shadowRun{
+		{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-22-base1", created: shadowAt(1, 0), conclusion: "success"},
+		{id: 102, sha: "g2", branch: "gh-readonly-queue/main/pr-22-base2", created: shadowAt(2, 0), conclusion: "success"},
+	}, nil)
 	apitest.CreateTestProject(t, handler, "PUB", "PRIV")
+	apitest.SeedExec(t, database, "a visible project that holds the repository", `update projects set default_repo = $1 where key = 'PUB'`, shadowRepo)
 	apitest.SeedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	seedRelationshipHead(t, database, shadowRepo, 21, "h21", "PRIV-7")
+	seedRelationshipHead(t, database, shadowRepo, 23, "h23", "PRIV-7")
+	seedReadPullRequest(t, database, shadowRepo, 22, "h22")
 	ranked := func(own deliveryrank.Base) *api.MergeBotRankedV2ForTest {
 		base := api.MergeBotRankBaseV2ForTest{Issue: own.Issue, Project: own.Project, Board: own.Board, CreatedAt: own.CreatedAt}
 		return &api.MergeBotRankedV2ForTest{Own: base, Effective: base}
@@ -464,33 +474,60 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 	wholePrivate := api.MergeBotRankV2ForTest{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", ResolvedPriority: &priority, BoardRank: "a0", Ranked: ranked(privateOwn)}
 	wholePublic := api.MergeBotRankV2ForTest{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", ResolvedPriority: &priority, BoardRank: "a1", Ranked: ranked(publicOwn)}
 
-	for _, row := range []struct {
-		login   string
-		private api.MergeBotRankV2ForTest
-		check   string
-	}{
-		{login: "alice", private: wholePrivate, check: "e2e PRIV-23"},
-		{login: "bob", private: api.MergeBotRankV2ForTest{Known: true, HasIssue: true}, check: ""},
-	} {
-		report := shadowOf(t, handler, row.login)
-		if len(report.Groups) != 1 || len(report.Groups[0].Members) != 2 || len(report.Groups[0].LeftOut) != 1 {
-			t.Fatalf("%s: groups %+v, want the one group of two members and one left out", row.login, report.Groups)
+	for _, login := range []string{"alice", "bob"} {
+		report := shadowOf(t, handler, login)
+		wantReads := [][]int{{21, 22, 23}, {22}}
+		if login == "bob" {
+			wantReads = wantReads[1:]
 		}
-		group := report.Groups[0]
-		if !reflect.DeepEqual(group.Members[0].Rank, row.private) || !reflect.DeepEqual(group.Members[1].Rank, wholePublic) {
-			t.Errorf("%s: ranks %+v and %+v, want %+v and %+v", row.login, group.Members[0].Rank, group.Members[1].Rank, row.private, wholePublic)
+		var readNumbers [][]int
+		for _, read := range report.QueueReads {
+			var numbers []int
+			for _, group := range read.Groups {
+				for _, entry := range group.Entries {
+					numbers = append(numbers, entry.Number)
+				}
+			}
+			readNumbers = append(readNumbers, numbers)
 		}
-		if want := (api.MergeBotLeftOutV2ForTest{Number: 23, Rank: row.private, Reason: "check_not_passed", Check: row.check}); !reflect.DeepEqual(group.LeftOut[0], want) {
-			t.Errorf("%s: left out %+v, want %+v", row.login, group.LeftOut[0], want)
+		if !reflect.DeepEqual(readNumbers, wantReads) {
+			t.Errorf("%s reads the queue snapshots %v, want %v", login, readNumbers, wantReads)
 		}
-		differences := shadowRunOf(t, report, 101).Differences
-		want := api.MergeBotShadowDifferenceV2ForTest{Kind: "github_only", Number: 23, GitHub: "member", Bot: "left_out", Reason: "check_not_passed"}
-		if !slices.Contains(differences, want) {
-			t.Errorf("%s: no redacted #23 difference: %+v", row.login, differences)
+		if got := memberNumbers(shadowRunOf(t, report, 102)); !slices.Equal(got, []int{22}) {
+			t.Errorf("%s reads the public run's members %v, want [22]", login, got)
 		}
-		body, err := json.Marshal(differences)
-		if err != nil || strings.Contains(string(body), "PRIV") {
-			t.Errorf("comparison exposes a private issue: %s, %v", body, err)
+		visible := report.Groups
+		if login == "alice" {
+			if len(visible) != 2 || visible[0].ID != records.groups[0].ID.String() ||
+				len(visible[0].Members) != 2 || len(visible[0].LeftOut) != 1 {
+				t.Fatalf("alice's groups %+v, want the mixed group and the public group", visible)
+			}
+			group := visible[0]
+			if !reflect.DeepEqual(group.Members[0].Rank, wholePrivate) || !reflect.DeepEqual(group.Members[1].Rank, wholePublic) {
+				t.Errorf("alice's ranks %+v and %+v, want %+v and %+v", group.Members[0].Rank, group.Members[1].Rank, wholePrivate, wholePublic)
+			}
+			if want := (api.MergeBotLeftOutV2ForTest{Number: 23, Rank: wholePrivate, Reason: "check_not_passed", Check: "e2e PRIV-23"}); !reflect.DeepEqual(group.LeftOut[0], want) {
+				t.Errorf("alice's left out %+v, want %+v", group.LeftOut[0], want)
+			}
+			differences := shadowRunOf(t, report, 101).Differences
+			want := api.MergeBotShadowDifferenceV2ForTest{Kind: "github_only", Number: 23, GitHub: "member", Bot: "left_out", Reason: "check_not_passed"}
+			if !slices.Contains(differences, want) {
+				t.Errorf("alice has no redacted #23 difference: %+v", differences)
+			}
+			body, err := json.Marshal(differences)
+			if err != nil || strings.Contains(string(body), "PRIV") {
+				t.Errorf("comparison exposes a private issue: %s, %v", body, err)
+			}
+			visible = visible[1:]
+		} else {
+			if slices.ContainsFunc(report.Runs, func(run api.MergeBotShadowRunV2ForTest) bool { return run.ID == 101 }) {
+				t.Errorf("bob reads the run of the mixed queue snapshot: %+v", report.Runs)
+			}
+		}
+		if len(visible) != 1 || visible[0].ID != records.groups[1].ID.String() ||
+			len(visible[0].Members) != 1 || visible[0].Members[0].Number != 22 ||
+			!reflect.DeepEqual(visible[0].Members[0].Rank, wholePublic) || len(visible[0].LeftOut) != 0 {
+			t.Fatalf("%s reads the public snapshot %+v, want its one whole member #22", login, visible)
 		}
 	}
 }

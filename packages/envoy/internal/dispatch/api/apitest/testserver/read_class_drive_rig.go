@@ -47,7 +47,7 @@ func (g *DriveGitHub) Serve(t *testing.T) string {
 		Installations: map[string]string{architectureRepo: "read"},
 		Repos:         map[string]*apitest.FakeArchitectureRepo{architectureRepo: {Commit: apitest.ShaArch, Files: apitest.ArchFiles()}},
 	}).Handler(t)
-	installed := map[string]bool{architectureRepo: true}
+	installed := map[string]bool{architectureRepo: true, apitest.DriveWindowRepo: true}
 	for i := range apitest.V1SampleSize {
 		owner, repo := apitest.DriveRepository(i)
 		installed[owner+"/"+repo] = true
@@ -96,6 +96,9 @@ func (g *DriveGitHub) Serve(t *testing.T) string {
 		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("ref"))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/", architecture.ServeHTTP)
+	mux.HandleFunc("GET /repos/"+apitest.DriveWindowRepo+"/actions/", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
+	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
 		g.Mu.Lock()
 		answer := g.pulls

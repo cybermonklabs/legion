@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -325,4 +326,122 @@ func TestDayQueueReadsAnswersOnlyThatUTCDaysReadsOfTheRepositoryInOrder(t *testi
 	if got, err := s.DayQueueReads(ctx, "cybermonklabs/none", day); err != nil || got == nil || len(got) != 0 {
 		t.Fatalf("DayQueueReads of a repository with none = %#v, %v; want an empty list", got, err)
 	}
+}
+
+type snapshotRead struct {
+	name          string
+	before, after int
+	read          func(ctx context.Context, q store.Queryer) (int, error)
+}
+
+func counted[T any](rows []T, err error) (int, error) { return len(rows), err }
+
+func requireSnapshotReads(t *testing.T, database *store.Store, commit func(n int), reads []snapshotRead) {
+	t.Helper()
+	requests := storetest.Request(t, database)
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "reader@example.com", Open: true})
+	commit(1)
+	tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var role string
+	if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
+		t.Fatalf("the snapshot's role = %q, %v; want %s", role, err, store.RequestRole)
+	}
+	commit(2)
+	for _, r := range reads {
+		if got, err := r.read(ctx, tx); err != nil || got != r.before {
+			t.Errorf("%s in the snapshot before the second commit = %d, %v; want %d", r.name, got, err, r.before)
+		}
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range reads {
+		if got, err := r.read(ctx, requests.Pool); err != nil || got != r.after {
+			t.Errorf("%s after the snapshot = %d, %v; want %d", r.name, got, err, r.after)
+		}
+	}
+}
+
+func TestAReaderAnswersTheSnapshotOfTheRequestTransactionItIsGiven(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool, repo := database.Pool, "acme/widgets"
+	s := mergebotstore.New(pool)
+	commit := func(n int) {
+		t.Helper()
+		at := day.Add(time.Duration(n) * time.Hour)
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		record(t, s, group(t, pool, repo, at))
+		if err := s.RecordOutcomes(t.Context(), []mergebot.Outcome{{Repo: repo, Number: n, Head: "head", Kind: mergebot.OutcomeLanded, At: at}}); err != nil {
+			t.Fatal(err)
+		}
+		if recorded, err := s.RecordRunCause(t.Context(), mergebot.RunCause{Repo: repo, Run: int64(n), Attempt: 1, GroupSHA: "group", At: at, Verdict: "lands"}); err != nil || !recorded {
+			t.Fatalf("RecordRunCause = %t, %v", recorded, err)
+		}
+		insertQueueRead(t, t.Context(), pool, repo, at, map[int]string{
+			1: `[{"group_sha": "group-7", "entries": [{"number": 7, "head": "head-7", "position": 1}]}]`,
+			2: `[]`,
+		}[n])
+		exec(`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, 'tested-' || $2::int::text, 'queue/tested', 'base')`, repo, n)
+		exec(`insert into merge_bot_merges (repo, action, intended_at) values ($1, 'drained', $2)`, repo, at)
+		staging := newID(t)
+		exec(`insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, started_at, ended_at) values ($1, $2, $2, 'base', '[]', '[]', $3, $3)`, repo, staging, at)
+		exec(`insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test) values ($1, $2, 7, 'head', 'ACME-7', 'own_failure', 41, '//pkg:test')`, repo, staging)
+		exec(`insert into merge_bot_tree_checks (repo, id, kind, head_sha, head_ref, base_sha, members, verdict, staging, state, check_run, ci_run, ci_sends, intended_at)
+			values ($1, $2::uuid, 'merge_group', $2::uuid::text, 'refs/heads/queue', 'base', '[]', 'runs_ci', $2::uuid, 'ci_running', 501, 601, 1, $3)`, repo, staging, at)
+	}
+	noon := day.Add(12 * time.Hour)
+	requireSnapshotReads(t, database, commit, []snapshotRead{
+		{"DayGroups", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			return counted(mergebotstore.NewReader(q).DayGroups(ctx, repo, day))
+		}},
+		{"the hour of GroupAtOrBefore", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			g, _, err := mergebotstore.NewReader(q).GroupAtOrBefore(ctx, repo, noon, nil, nil)
+			return g.PassAt.Hour(), err
+		}},
+		{"DayQueueReads", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			return counted(mergebotstore.NewReader(q).DayQueueReads(ctx, repo, day))
+		}},
+		{"the hour of QueueEntryStart, which the second queue read ends", 1, 0, func(ctx context.Context, q store.Queryer) (int, error) {
+			first, _, _, _, err := mergebotstore.NewReader(q).QueueEntryStart(ctx, repo, 7, "head-7", noon)
+			return first.Hour(), err
+		}},
+		{"OutcomesBetween", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			return counted(mergebotstore.NewReader(q).OutcomesBetween(ctx, repo, day, noon))
+		}},
+		{"RunCausesBetween", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			return counted(mergebotstore.NewReader(q).RunCausesBetween(ctx, repo, day, noon))
+		}},
+		{"TestedBases", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			bases, err := mergebotstore.NewReader(q).TestedBases(ctx, repo, []string{"tested-1", "tested-2"})
+			return len(bases), err
+		}},
+		{"DayMergeJournal", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			return counted(mergebotstore.NewReader(q).DayMergeJournal(ctx, repo, day))
+		}},
+		{"DayStagings", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			return counted(mergebotstore.NewReader(q).DayStagings(ctx, repo, day))
+		}},
+		{"DayStagingLeft", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			return counted(mergebotstore.NewReader(q).DayStagingLeft(ctx, repo, day))
+		}},
+		{"DayEndedStagings", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			return counted(mergebotstore.NewReader(q).DayEndedStagings(ctx, repo, day))
+		}},
+		{"DayEndedStagingLeft", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			return counted(mergebotstore.NewReader(q).DayEndedStagingLeft(ctx, repo, day))
+		}},
+		{"DayTreeChecks", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			return counted(mergebotstore.NewReader(q).DayTreeChecks(ctx, repo, day))
+		}},
+	})
 }

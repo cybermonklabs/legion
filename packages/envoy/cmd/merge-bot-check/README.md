@@ -57,6 +57,11 @@ binary when a caller needs to distinguish exit 3 from exit 1. Under `bazel run` 
 directory is the binary's runfiles: goal reads `main`'s history in `BUILD_WORKSPACE_DIRECTORY`,
 but give `--record`, `--from-file` and `--job-minutes-file` as absolute paths.
 
+Use a Dispatch token that sees every project. Dispatch leaves out a group or a staging that
+lists a pull request the token may not read, and empties each text of which no record says which
+pull requests it names. Its answer does not say so. With a narrower token a check can therefore
+pass on what is left.
+
 ## Local tests
 
 ```sh

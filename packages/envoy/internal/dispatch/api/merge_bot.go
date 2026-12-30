@@ -79,9 +79,9 @@ type mergeBotLeftOutV2 struct {
 	Head         string         `json:"head"`
 	Rank         mergeBotRankV2 `json:"rank"`
 	Reason       string         `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,from_fork,dispatch_claim_unknown_issue,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stack_not_proven,waits_for_cap,not_judged,fact_not_read,left_staging"`
-	Check        string         `json:"check"`
+	Check        string         `json:"check" description:"The check that has not passed. Empty for a reader who does not see every project where no record says which pull requests it names."`
 	Behind       int            `json:"behind"`
-	Fact         string         `json:"fact"`
+	Fact         string         `json:"fact" description:"The fact that was not read. Empty for a reader who does not see every project where no record says which pull requests it names."`
 	OwnReadiness string         `json:"own_readiness,omitempty"`
 }
 
@@ -106,10 +106,10 @@ type mergeBotOutcomeV2 struct {
 	Head     string    `json:"head"`
 	Kind     string    `json:"kind" enum:"landed,left_own_failure,left_other"`
 	EndedAt  time.Time `json:"ended_at"`
-	GroupSHA *string   `json:"group_sha"`
-	GroupID  *string   `json:"group_id"`
-	Run      *int64    `json:"run"`
-	Test     *string   `json:"test"`
+	GroupSHA *string   `json:"group_sha" description:"The queue group's commit, or null when absent or no readable queue read names it for a reader who does not see every project."`
+	GroupID  *string   `json:"group_id" description:"The recorded group id, or null when absent, hidden or missing for a reader who does not see every project."`
+	Run      *int64    `json:"run" description:"The recorded run id, or null when absent or no readable queue read names the outcome's group commit for a reader who does not see every project."`
+	Test     *string   `json:"test" description:"The recorded failed test's label, or null when absent. The keys of issues that the reader cannot read are taken out of it, in capitals and in small letters."`
 }
 
 var mergeBotDayRefusals = []apicode.Refusal{
@@ -143,10 +143,11 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
+		check, fact := mergeBotLeftOutTexts(left, viewer)
 		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Rank, viewer),
-			Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact, OwnReadiness: left.OwnReadiness}
+			Reason: string(left.Reason), Behind: left.Behind, Fact: fact, OwnReadiness: left.OwnReadiness}
 		if mergeBotSees(viewer, left.Rank) {
-			answer.Check = left.Check
+			answer.Check = check
 		}
 		leftOut = append(leftOut, answer)
 	}
@@ -158,6 +159,14 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 		ID: group.ID.String(), PassAt: group.PassAt.UTC(), Judgement: group.Judgement, BaseSHA: group.BaseSHA, Members: members,
 		Size: group.Size, LeftOut: leftOut, Mode: group.Mode, Waits: waits,
 	}
+}
+
+func mergeBotLeftOutTexts(left mergebot.LeftOut, viewer model.Viewer) (check, fact string) {
+	if !viewer.All && !viewer.EveryProject && !left.NamesKnown {
+		return "", ""
+	}
+	// Names that are known are Behind alone, which every reader of the group may see.
+	return left.Check, left.Fact
 }
 
 func mergeBotMemberV2Of(member mergebot.Member, viewer model.Viewer) mergeBotMemberV2 {

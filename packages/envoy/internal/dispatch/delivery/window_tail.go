@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type WindowTail struct {
@@ -29,16 +30,56 @@ type TailEntry struct {
 	AgainstHeld bool   `json:"against_held"`
 }
 
+// WindowQueue is a recorded read of a repository's merge queue, front first. ReadAt is nil before its first read.
+type WindowQueue struct {
+	ReadAt  *time.Time
+	Entries []mergewindow.QueueEntry
+}
+
+// ReadWindowQueue reads the newest complete queue for an already-admitted repository in q's snapshot.
+func ReadWindowQueue(ctx context.Context, q store.Queryer, repo string) (WindowQueue, error) {
+	var queue WindowQueue
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsMergeReports, func(q store.Queryer) error {
+		var err error
+		queue, err = lastWindowQueue(ctx, q, repo)
+		return err
+	})
+	if err != nil {
+		return WindowQueue{}, fmt.Errorf("read the merge queue of %s: %w", repo, err)
+	}
+	return queue, nil
+}
+
 func ReadWindowTail(ctx context.Context, db windowStore, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
 	tx, err := db.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {
 		return WindowTail{}, fmt.Errorf("open the read-only transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	read, err := ReadWindow(ctx, tx, repo)
+	return ReadWindowTailIn(ctx, tx, repo, caps, now)
+}
+
+// ReadWindowTailIn reads the tail in the snapshot held by q.
+func ReadWindowTailIn(ctx context.Context, q store.Queryer, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
+	queue, err := ReadWindowQueue(ctx, q, repo)
+	if err != nil {
+		return WindowTail{}, err
+	}
+	return ReadWindowTailOf(ctx, q, repo, queue, caps, now)
+}
+
+// ReadWindowTailOf plans the tail from queue and the other window facts in q's snapshot. A zero WindowQueue is a never-read queue.
+func ReadWindowTailOf(ctx context.Context, q store.Queryer, repo string, queue WindowQueue, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
+	var read WindowRead
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsMergeReports, func(q store.Queryer) error {
+		var err error
+		read, err = readWindowBesideQueue(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
+		return err
+	})
 	if err != nil {
 		return WindowTail{}, fmt.Errorf("read the window of %s: %w", repo, err)
 	}
+	read.Queue, read.QueueReadAt = queue.Entries, queue.ReadAt
 	snapshot := caps.Apply(mergewindow.BuildSnapshot(WindowSnapshotInput(read, repo), now))
 	plan := mergewindow.TailRemovals(snapshot)
 	tail := WindowTail{

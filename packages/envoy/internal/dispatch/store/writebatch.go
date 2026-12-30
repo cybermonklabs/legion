@@ -168,7 +168,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	nested := b.nestedRules
 	b.batch, b.builds, b.ownerRules, b.nestedRules, b.switches = pgx.Batch{}, nil, nil, nil, nil
 	for _, rule := range rules {
-		if err := checkOwnerRule(ctx, rule); err != nil {
+		if err := checkOwnerRuleOutsideTransactionQueryer(ctx, rule); err != nil {
 			return err
 		}
 	}

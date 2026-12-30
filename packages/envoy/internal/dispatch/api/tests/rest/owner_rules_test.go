@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -121,5 +122,82 @@ func TestAModuleDefaultSetsNoOwnerRules(t *testing.T) {
 	const want = "module v1legacy: its default policy sets OwnerRules, which only a route's own declaration states"
 	if refusal := testserver.RegisterRefusalOf(t, registries); !strings.Contains(refusal, want) {
 		t.Errorf("Register refused a default that sets OwnerRules with %q, want %q", refusal, want)
+	}
+}
+
+func TestTheMergeReportOwnerReadStaysOnTheTailRoute(t *testing.T) {
+	t.Parallel()
+	const tail = "GET /api/v1/merge-window/repos/{owner}/{name}/tail"
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
+	routes := api.ServerRoutesForTest(served)
+	if faults := api.MergeReportOwnerRuleFaultsForTest(routes); len(faults) != 0 {
+		t.Fatalf("the mounted route table has misplaced merge-report declarations: %q", faults)
+	}
+	nameOf := func(route core.ApiRouteForTest) string { return route.Method + " " + route.Pattern }
+	var declared []string
+	for _, route := range routes {
+		if slices.Contains(route.OwnerRules, store.OwnerReadsMergeReports) {
+			declared = append(declared, nameOf(route))
+		}
+	}
+	if !slices.Equal(declared, []string{tail}) {
+		t.Errorf("the routes %q declare the merge-report owner read, want %s alone", declared, tail)
+	}
+	const words = ": declares the merge-report owner read, which only " + tail + " may declare"
+	for _, name := range []string{
+		"GET /api/v2/merge-window/decisions", "GET /api/v2/merge-bot/shadow", "GET /api/v2/merge-bot/journal", "GET /api/v2/issues", "POST /api/v2/issues",
+	} {
+		index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return nameOf(route) == name })
+		if index < 0 {
+			t.Fatalf("the mounted route table has no %s", name)
+		}
+		made := routes[index]
+		made.OwnerRules = append(slices.Clone(made.OwnerRules), store.OwnerReadsMergeReports)
+		if faults := api.MergeReportOwnerRuleFaultsForTest([]core.ApiRouteForTest{made}); !slices.Equal(faults, []string{name + words}) {
+			t.Errorf("the faults of %s with the merge-report rule are %q, want %q", name, faults, name+words)
+		}
+	}
+	const planted = "GET /api/v1/limits"
+	declarations := slices.Clone(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
+	index := slices.IndexFunc(declarations, func(route core.RouteDeclForTest) bool { return route.Method+" "+route.Pattern == planted })
+	if index < 0 {
+		t.Fatalf("no route declares %s", planted)
+	}
+	declarations[index].OwnerRules = append(slices.Clone(declarations[index].OwnerRules), store.OwnerReadsMergeReports)
+	want := "api.Register: the route table declares the merge-report owner read where it may not stand: " + planted + words
+	if refusal := testserver.RegisterRefusalOf(t, testserver.WithRouteRegistry(declarations)); !strings.Contains(refusal, want) {
+		t.Errorf("Register refused the planted declaration with %q, want %q", refusal, want)
+	}
+}
+
+func TestARefusedMergeReportOwnerReadIsHeardOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		route string
+		rules []store.OwnerRule
+		write bool
+	}{
+		{"GET /api/v2/merge-window/decisions", nil, false},
+		{"GET /api/v2/merge-window/decisions", []store.OwnerRule{store.OwnerReadsMergeReports}, false},
+		{"GET /api/v2/merge-bot/shadow", []store.OwnerRule{store.OwnerReadsMergeReports}, false},
+		{"GET /api/v1/merge-window/repos/{owner}/{name}/tail", []store.OwnerRule{store.OwnerReadsMergeReports}, true},
+	} {
+		var heard atomic.Int64
+		ctx := store.WithOwnerRules(context.WithValue(t.Context(), apitest.ExpectsUndeclaredRules{}, &heard), row.route, row.rules)
+		var err error
+		if row.write {
+			err = store.AsOwner(ctx, nil, store.OwnerReadsMergeReports, func(pgx.Tx) error {
+				t.Errorf("%s: the refused write-capable callback ran", row.route)
+				return nil
+			})
+		} else {
+			err = store.AsOwnerIn(ctx, nil, store.OwnerReadsMergeReports, func(store.Queryer) error {
+				t.Errorf("%s: the refused owner-read callback ran", row.route)
+				return nil
+			})
+		}
+		if !errors.Is(err, store.ErrOwnerRuleNotDeclared) || heard.Load() != 1 {
+			t.Errorf("%s: the refusal is %v and was heard %d times, want ErrOwnerRuleNotDeclared, once", row.route, err, heard.Load())
+		}
 	}
 }

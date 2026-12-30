@@ -622,6 +622,8 @@ func windowReviewer(login string) string {
 // Raw CI candidates are materialized before freshness checks so malformed historical or
 // unselected payloads cannot fail a current head's read. A second materialization keeps the
 // selected projection and its freshness checks from being produced again during outer rescans.
+// The open heads are read of every repository, through their partial index, and the head of a check
+// by its number, since a row policy keeps lower(repo) out of a request's search.
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
 	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
 }
@@ -651,6 +653,16 @@ func ReadWindowRepository(ctx context.Context, q store.Queryer, repo string) (*W
 }
 
 func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
+	read, err := readWindowBesideQueue(ctx, q, pulls, repo, check, every)
+	if err != nil {
+		return read, err
+	}
+	queue, err := lastWindowQueue(ctx, q, repo)
+	read.Queue, read.QueueReadAt = queue.Entries, queue.ReadAt
+	return read, err
+}
+
+func readWindowBesideQueue(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
 	read := WindowRead{ApprovalCheck: check, claimsOnly: every}
 	repository, err := ReadWindowRepository(ctx, q, repo)
 	if err != nil {
@@ -690,24 +702,26 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	if err := readWindowCodeOwners(ctx, q, &read, repo); err != nil {
 		return read, err
 	}
-	if err := q.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		select array(select head_sha from merge_window_merge_groups
-			where repo = $1 and destroyed_at is null order by head_sha), `+cievents.ServingSelect, repo).Scan(&read.MergeGroups, &read.EventCIEvidence); err != nil {
-		return read, err
-	}
-	var queueReadAt time.Time
+			where repo = $1 and destroyed_at is null order by head_sha), `+cievents.ServingSelect, repo).Scan(&read.MergeGroups, &read.EventCIEvidence)
+	return read, err
+}
+
+func lastWindowQueue(ctx context.Context, q store.Queryer, repo string) (WindowQueue, error) {
+	var readAt time.Time
 	var entries []windowQueueEntry
-	switch err := q.QueryRow(ctx, `select read_at, entries from merge_window_queues where repo = $1`, repo).Scan(&queueReadAt, &entries); {
+	switch err := q.QueryRow(ctx, `select read_at, entries from merge_window_queues where repo = $1`, repo).Scan(&readAt, &entries); {
 	case errors.Is(err, pgx.ErrNoRows):
-		return read, nil
+		return WindowQueue{}, nil
 	case err != nil:
-		return read, err
+		return WindowQueue{}, err
 	}
-	read.QueueReadAt = &queueReadAt
+	queue := WindowQueue{ReadAt: &readAt}
 	for _, e := range entries {
-		read.Queue = append(read.Queue, mergewindow.QueueEntry{Number: e.Number, Position: e.Position, Head: e.Head, Group: e.Group, State: e.State, AgainstHeld: e.AgainstHeld})
+		queue.Entries = append(queue.Entries, mergewindow.QueueEntry{Number: e.Number, Position: e.Position, Head: e.Head, Group: e.Group, State: e.State, AgainstHeld: e.AgainstHeld})
 	}
-	return read, nil
+	return queue, nil
 }
 
 func windowLayers(all []WindowPullRequest) map[string]int {
@@ -940,21 +954,23 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			select c.repo, c.number, c.head_sha, c.settlement, c.unread, mode.serving as event_source
 			from pull_request_window_checks c cross join ci_lane_serving mode
 			where not mode.serving and c.repo = $1 and exists (
-				select from pull_request_heads h where lower(h.repo) = lower($1) and h.state = 'open'
-					and h.number = c.number and h.head_sha = c.head_sha)
+				select from (select stored.repo, stored.state, stored.head_sha from pull_request_heads stored
+					where stored.number = c.number offset 0) h
+				where lower(h.repo) = lower($1) and h.state = 'open' and h.head_sha = c.head_sha)
 			union all
 			select c.repo, c.number, c.head_sha, c.settlement, c.unread, mode.serving as event_source
 			from pull_request_event_window_checks c cross join ci_lane_serving mode
 			where mode.serving and c.repo = $1 and exists (
-				select from pull_request_heads h where lower(h.repo) = lower($1) and h.state = 'open'
-					and h.number = c.number and h.head_sha = c.head_sha)
+				select from (select stored.repo, stored.state, stored.head_sha from pull_request_heads stored
+					where stored.number = c.number offset 0) h
+				where lower(h.repo) = lower($1) and h.state = 'open' and h.head_sha = c.head_sha)
 		), window_ci_checks as materialized (
 			select c.repo, c.number, c.head_sha, c.settlement, c.unread
 			from window_ci_candidates c
 			where case when c.event_source then ci_window_evidence_current(c.repo, c.head_sha, c.settlement) else true end
 		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
-			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
+			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = h.number),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
 			coalesce(f.queued and f.queue_head = h.head_sha and f.queue_request is null
@@ -981,12 +997,12 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 					then f.github_readiness || jsonb_build_object('conflict', 'UNKNOWN', 'merge_checks', null)
 					else f.github_readiness end
 			end
-		from pull_request_heads h
+		from (select stored.* from pull_request_heads stored where stored.state = 'open' offset 0) h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
 		cross join ci_lane_serving mode
 		left join window_ci_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
-		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
+		where lower(h.repo) = lower($1) order by h.number`
 }
 
 var windowPullRequests = windowPullRequestsQuery("null::text", false)

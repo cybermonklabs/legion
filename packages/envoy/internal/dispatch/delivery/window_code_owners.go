@@ -609,8 +609,10 @@ const (
 	windowCurrentFiles = `merge_window_current_file_lists c
 		join pull_request_window_files f on f.repo = c.repo and f.number = c.number
 		left join pull_request_window_facts w on w.repo = c.repo and w.number = c.number`
-	windowOpenFileHead = `join pull_request_heads h on lower(h.repo) = lower(c.repo) and h.number = c.number and h.state = 'open'
-			and h.head_sha = c.head_sha and h.base_ref = c.base_ref`
+	// The head is found by its number, since a row policy keeps lower(repo) out of a request's search.
+	windowOpenFileHead = `join lateral (select stored.repo, stored.state, stored.head_sha, stored.base_ref
+				from pull_request_heads stored where stored.number = c.number offset 0) h
+			on lower(h.repo) = lower(c.repo) and h.state = 'open' and h.head_sha = c.head_sha and h.base_ref = c.base_ref`
 	windowFilesCounted = `(w.changed_files is null or (f.changed_files is not distinct from w.changed_files
 		and f.additions is not distinct from w.additions and f.deletions is not distinct from w.deletions))`
 )

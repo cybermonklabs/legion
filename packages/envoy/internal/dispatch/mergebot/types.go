@@ -426,6 +426,13 @@ type StagingLeft struct {
 	Named        []int
 }
 
+// NamesOthers reports whether the text of a notice for reason can name another pull request. Others
+// choose the name of a test, a file or cancelled work, so it can name any. The two reasons that
+// cannot name one have no text.
+func NamesOthers(reason string) bool {
+	return reason != LeftStaleStack && reason != LeftFromFork
+}
+
 // StagingLeftTold is a departure with its persisted report state. A tell can have
 // no comment when the pull request has no Dispatch issue.
 type StagingLeftTold struct {

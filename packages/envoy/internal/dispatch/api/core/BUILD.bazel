@@ -296,6 +296,7 @@ go_library(
         "related_routes.go",
         "related_statements.go",
         "related_terms.go",
+        "relationship_text.go",
         "reply_blocks.go",
         "reply_parents.go",
         "request_key_received.go",

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Merge reports omit inaccessible batches with their counts, clear hidden batch pointers on readable rows, and derive shadow diagnostics from readable runs alone; a tail with a hidden queue entry answers as though its queue was never read; a text with no record of the pull requests that it names, such as the name of a retried test, reaches only a reader who sees every project; the failed test of an outcome in the shadow report stays, without the keys of hidden issues; and the failed test, the file in conflict or the cancelled work of a pull request that left a staging is given only to a reader who sees every pull request of that staging, and is in the merge bot's comment only where a full member on no other private project may read it, or, once a member is limited, a member who sees the issue's project alone.
+time: 2026-12-29T21:45:00Z
+custom:
+  Issue: INFRA-10020

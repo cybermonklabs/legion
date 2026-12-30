@@ -55,11 +55,15 @@ var LoadCommentDeliveryForTest = loadCommentDelivery
 
 const MaxCommentMentionsForTest = maxCommentMentions
 
+var MergeBotBranchNumberForTest = mergeBotBranchNumber
+
 type MergeBotGroupV2ForTest = mergeBotGroupV2
 
 var MergeBotGroupV2OfForTest = mergeBotGroupV2Of
 
 type MergeBotGroupsV2ForTest = mergeBotGroupsV2
+
+type MergeBotJournalV2ForTest = mergeBotJournalV2
 
 type MergeBotLeftOutV2ForTest = mergeBotLeftOutV2
 
@@ -78,6 +82,8 @@ type MergeBotRetryPairV2ForTest = mergeBotRetryPairV2
 type MergeBotRunV2ForTest = mergeBotRunV2
 
 type MergeBotShadowCauseV2ForTest = mergeBotShadowCauseV2
+
+type MergeBotShadowDiagnosticV2ForTest = mergeBotShadowDiagnosticV2
 
 type MergeBotShadowDifferenceV2ForTest = mergeBotShadowDifferenceV2
 
@@ -110,6 +116,8 @@ type MergeBotStagingsV2ForTest = mergeBotStagingsV2
 
 var MergeBotTellBodyForTest = mergeBotTellBody
 
+type MergeBotTreeChecksV2ForTest = mergeBotTreeChecksV2
+
 var MergeGroupMembersForTest = mergeGroupMembers
 
 func MergeGroupReadAtForTest(v *mergeGroupRead) time.Time { return v.at }
@@ -119,6 +127,8 @@ func MergeGroupReadEntriesForTest(v *mergeGroupRead) []mergebot.QueueEntry { ret
 func MergeGroupReadEntriesOfForTest(v mergeGroupRead) []mergebot.QueueEntry { return v.entries }
 
 func MergeGroupReadsFirstForTest(v *mergeGroupReads) map[string]mergeGroupRead { return v.first }
+
+type MergeWindowDecisionEventV2ForTest = mergeWindowDecisionEventV2
 
 func NewMergeBotShadowRunV2ForTest(f MergeBotShadowRunV2FieldsForTest) *mergeBotShadowRunV2 {
 	return &mergeBotShadowRunV2{BotVerdict: f.BotVerdict, Cause: f.Cause, Members: f.Members, mergeBotRunV2: f.MergeBotRunV2}

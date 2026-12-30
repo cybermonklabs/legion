@@ -91,3 +91,14 @@ func TestFinalRecheckLaterRunCannotBecomeTheCauseAfterARecordRetry(t *testing.T)
 		})
 	}
 }
+
+func TestEveryReasonWhoseNoticeHasATextCanNameAnotherPullRequest(t *testing.T) {
+	for reason, want := range map[string]bool{
+		LeftOwnFailure: true, LeftFailedAlone: true, LeftCancelledThrice: true, LeftConflict: true, LeftNotReady: true,
+		LeftLayerBelow: true, LeftUnknown: true, LeftStalled: true, LeftStaleStack: false, LeftFromFork: false,
+	} {
+		if got := NamesOthers(reason); got != want {
+			t.Errorf("NamesOthers(%q) = %t, want %t", reason, got, want)
+		}
+	}
+}

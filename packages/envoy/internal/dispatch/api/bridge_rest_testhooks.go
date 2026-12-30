@@ -135,6 +135,8 @@ var LockSessionMovesForTest = lockSessionMoves
 
 var LockWithdrawnMessagesForTest = lockWithdrawnMessages
 
+var MergeReportOwnerRuleFaultsForTest = mergeReportOwnerRuleFaults
+
 var MessageThreadPageQueryForTest = messageThreadPageQuery
 
 func NewAskKitForTest(f AskKitFieldsForTest) *core.AskKit {

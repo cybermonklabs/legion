@@ -27,9 +27,10 @@ var windowIssueFactsQuery = `
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
 
+// Each claimed head is found by its key: under a row policy the planner can choose to read every head instead.
 const windowClaimedHeads = `select c.repo, c.number, c.head_sha, h.head_ref, c.checked_at, c.event_at, c.in_repo
 	from merge_bot_claimed_heads($1, $2, $3::int[], $4) c
-	join pull_request_heads h on h.repo = c.repo and h.number = c.number
+	cross join lateral (select stored.head_ref from pull_request_heads stored where stored.repo = c.repo and stored.number = c.number offset 0) h
 	order by c.number`
 
 // MergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request

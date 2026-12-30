@@ -709,10 +709,16 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	stage = "prune checks"
 	if _, err := duty.ExecFenced(ctx, r.pool, `
-		delete from pull_request_window_checks c
-		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
-			and not exists (select 1 from pull_request_heads h
-				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
+		delete from pull_request_window_checks
+		where (repo, number, head_sha) in (
+			select c.repo, c.number, c.head_sha
+			from pull_request_window_checks c
+			where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
+				and not exists (select 1 from pull_request_heads h
+					where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')
+			order by c.repo, c.number, c.head_sha
+			for update of c skip locked
+		)`,
 		full, queue.started, windowReplayHorizon); err != nil {
 		return whole, err
 	}
@@ -743,10 +749,16 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		readAt = &through.at
 	}
 	if _, err := duty.ExecFenced(ctx, r.pool, `
-		delete from pull_request_event_window_checks c
-		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
-			and not exists (select 1 from pull_request_heads h
-				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
+		delete from pull_request_event_window_checks
+		where (repo, number, head_sha) in (
+			select c.repo, c.number, c.head_sha
+			from pull_request_event_window_checks c
+			where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
+				and not exists (select 1 from pull_request_heads h
+					where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')
+			order by c.repo, c.number, c.head_sha
+			for update of c skip locked
+		)`,
 		full, queue.started, windowReplayHorizon); err != nil {
 		return whole, err
 	}

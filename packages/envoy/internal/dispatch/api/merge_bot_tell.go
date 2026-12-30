@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,7 +64,11 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 			return false, err
 		}
 	}
-	body, err := mergeBotTellBody(left, mode)
+	left, withheld, err := s.speakableCause(ctx, tx, left)
+	if err != nil {
+		return false, err
+	}
+	body, err := mergeBotTellBody(left, mode, withheld)
 	if err != nil {
 		return false, err
 	}
@@ -92,7 +101,64 @@ func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
 
-func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
+func (s *server) speakableCause(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (mergebot.StagingLeft, bool, error) {
+	if !mergebot.NamesOthers(left.Reason) {
+		return left, false, nil
+	}
+	// The comment is stored once for every reader of the issue, so it says what the one who sees least may know.
+	required, err := access.RecipientAccessRequired(ctx, tx)
+	if err != nil || !required {
+		return left, false, err
+	}
+	// A log line is raw text of a test run, so nobody knows what it names.
+	left.Log = ""
+	project, _, err := core.IssueProject(ctx, tx, left.IssueKey)
+	if err != nil {
+		return left, false, err
+	}
+	readers, err := mergeBotCommentReaders(ctx, tx, project)
+	if err != nil {
+		return left, false, err
+	}
+	left.Test = mergewindow.WithoutHiddenLenders(left.Test, readers.Reads)
+	members, err := mergebotstore.StagingMembersTx(ctx, tx, left)
+	if err != nil {
+		return left, false, err
+	}
+	cause := mergeBotCauseOf(left, members)
+	visible, err := s.readMergeBotVisibility(ctx, tx, readers, left.Repo, slices.Clone(cause.names))
+	if err != nil {
+		return left, false, err
+	}
+	told, err := s.mergeBotTextsTold(core.WithHeldViewer(ctx, readers), tx, visible, []mergeBotCause{cause, {text: left.Detail, names: cause.names}})
+	if err != nil || !slices.Contains(told, false) {
+		return left, false, err
+	}
+	// Any cause but a wait for a layer can also hold the rank and the files of the pull request that it names.
+	if left.Reason == mergebot.LeftNotReady && strings.HasPrefix(left.Test, string(mergebot.LeftOutWaitsForLayer)+": ") {
+		left.Test = string(mergebot.LeftOutWaitsForLayer)
+		return left, false, nil
+	}
+	return left, true, nil
+}
+
+func mergeBotCommentReaders(ctx context.Context, tx pgx.Tx, project string) (model.Viewer, error) {
+	limited, err := access.AnyMemberLimited(ctx, tx)
+	if err != nil {
+		return model.Viewer{}, err
+	}
+	if limited {
+		return model.Viewer{Sees: []string{project}, Restricted: true, AnyPrivate: true}, nil
+	}
+	// A record that names nobody is read as a full member who is on no private project.
+	readers, err := access.RecordedViewer(ctx, tx, model.Actor{})
+	if !slices.Contains(readers.Sees, project) {
+		readers.Sees = append(readers.Sees, project)
+	}
+	return readers, err
+}
+
+func mergeBotTellBody(left mergebot.StagingLeft, mode string, withheld bool) (string, error) {
 	if left.Reason == mergebot.LeftFromFork {
 		return fmt.Sprintf("#%d at %.12s was left out of merge bot group %s on %s.\n"+
 			"Reason: its head branch is in a fork, and the merge bot takes only pull requests from branches of %s.\n"+
@@ -122,10 +188,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
 	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: %s.\n", left.Number, left.Head, left.Staging, left.Repo, reason)
-	evidence := left.Test
+	heading, evidence := "", left.Test
 	switch left.Reason {
 	case mergebot.LeftConflict:
-		body += "Run: none (no commit was built)\nFiles:\n"
+		body += "Run: none (no commit was built)\n"
+		heading = "Files:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
@@ -134,20 +201,24 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		if left.Reason == mergebot.LeftStalled {
 			body += mergeBotTellRetryLine(left)
 		}
-		body += "Cause details:\n"
-		evidence = left.Detail
+		heading, evidence = "Cause details:\n", left.Detail
 	case mergebot.LeftStaleStack:
 		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
 	case mergebot.LeftCancelledThrice:
-		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
+		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left)
+		heading = "Cancelled work:\n"
 	case mergebot.LeftNotReady:
-		body += mergeBotTellRunLine(left) + "Not ready:\n"
+		body += mergeBotTellRunLine(left)
+		heading = "Not ready:\n"
 	case mergebot.LeftFailedAlone:
-		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
+		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\n"
+		heading = "Failed tests:\n"
 	case mergebot.LeftLayerBelow:
-		body += mergeBotTellRunLine(left) + "Layer below:\n"
+		body += mergeBotTellRunLine(left)
+		heading = "Layer below:\n"
 	default:
-		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
+		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
+		heading = "Failed test:\n"
 	}
 	suffix := ""
 	if mode == mergebot.ModeStage {
@@ -159,6 +230,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	if left.Reason == mergebot.LeftStaleStack {
 		return body + suffix, nil
 	}
+	if withheld {
+		return strings.TrimSuffix(body, "\n") + suffix, nil
+	}
+	body += heading
 	room := contracts.DispatchBlockUnits - text.Units16(body) - text.Units16(suffix)
 	logLine := ""
 	if left.Reason == mergebot.LeftOwnFailure && left.Log != "" {

@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type mergeBotJournalQuery struct {
@@ -28,7 +30,7 @@ type mergeBotJournalEntryV2 struct {
 	MainBefore      string                   `json:"main_before"`
 	Layers          []mergeBotJournalLayerV2 `json:"layers" nullable:"false"`
 	RefusedKind     string                   `json:"refused_kind" enum:",github_refused,stack_merge_failed,merged_outside_landing"`
-	RefusedReason   string                   `json:"refused_reason"`
+	RefusedReason   string                   `json:"refused_reason" description:"The refusal's words, or empty for none. Always empty for a reader who does not see every project, since no record says which pull requests they name."`
 	IntendedAt      time.Time                `json:"intended_at"`
 	PostedAt        *time.Time               `json:"posted_at"`
 	ConfirmedAt     *time.Time               `json:"confirmed_at"`
@@ -53,10 +55,14 @@ func mergeBotRefusedKindSentence() string {
 	if len(kinds) > 1 {
 		named = strings.Join(kinds[:len(kinds)-1], ", ") + " or " + named
 	}
-	return "refused_kind is the kind of the row's refusal, empty for none: " + named + "; refused_reason is the refusal's words, empty for none."
+	return "refused_kind is the kind of the row's refusal, empty for none: " + named + "; refused_reason is the refusal's words, empty for none, and always empty for a caller who does not see every project."
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
+	caller, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
 	if s.Deps.MergeBot == nil {
 		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
@@ -66,7 +72,22 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	merges, err := s.Deps.MergeBot.DayMergeJournal(r.Context(), repo, day)
+	ctx, tx, viewer, err := s.BeginItemRead(core.WithRequestViewer(r.Context(), caller))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	open, err := s.readMergeBotRepositoryVisible(ctx, tx, viewer, repo)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !open {
+		core.WriteJSON(w, http.StatusOK, mergeBotJournalV2{Entries: []mergeBotJournalEntryV2{}})
+		return
+	}
+	merges, err := mergebotstore.NewReader(tx).DayMergeJournal(ctx, repo, day)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -82,11 +103,19 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 			layers[j] = mergeBotJournalLayerV2{Number: l.Number, Head: l.Head, Commit: l.Commit, LandedAt: mergeBotTime(l.LandedAt)}
 		}
 		answer.Entries[i] = mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
-			RefusedKind: a.RefusedKind, RefusedReason: a.Refused, IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),
+			RefusedKind: a.RefusedKind, RefusedReason: mergeBotRefusedReason(a, viewer), IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),
 			ConfirmedAt: mergeBotTime(a.ConfirmedAt), RefusedAt: mergeBotTime(a.RefusedAt), FailurePostedAt: mergeBotTime(a.FailurePostedAt)}
 		if query.DrainIDs && a.Action == mergebot.MergeDrained {
 			answer.Entries[i].DrainID = a.DrainID
 		}
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func mergeBotRefusedReason(merge mergebot.MergeAction, viewer model.Viewer) string {
+	if !viewer.All && !viewer.EveryProject {
+		// The words can be GitHub's own, and no record says which pull requests they name.
+		return ""
+	}
+	return merge.Refused
 }

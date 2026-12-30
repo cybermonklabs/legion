@@ -434,6 +434,14 @@ The three share one module, which pins their dependency versions, and one image;
   Under a policy, an index serves a request only for a leakproof comparison: a request computes a key before it compares it, and finds issues by text in `search_items`, which has no policy, before it reads their rows by key (the store's README, "A policy also changes which index a request can search").
   Stored issue project ownership, not an issue-key prefix, decides visibility when projecting refusals and publishing derived effects.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+- The reports of the merge bot and the merge window omit a batch whole when any pull request in it is inaccessible, including its counts.
+  A readable row blanks pointers to inaccessible or missing batches without losing its own outcome.
+  A text with no record of the pull requests that it names reaches only a reader who sees every project, and the row beside it stays.
+  The text of a departure for a failed test, a conflict or cancelled work is judged by its staging instead: it stays where the reader sees each member and it names no pull request outside them.
+  The failed test of a readable shadow outcome stays too, without the keys of hidden issues.
+  Shadow-run admission uses readable stored staging refs and queue heads before reading per-run facts or deriving failures and diagnostics.
+  The tail planner reads the recorded queue whole in its admitted snapshot and answers as though the queue was never read when any entry is inaccessible.
+  The owner operation for complete report inputs is limited to the tail route, through its read-only snapshot queryer.
 
 - The reader of every answer of the API is the request's resolved viewer, or `model.ServerViewer`, which work that the server does for itself puts in its context where it starts.
   `RequestViewer` (`internal/dispatch/api/core/graph_reader.go`) resolves the viewer and fails where the context carries none.

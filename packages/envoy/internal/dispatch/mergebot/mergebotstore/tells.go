@@ -26,6 +26,15 @@ func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (s
 	return mode, err
 }
 
+// StagingMembersTx answers the number of each member of the staging that left's pull request left.
+func StagingMembersTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) ([]int, error) {
+	var numbers []int
+	err := tx.QueryRow(ctx, `
+		select array(select (m->>'number')::int from jsonb_array_elements(s.members) m)
+		from merge_bot_stagings s where s.repo=$1 and s.id=$2`, left.Repo, left.Staging).Scan(&numbers)
+	return numbers, err
+}
+
 // ForkToldTx reports whether the issue of left's pull request already holds a comment on a fork
 // decision at left's head: the from_fork departure of a group, or the not_ready departure of a
 // staging that names from_fork. Each such head gets one comment.

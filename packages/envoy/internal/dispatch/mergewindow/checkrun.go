@@ -2,10 +2,12 @@ package mergewindow
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -259,9 +261,28 @@ func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) str
 	}
 	source := r.Ranked.Effective
 	if at, named := place(source); named {
-		return words + fmt.Sprintf(", inheriting the rank of %s at %s, which waits on it through blocked_by", source.Issue, at)
+		return words + fmt.Sprintf(lenderNamed, source.Issue, at)
 	}
-	return words + ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
+	return words + lenderUnnamed
+}
+
+const (
+	lenderNamed   = ", inheriting the rank of %s at %s, which waits on it through blocked_by"
+	lenderUnnamed = ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
+)
+
+var lenderAtBoardRank = regexp.MustCompile(`, inheriting the rank of ([^ ]+) at board rank [^,]+, which waits on it through blocked_by`)
+
+// WithoutHiddenLenders is line for a reader who sees the projects of sees: a rank inherited from an
+// issue of another project stands in it as one inherited from a private project's issue does.
+func WithoutHiddenLenders(line string, sees func(project string) bool) string {
+	return lenderAtBoardRank.ReplaceAllStringFunc(line, func(named string) string {
+		project, ok := contracts.IssueProject(lenderAtBoardRank.FindStringSubmatch(named)[1])
+		if !ok || sees(project) {
+			return named
+		}
+		return lenderUnnamed
+	})
 }
 
 // effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each

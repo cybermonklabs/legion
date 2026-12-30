@@ -6,13 +6,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/merge-bot/shadow", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:    core.SightOpenOnlyForAPI,
-		Resource: "shadow", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences, store.OwnerReadsMergeBatches},
+		Sight:      core.SightOpenOnlyForAPI,
+		Resource:   "shadow", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
 		Description: "The merge bot's print-only report for repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's merge-group runs. " +
 			"The report includes the day's recorded groups, queue reads and outcomes of pull-request heads, oldest first. " +
 			"Each group records the fixed maximum size N for its pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
@@ -40,6 +42,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"diagnostics separately lists groups_not_tested or no_known_cause, with fixed codes and explanations. They do not fail the day. " +
 			"A completed UTC day stands when it has a recorded group with members, a merge-group run with fully known nonempty membership, no CI run on the bot's staging branches, and no recorded stage or land group (stage_day). " +
 			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown facts and a recorded day never imply agreement. " +
+			"A recorded group or queue read that lists a pull request the caller cannot read counts as not recorded, and an outcome of such a pull request is omitted. " +
+			"For a caller who does not see every project, bot_runs includes only runs whose repository and ref name a readable stored push and staging; runs includes only merge groups whose head a readable queue read names. Other runs are omitted before their other stored facts are read. " +
+			"Failures and diagnostics describe only the retained rows. In a readable outcome, group_id is null where its group is hidden or missing; group_sha and run are null where no readable queue read names that commit. The outcome, its kind and its time remain. " +
+			"An outcome's test stays, without the keys of issues that the caller cannot read. A caller who does not see every project is given a cause's tests empty, also where they are recorded. That caller is given the check and the fact of a left-out row only where a record says which pull requests they name. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
 			"Missing merge bot records return 404 FEATURE_OFF. Otherwise a repository outside the configured merge window returns 404 NOT_FOUND. " +
 			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE. " +

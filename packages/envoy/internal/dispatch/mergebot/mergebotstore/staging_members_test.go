@@ -2,6 +2,7 @@ package mergebotstore_test
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -40,5 +41,32 @@ func TestPassedStagingLookupFindsMembersAndTimesWrittenThroughTheStore(t *testin
 	}
 	if !read.EndedAt.IsZero() || !read.TestedAt.Equal(tested) {
 		t.Fatalf("staging read ended %v and passed %v; want no end and passed %v", read.EndedAt, read.TestedAt, tested)
+	}
+}
+
+func TestTheMembersOfADeparturesStagingAreItsOwn(t *testing.T) {
+	t.Parallel()
+	s, p, g := stagingFixture(t)
+	left := []mergebot.StagingLeft{{Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady}}
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 0, 0, mergebot.StagingNotReady, left, nil, mergebot.ModeLand); err != nil || !ok {
+		t.Fatalf("end = %t, %v", ok, err)
+	}
+	other := mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 7, Head: "head-7"}}, StartedMode: mergebot.ModeLand}
+	if ok, err := s.StartStaging(t.Context(), other, nil); err != nil || !ok {
+		t.Fatalf("start = %t, %v", ok, err)
+	}
+	tx, err := p.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	for staging, want := range map[uuid.UUID][]int{g.ID: {1, 2}, other.ID: {7}} {
+		members, err := mergebotstore.StagingMembersTx(t.Context(), tx, mergebot.StagingLeft{Repo: g.Repo, Staging: staging, Number: want[0]})
+		if err != nil || !slices.Equal(members, want) {
+			t.Errorf("the members are %v, %v; want %v", members, err, want)
+		}
+	}
+	if members, err := mergebotstore.StagingMembersTx(t.Context(), tx, mergebot.StagingLeft{Repo: g.Repo, Staging: newID(t)}); err == nil {
+		t.Errorf("a staging that is not stored has the members %v, want an error", members)
 	}
 }

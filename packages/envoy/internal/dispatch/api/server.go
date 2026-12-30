@@ -703,6 +703,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 			defaultRefusals(registries.V1Legacy.Module, registries.V1Legacy.Defaults)))
 	refuse("api.Register: the route table holds a mutating row the project-scope check cannot decide: ", s.undecidableWrites(routes))
 	refuse("api.Register: the route table names the controller rule where it may not stand: ", controllerRuleFaults(routes))
+	refuse("api.Register: the route table declares the merge-report owner read where it may not stand: ", mergeReportOwnerRuleFaults(routes))
 	refuse("api.Register: the route table has invalid read classes or caller-introspection marks: ", readClassRefusals(routes))
 	refuse("api.Register: the route table holds a row with no request and response shape: ", shapelessRoutes(routes))
 	refuse("api.Register: the route table holds a route whose id the prefix layer cannot decide: ", undecidedIDRoutes(routes))

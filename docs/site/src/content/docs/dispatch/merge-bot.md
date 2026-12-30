@@ -426,6 +426,21 @@ split, so a half consumed with a group recorded before the split still finds its
 evidence. The evidence and each left-out row's head are part of the group: a pass that changes
 either records a new group. A line that changes for any other open pull request does not.
 
+The comment on the issue is stored once for all its readers, so it says what the reader who sees
+least may know when it is written. While a project is private and no member is limited, that is a
+full member who sees the public projects and the issue's own. Once a member is limited, it is a
+limited member who sees the issue's project alone. The comment keeps the text of its cause where a
+record says which pull requests that text names, and such a reader sees each of them. No record says
+what the label of a failed test, a file of a conflict or the name of a cancelled job names. Such a
+text is judged by its staging: the comment keeps it where Dispatch holds a record of each pull
+request of the staging, such a reader sees each, and the text names none outside it, by its number
+after `#`, `pr` or `pull` or by its address. No text stays that names an issue which such a reader
+does not see; in the name of a test, a file or a job, a key in small letters counts too. Otherwise
+the comment keeps its reason and its run link: a cause that waits for a layer stands without that
+layer's number, and every other cause is left out. While a project is private or a member is
+limited, a log line is always left out. A comment that stands already does not change. The staging
+report gives a departure's test by the same rule, judged for the caller who asks.
+
 See [splitStaging and startStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 [ReadStagingSelection and SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go),
 [NextHalf and ConsumeStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_halves.go),
@@ -861,6 +876,34 @@ Its `base_runs` records the base run and attempt numbers used in the comparison.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read. The window's
 `pull_request_window_facts` stores mergeability pairs and read times.
+
+One row of `merge_bot_groups` or `merge_bot_queue_reads` lists up to a hundred pull requests.
+[mergebotstore.NewReader](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/batch_rows.go) reads them for a caller as the owner of the tables, and leaves out each row that lists a pull request the caller may not read.
+
+Report reads omit a group, journal entry, staging or tree-check intent whole when it names a pull request the caller cannot read.
+Their counts describe only the retained rows.
+A readable staging keeps its place with an empty `group_id` or null `half_of` when that referenced group or parent staging is hidden or missing.
+In a readable shadow outcome, `group_id` is null when the group is hidden or missing, and `group_sha` and `run` are null when no readable queue read names that commit.
+The outcome's kind, time and failed test remain, and the keys of hidden issues are taken out of the test's label, in capitals and in small letters.
+For a reader who does not see every project, a tree check's `staging` is null and a `group_started` or `group_ended` event's `source_id` is empty when the staging is hidden or missing.
+The check or event stays, and other event kinds keep their `source_id`.
+
+A text that copies a name others chose, or GitHub's own words, can name any pull request.
+Where no record says which ones it names, a reader who does not see every project gets the field empty, and the row beside it stays:
+
+- in the groups and the shadow report, `check` and `fact` of a left-out row, beside its `reason`;
+- in the shadow report, `tests` of a run's cause, beside the verdict;
+- in the staging report, `cancels`, `retried` and `retry` of a push;
+- in the journal, `refused_reason`, beside `refused_kind` and `refused_at`.
+
+A departure's `test` that is a failed test, a file in conflict or cancelled work is judged by its staging.
+The reader gets it where Dispatch holds a record of each member of the staging, the reader can read each of them, and the text names no pull request outside the staging and no issue that is hidden from the reader.
+Otherwise it is empty beside its `reason` and `run`.
+
+For a reader who does not see every project, the shadow report includes only staging runs whose repository and ref match a readable stored push, and merge-group runs whose head a readable queue read names.
+It derives failures and diagnostics after those omissions.
+The repository-tail report plans from the whole recorded queue, but answers as though the queue was never read if any entry is hidden.
+It does not substitute an older readable queue.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
