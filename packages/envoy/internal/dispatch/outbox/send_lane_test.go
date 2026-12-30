@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const pastTheBound = 11 * time.Second
@@ -982,7 +981,7 @@ func TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch(t *testing
 func TestAPrivateProjectsEventsReachItsOwnReadersAlone(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	hub := newPrivateRecordHub(t, natsgrant.Dispatch(recordGrantMachine))
+	hub := newPrivateRecordHub(t, recordGrant())
 	public := privateRecordReceipts(t, hub.readerA, "notifications.dispatch.>", "private.AA.notifications.>")
 	private := privateRecordReceipts(t, hub.readerB, "private.BB.notifications.>")
 	database, broker := storetest.Open(t), events.NewBroker()

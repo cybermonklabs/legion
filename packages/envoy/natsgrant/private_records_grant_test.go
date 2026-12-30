@@ -22,8 +22,8 @@ import (
 
 func TestDispatchPublishesOnItsOwnPrivateFamiliesAlone(t *testing.T) {
 	t.Parallel()
-	grant := natsgrant.Dispatch("private-families-dispatch")
-	withoutPrivate := natsgrant.Dispatch("private-families-dispatch")
+	grant := natsgrant.Dispatch("private-families-dispatch", storeWords)
+	withoutPrivate := natsgrant.Dispatch("private-families-dispatch", storeWords)
 	withoutPrivate.Publish = slices.DeleteFunc(slices.Clone(withoutPrivate.Publish), func(subject string) bool {
 		return strings.HasPrefix(subject, contracts.PrivatePrefix)
 	})

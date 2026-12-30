@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func titleEvent(issue, title string) model.Event {
@@ -31,7 +30,7 @@ func titleEvent(issue, title string) model.Event {
 func TestPrivateIssueEventsReachOnlyTheirAuthorizedReaderAfterPublishDenial(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	full := natsgrant.Dispatch(recordGrantMachine)
+	full := recordGrant()
 	denied := full
 	denied.PublishDeny = append(slices.Clone(full.PublishDeny), "private.BB.notifications.dispatch.issue.>")
 	hub := newPrivateRecordHub(t, denied)
@@ -202,7 +201,7 @@ type refusedLaneScene struct {
 
 func newRefusedLaneScene(t *testing.T, refused string) *refusedLaneScene {
 	t.Helper()
-	grant := natsgrant.Dispatch(recordGrantMachine)
+	grant := recordGrant()
 	grant.PublishDeny = append(slices.Clone(grant.PublishDeny), refused)
 	database := storetest.Open(t)
 	seedRecordProjects(t, database)
@@ -240,7 +239,7 @@ func (s *refusedLaneScene) scan(t *testing.T) []string {
 
 func (s *refusedLaneScene) takeTheSubject(t *testing.T) {
 	t.Helper()
-	s.hub.regrant(t, natsgrant.Dispatch(recordGrantMachine))
+	s.hub.regrant(t, recordGrant())
 	if _, err := s.database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() - interval '1 second' where published_at is null`); err != nil {
 		t.Fatalf("make the owed events due: %v", err)
 	}

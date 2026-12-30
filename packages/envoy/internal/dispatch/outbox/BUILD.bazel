@@ -340,6 +340,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/poolguard",
         "//packages/envoy/relaywire",  # keep
         "//packages/envoy/roleresolution",  # keep
