@@ -2,6 +2,8 @@ package acphub_test
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -169,6 +171,26 @@ func TestTheLineOfAMessageNamesItsWriter(t *testing.T) {
 			if got := updateOf(t, c.next().Params); got != want {
 				t.Fatalf("got the update %s, want %s", got, want)
 			}
+		}
+	})
+}
+
+func TestAStopComesDuringTheTurnOfALargeMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.agent.end = make(chan struct{})
+		c := r.joinAs(ana, "write")
+		large := written("m-1", "")
+		large["prompt"] = []acp.ContentBlock{acp.TextBlock(strings.Repeat("x", 200_000))}
+		id := c.ask(acp.AgentMethodSessionPrompt, large)
+		c.send(map[string]any{"method": acp.AgentMethodSessionCancel, "params": map[string]any{"sessionId": session, "_meta": map[string]any{legionacp.KeyTurn: "t-1"}}})
+		synctest.Wait()
+		if got := r.agent.stopped(); !slices.Equal(got, []string{"t-1"}) {
+			t.Fatalf("while a large message waits for the end of its turn, the stopped turns are %q, want t-1", got)
+		}
+		close(r.agent.end)
+		if answer := c.answer(id); answer.Error != nil {
+			t.Fatalf("the message got the error %v", answer.Error)
 		}
 	})
 }

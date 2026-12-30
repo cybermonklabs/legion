@@ -106,9 +106,9 @@ func (c *client) works(change int) {
 func (c *client) room(ctx context.Context, most int) bool {
 	for {
 		c.hub.mu.Lock()
-		waiting, changed := len(c.out)+c.open, c.hub.changed
+		free, changed := len(c.out) < most && len(c.out)+c.open < mostAnswers, c.hub.changed
 		c.hub.mu.Unlock()
-		if waiting < most {
+		if free {
 			return true
 		}
 		select {
