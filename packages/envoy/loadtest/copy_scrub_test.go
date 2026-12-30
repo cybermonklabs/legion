@@ -47,8 +47,7 @@ var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
 // and direct SQL reads (including convert_from(..., 'UTF8') on every bytea column) hold zero
 // occurrences of the marker, while public non-author text survives and length/line/link counts
 // are preserved. The display trees it holds are the ones the server's fill stores for the copy's
-// texts, and no other. It copies the newest of copySchemas, which holds each table and column that
-// a rule names.
+// texts, and no other. It copies the newest of copySchemas.
 func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	t.Parallel()
 	database := openPersonAnswersSchema(t)

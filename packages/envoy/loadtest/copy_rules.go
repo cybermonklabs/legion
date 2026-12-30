@@ -164,7 +164,8 @@ var copyRules = map[string]copyTableRule{
 		RepoCols:     []string{"deploy_repo", "excluded_repos"},
 		IDCols:       []string{"population_authors"},
 		MetaTextCols: []string{"deploy_workflow_path", "pr_checks_workflow_path", "last_error", "updated_by", "staging_e2e_job_name", "staging_apply_job_name", "pr_checks_rollup_job_name", "production_job_names", "production_apply_step_name"},
-		Why:          "singleton deployment delivery settings",
+		Why: "singleton deployment delivery settings; the two workflow paths are files of the deploy repository, and the merges driver sends the deploy path that it reads from the copy " +
+			"(deliverySettingsOf), so the server still finds its workflow by a replaced one" + copyPathsWhy,
 	},
 	"new_issue_settings": {
 		Table:        copyRuleGlobal,
@@ -240,7 +241,7 @@ var copyRules = map[string]copyTableRule{
 	"workflow_nodes": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"id"},
-		IDCols:       []string{"attributes"},
+		IDCols:       []string{"attributes", "plan_cancellation_answers"},
 		ActorCols:    []string{"made_by"},
 		MetaTextCols: []string{"kind", "supertag", "visibility", "state"},
 		EventIDCols:  []string{"source_event"},
@@ -266,9 +267,9 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		IssueKeyCol:  "issue_key",
 		KeyCols:      []string{"issue_key"},
-		UUIDCols:     []string{"run_id", "binding_id"},
-		IDCols:       []string{"session"},
-		MetaTextCols: []string{"task", "kind", "execution_model"},
+		UUIDCols:     []string{"run_id", "binding_id", "task"},
+		IDCols:       []string{"session", "agent_key", "review_base", "placement", "scope_end", "review_comparison"},
+		MetaTextCols: []string{"kind", "execution_model", "end_result"},
 		PKCols:       []string{"issue_key", "run_id", "launch"},
 		NoEventIDCols: map[string]string{
 			"launch":   "the run's launch number, counted within the run",
@@ -290,10 +291,10 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		IssueKeyCol:  "issue_key",
 		KeyCols:      []string{"issue_key"},
-		UUIDCols:     []string{"id", "run_id", "after_receipt", "handoff_id"},
-		IDCols:       []string{"commit_id"},
-		TextCols:     []string{"summary", "rating_reason", "reason"},
-		MetaTextCols: []string{"verdict", "failed_tasks", "state"},
+		UUIDCols:     []string{"id", "run_id", "after_receipt", "handoff_id", "failed_tasks"},
+		IDCols:       []string{"commit_id", "result_pull_request", "protected_test_evidence"},
+		TextCols:     []string{"summary", "rating_reason", "reason", "historical_body"},
+		MetaTextCols: []string{"verdict", "state", "task_decision"},
 		PKCols:       []string{"id"},
 		NoEventIDCols: map[string]string{
 			"return_to": "the plan place a returned report sends its run back to",
@@ -852,10 +853,12 @@ var copyRules = map[string]copyTableRule{
 		TextCols:     []string{"title", "body", "commit_messages", "head_ref", "base_ref"},
 		PKCols:       []string{"repo", "number"},
 		PrivateScrubWhere: `(
-			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and i.project_key = any($1::text[]))
-			or exists (select 1 from pull_request_heads h join issues i on i.key = h.issue_key where h.repo = t.repo and h.number = t.number and i.project_key = any($1::text[]))
+			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and (i.project_key = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))
+			or exists (select 1 from pull_request_heads h join issues i on i.key = h.issue_key where h.repo = t.repo and h.number = t.number and (i.project_key = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))
 		)`,
-		Why: "GitHub pull request texts by repo and number, read by the attribution of pull requests to issues; a private project's are replaced, but for head_ref and base_ref, which take the branch map of the heads they name (copyBranchColumns)",
+		Why: "GitHub pull request texts by repo and number, read by the attribution of pull requests to issues; a private project's and an author-only issue's are replaced, but for head_ref and base_ref, which take the branch map of the heads they name (copyBranchColumns)",
 	},
 	"pull_request_window_checks": {
 		Table:        copyRuleGlobal,
@@ -904,13 +907,18 @@ var copyRules = map[string]copyTableRule{
 		RepoCols:     []string{"repo"},
 		IDCols:       []string{"head_sha", "summary_sha256"},
 		MetaTextCols: []string{"conclusion", "title"},
-		Why:          "the merge window's posted verdict by repo and head (its merge-window check run), read by its evaluator (mergewindow/evaluator.go); a replica holds no pull request of its own",
+		Why: "the merge window's posted verdict by repo and head (its merge-window check run), read by its evaluator (mergewindow/evaluator.go); a replica holds no pull request of its own" + copyPathsWhy +
+			". A title that names a file, as it does where an owner is an e-mail address, names the first copied file of the same owners, as the server would write it from the copied rows, " +
+			"so it can name another file than production's title did. summary_sha256 is the digest of a summary that names production's files, " +
+			"which the copy cannot map, so the copy's first judgement of a head whose summary names a replaced file finds another summary than the posted one",
 	},
 	"merge_window_passes": {
 		Table:        copyRuleGlobal,
 		RepoCols:     []string{"repo"},
-		MetaTextCols: []string{"completed", "pending"},
-		Why:          "the merge window evaluator's pass progress by repo (mergewindow/evaluator_state.go)",
+		MetaTextCols: []string{"completed", "pending", "missing_facts"},
+		Why: "the merge window evaluator's pass progress by repo (mergewindow/evaluator_state.go), and the facts its last judgement lacked, by the name a verdict's title gives " +
+			"each, with the time each is missing from" + copyPathsWhy + ". A fact that names a file names the one merge_window_verdicts' title names, and its times move with the table's " +
+			"others (copyShifted)",
 	},
 	"merge_window_reconcile_attempts": {
 		Table:    copyRuleGlobal,
@@ -961,14 +969,16 @@ var copyRules = map[string]copyTableRule{
 		RepoCols:     []string{"repo"},
 		IDCols:       []string{"base_sha", "path"},
 		MetaTextCols: []string{"content", "unread"},
-		Why:          "the merge window's read of each repo's code owners file at its base, a file of the repository and no project's text",
+		Why: "the merge window's read of each repo's code owners file at its base; a public repository's keeps its patterns, and a private one's is written again from the copied files, with a line for " +
+			"each folder whose most common owners are not those of the folder above it, and for each file whose owners are not its folder's, so none of its patterns or comments stays; the id rule " +
+			"maps the owners, as it maps a review's; path names the file GitHub reads it from" + copyPathsWhy,
 	},
 	"pull_request_window_files": {
 		Table:        copyRuleGlobal,
 		RepoCols:     []string{"repo"},
 		IDCols:       []string{"head_sha", "base_ref", "files"},
 		MetaTextCols: []string{"unread"},
-		Why:          "the merge window's read of each pull request's changed files by repo and number, which goes with pull_request_window_facts; a replica holds no pull request of its own",
+		Why:          "the merge window's read of each pull request's changed files by repo and number, which goes with pull_request_window_facts; a replica holds no pull request of its own" + copyPathsWhy,
 	},
 	"merge_window_file_failures": {
 		Table:    copyRuleGlobal,
@@ -1043,8 +1053,8 @@ var copyRules = map[string]copyTableRule{
 	"pull_request_heads": {
 		Table:             copyRuleGlobal,
 		MetaTextCols:      []string{"state", "attribution_source"},
-		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_read_whole_sha", "ci_gave_up_sha", "head_before_sha", "base_ref", "commit_keys_head", "commit_keys_base"},
-		RepoCols:          []string{"repo", "url", "read_via"},
+		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_read_whole_sha", "ci_gave_up_sha", "head_before_sha", "base_ref", "commit_keys_head", "commit_keys_base", "base_sha", "base_sha_head", "base_sha_ref", "verified_repository_head_sha", "pull_request_author"},
+		RepoCols:          []string{"repo", "url", "read_via", "verified_head_repository"},
 		KeyCols:           []string{"commit_keys", "commit_trailer_keys"},
 		IssueKeyCol:       "issue_key",
 		TextCols:          []string{"head_ref", "title"},
@@ -2033,7 +2043,7 @@ var copyRules = map[string]copyTableRule{
 		KeyCols:      []string{"issue_key", "check_issue_key"},
 		UUIDCols:     []string{"id", "check_artifact_id"},
 		IDCols:       []string{"check_block_id", "session"},
-		TextCols:     []string{"run", "observed", "negative_control", "screenshots", "check_subject", "check_program"},
+		TextCols:     []string{"run", "observed", "negative_control", "screenshots", "check_subject", "check_program", "run_branch"},
 		RepoCols:     []string{"commit_repo"},
 		ActorCols:    []string{"actor"},
 		MetaTextCols: []string{"check_sha256", "surface", "commit_sha", "carried_from", "verdict"},
@@ -2180,7 +2190,7 @@ var copyRules = map[string]copyTableRule{
 		KeyCols:       []string{"project_key"},
 		TextCols:      []string{"commit", "files"},
 		PKCols:        []string{"id"},
-		Why:           "a project's architecture snapshots, unique by project and commit, which a replica inside the same project cannot hold twice; kept once and read by the architecture routes; a private project's text is replaced",
+		Why:           "a project's architecture snapshots, unique by project and commit, which a replica inside the same project cannot hold twice; kept once and read by the architecture routes; a private project's text is replaced, and so are the file names that key it" + copyPathsWhy,
 	},
 	"components": {
 		Table:         copyRuleGlobal,
@@ -2647,7 +2657,7 @@ var copyRules = map[string]copyTableRule{
 		IssueKeyCol:  "issue_key",
 		KeyCols:      []string{"issue_key"},
 		UUIDCols:     []string{"check_artifact_id"},
-		IDCols:       []string{"checks"},
+		IDCols:       []string{"checks", "pull_checks"},
 		MetaTextCols: []string{"head_sha"},
 		RepoCols:     []string{"repo"},
 		PKCols:       []string{"issue_key", "repo", "head_sha"},
@@ -2662,7 +2672,7 @@ var copyRules = map[string]copyTableRule{
 		IssueKeyCol:   "issue_key",
 		KeyCols:       []string{"issue_key"},
 		UUIDCols:      []string{"check_artifact_id"},
-		IDCols:        []string{"check_block_id"},
+		IDCols:        []string{"check_block_id", "ci_result_id", "ci_log_url", "ci_job_name"},
 		MetaTextCols:  []string{"head_sha", "state", "reason", "roles", "ci_case"},
 		RepoCols:      []string{"repo"},
 		PKCols:        []string{"issue_key", "repo", "head_sha", "check_block_id"},
@@ -2688,7 +2698,7 @@ var copyRules = map[string]copyTableRule{
 		RepoCols:     []string{"repo"},
 		IDCols:       []string{"commit_sha", "blob_sha", "status_creator_login"},
 		MetaTextCols: []string{"apps", "entries", "workflows"},
-		Why:          "each version of a repository's CI checks map (.dispatch/ci-checks.yaml) the architecture importer read (architecture/ci_checks_map.go), by repo and blob, which the check-state settler reads at a head (cichecks); a file of the repository and no project's text, kept once, as merge_window_code_owners is",
+		Why:          "each version of a repository's CI checks map (.dispatch/ci-checks.yaml) the architecture importer read (architecture/ci_checks_map.go), by repo and blob, which the check-state settler reads at a head (cichecks), kept once, as merge_window_code_owners is; apps and entries hold check names, and workflows the path of each check's workflow file, by the name that entries gives the check" + copyPathsWhy,
 	},
 	"ci_check_map_heads": {
 		Table:    copyRuleGlobal,
@@ -2954,8 +2964,8 @@ var copyRules = map[string]copyTableRule{
 	"merge_bot_merges": {
 		Table:        copyRuleGlobal,
 		RepoCols:     []string{"repo"},
-		IDCols:       []string{"main_before", "stack_request"},
-		MetaTextCols: []string{"action", "refused_reason", "layers", "refused_kind"},
+		IDCols:       []string{"main_before", "stack_request", "drain_id"},
+		MetaTextCols: []string{"action", "refused_reason", "layers", "refused_kind", "failure_plan"},
 		Why:          "the merge bot's merges of each staging, by repo, which goes with merge_bot_stagings; a replica holds no pull request of its own",
 	},
 	"merge_bot_runner_event_failures": {
@@ -3030,5 +3040,283 @@ var copyRules = map[string]copyTableRule{
 			"scrub's own writes queue the old ids of the private rows they rewrite, and the worker counts every ask on the " +
 			"copy anyway, under the copy's storage identity; only the migrations' 'everything' markers stay " +
 			"(truncateNonKeptTables), since no writer makes them again",
+	},
+	"check_result_supersessions": {
+		Table:     copyRuleReplicate,
+		UUIDCols:  []string{"later_result_id", "earlier_result_id"},
+		ActorCols: []string{"recorded_by"},
+		TextCols:  []string{"reason"},
+		IDCols:    []string{"earlier_context", "later_context"},
+		PKCols:    []string{"later_result_id"},
+		PrivateScrubWhere: `exists (select from check_results r join issues i on i.key in (r.issue_key, r.check_issue_key)
+			where r.id = t.later_result_id and (i.project_key = any($1::text[])
+				or exists (select from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))`,
+		Why: "a later check result's annotation of its earlier measurement, with both results in the same replica",
+	},
+	"check_state_pull_scope_owed": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		PKCols:      []string{"issue_key", "generation"},
+		Why:         "each producer transaction's outstanding pull-scope mark, preserved beside each replica's issue",
+	},
+	"delivery_rank_order_wakes": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		PKCols:        []string{"writer", "project_key"},
+		Why:           "each transaction's project wake, kept once with the shared project",
+	},
+	"doc_room_state": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		PKCols:       []string{"artifact_id"},
+		ReplicaWhere: `exists (select from artifacts a where a.id = t.artifact_id)`,
+		PrivateScrubWhere: `exists (
+			select 1 from artifacts a left join issues i on i.key = a.issue_key
+			where a.id = t.artifact_id and (
+				coalesce(a.project_key, i.project_key) = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
+			)
+		)`,
+		Why: "live room state follows its artifact and is reconciled after reseeding; removal tombstones without artifacts remain once",
+	},
+	"issue_close_requests": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"request_id"},
+		ActorCols:    []string{"actor"},
+		TextCols:     []string{"reason", "request_reason"},
+		IDCols:       []string{"children"},
+		MetaTextCols: []string{"outcome", "code"},
+		PKCols:       []string{"issue_key", "request_id"},
+		Why:          "each issue's durable close answer, retaining its request identity and child references within its replica",
+	},
+	"project_repository_ids": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project",
+		KeyCols:       []string{"project"},
+		RepoCols:      []string{"repo"},
+		PKCols:        []string{"project", "repo"},
+		Why:           "the repository identity observed for each shared project and repository name",
+	},
+	"qualified_need_activation": {
+		Table:    copyRuleGlobal,
+		UUIDCols: []string{"fence"},
+		Why:      "the deployment's schema-reader activation fence, kept once without changing its state",
+	},
+	"qualified_need_legacy_instances": {
+		Table:    copyRuleGlobal,
+		UUIDCols: []string{"instance"},
+		Why:      "the deployment's recorded legacy process identities, kept once with its activation fence",
+	},
+	"repository_default_branch_read_retries": {
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		PKCols:   []string{"repo"},
+		Why:      "the next read time of each repository's default branch, shared with its pull requests",
+	},
+	"repository_default_branches": {
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"default_branch"},
+		PKCols:   []string{"repo"},
+		Why:      "the observed default branch of each repository, shared with its pull requests",
+	},
+	"workflow_merge_inclusions": {
+		Table:    copyRuleReplicate,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"reported_sha", "head_sha", "merge_sha"},
+		UUIDCols: []string{"accepted_attempt", "accepted_report"},
+		PKCols:   []string{"repo", "reported_sha", "head_sha", "merge_sha", "accepted_attempt", "repository_id", "pull_number", "accepted_report", "pull_request_id"},
+		ReplicaWhere: `loadtest_copy.uid(t.accepted_attempt, $1) <> t.accepted_attempt
+			or loadtest_copy.uid(t.accepted_report, $1) <> t.accepted_report`,
+		PrivateScrubWhere: `exists (select from workflow_run_reports r join issues i on i.key = r.issue_key
+			where r.id = t.accepted_report and (i.project_key = any($1::text[])
+				or exists (select from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))`,
+		Why: "each inclusion observation binds the shared repository commits to its own replica's accepted attempt and report",
+	},
+	"workflow_people_waits": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"id", "ask_id"},
+		EventIDCols: []string{"declaration_event", "acknowledged_event"},
+		PKCols:      []string{"issue_key", "id"},
+		Why:         "each issue's declared people wait, naming its own ask revision and events",
+	},
+	"workflow_plan_cancellation_answers": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"plan_id"},
+		IDCols:       []string{"request_body", "answer"},
+		MetaTextCols: []string{"plan_kind"},
+		EventIDCols:  []string{"event_id", "event_ids"},
+		PKCols:       []string{"plan_id", "plan_version"},
+		ReplicaWhere: copyWorkflowReplicaWhere("t.plan_kind", "t.plan_id"),
+		PrivateScrubWhere: `exists (select from workflow_tuples owner join issues i on i.key = owner.to_id
+			where owner.from_kind = t.plan_kind and owner.from_id = t.plan_id
+			  and owner.kind = 'part_of' and owner.to_kind = 'issue' and owner.asserted
+			  and (i.project_key = any($1::text[]) or exists (select from graph_nodes n
+			      where n.kind = 'issue' and n.id = i.key and n.visibility = 'author')))`,
+		Why: "each plan's durable cancellation answer and the events committed with it, beside the replica's plan",
+	},
+	"workflow_run_report_acceptances": {
+		Table:        copyRuleReplicate,
+		IDCols:       []string{"key_owner", "request_key", "submitter_session"},
+		MetaTextCols: []string{"request_digest"},
+		UUIDCols:     []string{"receipt_id"},
+		TextCols:     []string{"original_reply"},
+		PKCols:       []string{"key_owner", "request_key"},
+		PrivateScrubWhere: `exists (select from workflow_run_reports r join issues i on i.key = r.issue_key
+			where r.id = t.receipt_id and (i.project_key = any($1::text[])
+				or exists (select from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))`,
+		Why: "each accepted report's durable request key and saved JSON reply, remapped with its receipt",
+	},
+	"workflow_run_report_refusals": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"run_id"},
+		IDCols:       []string{"key_owner", "request_key", "submitter_session"},
+		TextCols:     []string{"reason"},
+		MetaTextCols: []string{"code", "request_digest"},
+		PKCols:       []string{"key_owner", "request_key"},
+		Why:          "each refused report's durable request and answer, bound to its replica's run and submitting session",
+	},
+	"workflow_task_attempt_inputs": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"attempt", "input_attempt"},
+		PKCols:      []string{"issue_key", "attempt", "input_attempt"},
+		Why:         "each attempt's immutable input edges, entirely within its issue replica",
+	},
+	"workflow_task_attempts": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key", "team_project"},
+		UUIDCols:    []string{"id", "team_run", "previous_attempt", "failure_round", "plan_id"},
+		IDCols:      []string{"task_key", "task_id", "fix_check"},
+		TextCols:    []string{"task"},
+		PKCols:      []string{"issue_key", "id"},
+		Why: "each immutable task attempt belongs to its replica's team, plan and previous attempt; its task's team_issue, which bounds the launches of the attempt " +
+			"(record_launch_team_lifecycle), and child_issue stay issue keys in a private attempt, and each replica's name its own issues",
+	},
+	"workflow_task_carried_heads": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"receipt_id"},
+		RepoCols:    []string{"repository"},
+		IDCols:      []string{"base_ref", "base_sha", "head_sha", "joined_scopes", "landed_sha", "joined_approvals"},
+		PKCols:      []string{"issue_key", "repository", "pull_request", "base_ref", "head_sha", "receipt_id", "base_sha"},
+		Why:         "each issue's carried delivery proof, naming its replica's receipt and shared repository heads",
+	},
+	"workflow_task_ci_failures": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"source", "fix", "round"},
+		RepoCols:    []string{"repo"},
+		IDCols:      []string{"head", "check_id", "ci_result_id", "log_url", "job_name"},
+		PKCols:      []string{"issue_key", "source", "repo", "head", "check_id"},
+		Why:         "each recorded CI failure binds its replica's source and fix attempts to their failure round",
+	},
+	"workflow_task_defects": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"attempt", "receipt"},
+		PKCols:      []string{"issue_key", "attempt", "receipt"},
+		Why:         "each task defect names an attempt and report receipt within its issue replica",
+	},
+	"workflow_task_failure_rounds": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"id", "inputs", "members", "failed", "reports", "released", "merged_into"},
+		PKCols:      []string{"issue_key", "id"},
+		Why:         "each failure round's attempt sets and merge target are scoped to its own issue replica",
+	},
+	"workflow_task_github_readiness_owed": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		RepoCols:    []string{"repository"},
+		IDCols:      []string{"head", "basis"},
+		PKCols:      []string{"issue_key", "repository", "number"},
+		Why:         "the outstanding readiness observation for each issue's pull request, preserved with its replica",
+	},
+	"workflow_task_import_continuations": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"run_id"},
+		TextCols:    []string{"contents"},
+		PKCols:      []string{"issue_key", "run_id"},
+		Why:         "each resumed imported run's immutable continuation, separate from the first import",
+	},
+	"workflow_task_imports": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"import_id", "plan_id"},
+		TextCols:    []string{"contents"},
+		PKCols:      []string{"issue_key"},
+		Why:         "the immutable first task import and its original answer, with references mapped within each replica",
+	},
+	"workflow_task_pull_requests": {
+		Table:       copyRuleGlobal,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		RepoCols:    []string{"repo"},
+		IDCols:      []string{"task_key", "original_author"},
+		TextCols:    []string{"original_branch"},
+		PKCols:      []string{"repo", "number"},
+		Why:         "the single original task associated with each shared pull request, kept beside its source issue",
+	},
+	"workflow_task_readiness_base_tips": {
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		IDCols:   []string{"base_ref", "sha"},
+		PKCols:   []string{"repo", "base_ref"},
+		Why:      "the latest observed base tip of each shared repository branch",
+	},
+	"workflow_task_readiness_repositories": {
+		Table:    copyRuleGlobal,
+		RepoCols: []string{"repo"},
+		PKCols:   []string{"repo"},
+		Why:      "the repositories with outstanding readiness writes, kept once with the shared repositories",
+	},
+	"workflow_task_slots": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"attempt", "result_attempt", "release_id", "fixes_defect"},
+		IDCols:      []string{"task_key", "task_id", "archive"},
+		TextCols:    []string{"cancel_reason"},
+		PKCols:      []string{"issue_key", "task_key"},
+		Why:         "each issue's task custody and retained result, naming attempts within its own replica",
+	},
+	"workflow_task_take_requests": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key", "team_project"},
+		UUIDCols:    []string{"request_id", "team_run", "attempt"},
+		IDCols:      []string{"task_key"},
+		PKCols:      []string{"issue_key", "request_id"},
+		Why:         "each durable task-take answer, with a separate request identity and attempt in its replica",
+	},
+	"workflow_task_waits": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"id", "attempt"},
+		IDCols:      []string{"session"},
+		TextCols:    []string{"waiting_on"},
+		PKCols:      []string{"issue_key", "id"},
+		Why:         "each task launch's declared wait, bound to its replica's attempt and session",
 	},
 }

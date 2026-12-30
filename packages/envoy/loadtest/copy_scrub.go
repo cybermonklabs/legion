@@ -209,7 +209,12 @@ var copyIssueReferences = map[string]bool{
 
 var copyIssueStateTypes = asof.IssueStateTypes()
 
+var copyTaskIssueReferences = map[string]bool{"team_issue": true, "child_issue": true}
+
 func issueReferencesKept(table, col, eventType string) map[string]bool {
+	if table == "workflow_task_attempts" && col == "task" {
+		return copyTaskIssueReferences
+	}
 	if table == "events" && col == "payload" && slices.Contains(copyIssueStateTypes, eventType) {
 		return copyIssueReferences
 	}
@@ -374,6 +379,9 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 
 	colTypes, err := loadColumnTypes(ctx, database.Pool)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := scrubPrivatePaths(ctx, database.Pool, colTypes, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}
 
