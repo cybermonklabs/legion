@@ -8,6 +8,7 @@ import {
   pointers,
   SCHEMES,
   seriousAxeFindings,
+  targetsKeepOff,
 } from "./rows";
 
 const ROWS = [...CONTROL_ROWS, "labels"] as const;
@@ -259,6 +260,15 @@ test.describe("with a touch screen", () => {
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
     await measureTargets(page);
+  });
+
+  test("at 1280 px no press area lies over a neighbour, the words beside it or a scroll box's side", async ({
+    page,
+  }) => {
+    await open(page, 1280);
+    const media = await pointers(page);
+    expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    expect(await targetsKeepOff(page)).toEqual([]);
   });
 
   test("a text button keeps a 44 px target", async ({ page }) => {
