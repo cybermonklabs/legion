@@ -231,6 +231,12 @@ function ownerAndName(repo: string): [string, string] {
   return [owner, name];
 }
 
+export interface UnsubscribeRequest {
+  readonly event_id: string;
+  readonly topics: readonly string[];
+  readonly requested_at: string;
+}
+
 export interface ArtifactFileVersion {
   readonly mime: string;
   readonly bytes: Uint8Array;
@@ -2979,6 +2985,25 @@ export class DispatchClient {
       return { state: "unverified" };
     }
     return { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
+  }
+
+  async unsubscribeRequests(
+    sessionID: string,
+    page: { readonly limit: number; readonly offset: number }
+  ): Promise<readonly UnsubscribeRequest[]> {
+    const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests"];
+    const { items } = await this.#json<{ readonly items: readonly UnsubscribeRequest[] | null }>(
+      "GET",
+      path,
+      undefined,
+      page
+    );
+    return items ?? [];
+  }
+
+  async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
+    const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests", eventID, "report"];
+    await this.#json("PUT", path, { actor: { kind: "session", id: sessionID } });
   }
 
   async writePersonWait(

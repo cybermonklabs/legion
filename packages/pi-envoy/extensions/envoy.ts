@@ -72,7 +72,6 @@ import {
   wholeCarriedBody,
 } from "@legion/envoy-client/delivery";
 import {
-  closeReplayedRemoval,
   createDeliveryLedger,
   type DeliveryLedger,
   envoyNoticeText,
@@ -125,7 +124,6 @@ import {
   sendDispatchAnswer,
 } from "@legion/envoy-client/host/dispatch-answer";
 import {
-  FOLLOW_CLOCK_ALLOWANCE_MS,
   type Follow,
   isFollowedMail,
   isForMainConversation,
@@ -151,6 +149,15 @@ import {
 } from "@legion/envoy-client/host/record-delivery";
 import type { DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
+import {
+  createRemovals,
+  type RemovalHost,
+  type Removals,
+  removalRequest,
+  savedRemovals,
+  type UnfollowAnswer,
+  unfollowRefusal,
+} from "@legion/envoy-client/host/removals";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import {
@@ -1199,6 +1206,10 @@ interface EnvoyExtensionLater {
     saves?: FollowSaves
   ) => Promise<T>;
   makeSubagentTopicRelay: (parentID: string) => SubagentTopicRelay;
+  removeSubagentTopics: (
+    target: SubagentTopicTarget,
+    topics: readonly string[]
+  ) => Promise<string[]>;
   releaseSubagentInterests: (
     parentID: string,
     topics: readonly string[],
@@ -3440,6 +3451,7 @@ interface Relay {
   readonly records: RecordRuntime;
   readonly restored: SavedFollows;
   readonly closing: AbortController;
+  readonly removals: Removals;
   readonly tellUntold: () => Promise<void>;
   readonly attempts: Map<string, number>;
   readonly seen: SeenAttempts;
@@ -5244,60 +5256,81 @@ function installDelivery(
   const closeRemovedSubscriptions = async (
     frame: Pick<ConsumerFrame, "data" | "storedAtMs">
   ): Promise<void> => {
-    const id = vars.sessionID;
-    const closed = await closeReplayedRemoval(frame, {
-      sessionID: vars.sessionID,
-      relay:
-        vars.relay?.sessionID === vars.sessionID
-          ? {
-              followedBefore: (topic, storedAtMs) => {
-                const since = parentFollowSince.get(topic);
-                return since === undefined
-                  ? (vars.relay?.delivery.followedBefore(topic, storedAtMs) ?? false)
-                  : storedAtMs >= since - FOLLOW_CLOCK_ALLOWANCE_MS;
-              },
-            }
-          : undefined,
-      close: unfollow,
-      unregister: (topics) => {
-        const expanded = expandSubscriptionTopics(topics);
-        return inTopicTurns(
-          expanded,
-          async () => {
-            if (vars.shuttingDown || !sessionOpen(id)) return;
-            const removed = expanded.filter(
-              (topic) => !parentTopicHeld(topic) && !childTopicHeld(topic)
-            );
-            if (removed.length === 0) return;
-            await active?.client
-              .unsubscribe({
-                sessionID: id,
-                topics: removed,
-                exactTopics: true,
-                shortRegistryKeys: shortRegistryKeysFor(id),
-              })
-              .then(
-                () =>
-                  sessionOpen(id) ? new FollowSaves().settle(ledger?.released(removed)) : undefined,
-                (error: unknown) =>
-                  logger.warn(
-                    isBusUnanswered(error)
-                      ? busUnansweredRemoval("the topics of a subscription removal")
-                      : "envoy: a subscription removal was not taken out of the registry",
-                    { topics: removed, error: messageFor(error) }
-                  )
-              );
-          },
-          later.sharedInterestTurns
-        );
-      },
-      followedChanged: (topics) => ledgerFollowedChanged(expandSubscriptionTopics(topics)),
-    });
-    if (closed.length === 0) return;
-    void Promise.resolve()
-      .then(() => registerSession())
-      .catch(() => undefined);
+    const request = removalRequest(frame.data, vars.sessionID, (line) =>
+      logger.warn(`envoy: ${line}`)
+    );
+    if (request !== undefined) await vars.relay?.removals.carryOut(request);
   };
+
+  const removalHost = (
+    id: string,
+    records: RecordRuntime,
+    signal: AbortSignal
+  ): RemovalHost => ({
+    sessionID: id,
+    signal,
+    dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
+    isFollowed: (topic) =>
+      expandSubscriptionTopics([topic]).some(
+        (form) => parentTopicHeld(form) || childTopicHeld(form)
+      ),
+    async takeOut(removal) {
+      const topics = expandSubscriptionTopics(removal.topics);
+      for (const topic of removal.topics) unfollow(topic);
+      for (const target of [...subagentTargets]) {
+        const held = topics.filter((topic) => target.topics.has(topic));
+        if (held.length === 0) continue;
+        later.removeSubagentTopics(target, held).catch((error: unknown) => {
+          logger.warn("envoy: a subagent's follow was not taken out of the registry", {
+            topics: held,
+            error: messageFor(error),
+          });
+        });
+      }
+      await records.saveRemoval(removal);
+      await ledgerFollowedChanged(topics);
+      void Promise.resolve()
+        .then(() => registerSession())
+        .catch(() => undefined);
+    },
+    save: (removal) => records.saveRemoval(removal),
+    unfollow: (asked) => {
+      const topics = expandSubscriptionTopics(asked);
+      return inTopicTurns(
+        topics,
+        async (): Promise<UnfollowAnswer> => {
+          if (signal.aborted || !sessionOpen(id) || active === undefined) return "unanswered";
+          const removed = topics.filter(
+            (topic) => !parentTopicHeld(topic) && !childTopicHeld(topic)
+          );
+          if (removed.length === 0) return "committed";
+          try {
+            await active.client.unsubscribe({
+              sessionID: id,
+              topics: removed,
+              exactTopics: true,
+              shortRegistryKeys: shortRegistryKeysFor(id),
+            });
+          } catch (error) {
+            logger.warn(
+              isBusUnanswered(error)
+                ? busUnansweredRemoval("the topics of a subscription removal")
+                : "envoy: a subscription removal was not taken out of the registry",
+              { topics: removed, error: messageFor(error) }
+            );
+            return unfollowRefusal(error);
+          }
+          if (sessionOpen(id)) await new FollowSaves().settle(ledger?.released(removed));
+          return "committed";
+        },
+        later.sharedInterestTurns
+      );
+    },
+    tell: (text) => {
+      sendNotice(envoyNoticeText({ notice: text }), `removal-refused.${crypto.randomUUID()}`);
+    },
+    log: (line) => logger.warn(`envoy: ${line}`),
+  });
 
   const transcriptSessionID = (): string | undefined => {
     const host = hostSessionID();
@@ -5722,6 +5755,7 @@ function installDelivery(
       logger.warn(`envoy: ${notice.message}`);
       await records.gap(notice, showNotice);
       gapRegistrationPending = true;
+      owner.removals.ask();
     };
     const tellingFailure = new Set<HandledIdentity>();
     const isTelling = (identity: HandledIdentity): boolean =>
@@ -5791,11 +5825,13 @@ function installDelivery(
       directSubagents.set(topic, route);
       if (route.target === undefined) subagentMail.end(topic, route.agentID ?? address);
     }
+    const closing = new AbortController();
     const owner: Relay = {
       sessionID: id,
       records,
       restored,
-      closing: new AbortController(),
+      closing,
+      removals: createRemovals(removalHost(id, records, closing.signal), savedRemovals(view)),
       attempts: new Map(
         [...view.attempts.values()].flatMap(({ payload: { identity, acceptedAt } }) => {
           const { person } = identity;
@@ -5863,6 +5899,7 @@ function installDelivery(
     owner.subscription = subscription;
     owner.missing = undefined;
     owner.delivery.beginEpoch();
+    owner.removals.connected();
     void pumpRelay(owner, subscription, connected);
     try {
       await confirmSubscribed(connected, `the relay subscription for ${owner.sessionID}`);
@@ -5949,6 +5986,7 @@ function installDelivery(
     )
       return;
     vars.relay.delivery.beginEpoch();
+    vars.relay.removals.connected();
     void Promise.resolve()
       .then(() => registerSession())
       .catch(() => undefined);
@@ -8649,6 +8687,7 @@ function installReconcile(
       vars.relay = createRelay(host, records, opened.value, ledger);
       void records.confirmLateRows().catch(() => undefined);
       void vars.relay.tellUntold();
+      vars.relay.removals.start();
     }
     sessionBack(host);
     let inboundFailure: unknown;
@@ -9361,6 +9400,7 @@ function installSubagentRelays(
     }
   };
   later.releaseSubagentInterests = releaseSubagentInterests;
+  later.removeSubagentTopics = removeSubagentTopics;
 
   const subagentInbox = new SubagentInbox({
     context: () => vars.subagentContext,

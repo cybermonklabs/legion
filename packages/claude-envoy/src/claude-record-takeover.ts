@@ -22,7 +22,13 @@ import {
   type RowReference,
   type TakeoverCheckpoint,
 } from "@legion/envoy-client/host/records"
-import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows"
+import type { Removal } from "@legion/envoy-client/host/removals"
+import {
+  followChange,
+  relayPosition,
+  savedFollows,
+  withoutRemoved,
+} from "@legion/envoy-client/host/saved-follows"
 import { rememberedTopics } from "@legion/envoy-client/stream-topics"
 import type { ClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperCapability, ClaudeKeeperFailure } from "./claude-keeper"
@@ -456,10 +462,14 @@ export function claudeRecordReplay(view: RecordView): ReplayStateFile {
   return { ledger: [], state, consumer: position }
 }
 
+export interface RecordStateWriter extends ReplayStateWriter {
+  removal(removal: Removal): Promise<void>
+}
+
 export function claudeRecordStateWriter(
   runtime: Pick<ClaudeRecordRuntime, "append" | "record">,
   restored: ReplayStateFile,
-): ReplayStateWriter {
+): RecordStateWriter {
   let follows = restored.state
   let newest = restored.consumer
   let saved = JSON.stringify(newest)
@@ -476,6 +486,11 @@ export function claudeRecordStateWriter(
         const change = followChange(follows, next)
         if (change !== undefined) await runtime.append([runtime.record("follow-change", change)])
         follows = next
+      }),
+    removal: (removal) =>
+      write(async () => {
+        await runtime.append([runtime.record("removal", removal)])
+        follows = withoutRemoved(follows, removal.topics)
       }),
     consumer(snapshot) {
       newest = snapshot

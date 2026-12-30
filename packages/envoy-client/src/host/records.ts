@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { DeliveryReplyArgs } from "../delivery";
 import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
@@ -223,6 +224,11 @@ export type HostRecordPayloads = {
           }[];
         }
       | undefined;
+  };
+  readonly removal: {
+    readonly eventId: string;
+    readonly topics: readonly string[];
+    readonly state: "taken-out" | "refused" | "committed" | "reported";
   };
   readonly "session-thread": { readonly thread: string };
   readonly "queued-input": {
@@ -607,6 +613,15 @@ const DebtSchema = z.discriminatedUnion("kind", [
     .passthrough(),
   z.object({ kind: z.literal("none"), movedTo: text.optional() }).passthrough(),
 ]);
+const RemovalPayloadSchema = /* @__PURE__ */ lazySchema("RemovalPayloadSchema", () =>
+  z
+    .object({
+      eventId: text,
+      topics: z.array(text),
+      state: z.enum(["taken-out", "refused", "committed", "reported"]),
+    })
+    .passthrough()
+);
 const envelope = {
   format: z.literal(1),
   required: z.boolean(),
@@ -722,6 +737,13 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
   z
     .object({
       ...envelope,
+      kind: z.literal("removal"),
+      payload: RemovalPayloadSchema,
+    })
+    .passthrough(),
+  z
+    .object({
+      ...envelope,
       kind: z.literal("session-thread"),
       payload: z.object({ thread: text }).passthrough(),
     })
@@ -772,6 +794,7 @@ const kinds: Readonly<Record<HostRecordKind, "required" | "optional">> = {
   gap: "required",
   "follow-change": "required",
   "relay-position": "required",
+  removal: "optional",
   "session-thread": "optional",
   "queued-input": "optional",
 };

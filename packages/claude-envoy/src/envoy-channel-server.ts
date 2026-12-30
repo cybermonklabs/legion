@@ -61,6 +61,14 @@ import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
 import {
+  createRemovals,
+  type RemovalHost,
+  type Removals,
+  removalRequest,
+  savedRemovals,
+  unfollowRefusal,
+} from "@legion/envoy-client/host/removals"
+import {
   inboundRestoredNoticeText,
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
@@ -2389,6 +2397,7 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   registryWrites: Promise<unknown>
   ledgerBound: string | undefined
   stateWriter: ReplayStateWriter | undefined
+  removals: (Removals & { readonly end: () => void }) | undefined
   handoffDeliveryPending: boolean
   unopened: RestoredDelivery | undefined
   isForkUnsaved: boolean
@@ -2434,6 +2443,7 @@ function newChannelSessionState(
     registryWrites: Promise.resolve(),
     ledgerBound: undefined,
     stateWriter: undefined,
+    removals: undefined,
     handoffDeliveryPending: false,
     unopened: undefined,
     isForkUnsaved: false,
@@ -2455,6 +2465,9 @@ interface ChannelSessionLaterOf<Turns> {
   registrations: RegistrationLane<SubscribeResult | undefined>
   heartbeat: (fromRetry?: boolean) => Promise<void>
   replaced: (reason: string) => void
+  removalFollows: Pick<RemovalHost, "isFollowed" | "unfollow"> & {
+    readonly dropped: (topics: readonly string[]) => Promise<void>
+  }
 }
 
 type ChannelSessionLater = ChannelSessionLaterOf<UserTurnState>
@@ -3062,6 +3075,13 @@ function installRelay(
   const closedRelayRefusal = (): CloseRefusal => (vars.shuttingDown ? "shutdown" : "switch")
 
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
+    if (vars.removals !== undefined) {
+      const request = removalRequest(frame.data, identity.id, (line) =>
+        sessionStderr(`envoy-channel: ${line}\n`),
+      )
+      if (request !== undefined) await vars.removals.carryOut(request)
+      return
+    }
     await closeReplayedRemoval(frame, {
       sessionID: identity.id,
       relay: vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined,
@@ -3297,6 +3317,7 @@ function installRelay(
                   },
                 )
                 gapRegistrationPending = true
+                vars.removals?.ask()
               },
             }),
         log: (message, error) => {
@@ -3334,6 +3355,7 @@ function installRelay(
     vars.relay = owner
     consumer.adoptFollows(topics)
     subscribeRelay(owner)
+    vars.removals?.start()
   }
 
   const subscribeRelay = (owner: Relay): void => {
@@ -3449,14 +3471,32 @@ function installRelay(
     delivery.setFollowed([...topics, ...withheld])
   }
 
+  const removalStays = (error: unknown): void =>
+    sessionStderr(
+      isBusUnanswered(error)
+        ? `envoy-channel: the listener's message bus did not answer a request to drop a removed subscription from the registry — ${messageFor(error)}; the registry may already be without it, and the next heartbeat reconciles the registry and sets the consumer's filter to the topics it holds\n`
+        : `envoy-channel: could not drop a removed subscription from the registry — ${messageFor(error)}; the next heartbeat reconciles it\n`,
+    )
+
   function unfollowRemovedTopics(topics: readonly string[]): void {
-    dropFromTopicsAndRegistry(topics).catch((error: unknown) => {
-      sessionStderr(
-        isBusUnanswered(error)
-          ? `envoy-channel: the listener's message bus did not answer a request to drop a removed subscription from the registry — ${messageFor(error)}; the registry may already be without it, and the next heartbeat reconciles the registry and sets the consumer's filter to the topics it holds\n`
-          : `envoy-channel: could not drop a removed subscription from the registry — ${messageFor(error)}; the next heartbeat reconciles it\n`,
-      )
-    })
+    dropFromTopicsAndRegistry(topics).catch(removalStays)
+  }
+
+  later.removalFollows = {
+    isFollowed: (topic) => userTopics.has(topic),
+    async unfollow(topics) {
+      try {
+        await serialized(() => releaseAtListener(topics))
+        return vars.replaced ? "unanswered" : "committed"
+      } catch (error) {
+        removalStays(error)
+        return unfollowRefusal(error)
+      }
+    },
+    async dropped(topics) {
+      for (const topic of topics) userTopics.delete(topic)
+      await dropFromTopicsAndRegistry(topics, [])
+    },
   }
 
   function dropFromTopicsAndRegistry(
@@ -3676,7 +3716,9 @@ function installRecordRestore(
   const {
     identity,
     sessionStderr,
+    showNotice,
     showStatus,
+    ledger,
     deliveryReply,
     tellAnswer,
     bridgeQueue,
@@ -3832,7 +3874,36 @@ function installRecordRestore(
       if (isLate) void moving.then(() => recordDelivery?.showOwed()).catch(() => undefined)
     }
     const replay = claudeRecordReplay(opened.view)
-    vars.stateWriter = claudeRecordStateWriter(active, replay)
+    const writer = claudeRecordStateWriter(active, replay)
+    vars.stateWriter = writer
+    const removalsEnd = new AbortController()
+    const removals = createRemovals(
+      {
+        sessionID: sessionId,
+        signal: AbortSignal.any([recordsEnd.signal, removalsEnd.signal]),
+        dispatch: async (ms) => await options.dispatch?.(ms),
+        isFollowed: (topic) => later.removalFollows.isFollowed(topic),
+        unfollow: (topics) => later.removalFollows.unfollow(topics),
+        async takeOut(removal) {
+          await later.removalFollows.dropped(removal.topics)
+          await writer.removal(removal)
+          await ledger.followedChanged(removal.topics)
+        },
+        save: async (removal) => {
+          await active.append([active.record("removal", removal)])
+        },
+        tell: (text) => {
+          showNotice(text).catch((error: unknown) => {
+            sessionStderr(
+              `envoy-channel: the session could not be told of a refused unsubscribe — ${messageFor(error)}\n`,
+            )
+          })
+        },
+        log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
+      },
+      savedRemovals(opened.view),
+    )
+    vars.removals = { ...removals, end: () => removalsEnd.abort() }
     return replay
   }
 
@@ -4173,6 +4244,8 @@ function installSessionAdoption(
       vars.recordDelivery = undefined
       vars.tellUntold = undefined
       vars.stateWriter = undefined
+      vars.removals?.end()
+      vars.removals = undefined
     }
     const moved = Promise.withResolvers<void>()
     const isCleared = vars.sessionEnd === "clear"
@@ -4419,6 +4492,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
   let endHeartbeats = (): void => undefined
   const endTraffic = (): void => {
     vars.shuttingDown = true
+    vars.removals?.end()
     endHeartbeats()
     registrations.stop()
     closeRelay()
@@ -4626,6 +4700,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       if (vars.shuttingDown || live !== vars.connection || live.isClosed()) return false
       vars.connectionLost = undefined
       vars.relay?.delivery.beginEpoch()
+      vars.removals?.connected()
       return true
     })
     if (!reconnected) return

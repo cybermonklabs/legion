@@ -81,6 +81,15 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   That notice goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
   A host needs no retry and no notice of its own for these answers: once the outcome is on record, a repeat of the frame sends nothing.
 
+- A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
+  A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
+  A removal event without an id ends no follow, and the log names its topics.
+  One record, `removal` with the state `taken-out`, both notes the request and takes the topics out of the saved follows (`savedFollows`), so no kill falls between the two.
+  The host ends its own follows before it waits for that save, and the listener is asked in the meantime, so an unsubscribe also ends a follow while the records do not answer.
+  The listener's answer is saved only after that record, and the notice stays unanswered until then, so a kill in between brings it again.
+  The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
+  Every page of open requests is read before a report goes out, since each report moves the later rows up.
+
 - Handled identities stay for the conversation's lifetime without count eviction.
   One function, `repeats` (`src/host/identity.ts`), decides whether a copy is a message that a host with records already holds: against the records, a delivery in work, a line whose record a crash lost, and a line of an earlier release.
   It compares the names of the two copies (`namesOf`), and an index only finds candidates for it.

@@ -20,6 +20,7 @@ import { TOKEN_PATH } from "@legion/cipher-client/wire"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
+import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
@@ -398,6 +399,9 @@ export function codexConversations() {
     const holds = new Map<DispatchStep, (request: HeldRequest) => void>()
     const registrations: CodexFixtureRegistration[] = []
     const confirmedGaps: EnvoyGapKey[] = []
+    const interests = new Set(options.follows)
+    const unsubscribes: UnsubscribeRequest[] = []
+    const unsubscribeReports: string[] = []
     const releases: string[] = []
     const roleClaims: { readonly role: string; readonly session_id: string }[] = []
     const sends: { readonly from: unknown; readonly to: unknown; readonly message: unknown }[] = []
@@ -425,6 +429,8 @@ export function codexConversations() {
         const interest = { session_id: session(), machine_id: "test", dir: root }
         if (request.method === "DELETE" || pathname === "/v1/interests/unsubscribe") {
           releases.push(`${request.method} ${pathname}`)
+          const ended = read.body["topics"]
+          for (const topic of Array.isArray(ended) ? ended : []) interests.delete(topic)
         }
         if (options.managed !== true && pathname.startsWith("/v1/roles/")) {
           if (request.method === "GET") {
@@ -484,7 +490,18 @@ export function codexConversations() {
           })
         }
         if (pathname === `/v1/interests/${session()}`) {
-          return Response.json({ ...interest, topics: options.follows ?? [] })
+          return Response.json({ ...interest, topics: [...interests] })
+        }
+        if (pathname.includes("/unsubscribe-requests")) {
+          const reported = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(pathname)?.[1]
+          if (reported === undefined) {
+            const total = unsubscribes.length
+            return Response.json({ items: unsubscribes, total, limit: 200, offset: 0 })
+          }
+          unsubscribeReports.push(reported)
+          const at = unsubscribes.findIndex(({ event_id }) => event_id === reported)
+          if (at >= 0) unsubscribes.splice(at, 1)
+          return new Response(null, { status: 204 })
         }
         const respond = async (): Promise<Response> =>
           (await dispatch.answer(url, {
@@ -1093,6 +1110,8 @@ exit "$(cat "$call/exit")"
       registrations,
       confirmedGaps,
       releases,
+      unsubscribes,
+      unsubscribeReports,
       roleClaims,
       firstRegistration: () => registrations[firstRegistration],
       reportGap: (loss: EnvoyGapKey): void => {
