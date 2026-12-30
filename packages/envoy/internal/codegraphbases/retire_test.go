@@ -48,13 +48,13 @@ func retireFixture(t *testing.T) (Consumer, string, string, string) {
 	t.Setenv("LIFECYCLE_INDEX_PATH", index)
 	store := t.TempDir()
 	t.Setenv("LIFECYCLE_GC_LOCK", filepath.Join(store, "gc.lock"))
-	c := Consumer{Root: store, CodeGraph: lifecycleCLI(t, `
-[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ "$1" = status ] && [ "$2" = --json ] || exit 11
-if [ "$#" -eq 2 ]; then
+	c := Consumer{Root: store, CodeGraph: retirementStatusCLI(t, `
+[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] || exit 11
+if [ "$*" = 'status --json' ]; then
   printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
   exit 0
 fi
-[ "$#" -eq 3 ] && [ "$3" = --verify-content ] || exit 12
+[ "$*" = 'retirement-verifier --native-root-fd 3' ] || exit 12
 result=0
 flock -s -n -E 77 "$LIFECYCLE_INDEX_PATH/codegraph.db.flock" true || result=$?
 [ "$result" -eq 77 ] || exit 13
@@ -79,6 +79,20 @@ else
 fi
 `)}
 	return c, checkout, index, indexed
+}
+
+func retirementStatusCLI(t *testing.T, script string) string {
+	t.Helper()
+	return lifecycleCLI(t, `
+if [ "$*" = 'retirement-verifier --native-root-fd 3' ]; then
+  IFS= read -r retirement_request
+  cd -P "/proc/$$/fd/3"
+  case "$retirement_request" in
+    *"\"checkout\":\"$PWD\""*) ;;
+    *) exit 16 ;;
+  esac
+fi
+`+script)
 }
 
 func retirePendingFile(c Consumer, checkout string) string {
@@ -160,8 +174,11 @@ func TestRetireIndexFindsTheLegacyWorktreeDirectoryBesideTheOverlay(t *testing.T
 	for _, suffix := range []string{"", "-wal", "-shm", ".flock"} {
 		lifecycleWrite(t, filepath.Join(legacy, "codegraph.db"+suffix), "legacy")
 	}
-	c.CodeGraph = lifecycleCLI(t, `
-[ "$1" = status ] && [ "$2" = --json ] || exit 11
+	c.CodeGraph = retirementStatusCLI(t, `
+case "$*" in
+  'status --json'|'retirement-verifier --native-root-fd 3') ;;
+  *) exit 11 ;;
+esac
 printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
 `)
 	busy := lifecycleFlock(t, filepath.Join(legacy, "codegraph.db.flock"), unix.LOCK_SH)
@@ -218,7 +235,7 @@ func TestRetireIndexRequiresExactReadySharedContentMatch(t *testing.T) {
 		`"mode":"shared","state":"ready"`,
 	} {
 		t.Run(status, func(t *testing.T) {
-			c.CodeGraph = lifecycleCLI(t, fmt.Sprintf("printf '{\"indexPath\":\"%%s\",%s}\\n' \"$LIFECYCLE_INDEX_PATH\"\n", status))
+			c.CodeGraph = retirementStatusCLI(t, fmt.Sprintf("printf '{\"indexPath\":\"%%s\",%s}\\n' \"$LIFECYCLE_INDEX_PATH\"\n", status))
 			if err := c.RetireIndex(context.Background(), checkout); err != nil {
 				t.Fatal(err)
 			}
@@ -274,7 +291,7 @@ func TestRetirementPreservesPendingRecordOnReadFailure(t *testing.T) {
 					t.Fatal(readErr)
 				}
 				content = string(before)
-				c.CodeGraph = lifecycleCLI(t, `if [ "$#" -ne 2 ]; then exit 17; fi
+				c.CodeGraph = retirementStatusCLI(t, `[ "$*" = 'status --json' ] || exit 17
 printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
 `)
 				err = c.RetireIndex(t.Context(), checkout)
@@ -503,13 +520,13 @@ func TestRetirementFirstEnqueueRejectsAReplacementInsideTheSameCheckout(t *testi
 			shared := filepath.Join(checkout, ".codegraph-worktree-"+checkoutHash(checkout)[:24])
 			lifecycleWrite(t, filepath.Join(shared, "ready"), "")
 			t.Setenv("LIFECYCLE_INDEX_PATH", shared)
-			c.CodeGraph = lifecycleCLI(t, `
+			c.CodeGraph = retirementStatusCLI(t, `
 [ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ -f "$LIFECYCLE_INDEX_PATH/ready" ]
 case "$*" in
   'status --json')
     printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
     ;;
-  'status --json --verify-content')
+  'retirement-verifier --native-root-fd 3')
     printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
     ;;
   *) exit 11 ;;
@@ -866,7 +883,7 @@ func TestRetirementCollectsTheVisibleIndexWhileAnotherIsHidden(t *testing.T) {
 		lifecycleWrite(t, filepath.Join(other, name), "legacy")
 	}
 	lifecycleWrite(t, filepath.Join(other, legacyLock), "")
-	c.CodeGraph = lifecycleCLI(t, `printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"`)
+	c.CodeGraph = retirementStatusCLI(t, `printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"`)
 	first := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
 	second := lifecycleFlock(t, filepath.Join(other, legacyLock), unix.LOCK_SH)
 	if err := c.RetireIndex(t.Context(), checkout); err != nil {
@@ -906,7 +923,7 @@ func TestRetirementScopesDiscoveryAroundMarkedSiblings(t *testing.T) {
 				lifecycleWrite(t, filepath.Join(sibling, name), "legacy")
 			}
 			lifecycleWrite(t, filepath.Join(sibling, legacyLock), "")
-			normal := lifecycleCLI(t, `printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"`)
+			normal := retirementStatusCLI(t, `printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"`)
 			c.CodeGraph = normal
 			visibleReader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
 			siblingReader := lifecycleFlock(t, filepath.Join(sibling, legacyLock), unix.LOCK_SH)
@@ -986,10 +1003,13 @@ func TestRetirementScopesDiscoveryAroundMarkedSiblings(t *testing.T) {
 				}
 			}
 			before := readRetirementRemovalBytes(t, pending, name)
-			c.CodeGraph = lifecycleCLI(t, `
+			c.CodeGraph = retirementStatusCLI(t, `
 : > discovery
-test "$CODEGRAPH_DIR" = .fixture-index || exit 11
-test "$*" = 'status --json --verify-content' || exit 12
+case "$retirement_request" in
+  *'"directory":".fixture-index"'*) ;;
+  *) exit 11 ;;
+esac
+test "$*" = 'retirement-verifier --native-root-fd 3' || exit 12
 if flock -s -n "$LIFECYCLE_INDEX_PATH/codegraph.db.flock" -c true; then exit 13; fi
 printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
 `)
@@ -1116,8 +1136,8 @@ func TestRetirementDoesNotCancelWhenLockedStatusNamesAnotherIndex(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Setenv("R8_LOCKED_STATUS_INDEX_PATH", other)
-	c.CodeGraph = lifecycleCLI(t, `
-if [ "$#" -eq 3 ]; then
+	c.CodeGraph = retirementStatusCLI(t, `
+if [ "$*" = 'retirement-verifier --native-root-fd 3' ]; then
   : > locked-local-status
   printf '{"indexPath":"%s","mode":"local","state":"ready"}\n' "$R8_LOCKED_STATUS_INDEX_PATH"
 else
@@ -1382,8 +1402,8 @@ exec "$REAL_GIT" "$@"
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			deferred := allowance == 100*time.Millisecond
 			t.Setenv("BLOCK_FRESH_VERIFICATION", fmt.Sprint(!deferred))
-			c.CodeGraph = lifecycleCLI(t, `
-if [ "$#" -eq 3 ]; then
+			c.CodeGraph = retirementStatusCLI(t, `
+if [ "$*" = 'retirement-verifier --native-root-fd 3' ]; then
   : > fresh-verification
   if [ "$BLOCK_FRESH_VERIFICATION" = true ]; then
     until [ -e continue-verification ]; do sleep 0.01; done
@@ -1793,11 +1813,11 @@ func TestRetirementProcessesTwentyCheckoutsWithinTheFiveWaveBudget(t *testing.T)
 	ready := checkouts[len(checkouts)-1]
 	t.Setenv("READY_CHECKOUT", ready.checkout)
 	c.retirementSlots = 4
-	c.CodeGraph = lifecycleCLI(t, `
-if [ "$#" -eq 3 ]; then
+	c.CodeGraph = retirementStatusCLI(t, `
+if [ "$*" = 'retirement-verifier --native-root-fd 3' ]; then
   printf '%s\n' verified >> verifier-observations
 fi
-if [ "$#" -eq 3 ] && [ "$PWD" != "$READY_CHECKOUT" ]; then
+if [ "$*" = 'retirement-verifier --native-root-fd 3' ] && [ "$PWD" != "$READY_CHECKOUT" ]; then
   exec sleep 60
 fi
 printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
@@ -2033,8 +2053,8 @@ func TestRetirementRetriesOtherCheckoutsAfterVerificationTimeout(t *testing.T) {
 		firstIndex, secondIndex = secondIndex, firstIndex
 	}
 	t.Setenv("SLOW_CHECKOUT", first)
-	c.CodeGraph = lifecycleCLI(t, `
-if [ "$PWD" = "$SLOW_CHECKOUT" ] && [ "$#" -eq 3 ] && [ -f "$PWD/slow" ]; then
+	c.CodeGraph = retirementStatusCLI(t, `
+if [ "$PWD" = "$SLOW_CHECKOUT" ] && [ "$*" = 'retirement-verifier --native-root-fd 3' ] && [ -f "$PWD/slow" ]; then
   exec sleep 60
 fi
 printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
@@ -2072,8 +2092,8 @@ func TestRetirementSchedulesOlderAttemptsAfterSeveralTimeouts(t *testing.T) {
 	})
 	ready := checkouts[2]
 	t.Setenv("FAST_CHECKOUT", ready.checkout)
-	firstConsumer.CodeGraph = lifecycleCLI(t, `
-if [ "$PWD" != "$FAST_CHECKOUT" ] && [ "$#" -eq 3 ]; then
+	firstConsumer.CodeGraph = retirementStatusCLI(t, `
+if [ "$PWD" != "$FAST_CHECKOUT" ] && [ "$*" = 'retirement-verifier --native-root-fd 3' ]; then
   exec sleep 60
 fi
 printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
@@ -2117,8 +2137,8 @@ func TestRetirementGivesATruncatedCheckoutTheNextPass(t *testing.T) {
 		firstIndex, secondIndex = secondIndex, firstIndex
 	}
 	t.Setenv("READY_CHECKOUT", second)
-	c.CodeGraph = lifecycleCLI(t, `
-if [ "$#" -eq 3 ]; then
+	c.CodeGraph = retirementStatusCLI(t, `
+if [ "$*" = 'retirement-verifier --native-root-fd 3' ]; then
   touch verification-started
   sleep 0.65
   if [ "$PWD" != "$READY_CHECKOUT" ]; then
@@ -2207,6 +2227,7 @@ func TestRetirementOwnerResumesStagedLinksBeforeTheMarker(t *testing.T) {
 			assertLegacyIndex(t, index, true)
 			c.CodeGraph = lifecycleCLI(t, `
 if [ "$1" = retirement-verifier ]; then
+	[ "$*" = 'retirement-verifier --native-root-fd 3' ] && [ "/proc/$$/fd/3" -ef "$LIFECYCLE_CHECKOUT" ] || exit 12
 	while IFS= read -r request; do
 		result=0
 		flock -s -n -E 77 "$LIFECYCLE_INDEX_PATH/codegraph.db.flock" true || result=$?
@@ -2281,6 +2302,7 @@ func TestRetirementOwnerCanPassAnEarlierInvisibleMarkedReceipt(t *testing.T) {
 			receipt := retirePendingFile(c, checkout)
 			c.CodeGraph = lifecycleCLI(t, `
 if [ "$1" = retirement-verifier ]; then
+	[ "$*" = 'retirement-verifier --native-root-fd 3' ] && [ "/proc/$$/fd/3" -ef "$LIFECYCLE_CHECKOUT" ] || exit 12
 	while IFS= read -r request; do
 		printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
 	done
@@ -2354,6 +2376,7 @@ func TestRetirementOwnerCanPassAnEarlierDiscoveryTimeout(t *testing.T) {
 			t.Setenv("R8_DISCOVERY_TIMEOUT", fmt.Sprint(timeout))
 			c.CodeGraph = lifecycleCLI(t, `
 if [ "$1" = retirement-verifier ]; then
+	[ "$*" = 'retirement-verifier --native-root-fd 3' ] && [ "/proc/$$/fd/3" -ef "$LIFECYCLE_CHECKOUT" ] || exit 12
 	while IFS= read -r request; do
 		case "$request" in
 			*"\"checkout\":\"$LIFECYCLE_CHECKOUT\""*) ;;
@@ -2496,6 +2519,7 @@ func TestRetirementOwnerCanPassAnEarlierUnavailableCheckoutAtProbeCapacity(t *te
 			t.Setenv("R160_OLDER_UNKNOWN", filepath.Join(older[0], "preflight-unknown"))
 			c.CodeGraph = lifecycleCLI(t, `
 if [ "$1" = retirement-verifier ]; then
+	[ "$*" = 'retirement-verifier --native-root-fd 3' ] && [ "/proc/$$/fd/3" -ef "$LIFECYCLE_CHECKOUT" ] || exit 12
 	while IFS= read -r request; do
 		case "$request" in
 			*"\"checkout\":\"$LIFECYCLE_CHECKOUT\""*) ;;
@@ -2592,7 +2616,7 @@ func TestPrepareForSupervisedWarmupCanReturnWithRetirementSlotsHeld(t *testing.T
 			putConsumerAuditSources(fake, 1, objectTestRepositoryID)
 			t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
 			c := prepareContractConsumer(t, objects)
-			c.CodeGraph = lifecycleCLI(t, fmt.Sprintf(`
+			c.CodeGraph = retirementStatusCLI(t, fmt.Sprintf(`
 case "$*" in
 	"base engine-id") printf '%%s\n' '{"engine":%s,"hash":%q}' ;;
 	"base gc --repo github.com/example/widget") ;;
@@ -2601,7 +2625,7 @@ case "$*" in
 		: > "$LIFECYCLE_CHECKOUT/discovery"
 		printf '{"indexPath":"%%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
 		;;
-	"status --json --verify-content")
+	"retirement-verifier --native-root-fd 3")
 		[ "$PWD" = "$LIFECYCLE_CHECKOUT" ]
 		printf '{"indexPath":"%%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
 		;;
@@ -2675,16 +2699,14 @@ func TestRetirementVerifierBindsNativeWorkerToTheAuthorizedDirectory(t *testing.
 	t.Setenv("NATIVE_CHECKOUT", checkout)
 	t.Setenv("SANDBOX_CHECKOUT", sandbox)
 	codegraph := lifecycleCLI(t, `
-test "$1" = retirement-verifier || exit 11
-if test "$#" -eq 3 && test "$2" = --native-root-fd && test "$3" = 3; then
-	test "$(readlink /proc/$$/fd/3)" = "$NATIVE_CHECKOUT" || exit 12
-	checkout="$NATIVE_CHECKOUT"
-elif test "$#" -eq 1 && ! test -e /proc/$$/fd/3; then
-	checkout="$SANDBOX_CHECKOUT"
-else
-	exit 13
-fi
+test "$*" = 'retirement-verifier --native-root-fd 3' || exit 11
+checkout=$(readlink /proc/$$/fd/3)
+case "$checkout" in
+	"$NATIVE_CHECKOUT"|"$SANDBOX_CHECKOUT") ;;
+	*) exit 12 ;;
+esac
 while IFS= read -r request; do
+	test "/proc/$$/fd/3" -ef "$checkout" || exit 13
 	case "$request" in
 		*"\"checkout\":\"$checkout\""*) ;;
 		*) exit 14 ;;
@@ -2698,34 +2720,58 @@ done
 		native:   &NativeRetirementCheckout{Path: checkout, Root: root},
 	}
 	defer pool.close()
-	verify := func(path string) {
+	verify := func(path string) error {
 		t.Helper()
-		got, err := pool.verify(t.Context(), retirementRequest{Checkout: path, Directory: ".fixture-index", BudgetMS: 1000})
-		if err != nil || got.ContentCheck != "match" {
-			t.Fatalf("retirement check of %q returned %+v, %v", path, got, err)
+		live, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer live.Close()
+		binding, err := bindRetirementCheckout(path, int(live.Fd()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer binding.root.Close()
+		got, err := pool.verify(t.Context(), retirementRequest{Checkout: path, Directory: ".fixture-index", BudgetMS: 1000}, binding)
+		if err != nil {
+			return err
+		}
+		if got.ContentCheck != "match" {
+			t.Fatalf("retirement check of %q returned %+v", path, got)
+		}
+		return nil
+	}
+	for _, path := range []string{checkout, sandbox, sandbox} {
+		if err := verify(path); err != nil {
+			t.Fatal(err)
 		}
 	}
-	verify(checkout)
-	verify(sandbox)
 	if err := os.Rename(checkout, filepath.Join(parent, "original")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(checkout, 0700); err != nil {
 		t.Fatal(err)
 	}
-	_, err = pool.verify(t.Context(), retirementRequest{Checkout: checkout, Directory: ".fixture-index", BudgetMS: 1000})
-	if !errors.Is(err, errRetirementUnknown) {
+	if err := verify(checkout); !errors.Is(err, errRetirementUnknown) {
 		t.Fatalf("native worker accepted a replacement checkout: %v", err)
 	}
-	verify(sandbox)
+	if err := os.Rename(sandbox, filepath.Join(parent, "original-sandbox")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(sandbox, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(sandbox); err != nil {
+		t.Fatalf("replacement ordinary checkout reused a verifier with the old descriptor: %v", err)
+	}
 }
 
 func TestRetirementKeepsPendingWhenLockedEnumerationLosesTheIndex(t *testing.T) {
 	c, checkout, index, _ := retireFixture(t)
 	parked := t.TempDir()
 	t.Setenv("PARKED", parked)
-	c.CodeGraph = lifecycleCLI(t, `
-if [ "$#" = 3 ] && [ "$DRAIN" = 1 ]; then
+	c.CodeGraph = retirementStatusCLI(t, `
+if [ "$*" = 'retirement-verifier --native-root-fd 3' ] && [ "$DRAIN" = 1 ]; then
   for name in codegraph.db codegraph.db-wal codegraph.db-shm; do
     mv "$LIFECYCLE_INDEX_PATH/$name" "$PARKED/$name"
   done
@@ -2776,8 +2822,8 @@ func TestRetirementKeepsPendingWhenCollectionIsCanceledDuringVerification(t *tes
 		t.Fatal(err)
 	}
 	regular := c.CodeGraph
-	c.CodeGraph = lifecycleCLI(t, `
-if [ "$#" = 3 ]; then
+	c.CodeGraph = retirementStatusCLI(t, `
+if [ "$*" = 'retirement-verifier --native-root-fd 3' ]; then
   touch verifying
   exec sleep 60
 fi
@@ -2893,17 +2939,17 @@ func TestRetirementResumeWaitsForReaderOfTheUnlinkedDatabaseInode(t *testing.T) 
 	lifecycleRelease(t, inode)
 	lifecycleRelease(t, sidecar)
 	calls := filepath.Join(checkout, "fresh-verification")
-	c.CodeGraph = lifecycleCLI(t, `
+	c.CodeGraph = retirementStatusCLI(t, `
 test -f "$PWD/.fixture-index/codegraph.db"
 test -f "$PWD/.fixture-index/codegraph.db-wal"
 test ! -e "$PWD/.fixture-index/codegraph.db.retirement"
-printf '%s\n' "$#" >> fresh-verification
+printf '%s\n' "$*" >> fresh-verification
 printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
 `)
 	if err := c.retryPendingRetirements(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(calls); err != nil || string(got) != "2\n3\n" {
+	if got, err := os.ReadFile(calls); err != nil || string(got) != "status --json\nretirement-verifier --native-root-fd 3\n" {
 		t.Fatalf("one collection did not verify the restored checkout from a fresh transaction: %q, %v", got, err)
 	}
 	assertLegacyIndex(t, index, false)
@@ -3074,7 +3120,7 @@ func TestR175AliasCannotRetireAReplacementAfterRetryPreflight(t *testing.T) {
 	t.Setenv("R175_CANONICAL", canonical)
 	t.Setenv("R175_PARKED", parked)
 	t.Setenv("R175_REPLACEMENT", replacement)
-	c.CodeGraph = lifecycleCLI(t, `
+	c.CodeGraph = retirementStatusCLI(t, `
 set -eu
 [ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ -f "$LIFECYCLE_INDEX_PATH/ready" ]
 case "$*" in
@@ -3085,7 +3131,7 @@ case "$*" in
         fi
         printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
         ;;
-    'status --json --verify-content')
+    'retirement-verifier --native-root-fd 3')
         if flock -s -n "$R175_CANONICAL/codegraph.db.flock" -c true; then exit 13; fi
         printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
         ;;
@@ -3134,14 +3180,14 @@ func TestR175ReplayPreservesAFormerAliasTarget(t *testing.T) {
 			if err := os.Symlink(filepath.Base(original), alias); err != nil {
 				t.Fatal(err)
 			}
-			c.CodeGraph = lifecycleCLI(t, `
+			c.CodeGraph = retirementStatusCLI(t, `
 set -eu
 [ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ -f "$LIFECYCLE_INDEX_PATH/ready" ]
 case "$*" in
   'status --json')
     printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
     ;;
-  'status --json --verify-content')
+  'retirement-verifier --native-root-fd 3')
     printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
     ;;
   *) exit 11 ;;
@@ -3235,7 +3281,7 @@ func TestR175HiddenMarkedSiblingDoesNotStarveVisibleRetry(t *testing.T) {
 	lifecycleWrite(t, filepath.Join(sibling, legacyLock), "")
 	writer := lifecycleFlock(t, index, unix.LOCK_EX)
 	defer writer.Close()
-	c.CodeGraph = lifecycleCLI(t, `printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"`)
+	c.CodeGraph = retirementStatusCLI(t, `printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"`)
 	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
 		t.Fatal(err)
 	}
@@ -3260,9 +3306,12 @@ func TestR175HiddenMarkedSiblingDoesNotStarveVisibleRetry(t *testing.T) {
 	lifecycleExists(t, filepath.Join(index, retirementDirectoryToken), false)
 	before := readRetirementRemovalBytes(t, pending, filepath.Base(sibling))
 	lifecycleRelease(t, writer)
-	scoped := lifecycleCLI(t, `
-[ "$CODEGRAPH_DIR" = .fixture-index ] || exit 11
-[ "$*" = 'status --json --verify-content' ] || exit 12
+	scoped := retirementStatusCLI(t, `
+case "$retirement_request" in
+  *'"directory":".fixture-index"'*) ;;
+  *) exit 11 ;;
+esac
+[ "$*" = 'retirement-verifier --native-root-fd 3' ] || exit 12
 if flock -s -n "$LIFECYCLE_INDEX_PATH/codegraph.db.flock" -c true; then exit 13; fi
 printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
 `)

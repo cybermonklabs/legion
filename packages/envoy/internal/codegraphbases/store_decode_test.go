@@ -174,8 +174,13 @@ func auditReadImageEngineID(t *testing.T, body string) error {
 func auditReadRetirementStatus(t *testing.T, body string) error {
 	t.Helper()
 	checkout := t.TempDir()
-	c := Consumer{CodeGraph: auditEngineProgram(t, "codegraph", strings.ReplaceAll(body, "CHECKOUT", checkout))}
-	_, err := c.retirementStatus(t.Context(), checkout, true)
+	root, err := os.Open(checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	c := Consumer{CodeGraph: retirementStatusCLI(t, "cat <<'RECORD'\n"+strings.ReplaceAll(body, "CHECKOUT", checkout)+"\nRECORD\n")}
+	_, err = c.verifyRetirementContent(t.Context(), checkout, int(root.Fd()), "", "")
 	return err
 }
 

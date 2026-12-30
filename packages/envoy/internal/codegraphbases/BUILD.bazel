@@ -88,6 +88,7 @@ go_test(
         "recovery_audit_test.go",
         "registration_contract_test.go",
         "repair_durability_test.go",
+        "retire_descriptor_test.go",
         "retire_identity_test.go",
         "retire_test.go",
         "store_decode_test.go",
