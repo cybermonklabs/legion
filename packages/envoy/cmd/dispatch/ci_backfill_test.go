@@ -825,6 +825,39 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 	}
 }
 
+// The backfill's body keeps these bytes after dropping creator: every other field of RepoStatus,
+// members in name order, a large integer exact, false and empty texts present, and absent or null
+// fields omitted. The repair reader separately pins the explicit nulls of a GraphQL answer.
+func TestTheBackfillsStatusAnswerKeepsItsBytes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, listed, want string }{
+		{"every member", `{"id":9007199254740993,"node_id":"SC_1","url":"https://api.example/status/1","state":"SUCCESS",` +
+			`"target_url":"https://ci.example/?a=1&b=2","description":"","context":"ci/<a>","avatar_url":"https://ci.example/avatar",` +
+			`"created_at":"2026-12-20T00:00:00.123Z","updated_at":"2026-12-20T00:01:00Z","required":false,"creator":{"login":"checker","id":77}}`,
+			`{"statuses":[{"avatar_url":"https://ci.example/avatar","context":"ci/\u003ca\u003e","created_at":"2026-12-20T00:00:00.123Z",` +
+				`"description":"","id":9007199254740993,"node_id":"SC_1","required":false,"state":"SUCCESS",` +
+				`"target_url":"https://ci.example/?a=1\u0026b=2","updated_at":"2026-12-20T00:01:00Z","url":"https://api.example/status/1"}]}`},
+		{"no members", `{}`, `{"statuses":[{}]}`},
+		{"null members", `{"id":null,"node_id":null,"state":null,"description":null,"created_at":null,"target_url":null,"required":null}`, `{"statuses":[{}]}`},
+		{"zero members", `{"id":0,"state":"","description":"","required":false}`, `{"statuses":[{"description":"","id":0,"required":false,"state":""}]}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var status github.RepoStatus
+			if err := json.Unmarshal([]byte(row.listed), &status); err != nil {
+				t.Fatal(err)
+			}
+			body, err := statusAnswerBody(status)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != row.want {
+				t.Errorf("the answer's body = %s\nwant %s", body, row.want)
+			}
+		})
+	}
+}
+
 // ci-backfill reads its NATS credential through Dispatch's settings table: an empty seed file gets
 // the table's refusal, which names no path, and a blank seed, seed file or token file setting is set
 // but empty, each before the backfill asks GitHub anything.
