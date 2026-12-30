@@ -71,12 +71,15 @@ func nativeLifecycleHint(key string, seq int64) intake.IssueHint {
 }
 
 // TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval is the native route's
-// TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo. With taskSynchronize on, the workflow
-// does not clear a stop (engine_dispatch.go), so the issue worker's custody write must: the daemon's
-// own todo, written for the person's current approval of the root's primary spec, clears the root's
-// stop. Its event names the daemon's session, not the person; the person comes from the write's own
-// asker row. The daemon's todo that no approval asked for, an approval of another document, a
-// stale approval sequence and an approval a later status change overtook each leave the stop.
+// TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo. The person's backlog stops the root as
+// the native route takes it: the issue worker reads the person's event and, the root being handed
+// over and at work, its history through that move and Dispatch's row at that revision, then marks
+// the stop. With taskSynchronize on, the workflow does not clear a stop (engine_dispatch.go), so the
+// issue worker's custody write must: the daemon's own todo, written for the person's current approval
+// of the root's primary spec, clears the root's stop. Its event names the daemon's session, not the
+// person; the person comes from the write's own asker row. The daemon's todo that no approval asked
+// for, an approval of another document, a stale approval sequence and an approval a later status
+// change overtook each leave the stop.
 func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testing.T) {
 	t.Parallel()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
@@ -99,8 +102,16 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 			putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing,
 				Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-			applyFact(t, pool, "dispatch", "backlog", intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "backlog",
-				Title: key, Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, PersonActor: person, StatusChanged: true, StatusMoveSeq: 2}, engine)
+			shown := &dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "backlog", Revision: 2}
+			board := &perIssueBoard{
+				nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{
+					1002: nativeStatusMove(key, 2, dispatch.Actor{Kind: "user", ID: person}, "backlog", nil),
+				}},
+				snapshots: map[string]*dispatch.WorkflowSnapshot{key: shown},
+			}
+			if _, err := nativeStopQueue(t, pool, records, board, engine).applyLifecycle(ctx, *shown, nativeLifecycleHint(key, 2)); err != nil {
+				t.Fatal(err)
+			}
 			if got := readIssue(t, pool, key); got.StoppedBy != key {
 				t.Fatalf("premise: the person stopped %s but its record names %q", key, got.StoppedBy)
 			}
@@ -121,13 +132,10 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 			if !tc.writes {
 				seq++
 			}
-			board := &nativeStopBoard{events: map[int64]json.RawMessage{
-				1002:       nativeStatusMove(key, 2, dispatch.Actor{Kind: "user", ID: person}, "backlog", nil),
-				1000 + seq: nativeStatusMove(key, seq, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "todo", nil),
-			}}
+			board.events[1000+seq] = nativeStatusMove(key, seq, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "todo", nil)
+			*shown = dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: seq}
 			queue := nativeStopQueue(t, pool, records, board)
-			snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: seq}
-			if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(key, seq)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, *shown, nativeLifecycleHint(key, seq)); err != nil {
 				t.Fatal(err)
 			}
 			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.clears {
