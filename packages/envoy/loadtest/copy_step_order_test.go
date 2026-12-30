@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const stepOrderSource = `
@@ -27,8 +28,9 @@ insert into issue_continuation_keys values (md5('{P}/list')::uuid, 0, '{{P}-1}')
 // copy holds each of the four issues' list times as the issue does. It owes twice the documents, each
 // one of its own. Its step order holds each run once, by the task its node names, with each task's
 // earliest run and each issue's number of runs. It holds no kept list. The sweep starts again and the
-// fill stands where it stood. Settled a second time, the step order counts no run twice, and a sweep
-// that finished stays finished.
+// fill stands where it stood. A mark and the sweep's count that the server stamped after the recovery
+// point keep their times, and a mark from before it moves with the shift. Settled a second time, the
+// step order counts no run twice, and a sweep that finished stays finished.
 func TestTheCopyHoldsTheIssueListsTheVersionPassAndTheStepOrder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -51,7 +53,10 @@ func TestTheCopyHoldsTheIssueListsTheVersionPassAndTheStepOrder(t *testing.T) {
 		writeSmallCopySource(t, database, project, 1)
 		exec(strings.ReplaceAll(stepOrderSource, "{P}", project))
 	}
-	exec(`update artifact_version_pass_sweep set after_artifact = 'ffffffff-ffff-ffff-ffff-ffffffffffff', marked = 7`)
+	exec(`update artifact_version_pass_sweep set after_artifact = 'ffffffff-ffff-ffff-ffff-ffffffffffff', marked = 7, left_rows = 2, left_at = now()`)
+	exec(`update artifact_version_pass_owed set owed_at = now() - interval '4 days' where artifact_id = (select id from artifacts where issue_key = 'OPEN-1' and is_primary)`)
+	const stamps = `select concat_ws(' ', max(owed_at), (select left_at from artifact_version_pass_sweep)) from artifact_version_pass_owed`
+	stamped := read(stamps)
 	exec(`update workflow_step_fill set after_id = (select min(id) from workflow_nodes where made_by->>'id' = 'ses-OPEN')`)
 	const fill = `select concat_ws(' ', after_id, done) from workflow_step_fill`
 	filled := read(fill)
@@ -95,6 +100,12 @@ func TestTheCopyHoldsTheIssueListsTheVersionPassAndTheStepOrder(t *testing.T) {
 		}
 	}
 	requireHeld("after the copy")
+	if got := read(stamps); got != stamped {
+		t.Errorf("the newest mark and the sweep's count are stamped %q after the copy, want %q, since the server wrote both after the recovery point", got, stamped)
+	}
+	if n := read(`select count(*)::text from artifact_version_pass_owed where owed_at between now() - interval '2 days' and now() - interval '12 hours'`); n != "2" {
+		t.Errorf("%s marks from before the recovery point moved three days, want the source's and its replica's", n)
+	}
 	const sweep = `select concat_ws(' ', coalesce(after_artifact::text, 'start'), marked, finished_at is not null) from artifact_version_pass_sweep`
 	if got := read(sweep); got != "start 0 f" {
 		t.Errorf("the unfinished sweep stands at %q after the copy, want it to start again", got)
@@ -110,5 +121,64 @@ func TestTheCopyHoldsTheIssueListsTheVersionPassAndTheStepOrder(t *testing.T) {
 	requireHeld("settled a second time,")
 	if got := read(sweep); got != "ffffffff-ffff-ffff-ffff-ffffffffffff 7 t" {
 		t.Errorf("the finished sweep stands at %q after a second settling, want it as it finished", got)
+	}
+}
+
+// TestAFinishedVersionPassStaysFinishedInTheCopy copies at multiple 3 a document of two versions, the
+// older one stored as a delta, once the version pass owes no document and its sweep is done. Each
+// replica holds both versions, the older one as a delta too, and reads the source's texts. No document
+// is owed after the copy, and the sweep stands as it finished.
+func TestAFinishedVersionPassStaysFinishedInTheCopy(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	writeSmallCopySource(t, database, "PACK", 1)
+	var spec string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'PACK-1' and is_primary`).Scan(&spec); err != nil {
+		t.Fatal(err)
+	}
+	if !t.Run("edit", func(t *testing.T) {
+		copyTestPost(t, newCopyTestServer(t, database), "/api/v1/artifacts/"+spec+"/edits", `{"ops":[{"op":"replace","find":"Copied text.","with":"Newer text."}]}`)
+	}) {
+		t.FailNow()
+	}
+	older := storeVersionAsDelta(t, ctx, database.Pool, spec, 1)
+	if _, err := database.Pool.Exec(ctx, `delete from artifact_version_pass_owed;
+		update artifact_version_pass_sweep set after_artifact = 'ffffffff-ffff-ffff-ffff-ffffffffffff', marked = 7, finished_at = now()`); err != nil {
+		t.Fatalf("finish the version pass: %v", err)
+	}
+
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 3, PrivateProjects: []string{}, RecoveryPoint: time.Now().Add(-72 * time.Hour).UTC(),
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+
+	rows, err := database.Pool.Query(ctx, `select artifact_id::text from artifact_versions group by artifact_id
+		having array_agg(number order by number) = '{1,2}' and array_agg(markdown is null order by number) = '{t,f}'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(packed) != 3 {
+		t.Errorf("%d documents hold a delta below a whole version after the copy, want the source and its two replicas", len(packed))
+	}
+	for _, document := range packed {
+		if text, err := versions.Text(ctx, database.Pool, document, 1); err != nil || text.Text != older {
+			t.Errorf("version 1 of %s reads %q, %v after the copy, want its source's %q", document, text.Text, err, older)
+		}
+	}
+	if owed := countTable(t, ctx, database.Pool, "artifact_version_pass_owed"); owed != 0 {
+		t.Errorf("the version pass owes %d documents after the copy, want none", owed)
+	}
+	var sweep string
+	if err := database.Pool.QueryRow(ctx, `select concat_ws(' ', after_artifact, marked, finished_at is not null) from artifact_version_pass_sweep`).Scan(&sweep); err != nil {
+		t.Fatal(err)
+	}
+	if want := "ffffffff-ffff-ffff-ffff-ffffffffffff 7 t"; sweep != want {
+		t.Errorf("the finished sweep stands at %q after the copy, want %q", sweep, want)
 	}
 }
