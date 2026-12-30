@@ -16,10 +16,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,10 +57,10 @@ func lensAdmissionRows(t *testing.T, rig testserver.ReasoningRig) []lensAdmissio
 		"lens": lens.Address, "heading": "The region fails.", "early_warning": "Errors climb.", "prevention": "Keep a replica.",
 	}, "alice")
 	created("a risk", risked.Code, risked.Body.String())
-	risk := apitest.DecodeBody[api.RiskWrittenForTest](t, risked)
+	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, risked)
 	constrained := rig.Post("/constraints", map[string]any{"standard": "One store", "reference": "The design rule"}, "alice")
 	created("a constraint", constrained.Code, constrained.Body.String())
-	constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, constrained)
+	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, constrained)
 	childAnswer := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "RSN", "title": "A child of the reasoned work", "parent": rig.Issue, "force": true,
 	}, "alice")
@@ -89,7 +91,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 	rig := testserver.NewReasoningRig(t)
 	ctx := context.Background()
 	rows := lensAdmissionRows(t, rig)
-	var resultLens api.LensInvokedForTest
+	var resultLens issues.LensInvokedForTest
 	var result lensAdmissionRow
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -98,7 +100,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 			if written.Code != http.StatusCreated {
 				t.Fatalf("invoke a lens on %s under %s: status=%d body=%s", row.on, row.owner, written.Code, written.Body.String())
 			}
-			lens := apitest.DecodeBody[api.LensInvokedForTest](t, written)
+			lens := apitest.DecodeBody[issues.LensInvokedForTest](t, written)
 			if lens.On != row.on {
 				t.Errorf("the lens on %s answers it stands on %s", row.on, lens.On)
 			}
@@ -201,7 +203,7 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 			if v2Write.Code != http.StatusCreated {
 				t.Fatalf("v2 POST on %s: status=%d body=%s", row.on, v2Write.Code, v2Write.Body.String())
 			}
-			a, b := apitest.DecodeBody[api.LensInvokedForTest](t, v1Write), apitest.DecodeBody[api.LensInvokedForTest](t, v2Write)
+			a, b := apitest.DecodeBody[issues.LensInvokedForTest](t, v1Write), apitest.DecodeBody[issues.LensInvokedForTest](t, v2Write)
 			if a.Kind != b.Kind || a.On != b.On || a.State != b.State || a.Visibility != b.Visibility ||
 				!reflect.DeepEqual(a.Verdict, b.Verdict) || !reflect.DeepEqual(a.Author, b.Author) ||
 				len(a.Findings) != len(b.Findings) || a.Findings[0].Text != b.Findings[0].Text {
@@ -279,7 +281,7 @@ type lensReadQueryer struct {
 func (q *lensReadQueryer) Record(sql string, args []any) {
 	q.statements = append(q.statements, sql)
 	for _, arg := range args {
-		if ids, ok := arg.([]string); ok && len(ids) > api.LensReadBatchForTest {
+		if ids, ok := arg.([]string); ok && len(ids) > graph.LensReadBatchForTest {
 			q.overBound = append(q.overBound, len(ids))
 		}
 	}
@@ -350,7 +352,7 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 			}
 
 			spy := &lensReadQueryer{inner: rig.Database.Pool}
-			whole, err := api.ReadLensesForTest(context.Background(), spy, apitest.RecordedReader(t, rig.Database.Pool, model.Actor{Kind: "user", ID: "alice"}), chain[0].Address, true)
+			whole, err := graph.ReadLensesForTest(context.Background(), spy, apitest.RecordedReader(t, rig.Database.Pool, model.Actor{Kind: "user", ID: "alice"}), chain[0].Address, true)
 			if err != nil {
 				t.Fatalf("readLenses whole chain: %v", err)
 			}
@@ -358,17 +360,17 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 				t.Fatalf("spy read answered %d chains (%d lenses, stopped_at=%v)", len(whole.Chains), len(whole.Chains[0].Lenses), whole.Chains[0].StoppedAt)
 			}
 			if len(spy.overBound) > 0 {
-				t.Errorf("whole-chain read sent batches over %d: %v", api.LensReadBatchForTest, spy.overBound)
+				t.Errorf("whole-chain read sent batches over %d: %v", graph.LensReadBatchForTest, spy.overBound)
 			}
 
-			for version, read := range map[string]api.NodeLensesForTest{
+			for version, read := range map[string]graph.NodeLensesForTest{
 				"v1": rig.Lenses(shape.on, "alice"),
 				"v2": rig.LensesV2(url.Values{"on": {shape.on}}, "alice"),
 			} {
-				if len(read.Chains) != 1 || len(read.Chains[0].Lenses) != api.LensChainDepthForTest ||
-					read.Chains[0].StoppedAt == nil || *read.Chains[0].StoppedAt != want[api.LensChainDepthForTest] {
+				if len(read.Chains) != 1 || len(read.Chains[0].Lenses) != graph.LensChainDepthForTest ||
+					read.Chains[0].StoppedAt == nil || *read.Chains[0].StoppedAt != want[graph.LensChainDepthForTest] {
 					t.Errorf("%s read without chain answered %d chains (%d lenses, stopped_at=%v), want 50 stopped at %s",
-						version, len(read.Chains), len(read.Chains[0].Lenses), read.Chains[0].StoppedAt, want[api.LensChainDepthForTest])
+						version, len(read.Chains), len(read.Chains[0].Lenses), read.Chains[0].StoppedAt, want[graph.LensChainDepthForTest])
 				}
 			}
 		})
@@ -392,10 +394,10 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 	chain := rig.InvokeChain(rig.Paragraph, 60, false)
 	want := invokedAddresses(chain)
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	batches := (len(chain) + api.LensReadBatchForTest - 1) / api.LensReadBatchForTest
+	batches := (len(chain) + graph.LensReadBatchForTest - 1) / graph.LensReadBatchForTest
 
 	spy := &lensReadQueryer{inner: rig.Database.Pool}
-	whole, err := api.ReadLensesForTest(context.Background(), spy, apitest.RecordedReader(t, rig.Database.Pool, alice), chain[0].Address, true)
+	whole, err := graph.ReadLensesForTest(context.Background(), spy, apitest.RecordedReader(t, rig.Database.Pool, alice), chain[0].Address, true)
 	if err != nil {
 		t.Fatalf("read the whole chain: %v", err)
 	}
@@ -406,10 +408,10 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 		name, sql string
 		want      int
 	}{
-		{"recursive reads of the chain's ids", api.LensChainQueryForTest, 1},
-		{"reads of the lens rows", api.LensesByIDQueryForTest, batches},
-		{"reads of the findings", api.LensFindingsQueryForTest, batches},
-		{"reads of the risks", api.LensRisksQueryForTest, batches},
+		{"recursive reads of the chain's ids", graph.LensChainQueryForTest, 1},
+		{"reads of the lens rows", graph.LensesByIDQueryForTest, batches},
+		{"reads of the findings", graph.LensFindingsQueryForTest, batches},
+		{"reads of the risks", graph.LensRisksQueryForTest, batches},
 	} {
 		if got := spy.Sent(family.sql); got != family.want {
 			t.Errorf("the whole-chain read of %d lenses sent %d %s, want %d", len(chain), got, family.name, family.want)
@@ -420,22 +422,22 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 			len(chain), len(spy.statements), bound, strings.Join(spy.statements, "\n----\n"))
 	}
 	if len(spy.overBound) > 0 {
-		t.Errorf("the whole-chain read bound lists of %v ids, past %d", spy.overBound, api.LensReadBatchForTest)
+		t.Errorf("the whole-chain read bound lists of %v ids, past %d", spy.overBound, graph.LensReadBatchForTest)
 	}
 
 	control := &lensReadQueryer{inner: rig.Database.Pool}
-	walk := *api.NewLensWalkForTest(api.LensWalkFieldsForTest{Ctx: context.Background(), Q: control, Viewer: refs.VisibilityArg(alice), Rows: map[string]*api.LensRowForTest{}, WholeChain: true})
-	if err := api.LensWalkLoadForTest(&walk, []string{chain[0].ID}); err != nil {
+	walk := *graph.NewLensWalkForTest(graph.LensWalkFieldsForTest{Ctx: context.Background(), Q: control, Viewer: refs.VisibilityArg(alice), Rows: map[string]*graph.LensRowForTest{}, WholeChain: true})
+	if err := graph.LensWalkLoadForTest(&walk, []string{chain[0].ID}); err != nil {
 		t.Fatalf("load the named lens: %v", err)
 	}
-	walked, err := api.LensWalkChainsForTest(&walk, []string{chain[0].ID})
+	walked, err := graph.LensWalkChainsForTest(&walk, []string{chain[0].ID})
 	if err != nil {
 		t.Fatalf("walk the chain one depth at a time: %v", err)
 	}
-	if got := control.Sent(api.LensesByIDQueryForTest); got != len(chain) {
+	if got := control.Sent(graph.LensesByIDQueryForTest); got != len(chain) {
 		t.Errorf("the depth-by-depth walk of %d lenses sent %d reads of the lens rows, want %d, one for each depth", len(chain), got, len(chain))
 	}
-	if len(walked) != 1 || !slices.Equal(api.LensAddressesForTest(api.WalkedChainIdsForTest(&walked[0])), want) {
+	if len(walked) != 1 || !slices.Equal(graph.LensAddressesForTest(graph.WalkedChainIdsForTest(&walked[0])), want) {
 		t.Errorf("the depth-by-depth walk found %d chains, want the one chain the recursive read answered", len(walked))
 	}
 }
@@ -489,7 +491,7 @@ func TestTheV2ChainReadKeepsTheReadersVisibility(t *testing.T) {
 
 	alices := rig.LensesV2(url.Values{"chain": {a.Address}}, "alice")
 	if len(alices.Chains) != 1 || alices.Chains[0].StoppedAt != nil ||
-		!slices.Equal(testserver.ReadAddresses(alices.Chains[0].Lenses), invokedAddresses([]api.LensInvokedForTest{a, h, c, d, e})) {
+		!slices.Equal(testserver.ReadAddresses(alices.Chains[0].Lenses), invokedAddresses([]issues.LensInvokedForTest{a, h, c, d, e})) {
 		t.Fatalf("alice's whole chain = %+v, want [A H C D E] with stopped_at nil", alices.Chains)
 	}
 
@@ -519,7 +521,7 @@ func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 
-	readV1 := func(trees bool) api.BlockSchemaReadForTest {
+	readV1 := func(trees bool) documents.BlockSchemaReadForTest {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/schema/blocks", nil)
 		if trees {
@@ -530,9 +532,9 @@ func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /api/v1/schema/blocks: status=%d body=%s", response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.BlockSchemaReadForTest](t, response)
+		return apitest.DecodeBody[documents.BlockSchemaReadForTest](t, response)
 	}
-	readV2 := func(query string, trees bool) api.LensKindsReadForTest {
+	readV2 := func(query string, trees bool) graph.LensKindsReadForTest {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/lens-kinds"+query, nil)
 		if trees {
@@ -543,7 +545,7 @@ func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /api/v2/lens-kinds%s: status=%d body=%s", query, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.LensKindsReadForTest](t, response)
+		return apitest.DecodeBody[graph.LensKindsReadForTest](t, response)
 	}
 
 	v1 := readV1(false)

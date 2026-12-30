@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -38,7 +38,7 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err == nil || !strings.Contains(err.Error(), "controlled partition list failure") {
 		t.Fatalf("control: partition maintenance error = %v", err)
 	}
-	api.RunMeaningVectorIndexPassForTest(ctx, database)
+	search.RunMeaningVectorIndexPassForTest(ctx, database)
 	var valid bool
 	if err := database.Pool.QueryRow(ctx, `select coalesce((select indisvalid and indisready and indislive from pg_index
 		where indexrelid=to_regclass('public.meaning_vectors_p_vect_hnsw')), false)`).Scan(&valid); err != nil || !valid {

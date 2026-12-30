@@ -21,7 +21,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -158,7 +159,7 @@ func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
 	seedSearchItemsParent(t, database)
 	wake := hubtest.Wakes(t, database, core.EventsChannel)[0]
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return api.SearchItemsWorkerForTest(database, wake, clock.Real())
+		return search.SearchItemsWorkerForTest(database, wake, clock.Real())
 	})
 	restAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
 
@@ -197,7 +198,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	searchItemsCommit(t, database, "seed an ask, and a document with no document_search row", seed)
 	wake := hubtest.Wakes(t, database, core.EventsChannel)[0]
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return api.SearchItemsWorkerForTest(database, wake, clock.Real())
+		return search.SearchItemsWorkerForTest(database, wake, clock.Real())
 	})
 	restAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
 	const where = `where kind = $1 and id = $2`
@@ -251,7 +252,7 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, map[string]string{"lock_timeout": "2s"})}
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	wake := make(chan struct{}, 1)
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop { return api.SearchItemsWorkerForTest(counted, wake, fake) })
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop { return search.SearchItemsWorkerForTest(counted, wake, fake) })
 	run.Next(t, "the worker's wait before its boot pass")
 	if rest := run.Next(t, "the worker's wait after its boot pass"); rest.OK || rest.Passes != 1 {
 		t.Fatalf("after its boot pass found the queue empty the worker waits %+v, want a rest after one pass", rest)
@@ -298,7 +299,7 @@ func TestAWorkerPassDrainsRowsOneFullBatchCannotWrite(t *testing.T) {
 	seedSearchItemsTheLimitEnds(t, database, 1, strings.Split("slow"+strings.Repeat(",slow", rows-1), ",")...)
 	wake := make(chan struct{}, 1)
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return api.SearchItemsWorkerForTest(database, wake, clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)))
+		return search.SearchItemsWorkerForTest(database, wake, clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)))
 	})
 	run.Next(t, "the worker's wait before its boot pass")
 	if rest := run.Next(t, "the worker's wait after its boot pass"); rest.OK || rest.Passes != 1 {
@@ -343,8 +344,8 @@ func TestAWorkerPassMovesARowItCannotWriteBehindTheOthers(t *testing.T) {
 		}))
 	})
 	for pass, want := range [][]string{{"first", "second", "slow"}, {"slow"}} {
-		if drain := api.DrainSearchItemsQueueForTest(ctx, worker); drain != api.SearchItemsDrainFailedForTest {
-			t.Errorf("pass %d over a row that cannot be written ended %d, want it failed (%d)", pass+1, drain, api.SearchItemsDrainFailedForTest)
+		if drain := search.DrainSearchItemsQueueForTest(ctx, worker); drain != search.SearchItemsDrainFailedForTest {
+			t.Errorf("pass %d over a row that cannot be written ended %d, want it failed (%d)", pass+1, drain, search.SearchItemsDrainFailedForTest)
 		}
 		var queued []string
 		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.body order by q.id), '{}')

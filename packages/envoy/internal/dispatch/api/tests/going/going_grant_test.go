@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -72,7 +73,7 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	}
 	refusal = nil
 	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, core.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
-		api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
+		going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
 		t.Fatalf("review of a run whose person's membership lapsed: %v, want GOING_PLAN_CHANGED", err)
 	}
 	generation, found, err := cookieIdentity.Sessions.CurrentSessionGeneration(ctx, session.Login)

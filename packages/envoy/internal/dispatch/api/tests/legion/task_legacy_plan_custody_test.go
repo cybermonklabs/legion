@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,9 +25,9 @@ func TestOutsidePlanTakeRespectsActiveLegacyArchitect(t *testing.T) {
 		source.Call(t, http.MethodPut, "/role-holder-session-set", source.Daemon, map[string]any{
 			"holders": []map[string]any{{"role": "architect", "session": "session-original-source-architect"}},
 		}), http.StatusOK)
-	read := func() api.IssueWorkflowSnapshotForTest {
+	read := func() core.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read original source plan custody",
+		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read original source plan custody",
 			source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	}
 	initial := read()

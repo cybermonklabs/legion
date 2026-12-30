@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -641,7 +641,7 @@ func readyTaskWorkflowNotice(t *testing.T) apitest.LockedItemWrite {
 		Writes:   "the issue's task notice message",
 		Call: func() string {
 			appended, err = testserver.WriteTaskNoticeBatch(t.Context(), database, fixture.Deps.Events, &fixture.IssueKey,
-				graphstore.LatestEvent, []api.TaskNoticeMessageForTest{*api.NewTaskNoticeMessageForTest(api.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
+				graphstore.LatestEvent, []core.TaskNoticeMessageForTest{*core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
 			return fmt.Sprint(err)
 		},
 		Wrote: func(t *testing.T) {

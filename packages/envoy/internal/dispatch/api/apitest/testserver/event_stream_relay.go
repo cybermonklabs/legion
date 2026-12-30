@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -14,7 +14,7 @@ import (
 
 func SubscribeRelay(t *testing.T, relay *core.EventStreamRelayForTest) (<-chan core.RelayedEventForTest, func(), int64) {
 	t.Helper()
-	subscription, err := core.EventStreamRelaySubscribeForTest(relay, context.Background(), api.LiveEventsBufferForTest)
+	subscription, err := core.EventStreamRelaySubscribeForTest(relay, context.Background(), access.LiveEventsBufferForTest)
 	if err != nil {
 		t.Fatalf("subscribe to the relay: %v", err)
 	}

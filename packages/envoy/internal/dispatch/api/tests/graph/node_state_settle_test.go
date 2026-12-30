@@ -14,7 +14,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -104,7 +106,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	if lensWritten.Code != http.StatusCreated {
 		t.Fatalf("write alice's hidden lens: status=%d body=%s", lensWritten.Code, lensWritten.Body.String())
 	}
-	hidden := apitest.DecodeBody[api.LensInvokedForTest](t, lensWritten)
+	hidden := apitest.DecodeBody[issues.LensInvokedForTest](t, lensWritten)
 	if response := apitest.WriteStateAs(t, rig.Handler, issue.Key, hidden.Address, graphstore.StateProposed, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("mark alice's hidden lens proposed: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -136,9 +138,9 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 
 	if response := asFirst(http.MethodPost, settlePath(requirement("r-second-b")), map[string]any{}); response.Code != http.StatusForbidden {
 		t.Fatalf("the first agent's settle of the second agent's proposal %s answers %d %s, want 403 %s naming the node id",
-			requirement("r-second-b"), response.Code, response.Body.String(), api.CodeSettleNotPermittedForTest)
+			requirement("r-second-b"), response.Code, response.Body.String(), issues.CodeSettleNotPermittedForTest)
 	} else {
-		requireRefusedSettle("the first agent's settle of the second agent's proposal", "r-second-b", response, http.StatusForbidden, api.CodeSettleNotPermittedForTest)
+		requireRefusedSettle("the first agent's settle of the second agent's proposal", "r-second-b", response, http.StatusForbidden, issues.CodeSettleNotPermittedForTest)
 	}
 	requireNodeState(t, rig.Handler, requirement("r-second-b"), graphstore.StateProposed)
 
@@ -164,7 +166,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	otherWorkload := issuer.Mint(t, issuer.Signing, issuer.Claims("system:serviceaccount:legion:another-workload", apitest.ServiceTokenAudience))
 	requireRefusedSettle("another workload's pod token's settle of alice's token's proposal", "r-token",
 		asAliceToken(otherWorkload, "ses_another_workload", http.MethodPost, settlePath(requirement("r-token")), map[string]any{}),
-		http.StatusForbidden, api.CodeSettleNotPermittedForTest)
+		http.StatusForbidden, issues.CodeSettleNotPermittedForTest)
 	requireNodeState(t, rig.Handler, requirement("r-token"), graphstore.StateProposed)
 	requireSettled("alice's second personal token without the person scope", "r-token",
 		asAliceToken(secondToken, secondTokenSession, http.MethodPost, settlePath(requirement("r-token")), map[string]any{}),
@@ -172,10 +174,10 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 
 	requireRefusedSettle("alice's settle of a node already settled", "r-second-a",
 		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, settlePath(requirement("r-second-a")), nil, "alice"),
-		http.StatusConflict, api.CodeNotProposedForTest)
+		http.StatusConflict, issues.CodeNotProposedForTest)
 
 	requireRefusedSettle("the shared bearer's settle of its own proposal", "r-shared",
-		asBearer(http.MethodPost, settlePath(requirement("r-shared")), map[string]any{}), http.StatusForbidden, api.CodeSettleNotPermittedForTest)
+		asBearer(http.MethodPost, settlePath(requirement("r-shared")), map[string]any{}), http.StatusForbidden, issues.CodeSettleNotPermittedForTest)
 	requireNodeState(t, rig.Handler, requirement("r-shared"), graphstore.StateProposed)
 
 	nobody := graphstore.KindLens + "/" + uuid.NewString()
@@ -240,10 +242,10 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		refused := response.Code == http.StatusForbidden
 		if refused {
 			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-			refused = refusal.Code == api.CodeStateNotPermittedForTest && strings.Contains(refusal.Error, address)
+			refused = refusal.Code == issues.CodeStateNotPermittedForTest && strings.Contains(refusal.Error, address)
 		}
 		if !refused {
-			t.Errorf("%s answers %d %s, want 403 %s naming the node %s", name, response.Code, response.Body.String(), api.CodeStateNotPermittedForTest, address)
+			t.Errorf("%s answers %d %s, want 403 %s naming the node %s", name, response.Code, response.Body.String(), issues.CodeStateNotPermittedForTest, address)
 		}
 		if state := apitest.GraphEdges(t, rig.Handler, url.Values{"to": {address}}).Node.State; state != held {
 			t.Errorf("%s left the node %s at %s, want the %s it held", name, address, state, held)
@@ -287,7 +289,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		t.Fatalf("the first agent's move of its own settled %s to live: status=%d body=%s, want 200",
 			requirement("r-first"), moved.Code, moved.Body.String())
 	}
-	if written := apitest.DecodeBody[api.NodeStateWrittenForTest](t, moved); written.Previous != graphstore.StateSettled || written.Node.State != graphstore.StateLive {
+	if written := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, moved); written.Previous != graphstore.StateSettled || written.Node.State != graphstore.StateLive {
 		t.Fatalf("the first agent's move of its own settled proposal answers %+v, want it moved from settled to live", written)
 	}
 	requireNodeState(t, rig.Handler, requirement("r-first"), graphstore.StateLive)
@@ -296,14 +298,14 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		t.Fatalf("r-first's newest state tuple is %s written by %+v, want live written by the first agent", newest.ToID, newest.Who)
 	}
 
-	agentLens := func(body map[string]any) api.LensInvokedForTest {
+	agentLens := func(body map[string]any) issues.LensInvokedForTest {
 		t.Helper()
 		body["on"], body["kind"] = spec, graphstore.LensKindPreMortem
 		written := asFirst(http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", body)
 		if written.Code != http.StatusCreated {
 			t.Fatalf("the first agent's pre-mortem: status=%d body=%s", written.Code, written.Body.String())
 		}
-		return apitest.DecodeBody[api.LensInvokedForTest](t, written)
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, written)
 	}
 	ownOnly := agentLens(map[string]any{"findings": []string{"The first agent's own finding."}})
 	holding := agentLens(map[string]any{})
@@ -314,16 +316,16 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	if reserved.Code != http.StatusCreated {
 		t.Fatalf("alice's risk reserved for her under the first agent's lens: status=%d body=%s", reserved.Code, reserved.Body.String())
 	}
-	aliceRisk := apitest.DecodeBody[api.RiskWrittenForTest](t, reserved)
+	aliceRisk := apitest.DecodeBody[issues.RiskWrittenForTest](t, reserved)
 	lensStateTuples := func() int64 {
 		return apitest.CountRows(t, rig.Database, `select count(*) from graph_tuples where kind = $1 and from_kind = $2`,
 			graphstore.AttributeState, graphstore.KindLens)
 	}
 	before := lensStateTuples()
 	answered := map[string]string{}
-	for _, lens := range []api.LensInvokedForTest{ownOnly, holding} {
+	for _, lens := range []issues.LensInvokedForTest{ownOnly, holding} {
 		response := asFirst(http.MethodPost, apitest.StatePath(issue.Key, lens.Address, "state"), toState(graphstore.StateGone))
-		apitest.RequireRefusedNaming(t, "the first agent's gone on its own lens "+lens.Address, response, http.StatusForbidden, api.CodeStateNotPermittedForTest, lens.Address)
+		apitest.RequireRefusedNaming(t, "the first agent's gone on its own lens "+lens.Address, response, http.StatusForbidden, issues.CodeStateNotPermittedForTest, lens.Address)
 		answered[lens.ID] = strings.ReplaceAll(response.Body.String(), lens.ID, "<lens>")
 		if state := testserver.StoredNodeOf(t, rig.Database, lens.Address).State; state != graphstore.StateLive {
 			t.Errorf("the first agent's refused gone left its lens %s at %s, want live", lens.Address, state)
@@ -380,7 +382,7 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 		if written.Code != http.StatusCreated {
 			t.Fatalf("%s's %s lens: status=%d body=%s", by.name, visibility, written.Code, written.Body.String())
 		}
-		lens := apitest.DecodeBody[api.LensInvokedForTest](t, written)
+		lens := apitest.DecodeBody[issues.LensInvokedForTest](t, written)
 		node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, database.Pool, graphstore.KindLens, lens.ID)
 		if err != nil || !held || !node.MadeBy.SameCredential(madeBy) || node.MadeBy.Proven {
 			t.Fatalf("%s's %s lens is made by %+v (held %t, %v), want %+v", by.name, visibility, node.MadeBy, held, err, madeBy)
@@ -400,7 +402,7 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	refused := func(as writer, address, whose string) {
 		t.Helper()
 		response := post(as, apitest.NodePath(address, "settle"), map[string]any{})
-		refusal := apitest.RequireRefusedNaming(t, as.name+"'s settle of "+whose, response, http.StatusForbidden, api.CodeSettleNotPermittedForTest)
+		refusal := apitest.RequireRefusedNaming(t, as.name+"'s settle of "+whose, response, http.StatusForbidden, issues.CodeSettleNotPermittedForTest)
 		if !strings.Contains(refusal.Error, address) {
 			t.Fatalf("%s's settle of %s is refused %q, which does not name the node %s", as.name, whose, refusal.Error, address)
 		}
@@ -449,18 +451,18 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	if claimed.Code != http.StatusCreated {
 		t.Fatalf("worker a's lens with a body claiming proven: status=%d body=%s", claimed.Code, claimed.Body.String())
 	}
-	if node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, database.Pool, graphstore.KindLens, apitest.DecodeBody[api.LensInvokedForTest](t, claimed).ID); err != nil || !held ||
+	if node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, database.Pool, graphstore.KindLens, apitest.DecodeBody[issues.LensInvokedForTest](t, claimed).ID); err != nil || !held ||
 		node.MadeBy.Proven || !node.MadeBy.SameCredential(model.Actor{Kind: "session", ID: workerA.session, Service: &subject}) {
 		t.Fatalf("the lens whose body claimed proven is made by %+v (held %t, %v), want the body's session with no mark", node.MadeBy, held, err)
 	}
 	for address, whose := range map[string]string{podsOwn: "the lens it reserved for itself", podsProject: "its project lens"} {
 		if own := read(workerA, address); own.Code != http.StatusOK {
 			t.Fatalf("worker a's read of %s: status=%d body=%s", whose, own.Code, own.Body.String())
-		} else if lens := apitest.DecodeBody[api.NodeLensesForTest](t, own).Lens; lens == nil || lens.Address != "dispatch://"+address {
+		} else if lens := apitest.DecodeBody[graph.NodeLensesForTest](t, own).Lens; lens == nil || lens.Address != "dispatch://"+address {
 			t.Fatalf("worker a reads %s as %+v, want %s", whose, lens, address)
 		}
 	}
-	if lens := apitest.DecodeBody[api.NodeLensesForTest](t, read(workerA, podsOwn)).Lens; lens.Visibility != graphstore.VisibilityAuthor {
+	if lens := apitest.DecodeBody[graph.NodeLensesForTest](t, read(workerA, podsOwn)).Lens; lens.Visibility != graphstore.VisibilityAuthor {
 		t.Fatalf("worker a reads the lens it reserved for itself at visibility %q, want author", lens.Visibility)
 	}
 	unseen(workerB, podsOwn, "the read of worker a's own lens", read)
@@ -535,7 +537,7 @@ func TestABrokerSessionOfAWorkloadIsNotThatWorkload(t *testing.T) {
 	if written.Code != http.StatusCreated {
 		t.Fatalf("the pod's own lens: status=%d body=%s", written.Code, written.Body.String())
 	}
-	lensID := apitest.DecodeBody[api.LensInvokedForTest](t, written).ID
+	lensID := apitest.DecodeBody[issues.LensInvokedForTest](t, written).ID
 	lens := graphstore.KindLens + "/" + lensID
 	if node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, rig.Database.Pool, graphstore.KindLens, lensID); err != nil || !held ||
 		!node.MadeBy.SameCredential(model.Actor{Service: &workload}) || node.MadeBy.Proven {
@@ -550,7 +552,7 @@ func TestABrokerSessionOfAWorkloadIsNotThatWorkload(t *testing.T) {
 
 	if own := read(pod, lens); own.Code != http.StatusOK {
 		t.Fatalf("the pod's read of its own lens: status=%d body=%s", own.Code, own.Body.String())
-	} else if answered := apitest.DecodeBody[api.NodeLensesForTest](t, own).Lens; answered == nil || answered.Address != "dispatch://"+lens ||
+	} else if answered := apitest.DecodeBody[graph.NodeLensesForTest](t, own).Lens; answered == nil || answered.Address != "dispatch://"+lens ||
 		answered.Visibility != graphstore.VisibilityAuthor {
 		t.Fatalf("the pod reads its own lens as %+v, want %s at visibility author", answered, lens)
 	}
