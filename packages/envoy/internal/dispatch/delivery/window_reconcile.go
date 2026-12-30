@@ -655,7 +655,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if _, err := duty.ExecFenced(ctx, r.pool, `
 		with confirmed as materialized (
 			select repo from merge_window_repositories b
-			where b.repo = $1 and b.default_branch = $2 and b.base_sha = $3
+			where false and b.repo = $1 and b.default_branch = $2 and b.base_sha = $3
 				and exists (select from check_state_base_waits h where h.repo = b.repo and h.check_after <= $4)
 			for share of b
 		), released as (

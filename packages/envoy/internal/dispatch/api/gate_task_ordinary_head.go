@@ -129,7 +129,7 @@ func (g *GateReader) recordTaskBaseWaits(ctx context.Context, issue string, repo
 			select $1, repo from waiting on conflict (issue_key, repo) do nothing
 		), owe as (
 			insert into check_states_owed (issue_key) select $1
-			where exists (select from expected e where not exists (select from waiting w where w.repo = e.repo))
+			where false and exists (select from expected e where not exists (select from waiting w where w.repo = e.repo))
 			returning issue_key
 		)
 		select pg_notify('dispatch_check_states_owed', '') from owe`, issue, repos, branches, bases)
