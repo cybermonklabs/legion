@@ -27,8 +27,42 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
 
-- `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, proof-file, conflict and review-fix facts that only git answers, and approval facts from GitHub's reviews.
+- `event-jobs git-facts`, in the same binary, also runs apart from the servers.
+  It keeps a clone of each listed repository and writes default-branch commits, forward merges, conflicts, review fixes and approvals.
   After a repository's first run, it reads pull request facts from the event store alone.
+
+- `event-jobs merge-proofs-job` alone writes `events.git_merge_proofs`.
+  It compares first-parent commits of each bound default branch through the tip of its last successful `git-facts` run.
+  Start from the recorded branch tip immediately before the repository's earliest active registry start.
+  Use `walk_from_exclusive` for one repository or `walk_from_exclusive_by_repository_id` for a selection with several repository IDs.
+  Before confirming or resending saved rows, the writer refuses an anchor that skips a known merge in the registered period or skips a merge whose time is unknown.
+  For each first-parent comparison, the journal walk confirms one proof row and then advances, or stops at that comparison.
+  A disk-full failure stops the run before the comparison advances the journal.
+  See `TestMergeProofsJobWritesInFrontierOrder` and `TestMergeProofsJobDiskFullKeepsPendingMerge` in [writer tests](cmd/event-jobs/mergeproofsjob_test.go).
+  The numeric GitHub repository ID identifies the clone and the journal across project registrations.
+  The scoped registration and credential must authorize the current project, repository and default ref.
+  See `TestMergeProofsJobKeepsRepositoryStateAcrossProjects` in the [remapping test](cmd/event-jobs/mergeproofsjob_remap_test.go).
+  If a rename leaves proof rows under the previous name for that ID, the writer stops until the stored name and binding agree.
+  See `TestMergeProofsJobRefusesRenamedRepositoryWithExistingProofRows` in [writer precondition tests](cmd/event-jobs/mergeproofsjob_precondition_test.go).
+  The writer pairs renames before selecting changes with a `.lean` or `.v` path on either side, reads Lean declarations after elaboration in the pinned environment, and records Rocq sides as unread.
+  A missing side or an unread count is null.
+  A readable side retains its count and declarations when the other side is unread.
+  The row's evidence is `declarations_complete`, `declarations_incomplete` or `no_lean_or_rocq_file`.
+  An incomplete comparison can have an empty file array when Git cannot read the diff.
+  Attribution matches merged closes by repository ID and merge commit.
+  Only `matched` attribution carries a pull request number.
+  ClickHouse selects the newest `run_at` for each merge.
+  The writer assigns a strictly later version to changed proof content or attribution.
+  Keep retry attempts on the work volume.
+  Reconcile saved writes through sequential ClickHouse `FINAL` reads and use the same commit token for a byte-identical replay.
+  The [live writer test](cmd/event-jobs/mergeproofsjob_live_test.go) counts physical rows before compaction to verify byte-identical replay.
+  If the visible row at a pending version has different content, the writer stops.
+  The publisher withholds an affected comparison when it detects a tie.
+  Storage can collapse a tie before either check sees it, so the writer prevents ties between different payloads.
+  See `TestMergeProofsRunAtStrictlyGreater`, `TestMergeProofsJobReplaysSavedPayloadAfterUncertainInsert` and `TestMergeProofsJobHoldsOnCompetingPendingVersion` in the writer tests.
+  Resolve pending comparisons under their original pins.
+  When a result from earlier pins is already visible, the writer records completion and schedules a fresh comparison.
+  An attribution-only write can replay unchanged across a pin change.
 
 - The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
   It also writes one for each other request that the hub answers with "stream not found", with the store and who asked for it, since a server that asks once for a store that nobody made says nothing more; a `STREAM.MSG.GET` and an answer with no subject give none.
@@ -334,6 +368,11 @@ The three share one module, which pins their dependency versions, and one image;
   A continued list (`continuation=true`) holds the rule at its first page, which keeps the keys it read under it, and every project its reader saw, for 15 minutes; a later page reads only those keys, and is refused where its reader does not see one of those projects: with `410 PAGE_TOKEN_EXPIRED`, judged before the token's place and filters, so that no answer tells of the list, or with the `404 PROJECT_NOT_FOUND` of a project route whose own project it is.
   The filters are judged before the place, so that a credential that may not send `pinned=true` or `unread=true` cannot find the length of its person's list by changing the place.
   `/api/v1` does not hold the access rule.
+
+- A document's newest version is stored whole and each older one as a delta against a later version, with a whole text at most 15 steps from any version, so nothing writes another text into a stored version.
+  A save stores its version whole, and the version pass of the `worker` role turns older ones into deltas later.
+  A direct read of `artifact_versions.markdown` silently returns null for a delta, so Go readers of version text call `versions.Text` or `versions.TextOf` (`internal/dispatch/versions`), and SQL readers call `public.artifact_version_text`.
+  That SQL function refuses a rebuilt text whose SHA-256 is not the stored one.
 
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.
@@ -1024,7 +1063,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs`, `envoy-audit-reader` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+- `docker/Dockerfile` builds the Envoy image with the servers, `agent-secrets`, `envoy-probe`, `event-jobs`, `envoy-audit-reader` and the web app.
+  The conflict worker, webhook intake receiver and proof collector have separate images.
+  `.github/workflows/release-envoy-listener.yaml` publishes the Envoy image and those three images from main.
+  For `event-jobs merge-proofs-source-check`, confirm separately that the excluded repository exists and is private before treating a GitHub refusal as evidence of credential scope.
 
 - Dispatch's server has two builds.
   The production build passes no Go tag and refuses each setting of the end-to-end tests by name.
