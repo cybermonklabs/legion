@@ -1551,7 +1551,7 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 		if naming, ok := value.(routing.JSONFaultNamer); ok {
 			err = naming.FirstJSONFault(read.Bytes(), err)
 		}
-		return nil, invalidJSONBody(err)
+		return nil, InvalidJSONBody(err)
 	}
 	if checked, ok := value.(routing.JSONBodyValidator); ok {
 		if err := checked.ValidateJSONBody(read.Bytes()); err != nil {
@@ -1568,7 +1568,7 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 	return read.Bytes(), nil
 }
 
-func invalidJSONBody(err error) error {
+func InvalidJSONBody(err error) error {
 	return Errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 }
 
@@ -1773,6 +1773,15 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
 	return tx, nil
+}
+
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginInTurn(ctx, opening)
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the
