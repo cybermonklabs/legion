@@ -87,7 +87,7 @@ const WHILE_TRIED: readonly Event[] = [
   "the log comes back under another name",
 ];
 
-interface Theme {
+export interface Theme {
   readonly start: readonly Event[];
   readonly often: readonly Event[];
   readonly whileRemoved?: readonly Event[];

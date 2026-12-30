@@ -11,13 +11,18 @@ export type Owed = "no" | "may" | "yes";
 
 export type Stored = Extract<SessionListResult, { readonly status: "stored" }>;
 
-/** One try of a `list` call: when it went, and when the first try of its call went. */
-export interface Sent {
+/** One try of a `list` call: when it went, and when the first try of its call went. Its answer counts for the wishes
+ * that it carries, and can count for a newer one where it repeats the word of the try before. */
+export interface Sent extends Carried {
+  readonly given: ReadonlySet<string>;
   readonly call: ListCall;
   readonly at: number;
   readonly since: number;
+}
+
+export interface Carried {
   readonly wishes: ReadonlySet<string>;
-  readonly given: ReadonlySet<string>;
+  readonly newer: ReadonlySet<string>;
 }
 
 /** The call that is out: when its first try went, and its first try that signs in. */
@@ -42,6 +47,7 @@ export interface Taking {
 
 /** What the judge sees of the library from outside after each event. */
 export interface Outside {
+  readonly canSend: boolean;
   readonly saves: readonly NewsEntry[];
   readonly isHostAsked: boolean;
   readonly next?: ListCall;
@@ -49,6 +55,12 @@ export interface Outside {
   readonly last?: ListCall;
   readonly isOut: boolean;
   readonly givesLive: (log: string, list: bigint) => boolean;
+}
+
+/** The time that a service names for topics that it cannot judge now, as rule 11 takes it. */
+export interface Wait {
+  readonly from: number;
+  readonly to: number;
 }
 
 export interface Place {
@@ -69,6 +81,8 @@ export interface Due {
   readonly mayLeave: Set<string>;
   readonly removed: Set<string>;
   readonly mayRemove: Set<string>;
+  readonly moved: Set<string>;
+  readonly mayMove: Set<string>;
   readonly refused: Set<string>;
   readonly refusals: Map<string, SessionTopicRefusal>;
   readonly created: Set<string>;
@@ -90,6 +104,8 @@ export const nothingDue = (): Due => ({
   mayLeave: new Set(),
   removed: new Set(),
   mayRemove: new Set(),
+  moved: new Set(),
+  mayMove: new Set(),
   refused: new Set(),
   refusals: new Map(),
   created: new Set(),

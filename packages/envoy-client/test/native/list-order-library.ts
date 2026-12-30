@@ -18,11 +18,10 @@ import type { NewsEntry, TopicChange } from "../../src/native/session-news";
 import type { Disk } from "./list-order-host";
 import type { Answer, KnownMail } from "./list-order-service";
 
-const AFTER_ANY_WAIT = 100_000_000;
-
 /** The library as its callers use it: nothing else of a search looks into it. */
 export class ListLibrary {
   #state: Follows;
+  #jitter = 0.999;
 
   constructor(disk: Disk) {
     this.#state = newFollows(disk);
@@ -42,22 +41,23 @@ export class ListLibrary {
     return isHostAsked(this.#state);
   }
 
-  offers(isAgain: boolean): ListCall | undefined {
-    return this.#next(isAgain)?.call;
+  offers(isAgain: boolean, now: number): ListCall | undefined {
+    return this.#next(isAgain, now)?.call;
   }
 
-  sends(isAgain: boolean): ListCall | undefined {
-    const next = this.#next(isAgain);
+  sends(isAgain: boolean, now: number): ListCall | undefined {
+    const next = this.#next(isAgain, now);
     this.#state = next?.state ?? this.#state;
     return next?.call;
   }
 
-  #next(isAgain: boolean) {
-    return startList(isAgain ? retryList(this.#state) : this.#state, AFTER_ANY_WAIT);
+  #next(isAgain: boolean, now: number) {
+    return startList(isAgain ? retryList(this.#state) : this.#state, now);
   }
 
-  answer(call: ListCall, answer: Answer, saving: number | undefined): void {
-    this.#state = takeAnswer(this.#state, call, answer, 0, () => 0, saving);
+  answer(call: ListCall, answer: Answer, saving: number | undefined, now: number): void {
+    this.#jitter = 0.999 - this.#jitter;
+    this.#state = takeAnswer(this.#state, call, answer, now, () => this.#jitter, saving);
   }
   whole(words: readonly TopicChange[] | "not-known"): void {
     this.#state = wholeList(this.#state, words);
@@ -70,6 +70,11 @@ export class ListLibrary {
   }
   saveFailed(id: number): void {
     this.#state = askEndFailed(this.#state, id);
+  }
+  /** A live copy names this log. This library has no step for it, so only a sign-in that is owed begins. */
+  hearsLog(_log: string, isOwed: boolean): boolean {
+    if (isOwed) this.signIn("log");
+    return isOwed;
   }
   signIn(why: "rights" | "log"): void {
     this.#state = signIn(this.#state, why);
