@@ -127,6 +127,7 @@ func readFrozenCopyIDSchema(t *testing.T, ctx context.Context, pool *store.Pool)
 		{"issue_last_event", "project_key", "key"},
 		{"issue_links", "", "issue_key"},
 		{"issue_resolved", "", "issue_key"},
+		{"issue_role_holder_revisions", "", "issue_key"},
 		{"issue_role_holders", "", "issue_key"},
 		{"issue_role_session_holders", "", "issue_key"},
 		{"issue_sessions", "", "issue_key"},
