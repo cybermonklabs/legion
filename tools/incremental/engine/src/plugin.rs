@@ -93,6 +93,11 @@ pub trait Plugin {
     fn let_go(&mut self, _units: &[&str]) -> Result<()> {
         Ok(())
     }
+    /// Whether this unit, which it lists no more and which was settled in this run, is another run's now: that one made it
+    /// anew, and as this run knows the unit it would put its own result over that. The unit keeps the end that it had.
+    fn leaves(&mut self, _unit: &str) -> Result<bool> {
+        Ok(false)
+    }
     /// Whether a run of its units replaces an output whose content can't be read, for another reason than that it is not there.
     /// A unit whose result would be kept or put back runs then. Else it fails, and nothing is put over that output. It is one
     /// answer for all units.
