@@ -450,7 +450,7 @@ func (c *ComparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 		merge.state = mergeNotAsked
 	case len(set.pulls) == 0:
 	default:
-		merge = c.afterMergeIn(ctx, check.IssueKey, repo, linked).merge
+		merge = c.defaultBranchMerge(ctx, check.IssueKey, repo, defaultBranch, linked, set.pulls)
 	}
 	compared := branchComparison(defaultBranch, merge)
 	if linked {

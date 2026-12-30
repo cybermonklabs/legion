@@ -897,3 +897,43 @@ func TestAfterMergeCurrencyKeepsTheRecordedMergeAtTheLandingWalkLimit(t *testing
 		})
 	}
 }
+
+func TestADefaultBranchPassStandsOverAnOlderSideMerge(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "maintenance"
+	for _, landing := range []string{"unread", "later"} {
+		t.Run(landing, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := testserver.ResultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+				func(base, commit string) (int, string) {
+					switch {
+					case landing == "unread" && base == afterMergeH1 && commit == apitest.BaseMergeCommit:
+						return http.StatusBadGateway, ""
+					case base == afterMergeH1 && commit == apitest.BaseMergeCommit,
+						base == "main" && commit == apitest.AfterMergeM,
+						base == "main" && commit == apitest.IntegrationCommit:
+						return http.StatusOK, "behind"
+					default:
+						return http.StatusOK, "diverged"
+					}
+				})
+			issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "A side merge, then a direct one").Key
+			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k6", `when="default_branch"`))
+			apitest.WriteKnownMergeOnBase(t, database, repo, 70, apitest.HeadCommit, issue, branch, apitest.BaseMergeCommit)
+			apitest.WriteKnownMergeOnBase(t, database, repo, 72, apitest.MergeCommit, issue, "main", apitest.IntegrationCommit)
+			writeKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, apitest.AfterMergeM)
+			if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set merged_at = now() - make_interval(hours => case number when 70 then 3 when 72 then 2 else 1 end) where repo = $1`, repo); err != nil {
+				t.Fatal(err)
+			}
+			pass := testserver.RecordAfterMerge(t, handler, issue, "k6", "tester", "pass", apitest.IntegrationCommit)
+			for _, read := range []apitest.IssueResults{apitest.ReadResults(t, handler, issue), testserver.ReadChecksV2(t, handler, issue)} {
+				check := apitest.CheckOf(t, read, "k6")
+				if check.PassStands.Answer != "yes" || !slices.Equal(check.PassStands.Results, []string{pass}) ||
+					len(check.ComparedWith) != 1 || check.ComparedWith[0].MergeCommit != apitest.IntegrationCommit {
+					t.Fatalf("the default branch check compared with %+v and decided %+v, want the direct merge and its pass", check.ComparedWith, check.PassStands)
+				}
+			}
+			apitest.RequireTaken(t, "close after the pass at the direct merge", requestDeliveryClose(t, handler, issue), http.StatusOK)
+		})
+	}
+}

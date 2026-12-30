@@ -1090,6 +1090,17 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *gith
 		}
 		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"%s}`, apitest.TestRepositoryIDOf(repoOf(r)), repoOf(r), parent)
 	})
+	route("GET /repos/{owner}/{repo}/git/ref/heads/{branch...}", func(w http.ResponseWriter, r *http.Request) {
+		if unread(w, r) {
+			return
+		}
+		if r.PathValue("branch") != "main" {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, apitest.MergeCommit)
+	})
 	route(parityCommit, func(w http.ResponseWriter, r *http.Request) {
 		if unread(w, r) {
 			return

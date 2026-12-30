@@ -540,6 +540,26 @@ test("a current result on the merge base leaves the requirement unknown", () => 
   expect(statementStandings(tree, [pending]).get(statement)?.state).toBe("unknown");
 });
 
+test("a pass whose branch could not be read does not read as a failure", () => {
+  const unplaced = result({
+    commit_sha: OTHER_COMMIT,
+    commit_stands: { answer: "unknown", reason: "read_failed" },
+    id: "pass-unplaced",
+  });
+  const pending = check({
+    block_id: "c-one",
+    compared_nothing: "not_merged",
+    compared_with: [],
+    pass_stands: { answer: "no", reason: "no_result" },
+    results: [unplaced],
+    when: "after_merge",
+  });
+  const tree = issueTree([pending]);
+  const statement = blockNodeId(SPEC_SLUG, "r1");
+  expect(tree.children.find((child) => child.id === statement)?.children[0]?.state).toBe("no-result");
+  expect(statementStandings(tree, [pending]).get(statement)?.state).toBe("unknown");
+});
+
 test("a newer current failure on the intermediate base leaves the requirement met on main", () => {
   const delivered = result({ created_at: "2026-11-13T09:00:00Z", id: "pass-on-main" });
   const other = result({

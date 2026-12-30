@@ -848,7 +848,7 @@ func servedResults(t *testing.T, issue, served string) dispatch.IssueResults {
 	t.Helper()
 	const token = "dispatch-test-token"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/v1/issues/"+issue+"/results" || r.Header.Get("Authorization") != "Bearer "+token {
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/v1/issues/"+issue+"/results?exclude=results" || r.Header.Get("Authorization") != "Bearer "+token {
 			http.NotFound(w, r)
 			return
 		}

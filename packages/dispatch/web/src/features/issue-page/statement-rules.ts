@@ -136,8 +136,10 @@ export function standingResults(check: CheckStateReads): readonly CheckResult[] 
     if (!standsAsEvidence(result)) return false;
     if (check.when !== "after_merge" || answer === undefined) return true;
     if (answer.results?.length && !answer.results.includes(result.id)) return false;
+    if (answer.reason === "no_result") {
+      return !speaksForTheCheckNow(result) || result.commit_stands?.answer === "other_commit";
+    }
     if (!standsAtBasis(result)) return true;
-    if (answer.reason === "no_result") return false;
     if (answer.answer === "unknown" && answer.reason !== "pass_and_fail") return false;
     return true;
   });

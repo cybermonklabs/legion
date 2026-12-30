@@ -180,6 +180,15 @@ func (c *ComparisonReader) afterMergeIn(ctx context.Context, issueKey, repo stri
 	return selection
 }
 
+func (c *ComparisonReader) defaultBranchMerge(ctx context.Context, issueKey, repo, branch string, linked bool, pulls []delivery.MergedPullRequest) mergeAnswer {
+	if newest, state := c.selectMergeCandidate(ctx, repo, pulls); state == mergeHeld && newest.BaseRef == branch {
+		if landed, learned := c.mergeCommitOf(ctx, newest); learned && landed.BaseRef == branch {
+			return mergeAnswer{state: mergeHeld, commit: landed.MergeCommitSHA}
+		}
+	}
+	return c.afterMergeIn(ctx, issueKey, repo, linked).merge
+}
+
 func (c *ComparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo string, linked bool) afterMergeSelection {
 	set := c.mergesIn(ctx, issueKey, repo, linked)
 	if !set.read {
