@@ -488,21 +488,65 @@ func withHiddenDocuments(t *testing.T, citingRefKey string, fn func(), dbs ...*s
 		fn()
 		return
 	}
-	ctx := context.Background()
 	setVisibility := func(visibility string) {
 		t.Helper()
 		for _, db := range dbs {
-			if _, err := db.Pool.Exec(ctx, `
-				update graph_nodes set visibility = $2
-				where (kind = 'artifact' and id = $1) or (kind = 'block' and starts_with(id, $1 || '#'))
-			`, citingRefKey, visibility); err != nil {
-				t.Fatalf("set visibility %q on %s: %v", visibility, citingRefKey, err)
-			}
+			setDocumentVisibility(t, db, citingRefKey, visibility)
 		}
 	}
 	setVisibility(graphstore.VisibilityAuthor)
 	defer setVisibility(graphstore.VisibilityProject)
 	fn()
+}
+
+func setDocumentVisibility(t *testing.T, db *store.Store, refKey, visibility string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	conn, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take a connection to set visibility %q on %s: %v", visibility, refKey, err)
+	}
+	backend := conn.Conn().PgConn().PID()
+	updated := make(chan error, 1)
+	go func() {
+		defer conn.Release()
+		_, err := conn.Exec(ctx, `
+			update graph_nodes set visibility = $2
+			where (kind = 'artifact' and id = $1) or (kind = 'block' and starts_with(id, $1 || '#'))
+		`, refKey, visibility)
+		updated <- err
+	}()
+	err, answered := testwait.Within(updated, time.Second)
+	if !answered {
+		seen := "nowhere"
+		testwait.Until(t, fmt.Sprintf("backend %d to set visibility %q on %s", backend, visibility, refKey), func() (string, bool) {
+			select {
+			case err = <-updated:
+				return seen, true
+			default:
+			}
+			if activity, readErr := backendActivity(ctx, db, backend); readErr == nil {
+				seen = activity
+			}
+			return seen, false
+		})
+		if err != nil {
+			err = fmt.Errorf("%w; last seen %s", err, seen)
+		}
+	}
+	if err != nil {
+		t.Fatalf("backend %d set visibility %q on %s: %v", backend, visibility, refKey, err)
+	}
+}
+
+func backendActivity(ctx context.Context, db *store.Store, backend uint32) (string, error) {
+	var activity string
+	err := db.Pool.QueryRow(ctx, `
+		select format('%s for %s, waiting on %s/%s, blocked by [%s]', a.state, clock_timestamp() - a.query_start, a.wait_event_type, a.wait_event,
+			(select string_agg(format('backend %s, %s: %s', b.pid, b.state, left(b.query, 200)), '; ')
+			   from pg_stat_activity b where b.pid = any(pg_blocking_pids(a.pid))))
+		from pg_stat_activity a where a.pid = $1`, int64(backend)).Scan(&activity)
+	return activity, err
 }
 
 func verifyEdgeCreatedAtOnOwnDatabase(

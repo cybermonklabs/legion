@@ -38,6 +38,6 @@ Each event carries its stored payload, marked where its comment or message was e
 The text leaves only the deleted post's own events: its words can still stand in the `reply_body` or `reply_block` of a reply to it, in the `renamed_version` of its `comment.deleted` event, and in the name and the `diff` of the version that accepted a suggestion (`artifact.version`), so look for them there before the file leaves the operators.
 An `ask.answered`'s `null` or absent `selected`, which that route answers as `[]`, is printed as stored.
 With `--project`, the command reads the named projects alone; without it, every public project.
-It takes out of a public project's events what the API's event reads hide of a private project that it does not read (`contracts.DispatchEventProjection`), a child's events whole, so an issue's `seq` can have a gap.
+It takes out of a public project's events what the API's event reads hide of a private project that it does not read (`contracts.DispatchEventRelationships`), a child's events whole, so an issue's `seq` can have a gap.
 Text that a person wrote can still name such a project's issues and documents, so search the file for each private project's key before it leaves the operators.
 
