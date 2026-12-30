@@ -389,7 +389,7 @@ test("Keep keeps the focus while the keep runs", () => decisionPressHeld("keep")
 test("Send change keeps the focus while the change is sent", () => decisionPressHeld("change"));
 
 test.each(["main", "page"] as const)(
-  "Send change is refused with its reason while the box is blank, and a press sends nothing, in the %s palette",
+  "Send change is refused with its reason while the box is blank: Tab passes it, and a press sends nothing, in the %s palette",
   async (palette) => {
     const user = userEvent.setup();
     const change = mock(() => {});
@@ -406,9 +406,15 @@ test.each(["main", "page"] as const)(
       await user.click(send);
       await user.type(box, "   ");
       await user.click(send);
+      expect(send).toHaveFocus();
       expect(change).not.toHaveBeenCalled();
+      await user.click(box);
+      await user.tab();
+      expect(within(card).getByRole("button", { name: DECISION_ACT_WORDS.cancel })).toHaveFocus();
 
       await user.type(box, "Use a queue.");
+      await user.tab();
+      expect(send).toHaveFocus();
       expect(heldNotDisabled(send, "Send change")).toBe(false);
       expect(send).not.toHaveAccessibleDescription();
       await user.click(send);

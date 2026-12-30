@@ -207,6 +207,7 @@ function DeliveryModeRetry({
           }}
           pending={retrying}
           refused={reason}
+          tabIndex={reason === undefined ? undefined : -1}
           wrap
         >
           {children}

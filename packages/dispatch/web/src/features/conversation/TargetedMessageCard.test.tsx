@@ -151,6 +151,57 @@ test("Retry is refused with a visible reason when the recipient dropped the atte
   }
 });
 
+async function tabStops(user: ReturnType<typeof userEvent.setup>): Promise<(string | null)[]> {
+  const stops: (string | null)[] = [];
+  for (const _ of screen.getAllByRole("button")) {
+    await user.tab();
+    if (document.activeElement === document.body) break;
+    stops.push(document.activeElement?.textContent ?? null);
+  }
+  return stops;
+}
+
+test.each([
+  ["Aside", ["btw", "steer"], false, ["Use BTW instead", "Use Send instead"]],
+  ["BTW", ["aside", "steer"], false, ["Retry", "Use Send instead"]],
+  ["Send", ["aside", "btw"], false, ["Retry", "Use BTW instead"]],
+  ["Send", ["aside", "btw"], true, ["Retry", "Use BTW instead"]],
+  ["no mode", ["aside", "btw", "steer"], true, ["Retry", "Use BTW instead", "Use Send instead"]],
+] as const)(
+  "Tab passes the button of a mode the recipient does not take: %s refused, of %p, retrying %p",
+  async (_refused, capabilities, retrying, stops) => {
+    const user = userEvent.setup();
+    const view = render(
+      card({ attempts: [attempt({ delivery: "aside" })], capabilities, retrying })
+    );
+    try {
+      expect(await tabStops(user)).toEqual([...stops]);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("a button that becomes refused keeps the focus it has, and Tab goes on from it", async () => {
+  const user = userEvent.setup();
+  const attempts = [attempt({ delivery: "aside" })];
+  const view = render(card({ attempts }));
+  try {
+    const retry = screen.getByRole("button", { name: "Retry" });
+    await user.tab();
+    expect(retry).toHaveFocus();
+    view.rerender(card({ attempts, capabilities: ["btw", "steer"] }));
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(retry).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Use BTW instead" })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(retry).not.toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a retry that waits for its answer keeps each button, says it is busy and sends nothing more", async () => {
   const user = userEvent.setup();
   const sent: string[] = [];
