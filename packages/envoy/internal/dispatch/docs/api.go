@@ -64,7 +64,7 @@ type API interface {
 	JoinWrite(ctx context.Context, artifactID string) error
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
-	CountRoomSyncSends(sent RoomSyncSends)
+	PublishRoomSignals(sent RoomSignals)
 	CloseDeletedRoom(ctx context.Context, artifactID string) error
 }
 

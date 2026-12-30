@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -22,14 +21,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func planIssueVisible(ctx context.Context, tx pgx.Tx, caller core.ProjectTie) func(string) (bool, error) {
+	return func(issue string) (bool, error) {
+		visible, err := core.IssuesVisibleTo(ctx, tx, caller, []string{issue})
+		return visible[issue], err
+	}
+}
+
 func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller core.ProjectTie, previous, candidate *workflowstore.Plan) error {
 	plans := map[string]*workflowstore.Plan{candidate.Issue: candidate}
-	seen := core.ReferenceSeen(ctx)
-	credential := core.ListedCredential(ctx, caller)
-	visible := func(issue string) (bool, error) {
-		project, private, err := core.IssueProject(ctx, tx, issue)
-		return project != "" && seen(project) && (!caller.Tied() || access.CredentialCovers(credential, project, private)), err
-	}
+	visible := planIssueVisible(ctx, tx, caller)
 	children := make(map[string]bool)
 	for i := range candidate.Tasks {
 		task := &candidate.Tasks[i]
