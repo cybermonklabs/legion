@@ -215,27 +215,47 @@ Use plain strings for both paths and leave `existingCluster`, `existingDatabaseI
 `existingNetwork` and `regionalNetwork` unset.
 
 To transfer an existing network, use the stack that runs this component as the source and the stack that will own the network as the destination.
-Keep `adoptedNetwork` unset until step 3, since enabling it drops the source declarations and can delete live network resources.
+Keep `adoptedNetwork` unset until step 4, since enabling it drops the source declarations and can delete live network resources.
 
-1. Export the source stack to record the original physical IDs.
+1. Before you change either stack, show that the component can take the network back.
+   No live run has yet shown that the return procedure below works, so preview it and apply nothing.
+   In a disposable stack that runs this component version with `adoptedNetwork` unset, add the return procedure's `transforms` callback with `import` set to the physical IDs from a source export, and run `pulumi preview`.
+   Continue only if the preview lists every network child as an import of its recorded physical ID, with no create, replacement or deletion of a network child.
+   Otherwise stop: the component cannot take the network back, so the transfer could not be reversed.
+
+2. Export the source stack to record the original physical IDs.
    Use the component's `transforms` resource option to set `retainOnDelete` on every network resource it will stop registering.
-   Preview the change, apply only if the live network settings stay unchanged, and export the source stack again.
+   Run a preview and apply only if it shows no changes other than setting `retainOnDelete` on those registrations.
+   If it shows any other change, apply or remove that change separately and preview again.
+   Export the source stack again after applying.
    Verify that each affected registration has `retainOnDelete` set and keeps its original physical ID, even if the preview reports zero resource changes.
 
-2. Declare the imports in the destination stack and run a preview.
+3. Declare the imports in the destination stack.
+   Set `retainOnDelete: true` on each import declaration so reverting the declarations leaves the live resources in place.
+   Run a preview.
    Apply only if the preview shows exactly those imports, with zero creates, updates, replacements, or deletions.
    If it shows other operations, correct the destination settings to match the live resources and preview again.
    After applying, confirm that a second preview shows zero resource changes.
    Export the destination stack and verify that each physical ID matches the source checkpoint.
 
-3. After the retention and import checks pass, enable `adoptedNetwork` in the source stack and preview the release.
+4. After the retention and import checks pass, enable `adoptedNetwork` in the source stack and preview the release.
    Apply only if the network registrations leave with retention set, the cluster and Cloud SQL instance stay registered without changes, and the preview shows no other resource changes.
    Export both stacks after the apply.
    Check that the source no longer holds the transferred registrations and that the destination still holds every original physical ID.
+   Run `pulumi preview --refresh` on the destination stack and confirm it succeeds with zero resource changes.
 
 Keep `adoptedNetwork` set after the transfer and use a component version that supports it.
-Unsetting it or downgrading to a version without it makes the component declare a new network and plan a cluster replacement.
-To return ownership, retain the network in the destination and import the same physical IDs back into the source before disabling the input.
+Unsetting the input on its own or downgrading to a version without it makes the component declare a new network and plan a cluster replacement.
+
+To return ownership to the component, leave the destination declarations in place with `retainOnDelete` set and export the destination stack to record their physical IDs.
+In one source update, unset `adoptedNetwork` and add a `transforms` callback to the component.
+Use the original source export to match each returning network child by resource type and logical name.
+Set its `import` option to the recorded physical ID and preserve its other options.
+Apply only if the preview shows exactly those child imports and no other resource changes, including to the cluster and Cloud SQL instance.
+Export the source stack and verify that each child has its original physical ID under the component.
+Remove the temporary `import` options and confirm `pulumi preview --refresh` on the source succeeds with zero resource changes.
+Then remove the destination declarations.
+Apply the destination change only if its preview shows that the transferred registrations leave with retention set and shows no other resource changes.
 
 `rbacSecurityGroup`, unset by default, a plain string, is the security group of Google Groups for
 RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the component makes
