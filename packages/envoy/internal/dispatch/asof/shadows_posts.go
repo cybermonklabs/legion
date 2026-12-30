@@ -368,13 +368,14 @@ func commentDeliveriesShadow(cut string) string {
 
 // PostsAttemptedTo selects from the attempts of the table deliveries (comment_deliveries or
 // message_deliveries), the rows as they are now, the id under post (comment_id or message_id) of
-// each post with an attempt to session created at or after since, once each. A read at a cut of one
-// session's posts looks up the attempts on each of them, and tests the session of what it built. It
-// misses none: an attempt whose receipt or reply names a session has that session on its
-// row ever after.
-func PostsAttemptedTo(deliveries, post, session, since string) string {
+// each post with an attempt to session created from since to an hour after the cut (rowClockMargin),
+// once each. A read at a cut of one session's posts looks up the attempts on each of them, and tests
+// the session of what it built. It misses none: an attempt whose receipt or reply names a session
+// has that session on its row ever after.
+func PostsAttemptedTo(deliveries, post, session, since, cut string) string {
 	return `select distinct sent.` + post + ` from public.` + deliveries + ` sent
-		where sent.session_id = ` + session + ` and sent.created_at >= ` + since
+		where sent.session_id = ` + session + ` and sent.created_at >= ` + since + `
+			and sent.created_at <= ` + cut + ` + ` + rowClockMargin
 }
 
 // messageDeliveriesShadow is decision 2's message_deliveries, by the rule of
