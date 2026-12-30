@@ -164,7 +164,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 		}
 	}
 	if name == "dispatch_read" {
-		if issue == "" || project != "" || artifact != "" || args.Given("message") || args.Given("events") || args.Picks("all_events", goingtools.GuardTrue) || args.Picks("history", goingtools.GuardTrue) || args.Given("view") {
+		if issue == "" || project != "" || artifact != "" || args.Given("message") || args.Given("events") || args.Picks("all_events", goingtools.GuardTrue{}) || args.Picks("history", goingtools.GuardTrue{}) || args.Given("view") {
 			return refuse("candidate issue reads name one issue or its children")
 		}
 		query := url.Values{"exclude": {"artifacts"}}
@@ -187,7 +187,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 	} else if pinned != 0 {
 		version = strconv.Itoa(pinned)
 	}
-	blocks := args.Picks("blocks", goingtools.GuardTrue)
+	blocks := args.Picks("blocks", goingtools.GuardTrue{})
 	if version != "" && blocks {
 		return refuse("blocks lists the live document's blocks")
 	}

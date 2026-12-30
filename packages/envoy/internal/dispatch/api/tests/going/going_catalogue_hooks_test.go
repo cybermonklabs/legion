@@ -16,12 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: a call of the /api/v2 catalogue's
+// TestTheV2ClaimFollowAndResolveCallsRunAgainstV2: a call of the /api/v2 catalogue's
 // claim action, at both its rows, of its follow and unfollow of an ask, and of the ask resolve
 // with its fixed state, made against /api/v2 of a running server, sends the row's method to the
 // path its arguments fill, is answered the status the route answers, and sends no body member its
 // route does not declare: the argument that picks the row stays out, and the state is the row's own.
-func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
+func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	contract := testserver.NewTourContract(t)

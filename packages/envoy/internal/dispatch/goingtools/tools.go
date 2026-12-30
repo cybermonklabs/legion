@@ -3,9 +3,9 @@ package goingtools
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -14,6 +14,8 @@ import (
 const CallerSession = "@session"
 
 // Route describes one installed API route a tool can call. API owns translation and admission.
+// A row with BodyArguments stays out of the /api/v2 table, since a caller that sends blocked_by
+// under its own name replaces the issue's whole list of blockers.
 type Route struct {
 	Method       string
 	Pattern      string
@@ -29,28 +31,33 @@ type Route struct {
 }
 
 // Guard is the value that an argument must have to pick a route: GuardTrue, GuardResolved or
-// GuardRetracted. A nil Guard takes each value.
+// GuardRetracted. A nil Guard takes each value. A refusal names the value by the guard's String.
 type Guard interface {
+	fmt.Stringer
 	takes(value json.RawMessage) bool
 }
 
-// The values of a Guard.
-const (
-	GuardTrue      = guardFlag(true)
-	GuardResolved  = guardText("resolved")
-	GuardRetracted = guardText("retracted")
+// The types of a Guard.
+type (
+	GuardTrue      struct{}
+	GuardResolved  struct{}
+	GuardRetracted struct{}
 )
 
-type guardFlag bool
+func (GuardTrue) String() string      { return "true" }
+func (GuardResolved) String() string  { return "resolved" }
+func (GuardRetracted) String() string { return "retracted" }
 
-func (guard guardFlag) takes(value json.RawMessage) bool {
-	return string(value) == strconv.FormatBool(bool(guard))
+func (guard GuardTrue) takes(value json.RawMessage) bool {
+	return string(value) == guard.String()
 }
 
-type guardText string
+func (guard GuardResolved) takes(value json.RawMessage) bool {
+	return ArgumentText(value) == guard.String()
+}
 
-func (guard guardText) takes(value json.RawMessage) bool {
-	return ArgumentText(value) == string(guard)
+func (guard GuardRetracted) takes(value json.RawMessage) bool {
+	return ArgumentText(value) == guard.String()
 }
 
 // State is the value that a route's body gives its state member in each call. The empty State gives
@@ -183,12 +190,12 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_resolve_ask": {
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
-			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardResolved,
+			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardResolved{},
 			State: StateResolved,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
-			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardRetracted,
+			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardRetracted{},
 			State: StateRetracted,
 		},
 	},

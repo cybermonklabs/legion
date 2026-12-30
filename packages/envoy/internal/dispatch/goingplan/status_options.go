@@ -23,8 +23,9 @@ type StatusStep struct{ Issue, ParentBefore, Status string }
 
 func statusOptionsOf(args goingtools.Arguments) StatusOptions {
 	return StatusOptions{
-		Issue: args.Text("issue"), Status: args.Text("status"), IncludeChildren: string(args["include_children"]) == "true",
-		UnlinkChildren: string(args["unlink_children"]) == "true",
+		Issue: args.Text("issue"), Status: args.Text("status"),
+		IncludeChildren: args.Picks("include_children", goingtools.GuardTrue{}),
+		UnlinkChildren:  args.Picks("unlink_children", goingtools.GuardTrue{}),
 	}
 }
 
