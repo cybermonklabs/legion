@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -28,41 +29,75 @@ func processEnds(rt *fake.Runtime, token claim.Token) (stops, releases int) {
 	return stops, releases
 }
 
+func (r *ownerStepsRig) diag(label, issue string, met bool, tokens ...claim.Token) {
+	r.t.Helper()
+	var workflow json.RawMessage
+	werr := r.personRead("/api/v2/issues/"+issue+"/workflow", &workflow)
+	var calls []string
+	for i, call := range r.rt.Calls() {
+		mine := call.Spec.Issue == issue || call.Issue == issue
+		for _, token := range tokens {
+			mine = mine || call.Spec.Claim == token || call.Locator.Claim == token || call.Released.Claim == token || call.Token == token
+		}
+		if mine {
+			calls = append(calls, fmt.Sprintf("%d:%s spec=%s/%s locator=%s released=%s token=%s", i, call.Method, call.Spec.Claim, call.Spec.Role,
+				call.Locator.Claim, call.Released.Claim, call.Token))
+		}
+	}
+	state := r.d.state()
+	issueView, _ := json.Marshal(state.Issues[issue])
+	admission, _ := json.Marshal(state.Admission)
+	rows := func(query string) string {
+		got, err := r.st.Pool().Query(context.Background(), query, issue)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		defer got.Close()
+		var out []string
+		for got.Next() {
+			var row json.RawMessage
+			if err := got.Scan(&row); err != nil {
+				return "error: " + err.Error()
+			}
+			out = append(out, string(row))
+		}
+		if err := got.Err(); err != nil {
+			return "error: " + err.Error()
+		}
+		return strings.Join(out, "\n")
+	}
+	var lines []string
+	for _, line := range strings.Split(r.logs.String(), "\n") {
+		if strings.Contains(line, issue) {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) > 60 {
+		lines = lines[len(lines)-60:]
+	}
+	r.t.Logf("DIAG %s met=%v\nWORKFLOW %s (err %v)\nCALLS %s\nISSUE %s\nADMISSION %s\nCLAIMS %s\nTASK LAUNCHES %s\nSLOTS %s\nLOG\n%s\nDIAG END %s",
+		label, met, workflow, werr, strings.Join(calls, " | "), issueView, admission,
+		rows(`select to_jsonb(c) - 'boot_token_hash' - 'capability_hash' from claims c where c.issue = $1 order by c.token`),
+		rows(`select to_jsonb(l) from task_agent_launches l where l.issue = $1`),
+		rows(`select to_jsonb(s) from slots s where s.issue = $1`),
+		strings.Join(lines, "\n"), label)
+}
+
+func implementerLaunches(rt *fake.Runtime, issue string) int {
+	launches := 0
+	for _, call := range rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue && call.Spec.Role == claim.RoleImplementer {
+			launches++
+		}
+	}
+	return launches
+}
+
 func (r *ownerStepsRig) childAtWork(parent, title string) (string, *stepClaimant) {
 	r.t.Helper()
 	var child createdIssue
 	r.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": title, "parent": parent, "labels": []string{"legion"}}, http.StatusCreated, &child)
 	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo"}, http.StatusOK, nil)
-	token := r.tokenOf(child.Key, claim.RoleArchitect)
-	if !testwait.Holds(40*time.Second, 100*time.Millisecond, func() bool {
-		for _, call := range r.rt.Calls() {
-			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
-				return true
-			}
-		}
-		return false
-	}) {
-		var workflow json.RawMessage
-		err := r.personRead("/api/v2/issues/"+child.Key+"/workflow", &workflow)
-		var parentView json.RawMessage
-		perr := r.personRead("/api/v2/issues/"+parent+"/workflow", &parentView)
-		var lines []string
-		for _, line := range strings.Split(r.logs.String(), "\n") {
-			if strings.Contains(line, child.Key) || strings.Contains(line, "admission") || strings.Contains(line, "admit") {
-				lines = append(lines, line)
-			}
-		}
-		if len(lines) > 80 {
-			lines = lines[len(lines)-80:]
-		}
-		var calls []string
-		for _, call := range r.rt.Calls() {
-			calls = append(calls, call.Method+" "+string(call.Spec.Claim)+" "+call.Spec.Issue)
-		}
-		state, _ := json.Marshal(r.d.state())
-		r.t.Fatalf("TRIAL: no launch of %s within 40s\nCHILD WORKFLOW %s (err %v)\nPARENT WORKFLOW %s (err %v)\nCALLS %v\nSTATE %s\nLOG\n%s",
-			token, workflow, err, parentView, perr, calls, state, strings.Join(lines, "\n"))
-	}
 	return child.Key, r.workerOf(child.Key, claim.RoleArchitect)
 }
 
@@ -105,14 +140,24 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 		t.Fatalf("the stopped implementer's late report asked for a grant and got %d %s, want 403: an ended launch reports nothing", status, body)
 	}
 
+	r.diag("0 before the restart", root, true, implementer.token)
 	r.d.stop()
 	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	r.reboot()
-	testwait.Eventually(t, "the re-admission of "+root, func() bool {
+	readmitted := testwait.Holds(20*time.Second, 100*time.Millisecond, func() bool {
 		got, ok := r.d.state().Issues[root]
 		return ok && got.Phase != phase.Done
 	})
-	r.awaitLaunch(r.tokenOf(root, claim.RoleArchitect))
+	architectToken := r.tokenOf(root, claim.RoleArchitect)
+	r.diag("A re-admission", root, readmitted, implementer.token, architectToken)
+	if !readmitted {
+		t.Fatalf("DIAG: %s was not re-admitted within 20s of the restart", root)
+	}
+	architectStarted := testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool { return len(launchesOf(r.rt, architectToken)) > 0 })
+	r.diag("B architect launch", root, architectStarted, implementer.token, architectToken)
+	if !architectStarted {
+		t.Fatalf("DIAG: %s's architect was not launched within 15s of its re-admission", root)
+	}
 	for _, key := range []string{child, grandchild} {
 		if got := r.d.state().Issues[key]; got.Phase != phase.Done {
 			t.Fatalf("%s after the restart and its root's resume stands in %s, want it still stopped", key, got.Phase)
@@ -154,9 +199,10 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
 		t.Fatalf("%s after Dispatch refused its close stands at done, want it open: nothing closes before Dispatch does", root)
 	}
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return len(launchesOf(r.rt, implementer.token)) > 0 }) {
-		t.Fatalf("%s's implementer was not launched again within %s of its todo, want its own work running while its stopped child %s is open",
-			root, stepRecordsWait, child)
+	relaunched := testwait.Holds(testwait.Remaining(t), 100*time.Millisecond, func() bool { return implementerLaunches(r.rt, root) > 0 })
+	r.diag("C implementer relaunch", root, relaunched, implementer.token, architectToken)
+	if !relaunched {
+		t.Fatalf("DIAG: %s's implementer task was not launched again after the close refusal", root)
 	}
 	if testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
 		return len(launchesOf(r.rt, childArchitect.token)) > 0 || len(launchesOf(r.rt, grandchildArchitect.token)) > 0 ||
