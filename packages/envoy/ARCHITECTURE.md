@@ -1397,8 +1397,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It counts as test support each package whose import path holds an element that begins or ends with `test`, a new one too, and each package that `arguments` names.
   Another package that only tests, CI or seeding use is refused once `arguments` names it, so name it there.
   `exclude` names where the import may stand: test support itself, and the test, CI, seed and development programs that need it.
+  Each folder that `exclude` names stands in `arguments` too, because no run reports one that is missing there: a library below such a program could else bring test support into production.
   revive matches `exclude` against a file's absolute path, so each line starts at `/packages/envoy/`: a shorter one can match a folder above the checkout and switch the rule off with no message.
-  Three runs have the rule on: `subject_order_test`, `subject_order_darwin_test` and `subject_order_windows_test` read the non-test files that a build without a tag takes on Linux, macOS and Windows.
+  Five runs have the rule on, and read the module's non-test files that a build without a tag takes: `subject_order_test` and `subject_order_arm64_test` on Linux, `subject_order_darwin_test` and `subject_order_darwin_arm64_test` on macOS, and `subject_order_windows_test` on Windows.
   None of them reads a file that needs a build tag, such as `testhooks`: such a file may import test support.
   revive also reads no file that carries Go's generated-code line, so a generator writes no import of test support: golangci-lint 2.15.0 sets this in its own code, and the configuration cannot change it.
 

@@ -43,8 +43,23 @@ all_files()
         [],
     ),
     (
+        "subject_order_arm64_test",
+        ["GOARCH=arm64"],
+        ["./..."],
+        [],
+    ),
+    (
         "subject_order_darwin_test",
         ["GOOS=darwin"],
+        ["./..."],
+        [],
+    ),
+    (
+        "subject_order_darwin_arm64_test",
+        [
+            "GOARCH=arm64",
+            "GOOS=darwin",
+        ],
         ["./..."],
         [],
     ),
