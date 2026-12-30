@@ -83,10 +83,10 @@ func newMergedFamily(t *testing.T) *mergedFamily {
 
 	parent := testserver.IssueInRepository(t, family.handler, "CLOSE", apitest.CloseCheckRepo, "The parent of two merged children").Key
 	family.issues = []string{parent}
-	for index, labels := range [][]string{{}, {core.RepoLabelPrefixForTest + family.childRepo}} {
+	for index, repo := range []string{apitest.CloseCheckRepo, family.childRepo} {
 		response := apitest.CreateIssueRequest(t, family.handler, map[string]any{
 			"project": "CLOSE", "title": []string{"The first child", "The second child"}[index],
-			"spec": "A spec.\n", "parent": parent, "labels": labels, "force": true,
+			"spec": "A spec.\n", "parent": parent, "repo": repo, "force": true,
 		})
 		apitest.RequireTaken(t, "create a child", response, http.StatusCreated)
 		family.issues = append(family.issues, apitest.DecodeBody[model.Issue](t, response).Key)
