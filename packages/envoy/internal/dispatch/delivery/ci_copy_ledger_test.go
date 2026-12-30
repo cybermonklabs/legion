@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -839,14 +841,13 @@ func TestTheFirstWatchAfterAnOlderWriterRecordsItsFetchRowsAsAnUnverifiedSpan(t 
 			if err != nil {
 				t.Fatalf("the first watch after the older writer: %v", err)
 			}
-			want := []string{ledgerSpan(1, 7, 7, cievents.CIGapFetchLedgerUnverified, time.UnixMicro(1), now, "unmeasured")}
+			want := []string{ledgerSpan(1, 7, 7, "fetch_ledger_unverified", time.UnixMicro(1), now, "unmeasured")}
 			if got := ledgerGaps(t, pool); !slices.Equal(got, want) {
 				t.Errorf("the gap rows are %q, want %q", got, want)
 			}
 			if copies, unknown, reasons := ledgerCounted(recorded); copies != 0 || unknown != 1 ||
-				!slices.Equal(reasons, []string{cievents.CIGapFetchLedgerUnverified}) {
-				t.Errorf("the watch counted %d copies and %d rows of unknown extent, logging %q; want 0, 1 and %q", copies, unknown, reasons,
-					cievents.CIGapFetchLedgerUnverified)
+				!slices.Equal(reasons, []string{"fetch_ledger_unverified"}) {
+				t.Errorf("the watch counted %d copies and %d rows of unknown extent, logging %q; want 0, 1 and fetch_ledger_unverified", copies, unknown, reasons)
 			}
 			if rows := ledgerFetchRows(t, pool); rows != "" {
 				t.Errorf("the fetch rows after the watch are %q, want none", rows)
@@ -881,8 +882,8 @@ func TestASecondRollbackInOneEpochKeepsItsOwnUnverifiedSpan(t *testing.T) {
 		}
 	}
 	want := []string{
-		ledgerSpan(1, 7, 7, cievents.CIGapFetchLedgerUnverified, time.UnixMicro(1), first, "unmeasured"),
-		ledgerSpan(1, 7, 7, cievents.CIGapFetchLedgerUnverified, time.UnixMicro(1), second, "unmeasured"),
+		ledgerSpan(1, 7, 7, "fetch_ledger_unverified", time.UnixMicro(1), first, "unmeasured"),
+		ledgerSpan(1, 7, 7, "fetch_ledger_unverified", time.UnixMicro(1), second, "unmeasured"),
 	}
 	if got := ledgerGaps(t, pool); !slices.Equal(got, want) {
 		t.Errorf("the gap rows are %q, want %q", got, want)
@@ -910,8 +911,8 @@ func TestTheUnverifiedSpansOfTwoEpochsAreTwoObservations(t *testing.T) {
 		t.Fatalf("the first watch after the older writer: %v", err)
 	}
 	want := []string{
-		ledgerSpan(1, 7, 8, cievents.CIGapFetchLedgerUnverified, time.UnixMicro(1), now, "unmeasured"),
-		ledgerSpan(2, 3, 3, cievents.CIGapFetchLedgerUnverified, time.UnixMicro(2), now, "unmeasured"),
+		ledgerSpan(1, 7, 8, "fetch_ledger_unverified", time.UnixMicro(1), now, "unmeasured"),
+		ledgerSpan(2, 3, 3, "fetch_ledger_unverified", time.UnixMicro(2), now, "unmeasured"),
 	}
 	if got := ledgerGaps(t, pool); !slices.Equal(got, want) {
 		t.Errorf("the gap rows are %q, want %q", got, want)
@@ -971,7 +972,7 @@ func TestAnotherWriterThatTakesTheLaneFirstAfterAnOlderWriterFencesTheFetchRows(
 			if err := rows.Err(); err != nil {
 				t.Fatal(err)
 			}
-			want := []string{fmt.Sprintf("1:7..7 %s unmeasured=true proved=false from=%s", cievents.CIGapFetchLedgerUnverified,
+			want := []string{fmt.Sprintf("1:7..7 fetch_ledger_unverified unmeasured=true proved=false from=%s",
 				time.UnixMicro(1).UTC().Format(time.RFC3339Nano))}
 			if !slices.Equal(got, want) {
 				t.Fatalf("the gap rows are %q, want %q: the %s take must fence the fetch rows the older release left", got, want, writer)
@@ -980,9 +981,8 @@ func TestAnotherWriterThatTakesTheLaneFirstAfterAnOlderWriterFencesTheFetchRows(
 				t.Errorf("the unverified span's gap_to is %s, want the %s take's clock, within %s..%s", cutoff, writer, before, after)
 			}
 			if copies, unknown, reasons := ledgerCounted(recorded); copies != 0 || unknown != 1 ||
-				!slices.Equal(reasons, []string{cievents.CIGapFetchLedgerUnverified}) {
-				t.Errorf("the watch counted %d copies and %d rows of unknown extent, logging %q; want 0, 1 and %q", copies, unknown, reasons,
-					cievents.CIGapFetchLedgerUnverified)
+				!slices.Equal(reasons, []string{"fetch_ledger_unverified"}) {
+				t.Errorf("the watch counted %d copies and %d rows of unknown extent, logging %q; want 0, 1 and fetch_ledger_unverified", copies, unknown, reasons)
 			}
 			if fetched := ledgerFetchRows(t, pool); fetched != "" {
 				t.Errorf("the fetch rows after the watch are %q, want none", fetched)
@@ -1160,13 +1160,18 @@ func TestAWatchRolledBackAfterTheJudgeWritesTheRunOnceLater(t *testing.T) {
 	}
 }
 
-func bindLedgerIntake(t *testing.T, r *durableGapRig) (*CIIntake, *duty.Hold) {
-	t.Helper()
+func newLedgerIntake(r *durableGapRig) *CIIntake {
 	lane := dedicatedCILanes[0]
 	intake := newCILane(r.tuning, r.client, r.pool, r.leases, r.registry, lane.stream, lane.durable, lane.positionKey)
 	meters := metrics.New()
 	intake.metrics = registerCIIntakeMetrics(meters, intake.heldCount, intake.replayer.Attempts)
 	intake.windowFailures = ciIntakeWindowFailures(meters)
+	return intake
+}
+
+func bindLedgerIntake(t *testing.T, r *durableGapRig) (*CIIntake, *duty.Hold) {
+	t.Helper()
+	intake := newLedgerIntake(r)
 	hold := intake.tryBind(t.Context())
 	if hold == nil {
 		t.Fatalf("bind the copy intake:\n%s", r.logs.String())
@@ -1236,23 +1241,59 @@ func TestACopyProvedLostAtHandoverCannotBeAppliedByTheOldHolder(t *testing.T) {
 	lost := r.copy(lostID)
 	raw := pullLedgerCopy(t, old, lost)
 	ledgerFetch(t, r.pool, raw.StreamEpoch, int64(lost), "durable-gap-91271", raw.PublishedAt)
-	if err := oldHold.Lapse(ctx); err != nil {
-		t.Fatal(err)
+	next := newLedgerIntake(r)
+	var nextHold *duty.Hold
+	handover := func() error {
+		handoverCtx, cancel := context.WithTimeout(ctx, intakeHoldRenew)
+		defer cancel()
+		if err := oldHold.Lapse(handoverCtx); err != nil {
+			t.Fatalf("lapse the old hold while its apply is at beforeCommit: %v", err)
+		}
+		var err error
+		nextHold, err = duty.TryHold(handoverCtx, r.leases, intakeHoldName(next.positionKey), next.holder, duty.HoldOptions{
+			TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Logger: r.tuning.log,
+		})
+		if err != nil || nextHold == nil {
+			t.Fatalf("take the duty while the old apply holds the lane lock: hold=%t, error %v", nextHold != nil, err)
+		}
+		t.Cleanup(func() { next.releaseNow(nextHold) })
+		r.requireHeldBy(next)
+		return nil
+	}
+	priorHook := old.tuning.beforeCommit.Swap(&handover)
+	_, applyErr := old.commit(ctx, raw.StreamEpoch, []cievents.Raw{raw}, false, lost, raw.PublishedAt)
+	old.tuning.beforeCommit.Store(priorHook)
+	if nextHold == nil {
+		t.Fatalf("the old apply returned %v before the successor took the duty at beforeCommit", applyErr)
+	}
+	if !errors.Is(applyErr, errCIHoldLost) {
+		t.Errorf("the old apply returned %v after the duty changed hands, want %v", applyErr, errCIHoldLost)
+	}
+	if applied, proved := ledgerCopyVerdict(t, r, raw.StreamEpoch, lost, lostID); applied || proved {
+		t.Errorf("after the in-flight apply rolled back, copy %d is applied=%t proved lost=%t, want false and false", lost, applied, proved)
+	}
+	if got, want := ledgerFetchRows(t, r.pool), fmt.Sprintf("%d:%d", raw.StreamEpoch, lost); got != want {
+		t.Errorf("after the in-flight apply rolled back, the fetch rows are %q, want %q", got, want)
 	}
 	r.expire(lost)
 	r.awaitFloor(lost)
 
-	next, nextHold := bindLedgerIntake(t, r)
+	if err := next.watch(ctx, next.seen); err != nil {
+		t.Fatalf("watch as the successor: %v\n%s", err, r.logs.String())
+	}
+	if epoch := next.epoch.Load(); epoch != raw.StreamEpoch {
+		t.Fatalf("the successor's watch saw epoch %d, want the old holder's epoch %d", epoch, raw.StreamEpoch)
+	}
 	r.requireHeldBy(next)
 	if applied, proved := ledgerCopyVerdict(t, r, raw.StreamEpoch, lost, lostID); applied || !proved {
 		t.Fatalf("the successor's watch sees copy %d applied=%t proved lost=%t, want false and true", lost, applied, proved)
 	}
 	// The old worker still has the pulled copy. Give its transaction a live context so the
 	// database fence, rather than process cancellation, has to refuse the apply.
-	_, applyErr := old.commit(ctx, raw.StreamEpoch, []cievents.Raw{raw}, false, lost, raw.PublishedAt)
-	if applied, proved := ledgerCopyVerdict(t, r, raw.StreamEpoch, lost, lostID); applyErr == nil || applied || !proved {
-		t.Errorf("the old holder's apply returned %v, copy %d applied=%t proved lost=%t, want an error, false and true",
-			applyErr, lost, applied, proved)
+	_, applyErr = old.commit(ctx, raw.StreamEpoch, []cievents.Raw{raw}, false, lost, raw.PublishedAt)
+	if applied, proved := ledgerCopyVerdict(t, r, raw.StreamEpoch, lost, lostID); !errors.Is(applyErr, errCIHoldLost) || applied || !proved {
+		t.Errorf("the old holder's apply returned %v, copy %d applied=%t proved lost=%t, want %v, false and true",
+			applyErr, lost, applied, proved, errCIHoldLost)
 	}
 
 	live := r.copy(liveID)
@@ -1262,6 +1303,9 @@ func TestACopyProvedLostAtHandoverCannotBeAppliedByTheOldHolder(t *testing.T) {
 	r.awaitFloor(live)
 	if applied, proved := ledgerCopyVerdict(t, r, raw.StreamEpoch, live, liveID); !applied || proved {
 		t.Errorf("the live holder's copy %d is applied=%t proved lost=%t, want true and false", live, applied, proved)
+	}
+	if rows := ledgerFetchRows(t, r.pool); rows != "" {
+		t.Errorf("after the live holder committed, the fetch rows are %q, want none", rows)
 	}
 }
 
@@ -1365,16 +1409,97 @@ func TestAChangedOrMissingPostFetchEpochRecordsUnverifiedCopyEvidence(t *testing
 			if !fetched {
 				t.Fatalf("the first stream did not deliver the copy before deletion:\n%s", r.logs.String())
 			}
-			var unverified bool
-			if err := r.pool.QueryRow(t.Context(), `select exists (select from ci_event_gaps where stream_epoch = $1
-				and first_seq = $2 and last_seq = $2 and reason = $3 and unmeasured and not durable_proved)`,
-				epoch, int64(seq), cievents.CIGapFetchLedgerUnverified).Scan(&unverified); err != nil {
-				t.Fatal(err)
-			}
-			if rows := ledgerFetchRows(t, r.pool); rows != "" || !unverified {
-				t.Errorf("the unbound fetch has exact ledger rows %q and unverified evidence=%t, want none and true", rows, unverified)
-			}
+			requireUnverifiedLedgerFetch(t, r.pool, epoch, seq)
 		})
+	}
+}
+
+func requireUnverifiedLedgerFetch(t *testing.T, pool *store.Pool, epoch int64, seq uint64) {
+	t.Helper()
+	var unverified bool
+	if err := pool.QueryRow(t.Context(), `select exists (select from ci_event_gaps where stream_epoch = $1
+		and first_seq = $2 and last_seq = $2 and reason = 'fetch_ledger_unverified' and unmeasured and not durable_proved)`,
+		epoch, int64(seq)).Scan(&unverified); err != nil {
+		t.Fatal(err)
+	}
+	if rows := ledgerFetchRows(t, pool); rows != "" || !unverified {
+		t.Errorf("the unbound fetch has exact ledger rows %q and unverified evidence=%t, want none and true", rows, unverified)
+	}
+}
+
+func TestAnUnavailablePostFetchEpochHandsBackTheCopy(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	user := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	}}
+	broker := testnats.StartGranted(t, user)
+	rig := newCIRigOn(t, broker.AdminURL, cievents.Default(), ciRigOptions{noDurable: true})
+	makeDedicatedTestStream(t, rig.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
+	durable := envoybustest.DispatchCIDurable
+	original, err := rig.js.AddConsumer(cievidence.CopiesStream, &natsgo.ConsumerConfig{
+		Durable: durable, FilterSubject: cievidence.CopiesSubjects, AckPolicy: natsgo.AckExplicitPolicy, AckWait: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := envoybustest.Connect([]string{broker.URL()}, envoybustest.WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	r := &durableGapRig{ciRig: rig, client: client, leases: storetest.RawLeases(t, rig.pool)}
+	intake, hold := bindLedgerIntake(t, r)
+	epoch, conn, watches := intake.epoch.Load(), client.ConnectedConn(), r.watches.Load()
+	const id = 91278
+	seq := r.copy(id)
+	ctx := testwait.Context(t)
+	fetched := false
+	afterFetch := func(fetchCtx context.Context, n int, err error) {
+		if n == 0 && err == nil {
+			return
+		}
+		if n != 1 || err != nil || fetchCtx.Err() != nil {
+			t.Fatalf("fetch before revoking the epoch read: got %d deliveries, error %v, context %v", n, err, fetchCtx.Err())
+		}
+		fetched = true
+		user.Grant.Publish.Deny = []string{"$JS.API.STREAM.INFO." + intake.stream}
+		broker.Regrant(t, user)
+		if got, err := intake.readCopyFetchEpoch(fetchCtx); got != 0 || !errors.Is(err, envoybustest.ErrPublishDenied) || fetchCtx.Err() != nil {
+			t.Fatalf("the revoked epoch read returned %d, error %v, context %v, want no epoch and a publish refusal", got, err, fetchCtx.Err())
+		}
+	}
+	intake.tuning.afterFetch.Store(&afterFetch)
+	defer intake.tuning.afterFetch.Store(nil)
+	intake.deliver(ctx, hold)
+	if !fetched || ctx.Err() != nil {
+		t.Fatalf("the intake fetched=%t with context %v, want a fetch with a live context\n%s", fetched, ctx.Err(), r.logs.String())
+	}
+	if conn == nil || client.ConnectedConn() != conn || !conn.IsConnected() {
+		t.Fatal("the intake lost its original broker connection")
+	}
+	stream, err := r.js.StreamInfo(intake.stream)
+	if err != nil || stream.Created.UnixMicro() != epoch {
+		t.Fatalf("read the original stream at epoch %d: got %+v, error %v", epoch, stream, err)
+	}
+	consumer, err := r.js.ConsumerInfo(intake.stream, durable)
+	if err != nil || !consumer.Created.Equal(original.Created) {
+		t.Fatalf("read the original durable created at %s: got %+v, error %v", original.Created, consumer, err)
+	}
+	redelivered, err := client.FetchCIFrom(ctx, intake.stream, durable, 1, 2*time.Second)
+	if err != nil || len(redelivered) != 1 || redelivered[0].StreamSeq != seq || redelivered[0].NumDelivered != 2 {
+		t.Fatalf("the original durable returned %+v, error %v, want delivery 2 of copy %d\n%s", redelivered, err, seq, r.logs.String())
+	}
+	requireUnverifiedLedgerFetch(t, r.pool, epoch, seq)
+	if applied, proved := ledgerCopyVerdict(t, r, epoch, seq, id); applied || proved {
+		t.Errorf("after the unavailable epoch read, copy %d is applied=%t proved lost=%t, want false and false", seq, applied, proved)
+	}
+	if gaps, work := laneWriterRows(t, ctx, r.pool); gaps != 1 || work != 0 {
+		t.Errorf("after the unavailable epoch read, there are %d gap rows and %d repair rows, want 1 and 0", gaps, work)
+	}
+	if got := r.watches.Load(); got != watches {
+		t.Errorf("the intake watched the lane %d times after binding, want zero watches after the unavailable epoch read", got-watches)
 	}
 }
 

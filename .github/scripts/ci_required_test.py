@@ -46,6 +46,11 @@ case "$*" in
                 fi
                 ;;
         esac
+        case "$*" in
+            *'kind("^workspace_gazelle_test rule$", //:*)'*'attr(size, "^small$"'*)
+                if [ -f gazelle ]; then printf '\n%s\n' "$(cat gazelle)"; fi
+                ;;
+        esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
     *) exit 2 ;;
@@ -159,6 +164,21 @@ sh_test rule //pkg/nested:unit
         self.assertIn('--package_path=%workspace%', query)
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
+
+    def test_package_build_file_selects_gazelle(self):
+        gazelle_labels = ['//:gazelle_test', '//:renamed_gazelle_check']
+        self.write('gazelle', '\n'.join(json.dumps({
+            'type': 'RULE',
+            'rule': {'name': label, 'ruleClass': 'workspace_gazelle_test'},
+        }) for label in gazelle_labels))
+        self.base = self.commit()
+        self.write('pkg/BUILD.bazel', '# changed\n')
+        head = self.commit()
+        rows = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(rows)
+        self.assertEqual(gazelle_labels, self.select(head, rows).stdout.splitlines())
+        self.assertEqual([], self.select(head, rows, mode=('larger',)).stdout.splitlines())
+        self.assertNotIn('workspace_gazelle_test', (self.root / 'query').read_text())
 
     def test_fence_inputs_select_only_the_model_from_its_package(self):
         root = 'packages/envoy/internal/dispatch'
@@ -797,13 +817,33 @@ sh_test rule //pkg/new:moved
             self.assertIn('$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}', step['run'])
         self.assertIn("github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required')",
                       job['env']['LEGION_PACKAGE_TESTS'])
-        inventory, = [step for step in job['steps'] if step.get('name', '').startswith('Check test inventory')]
+
+    def test_one_required_job_of_a_pull_request_checks_the_test_inventory(self):
+        self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        jobs = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']
+        self.assertNotIn('LEGION_PACKAGE_PART', jobs['ci']['env'])
+        self.assertEqual('${{ matrix.part }}', jobs['package-part']['env']['LEGION_PACKAGE_PART'])
+        inventory, = [step for step in jobs['ci']['steps'] if step.get('id') == 'inventory']
         self.assertNotIn('if', inventory)
-        for mode in ('required', 'larger'):
+        parts = '["web","other"]'
+        for mode, planned, part, checks in [('required', '', None, True), ('required', parts, 'web', True),
+                                            ('required', parts, None, False), ('required', parts, 'other', False),
+                                            ('larger', '', None, False), ('larger', parts, 'web', False)]:
+            env = dict(self.env, GITHUB_WORKSPACE=str(self.root), LEGION_PACKAGE_TESTS=mode, LEGION_PACKAGE_PARTS=planned)
+            for name in ('LEGION_BASE_SHA', 'LEGION_PACKAGE_PART'):
+                env.pop(name, None)
+            if part is not None:
+                env['LEGION_PACKAGE_PART'] = part
             result = subprocess.run(['bash', '-c', inventory['run']], cwd=self.root, text=True, capture_output=True,
-                                    env=dict(self.env, LEGION_PACKAGE_TESTS=mode))
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertIn('Main cache checks the test inventory on pushes to main.', result.stdout)
+                                    env=env)
+            with self.subTest(mode=mode, parts=planned, part=part):
+                if checks:
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn('Missing CI comparison base', result.stderr)
+                    self.assertNotIn('checks the test inventory', result.stdout)
+                else:
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertIn('The first required job checks the test inventory.', result.stdout)
 
     def test_migration_only_change_requires_both_migration_checks(self):
         self.check_migration_selection(change_envoy=False)
