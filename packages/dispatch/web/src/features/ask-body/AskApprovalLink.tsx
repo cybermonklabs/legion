@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { artifactQueryOptions } from "../../api/queries";
 import type { Ask, AskApprovalDocument } from "../../api/types";
+import { pageMutedText } from "../../theme/shell-classes";
 import { approvalDocuments } from "../doc/form-refusals";
 import { documentItemPath } from "../refs/routes";
 import { useNearScreen } from "../shell/useQueriesOnScreen";
@@ -19,11 +20,13 @@ interface DocumentPlace {
 function DocumentLink({
   ask,
   document,
+  failed = false,
   marks,
   place,
 }: {
   ask: Ask;
   document: Pick<AskApprovalDocument, "name" | "version">;
+  failed?: boolean;
   marks: TextMarks | undefined;
   place: DocumentPlace | undefined;
 }): ReactNode {
@@ -34,7 +37,13 @@ function DocumentLink({
       {authored(marks, document.version)}
     </>
   );
-  if (place === undefined) return <span {...marks?.pageChrome}>{words}</span>;
+  if (place === undefined) {
+    return (
+      <span className={failed ? pageMutedText : undefined} {...marks?.pageChrome}>
+        {words}
+      </span>
+    );
+  }
   const route = documentItemPath(
     {
       issue_key: ask.issue_key,
@@ -63,10 +72,16 @@ function CoveredDocumentLink({
   marks: TextMarks | undefined;
 }): ReactNode {
   const [near, nearRef] = useNearScreen();
-  const place = useQuery({ ...artifactQueryOptions(document.artifact_id), enabled: near }).data;
+  const read = useQuery({ ...artifactQueryOptions(document.artifact_id), enabled: near });
   return (
     <span ref={nearRef}>
-      <DocumentLink ask={ask} document={document} marks={marks} place={place} />
+      <DocumentLink
+        ask={ask}
+        document={document}
+        failed={read.isLoadingError}
+        marks={marks}
+        place={read.data}
+      />
     </span>
   );
 }

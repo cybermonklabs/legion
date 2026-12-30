@@ -75,13 +75,14 @@ function DoneAskCard({
   }
   if (thread.isLoadingError) {
     const [newest] = answered.entries;
+    const kindKnown = answered.thread !== undefined || newest.ask_kind === "approval";
     return (
       <div className={pane === null ? undefined : PANE_FILL} data-answer-card={answered.id}>
         <PaneCard>
           <ThreadHead
             dismissThread={answered.thread}
             issueStatus={issue.data?.status}
-            kind={rowType({ answered, kind: "answered" })}
+            kind={kindKnown ? rowType({ answered, kind: "answered" }) : undefined}
             mark={mark}
             openPage={newest.ref}
             owner={newest.owner}

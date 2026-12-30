@@ -18,7 +18,7 @@ import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { pagePaneBg } from "../../theme/classes";
-import { textMutedOnSurface } from "../../theme/shell-classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
@@ -112,7 +112,6 @@ function ApprovalFoot({
     <ApprovalRequestReview
       artifact={artifact}
       ask={ask}
-      cardShowsFormRefusal
       documents={documents}
       held={held}
       note={note}
@@ -274,7 +273,7 @@ function MarkingLine({
   return (
     <p
       // biome-ignore lint/plugin/literal-style: the change line stands at z-[5], over the document's own positioned blocks and under the head's first line (z-10), whose menus must open over it
-      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface} ${onNextChange === undefined ? "" : `sticky top-[var(--pane-head-line,0px)] z-[5] py-1 ${pagePaneBg}`}`}
+      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${pageMutedText} ${onNextChange === undefined ? "" : `sticky top-[var(--pane-head-line,0px)] z-[5] py-1 ${pagePaneBg}`}`}
       data-approval-marking=""
       data-pane-stuck-line={onNextChange === undefined ? undefined : ""}
     >

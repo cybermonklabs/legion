@@ -12,6 +12,7 @@ import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
+  artifactReviewsQuery,
   inboxQuery,
   inboxThreadsKey,
   myAsksKey,
@@ -1202,6 +1203,9 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) targets.push(inboxRowOfAsk(askId), ASK_COUNTS);
   }
+  if (event.type === "artifact.approved" || event.type === "artifact.changes_requested") {
+    targets.push({ queryKey: artifactReviewsQuery(id).queryKey });
+  }
   if (movesDocumentInboxRows(event)) {
     targets.push(...INBOX_AND_ASK_COUNTS);
   }
@@ -1496,7 +1500,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
-      { queryKey: ["artifact-reviews", event.payload.artifact_id] },
+      { queryKey: artifactReviewsQuery(event.payload.artifact_id).queryKey },
       { queryKey: ["asks", key] },
       inboxRowsOf(key),
       ASK_COUNTS

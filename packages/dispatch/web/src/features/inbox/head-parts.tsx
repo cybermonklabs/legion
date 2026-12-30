@@ -120,7 +120,7 @@ export interface HeadPlaces {
   readonly actions: HeadActions;
   readonly flow: "line" | "wrap";
   readonly issue?: HeadIssue;
-  readonly kind: {
+  readonly kind?: {
     readonly compact: boolean;
     readonly compactInTightHead: boolean;
     readonly kind: InboxThreadType;
@@ -147,12 +147,16 @@ const KIND_WORDS: Record<InboxThreadType, string> = {
   question: "Question",
 };
 
-function KindLabel({ compact, compactInTightHead, kind }: HeadPlaces["kind"]): ReactNode {
+function KindLabel({
+  compact,
+  compactInTightHead,
+  kind,
+}: NonNullable<HeadPlaces["kind"]>): ReactNode {
   const page = usePageWords();
   const tooltips = useTooltips();
   return (
     <span
-      className={`inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap text-xs font-normal pointer-coarse:h-9 ${pageMutedText}`}
+      className={`inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap @max-[26rem]/askhead:gap-1 text-xs font-normal pointer-coarse:h-9 ${pageMutedText}`}
       data-ask-kind={kind}
       title={compact && tooltips ? KIND_WORDS[kind] : undefined}
       {...page?.pageChrome}
@@ -287,7 +291,8 @@ function SnoozeRoom({ until }: { until: string | null }): ReactNode {
         ))}
       </span>
       <span className="absolute inset-0 flex items-center">
-        <span className="text-balance" data-ask-snoozed="">
+        <span className="text-balance" data-ask-snoozed="" role="status">
+          {until === null ? null : <span className="sr-only">Snoozed: </span>}
           {until === null ? null : isIndefinite(until) ? (
             "Until you clear it"
           ) : (
@@ -408,7 +413,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       className={
         wrap
           ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${below}`
-          : `flex min-w-0 items-center gap-2 pointer-coarse:gap-3 ${below}`
+          : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 ${below}`
       }
       data-ask-head-controls=""
       ref={controlsRef}
@@ -431,7 +436,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       {urgency.word === undefined ? null : <UrgencyHeadWord urgency={urgency.word} />}
       {status === undefined && !muted ? null : (
         <span
-          className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold"
+          className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-[26rem]/askhead:gap-1"
           data-ask-head-status=""
         >
           {status?.issue === undefined ? null : <StatusGlyph status={status.issue} />}
@@ -460,7 +465,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         className={
           wrap
             ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1`
-            : "ml-auto flex shrink-0 items-center gap-2"
+            : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1"
         }
       >
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
@@ -487,6 +492,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
 
 export function HeadKindPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const { head } = drawn;
+  if (head.kind === undefined) return null;
   return (
     <span
       className={

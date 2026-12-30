@@ -393,8 +393,8 @@ const IN_13_HOURS = new Date(Date.now() + 13 * 3_600_000 + 60_000).toISOString()
 
 for (const { name, until, words } of [
   { name: "not snoozed", until: null, words: "" },
-  { name: "snoozed until a time", until: IN_13_HOURS, words: "Back in 13 hours" },
-  { name: "snoozed until cleared", until: SNOOZE_INDEFINITE, words: "Until you clear it" },
+  { name: "snoozed until a time", until: IN_13_HOURS, words: "Snoozed: Back in 13 hours" },
+  { name: "snoozed until cleared", until: SNOOZE_INDEFINITE, words: "Snoozed: Until you clear it" },
 ] as const) {
   test(`below 768 px an open card ${name} holds the snooze words in the head's one snooze room, and its body holds no snooze line`, () => {
     const client = signedInHolding([inboxQuery().queryKey, []]);
@@ -410,6 +410,7 @@ for (const { name, until, words } of [
         "Until you59 minutes"
       );
       expect(room.querySelector("[data-ask-snoozed]")?.textContent).toBe(words);
+      expect(room.querySelector("[data-ask-snoozed]")).toHaveAttribute("role", "status");
       expect(view.container.querySelector("[data-ask-body] [data-ask-snoozed]")).toBeNull();
       expect(view.container.querySelector("[data-ask-snooze-room]")).toBeNull();
     } finally {

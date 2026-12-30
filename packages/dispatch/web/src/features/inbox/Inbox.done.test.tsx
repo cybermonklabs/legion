@@ -1168,6 +1168,9 @@ for (const [surface, pane] of DONE_SURFACES) {
         );
         expect(before(head, alert)).toBe(true);
         expect(before(alert, record)).toBe(true);
+        const kind = head.querySelector("[data-ask-kind]");
+        if (dismissed) expect(kind).toHaveTextContent("Question");
+        else expect(kind).toBeNull();
         const dismiss = head.querySelector('[data-inbox-dismiss="reply:ask-1"]');
         if (dismissed) expect(dismiss?.getAttribute("aria-label")).toMatch(/^Move to Inbox/);
         else expect(dismiss).toBeNull();

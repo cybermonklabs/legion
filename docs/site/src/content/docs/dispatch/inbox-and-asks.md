@@ -654,8 +654,9 @@ In the right column the Inbox opens the request as a card holding the document's
 The card lists each document in the request and its version. It shows **Approved** or **Awaiting approval** once it
 knows the document's state. With two or more documents, a tab for each picks the one shown, and the
 card opens on the first that awaits approval. **Version N** picks another version of the document
-shown; if Dispatch cannot read a document or a version, the card says which it could not open,
-with **Retry**, and keeps the document it showed. One press of **Approve** answers the whole request
+shown; if Dispatch cannot read a document or a version you open, the card says which it could not
+open, with **Retry**, and keeps the document it showed. A later refresh that fails changes nothing on
+the card. One press of **Approve** answers the whole request
 at the revision shown. It approves each document at its listed version. **Request changes**, beside
 **Approve** in the card's foot, answers the whole request too: it turns the box into **Reason
 (required)**, with **Cancel** and **Send request for changes**. Otherwise the box reads **Note
