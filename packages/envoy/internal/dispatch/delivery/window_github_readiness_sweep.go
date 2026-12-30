@@ -59,7 +59,7 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 			return
 		case <-timer.C():
 		}
-		wait = min(2*wait, windowReadinessStartRetryMax)
+		wait = 2 * wait
 	}
 }
 
