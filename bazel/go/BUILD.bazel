@@ -142,6 +142,11 @@ exports_files(
 )
 
 exports_files(
+    ["all_files.bzl"],
+    visibility = ["//:__pkg__"],
+)
+
+exports_files(
     ["module-proxy.sh"],
     visibility = [
         "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
@@ -154,6 +159,7 @@ harness_test(
     size = "small",
     src = "module-proxy.test.sh",
     data = [
+        "check-go-work-sum.sh",
         "module-proxy.sh",
         "//bazel/tools:go-module-pinned.sh",
     ],
@@ -271,24 +277,21 @@ genrule(
     visibility = ["@go_module_proxy_graph//:__pkg__"],
 )
 
-tool_harness_test(
+harness_test(
     name = "check_go_work_sum",
     size = "small",
     src = "check-go-work-sum.sh",
     args = [
-        "$(rootpath :workspace_import_skeleton)",
+        "$(rootpath @go_module_proxy_graph//:proxy)",
         "$(rootpath :worker_workspace_drops)",
     ] + TIDY_MODULES_OUTSIDE_WORK,
     data = [
         ":worker_workspace_drops",
-        ":workspace_import_skeleton",
-    ] + ["//%s:module_files" % module for module in TIDY_MODULES_OUTSIDE_WORK],
+        "//:go_work",
+        "@go_module_proxy_graph//:proxy",
+    ],
     env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
     tags = ["block-network"],
-    tools = [
-        "go_module_graph",
-        "jq",
-    ],
 )
 
 tree_files(

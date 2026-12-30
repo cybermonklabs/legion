@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -176,6 +179,255 @@ func TestShutdownSettlesTheDocumentAColdWriteLeftOwing(t *testing.T) {
 	}
 	if owed, err := settlementPending(context.Background(), database.Pool, artifactID); err != nil || owed {
 		t.Fatalf("the document still owes its settlement (%v) after the shutdown that ran it", err)
+	}
+}
+
+func TestShutdownGivesUpOwnershipBeforeAnotherProcessTakesIt(t *testing.T) {
+	t.Parallel()
+	for _, leaveOwed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(leaveOwed), func(t *testing.T) {
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "before")
+			service := newShutdownTestServiceWithDeps(t, Deps{Store: database, ShutdownLeavesOwedSettlements: leaveOwed})
+			seedServiceText(t, service, artifactID, "before")
+			settleCurrentGeneration(t, service, artifactID)
+			takeQueryOwner(t, service, artifactID)
+			ctx := testwait.Context(t)
+			before, err := roomowner.Read(ctx, database.Pool, artifactID)
+			if err != nil || before.Owner != service.processID {
+				t.Fatalf("ownership before shutdown = %+v (%v), want this process", before, err)
+			}
+			if err := service.Shutdown(ctx); err != nil {
+				t.Fatalf("shutdown while still owning the document: %v", err)
+			}
+			after, err := roomowner.Read(ctx, database.Pool, artifactID)
+			if err != nil || after.Owner != "" || after.Fence != before.Fence {
+				t.Fatalf("ownership after shutdown = %+v (%v), want no owner at fence %d", after, err, before.Fence)
+			}
+		})
+	}
+}
+
+func lockedOwnedDocument(t *testing.T) (*Service, *logtest.Recorder, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	logs := &logtest.Recorder{}
+	service := newShutdownTestServiceOn(t, database, nil, nil, slog.New(logs))
+	takeQueryOwner(t, service, artifactID)
+	tx, err := database.Pool.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(testwait.Context(t), `update doc_room_state set head = head + 1 where artifact_id = $1`, artifactID); err != nil {
+		t.Fatal(err)
+	}
+	return service, logs, artifactID
+}
+
+func requireReleaseReported(t *testing.T, logs *logtest.Recorder, artifactID string, want error) {
+	t.Helper()
+	reported := false
+	for _, record := range logs.Records() {
+		record.Attrs(func(attr slog.Attr) bool {
+			cause, ok := attr.Value.Any().(error)
+			reported = reported || ok && errors.Is(cause, want) && strings.Contains(cause.Error(), artifactID)
+			return true
+		})
+	}
+	if !reported {
+		t.Fatalf("shutdown did not report the document whose ownership release ended with %v", want)
+	}
+}
+
+func TestShutdownReportsOwnershipLeftWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+	service, logs, artifactID := lockedOwnedDocument(t)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	cancel()
+	if err := service.Shutdown(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("shutdown with an ended context = %v, want context.Canceled", err)
+	}
+	requireReleaseReported(t, logs, artifactID, context.Canceled)
+	if !service.roomOwners.Owns(artifactID) {
+		t.Fatal("shutdown forgot the document it could not release")
+	}
+}
+
+type endingContext struct {
+	context.Context
+	end time.Time
+}
+
+func (c endingContext) Deadline() (time.Time, bool) { return c.end, true }
+
+func TestShutdownKeepsTimeForItsBusFlushWhileADocumentStaysLocked(t *testing.T) {
+	t.Parallel()
+	service, logs, artifactID := lockedOwnedDocument(t)
+	ctx := endingContext{Context: testwait.Context(t), end: time.Now().Add(shutdownFlushReserve)}
+	if err := service.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown with only its flush's time left = %v, want context.DeadlineExceeded", err)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("the release of a locked document ran until the caller's context ended (%v), which leaves the bus flush no time", err)
+	}
+	requireReleaseReported(t, logs, artifactID, context.DeadlineExceeded)
+}
+
+func TestShutdownGivesUpOwnershipAfterASettlementUsesUpItsTime(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	settling := createIssueDocument(t, database, 1, "before")
+	owned := createIssueDocument(t, database, 2, "owned")
+	fake := clocktest.New(time.Now())
+	service := newShutdownTestServiceOn(t, database, nil, fake, nil)
+	seedServiceText(t, service, settling, "before")
+	settleCurrentGeneration(t, service, settling)
+	takeQueryOwner(t, service, owned)
+	editLiveTree(t, service, settling, replaceRun("before", "after"))
+	waitForSettlementOwed(t, service, settling)
+	waitForLandedAppends(t, service, settling)
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	enter := sync.OnceFunc(func() { close(entered) })
+	testcleanup.Add(t, sync.OnceFunc(func() { close(release) }))
+	service.afterSettleReconcile = func(room string) {
+		if room == settling {
+			enter()
+			<-release
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Hour)
+	testcleanup.Add(t, cancel)
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- service.Shutdown(ctx) }()
+	testwait.Receive(t, "the settlement to reach its hold", entered)
+	fake.AwaitArmedAt(t, "Shutdown's drain budget", fake.Now().Add(ShutdownDrainBudget))
+	fake.Advance(time.Hour)
+	if err := testwait.Receive(t, "Shutdown to leave the held settlement in time to give up its documents", shutdown); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown past a settlement that never ends = %v, want context.DeadlineExceeded", err)
+	}
+	standing, err := roomowner.Read(testwait.Context(t), database.Pool, owned)
+	if err != nil || standing.Owner != "" {
+		t.Fatalf("ownership of the unlocked document after shutdown = %+v (%v), want no owner", standing, err)
+	}
+}
+
+func TestShutdownGivesUpOwnershipWhileAnAwarenessSendIsHeld(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	service := newShutdownTestService(t, database, nil)
+	takeQueryOwner(t, service, artifactID)
+	entered, release := make(chan struct{}), make(chan struct{})
+	enter := sync.OnceFunc(func() { close(entered) })
+	testcleanup.Add(t, sync.OnceFunc(func() { close(release) }))
+	service.beforeAwarenessResolve = func(string, map[uint64]awarenessEntry) {
+		enter()
+		<-release
+	}
+	service.awarenessRelay.record(artifactID, nil, awarenessRemovalOf(t, aliceClient, 3))
+	testwait.Receive(t, "the awareness send to reach its hold", entered)
+
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	testcleanup.Add(t, cancel)
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- service.Shutdown(ctx) }()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "Shutdown to give up the unlocked document while the awareness send is held", func() (roomowner.Standing, bool) {
+		standing, err := roomowner.Read(reading, database.Pool, artifactID)
+		if err != nil {
+			t.Fatalf("read who owns the document: %v", err)
+		}
+		return standing, standing.Owner == ""
+	})
+	cancel()
+	if err := testwait.Receive(t, "Shutdown to return while the awareness send is still held", shutdown); err != nil {
+		t.Fatalf("shutdown with an awareness send held: %v", err)
+	}
+}
+
+func TestARebuildThatOutlivesShutdownTakesNoDocument(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	service := newShutdownTestService(t, database, nil)
+	seedServiceText(t, service, artifactID, "before")
+	settleCurrentGeneration(t, service, artifactID)
+	ctx := testwait.Context(t)
+	if err := service.roomOwners.Release(ctx, database.Pool, artifactID); err != nil {
+		t.Fatalf("give up the document before the rebuild judges it: %v", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the rebuild: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	before, err := roomowner.Read(ctx, tx, artifactID)
+	if err != nil || before.Owner != "" {
+		t.Fatalf("ownership before the rebuild judges it = %+v (%v), want no owner", before, err)
+	}
+	claim := judged(t, service.persistence.pgVersioned(), tx, artifactID)
+
+	if err := service.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown with a rebuild under way: %v", err)
+	}
+	stored, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		t.Fatalf("read the history that the rebuild replaces: %v", err)
+	}
+	if _, err := service.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, rebuiltSeed(t, "after"), claim); !errors.Is(err, ErrDocumentLive) {
+		t.Fatalf("the rebuild after shutdown = %v, want %v", err, ErrDocumentLive)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the refused rebuild: %v", err)
+	}
+	after, err := roomowner.Read(ctx, database.Pool, artifactID)
+	if err != nil || after != before {
+		t.Fatalf("ownership after the refused rebuild = %+v (%v), want it as before, %+v", after, err, before)
+	}
+}
+
+type shutdownHeldBus struct {
+	roombus.Transport
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *shutdownHeldBus) Publish(string, []byte) error {
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	return nil
+}
+
+func TestShutdownBoundsItsBusFlush(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	transport := &shutdownHeldBus{Transport: roombus.None(), entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(transport.release) })
+	defer release()
+	service := newShutdownTestServiceWithDeps(t, Deps{Store: database, Rooms: transport})
+	service.roomBus.PublishSignal(roombus.Signal{Room: "aaaaaaaa-0000-4000-8000-000000000001", Change: roombus.ChangeHead})
+	testwait.Receive(t, "the room bus send to block", transport.entered)
+	finished := make(chan struct{})
+	var shutdownErr error
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer close(finished)
+		shutdownErr = service.Shutdown(ctx)
+	}()
+	defer func() {
+		cancel()
+		release()
+		testwait.Receive(t, "shutdown to finish before cleanup", finished)
+	}()
+	testwait.Receive(t, "shutdown to give up on a frozen room bus after its flush budget", finished)
+	if shutdownErr != nil {
+		t.Errorf("shutdown with a frozen room bus: %v", shutdownErr)
 	}
 }
 
@@ -401,154 +653,163 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 // If this test fails because it is brittle, delete it.
 func TestShutdownLeavesASettlementWhoseCursorLockIsHeldToResume(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	logs := &logtest.Recorder{}
-	service := newShutdownTestServiceOn(t, database, nil, nil, slog.New(logs))
-	seedServiceText(t, service, artifactID, "before")
-	settleCurrentGeneration(t, service, artifactID)
-	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-	waitForSettlementOwed(t, service, artifactID)
-	waitForLandedAppends(t, service, artifactID)
-	ctx := testwait.Context(t)
-	unlock := holdDocumentLock(t, database, artifactID)
+	for _, path := range []string{"default", "shadowed"} {
+		t.Run(path, func(t *testing.T) {
+			database := lockHashStore(t, storetest.Open(t), path == "shadowed")
+			artifactID := createDocument(t, database, "before")
+			logs := &logtest.Recorder{}
+			service := newShutdownTestServiceOn(t, database, nil, nil, slog.New(logs))
+			seedServiceText(t, service, artifactID, "before")
+			settleCurrentGeneration(t, service, artifactID)
+			editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+			waitForSettlementOwed(t, service, artifactID)
+			waitForLandedAppends(t, service, artifactID)
+			ctx := testwait.Context(t)
+			unlock := holdDocumentLock(t, database, artifactID)
 
-	drainToGiveUp(t, service)
-	if err := service.Shutdown(ctx); err != nil {
-		t.Fatalf("shutdown with the document's cursor lock held: %v", err)
-	}
-	unlock()
-	var causes []error
-	for _, record := range logs.Records() {
-		if record.Message != "dispatch: skip shutdown document settlement while cursor lock is held" {
-			continue
-		}
-		var room string
-		var cause error
-		record.Attrs(func(attribute slog.Attr) bool {
-			switch attribute.Key {
-			case "room":
-				room = attribute.Value.String()
-			case "error":
-				cause, _ = attribute.Value.Any().(error)
+			drainToGiveUp(t, service)
+			if err := service.Shutdown(ctx); err != nil {
+				t.Fatalf("shutdown with the document's cursor lock held: %v", err)
 			}
-			return true
+			unlock()
+			var causes []error
+			for _, record := range logs.Records() {
+				if record.Message != "dispatch: skip shutdown document settlement while cursor lock is held" {
+					continue
+				}
+				var room string
+				var cause error
+				record.Attrs(func(attribute slog.Attr) bool {
+					switch attribute.Key {
+					case "room":
+						room = attribute.Value.String()
+					case "error":
+						cause, _ = attribute.Value.Any().(error)
+					}
+					return true
+				})
+				if room == artifactID {
+					causes = append(causes, cause)
+				}
+			}
+			if len(causes) != 1 {
+				t.Fatalf("Shutdown logged %d lines leaving the settlement to the held cursor lock, want one: %v", len(causes), causes)
+			}
+			var refused *pgconn.PgError
+			switch cause := causes[0]; {
+			case errors.As(cause, &refused):
+				t.Errorf("the settlement left at shutdown names SQLSTATE %s (%s), want the held lock: the end of the wait's savepoint was refused in the transaction the wait aborted",
+					refused.Code, refused.Message)
+			case cause == nil || cause.Error() != "document cursor lock remained held during shutdown":
+				t.Errorf("the settlement left at shutdown names %v, want the held lock", cause)
+			}
+			owed, err := settlementPending(ctx, database.Pool, artifactID)
+			if err != nil {
+				t.Fatalf("read whether the document owes a settlement: %v", err)
+			}
+			if !owed {
+				t.Error("the document owes no settlement, want it left to resume")
+			}
 		})
-		if room == artifactID {
-			causes = append(causes, cause)
-		}
-	}
-	if len(causes) != 1 {
-		t.Fatalf("Shutdown logged %d lines leaving the settlement to the held cursor lock, want one: %v", len(causes), causes)
-	}
-	var refused *pgconn.PgError
-	switch cause := causes[0]; {
-	case errors.As(cause, &refused):
-		t.Errorf("the settlement left at shutdown names SQLSTATE %s (%s), want the held lock: the end of the wait's savepoint was refused in the transaction the wait aborted",
-			refused.Code, refused.Message)
-	case cause == nil || cause.Error() != "document cursor lock remained held during shutdown":
-		t.Errorf("the settlement left at shutdown names %v, want the held lock", cause)
-	}
-	owed, err := settlementPending(ctx, database.Pool, artifactID)
-	if err != nil {
-		t.Fatalf("read whether the document owes a settlement: %v", err)
-	}
-	if !owed {
-		t.Error("the document owes no settlement, want it left to resume")
 	}
 }
 
 func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.shutdownRooms.Store(artifactID, struct{}{})
-	ctx := testwait.Context(t)
-	for _, row := range []struct {
-		name         string
-		warmed, held bool
-	}{
-		{"the lock is free", false, false},
-		{"the lock is held, on a connection that never ended a wait", false, true},
-		{"the lock is held, on a connection that ended a wait that took the lock", true, true},
-	} {
-		// Not parallel: the rows share the document's lock.
-		t.Run(row.name, func(t *testing.T) {
-			pooled, err := service.store.Pool.Acquire(ctx)
-			if err != nil {
-				t.Fatalf("acquire the settlement's connection: %v", err)
-			}
-			conn := pooled.Hijack()
-			defer conn.Close(context.Background())
-			if row.warmed {
-				warm, err := conn.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin the warming transaction: %v", err)
-				}
-				if err := service.lockSettlementCursor(ctx, warm, artifactID); err != nil {
-					t.Fatalf("the warming wait for a free lock answered %v, want nil", err)
-				}
-				if err := warm.Rollback(ctx); err != nil {
-					t.Fatalf("roll back the warming transaction: %v", err)
-				}
-			}
-			var prepared bool
-			if err := conn.QueryRow(ctx, `select exists(select 1 from pg_prepared_statements where statement = $1)`,
-				`release savepoint shutdown_settlement_lock`).Scan(&prepared); err != nil {
-				t.Fatalf("read whether the connection holds the release prepared: %v", err)
-			}
-			if prepared != row.warmed {
-				t.Fatalf("the connection holds the release prepared = %v, want %v", prepared, row.warmed)
-			}
-			if row.held {
-				defer holdDocumentLock(t, service.store, artifactID)()
-			}
-			tx, err := conn.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the settlement's transaction: %v", err)
-			}
-			defer func() { _ = tx.Rollback(context.Background()) }()
-			if _, err := tx.Exec(ctx, `set local lock_timeout = '7s'`); err != nil {
-				t.Fatalf("set the transaction's own lock_timeout: %v", err)
-			}
+	for _, path := range []string{"default", "shadowed"} {
+		t.Run(path, func(t *testing.T) {
+			database := lockHashStore(t, storetest.Open(t), path == "shadowed")
+			artifactID := createDocument(t, database, "# First")
+			service := newTestServiceOn(t, database)
+			service.shutdownRooms.Store(artifactID, struct{}{})
+			ctx := testwait.Context(t)
+			for _, row := range []struct {
+				name         string
+				warmed, held bool
+			}{
+				{"the lock is free", false, false},
+				{"the lock is held, on a connection that never ended a wait", false, true},
+				{"the lock is held, on a connection that ended a wait that took the lock", true, true},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					pooled, err := service.store.Pool.Acquire(ctx)
+					if err != nil {
+						t.Fatalf("acquire the settlement's connection: %v", err)
+					}
+					conn := pooled.Hijack()
+					defer conn.Close(context.Background())
+					if row.warmed {
+						warm, err := conn.Begin(ctx)
+						if err != nil {
+							t.Fatalf("begin the warming transaction: %v", err)
+						}
+						if err := service.lockSettlementCursor(ctx, warm, artifactID); err != nil {
+							t.Fatalf("the warming wait for a free lock answered %v, want nil", err)
+						}
+						if err := warm.Rollback(ctx); err != nil {
+							t.Fatalf("roll back the warming transaction: %v", err)
+						}
+					}
+					var prepared bool
+					if err := conn.QueryRow(ctx, `select exists(select 1 from pg_prepared_statements where statement = $1)`,
+						`release savepoint shutdown_settlement_lock`).Scan(&prepared); err != nil {
+						t.Fatalf("read whether the connection holds the release prepared: %v", err)
+					}
+					if prepared != row.warmed {
+						t.Fatalf("the connection holds the release prepared = %v, want %v", prepared, row.warmed)
+					}
+					if row.held {
+						defer holdDocumentLock(t, service.store, artifactID)()
+					}
+					tx, err := conn.Begin(ctx)
+					if err != nil {
+						t.Fatalf("begin the settlement's transaction: %v", err)
+					}
+					defer func() { _ = tx.Rollback(context.Background()) }()
+					if _, err := tx.Exec(ctx, `set local lock_timeout = '7s'`); err != nil {
+						t.Fatalf("set the transaction's own lock_timeout: %v", err)
+					}
 
-			err = service.lockSettlementCursor(ctx, tx, artifactID)
-			var refused *pgconn.PgError
-			switch {
-			case !row.held && err != nil:
-				t.Fatalf("the wait for a free lock answered %v, want nil", err)
-			case row.held && err == nil:
-				t.Fatal("the wait took the lock another connection holds")
-			case row.held && errors.As(err, &refused):
-				t.Errorf("the wait for a held lock failed with SQLSTATE %s (%s), want the held lock's answer", refused.Code, refused.Message)
-			}
-			var after string
-			switch err := tx.QueryRow(ctx, `show lock_timeout`).Scan(&after); {
-			case store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction):
-				refused = store.ReadSQLState(err).PgError()
-				t.Fatalf("the transaction refused its next statement with SQLSTATE %s (%s): the wait's failure still aborts it",
-					refused.Code, refused.Message)
-			case err != nil:
-				t.Fatalf("read lock_timeout after the wait: %v", err)
-			case after != "7s":
-				t.Errorf("lock_timeout = %q after the wait, want the transaction's own 7s", after)
-			}
-			var snapshot string
-			switch err := tx.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&snapshot); {
-			case store.ReadSQLState(err).Is(pgerrcode.ActiveSQLTransaction):
-				refused = store.ReadSQLState(err).PgError()
-				t.Errorf("pg_export_snapshot() after the wait failed with SQLSTATE %s (%s): the transaction is still inside the wait's savepoint",
-					refused.Code, refused.Message)
-			case err != nil:
-				t.Fatalf("pg_export_snapshot() after the wait: %v", err)
-			}
-			if !row.held {
-				var taken bool
-				if err := service.store.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, artifactID).Scan(&taken); err != nil {
-					t.Fatalf("try the document's lock from another connection: %v", err)
-				}
-				if taken {
-					t.Error("another connection took the document's lock after the wait took it: the lock did not move to the transaction")
-				}
+					err = service.lockSettlementCursor(ctx, tx, artifactID)
+					var refused *pgconn.PgError
+					switch {
+					case !row.held && err != nil:
+						t.Fatalf("the wait for a free lock answered %v, want nil", err)
+					case row.held && err == nil:
+						t.Fatal("the wait took the lock another connection holds")
+					case row.held && errors.As(err, &refused):
+						t.Errorf("the wait for a held lock failed with SQLSTATE %s (%s), want the held lock's answer", refused.Code, refused.Message)
+					}
+					var after string
+					switch err := tx.QueryRow(ctx, `show lock_timeout`).Scan(&after); {
+					case store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction):
+						refused = store.ReadSQLState(err).PgError()
+						t.Fatalf("the transaction refused its next statement with SQLSTATE %s (%s): the wait's failure still aborts it",
+							refused.Code, refused.Message)
+					case err != nil:
+						t.Fatalf("read lock_timeout after the wait: %v", err)
+					case after != "7s":
+						t.Errorf("lock_timeout = %q after the wait, want the transaction's own 7s", after)
+					}
+					var snapshot string
+					switch err := tx.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&snapshot); {
+					case store.ReadSQLState(err).Is(pgerrcode.ActiveSQLTransaction):
+						refused = store.ReadSQLState(err).PgError()
+						t.Errorf("pg_export_snapshot() after the wait failed with SQLSTATE %s (%s): the transaction is still inside the wait's savepoint",
+							refused.Code, refused.Message)
+					case err != nil:
+						t.Fatalf("pg_export_snapshot() after the wait: %v", err)
+					}
+					if !row.held {
+						var taken bool
+						if err := service.store.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, artifactID).Scan(&taken); err != nil {
+							t.Fatalf("try the document's lock from another connection: %v", err)
+						}
+						if taken {
+							t.Error("another connection took the document's lock after the wait took it: the lock did not move to the transaction")
+						}
+					}
+				})
 			}
 		})
 	}

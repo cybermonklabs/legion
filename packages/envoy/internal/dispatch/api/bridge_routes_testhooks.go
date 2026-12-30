@@ -15,6 +15,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var ApplyRefusalFormsForTest = applyRefusalForms
+
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
 const AsOfCallerRowForTest = asOfCallerRow
@@ -74,6 +76,8 @@ const HorizonLagSecondsForTest = horizonLagSeconds
 
 const HorizonObserveEveryForTest = horizonObserveEvery
 
+type InboxScopeFiltersForTest = inboxScopeFilters
+
 const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
@@ -91,6 +95,8 @@ var MarkPathIDHiddenForTest = markPathIDHidden
 type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
+
+var MeOfForTest = meOf
 
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
@@ -113,6 +119,8 @@ var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
+
+var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
 
 type PersonNodesV2QueryForTest = personNodesV2Query
 
@@ -164,6 +172,8 @@ type RouteLayerFieldsForTest struct {
 
 type RouteLayerForTest = routeLayer
 
+var RouteRefusalPolicyForTest = routeRefusalPolicy
+
 var ServeAtCutForTest = serveAtCut
 
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
@@ -199,8 +209,6 @@ var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
-
-var ServerReadEventRowsForTest = (*server).ReadEventRows
 
 var ServerReadEventsForTest = (*server).ReadEvents
 
@@ -244,8 +252,14 @@ var UndecidedIDRoutesForTest = undecidedIDRoutes
 
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 
+var WithMountForTest = withMount
+
+var WithinHandlerScopeForTest = withinHandlerScope
+
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
 
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
+
+var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites

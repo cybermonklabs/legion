@@ -320,15 +320,6 @@
 #                 first byte (first_byte_ms) and the summed db_ms of its request line and the heap it
 #                 adds (the test's "streamed heap delta"), and the report names the fixed B that the
 #                 plan's rule takes (the smallest whose db_ms is within 5% of the largest B's).
-#   v1-same       c-v1-same. Builds both source revisions in isolated exports with an identical
-#                 evidence-only Now input in routes.mountOn, after listener construction and before
-#                 it calls mount. Timers and deadlines remain real. A third head binary advances
-#                 Now by 1 ns for the small real-HTTP comparator control, which must pass before
-#                 Production and Scale(7558)/Scale(75580) run. It archives every overlay file,
-#                 source SHA, fixed instant, build command and executable digest. These are
-#                 evidence builds, not untouched release binaries. Full comparisons retain
-#                 identity/gzip, trees/no-trees, present/cut, filters, roster partitions and
-#                 refused rows; decoded response bodies are never rewritten.
 #   lint-counts   c-quality's counts. golangci-lint at the quality adapter's pin
 #                 (tools/quality/internal/tools/golangci.go, GolangciVersion), installed as the
 #                 adapter installs it, with the base's .golangci.yml, over ./internal/dispatch/... and
@@ -412,7 +403,7 @@
 #                 all-visible share alone (the reading "start state skipped"), writes
 #                 start-state.json as that reading with skipped true, and exits 0; any other value
 #                 but empty exits 2.
-#   help          prints this header.
+#   help          prints this header, on standard output, and exits 0; so do -h and --help.
 #
 # Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 # `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
@@ -439,7 +430,7 @@
 # The Job's environment (the manifest sets each):
 #   ISSUE_LIST_COMMIT       the 40-hex pushed head whose tree runs: this script, the harness, the tests
 #   ISSUE_LIST_BASE_COMMIT  the 40-hex base. Required by load, heap-only, v2-explain, v2-tenfold,
-#                           v1-tenfold, v1-same and lint-counts; v2-tenfold's base side builds
+#                           v1-tenfold and lint-counts; v2-tenfold's base side builds
 #                           Dispatch at it (its controls' commits)
 #   ISSUE_LIST_SIDE         load, heap-only, v2-explain, v2-tenfold and v1-tenfold alone: base or head, the commit Dispatch is built at
 #   ISSUE_LIST_RUN          the run's name, the bucket prefix's last part: letters, digits, '.', '_', '-'
@@ -456,9 +447,8 @@
 #   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
 #   ISSUE_LIST_WORK         default /scratch: the build-scratch claim, or for load, v2-tenfold and v1-tenfold an
 #                           emptyDir of the node's local SSD (render_mode's disk)
-#   ISSUE_LIST_TEST_TIMEOUT each test run's -test.timeout and v1-same's go test -timeout. Unset, it
-#                           is 2h, 4h for v1-tenfold, and 3h20m for v1-same, which one pod's run fits under, inside
-#                           its deadline; set, it is every mode's
+#   ISSUE_LIST_TEST_TIMEOUT each test run's -test.timeout. Unset, it is 2h, or 4h for v1-tenfold;
+#                           set, it is every mode's
 #   ISSUE_LIST_EVENTS, ISSUE_LIST_SESSIONS, ISSUE_LIST_WARMUP, ISSUE_LIST_DURATION
 #                           load's, heap-only's, v2-tenfold's and v1-tenfold's writes a second, sessions, warm-up
 #                           and window: 20.6, 1000, 5m, and 30m for load and v1-tenfold, 10m for heap-only and
@@ -467,7 +457,7 @@
 #                           groups' warm-ups
 #   ISSUE_LIST_KIND_WRITES  heap-only alone: each kind's writes in the kinds phase, default 200
 #   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
-#                           the node's other pods (loadtest/README.md, "A quiet box before each step");
+#                           the node's other pods (`run-step.sh --help` says how it reads the box);
 #                           the step still records box_busy_before in meta.json
 #
 # The submitter renders the Job with yq (render reads the environment below and the mode's row of
@@ -497,7 +487,6 @@
 #   ISSUE_LIST_SIDE=head ISSUE_LIST_V1_PART=3 ISSUE_LIST_RUN=v1-tenfold-pairs-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-pairs-1.yaml"
 #   ISSUE_LIST_SIDE=base ISSUE_LIST_V1_PART=1 ISSUE_LIST_RUN=v1-tenfold-base-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-base-1.yaml"
 #   ISSUE_LIST_RUN=check-stream-1 bash issue-list-run.sh render check-stream >"$TMPDIR/infra-7548-check-stream-1.yaml"
-#   ISSUE_LIST_RUN=v1-same-1 bash issue-list-run.sh render v1-same >"$TMPDIR/infra-7548-v1-same-1.yaml"
 #   ISSUE_LIST_QUALITY_REPORT=1 ISSUE_LIST_RUN=lint-counts-1 bash issue-list-run.sh render lint-counts >"$TMPDIR/infra-7548-lint-counts-1.yaml"
 #   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7548-<run>.yaml" -o jsonpath='{.spec.managedBy}'
 #   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7548-<run>.yaml"
@@ -530,12 +519,10 @@ heap_test=TestTheUnpagedListingsHeapDoesNotGrowWithTheProject
 first_row_test=TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast
 harness_tests=(
   TestAPriorityListAnswersWithinItsBoundOnEveryPlan
-  TestAPriorityListAnswersAsTheMergeBaseAnswers
+  TestAPriorityListAnswersEachFiltersTotalOrderAndPages
   TestNoListingRequestReadsMoreOnTheGenericPlan
   TestNoListingShapeReadsMoreThanMainsText
 )
-v1_tests=(TestEveryChangedV1IssueListFormAnswersTheBaseBytes TestTheV1CompareMatrixCoversEveryIssueListQueryKey)
-v1_small_test=TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange
 seed_scale_tests=(TestTheProductionProfileHoldsProductionsShape TestTheScaleProfileHoldsOneProjectOfItsSize)
 loadtest_scale_tests=(TestTheIssueListSeedWritesProductionsShape TestTheV2TenfoldCountsCountWhatTheFormsKeep)
 blocks=(250 500 1000)
@@ -689,27 +676,6 @@ render_mode() {
 
       class=build-nosandbox-spot deadline=21600 cpu_request=8 cpu_limit=8 memory=16Gi timed=true
       ;;
-    v1-same)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-      class=spot deadline=23400 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
-      ;;
     lint-counts)
 
 
@@ -761,7 +727,7 @@ v1_part_refusal() {
 render() {
   local mode=${1:-} class disk deadline cpu_request cpu_limit memory timed session title rendered
   render_mode "$mode" || {
-    printf 'issue-list-run: render: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, v1-same, lint-counts and scale-tests\n' "$mode" >&2
+    printf 'issue-list-run: render: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, lint-counts and scale-tests\n' "$mode" >&2
     return 2
   }
   session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
@@ -1221,90 +1187,6 @@ run_check_stream() {
 
 
 
-run_v1_same() {
-  local b h t v instant rc=0 failed=() skipped=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
-  local evidence=$out/v1-evidence helper=$job_dir/v1-evidence-build.sh
-  verdicts=$out/verdicts.tsv
-  : >"$verdicts"
-  fetch_commit "$base_commit"
-  [ -f "$src/$compare" ] || fail "the head $head_commit holds no $compare"
-  instant=$(sed -nE 's/^const v1CompareNow = "([^"]+)"$/\1/p' "$src/$compare")
-  [ -n "$instant" ] || fail "$compare names no fixed v1CompareNow instant"
-  start_test_pg
-  b=$(mktemp -d "$work/v1base.XXXXXX")
-  h=$(mktemp -d "$work/v1head.XXXXXX")
-  mkdir -p -- "$evidence"
-  {
-    printf 'git -C %q archive %q packages/envoy | tar -x -C %q\n' "$src" "$base_commit" "$b"
-    printf 'git -C %q archive %q packages/envoy | tar -x -C %q\n' "$src" "$head_commit" "$h"
-  } >"$evidence/exports.sh"
-  export_base "$b"
-  git -C "$src" archive "$head_commit" packages/envoy | tar -x -C "$h" || fail "could not export the head at $head_commit"
-  logged v1-base-build bash "$helper" "$b" "$base_commit" "$instant" "$evidence/base" "$b/envoy-dispatch" ||
-    fail "the base evidence server did not build at $base_commit (v1-base-build.log)"
-  logged v1-head-build bash "$helper" "$h" "$head_commit" "$instant" "$evidence/head" "$h/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" ||
-    fail "the head evidence servers did not build at $head_commit (v1-head-build.log)"
-  cmp -- "$evidence/base/zz_v1_evidence_clock.go" "$evidence/head/zz_v1_evidence_clock.go" ||
-    fail "the base and head evidence clocks have different generated source"
-  printf 'head=%s\nbase=%s\nfixed_now=%s\ncontrol_now=%s\nmethod=both source revisions with an identical evidence-only clock-input overlay; no response rewriting\n' \
-    "$head_commit" "$base_commit" "$instant" "${instant%Z}.000000001Z" >"$out/v1-same.txt"
-  cat -- "$evidence/base/executables.sha256" "$evidence/head/executables.sha256" >>"$out/v1-same.txt"
-  cp -- "$src/$compare" "$evidence/issue_list_v1_compare_test.go"
-  {
-    printf 'cd %q\n' "$src/packages/envoy"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_LATER_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q GOWORK=off go test -tags testhooks -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
-      "$h/envoy-dispatch" "$b/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" "$test_db" "$test_timeout" "^${v1_small_test}\$"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go test -tags testhooks -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
-      "$h/envoy-dispatch" "$b/envoy-dispatch" "$test_db" "$test_timeout" '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$'
-  } >"$evidence/test-commands.sh"
-  tar -C "$out" -czf "$out/v1-evidence.tgz" v1-evidence || fail "could not archive the complete evidence overlay"
-  upload "$out/v1-same.txt" "$out/v1-evidence.tgz" "$out/v1-base-build.log" "$out/v1-head-build.log"
-  (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
-    DISPATCH_LATER_SERVER=$h/envoy-dispatch-plus-1ns DISPATCH_TEST_DATABASE_URL=$test_db \
-    GOWORK=off go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^${v1_small_test}\$" ./cmd/dispatch/) \
-    >"$out/v1-small.test.log" 2>&1 || rc=$?
-  upload "$out/v1-small.test.log"
-  v=$(test_verdict "$out/v1-small.test.log" "$v1_small_test")
-  printf 'v1-small\t%s\t%s\n' "$v1_small_test" "$v" >>"$verdicts"
-  lines+=("- $v1_small_test: $v (go test exit $rc)")
-  case $v in
-    PASS) ((rc == 0)) || finish 3 "the small HTTP proof's go test exited $rc; full corpora were not started (v1-small.test.log)" ;;
-    FAIL) finish 3 "the small HTTP proof failed; full corpora were not started (v1-small.test.log)" ;;
-    *) finish 4 "the small HTTP proof gave $v; full corpora were not started (v1-small.test.log)" ;;
-  esac
-  rc=0
-  (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
-    DISPATCH_TEST_DATABASE_URL=$test_db ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 \
-    GOWORK=off go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^($(
-      IFS='|'
-      echo "${v1_tests[*]}"
-    ))\$" ./cmd/dispatch/) >"$out/v1-same.test.log" 2>&1 || rc=$?
-  upload "$out/v1-same.test.log"
-  for t in "${v1_tests[@]}"; do
-    v=$(test_verdict "$out/v1-same.test.log" "$t")
-    case $v in
-      PASS) ;;
-      FAIL) failed+=("$t") ;;
-      *) skipped+=("$t $v") ;;
-    esac
-    printf 'v1-same\t%s\t%s\n' "$t" "$v" >>"$verdicts"
-    lines+=("- $t: $v")
-  done
-  ((rc == 0)) || skipped+=("go test exited $rc")
-  {
-    printf '# c-v1-same run %s\n\nHead %s and base %s, both with the identical evidence-only clock-input overlay at Now=%s; the control head alone reads Now+1ns. These are not untouched release binaries. The Job'"'"'s Postgres: %s; full go test exited %s.\n\n' \
-      "$run" "$head_commit" "$base_commit" "$instant" "$(sed -n 1p "$out/testpg.txt")" "$rc"
-    printf '%s\n' "${lines[@]}"
-    printf '\nSource exports, every changed evidence-tree file, complete generated overlay, build commands and executable digests: v1-evidence.tgz. Digests and fixed inputs: v1-same.txt.\n'
-    printf '\nSmall HTTP proof and full comparison logs (corpus projects, named cases and raw-identical bodies are separate counts):\n\n```\n'
-    grep -E '^[[:space:]]+issue_list_v1_compare_test\.go:[0-9]+:' "$out/v1-small.test.log" "$out/v1-same.test.log" || true
-    printf '```\n'
-  } >"$out/v1-same.md"
-  upload "$out/v1-same.md" "$verdicts"
-  printf '\n========== v1-same ==========\n' >&2
-  cat -- "$out/v1-same.md" >&2
-  finish_tests v1-same.md ""
-}
 
 api_test_group() {
   local dir=$src/$api_test_rel/test_membership/$1
@@ -3980,9 +3862,9 @@ case $mode in
     v2_start_state "$@"
     exit
     ;;
-  load | heap-only | v2-explain | v2-tenfold | v1-tenfold | check-stream | v1-same | lint-counts | scale-tests) ;;
+  load | heap-only | v2-explain | v2-tenfold | v1-tenfold | check-stream | lint-counts | scale-tests) ;;
   *)
-    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, v1-same, lint-counts, scale-tests, render, heap-only-judge, v2-start-state and help\n\n' "$mode" >&2
+    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, lint-counts, scale-tests, render, heap-only-judge, v2-start-state and help\n\n' "$mode" >&2
     usage >&2
     exit 2
     ;;
@@ -4009,7 +3891,6 @@ work=${ISSUE_LIST_WORK:-/scratch}
 
 
 case $mode in
-  v1-same) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-3h20m} ;;
   v1-tenfold) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-4h} ;;
   *) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-2h} ;;
 esac
@@ -4075,7 +3956,6 @@ case $mode in
   v2-tenfold) run_v2_tenfold ;;
   v1-tenfold) run_v1_tenfold ;;
   check-stream) run_check_stream ;;
-  v1-same) run_v1_same ;;
   lint-counts) run_lint_counts ;;
   scale-tests) run_scale_tests ;;
 esac

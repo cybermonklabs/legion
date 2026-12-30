@@ -11,6 +11,10 @@ Run each from this directory.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
   `bun run check:go` names a stale one without changing any generated files in the checkout.
+  The daemon-state models come from go-jsonschema v0.24.1, which `tools/pinned/go-jsonschema` pins: `go tool` runs it with `GOWORK=off`, or `LEGION_GO_JSONSCHEMA` names the executable, as `//packages/contracts:check_go` does.
+
+- `bun run gen:go:envoy-web` writes every output but the daemon-state models, so it needs no Go.
+  The Envoy image's web stage runs it, and so does `packages/envoy/scripts/build-dispatch-build.sh` at a commit that has it.
 
 - `bun run gen:api` assembles the three OpenAPI documents and renders `src/dispatch-api.generated.ts`, `src/dispatch-api-v2.generated.ts` and `src/dispatch-api-test-hooks.generated.ts` again;
   a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.
@@ -20,12 +24,16 @@ Run each from this directory.
 
 Change the source and regenerate; never edit these by hand.
 
+- `schemas/daemon-state/` holds the daemon's full state, observed state and state-lane message schemas.
+  From `packages/daemon`, run `go run ./cmd/legion-state-contract --out ../contracts/schemas/daemon-state`, then `bun run gen:go` here to regenerate Dispatch's selected transport models in `internal/dispatch/legion/state_wire_generated.go`.
+  Add `--check` to the exporter to compare without rewriting.
+
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
   `listenerwire/native/envelope_generated.go` (the schema's one Go reader, which `DecodeEnvelope`
   and `StatedSender` use), `internal/contracts/generated.go` (the aliases and shared constants),
-  `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
-  and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
+  `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool,
+  each declaring its own tool and its place, so a new tool adds a file and changes no other),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
   `internal/dispatch/webcaps/generated.go` (the unsubscribe capability, kept out of
   `internal/contracts` so that a change to it rebuilds only what reads it),
@@ -44,7 +52,7 @@ Change the source and regenerate; never edit these by hand.
   connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
-  `listenerwire/native/role_service_generated.go`, `session_mail_generated.go`, `token_generated.go` and
+  `listenerwire/native/role_service_generated.go`, `session_list_generated.go`, `session_mail_generated.go`, `token_generated.go` and
   `rolecaller/question_generated.go` come from `src/envoy-native-*.ts` in the same way.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
