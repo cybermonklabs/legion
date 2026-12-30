@@ -112,7 +112,6 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	if err != nil || len(page.Events) != 1 || string(page.Events[0]) != string(stop.raw) {
 		t.Fatalf("Dispatch history at revision %d: %+v, %v, want the committed Backlog event", stop.seq, page, err)
 	}
-	rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
 	rig.board.refuseWorkflowReads(issue.key, false)
 	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the delivered Backlog event to stop the architect's actual process", func() bool {
 		stored := readIssue(t, rig.pool, issue.key)
