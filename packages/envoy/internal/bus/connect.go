@@ -84,27 +84,12 @@ func allOf(options ...nats.Option) nats.Option {
 
 var errNotDialled = errors.New("bus: an address is not dialled before nats.go's first round has ended")
 
-func skipDials(dial natsconn.DialFunc, count int) natsconn.DialFunc {
-	var dials atomic.Int64
-	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		if dials.Add(1) <= int64(count) {
-			return nil, errNotDialled
-		}
-		return dial(ctx, network, address)
-	}
-}
-
-// firstRoundBound is how long after its start nats.go's first round, which holds the caller of a
-// connect in the background, still dials another address. In that round a try, its dial and its
-// handshake together, lasts connectTimeout at most, so a round of silent addresses makes three tries and
-// lasts 15 s. Each address left out is dialled in the background, where the dial and the handshake have
-// connectTimeout each, so a server too slow for the round still connects.
 const firstRoundBound = 12 * time.Second
 
-// StartTries is one firstRoundBound for all the connections that one start makes in the background
+// StartTries is one limit of 12 s for all the connections that one start makes in the background
 // (WithConnectInBackground): it runs from the first try of the first of them, by Clock, or by the real clock
 // where Clock is nil. Once it has passed, each server that a connection of the start has not tried is left to
-// that connection's background. A connection with no StartTries has a bound of its own. The zero value is ready
+// that connection's background. A connection with no StartTries has a limit of its own. The zero value is ready
 // to use.
 type StartTries struct {
 	Clock clock.Clock
@@ -163,13 +148,16 @@ func boundFirstRound(next *nats.Options, callbacks connectCallbacks, urls []stri
 	case begin > 0:
 		next.Servers = slices.Concat(named[begin:begin+1], named[:begin], named[begin+1:])
 	}
-	dial = skipDials(dial, skipped)
 	tries := callbacks.firstRound.tries
 	if tries == nil {
 		tries = &StartTries{Clock: dialClock}
 	}
+	var tried atomic.Int64
 	var ended atomic.Bool
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if tried.Add(1) <= int64(skipped) {
+			return nil, errNotDialled
+		}
 		if ended.Load() {
 			return dial(ctx, network, address)
 		}
