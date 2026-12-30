@@ -183,6 +183,9 @@ var movesThatAreNoPark = []statusWriter{
 	{"a session's edit that carries a park it did not make", func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
 		return doorEvent(t, issue, "session", "ses-"+stopChild+"-implementer", "", status, "title")
 	}},
+	{"a person's edit that carries a park it did not make", func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
+		return doorEvent(t, issue, "user", "a-person", "", status, "title")
+	}},
 }
 
 func stopActorOf(t *testing.T, pool *pgxpool.Pool, key string) string {
@@ -200,12 +203,12 @@ func stopActorOf(t *testing.T, pool *pgxpool.Pool, key string) string {
 // writer again. It holds what is beneath each park Dispatch committed: the grandchild is stopped by
 // the child, and the child by itself. A person's or the controller's park holds as it did. A
 // session's park holds as that session's own stop: its actor names the session, and it gains no
-// controller authority. An app's move, and a session's edit that only carries a status the session
-// did not move, are no park: the child leaves the workflow with no mark, and the grandchild and the
-// root keep their mark, standing and stop rows. A person's edit that only carries such a status
-// holds as it did before a session's park held, but its stop names no actor: the edit does not show
-// who made the park. The status itself is the mirror's to record (recordTheStatusAMoveShows), not
-// the engine's.
+// controller authority. An app's move, and a person's or a session's edit that only carries a status
+// its writer did not move, are no park: the child leaves the workflow with no mark, and the grandchild
+// and the root keep their mark, standing and stop rows. Dispatch stops work only at the move into a
+// parked status (api/core issue_stop_fanout.go stopCauseOf); an edit that carries the status shows no
+// such move and no sequence of it to fence a stop with. The status itself is the mirror's to record
+// (recordTheStatusAMoveShows), not the engine's.
 func TestTheEngineHoldsWhatIsBeneathEachParkDispatchCommitted(t *testing.T) {
 	t.Parallel()
 	moving := func(t *testing.T) (*stopRig, record.Issue) {
@@ -252,16 +255,6 @@ func TestTheEngineHoldsWhatIsBeneathEachParkDispatchCommitted(t *testing.T) {
 				held(t, writer, status)
 			})
 		}
-		t.Run(status+"/holds with no actor: a person's edit that carries a park it did not make", func(t *testing.T) {
-			t.Parallel()
-			edit := statusWriter{"a person's edit", func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
-				return doorEvent(t, issue, "user", "a-person", "", status, "title")
-			}}
-			rig := held(t, edit, status)
-			if got := stopActorOf(t, rig.pool, stopChild); got != record.StopActorUnnamed {
-				t.Errorf("the stop of %s after a person's edit that carries a %s keeps the actor %q, want none", stopChild, status, got)
-			}
-		})
 	}
 }
 
@@ -309,15 +302,220 @@ func TestTheManagingParentsParkHoldsWhatIsBeneathTheChildAndLeavesTheChildUnmark
 	}
 }
 
+type heldStop struct {
+	by, actor string
+	seq       int64
+	seen      string
+}
+
+func heldStopOf(t *testing.T, pool *pgxpool.Pool, key string) heldStop {
+	t.Helper()
+	var held heldStop
+	if err := pool.QueryRow(t.Context(), `select stopped_by, stop_actor, stop_seq from issues where key = $1`, key).Scan(
+		&held.by, &held.actor, &held.seq); err != nil {
+		t.Fatalf("read the stop that holds %s: %v", key, err)
+	}
+	held.seen = fmt.Sprint(ccStopsSeen(t, pool, key))
+	return held
+}
+
+func recordTheMove(t *testing.T, pool *pgxpool.Pool, key, status string, seq int64) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update issues set status = $2, dispatch_status = $2,
+		last_dispatch_seq = greatest(last_dispatch_seq, $3) where key = $1`, key, status, seq); err != nil {
+		t.Fatalf("record the move of %s to %s at %d: %v", key, status, seq, err)
+	}
+}
+
+func runAgain(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update issues set stopped_by = '', stop_actor = '', stop_seq = 0,
+		phase = 'implementing', status = 'in_progress', dispatch_status = 'todo' where key = $1`, key); err != nil {
+		t.Fatalf("run %s again: %v", key, err)
+	}
+	if got := issueRecord(t, pool, key); got.StoppedBy != "" || !record.InWorkflow(*got) {
+		t.Fatalf("premise: %s run again stands at %s/%s, stopped by %q; want it in the workflow with no stop", key, got.Phase, got.Status, got.StoppedBy)
+	}
+}
+
+type parkedStanding struct {
+	trace doorTrace
+	held  heldStop
+}
+
+func parkedStandings(t *testing.T, pool *pgxpool.Pool, moved string, keys ...string) map[string]parkedStanding {
+	t.Helper()
+	standings := map[string]parkedStanding{}
+	for _, key := range keys {
+		trace := doorTraceOf(t, pool, key)
+		if key == moved {
+			trace.status = ""
+		}
+		standings[key] = parkedStanding{trace: trace, held: heldStopOf(t, pool, key)}
+	}
+	return standings
+}
+
+func parkedStandingsKept(t *testing.T, pool *pgxpool.Pool, what, moved string, before map[string]parkedStanding) {
+	t.Helper()
+	keys := make([]string, 0, len(before))
+	for key := range before {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	after := parkedStandings(t, pool, moved, keys...)
+	for _, key := range keys {
+		if after[key] != before[key] {
+			t.Errorf("%s after %s = %+v, want the stop, standing and stop rows it had, %+v", key, what, after[key], before[key])
+		}
+	}
+}
+
+// TestAMoveBetweenParkedStatusesKeepsTheStopItFinds holds a carried park to Dispatch's stop rule
+// (api/core issue_stop_fanout.go stopCauseOf, issue_patch.go ParkPlansStop): only a move into
+// backlog, icebox or triage from a status outside them stops work, so a move between two of them
+// stops nothing. A running child is parked by a person, a session or its managing parent, which
+// holds the grandchildren beneath it. One grandchild then runs again (the rig writes it back into
+// the workflow with no stop, as its own todo leaves it), and the other stays held. A move of the
+// child to another parked status, by any writer, is no new stop: the child
+// keeps the stop, actor, stop sequence and stops seen its park recorded (a child its managing parent
+// parked stays unmarked, so that parent may still resume it, R35); the held grandchild keeps its stop
+// as it stood; the grandchild that runs again and the root keep their mark, standing and stop rows.
+// A person's retitle at the parked status is the control: the engine already leaves the tree as it
+// stood on it, so the rig reads an untouched tree as untouched.
+func TestAMoveBetweenParkedStatusesKeepsTheStopItFinds(t *testing.T) {
+	t.Parallel()
+	const heldGrandchild = "LEGION-211"
+	type parker struct {
+		writer    statusWriter
+		by, actor string
+	}
+	const parkingSession = "ses-unrelated-agent"
+	managingParent := statusWriter{"the managing parent", func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
+		return doorEvent(t, issue, "session", "ses-current-managing-architect", "managing_parent", status, "status")
+	}}
+	retitle := statusWriter{"control: a person's retitle", func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
+		return doorEvent(t, issue, "user", "a-person", "", status, "title")
+	}}
+	movers := append([]statusWriter{personStatusWriter}, controllerStatusWriters...)
+	movers = append(movers, sessionStatusWriter("an agent's session", "ses-"+stopChild+"-implementer"),
+		sessionStatusWriter("the parking session", parkingSession), movesThatAreNoPark[0])
+	park := func(t *testing.T, by parker, status string) *stopRig {
+		t.Helper()
+		rig := newStopRig(t, phase.Implementing, "in_progress", false)
+		child := stopChild
+		seedAt(t, rig.pool, record.Issue{Key: heldGrandchild, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: stopRoot, Parent: &child, Project: "LEGION", Title: "held grandchild", Phase: phase.Implementing, Generation: 7,
+			Status: "in_progress", DispatchStatus: "in_progress", Rank: "V3", LastDispatchSeq: 1}, phase.Implementing)
+		rig.claimOf(stopGrandchild, claim.RoleImplementer)
+		rig.claimOf(heldGrandchild, claim.RoleImplementer)
+		before := doorTraceOf(t, rig.pool, stopGrandchild)
+		rig.apply("park", by.writer.move(t, *issueRecord(t, rig.pool, stopChild), status))
+		recordTheMove(t, rig.pool, stopChild, status, 2)
+		doorStopped(t, rig.pool, stopGrandchild, stopChild, before)
+		if got := heldStopOf(t, rig.pool, stopChild); got.by != by.by || got.actor != by.actor {
+			t.Errorf("premise: %s after %s's %s is stopped by %q with the actor %q, want %q and %q",
+				stopChild, by.writer.name, status, got.by, got.actor, by.by, by.actor)
+		}
+		if got := heldStopOf(t, rig.pool, heldGrandchild); got.by != stopChild {
+			t.Errorf("premise: %s after %s's %s is stopped by %q, want %s", heldGrandchild, by.writer.name, status, got.by, stopChild)
+		}
+		runAgain(t, rig.pool, stopGrandchild)
+		if t.Failed() {
+			t.FailNow()
+		}
+		return rig
+	}
+	for _, pair := range [][2]string{{"backlog", "icebox"}, {"icebox", "triage"}, {"triage", "backlog"}} {
+		from, to := pair[0], pair[1]
+		parkers := []parker{
+			{personStatusWriter, stopChild, record.StopActorOf("user", "a-person", false)},
+			{sessionStatusWriter("a session", parkingSession), stopChild, record.StopActorOf("session", parkingSession, false)},
+		}
+		if from == "backlog" {
+			parkers = append(parkers, parker{writer: managingParent})
+		}
+		for _, by := range parkers {
+			for _, mover := range append(slices.Clone(movers), retitle) {
+				status := to
+				if mover.name == retitle.name {
+					status = from
+				}
+				t.Run(fmt.Sprintf("%s's %s, then %s to %s", by.writer.name, from, mover.name, status), func(t *testing.T) {
+					t.Parallel()
+					rig := park(t, by, from)
+					before := parkedStandings(t, rig.pool, stopChild, stopRoot, stopChild, stopGrandchild, heldGrandchild)
+					rig.apply("carried", mover.move(t, *issueRecord(t, rig.pool, stopChild), status))
+					parkedStandingsKept(t, rig.pool, fmt.Sprintf("%s's move of %s from %s to %s", mover.name, stopChild, from, status), stopChild, before)
+				})
+			}
+		}
+	}
+}
+
+// TestAMoveBetweenParkedStatusesKeepsTheStopOfAVerificationPark holds the verification park to the
+// same rule. The controller parks a merged child whose production check runs at backlog, which keeps
+// it in verifying, stopped by itself. A move of it to icebox is no new stop. The controller's move
+// keeps the child parked in verifying, with no new stop rows. Any other writer's move ends the park
+// as before (parked_late_result_test.go), but with the stop the controller's park made. Either way
+// the child keeps the stop, actor, stop sequence and stops seen that park recorded, and the root
+// keeps its mark, standing and stop rows.
+func TestAMoveBetweenParkedStatusesKeepsTheStopOfAVerificationPark(t *testing.T) {
+	t.Parallel()
+	type mover struct {
+		writer statusWriter
+		parked bool
+	}
+	movers := []mover{{writer: personStatusWriter}}
+	for _, writer := range controllerStatusWriters {
+		movers = append(movers, mover{writer: writer, parked: true})
+	}
+	for _, writer := range sessionParkWriters {
+		movers = append(movers, mover{writer: sessionStatusWriter(writer.name, writer.id)})
+	}
+	for _, writer := range movesThatAreNoPark {
+		movers = append(movers, mover{writer: writer})
+	}
+	for _, by := range movers {
+		t.Run(by.writer.name, func(t *testing.T) {
+			t.Parallel()
+			rig := parkedCheckRig(t)
+			before := doorTraceOf(t, rig.pool, waitChild)
+			rig.fact(controllerStatusWriters[0].move(t, rig.issue(waitChild), "backlog"))
+			doorStopped(t, rig.pool, waitChild, waitChild, before)
+			if got := rig.issue(waitChild); !record.VerificationParked(got) || got.Status != "backlog" {
+				t.Fatalf("premise: %s after the controller's backlog stands at %s/%s, want it parked in verifying at backlog",
+					waitChild, got.Phase, got.Status)
+			}
+			kept := []string{waitRoot}
+			if by.parked {
+				kept = append(kept, waitChild)
+			}
+			standings := parkedStandings(t, rig.pool, waitChild, kept...)
+			held := heldStopOf(t, rig.pool, waitChild)
+			what := by.writer.name + "'s move of " + waitChild + " from backlog to icebox"
+			rig.fact(by.writer.move(t, rig.issue(waitChild), "icebox"))
+			parkedStandingsKept(t, rig.pool, what, waitChild, standings)
+			if got := heldStopOf(t, rig.pool, waitChild); got != held {
+				t.Errorf("the stop of %s after %s = %+v, want the stop the controller's park made, %+v", waitChild, what, got, held)
+			}
+			if got := rig.issue(waitChild); record.VerificationParked(got) != by.parked {
+				t.Errorf("%s after %s stands at %s/%s, parked in verifying %t; want %t", waitChild, what, got.Phase, got.Status,
+					record.VerificationParked(got), by.parked)
+			}
+		})
+	}
+}
+
 // TestOnlyTheControllersParkOfAVerifyingIssueKeepsItInVerificationStopped is the verificationPark
 // door. A merged child whose production check runs moves to backlog or icebox. The controller's
 // park, through the daemon's own write or its own session, keeps the child in verifying at the
 // park's status, stopped by itself, with a released end of its sessions. A person's or a session's
 // park that Dispatch committed holds the child, stopped by itself with a released end of its
-// sessions, but out of the workflow rather than parked in verifying. An app's move, and a session's
-// edit that only carries a status the session did not move, are no park: the child leaves the
-// workflow with no mark and is not held in verifying. Each move leaves the root's mark, standing and
-// stop rows as they stood.
+// sessions, but out of the workflow rather than parked in verifying. An app's move, and a person's or
+// a session's edit that only carries a status its writer did not move, are no park: the child leaves
+// the workflow with no mark and is not held in verifying. Each move leaves the root's mark, standing
+// and stop rows as they stood.
 func TestOnlyTheControllersParkOfAVerifyingIssueKeepsItInVerificationStopped(t *testing.T) {
 	t.Parallel()
 	outOfVerification := []statusWriter{personStatusWriter}
