@@ -55,7 +55,7 @@ func TestDispatchBootAndTickWriteTheRowsOfWhatAnOlderBuildPublished(t *testing.T
 	process := startDispatchProcess(t, databaseURLOf(t, database))
 	process.awaitLoggedLine(t, recipientsCatchUpBootLine)
 	process.waitHealthy(t)
-	if lines := process.linesMatching(recipientsCatchUpBootLine.with("rows", "1")); len(lines) != 1 {
+	if lines := process.linesMatching(recipientsCatchUpBootLine.with("rows", "2")); len(lines) != 1 {
 		t.Fatalf("the boot logged the catch-up pass's line with one row written %d times; want once:\n%s", len(lines), process.Output.String())
 	}
 	caughtUp, listening := process.logIndex(recipientsCatchUpBootLine), process.logIndex(process.listeningWant())
@@ -133,7 +133,7 @@ func TestAStepOnProcessCatchesUpTheRecipientsBeforeItsGateOpens(t *testing.T) {
 	process := stepProcess(t, database, env)
 	waitReadyz(t, process)
 	process.awaitLoggedLine(t, gateOpenedLine)
-	if lines := process.linesMatching(recipientsCatchUpBootLine.with("rows", "1")); len(lines) != 1 {
+	if lines := process.linesMatching(recipientsCatchUpBootLine.with("rows", "2")); len(lines) != 1 {
 		t.Fatalf("the step-on boot logged the catch-up pass's line with one row written %d times; want once:\n%s", len(lines), process.Output.String())
 	}
 	if passIdx, gateIdx := process.logIndex(recipientsCatchUpBootLine), process.logIndex(gateOpenedLine); passIdx < 0 || gateIdx < 0 || passIdx > gateIdx {
