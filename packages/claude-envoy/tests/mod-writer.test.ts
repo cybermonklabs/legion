@@ -83,6 +83,7 @@ function rig(claudeVersion: string, attribute?: Attribute) {
   })
   const writer = {
     ...written,
+    stepRequested: () => written.stepBegins()(),
     claimRow(content: readonly ModContentBlock[], uuid: string) {
       const claim = written.claimRow(content)
       if (claim !== undefined) written.rowStored(claim, uuid)
@@ -736,9 +737,14 @@ async function startedPrompt(
   return await answer
 }
 
-test.each(["person", "card"] as const)(
-  "the prompt that a %s's message starts waits for its turn's first request, and comes again after a turn that sent none",
-  async (kind) => {
+test.each([
+  ["person", "had no step"],
+  ["person", "had a step that sent nothing"],
+  ["card", "had no step"],
+  ["card", "had a step that sent nothing"],
+] as const)(
+  "the prompt that a %s's message starts waits for its turn's first request, and comes again after an Escape where the turn %s",
+  async (kind, second) => {
     const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
     const { appends, events, writer } = running
     const starts = (uuid: string) => {
@@ -755,6 +761,7 @@ test.each(["person", "card"] as const)(
 
     await starts("p2")
     writer.turnStarted("two")
+    if (second === "had a step that sent nothing") writer.stepBegins()
     await writer.turnEnded("two", "aborted")
     expect(readRows(events)).toEqual(["p1"])
     expect(appends).toEqual([])
@@ -781,6 +788,24 @@ test("a prompt whose turn ends by itself before a request stands, and the next r
   expect(readRows(events)).toEqual(["p1"])
   expect(appends).toEqual([])
   expect(submits).toHaveLength(1)
+})
+
+test("a step that fails has read the rows it began with, and no prompt quotes them", async () => {
+  const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const { card, events, submits, writer } = running
+  await startedPrompt(running, { kind: "person", messageId: "m1", text: "Ship it." }, "p1")
+  writer.turnStarted("turn")
+  writer.stepBegins()
+  await card("The build is green.")
+  writer.stepBegins()
+  await card("The deploy is out.")
+  await writer.turnEnded("turn", "error")
+  expect(readRows(events)).toEqual(["p1", "row-1"])
+  writer.pointAtTurnEnd("turn")
+  await settled()
+  const prompts = submits.map(({ args }) => args.text)
+  expect(prompts).toEqual(["Ship it.", expect.stringContaining("The deploy is out.")])
+  expect(prompts.join("\n")).not.toContain("The build is green.")
 })
 
 test("a Stop withdraws the message whose prompt started the turn, where no request has carried it", async () => {

@@ -525,7 +525,7 @@ function terminal(around: Around): Claude {
       waiting = Promise.withResolvers()
       await waiting.promise
     } else if (row.phase === "after-write" && around.harness() === "took it and lost its row") {
-      writer.stepRequested()
+      writer.stepBegins()()
       isTaken = true
     }
     return answer
@@ -584,7 +584,7 @@ function terminal(around: Around): Claude {
     warn: () => undefined,
   })
   const requests = setInterval(() => {
-    if (turn !== undefined && around.harness() === "writes its row") writer.stepRequested()
+    if (turn !== undefined && around.harness() === "writes its row") writer.stepBegins()()
   }, 10)
   return {
     options: {
@@ -620,7 +620,7 @@ function terminal(around: Around): Claude {
     startTurn() {
       turn = `terminal-turn-${++turns}`
       writer.turnStarted(turn)
-      writer.stepRequested()
+      writer.stepBegins()()
       session.observe({
         kind: "hello",
         sessionId: identity.id,

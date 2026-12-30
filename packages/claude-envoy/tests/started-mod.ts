@@ -41,14 +41,20 @@ async function fetchOverSocket(url: string, init: HttpInit = {}) {
   return { status: response.status, ok: response.ok, headers: {}, text: await response.text() }
 }
 
-const answered = (e: TurnStepInput): HookStream<TurnStepChunk, TurnStepResult> => {
-  const result: TurnStepResult = { turnId: e.turnId, index: e.index, stopReason: "end_turn" }
-  const stream = (async function* (): AsyncGenerator<TurnStepChunk, TurnStepResult> {
-    yield { kind: "text", index: 0, text: "ready" }
-    return result
-  })()
-  return Object.assign(stream, { result: Promise.resolve(result) })
+async function* onePiece(): AsyncGenerator<TurnStepChunk, void> {
+  yield { kind: "text", index: 0, text: "ready" }
 }
+
+const answering =
+  (pieces: typeof onePiece) =>
+  (e: TurnStepInput): HookStream<TurnStepChunk, TurnStepResult> => {
+    const result: TurnStepResult = { turnId: e.turnId, index: e.index, stopReason: "end_turn" }
+    const stream = (async function* (): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+      yield* pieces()
+      return result
+    })()
+    return Object.assign(stream, { result: Promise.resolve(result) })
+  }
 
 interface ModRig extends Pick<ModLinkOptions, "attribute"> {
   readonly sessionId?: () => string
@@ -129,9 +135,9 @@ export async function startMod({
   mod.register(collect)
   const run = async (pattern: string, e: unknown) =>
     await (hooks.get(pattern) as Hook)(engine, e, async (passed) => passed)
-  const request = async (turnId: string): Promise<void> => {
+  const request = async (turnId: string, pieces = onePiece): Promise<void> => {
     const step = { turnId, index: 0, model: MODEL, messageCount: 1 }
-    const chunks = (hooks.get("turn.step") as StepHook)(engine, step, answered)
+    const chunks = (hooks.get("turn.step") as StepHook)(engine, step, answering(pieces))
     for await (const _ of chunks);
   }
   return { aborted, directory, engine, events, hooks, request, run, server, submits }

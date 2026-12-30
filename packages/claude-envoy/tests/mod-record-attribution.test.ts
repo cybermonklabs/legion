@@ -165,12 +165,12 @@ test.each(["idle", "in a turn"] as const)(
 
     writer.turnStarted("busy")
     expect(await write()).toEqual({ as: "prompt", waits: true })
-    writer.stepRequested()
+    writer.stepBegins()()
     await settled()
     expect(f.appends()).toBe(1)
     expect(await write()).toEqual({ as: "row", uuid: "row-1", waits: true })
     expect(read).toEqual([])
-    writer.stepRequested()
+    writer.stepBegins()()
     expect(read).toEqual(["row-1"])
     expect(f.appends()).toBe(1)
   },
@@ -203,7 +203,7 @@ test.each([
       attribute: async () => ({ saved: true }),
     })
     writer.turnStarted("busy")
-    writer.stepRequested()
+    writer.stepBegins()()
     await writer.writeOnce(engine, "event", {
       content: [{ type: "text", text }],
       message: { kind: "card", text },
@@ -214,7 +214,7 @@ test.each([
     expect(read).toEqual([...readAtOnce])
 
     writer.turnStarted("next")
-    writer.stepRequested()
+    writer.stepBegins()()
     expect(read).toEqual(["row-1"])
   },
 )

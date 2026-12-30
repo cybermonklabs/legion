@@ -182,7 +182,7 @@ export interface MessageWriter {
   readonly pointAtTurnEnd: (turnId: string) => void
   readonly responded: () => void
   readonly promptEnters: () => Promise<void>
-  readonly stepRequested: () => void
+  readonly stepBegins: () => () => void
   readonly sessionEnded: () => void
   readonly claimRow: (content: readonly ModContentBlock[]) => RowClaim | undefined
   readonly rowStored: (claim: RowClaim, uuid: string) => void
@@ -217,6 +217,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let interrupted = false
   let responded = false
   let requested = false
+  let readStep: (() => void) | undefined
   let arrivals = 0
   const watched = new Map<string, WatchedRow>()
   const turnPrompts = new Set<TurnPrompt>()
@@ -371,10 +372,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     })()
   }
 
-  const settlePrompts = (): void => {
-    const read = [...storedPrompts]
+  const settlePrompts = (read: readonly [string, StoredPrompt][]): void => {
     if (read.length === 0) return
-    storedPrompts.clear()
+    for (const [uuid] of read) storedPrompts.delete(uuid)
     send({ kind: "rows-read", uuids: read.map(([uuid]) => uuid) })
     const engine = options.engine()
     if (engine === undefined) return
@@ -1040,6 +1040,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     if (armed !== undefined) withdrawal = undefined
     const engine = options.engine()
     interrupted = reason === "aborted"
+    if (!interrupted) readStep?.()
+    readStep = undefined
     leavePrompts(turnId, reason)
     const leaveTurn = (): Promise<void> => {
       if (reason === "aborted") {
@@ -1093,18 +1095,25 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       }
       for (const row of watched.values()) if (row.turnId === turnId) delete row.turnId
     },
-    stepRequested: (): void => {
+    stepBegins: (): (() => void) => {
       requested = true
-      settlePrompts()
-      const read = [...watched].filter(([, row]) => {
+      const prompts = [...storedPrompts]
+      const rows = [...watched].filter(([, row]) => {
         if (row.isHeld || (row.turnId !== turn && row.turnId !== undefined)) return false
         const misses = row.missesRequest === true
         row.missesRequest = false
         return !misses
       })
-      for (const [uuid] of read) watched.delete(uuid)
-      settleRows(read.map(([, row]) => row))
+      const read = (): void => {
+        if (readStep !== read) return
+        readStep = undefined
+        settlePrompts(prompts)
+        for (const [uuid] of rows) watched.delete(uuid)
+        settleRows(rows.map(([, row]) => row))
+      }
+      readStep = read
       void writeHeldRows()
+      return read
     },
     responded: (): void => {
       responded = true
@@ -1112,6 +1121,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     promptEnters: writeHeldRows,
     sessionEnded: (): void => {
       sessionsEnded += 1
+      readStep = undefined
       watched.clear()
       turnPrompts.clear()
       storedPrompts.clear()

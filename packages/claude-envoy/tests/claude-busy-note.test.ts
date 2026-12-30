@@ -295,8 +295,8 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     ...(options.showMs === undefined ? {} : { showMs: options.showMs }),
   })
   if (options.isIdle !== true) {
-    writer.stepRequested()
-    if (options.holdsRequests !== true) requests.add(setInterval(writer.stepRequested, 10))
+    writer.stepBegins()()
+    if (options.holdsRequests !== true) requests.add(setInterval(() => writer.stepBegins()(), 10))
   }
   const told: DeliveryReplyArgs[] = []
   const router = createUserTurnRouter({
@@ -410,7 +410,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
         openDelivery,
       )
     },
-    request: () => writer.stepRequested(),
+    request: () => writer.stepBegins()(),
     owed: async () => (await runtime.read()).owed.map(({ identity }) => identity.eventId),
     outcomes: async () => (await runtime.read()).completions.map(({ outcome }) => outcome.kind),
     async named(messageId: string): Promise<string | undefined> {

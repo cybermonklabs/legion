@@ -74,6 +74,8 @@ const CONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5
 
 const STEP_SNAPSHOT_MS = 100
 
+const UNSENT_STEP_MS = 100
+
 const POLL_FLOOR_MS = 250
 const FOREIGN_ROW =
   "A message for the session before this one was taken back. That session gets it when it is resumed."
@@ -166,7 +168,7 @@ interface SessionLink {
     next: (input: CommandRunInput) => Promise<CommandRunResult>,
   ) => Promise<CommandRunResult>
   readonly promptEnters: () => Promise<void>
-  readonly stepRequested: () => void
+  readonly stepBegins: () => { readonly answered: () => void; readonly ended: () => void }
   readonly appended: (
     row: SessionAppendInput,
     door: ModAppendDoor,
@@ -905,7 +907,19 @@ function createLink(): SessionLink {
     composerPrompt,
     composerCommand,
     promptEnters: writer.promptEnters,
-    stepRequested: writer.stepRequested,
+    stepBegins() {
+      const answered = writer.stepBegins()
+      let isOpen = true
+      void sleep(UNSENT_STEP_MS).then(() => {
+        if (isOpen) answered()
+      })
+      return {
+        answered,
+        ended: () => {
+          isOpen = false
+        },
+      }
+    },
     appended,
     followSessionId,
     sessionEnded(reason) {
@@ -1061,17 +1075,22 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
-    link.stepRequested()
+    const { answered, ended } = link.stepBegins()
     const stream = next(request)
     let snapshotAt = 0
-    for await (const chunk of stream) {
-      accumulate(step, chunk)
-      const now = Date.now()
-      if (now - snapshotAt >= STEP_SNAPSHOT_MS) {
-        snapshotAt = now
-        snapshot(false)
+    try {
+      for await (const chunk of stream) {
+        answered()
+        accumulate(step, chunk)
+        const now = Date.now()
+        if (now - snapshotAt >= STEP_SNAPSHOT_MS) {
+          snapshotAt = now
+          snapshot(false)
+        }
+        yield chunk
       }
-      yield chunk
+    } finally {
+      ended()
     }
     let result: TurnStepResult | undefined
     try {
