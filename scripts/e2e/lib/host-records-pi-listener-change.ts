@@ -1,0 +1,314 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { Kvm } from "@nats-io/kv";
+import type { PiHost } from "./host-records-pi-host";
+import { piTag } from "./host-records-pi-rows";
+import type { PiScenarios } from "./host-records-pi-scenarios";
+import { command, type Json, Refusal, record, until } from "./host-records-runtime";
+
+const STREAM = "ENVOY_NOTIFICATIONS";
+/** The part of both forms of the notice that stands once in each of them. */
+const NOTICE = "may be missing";
+/** The life of each message, in place of production's 72 hours. The listener counts mail as old from two thirds on. */
+const AGE_MS = 360_000;
+const RETURNS_AT_MS = 150_000;
+const CHANGES_AT_MS = 270_000;
+const OTHERS_EVERY_MS = 3_000;
+const ROUND_MS = 15_000;
+const SETTLE_MS = 15_000;
+/** A listener leaves the settings of a stream alone that a newer build has marked, its short life included. */
+const GENERATION = "dispatch.stream-generation";
+const NEWER_BUILD = "1000000000";
+
+function premise(holds: boolean, what: string): asserts holds {
+  if (!holds) throw new Refusal(what);
+}
+
+async function builtListener({ rig }: PiScenarios): Promise<string> {
+  const commit = process.env.HOST_RECORDS_LISTENER_AFTER;
+  premise(
+    commit !== undefined && /^[0-9a-f]{40}$/.test(commit),
+    "expiry/listener-change needs HOST_RECORDS_LISTENER_AFTER, the commit whose listener takes over"
+  );
+  const source = join(rig.work, "listener-after-source");
+  const binary = join(rig.work, "bin", "envoy-listener.after");
+  mkdirSync(source, { recursive: true });
+  try {
+    await command([
+      "bash",
+      "-c",
+      'set -o pipefail; git -C "$1" archive "$2" | tar -x -C "$3"',
+      "bash",
+      rig.root,
+      commit,
+      source,
+    ]);
+    await command([
+      "go",
+      "-C",
+      join(source, "packages", "envoy"),
+      "build",
+      "-ldflags",
+      "-X main.presenceIntervalBuild=2s",
+      "-o",
+      binary,
+      "./cmd/listener",
+    ]);
+  } catch (error) {
+    throw new Refusal(`The listener of ${commit} did not build: ${String(error)}`);
+  }
+  return binary;
+}
+
+/**
+ * Sessions of a released plugin run on while the listener under them is replaced by another build. Each of them has
+ * answered all of its mail. Mail of others flows all the time, so the front of the stream moves as in production.
+ */
+export async function piListenerChange(scenarios: PiScenarios, dir: string): Promise<void> {
+  const { relay, rig, stackCommand } = scenarios;
+  const plugin = rig.basePlugin;
+  premise(!!plugin, "expiry/listener-change needs --base, whose plugin the sessions run");
+  const { streams, consumers } = await jetstreamManager(relay.connection);
+  const kvm = new Kvm(relay.connection);
+  const interests = await kvm.open("envoy_interests");
+  const known = await kvm.open("envoy_known_sessions");
+  const listenerLog = join(rig.work, "logs", "listener.log");
+  const note = (step: string, facts: Json = {}): void =>
+    record(join(dir, "listener-change.jsonl"), { at: Date.now(), step, ...facts });
+
+  const next = await builtListener(scenarios);
+  note("built", { after: process.env.HOST_RECORDS_LISTENER_AFTER });
+
+  const sessions = {
+    returned: scenarios.pi(join(dir, "returned")),
+    steady: scenarios.pi(join(dir, "steady")),
+    quiet: scenarios.pi(join(dir, "quiet")),
+  };
+  const { returned, steady, quiet } = sessions;
+  const all = Object.entries(sessions) as [keyof typeof sessions, PiHost][];
+
+  const sequenceOf = (delivery: Json): number =>
+    Number([delivery.headers["Envoy-Stream-Seq"]].flat()[0]);
+  const consumerOf = async (session: string): Promise<Json | undefined> => {
+    for await (const { name, created, config, ack_floor, delivered } of consumers.list(STREAM)) {
+      const subjects = config.filter_subjects ?? [config.filter_subject];
+      if (config.ack_policy !== "none" && subjects.includes(`notifications.agent.${session}`))
+        return { name, created, start: config.opt_start_seq, ack_floor, delivered };
+    }
+    return undefined;
+  };
+  const walk = async (): Promise<Json | undefined> => {
+    const place = await streams
+      .getMessage("KV_envoy_known_sessions", {
+        last_by_subj: "$KV.envoy_known_sessions.expiry.walk",
+      })
+      .catch((error: unknown) => {
+        if (String(error).includes("no message found")) return undefined;
+        throw error;
+      });
+    return place == null ? undefined : place.json<Json>();
+  };
+  const front = async (): Promise<number> => (await streams.info(STREAM)).state.first_seq;
+  const notices = async (host: PiHost): Promise<number> =>
+    (await scenarios.rows(host, NOTICE)).length;
+  const told = async (): Promise<Record<keyof typeof sessions, number>> => ({
+    returned: await notices(returned),
+    steady: await notices(steady),
+    quiet: await notices(quiet),
+  });
+  const look = async (step: string): Promise<void> => {
+    const held: Json = {};
+    for (const [name, host] of all)
+      held[name] = {
+        consumer: await consumerOf(host.id),
+        known: (await known.get(host.id))?.string(),
+      };
+    note(step, { first: await front(), told: await told(), walk: await walk(), held });
+  };
+
+  const others = { stop: false, failure: undefined as unknown };
+  const flow = (async () => {
+    for (let count = 0; !others.stop; count += 1) {
+      await relay.publish("host-records-others", piTag(`others-${count}`));
+      await Bun.sleep(OTHERS_EVERY_MS);
+    }
+  })().catch((error: unknown) => {
+    others.failure = error;
+  });
+
+  /** Ends the session as its user does, so that the listener deletes its consumer. */
+  const leave = async (host: PiHost): Promise<void> => {
+    const hasStopped = async (ms: number): Promise<boolean> =>
+      until(
+        "the listener to hold the session as stopped",
+        async () => {
+          const row = await interests.get(host.id);
+          return row?.operation !== "PUT" || row.json<Json>().stopped === true ? true : undefined;
+        },
+        ms
+      ).catch(() => false);
+    const { pid } = await host.state();
+    process.kill(pid, "SIGTERM");
+    let way = "the host's own end";
+    if (!(await hasStopped(15_000))) {
+      way = "the driver's DELETE";
+      await host.kill();
+      const answer = await fetch(`${rig.listener}/v1/sessions/${host.id}`, { method: "DELETE" });
+      premise(answer.ok, `The listener did not end the session: ${answer.status} ${await answer.text()}`);
+      premise(await hasStopped(15_000), "The listener does not hold the session as stopped");
+    }
+    note("left", { way });
+    await host.kill();
+    rmSync(join(host.root, "proof", "control.json"), { force: true });
+  };
+  /** Holds the session's program still for longer than its relay waits for a receipt. */
+  const pauseRelay = async (host: PiHost): Promise<void> => {
+    const { pid } = await host.state();
+    const words = piTag("while-still");
+    const before = readFileSync(listenerLog, "utf8").length;
+    process.kill(pid, "SIGSTOP");
+    try {
+      await relay.publish(host.id, words);
+      await Bun.sleep(6_000);
+    } finally {
+      process.kill(pid, "SIGCONT");
+    }
+    await scenarios.shown(host, words);
+    const paused = readFileSync(listenerLog, "utf8")
+      .slice(before)
+      .split("\n")
+      .some((line) => line.includes("session relay paused") && line.includes(host.id));
+    premise(paused, "The session's relay did not pause");
+    note("the relay paused");
+  };
+
+  try {
+    for (const [, host] of all) await host.start(false, plugin);
+    const { config } = await streams.info(STREAM);
+    const age = AGE_MS * 1_000_000;
+    await streams.update(STREAM, {
+      ...config,
+      max_age: age,
+      duplicate_window: Math.min(config.duplicate_window || age, age),
+      metadata: { ...config.metadata, [GENERATION]: NEWER_BUILD },
+    });
+    await Bun.sleep(3 * OTHERS_EVERY_MS);
+
+    const began = Date.now();
+    const at = (ms: number): Promise<void> => Bun.sleep(Math.max(0, began + ms - Date.now()));
+    const [first] = await Promise.all(
+      all.map(([name, host]) => scenarios.take(host, piTag(`${name}-first`)))
+    );
+    const second = await scenarios.take(returned, piTag("returned-second"));
+    const [firstSeq, secondSeq] = [sequenceOf(first!), sequenceOf(second)];
+    await look("took their mail");
+
+    await at(RETURNS_AT_MS);
+    await scenarios.take(steady, piTag("steady-before"));
+    await leave(returned);
+    await returned.start(true, plugin);
+    await scenarios.take(returned, piTag("returned-again"));
+    const start = (await consumerOf(returned.id))?.start as number | undefined;
+    premise(
+      start !== undefined && start > secondSeq,
+      `The session came back to a consumer that starts at ${start}, not after its message ${secondSeq}`
+    );
+    await look("came back");
+    premise(
+      Object.values(await told()).every((times) => times === 0),
+      "The first listener told a session that messages may be missing"
+    );
+
+    await at(CHANGES_AT_MS);
+    await stackCommand("listeners-stop");
+    renameSync(next, join(rig.work, "bin", "envoy-listener"));
+    await stackCommand("listener-start");
+    note("changed");
+    const place = await until(
+      "the new listener's walk to pass the mail that is old",
+      async () => {
+        const place = await walk();
+        return place !== undefined && place.through >= secondSeq ? place : undefined;
+      },
+      60_000
+    ).catch(() => undefined);
+    const { config: kept, state } = await streams.info(STREAM);
+    note("walked", { place, kept, state, firstSeq, secondSeq, start });
+    premise(kept.max_age === age, `The listener set the life of the mail back to ${kept.max_age} ns`);
+    premise(
+      place !== undefined && place.known_from <= firstSeq,
+      `The new listener's walk did not pass the message ${firstSeq} while the stream held it: ${JSON.stringify(place)}`
+    );
+    await look("after the change");
+
+    let hasPaused = false;
+    for (let round = 0; (await front()) <= start + 20; round += 1) {
+      premise(
+        Date.now() < began + CHANGES_AT_MS + AGE_MS + 120_000,
+        "The front of the stream did not pass the start of the session's consumer"
+      );
+      await scenarios.take(steady, piTag(`steady-${round}`));
+      if (!hasPaused && (await front()) > firstSeq) {
+        hasPaused = true;
+        await pauseRelay(returned);
+      } else await scenarios.take(returned, piTag(`returned-${round}`));
+      await look(`round ${round}`);
+      await Bun.sleep(ROUND_MS);
+    }
+    premise(others.failure === undefined, `The mail of others stopped: ${String(others.failure)}`);
+    await scenarios.take(quiet, piTag("quiet-after"));
+    await Bun.sleep(SETTLE_MS);
+    await scenarios.take(quiet, piTag("quiet-last"));
+    await Bun.sleep(SETTLE_MS);
+    await look("the end of the rounds");
+    const count = await told();
+    assert(
+      Object.values(count).every((times) => times <= 1),
+      `Sessions that had answered all of their mail were told again and again that messages may be missing: ${JSON.stringify(count)}`
+    );
+
+    const words = piTag("expired-unread");
+    const release = await relay.holdMail(returned.id);
+    try {
+      const { ack } = await relay.publish(returned.id, words);
+      await until(
+        "a message to expire unread",
+        async () => ((await front()) > ack.seq ? true : undefined),
+        AGE_MS + 90_000
+      );
+    } finally {
+      await release();
+    }
+    await scenarios.take(returned, piTag("after-the-loss"));
+    await until(
+      "the notice of the lost message",
+      async () => ((await notices(returned)) > count.returned ? true : undefined),
+      120_000
+    ).catch(() => undefined);
+    await Bun.sleep(SETTLE_MS);
+    await look("after the loss");
+    premise((await scenarios.rows(returned, words)).length === 0, "The message did not expire unread");
+    assert.equal(
+      (await notices(returned)) - count.returned,
+      1,
+      "A message that expired unread was not told exactly once"
+    );
+    for (const [, host] of all) {
+      await host.capture("told");
+      await host.kill();
+    }
+  } finally {
+    others.stop = true;
+    await flow;
+    try {
+      const ids = all.map(([, host]) => host.id);
+      for (const line of readFileSync(listenerLog, "utf8").split("\n"))
+        if (line.includes("expiry walk") || ids.some((id) => line.includes(id)))
+          record(join(dir, "listener-lines.jsonl"), line);
+    } catch (error) {
+      note("the listener's lines were not kept", { error: String(error) });
+    }
+  }
+}
