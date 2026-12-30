@@ -431,6 +431,34 @@ func TestNATSHoldSettings(t *testing.T) {
 	}
 }
 
+// BROKER_NATS_STREAMS_OPERATOR_MADE is read as BROKER_NATS_HOLD_READ is: unset or false, the auth
+// service answers every client its grant whole; true, every client but the operator and the
+// topology service without a stream create, update, delete or restore, except that the two audit
+// drills keep the delete of audit/drill, a stream that cannot exist; and any other value refuses the
+// start, naming the setting, since a misspelled value must not leave the narrowing off.
+func TestNATSStreamsOperatorMadeSetting(t *testing.T) {
+	for _, row := range []struct {
+		value string
+		want  bool
+	}{{"", false}, {"false", false}, {"true", true}, {" true\n", true}} {
+		e := validEnv()
+		if row.value != "" {
+			e["BROKER_NATS_STREAMS_OPERATOR_MADE"] = row.value
+		}
+		cfg, err := Load(env(e))
+		if err != nil || cfg.NATS.StreamsOperatorMade != row.want {
+			t.Fatalf("BROKER_NATS_STREAMS_OPERATOR_MADE=%q read %v, %v; want %v", row.value, cfg.NATS.StreamsOperatorMade, err, row.want)
+		}
+	}
+	for _, value := range []string{"yes", "1", "TRUE"} {
+		e := validEnv()
+		e["BROKER_NATS_STREAMS_OPERATOR_MADE"] = value
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_NATS_STREAMS_OPERATOR_MADE") {
+			t.Fatalf("BROKER_NATS_STREAMS_OPERATOR_MADE=%q: want a refusal naming the setting, got %v", value, err)
+		}
+	}
+}
+
 func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 	user, account, curve, seeds := natsSeeds(t)
 	full := func() map[string]string {

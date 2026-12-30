@@ -36,6 +36,8 @@ func (*testHooks) nameSettlement(context.Context, *store.Pool, pgx.Tx) error { r
 
 func countDocumentRender(string) {}
 
+func countStoredDecode(int) {}
+
 func countBlockReadBack() {}
 
 func (*Service) pauseBeforeToken(context.Context, string) {}

@@ -47,7 +47,7 @@ func TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			stdout, stderr, err := RunChild(t, os.Args[0], row.timeout, "^TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline$", marginChildEnv+"=1")
+			stdout, stderr, err := RunChild(t, os.Args[0], row.timeout, "^TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline$", marginChildEnv+"=1", "LEGION_ACTION_DEADLINE_MS=")
 			if !strings.Contains(stdout, row.read) {
 				t.Errorf("the child under -test.timeout %s did not log %q:\n%s\nstderr:\n%s", row.timeout, row.read, stdout, stderr)
 			}
