@@ -212,18 +212,28 @@ subnet, network admission, and private services access connection ready for both
 Use plain strings for both paths and leave `existingCluster`, `existingDatabaseInstance`,
 `existingNetwork` and `regionalNetwork` unset.
 
-An existing stack that manages its network must complete these steps before it enables `adoptedNetwork`.
-Enabling the input first drops the source declarations and can delete live network resources.
+To transfer an existing network, use the stack that runs this component as the source and the stack that will own the network as the destination.
+Keep `adoptedNetwork` unset until step 3, since enabling it drops the source declarations and can delete live network resources.
 
-1. Apply `retainOnDelete` to every network resource the component will stop registering.
-   Export the source stack after the apply and verify that every affected registration has `retainOnDelete` set and its original physical ID.
-   Check the applied checkpoint even if the retention preview reports zero resource changes.
+1. Export the source stack to record the original physical IDs.
+   Use the component's `transforms` resource option to set `retainOnDelete` on every network resource it will stop registering.
+   Preview the change, apply only if the live network settings stay unchanged, and export the source stack again.
+   Verify that each affected registration has `retainOnDelete` set and keeps its original physical ID, even if the preview reports zero resource changes.
 
-2. Import those resources into the destination stack and apply the import.
-   Export the destination stack after the apply and verify that each physical ID matches the source checkpoint.
+2. Declare the imports in the destination stack and run a preview.
+   Apply only if the preview shows exactly those imports, with zero creates, updates, replacements, or deletions.
+   If it shows other operations, correct the destination settings to match the live resources and preview again.
+   After applying, confirm that a second preview shows zero resource changes.
+   Export the destination stack and verify that each physical ID matches the source checkpoint.
 
-3. After both checks pass, enable `adoptedNetwork` in the source stack and preview the release.
-   Verify that each removed network registration has retention set and that the cluster and Cloud SQL instance stay registered without changes.
+3. After the retention and import checks pass, enable `adoptedNetwork` in the source stack and preview the release.
+   Apply only if the network registrations leave with retention set, the cluster and Cloud SQL instance stay registered without changes, and the preview shows no other resource changes.
+   Export both stacks after the apply.
+   Check that the source no longer holds the transferred registrations and that the destination still holds every original physical ID.
+
+Keep `adoptedNetwork` set after the transfer and use a component version that supports it.
+Unsetting it or downgrading to a version without it makes the component declare a new network and plan a cluster replacement.
+To return ownership, retain the network in the destination and import the same physical IDs back into the source before disabling the input.
 
 `rbacSecurityGroup`, unset by default, a plain string, is the security group of Google Groups for
 RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the component makes
