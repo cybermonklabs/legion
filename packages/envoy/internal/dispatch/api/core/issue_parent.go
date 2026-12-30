@@ -400,7 +400,7 @@ func refuseParentTooDeep(ctx context.Context, q Queryer, child, parent string) e
 type foreignChildOpen struct {
 	Key     string `json:"key"`
 	Project string `json:"project"`
-	Status  string `json:"status"`
+	Status  string `json:"status" closedset:"issue_status"`
 	private bool
 }
 

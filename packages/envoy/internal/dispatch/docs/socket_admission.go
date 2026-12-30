@@ -372,13 +372,32 @@ func UpgradeLineConn(conn net.Conn, line []byte) net.Conn {
 	return &upgradeHeaderConn{Conn: conn, line: line}
 }
 
+type admittedDocument struct {
+	rendered  admissionRendering
+	loaded    *guardedLoadResult
+	liveSince int
+}
+
 func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), liveSince int, err error) {
-	verdict, err := s.residentVerdict(ctx, room)
+	admitted, err := underOneSchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (admittedDocument, error) {
+		return s.admitUnder(ctx, room, schema)
+	})
 	if err != nil {
 		return nil, 0, err
 	}
+	if admitted.loaded == nil {
+		return func() {}, admitted.liveSince, nil
+	}
+	return s.offerPreload(room, admitted.loaded, admitted.rendered), admitted.liveSince, nil
+}
+
+func (s *Service) admitUnder(ctx context.Context, room string, schema pmdoc.Schema) (admittedDocument, error) {
+	verdict, err := s.residentVerdict(ctx, room)
+	if err != nil {
+		return admittedDocument{}, err
+	}
 	if verdict == verdictOutsideSchema {
-		return nil, 0, ErrDocOutsideSchema
+		return admittedDocument{}, ErrDocOutsideSchema
 	}
 	tree, loaded, err := s.loadTree(ctx, room)
 	rendered := admissionRendering{tree: tree}
@@ -387,22 +406,21 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 			s.admissionRendered(room)
 		}
 		var renderErr error
-		rendered.rendering, renderErr = layoutRenderingOf(tree)
+		rendered.rendering, renderErr = layoutRenderingOf(schema, tree)
 		if errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent) {
 			err = renderErr
 		}
 	}
+	if moved := schemaMovedFrom(schema); moved != nil {
+		return admittedDocument{}, moved
+	}
 	if err != nil {
-		return nil, 0, err
+		return admittedDocument{}, err
 	}
-	liveSince = pmdoc.LiveDocumentSince(tree)
-	if loaded == nil {
-		return func() {}, liveSince, nil
-	}
-	if len(loaded.guarded) > 0 {
+	if loaded != nil && len(loaded.guarded) > 0 {
 		rendered = admissionRendering{}
 	}
-	return s.offerPreload(room, loaded, rendered), liveSince, nil
+	return admittedDocument{rendered: rendered, loaded: loaded, liveSince: pmdoc.LiveDocumentSince(tree)}, nil
 }
 
 func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered admissionRendering) (withdraw func()) {

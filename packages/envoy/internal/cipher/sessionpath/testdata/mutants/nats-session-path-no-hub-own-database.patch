@@ -2,6 +2,7 @@
 # package: ./cmd/cipherd/
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/with-a-stored-path
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/moved
+# must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/that-a-listener-serves
 --- a/packages/envoy/cmd/cipherd/login_database.go
 +++ b/packages/envoy/cmd/cipherd/login_database.go
 @@ -37,7 +37,7 @@
