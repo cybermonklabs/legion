@@ -24,10 +24,12 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 	entry.Plugin, entry.PluginVersion = strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion)
 	entry.ClientInstanceID, entry.Projects = strings.TrimSpace(body.ClientInstanceID), projects
 	entry.Delivery, entry.Epoch, entry.ConsumerStart = "", "", 0
+	entry.TaskReceiveKeyHash, entry.TaskReceiveProofKey = "", ""
 	if delivery.relayed() {
 		entry.Delivery = session.DeliveryConsumer
 		entry.Epoch = delivery.epoch
 		entry.ConsumerStart = delivery.answer.ConsumerStart
+		entry.TaskReceiveKeyHash, entry.TaskReceiveProofKey = body.TaskReceiveKeyHash, body.TaskReceiveProofKey
 		if delivery.toldResume != nil {
 			entry.ToldResumeGap = delivery.toldResume
 		}

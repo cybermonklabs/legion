@@ -32,18 +32,12 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var taken tookLaunches
-			g := supersededIssue(t, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = taken.record }))
+			g := supersededIssue(t, withOptions(func(o *Options) { o.LaunchTook = taken.record }))
 			g.connectRunning(otherToken, 1)
 			g.eventually("the old reviewer's launcher to report its child", func() bool {
 				state, connected := g.r.launchers.state(otherToken, oldPod)
 				return connected && state.Child != nil && state.Child.Generation == 1
 			})
-			prior, err := g.r.launcherWorkspaceRead(g.ctx, testTree, oldPod, nil)
-			baseline := len(g.workspaceReadsSent())
-			if err != nil || baseline != 1 || prior.PodUID != oldPod || !slices.Contains(prior.Commits, tookCommit) {
-				t.Fatalf("the old Pod's workspace reader did not observe the fixture's unpublished commit: %d reads, %+v, %v", baseline, prior, err)
-			}
-
 			taskKey := "generated/production/1/default/second"
 			sum := sha256.Sum256([]byte(taskKey))
 			worker, err := claim.AgentToken(testProject, testTree, claim.Agent(fmt.Sprintf("task-%x", sum[:12])))
@@ -60,18 +54,18 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 			reads, replacements := len(g.workspaceReadsSent()), taken.all()
 			if !tc.pinned {
 				// ruling: replacement makes no workspace read (E3 ca726aa8)
-				if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID == oldPod || reads != baseline || len(replacements) != 1 {
-					t.Fatalf("ordinary launch did not replace the old Pod through the disk path: reads %d to %d, replacements %+v, locator %+v, error %v",
-						baseline, reads, replacements, loc, err)
+				if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID == oldPod || reads != 0 || len(replacements) != 1 {
+					t.Fatalf("ordinary launch did not replace the old Pod through the disk path: %d workspace reads, replacements %+v, locator %+v, error %v",
+						reads, replacements, loc, err)
 				}
 				want := takenBy(worker, oldPod, runtime.VolumeAct("uid-sandbox-superseded"), "")
 				want.WithPod = true
 				taken.want(t, want, "disk shape")
 				return
 			}
-			if reads != baseline || len(replacements) != 0 {
-				t.Fatalf("production tester %s inspected or began replacing the live reviewer Pod %s: workspace reads %d to %d, replacement notices %d, resulting locator %+v, error %v",
-					worker, oldPod, baseline, reads, len(replacements), loc, err)
+			if reads != 0 || len(replacements) != 0 {
+				t.Fatalf("production tester %s inspected or began replacing the live reviewer Pod %s: %d workspace reads, replacement notices %d, resulting locator %+v, error %v",
+					worker, oldPod, reads, len(replacements), loc, err)
 			}
 			var wait *runtime.AwaitingPodRound
 			if !errors.Is(err, runtime.ErrTaskPodHeld) || !errors.As(err, &wait) || wait.Pod.Sandbox == nil ||
@@ -112,8 +106,8 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 			if pod := g.r.storedPod(SandboxName(worker)); pod == nil || string(pod.UID) != next.Sandbox.PodUID {
 				t.Fatalf("the old round displaced the successor %s: %+v", next.Sandbox.PodUID, pod)
 			}
-			if got := len(g.workspaceReadsSent()); got != baseline {
-				t.Fatalf("workspace reads after the due replacement and retry = %d, want %d", got, baseline)
+			if got := len(g.workspaceReadsSent()); got != 0 {
+				t.Fatalf("workspace reads after the due replacement and retry = %d, want zero", got)
 			}
 		})
 	}

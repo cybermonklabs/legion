@@ -54,6 +54,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
 			}
 		}
+	case MergeUncertain:
+		if !claim.IsIssueKey(issue) || value.ReopenSeq <= 0 || value.Requester == "" ||
+			strings.TrimSpace(value.Request) == "" || len(value.Missing) == 0 || value.Evidence.Class() != MergeHistoryAnswered {
+			return fmt.Errorf("an uncertain merge requires its reopen, request and incomplete prior merge evidence")
+		}
 	case GateSeed, LingerClose, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:
 		return value.validate()

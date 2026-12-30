@@ -51,6 +51,38 @@ func wantReleased(t *testing.T, g *rig, what string, err error) {
 	}
 }
 
+func TestProjectReleaseLeavesAReplacementPodUnderTheNamedSandbox(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	name := loc.Sandbox.Name
+	boxes, err := g.r.ProjectSandboxesFromAPI(g.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(boxes, func(box runtime.ProjectSandbox) bool { return box.Name == name })
+	if i < 0 {
+		t.Fatalf("the release inventory %v omitted Sandbox %s", boxes, name)
+	}
+	target := boxes[i]
+	if target.SandboxUID == "" || target.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("the release target is %+v, want Sandbox UID and Pod UID %s", target, loc.Sandbox.PodUID)
+	}
+	newUID := g.recreatePod(name, target.PodUID)
+	g.clearActions()
+	authorized := false
+	err = g.r.SuspendIssueSandbox(g.ctx, target, func(context.Context) (bool, error) {
+		authorized = true
+		return true, nil
+	})
+	if err == nil || authorized {
+		t.Fatalf("the stale target returned %v, reached authorization %t, want refusal before authorization", err, authorized)
+	}
+	if pod := g.pod(name); pod == nil || string(pod.UID) != newUID || len(g.writes()) != 0 {
+		t.Fatalf("the stale target left Pod %+v and wrote %v, want Pod %s and no writes", pod, g.writes(), newUID)
+	}
+}
+
 func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 	t.Parallel()
 	t.Run("a launch into an issue with no sandbox", func(t *testing.T) {

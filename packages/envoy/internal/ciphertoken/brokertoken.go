@@ -98,6 +98,7 @@ type Caller struct {
 	Cut           time.Time
 	LegionStatus  bool
 	IssueCreate   bool
+	AgentEnrolled bool
 }
 
 type Options struct {

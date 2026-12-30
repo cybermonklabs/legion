@@ -26,6 +26,8 @@ const (
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
+	// TaskClaimsBucket keeps each exact-session task call's claim and answer across listener restarts.
+	TaskClaimsBucket = "envoy_exact_session_tasks"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -164,6 +166,16 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-557",
 			Source: "cybermonklabs/legion#2404 at 27931d48, cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   TaskClaimsBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-9487",
+			Source: "cmd/listener/exact_session_task.go, the claim and answer of each exact-session task",
 		},
 		{
 			Stream: &nats.StreamConfig{

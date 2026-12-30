@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,8 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -517,5 +522,304 @@ func TestLateFailureOnAClosedRootReachesItsAccountablePerson(t *testing.T) {
 		if !strings.Contains(read.Message.Body, evidence) {
 			t.Errorf("the person's message lacks %q: %s", evidence, read.Message.Body)
 		}
+	}
+}
+
+func TestUncertainPriorMergeReachesOneRecipient(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		held         bool
+		refuseNotice bool
+		dropQuestion bool
+		expired      bool
+		paused       bool
+		releasing    bool
+		assignee     string
+		missingBase  bool
+		wantNotice   int
+		wantAsk      int
+	}{
+		{name: "live issue architect", held: true, wantNotice: 1},
+		{name: "vacant architect", wantAsk: 1},
+		{name: "architect publication refused once", held: true, refuseNotice: true, wantNotice: 1},
+		{name: "question reply lost before architect arrived", dropQuestion: true, assignee: "merge-assignee", missingBase: true, wantAsk: 1},
+		{name: "question receipt expired", dropQuestion: true, expired: true, wantAsk: 1},
+		{name: "project paused before the first delivery", held: true, paused: true, wantNotice: 1},
+		{name: "project release before the first delivery", held: true, releasing: true, wantNotice: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			board := startRoutedCheckDispatch(t)
+			root := createScratchDispatchIssue(t, board.base, "legion")
+			setDispatchStatus(t, board.base, root, "in_progress")
+			var assignee *string
+			accountable := "smoke"
+			if tc.assignee != "" {
+				assignee, accountable = new(tc.assignee), tc.assignee
+				readMergeUpgradeJSON(t, board, http.MethodGet, "/api/v1/whoami", nil, nil, accountable)
+			}
+			dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"assignee": assignee}, nil, asPerson)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			var logs bytes.Buffer
+			runner, _ := routedOutbox(t, &logs, func() time.Time { return now })
+			var questionKeys []string
+			var replayed bool
+			askPath := "/api/v2/issues/" + root + "/asks"
+			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodPost || req.URL.Path != askPath {
+					return http.DefaultTransport.RoundTrip(req)
+				}
+				key := req.Header.Get(dispatch.IdempotencyKeyHeader)
+				var savedKey, savedDestination string
+				if err := runner.pool.QueryRow(req.Context(), `select first_publish->>'dedupe_key', first_publish->>'topic'
+					from outbox where issue = $1 and kind = 'merge_uncertain'`, root).Scan(&savedKey, &savedDestination); err != nil ||
+					key == "" || savedKey != key || savedDestination != "dispatch-issue-question" {
+					t.Errorf("the outgoing question key %q had no matching saved destination and key: %q %q, %v", key, savedDestination, savedKey, err)
+				}
+				questionKeys = append(questionKeys, key)
+				resp, err := http.DefaultTransport.RoundTrip(req)
+				if err != nil {
+					return resp, err
+				}
+				if tc.dropQuestion && len(questionKeys) == 1 && resp.StatusCode == http.StatusCreated {
+					resp.Body.Close()
+					return nil, errors.New("test dropped the committed question reply")
+				}
+				replayed = resp.Header.Get(dispatch.IdempotencyReplayedHeader) == "?1"
+				return resp, nil
+			})
+			runner.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", transport))
+			runner.supervisor, _ = newOutboxSupervisor(t, "legion", t.TempDir())
+			listener := newNoticeListener()
+			listener.holds(legionController, "ses_controller")
+			listener.refuseUnheldRoles()
+			server := httptest.NewServer(listener)
+			t.Cleanup(server.Close)
+			runner.notices = notify.New(server.URL, "")
+			holdArchitect := func() {
+				const session = "ses_merge_architect"
+				architectClaimOn(t, runner.supervisor, root, supervise.StateWorking, session)
+				listener.holds(string(mustClaimToken(t, root, claim.RoleArchitect)), session)
+			}
+			if tc.held {
+				holdArchitect()
+			}
+			if tc.refuseNotice {
+				listener.refuseFirstOf(architectTopic(t, root), "merge-unread on "+root, 1)
+			}
+			const request = "Extend the exported fields."
+			const merge = "0123456789abcdef0123456789abcdef01234567"
+			base, missing := "main", []string{"head"}
+			if tc.missingBase {
+				base, missing = "", []string{"head", "base"}
+			}
+			putOutboxIssue(t, runner.pool, runner.records, record.Issue{
+				Key: root, Tree: root, Project: "LEGION", Title: root, Rank: "U", HandedOver: true,
+				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+				Phase: phase.Done, Generation: 1, Status: "todo", DispatchStatus: "todo",
+				LastDispatchSeq: 16, TodoMoveSeq: 16, ClosedOnChecksAt: new(now),
+			})
+			engine := workflow.New(runner.records, workflow.Config{
+				Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return now },
+			}, quietLogger(), workflowtest.Core)
+			reopened := intake.WithTaskRootReopen(pg.InClass(ctx, pg.ClassFacts), root, 16)
+			if err := store.TransactScoped(reopened, runner.pool, "record an uncertain reopened merge", treelock.Exclusive(),
+				func(ctx context.Context, tx pgx.Tx) error {
+					saved, err := runner.records.PutMergeSnapshot(ctx, tx, root, record.Merge{Repo: "acme/widgets", Number: 42, Base: base, SHA: merge})
+					if !saved || err != nil {
+						t.Fatalf("seed the incomplete merge: saved %t, %v", saved, err)
+					}
+					_, err = engine.StartRequestedChange(ctx, tx, root, workflow.Request{
+						Requester: record.RequesterPerson, Person: "smoke", Text: request,
+					}, workflow.ChangePlace{Tree: root})
+					return err
+				}); err != nil {
+				t.Fatal(err)
+			}
+			routedCheckControllerPending(t, runner, 0)
+			if tc.paused {
+				pause := openLegionPause(t, runner.pool, now)
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if sent := listener.acceptedOn(architectTopic(t, root)); len(sent) != 0 || len(questionKeys) != 0 {
+					t.Fatalf("the project pause allowed an uncertain merge delivery: notices %+v, questions %q", sent, questionKeys)
+				}
+				var waiting int
+				if err := runner.pool.QueryRow(ctx, `select count(*) from outbox
+					where issue = $1 and kind = 'merge_uncertain' and attempts = 0 and first_publish is null`, root).Scan(&waiting); err != nil || waiting != 1 {
+					t.Fatalf("the pause kept %d unattempted uncertainty rows, want one: %v", waiting, err)
+				}
+				endLegionPause(t, runner.pool, pause, now)
+			}
+			if tc.releasing {
+				runner.release = releasedMark(t)
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if sent := listener.acceptedOn(architectTopic(t, root)); len(sent) != 0 || len(questionKeys) != 0 {
+					t.Fatalf("the project release allowed an uncertain merge delivery: notices %+v, questions %q", sent, questionKeys)
+				}
+				var waiting int
+				if err := runner.pool.QueryRow(ctx, `select count(*) from outbox
+					where issue = $1 and kind = 'merge_uncertain' and attempts = 0 and first_publish is null
+					  and lease_token = '' and lease_until is null and next_at = $2`, root, now.Add(releaseHoldSpacing)).Scan(&waiting); err != nil || waiting != 1 {
+					t.Fatalf("the project release kept %d unattempted uncertainty rows, want one: %v", waiting, err)
+				}
+				runner.release.unmark()
+				now = now.Add(releaseHoldSpacing)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if tc.refuseNotice || tc.dropQuestion {
+				var body, failure string
+				if err := runner.pool.QueryRow(ctx, `select payload::text, last_error from outbox where issue = $1 and kind = 'merge_uncertain'`,
+					root).Scan(&body, &failure); err != nil || !strings.Contains(body, merge) || failure == "" {
+					t.Fatalf("the unanswered delivery kept evidence %q and error %q, want the merge and failure: %v", body, failure, err)
+				}
+			}
+			if tc.dropQuestion {
+				holdArchitect()
+			}
+			switch {
+			case tc.expired:
+				now = now.Add(24 * time.Hour)
+			case tc.dropQuestion:
+				now = now.Add(24*time.Hour - time.Minute)
+			default:
+				now = now.Add(time.Minute)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var pending, terminal int
+			if err := runner.pool.QueryRow(ctx, `select
+				(select count(*) from outbox where issue = $1 and kind = 'merge_uncertain'),
+				(select count(*) from processed_events where source = 'merge-uncertain-undelivered' and event_id = $1 || ':16')`,
+				root).Scan(&pending, &terminal); err != nil {
+				t.Fatal(err)
+			}
+			if tc.expired {
+				if len(questionKeys) != 1 {
+					t.Fatalf("the expired receipt sent %d questions, want only the first request: %q", len(questionKeys), questionKeys)
+				}
+				if pending != 0 || terminal != 1 || !strings.Contains(logs.String(), "delivery could not be confirmed before the 24-hour Dispatch receipt expired") {
+					t.Fatalf("the expired receipt left %d pending rows, %d terminal refusals, and log %s; want no retries and one recorded refusal",
+						pending, terminal, logs.String())
+				}
+				var preserved bool
+				if err := runner.pool.QueryRow(ctx, `select exists (
+					select 1 from issues i join defects d on d.issue = i.key
+					where i.key = $1 and i.merge_number = 42 and i.merge_sha = $2 and i.merge_base = 'main'
+					and d.kind = 'request' and d.text = $3 and d.person = 'smoke')`, root, merge, request).Scan(&preserved); err != nil || !preserved {
+					t.Fatalf("the terminal refusal lost the saved merge evidence or original request: %v", err)
+				}
+			} else if pending != 0 || terminal != 0 {
+				t.Fatalf("a confirmed delivery left %d pending rows and %d terminal refusals, want zero", pending, terminal)
+			}
+			now = now.Add(time.Hour)
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			routedCheckControllerPending(t, runner, 0)
+			if sent := listener.acceptedOn(controllerRoleTopic); len(sent) != 0 {
+				t.Fatalf("the controller received a copy of the uncertain merge: %+v", sent)
+			}
+			notices := listener.acceptedOn(architectTopic(t, root))
+			if len(notices) != tc.wantNotice {
+				t.Errorf("the issue's live architect received %d notices, want %d: %+v; %s", len(notices), tc.wantNotice, notices, logs.String())
+			}
+			for _, notice := range notices {
+				var payload struct {
+					record.Notice
+					record.MergeUncertain
+				}
+				if err := json.Unmarshal([]byte(notice.Payload), &payload); err != nil {
+					t.Fatalf("the issue architect did not receive a notice payload: %v", err)
+				}
+				if payload.Kind != record.MergeUnreadNotice || payload.Role != claim.RoleArchitect || payload.ReopenSeq != 16 ||
+					payload.Requester != record.RequesterPerson || payload.Person != "smoke" || payload.Request != request ||
+					payload.Repo != "acme/widgets" || !slices.Equal(payload.Missing, missing) ||
+					payload.Evidence.Merge.Number != 42 || payload.Evidence.Merge.SHA != merge || payload.Evidence.Merge.Base != base {
+					t.Fatalf("the issue architect's notice lost the request or prior merge evidence: %+v", payload)
+				}
+				for _, evidence := range []string{"Pull request #42", "acme/widgets", merge, "missing the head"} {
+					if !strings.Contains(payload.Reason, evidence) {
+						t.Errorf("the architect's notice lacks %q: %s", evidence, payload.Reason)
+					}
+				}
+			}
+			var asks []struct {
+				ID              string       `json:"id"`
+				State           string       `json:"state"`
+				Question        string       `json:"question"`
+				Author          scratchActor `json:"author"`
+				WaitingOnPerson string       `json:"waiting_on_person"`
+			}
+			dispatchCall(t, board.base, http.MethodGet, "/api/v1/issues/"+root+"/asks?state=all", nil, &asks)
+			if len(asks) != tc.wantAsk {
+				t.Fatalf("Dispatch holds %d questions on %s, want %d: %+v; %s", len(asks), root, tc.wantAsk, asks, logs.String())
+			}
+			if tc.dropQuestion && !tc.expired && (len(questionKeys) != 2 || questionKeys[0] == "" || questionKeys[0] != questionKeys[1] || !replayed) {
+				t.Fatalf("the committed question was not retried under its original receipt: keys %q, replay %t", questionKeys, replayed)
+			}
+			if tc.expired && len(questionKeys) != 1 {
+				t.Fatalf("the settled refusal retried its first question: %q", questionKeys)
+			}
+			if tc.refuseNotice && len(listener.refusedOn(architectTopic(t, root))) != 1 {
+				t.Fatalf("the listener never refused the initial architect publication")
+			}
+			if tc.wantAsk == 0 {
+				return
+			}
+			ask := asks[0]
+			if ask.ID == "" || ask.State != "open" || ask.WaitingOnPerson != accountable ||
+				ask.Author != (scratchActor{Kind: "session", ID: dispatch.DaemonSession(root)}) {
+				t.Fatalf("the question did not reach %s from the daemon: %+v", accountable, ask)
+			}
+			for _, evidence := range []string{root, "acme/widgets", "Pull request #42", merge, "missing the " + strings.Join(missing, " and "),
+				"What should Legion record for the missing " + strings.Join(missing, " and ") + "?"} {
+				if !strings.Contains(ask.Question, evidence) {
+					t.Errorf("the person's question lacks %q: %s", evidence, ask.Question)
+				}
+			}
+			if base != "" && !strings.Contains(ask.Question, "base "+base) {
+				t.Errorf("the person's question omits the known base: %s", ask.Question)
+			}
+			for _, wrong := range []string{"could not verify the prior merge", "Which pull request merged?", "backlog", "todo"} {
+				if strings.Contains(ask.Question, wrong) {
+					t.Errorf("the person's question wrongly includes %q: %s", wrong, ask.Question)
+				}
+			}
+			var inbox struct {
+				Items []struct {
+					Kind string `json:"kind"`
+					Ask  struct {
+						ID string `json:"id"`
+					} `json:"ask"`
+				} `json:"items"`
+			}
+			inboxPath := "/api/v2/me/inbox?type=question&issue=" + root
+			readMergeUpgradeJSON(t, board, http.MethodGet, inboxPath, nil, &inbox, accountable)
+			count := 0
+			for _, item := range inbox.Items {
+				if item.Kind == "ask" && item.Ask.ID == ask.ID {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("%s's Inbox contains %d open questions for ask %s, want one", accountable, count, ask.ID)
+			}
+			if tc.assignee != "" {
+				readMergeUpgradeJSON(t, board, http.MethodGet, inboxPath, nil, &inbox, "smoke")
+				for _, item := range inbox.Items {
+					if item.Kind == "ask" && item.Ask.ID == ask.ID {
+						t.Fatal("the project default and request author received an issue assignee's question")
+					}
+				}
+			}
+		})
 	}
 }

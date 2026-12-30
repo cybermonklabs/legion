@@ -206,13 +206,13 @@ func pauseActorWords(by api.PauseActorView) string {
 func newProjectReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "release",
-		Short: "release every pod of the project after giving its running roles time to push, for a move to another cluster",
+		Short: "release the project's pods for a move to another cluster",
 		Args:  clicmd.NoArguments,
 	}
 	c := newProjectCall(cmd, stdout, stderr)
-	bound := c.flags.Duration("bound", 0, "how long the release waits for the roles it asks before it deletes every pod still waiting (default the daemon's pod_update_grace_minutes)")
+	bound := c.flags.Duration("bound", 0, "how long the release gives active roles to finish before stopping them (default the daemon's pod_update_grace_minutes)")
 	wait := c.flags.Duration("wait", 0, "how long the whole command may take before it ends: once the daemon answered, saying the release goes on, and before that, saying it may not have started or, for a dry run, that it records and starts nothing (default the release's bound plus 30m once the daemon answers, and --bound plus 30m — 30m with no --bound — before the daemon answers and for a dry run)")
-	dryRun := c.flags.Bool("dry-run", false, "list the project's pods and the roles a release would ask or stop, without making changes or settling replacement records")
+	dryRun := c.flags.Bool("dry-run", false, "list the project's pods and the roles a release would stop, without making changes or settling replacement records")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		return runProjectRelease(ctx, c.operatorCall, *bound, *wait, *dryRun, *c.asJSON)
 	})
@@ -326,7 +326,7 @@ func printProjectRelease(c *operatorCall, release api.ProjectReleaseResponse, an
 		}
 	} else {
 		for _, line := range release.Result.Sandboxes {
-			fmt.Fprintln(c.stdout, releasedSandboxLine(line, release.DryRun))
+			fmt.Fprintln(c.stdout, releasedSandboxLine(line))
 		}
 		for _, line := range release.Result.Claims {
 			fmt.Fprintln(c.stdout, releasedClaimLine(line, release.DryRun))
@@ -359,12 +359,8 @@ func printProjectRelease(c *operatorCall, release api.ProjectReleaseResponse, an
 	return code
 }
 
-func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
-	outcome := line.Outcome
-	if line.Deleted() {
-		outcome = api.ReleaseDeleted
-	}
-	words := []string{"sandbox", line.Name, string(line.Kind), orNone(line.Issue), string(outcome)}
+func releasedSandboxLine(line api.ReleasedSandbox) string {
+	words := []string{"sandbox", line.Name, string(line.Kind), orNone(line.Issue), string(line.Outcome)}
 	var details []string
 	if line.Reason != "" && !line.Deleted() {
 		why := line.Reason
@@ -375,27 +371,6 @@ func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
 	}
 	if line.OtherImage {
 		details = append(details, "its pod runs an image other than the daemon's own")
-	}
-	if len(line.Asked) > 0 {
-		asked := make([]string, len(line.Asked))
-		for i, ask := range line.Asked {
-			who := ask.Token.DisplayName(ask.Role)
-			switch {
-			case dryRun:
-				asked[i] = who
-			case ask.AnsweredAt != nil:
-				asked[i] = who + " answered at " + ask.AnsweredAt.UTC().Format(time.RFC3339)
-			case ask.Bound:
-				asked[i] = who + " did not answer by the bound"
-			default:
-				asked[i] = who + " has not answered yet"
-			}
-		}
-		verb := "asked "
-		if dryRun {
-			verb = "a release would ask "
-		}
-		details = append(details, verb+strings.Join(asked, ", "))
 	}
 	if len(details) == 0 {
 		return strings.Join(words, " ")

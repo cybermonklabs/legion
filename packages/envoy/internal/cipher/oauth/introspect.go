@@ -174,6 +174,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	if claims.PersonPod {
 		answer.SandboxUID = claims.SandboxUID
 	}
+	answer.AgentEnrolled = claims.AgentEnrolled || answer.SandboxUID != ""
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
 		answer.SignIn = claims.CredentialID

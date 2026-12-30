@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +107,14 @@ func noticesOfKind(t *testing.T, pool *pgxpool.Pool, issue string, kind record.N
 func controllerNoticesOn(t *testing.T, pool *pgxpool.Pool, issue string) []string {
 	t.Helper()
 	return outboxStrings(t, pool, `select payload->>'kind' from outbox where kind = 'controller_notice' and issue = $1 order by id`, issue)
+}
+
+func requireNoControllerWorkerDeath(t *testing.T, pool *pgxpool.Pool, issue string) {
+	t.Helper()
+	kinds := controllerNoticesOn(t, pool, issue)
+	if slices.Contains(kinds, "worker-died") {
+		t.Fatalf("controller received worker-died for %s, want none: %v", issue, kinds)
+	}
 }
 
 func reconcileAwaiting(t *testing.T, pool *pgxpool.Pool, engine *Engine) []string {

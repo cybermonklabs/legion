@@ -1,4 +1,4 @@
 {
   "code": "PROJECT_RELEASING",
-  "error": "project release 3 runs (started 2026-11-15T08:50:00Z, bound 2026-11-15T09:20:00Z): the release gives running roles time to push before their pods are deleted. The project and roles are still running. Pause once the release has finished (legion project release reads it)"
+  "error": "project release 3 runs (started 2026-11-15T08:50:00Z, bound 2026-11-15T09:20:00Z): nothing was paused. Pause once the release has finished (legion project release reads it)"
 }

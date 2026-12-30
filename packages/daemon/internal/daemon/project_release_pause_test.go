@@ -152,7 +152,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	t.Parallel()
 	const check = "E18"
 	implementer := []claim.Role{claim.RoleImplementer}
-	answers := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 2}, AnswerRelease: true}
+	answers := idleRigPlan{TakeTurn: true}
 	rig := newIdleRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			pauseReleaseConfiguration(cfg)
@@ -187,7 +187,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 		}
 		line, ok := releaseLineNow(running, waiting.pod)
 		cleanLine, listed := releaseLineNow(running, clean.pod)
-		return ok && line.Outcome == api.ReleaseWaiting && len(line.Asked) == 1 && line.Asked[0].AnsweredAt != nil && listed && cleanLine.Deleted()
+		return ok && line.Outcome == api.ReleaseWaiting && listed && cleanLine.Deleted()
 	})
 	running, _ := rig.readRelease()
 	before := rig.roleStates()

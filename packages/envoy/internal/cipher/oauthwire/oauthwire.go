@@ -365,6 +365,8 @@ type Introspection struct {
 	Person string `json:"person,omitempty"`
 	// PersonPod marks a token exchanged from a person's pod.
 	PersonPod bool `json:"person_pod,omitempty"`
+	// AgentEnrolled attests to the session's registered pod, pane or sandbox at issuance.
+	AgentEnrolled bool `json:"agent_enrolled,omitempty"`
 	// SandboxUID is the attested controller Sandbox of the reviewed pod, set only on a pod token
 	// under the session the session watch recorded on that Sandbox.
 	SandboxUID string `json:"sandbox_uid,omitempty"`

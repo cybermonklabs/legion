@@ -821,10 +821,9 @@ func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing
 		t.Fatal(fault)
 	}
 	calls := r.rt.Calls()
-	read := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "PodWorkspaceWork" && call.Issue == issue })
 	replaced := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "ReplaceIssuePod" && call.Issue == issue })
-	if read < 0 || read > replaced {
-		t.Fatalf("the round's first read of the disk is call %d and its replacement call %d, want the read first", read, replaced)
+	if replaced < 0 {
+		t.Fatalf("the resumed round did not replace %s's pod: %+v", issue, calls)
 	}
 }
 

@@ -61,15 +61,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	fixtureenv.MustGuard()
-	tools, err := installFixtureTools()
-	if err != nil {
-		_ = os.RemoveAll(tools)
-		fmt.Fprintln(os.Stderr, "TestMain:", err)
-		os.Exit(1)
-	}
-	code := testwait.Run(m)
-	_ = os.RemoveAll(tools)
-	os.Exit(code)
+	os.Exit(testwait.Run(m))
 }
 
 func fakeOMPCopy(t *testing.T) string {

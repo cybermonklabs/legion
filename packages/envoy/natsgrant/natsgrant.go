@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -122,6 +123,10 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
+	grant.Publish = append(grant.Publish, listenerwire.TaskSubjectPrefix+"*", jsAPI+"STREAM.INFO."+kvStream+bus.TaskClaimsBucket, jsAPI+"STREAM.CREATE."+kvStream+bus.TaskClaimsBucket)
+	grant.Publish = append(grant.Publish, KVRecordStore(bus.TaskClaimsBucket)...)
+	grant.Publish = append(grant.Publish, listenerwire.TaskOfferPrefix+">", listenerwire.TaskOfferReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, listenerwire.TaskOfferPrefix+">", listenerwire.TaskOfferReplyPrefix+"*."+bus.ListenerSpelling(machineID)+".*")
 	return built(grant)
 }
 
@@ -368,18 +373,29 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
 	}
 	listener := Listener(machineID)
+	taskWrites := kvSubjects + bus.TaskClaimsBucket + "."
 	for _, entry := range listener.Publish {
 		switch {
 		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
+		case strings.HasPrefix(entry, listenerwire.TaskOfferPrefix), strings.HasPrefix(entry, listenerwire.TaskOfferReplyPrefix),
+			strings.HasPrefix(entry, taskWrites):
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
 			publish = append(publish, edgeSelectionWrites(machineID)...)
 		default:
 			publish = append(publish, entry)
 		}
 	}
+	subscribe := []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>",
+		listenerwire.TaskSubjectPrefix + "*"}
+	for _, project := range projects {
+		offers := listenerwire.TaskOfferPrefix + project + ".*"
+		reply := listenerwire.TaskOfferReplyPrefix + project + "."
+		publish = append(publish, offers, reply+"*.*", taskWrites+project+".*")
+		subscribe = append(subscribe, offers, reply+bus.ListenerSpelling(machineID)+".*")
+	}
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
+		Subscribe:   subscribe,
 		PublishDeny: listener.PublishDeny,
 	}), nil
 }
@@ -633,6 +649,7 @@ func session(sessionID, replies string) Permissions {
 		Subscribe: []string{
 			bus.DeliverSubject(sessionID),
 			contracts.AgentStreamControlSubject(sessionID),
+			listenerwire.TaskSubjectPrefix + sessionID,
 		},
 	})
 }

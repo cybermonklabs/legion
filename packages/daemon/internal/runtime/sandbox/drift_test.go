@@ -1296,6 +1296,30 @@ func TestReplaceIssuePodEndsTheRoundsPodUnderItsLaunchTurn(t *testing.T) {
 	}
 }
 
+func TestReplacementRechecksThePodUIDAfterItsDecision(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	name, oldUID := loc.Sandbox.Name, loc.Sandbox.PodUID
+	g.clearActions()
+	const newUID = "pod-brought-back-during-decision"
+	decided := false
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, oldUID, func(context.Context) error {
+		decided = true
+		replacement := g.pod(name).DeepCopy()
+		replacement.UID = newUID
+		return g.kube.Tracker().Update(podsGVR, replacement, testNamespace)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !decided {
+		t.Fatal("the replacement did not reach its decision")
+	}
+	if pod := g.pod(name); pod == nil || pod.UID != newUID || len(g.writes()) != 0 {
+		t.Fatalf("the stale round left Pod %+v and wrote %v, want Pod %s and no writes", pod, g.writes(), newUID)
+	}
+}
+
 func TestPodDriftAndReplacePodRefuseALocatorTheRuntimeDidNotMint(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

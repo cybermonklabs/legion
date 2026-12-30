@@ -21,6 +21,7 @@ type OutboxKind string
 const (
 	OutboxKindDispatchStatus           OutboxKind = "dispatch_status"
 	OutboxKindDispatchMessage          OutboxKind = "dispatch_message"
+	OutboxKindMergeUncertain           OutboxKind = "merge_uncertain"
 	OutboxKindNotice                   OutboxKind = "notice"
 	OutboxKindControllerNotice         OutboxKind = "controller_notice"
 	OutboxKindSupervise                OutboxKind = "supervise"
@@ -78,7 +79,7 @@ const (
 
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue},
-	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage},
+	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindMergeUncertain, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindGoalCheckDue, OutboxKindReportRead},
@@ -106,19 +107,19 @@ func OutboxLanes() []OutboxLane {
 	return slices.Sorted(maps.Keys(laneKinds))
 }
 
-func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
+func HeldByProjectRelease(payload OutboxPayload) bool {
 	switch value := payload.(type) {
 	case SuperviseRequest:
 		return value.Op == "start"
 	case UpdateAsk:
-		return releaseRound == "" || value.Round != releaseRound
+		return true
 	case ControllerNotice:
 		class, _ := ControllerNoticeClass(value.Kind)
 		return class != ClassAlert
 	}
 	switch payload.OutboxKind() {
 	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindAgentMessage, OutboxKindReportReturn, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
-		OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue:
+		OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindMergeUncertain:
 		return true
 	}
 	return false
@@ -157,6 +158,7 @@ type pauseHold struct {
 var pauseHolds = []pauseHold{
 	{kind: OutboxKindSupervise, op: "start"},
 	{kind: OutboxKindNotice},
+	{kind: OutboxKindMergeUncertain},
 	{kind: OutboxKindPhaseEnded},
 	{kind: OutboxKindHookPrompt},
 	{kind: OutboxKindCapPrompt},
@@ -326,6 +328,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindDispatchMessage:
 		value := MessagePost{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindMergeUncertain:
+		value := MergeUncertain{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

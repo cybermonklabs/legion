@@ -609,6 +609,15 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		told = func() {
 			r.logger().Error("outbox Dispatch comment refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
 		}
+	case record.MergeUncertain:
+		follow = func(ctx context.Context, tx pgx.Tx) error {
+			_, err := r.records.MarkProcessed(ctx, tx, "merge-uncertain-undelivered", fmt.Sprintf("%s:%d", row.Issue, value.ReopenSeq))
+			return err
+		}
+		told = func() {
+			r.logger().Error("outbox uncertain merge question delivery was not confirmed", "row", row.ID, "issue", row.Issue,
+				"reopen_seq", value.ReopenSeq, "error", kept)
+		}
 	case record.ClaimRelease:
 		refusal, _ := dispatch.PermanentRefusal(cause)
 		holder := ""
@@ -861,6 +870,8 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	case record.OutboxKindDispatchMessage:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent || errors.Is(err, errAssigneeReceiptExpired)
+	case record.OutboxKindMergeUncertain:
+		return errors.Is(err, errAssigneeReceiptExpired)
 	case record.OutboxKindDispatchStatus, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
@@ -946,6 +957,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.status(ctx, row, value)
 	case record.MessagePost:
 		return r.message(ctx, row, value)
+	case record.MergeUncertain:
+		return r.deliverMergeUncertain(ctx, row, value)
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
 	case record.ClosedChildCheckNotice:
@@ -2527,9 +2540,6 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	}
 	topic := notify.RoleTopicPrefix + string(token)
 	fields := []any{"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "claim", string(token), "role", payload.Role, "topic", topic}
-	if hook := r.release.runningHook(); hook != nil && payload.Round == projectReleaseRound(hook.id) {
-		return r.publishReleaseAsk(ctx, row, payload, *hook, token, topic, fields)
-	}
 	machine, found := r.supervisor.Machine(token)
 	view, err := r.heldClaim(ctx, nil, token)
 	if err != nil {
@@ -2565,33 +2575,6 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		r.log.Info("outbox update ask finished without a publish: the claim's session has ended", fields...)
 	case supervise.UpdateAskAnswered:
 		r.log.Info("outbox update ask finished without a publish: the role has answered its round", fields...)
-	}
-	return nil
-}
-
-func (r *outbox) publishReleaseAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk, asks releaseAskHook, token claim.Token, topic string, fields []any) error {
-	r.log.Info("outbox update ask of the running project release; it is published without the claim's round", fields...)
-	now := r.now
-	if asks.clockNow != nil {
-		now = asks.clockNow
-	}
-	waits := now().Before(asks.bound)
-	noHolder := "outbox update ask of the running project release finished undelivered: no live session held the role by the release's bound"
-	if waits {
-		noHolder = "outbox update ask of the running project release waits: no live session holds the role yet"
-	}
-	answer, err := r.publishToRole(ctx, row, topic, payload.Role, payload.Message(row.Issue), noHolder, fields...)
-	switch {
-	case err != nil:
-		return fmt.Errorf("publish the ask of round %s for %s to its %s: %w", payload.Round, row.Issue, payload.Role, err)
-	case answer == roleUnread:
-		return nil
-	case answer == roleReached:
-		asks.reached(token)
-		r.log.Info("outbox update ask published to the role topic", fields...)
-	case waits:
-		return wait.Errorf("the ask of round %s for %s waits for a session to hold its %s's topic, until the release's bound %s",
-			payload.Round, row.Issue, payload.Role, asks.bound.UTC().Format(time.RFC3339))
 	}
 	return nil
 }

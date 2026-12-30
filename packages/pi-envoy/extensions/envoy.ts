@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -45,6 +45,9 @@ import {
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   topicForms,
+  TASK_CAPABILITY,
+  TASK_MODE,
+  TASK_SUBJECT_PREFIX,
   topicNamesGithubKind,
   zodSchemaApi,
 } from "@legion/contracts";
@@ -334,6 +337,7 @@ import {
   type SubagentMessage,
   subagentMessage,
 } from "../src/ended-subagent-mail";
+import { exactSessionTaskInbox } from "../src/exact-session-task";
 import {
   createWorkerDirectReplyLink,
   reattachWorkerDirectReplyTarget,
@@ -1084,7 +1088,8 @@ interface EnvoyExtensionLater {
   execute: (
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
-    context: SessionContext
+    context: SessionContext,
+    callID: string
   ) => Promise<ToolResult>;
 }
 
@@ -1409,6 +1414,8 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
         }),
       }
     : undefined;
+  const taskReceiveKey = randomBytes(32);
+  const taskReceiveKeyHash = createHash("sha256").update(taskReceiveKey).digest("hex");
   const requireEnvoy = (): NonNullable<typeof active> => {
     if (active === undefined) {
       throw new Error(
@@ -1443,6 +1450,8 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
     serverClock,
     active,
     requireEnvoy,
+    taskReceiveKey: taskReceiveKey.toString("hex"),
+    taskReceiveKeyHash,
     passDeadlineMs,
     delivered,
     registrationProof,
@@ -3175,6 +3184,7 @@ interface Relay {
   readonly pendingCommands: Map<string, PendingCommandHandoff>;
   readonly pendingInputs: Map<DeliveryClaim, PendingDispatchInput>;
   subscription: InboundSubscription | undefined;
+  taskSubscription: InboundSubscription | undefined;
   subagentDirect: boolean | undefined;
   missing: string | undefined;
 }
@@ -4810,6 +4820,30 @@ function installDelivery(
     if (inbox.length > 50) inbox.pop();
   };
 
+  const pumpTaskInbox = exactSessionTaskInbox({
+    pi,
+    client: active?.client,
+    receiveKey: scope.taskReceiveKey,
+    visit: () => later.registrations.visit(),
+    active: (session) => {
+      const context = vars.activeSessionContext;
+      return !vars.shuttingDown && vars.sessionID === session && context?.sessionManager.getSessionId() === session
+        ? context
+        : undefined;
+    },
+    instance: () => later.registrationState.clientInstanceID,
+    note: (task) => {
+      inbox.unshift({
+        event_id: task.task_id,
+        at: new Date().toISOString(),
+        from: task.source_session,
+        summary: task.message,
+        privateTo: task.target_session,
+      });
+      if (inbox.length > 50) inbox.pop();
+    },
+  });
+
   const followedSubjects = (): string[] => {
     if (vars.sessionID === "") return [];
     return replayFollowedSubjects(
@@ -5232,6 +5266,7 @@ function installDelivery(
       pendingCommands: new Map(),
       pendingInputs: new Map(),
       subscription: undefined,
+      taskSubscription: undefined,
       subagentDirect: undefined,
       missing: undefined,
     };
@@ -5257,6 +5292,14 @@ function installDelivery(
     owner.missing = undefined;
     owner.delivery.beginEpoch();
     void pumpRelay(owner, subscription, connected);
+    const manager = vars.activeSessionContext?.sessionManager;
+    if (pi.sendUserInput !== undefined && manager?.getStorage !== undefined && manager.getLeafId !== undefined) {
+      const tasks = connected.subscribe(TASK_SUBJECT_PREFIX + owner.sessionID);
+      owner.taskSubscription = tasks;
+      void pumpTaskInbox(connected, tasks, owner.sessionID).catch(() => undefined).finally(() => {
+        if (owner.taskSubscription === tasks) owner.taskSubscription = undefined;
+      });
+    }
     try {
       await confirmSubscribed(connected, `the relay subscription for ${owner.sessionID}`);
     } catch (error) {
@@ -5265,6 +5308,8 @@ function installDelivery(
         owner.missing = natsFailureReason(error);
       }
       subscription.unsubscribe();
+      owner.taskSubscription?.unsubscribe();
+      owner.taskSubscription = undefined;
       throw error;
     }
   };
@@ -5298,6 +5343,8 @@ function installDelivery(
     const subscription = owner.subscription;
     owner.subscription = undefined;
     subscription?.unsubscribe();
+    owner.taskSubscription?.unsubscribe();
+    owner.taskSubscription = undefined;
   };
 
   const pumpRelay = async (
@@ -5315,6 +5362,8 @@ function installDelivery(
     }
     if (owner.subscription !== subscription) return;
     owner.subscription = undefined;
+    owner.taskSubscription?.unsubscribe();
+    owner.taskSubscription = undefined;
     if (failure !== undefined) owner.missing = natsFailureReason(failure);
     else {
       if (connected.isClosed()) owner.missing = RELAY_CONNECTION_CLOSED;
@@ -7134,18 +7183,23 @@ function installRegistration(
       counts: sent.counts,
       send: (topics, delivery) => {
         carried = topics;
+        const taskReady = delivery.consumer === true && vars.relay?.sessionID === registeringFor &&
+          vars.relay.taskSubscription !== undefined;
         return send({
           sessionID: registeringFor,
           directory: vars.sessionDirectory,
           ...(proof === undefined ? {} : { registrationProof: proof }),
+          ...(taskReady ? { taskReceiveKeyHash: scope.taskReceiveKeyHash } : {}),
           topics,
           exactTopics: vars.hasRelayedSubagentTopics,
           port: 0,
           title: vars.activeSessionContext?.sessionManager.getSessionName?.() ?? "",
-          capabilities:
-            REGISTRATION_CAPABILITIES[
+          capabilities: [
+            ...REGISTRATION_CAPABILITIES[
               sideTurn(vars.activeSessionContext) === undefined ? "withoutBtw" : "withBtw"
             ][pi.sendUserInput === undefined ? "modes" : "withShell"],
+            ...(taskReady ? [TASK_CAPABILITY] : []),
+          ],
           driving: false,
           selfSubscribed: true,
           plugin: { name: packageName, version: packageVersion },
@@ -9132,8 +9186,8 @@ function installEnvoyToolsAndCardTimes(
         description: spec.description,
         parameters: schemaFor(pi, spec.operation),
         lenientArgValidation: true,
-        execute: async (_id, parameters, _signal, _onUpdate, context) =>
-          execute(spec.operation, parameters, context),
+        execute: async (id, parameters, _signal, _onUpdate, context) =>
+          execute(spec.operation, parameters, context, id),
       });
     }
     registerEnvoyWhoamiCommand(pi, replyAddress);
@@ -9582,9 +9636,32 @@ function installEnvoyToolExecute(
   async function execute(
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
-    context: SessionContext
+    context: SessionContext,
+    callID: string
   ): Promise<ToolResult> {
     try {
+      if (operation === EnvoyToolOperation.send && ("delivery" in rawParameters || "retry_task_call_id" in rawParameters)) {
+        const retryCallID = optionalStringFor(rawParameters, "retry_task_call_id");
+        if (rawParameters.delivery !== TASK_MODE) {
+          throw new TypeError("delivery must be task when present");
+        }
+        if (Object.keys(rawParameters).some((key) => !["delivery", "session_id", "message", "retry_task_call_id"].includes(key))) {
+          throw new TypeError("task delivery accepts session_id, message, delivery, and an optional retry_task_call_id");
+        }
+        const sourceSessionID = vars.sessionID;
+        if (sourceSessionID === "" || (await isSubagent(context)) || vars.sessionID !== sourceSessionID ||
+          context.sessionManager.getSessionId() !== sourceSessionID || (retryCallID ?? callID).trim() === "") {
+          throw new Error("task delivery requires the sending agent's own active session and tool call id");
+        }
+        const receipt = await requireEnvoy().client.sendTask({
+          sourceSessionID,
+          targetSessionID: stringFor(rawParameters, "session_id"),
+          message: stringFor(rawParameters, "message"),
+          callID: retryCallID ?? callID,
+          ...(retryCallID === undefined ? {} : { checkOnly: true }),
+        });
+        return toolSuccess(`task ${receipt.task_id} reached ${receipt.recipient}`, receipt);
+      }
       const parameters: Record<string, unknown> = parseEnvoyToolArguments(operation, rawParameters);
       const { client } = requireEnvoy();
       switch (operation) {
@@ -9980,7 +10057,14 @@ function installEnvoyToolExecute(
 function schemaFor(pi: PiApi, operation: EnvoyToolOperation): unknown {
   const spec = envoyToolSpecs.find((candidate) => candidate.operation === operation);
   if (spec === undefined) throw new Error(`missing Envoy tool specification for ${operation}`);
-  return pi.zod.object(spec.arguments(zodSchemaApi(pi.zod)));
+  const schema = zodSchemaApi(pi.zod);
+  return pi.zod.object({
+    ...spec.arguments(schema),
+    ...(operation === EnvoyToolOperation.send && {
+      delivery: schema.literal([TASK_MODE]).optional(),
+      retry_task_call_id: schema.string().optional().describe("Check an earlier task with the same recipient and message. Use the original call ID."),
+    }),
+  });
 }
 
 function stringFor(parameters: Record<string, unknown>, key: string): string {

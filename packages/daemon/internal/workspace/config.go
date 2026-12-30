@@ -942,6 +942,8 @@ func restoreAgentMaintenance(ctx context.Context, run Runner, workspace Workspac
 		}
 		legacy = value == setting[1]+"\x00"
 	}
+	const initialGitImportTemplate = `if(description == "import git refs" && attributes.contains(" git init --colocate ") && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`
+
 	// Both provisioners install this issue's narrow refspec in the clone before the
 	// old writer ran. The clone retains it when a workspace is reset or falls back.
 	if legacy {

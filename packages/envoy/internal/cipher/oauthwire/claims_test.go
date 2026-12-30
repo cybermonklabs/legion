@@ -15,7 +15,7 @@ var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
-	"introspectors", "person_pod", "sandbox_uid",
+	"introspectors", "person_pod", "sandbox_uid", "agent_enrolled",
 	"actor_uid", "owner", "binding_generation", "legion_owner",
 }
 
@@ -145,6 +145,11 @@ func claimRows() []claimRow {
 		claims: []string{"person_pod", "sandbox_uid"},
 		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1"},
 		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1"}`,
+	}, {
+		name:   "the broker attests to an enrolled session",
+		claims: []string{"agent_enrolled"},
+		typed:  oauthwire.Claims{Session: "enrolled-session", AgentEnrolled: true},
+		stored: `{"session":"enrolled-session","agent_enrolled":true}`,
 	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},
@@ -281,6 +286,7 @@ func malformedClaims() []malformedClaim {
 		{"introspectors", "a list rather than joined names", []any{"kubernetes:system:serviceaccount:example:dispatch"}},
 		{"introspectors", "a JSON null, which no writer stores and a bound row must not read past", nil},
 		{"person_pod", "a string rather than a Boolean", "true"},
+		{"agent_enrolled", "a string rather than a Boolean", "true"},
 		{"actor_uid", "a number", 1.0},
 		{"owner", "a list", []any{"example-session"}},
 		{"legion_owner", "a number", 1.0},

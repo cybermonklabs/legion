@@ -519,6 +519,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseBody(w, status, message)
 			return
 		}
+		if request.Delivery != nil {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "send does not accept a delivery field", "delivery")
+			return
+		}
 		body = request.MessageBody
 		targetSession = strings.TrimSpace(request.TargetSession)
 		record.lane = targetSession
@@ -3163,6 +3167,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refusals.writeError(w, r, refusedSessionNotBound, http.StatusForbidden, refusal, "session_id")
 			return
 		}
+		if !bindTaskRegistration(w, r, &body) {
+			return
+		}
 		d.initRegistrationMemory(machineID)
 		accepted := false
 		if d.consumers != nil {
@@ -3758,6 +3765,9 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+	v1.HandleFunc(listenerwire.TaskSendPath, sendTaskHandler(d, logger))
+	v1.HandleFunc(listenerwire.TaskClaimPath, taskRecipientHandler(d, false))
+	v1.HandleFunc(listenerwire.TaskReceiptPath, taskRecipientHandler(d, true))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")

@@ -957,29 +957,14 @@ const legionConsumerLag = /* @__PURE__ */ lazySchema("legionConsumerLag", () =>
   })
 );
 
-const legionReleasedAsk = /* @__PURE__ */ lazySchema("legionReleasedAsk", () =>
-  z.object({
-    token: nonEmptyString.optional(),
-    role: stepRole.optional(),
-    answeredAt: timestamp.optional(),
-    bound: z.boolean().optional(),
-  })
-);
+const historicalReleaseOutcomes: Record<string, true> = {
+  deleted_clean: true,
+  deleted_unread: true,
+  deleted_lost: true,
+  deleted_read_refused: true,
+};
 
-const releaseReadOutcomes = [
-  "deleted_clean",
-  "deleted_unread",
-  "deleted_lost",
-  "deleted_read_refused",
-] as const;
-const historicalReleaseOutcomes = new Set<string>(releaseReadOutcomes);
-
-export const LEGION_RELEASE_OUTCOMES = [
-  "waiting",
-  ...releaseReadOutcomes,
-  "deleted",
-  "left",
-] as const;
+export const LEGION_RELEASE_OUTCOMES = ["waiting", "deleted", "left"] as const;
 
 export const LEGION_PROJECT_RELEASE_ENDERS = ["boot"] as const;
 
@@ -1005,21 +990,30 @@ export const LEGION_RELEASED_CLAIM_ENDS = [
 ] as const;
 
 const legionReleasedSandbox = /* @__PURE__ */ lazySchema("legionReleasedSandbox", () =>
-  z.object({
-    name: nonEmptyString.optional(),
-    kind: z.enum(["issue", "controller", "cache", "probe", "unknown"]).optional(),
-    issue: issueKey.optional(),
-    outcome: z
-      .enum(LEGION_RELEASE_OUTCOMES)
-      .overwrite((value) => (historicalReleaseOutcomes.has(value) ? "deleted" : value))
-      .optional(),
-    reason: nonEmptyString.optional(),
-    commits: z.number().int().nonnegative().optional(),
-    workingCopyChanged: z.boolean().optional(),
-    refusal: nonEmptyString.optional(),
-    otherImage: z.boolean().optional(),
-    asked: z.array(legionReleasedAsk).optional(),
-  })
+  z.preprocess(
+    (value) => {
+      if (
+        value === null ||
+        typeof value !== "object" ||
+        !("outcome" in value) ||
+        typeof value.outcome !== "string" ||
+        !Object.hasOwn(historicalReleaseOutcomes, value.outcome)
+      ) {
+        return value;
+      }
+      const sandbox: { outcome: string; reason?: unknown } = { ...value, outcome: "deleted" };
+      delete sandbox.reason;
+      return sandbox;
+    },
+    z.object({
+      name: nonEmptyString.optional(),
+      kind: z.enum(["issue", "controller", "cache", "probe", "unknown"]).optional(),
+      issue: issueKey.optional(),
+      outcome: z.enum(LEGION_RELEASE_OUTCOMES).optional(),
+      reason: nonEmptyString.optional(),
+      otherImage: z.boolean().optional(),
+    })
+  )
 );
 
 const legionReleasedClaim = /* @__PURE__ */ lazySchema("legionReleasedClaim", () =>

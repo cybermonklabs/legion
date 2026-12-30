@@ -385,7 +385,7 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	}
 	answer := f.introspected(t, token)
 	want := oauthwire.Introspection{
-		Active: true, Session: "implementer-g1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed,
+		Active: true, Session: "implementer-g1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, AgentEnrolled: true,
 		Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key),
 		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
 	}
@@ -493,8 +493,10 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(c *oauth.Config) { c.AccessLifetime = noScopeLifetime })
 	named := oauthwire.Introspection{Active: true, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID}
+	enrolled := named
+	enrolled.AgentEnrolled = true
 	today := map[string]oauthwire.Introspection{
-		"pod-entry":           named,
+		"pod-entry":           enrolled,
 		"workflow-entry":      named,
 		"pod-entry-no-person": {Active: true, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed, ClientID: oauthwire.ExchangeClientID},
 		"read-entry": {Active: true, Scope: oauthwire.ScopeRead, Service: readService, ProjectScope: oauthwire.ProjectScopeNone,
@@ -504,7 +506,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		"person-sign-in": {Active: true, Person: person, Machine: signInMachine, ProjectScope: oauthwire.ProjectScopePerson,
 			ClientID: oauthwire.ExchangeClientID},
 		"machine-login": {Active: true, Person: person, ProjectScope: oauthwire.ProjectScopePerson, ClientID: oauthwire.ExchangeClientID},
-		"pane-session":  named,
+		"pane-session":  enrolled,
 	}
 	if len(today) != len(narrowingRows) {
 		t.Fatalf("today's literals name %d kinds and narrowingRows %d: each kind's literal is written here", len(today), len(narrowingRows))
@@ -2250,16 +2252,17 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 			}
 			answer := f.introspected(t, f.exchanged(t, form, key))
 			want := oauthwire.Introspection{
-				Active:       true,
-				Scope:        oauthwire.ScopeIssueCreate,
-				Session:      step.session,
-				Person:       person,
-				ProjectScope: oauthwire.ProjectScopeNamed,
-				Projects:     []string{project},
-				ExpiresAt:    answer.ExpiresAt,
-				ValidFor:     answer.ValidFor,
-				ClientID:     oauthwire.ExchangeClientID,
-				Thumbprint:   jkt,
+				Active:        true,
+				AgentEnrolled: true,
+				Scope:         oauthwire.ScopeIssueCreate,
+				Session:       step.session,
+				Person:        person,
+				ProjectScope:  oauthwire.ProjectScopeNamed,
+				Projects:      []string{project},
+				ExpiresAt:     answer.ExpiresAt,
+				ValidFor:      answer.ValidFor,
+				ClientID:      oauthwire.ExchangeClientID,
+				Thumbprint:    jkt,
 			}
 			if !reflect.DeepEqual(answer, want) {
 				t.Fatalf("Introspect(%s) = %+v, want %+v", step.name, answer, want)

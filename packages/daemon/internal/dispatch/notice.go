@@ -46,6 +46,29 @@ func (c *HTTPClient) PostIssueMessageForAssignee(ctx context.Context, key, body,
 	return nil
 }
 
+type IssueQuestionWriter interface {
+	PostIssueQuestion(ctx context.Context, key, question, idempotencyKey string) error
+}
+
+func (c *HTTPClient) PostIssueQuestion(ctx context.Context, key, question, idempotencyKey string) error {
+	input := struct {
+		Kind     string `json:"kind"`
+		Question string `json:"question"`
+		Actor    actor  `json:"actor"`
+	}{Kind: "question", Question: question, Actor: c.actor(key)}
+	var answer struct {
+		ID              string `json:"id"`
+		WaitingOnPerson string `json:"waiting_on_person"`
+	}
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/asks", idempotencyKey, input, &answer); err != nil {
+		return err
+	}
+	if answer.ID == "" || answer.WaitingOnPerson == "" {
+		return errors.New("Dispatch did not confirm a question for the issue's accountable person")
+	}
+	return nil
+}
+
 type ProjectUpgradeQuestionWriter interface {
 	PostProjectUpgradeQuestion(ctx context.Context, project, body, idempotencyKey string) error
 }

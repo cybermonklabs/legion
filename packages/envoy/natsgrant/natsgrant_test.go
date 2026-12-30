@@ -641,7 +641,10 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
-	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>"}, grant.Subscribe)
+	require.Equal(t, []string{
+		"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>",
+		"envoy.task.v1.*", "envoy.task-offer.v1.PRIV.*", "envoy.task-offer-reply.v1.PRIV." + spelled + ".*",
+	}, grant.Subscribe)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
 	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
 	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {
@@ -864,10 +867,15 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a")},
-		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a")},
+		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a"), "envoy.task.v1.ses_a"},
 	}, grant)
 	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
 	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")
+	require.False(t, admits(grant.Subscribe, "envoy.task.v1.ses_b"))
+	require.False(t, admits(grant.Publish, "envoy.task.v1.ses_a"))
+	require.False(t, admits(grant.Publish, "envoy.task-reply.v1.listener.nonce.ses_b.reply"))
+	require.False(t, admits(grant.Subscribe, "envoy.task-offer.v1.PRIV.offer"))
+	require.False(t, admits(grant.Subscribe, "envoy.task-offer-reply.v1.PRIV.listener.nonce"))
 	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b", "a\xffb"} {
 		_, err := natsgrant.Session(id)
 		require.ErrorContains(t, err, strconv.Quote(id), "Session(%q)", id)

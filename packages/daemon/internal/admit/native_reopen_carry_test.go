@@ -17,8 +17,8 @@ import (
 
 // An authorized reopen of an issue whose merged work verifies starts one next change that carries
 // the plan in force, so only the requested work runs (R22: "Authorized reopen starts only the
-// requested work."). Under the task workflow the issue stands in verifying at generation 3, its
-// plan holding a, done, and x, waiting on a. A person's request starts the change at generation 4,
+// requested work."). The issue closed on its checks at generation 3. Its plan holds a, done,
+// and x, waiting on a. A person's request starts the change at generation 4,
 // and its plan holds a still done and x still waiting: a does not run again.
 //
 // The fault it catches is a next change that carries no plan (workflow.Engine.pendingVersion or
@@ -27,11 +27,12 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	const root = "LEGION-898"
-	putIssue(t, pool, record.Issue{
+	closed := record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "reopen carries the plan", Rank: "A", HandedOver: true,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Verifying,
-		OwnState: record.IssueVerifying, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 15,
-	})
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done,
+		Generation: 3, Status: "done", DispatchStatus: "done", LastDispatchSeq: 15, ClosedOnChecksAt: new(fixedNow),
+	}
+	putIssue(t, pool, closed)
 	version := record.PlanVersion{Issue: root, Generation: 3, Version: 1, ArtifactID: pathsArtifact, Source: record.PlanSourceOwner,
 		GivenBy: architectClaim(t, root), GivenAt: fixedNow.Add(-time.Hour)}
 	tasks := []record.PlanTask{
@@ -58,10 +59,15 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
-		var err error
+		verifying := closed
+		verifying.Phase, verifying.OwnState, verifying.ClosedOnChecksAt = phase.Verifying, record.IssueVerifying, nil
+		carry, err := admission.engine.ChangeCarry(ctx, tx, verifying)
+		if err != nil {
+			return err
+		}
 		started, err = admission.engine.StartRequestedChange(ctx, tx, root, workflow.Request{
 			Requester: record.RequesterPerson, Person: "alice", Text: "Also handle the empty widget.",
-		}, workflow.ChangePlace{Tree: root})
+		}, workflow.ChangePlace{Tree: root, Carry: carry})
 		return err
 	}); err != nil {
 		t.Fatalf("start the authorized change of %s: %v", root, err)

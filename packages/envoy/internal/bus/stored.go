@@ -719,6 +719,11 @@ func readyReply(replies *nats.Subscription) (*nats.Msg, error) {
 }
 
 func (c *Client) RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {
+	return c.RequestCoreMessage(ctx, &nats.Msg{Subject: subject, Reply: reply, Header: header})
+}
+
+// RequestCoreMessage sends a core request without repeating an uncertain publication.
+func (c *Client) RequestCoreMessage(ctx context.Context, message *nats.Msg) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, storedMessageWait)
@@ -729,28 +734,28 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 		if err != nil {
 			return nil, err
 		}
-		answer, err := c.requestCoreOn(ctx, watch, subject, reply, header)
+		answer, err := c.requestCoreOn(ctx, watch, message)
 		if !sentNothingWhileDown(ctx, err) {
 			return answer, err
 		}
 	}
 }
 
-func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, reply string, header nats.Header) (*nats.Msg, error) {
+func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, message *nats.Msg) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
-		return nil, c.unsentAtLoss(ctx, conn, subject)
+		return nil, c.unsentAtLoss(ctx, conn, message.Subject)
 	}
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	subscription, err := conn.ChanSubscribe(reply, replies)
+	subscription, err := conn.ChanSubscribe(message.Reply, replies)
 	if err != nil {
-		return nil, c.refusedAtSend(subject, err)
+		return nil, c.refusedAtSend(message.Subject, err)
 	}
 	replied := false
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, message)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			select {
@@ -780,7 +785,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		select {
 		case answer = <-replies:
 		default:
-			return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
+			return nil, fmt.Errorf("bus: request to %q: %w", message.Subject, c.lostOrClosed(nil, false))
 		}
 	}
 	replied = true
