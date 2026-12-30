@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -195,7 +195,7 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), TestHooks: true, PrivacyStores: testserver.PrivacyTestStores()})
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), TestHooks: true, PrivacyStores: testserver.PrivacyTestStores(), Register: apptest.RegisterModules})
 	f.Project(t, "TEST")
 	listed := privacyTestToken(t, issuer, apitest.PrivacyTestStoreSubject)
 	read := func() *httptest.ResponseRecorder {
@@ -207,7 +207,7 @@ func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 			map[string]any{"visibility": "private"}, apitest.AccessOwner), http.StatusConflict, apicode.PrivateSwitchUnavailable)
 	}
 	seen := 0
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: f.Deps}))) {
+	for _, route := range apptest.Table(true) {
 		path := testserver.ReadOnlyProbePath(route.Pattern)
 		if strings.HasSuffix(path, "/privacy-state/acks/x") {
 			path = strings.TrimSuffix(path, "/x") + "/archive"

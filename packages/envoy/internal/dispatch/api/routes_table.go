@@ -164,9 +164,27 @@ func referenceBlockIndexOwedDescription() string {
 }
 
 func (s *server) routes() []core.ApiRoute {
-	declared := slices.DeleteFunc(s.Registries().SortedDeclarations(), func(declaration core.RegisteredDecl) bool {
-		return declaration.Decl.TestHook && !s.Deps.TestHooksEnabled
+	operations := composedOperations(s.Deps.Routes)
+	served := make(map[string]int, len(operations))
+	for index, operation := range operations {
+		served[operation.Method+" "+operation.Pattern] = index
+	}
+	table := slices.DeleteFunc(s.tableRoutes(), func(row core.ApiRoute) bool {
+		index, moved := served[row.Method+" "+row.Pattern]
+		if moved {
+			operations[index].Replaces = row.Ref
+		}
+		return moved
 	})
+	routes := append(table, operations...)
+	if faults := stampRoutes(routes, s.Registries()); len(faults) > 0 {
+		panic(strings.Join(faults, "; "))
+	}
+	return routes
+}
+
+func (s *server) tableRoutes() []core.ApiRoute {
+	declared := mountedDeclarations(s.Registries(), s.Deps.TestHooksEnabled)
 	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {
@@ -191,14 +209,26 @@ func (s *server) routes() []core.ApiRoute {
 			}
 		}
 	}
-	computations := map[string]bool{}
 	for _, row := range rows {
-		if row.Row.Kind == routing.KindComputation {
-			computations[row.Row.Method+" "+row.Row.Pattern] = true
-		}
 		for _, route := range mountRow(row.Row) {
 			route.Ref = row.Ref
 			routes = append(routes, route)
+		}
+	}
+	return routes
+}
+
+func mountedDeclarations(registries core.RouteRegistries, testHooks bool) []core.RegisteredDecl {
+	return slices.DeleteFunc(registries.SortedDeclarations(), func(declaration core.RegisteredDecl) bool {
+		return declaration.Decl.TestHook && !testHooks
+	})
+}
+
+func stampRoutes(routes []core.ApiRoute, registries core.RouteRegistries) []string {
+	computations := map[string]bool{}
+	for _, route := range routes {
+		if route.Columns && route.Version == core.ApiV2 && route.Kind == routing.KindComputation {
+			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] = true
 		}
 	}
 	for index, route := range routes {
@@ -214,13 +244,14 @@ func (s *server) routes() []core.ApiRoute {
 			routes[index].Description += core.ControllerRuleText
 		}
 	}
+	declared := mountedDeclarations(registries, slices.ContainsFunc(routes, func(route core.ApiRoute) bool { return route.TestHook }))
 	if faults := core.ApplyApprovePolicy(routes, core.ApproveList(declared)); len(faults) > 0 {
-		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
 	if faults := core.ApplyDelegationPolicy(routes, declared); len(faults) > 0 {
-		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
+		return []string{"api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; ")}
 	}
-	return routes
+	return nil
 }
 
 func (s *server) registeredRows() []core.RegisteredRow {
