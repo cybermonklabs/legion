@@ -1877,7 +1877,8 @@ type liveEventHeader struct {
 	Actor     map[string]any `json:"actor"`
 	CreatedAt string         `json:"created_at"`
 	Payload   struct {
-		Status *string `json:"status"`
+		Status  *string  `json:"status"`
+		Changed []string `json:"changed"`
 	} `json:"payload"`
 }
 
@@ -1908,7 +1909,10 @@ func statusSourceOf(events []liveEventHeader, status string) any {
 		kind, _ := event.Actor["kind"].(string)
 		id, _ := event.Actor["id"].(string)
 		if event.Payload.Status == nil || *event.Payload.Status != status || event.ID <= 0 || event.Seq <= 0 ||
-			event.Type != "issue.updated" && event.Type != "issue.created" || kind == "" || id == "" {
+			event.Type != "issue.updated" && event.Type != "issue.created" && event.Type != "issue.closed" || kind == "" || id == "" {
+			continue
+		}
+		if event.Type == "issue.updated" && event.Payload.Changed != nil && !slices.Contains(event.Payload.Changed, "status") {
 			continue
 		}
 		if _, err := time.Parse(time.RFC3339Nano, event.CreatedAt); err != nil {

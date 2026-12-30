@@ -740,7 +740,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 					retryTimer.Stop()
 					retryTimer, retryDue = nil, nil
 				}
-				if wait, ok := o.nextRetry(ctx, end.failed || failedExpiries); ok {
+				if wait, ok := o.nextRetry(ctx, end.failed || end.noWake || failedExpiries); ok {
 					retryTimer = o.clock.NewTimer(wait)
 					retryDue = retryTimer.C()
 					if o.afterRetryArmed != nil {
@@ -800,8 +800,10 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 	}
 }
 
+// scanEnd is how a scan ended. noWake is that a batch of it released an event that no wake need
+// follow (batchResult.noWake).
 type scanEnd struct {
-	fenced, natsLost, failed bool
+	fenced, natsLost, failed, noWake bool
 }
 
 // scan reads and publishes batches under hold until there is nothing more to send. The batches
@@ -822,13 +824,12 @@ type scanEnd struct {
 // every batch it started has returned, each fenced
 // by the hold's deadline itself, and, where a batch's own failure ended it, once a probe one of the
 // others left unanswered has answered (probeFails). A wake it took and did not use is given back
-// (signal), so the
-// scan serve starts next sees it, and so is one spent on a batch that read past the owners the
-// others held when the scan stopped before reading them again: that wake may be a reconnect's,
-// which a batch releasing its events for the new connection waits on. Every batch that sent
-// anything is logged as a sent batch with this process's instance, the span of event ids it sent,
-// how many events it sent at least one envelope of (sent) and how many it marked published
-// (published).
+// (signal), so the scan serve starts next sees it, and so is one spent on a batch that read past
+// the owners the others held, however that batch ended, when the scan stopped before reading them
+// again: that wake may be a reconnect's, which a batch releasing its events for the new connection
+// waits on. Every batch that sent anything is logged as a sent batch with this process's instance,
+// the span of event ids it sent, how many events it sent at least one envelope of (sent) and how
+// many it marked published (published).
 func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
@@ -900,6 +901,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
 				end.failed = true
 			}
+			end.noWake = end.noWake || batch.noWake
 			switch {
 			case batch.natsLost:
 				end.natsLost, stop = true, true
@@ -922,6 +924,9 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 			default:
 				due = true
 			}
+			if stop && batch.excluded {
+				missed = true
+			}
 		}
 	}
 }
@@ -932,11 +937,12 @@ type ranBatch struct {
 }
 
 // nextRetry is how long until the earliest back-off of an unpublished event falls due, read from
-// the database's clock, and false when none waits on one. A scan that failed, or a read
-// of it that does, is retried retry.BaseDelay later. A pending delivery intent's back-off is no
-// part of it: the intent pass beside this loop arms a timer of its own for it (nextIntentPass).
-func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, bool) {
-	if failed {
+// the database's clock, and false when none waits on one. It is retry.BaseDelay where that read
+// fails, and with again set: after a scan that failed, or that released an event which no wake need
+// follow (scanEnd.noWake). A pending delivery intent's back-off is no part of it: the intent pass
+// beside this loop arms a timer of its own for it (nextIntentPass).
+func (o *Outbox) nextRetry(ctx context.Context, again bool) (time.Duration, bool) {
+	if again {
 		return retry.BaseDelay, true
 	}
 	var micros *int64

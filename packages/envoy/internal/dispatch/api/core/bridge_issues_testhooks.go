@@ -92,6 +92,8 @@ const GroupInWorkForTest = groupInWork
 
 const GroupNotStartedForTest = groupNotStarted
 
+var HoldClosedIssueForTest = holdClosedIssue
+
 type HolderLivenessFieldsForTest struct {
 	Fetched bool
 	Holder  *envoy.Session
@@ -180,7 +182,7 @@ type IssueWriteCallFieldsForTest struct {
 	Writer      IssueWriter
 }
 
-func IssueWriteResultAppendedForTest(v *IssueWriteResult) []*model.Event { return v.appended }
+func IssueWriteResultAppendedForTest(v *IssueWriteResult) []*model.Event { return v.Appended }
 
 func IssueWriteResultIssueForTest(v *IssueWriteResult) model.Issue { return v.Issue }
 
@@ -219,8 +221,6 @@ type LegionBoardPopulationForTest = legionBoardPopulation
 var LegionIssueStateOfForTest = legionIssueStateOf
 
 type LogPageForTest[T any] = LogPage[T]
-
-var MovedLoginsForTest = MovedLogins
 
 var NameTreeKindsForTest = nameTreeKinds
 
@@ -276,7 +276,7 @@ var ParentDepthCapSQLForTest = ParentDepthCapSQL
 
 type ParentStatusConflictForTest = ParentStatusConflict
 
-var ParkPlansStopForTest = parkPlansStop
+var ParkPlansStopForTest = ParkPlansStop
 
 var ParseAdvancesFilterForTest = ParseAdvancesFilter
 
@@ -309,8 +309,6 @@ func QueuedRouteRosterNowForTest(v *queuedRouteRoster) time.Time { return v.now 
 
 var ReadOutageItemForTest = ReadOutageItem
 
-var ReaderIssueAsksQueryOpenForTest = ReaderIssueAsksQueryOpen
-
 const RepoLabelPrefixForTest = repoLabelPrefix
 
 type RepoScanForTest = repoScan
@@ -320,8 +318,6 @@ var RepoScanResolveForTest = (*repoScan).resolve
 var RepoScanTargetsForTest = (*repoScan).targets
 
 var ResolveIssueWaitsForTest = resolveIssueWaits
-
-type RewriteWordingReadForTest = RewriteWordingRead
 
 type RiskTextsForTest = RiskTexts
 
@@ -379,8 +375,6 @@ type ServiceSubjectListsForTest = serviceSubjectLists
 
 var SettingsScopeForTest = SettingsScope
 
-type StatusChangeEntryForTest = StatusChangeEntry
-
 type StatusChangeMoveForTest = StatusChangeMove
 
 type StatusChangeRecoveryForTest = StatusChangeRecovery
@@ -392,10 +386,6 @@ var StatusGroupForTest = StatusGroup
 var StopCauseOfForTest = stopCauseOf
 
 type StopNoticeForTest = stopNotice
-
-type SupersededApprovalGateForTest = supersededApprovalGate
-
-const ThreadActivityTimeForTest = ThreadActivityTime
 
 func TitleWordMarkedForTest(v *titleWord) bool { return v.marked }
 

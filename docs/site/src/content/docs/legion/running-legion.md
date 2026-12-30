@@ -185,17 +185,19 @@ commit statuses and attestations (`appauth.readPermissions`), cut down the same 
 itself reads GitHub with the implement App too, for a launch's role file and skills and for the
 rate reading below. It reads no merge state, no merge queue, no conflict of a pull request and no
 blocker's pull request.
-Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit: it reads the branch's head, then the file at that commit.
+Each launch uses its repository role file, `.legion/roles/<role>.md`, at the default-branch commit the daemon knows.
+The daemon rechecks that head on demand after a branch push or after 30 minutes without a check.
+It rechecks a repository's default branch on demand after a rename, transfer or default branch edit notification, or after 24 hours without a check.
+The daemon logs a warning if its broker grant cannot subscribe to the cache notifications and continues to recheck on demand.
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later, and a second such answer fails the launch, which the daemon retries.
 A 404 with any other message gives the launch no file and logs a warning, and the daemon keeps no copy of it, so the next launch reads the file again.
 The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file at a commit it holds no skills of.
-Nothing else reads GitHub on a timer but the rate reading below; the GitHub API use messages below run each minute and call GitHub nothing.
+The GitHub API use messages below run each minute and make no GitHub requests.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
-The daemon hears no GitHub event and reads no pull request from GitHub to decide its workflow: a
-pull request's state reaches it only through Dispatch, in the issue's workflow snapshot
-(`pull_requests[]`, `checks[]` and `ci_failures[]`) and the events that make the daemon read that
-snapshot again. The implementer's completion reads no pull request either.
+The daemon takes pull request state for its workflow from the issue's Dispatch snapshot
+(`pull_requests[]`, `checks[]` and `ci_failures[]`) and the events that make it read that snapshot again.
+The implementer's completion also reads no pull request from GitHub.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub lists for each App the daemon can list.
 The daemon lists installations with the App's key, or through Cipher for an App on `token_command` that sets `app_operations_url`.

@@ -22,7 +22,8 @@ func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot
 
 func RecordGroupForTest(ctx context.Context, b *Bot, repo string) bool {
 	b.init()
-	return b.recordGroup(ctx, repo, b.latest[repo])
+	_, err := b.recordGroup(ctx, repo, b.latest[repo])
+	return err == nil
 }
 
 func ExpireStagingRefusalLogForTest(b *Bot, repo, permission string) {

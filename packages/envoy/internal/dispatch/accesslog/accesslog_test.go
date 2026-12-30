@@ -134,120 +134,6 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 	}
 }
 
-func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
-	logged := &lockedBuffer{}
-	logger := slog.New(slog.NewTextHandler(logged, nil))
-	clk := clocktest.New(time.Unix(0, 0))
-	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	handler := HandlerOn("/probe", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/crossing" {
-			close(entered)
-			<-release
-		}
-		clk.Advance(37*time.Millisecond + 900*time.Microsecond)
-		w.WriteHeader(http.StatusNoContent)
-	}), clk, logger, nil)
-	handler = RecordRequestStart(handler)
-
-	opened := time.Now()
-	go func() {
-		defer close(done)
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/crossing", nil))
-	}()
-	<-entered
-	cutoff := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
-	timer := time.NewTimer(time.Until(cutoff.Add(time.Millisecond)))
-	<-timer.C
-	close(release)
-	<-done
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/after", nil))
-	finished := time.Now()
-
-	lines := accesslogtest.Lines(logged.String())
-	if len(lines) != 2 {
-		t.Fatalf("want two completed requests, got %d:\n%s", len(lines), logged.String())
-	}
-	field := func(logLine, key string) string {
-		for attr := range strings.FieldsSeq(logLine) {
-			if value, ok := strings.CutPrefix(attr, key+"="); ok {
-				return value
-			}
-		}
-		return ""
-	}
-	timestamp := func(logLine, key string) time.Time {
-		value := field(logLine, key)
-		stamp, err := time.Parse(time.RFC3339Nano, value)
-		if err != nil {
-			t.Errorf("%s: invalid %s timestamp %q: %v", field(logLine, "path"), key, value, err)
-		}
-		return stamp
-	}
-	t.Logf("window=[%s, %s)\n%s", opened.UTC().Format(time.RFC3339Nano), cutoff.UTC().Format(time.RFC3339Nano), logged.String())
-	for i, path := range []string{"/crossing", "/after"} {
-		logLine := lines[i]
-		if got := field(logLine, "path"); got != path {
-			t.Fatalf("request %d: got path %q, want %q", i, got, path)
-		}
-		if got := field(logLine, "elapsed_ms"); got != "37" {
-			t.Errorf("%s: elapsed_ms = %q, want 37 from the injected clock", path, got)
-		}
-		if completion := timestamp(logLine, "time"); !completion.After(cutoff) {
-			t.Errorf("%s: completion-only probe must put the request after the cutoff, got %s", path, completion)
-		}
-	}
-	for i, path := range []string{"/crossing", "/after"} {
-		start := timestamp(lines[i], "request_started_at")
-		if start.IsZero() {
-			continue
-		}
-		inWindow := !start.Before(opened) && start.Before(cutoff)
-		if start.Before(opened) || start.After(finished) || inWindow != (i == 0) {
-			t.Errorf("%s: request start %s gives in-window=%t, want %t within the real clock bounds", path, start, inWindow, i == 0)
-		}
-	}
-}
-
-func TestRequestStartEvidenceRequiresTestHooks(t *testing.T) {
-	for _, path := range []struct {
-		name   string
-		route  string
-		status int
-		serve  http.Handler
-	}{
-		{"normal", "/probe", 204, HandlerFunc("/probe", func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNoContent)
-		}, nil)},
-		{"refused", RefusedRoute, 400, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			Refused(w, r, func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusBadRequest)
-			}, nil)
-		})},
-	} {
-		t.Run(path.name, func(t *testing.T) {
-			for _, gate := range []struct {
-				name    string
-				enabled bool
-			}{{"on", true}, {"off", false}} {
-				t.Run(gate.name, func(t *testing.T) {
-					logged := capture(t)
-					handler := path.serve
-					if gate.enabled {
-						handler = RecordRequestStart(handler)
-					}
-					handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/probe", nil))
-					got := line(t, logged)
-					carries(t, got, "route="+path.route, fmt.Sprintf("status=%d", path.status))
-					t.Log(got)
-					if hasStart := accesslogtest.Field(got, "request_started_at") != ""; hasStart != gate.enabled {
-						t.Errorf("request_started_at present = %t, want %t", hasStart, gate.enabled)
-					}
-				})
-			}
-		})
-	}
-}
-
 func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -259,7 +145,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
-	carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "credential=shared-token")
+	carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "horizon_wait_ms=0", "github_calls=0", "credential=shared-token")
 }
 
 func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
@@ -278,15 +164,19 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 				timing.AddDatabase(1500*time.Microsecond, 2)
 				timing.AddPoolWait(1250 * time.Microsecond)
 				timing.AddRosterWait(750 * time.Microsecond)
+				timing.AddHorizonWait(250 * time.Microsecond)
 			})
 		}
 		adds.Wait()
 		TimingOf(Detached(r.Context())).AddDatabase(time.Second, 1)
 		TimingOf(context.Background()).AddRosterWait(time.Second)
+		TimingOf(context.Background()).AddHorizonWait(time.Second)
 	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
-	if read, want := accesslogtest.Timings(t, line(t, logged)), [4]int64{12, 16, 10, 6}; read != want {
+	got := line(t, logged)
+	if read, want := accesslogtest.Timings(t, got), [4]int64{12, 16, 10, 6}; read != want {
 		t.Fatalf("db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want %v", read, want)
 	}
+	carries(t, got, "horizon_wait_ms=2")
 }
 
 type unwrapping struct{ http.ResponseWriter }
@@ -650,11 +540,11 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 				if strings.Contains(got, "read_shape") {
 					t.Fatalf("access-log line %q of a request nothing was noted on carries read_shape", got)
 				}
-				carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "credential=shared-token")
+				carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "horizon_wait_ms=0", "github_calls=0", "credential=shared-token")
 				return
 			}
 			last := row.shapes[len(row.shapes)-1]
-			carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "github_calls=0", "read_shape="+last, "credential=shared-token")
+			carries(t, got, "bytes=5", "db_ms=0", "db_calls=0", "db_wait_ms=0", "roster_wait_ms=0", "horizon_wait_ms=0", "github_calls=0", "read_shape="+last, "credential=shared-token")
 			if strings.Count(got, `"read_shape"`) != 1 {
 				t.Errorf("access-log line %q names read_shape other than once", got)
 			}
@@ -1898,7 +1788,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		{"method", text}, {"route", text}, {"path", text}, {"caller_kind", text}, {"caller", text},
 		{"host", text}, {"address", text}, {"peer", text}, {"user_agent", text},
 		{"status", number}, {"elapsed_ms", number}, {"bytes", number}, {"db_ms", number},
-		{"db_calls", number}, {"db_wait_ms", number}, {"roster_wait_ms", number}, {"github_calls", number},
+		{"db_calls", number}, {"db_wait_ms", number}, {"roster_wait_ms", number}, {"horizon_wait_ms", number}, {"github_calls", number},
 		{"commit", text},
 	}
 	aborted := append(slices.Clip(every),
@@ -1912,7 +1802,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"ci_heads_whole", number}, member{"ci_heads_not_whole", number},
 		member{"ci_heads_unknown", number}, member{"ci_heads_failed", number},
 		member{"cut", text}, member{"web_build", text}, member{"log_id", text},
-		member{"code", text}, member{"aborted", truth}, member{"request_started_at", text},
+		member{"code", text}, member{"aborted", truth},
 	)
 	answered := append(slices.Clip(every),
 		member{"request_id", text}, member{"upload_source", text}, member{"artifact_id", text},
@@ -1977,7 +1867,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		request.Header.Set("Dispatch-Web-Build", "/assets/index-a.js")
 		func() {
 			defer func() { _ = recover() }()
-			RecordRequestStart(Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				Note(r.Context(), KindSharedToken, "")
 				Note(r.Context(), KindSession, "session-0123456789abcdef")
 				NoteDirectSend(r.Context(), "message-1", "envelope-1")
@@ -1996,7 +1886,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				NoteRefusal(w, "NOT_FOUND")
 				_, _ = w.Write([]byte("partial"))
 				panic(http.ErrAbortHandler)
-			}), nil)).ServeHTTP(httptest.NewRecorder(), request)
+			}), nil).ServeHTTP(httptest.NewRecorder(), request)
 		}()
 		check(t, line(t, logged), aborted)
 	})
@@ -2105,7 +1995,7 @@ func TestMembersReadsEitherFormOfTheLineInOrder(t *testing.T) {
 		{"method", "GET"}, {"route", "/api/v1/issues/{key}"}, {"path", "/api/v1/issues/ACME-1"},
 		{"caller_kind", "user"}, {"caller", "alice"}, {"host", "example.com"}, {"address", "192.0.2.1"},
 		{"peer", "192.0.2.1"}, {"user_agent", "members test/1"}, {"status", "418"}, {"bytes", "0"},
-		{"db_ms", "0"}, {"db_calls", "0"}, {"db_wait_ms", "0"}, {"roster_wait_ms", "0"}, {"github_calls", "0"}, {"commit", ""},
+		{"db_ms", "0"}, {"db_calls", "0"}, {"db_wait_ms", "0"}, {"roster_wait_ms", "0"}, {"horizon_wait_ms", "0"}, {"github_calls", "0"}, {"commit", ""},
 		{"search_key", "0123456789abcdef"}, {"search_shape", "keyword"},
 	}
 	for form, got := range map[string]string{"JSON": line(t, logged), "text": line(t, text)} {

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -13,14 +14,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
 	Sight:       core.SightUntilPrivateForAPI,
 	Description: "Snooze an inbox row for the caller until snoozed_until.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).putAskSnooze(arg0, arg1)
-	},
+	Handler:     askRoute((*askroutes.Routes).PutSnooze),
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=ask"),
 	WriteClass:  core.ScopeSessionForAPI,
 	ID:          &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.UserAskSnooze{}, Request: askSnoozeInput{},
+		Status: http.StatusOK, Response: askroutes.UserAskSnooze{}, Request: askroutes.AskSnoozeInput{},
 	},
 })
