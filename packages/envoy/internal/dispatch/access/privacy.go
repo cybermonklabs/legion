@@ -45,7 +45,7 @@ func (p ProjectPrivacy) PublicFor(writtenPrivate *bool) bool {
 	case p.Private || !p.Explained():
 		return false
 	case writtenPrivate == nil:
-		return p.Newest == 0
+		return true
 	}
 	return !*writtenPrivate
 }
