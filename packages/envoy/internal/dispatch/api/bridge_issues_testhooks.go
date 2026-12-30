@@ -341,8 +341,6 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
 
-var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
-
 var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
 
 func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
