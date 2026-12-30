@@ -849,8 +849,9 @@ func fatal(err error) {
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
 // this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
-// policy-head and policy-addresses subcommands must not. All eight open the store here, so each
-// subcommand reaches the same database and signs in to it the same way as the server.
+// policy-head, policy-addresses and end-restored-rights subcommands must not. All nine open the
+// store here, so each subcommand reaches the same database and signs in to it the same way as the
+// server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
 	if err != nil {
@@ -2070,8 +2071,9 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.Wai
 // (oldSessionsCommand, old_sessions.go), `issuer-keys`
 // (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
 // `approvals count` (approvalsCommand, approvals.go), `policy-config` (policyConfigCommand,
-// policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go) and `policy-addresses`
-// (policyAddressesCommand, policyaddresses.go).
+// policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go), `policy-addresses`
+// (policyAddressesCommand, policyaddresses.go) and `end-restored-rights`
+// (endRestoredRightsCommand, end_restored_rights.go).
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -2127,13 +2129,15 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return runJudgeDispatchCheck(ctx, args[1:], stdout, stderr)
 	case policyAddressesCommand:
 		return runPolicyAddresses(ctx, args[1:], stdout, stderr)
+	case endRestoredRightsCommand:
+		return runEndRestoredRights(ctx, args[1:], stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm, endRestoredRightsForm)
 	return 2
 }
 
