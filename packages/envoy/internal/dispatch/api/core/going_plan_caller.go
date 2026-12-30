@@ -306,7 +306,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return err
 		}
 		current, refused := a.authorizeCallOn(ctx, tx, request, true)
-		if refused != nil && refused.Code == apicode.AgentSignInUnavailable.FrameName() {
+		if refused.HasCode(apicode.AgentSignInUnavailable) {
 			return identity.ErrSignInUnavailable
 		}
 		if refused != nil {

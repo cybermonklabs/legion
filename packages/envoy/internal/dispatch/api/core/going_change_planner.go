@@ -163,7 +163,7 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 	}
 	ending, done := context.WithTimeout(context.WithoutCancel(ctx), changeEndTime)
 	defer done()
-	if _, refusal := a.end(ending, end); refusal != nil && refusal.Code != apicode.AgentStaleLease.FrameName() {
+	if _, refusal := a.end(ending, end); refusal != nil && !refusal.HasCode(apicode.AgentStaleLease) {
 		a.S.Log().Error("dispatch: end a command-bar run", "run", run.ID, "error", refusal)
 	}
 }
@@ -199,7 +199,7 @@ func (w *changeWork) request(kind string) agentwire.CallRequest {
 func (w *changeWork) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	for try := 1; ; try++ {
 		answer, refusal := w.a.call(ctx, request)
-		if refusal == nil || refusal.Code != apicode.AgentCallFailed.FrameName() || try == changeTries || pauseFor(ctx, changeRetryPause) != nil {
+		if refusal == nil || !refusal.HasCode(apicode.AgentCallFailed) || try == changeTries || pauseFor(ctx, changeRetryPause) != nil {
 			return answer, refusal
 		}
 	}
@@ -245,8 +245,8 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 		request.Step, request.Row, request.Tool, request.Arguments = first+row.Row, &row.PlanRow, row.Tool, row.Arguments
 		refusal := w.write(ctx, request)
 		switch {
-		case refusal == nil || refusal.Code == apicode.AgentRowSkipped.FrameName():
-		case refusal.Code == apicode.AgentRowWaits.FrameName():
+		case refusal == nil || refusal.HasCode(apicode.AgentRowSkipped):
+		case refusal.HasCode(apicode.AgentRowWaits):
 			return "", errChangeWaits
 		case passingRefusal(refusal):
 			return "", rowUnwritten{change: row.Row + 1, refusal: refusal}
@@ -279,7 +279,7 @@ func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *
 }
 
 func passingRefusal(refusal *apirefusal.AgentRefusal) bool {
-	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
+	return refusal.HasCode(apicode.AgentCallFailed) || refusal.HasCode(apicode.AgentSignInUnavailable)
 }
 
 func (w *changeWork) propose(ctx context.Context, login string) (string, error) {
@@ -312,7 +312,7 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	switch {
 	case refusal == nil:
 		return agentwire.StateWaiting, nil
-	case refusal.Code == apicode.AgentCallRefused.FrameName():
+	case refusal.HasCode(apicode.AgentCallRefused):
 		w.a.S.Log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "error", refusal)
 		return agentwire.StateDone, w.reply(ctx, changeRefusedReply)
 	default:
@@ -334,11 +334,11 @@ func changeEnding(err error) (state, reason string) {
 		return agentwire.StateFailed, changeFaultCode(fault.Fault) + ": " + string(fault.Fault)
 	case !errors.As(err, &refusal):
 		return agentwire.StateFailed, apicode.AgentCallFailed.FrameName()
-	case refusal.Code == apicode.AgentGrantEnded.FrameName() && refusal.Reason != "":
+	case refusal.HasCode(apicode.AgentGrantEnded) && refusal.Reason != "":
 		return agentwire.StateStopped, refusal.Reason
-	case refusal.Code == apicode.AgentCallBudget.FrameName(), refusal.Code == apicode.AgentTimeBudget.FrameName():
+	case refusal.HasCode(apicode.AgentCallBudget), refusal.HasCode(apicode.AgentTimeBudget):
 		return agentwire.StateStopped, refusal.Code
-	case refusal.Code == apicode.AgentCallPanicked.FrameName():
+	case refusal.HasCode(apicode.AgentCallPanicked):
 		return agentwire.StateFailed, "AGENT_KILLED: planning the change panicked"
 	}
 	return agentwire.StateFailed, refusal.Code

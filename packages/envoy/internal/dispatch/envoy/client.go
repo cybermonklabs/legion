@@ -347,24 +347,6 @@ func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow}
 // of the listener's text (apirefusal.LogFields).
 func (e callWindowError) RefusalLogFields() []any { return []any{"call_window", e.window} }
 
-// EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
-// where err holds the call's window error, or is a request's transport failure whose wording
-// dropped it, which windowNamed carries, as a read's and an unsubscribe's do. A window that ends
-// while a response body is read, which its caller formats with %v, is not read back. It is
-// Dispatch's own bound, so a log line may name it, where the call's error may carry the listener's
-// text.
-func EndedWindow(err error) (string, bool) {
-	var named windowNamed
-	if errors.As(err, &named) {
-		return named.window, true
-	}
-	var ended callWindowError
-	if errors.As(err, &ended) {
-		return ended.window, true
-	}
-	return "", false
-}
-
 type windowNamed struct {
 	error
 	window string
@@ -374,6 +356,15 @@ func (e windowNamed) Unwrap() error { return e.error }
 
 // RefusalLogFields is the window that ended the call, as callWindowError gives it.
 func (e windowNamed) RefusalLogFields() []any { return []any{"call_window", e.window} }
+
+func undecoded(what string, err error) error {
+	failure := fmt.Errorf("%w: decode %s: %v", ErrUnavailable, what, err)
+	var ended callWindowError
+	if errors.As(err, &ended) {
+		return windowNamed{error: failure, window: ended.window}
+	}
+	return failure
+}
 
 // Timeout is true: the window is a timeout, as http.Client.Timeout's end was (net.Error).
 func (e callWindowError) Timeout() bool { return true }
@@ -733,7 +724,7 @@ func (c *Client) listSessions(ctx context.Context, query string) ([]listenerwire
 	}
 	var rows []listenerwire.SessionInfo
 	if err := json.NewDecoder(response.Body).Decode(&rows); err != nil {
-		return nil, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return nil, undecoded("GET "+route+" response", err)
 	}
 	return rows, nil
 }
@@ -759,7 +750,7 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 
 	var interests []listenerwire.InterestRow
 	if err := json.NewDecoder(response.Body).Decode(&interests); err != nil {
-		return nil, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return nil, undecoded("GET "+route+" response", err)
 	}
 	if interests == nil {
 		interests = []listenerwire.InterestRow{}
@@ -801,7 +792,7 @@ func (c *Client) Interest(ctx context.Context, sessionID, subject string) (liste
 
 	var interest listenerwire.InterestRow
 	if err := json.NewDecoder(response.Body).Decode(&interest); err != nil {
-		return listenerwire.InterestRow{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return listenerwire.InterestRow{}, undecoded("GET "+route+" response", err)
 	}
 	if interest.Topics == nil {
 		interest.Topics = []string{}
@@ -841,7 +832,7 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 
 	var decoded listenerwire.UnsubscribeResponse
 	if err := json.NewDecoder(response.Body).Decode(&decoded); err != nil {
-		return nil, fmt.Errorf("%w: decode POST /v1/interests/unsubscribe response: %v", ErrUnavailable, err)
+		return nil, undecoded(route+" response", err)
 	}
 	if decoded.Removed == nil {
 		decoded.Removed = []string{}
@@ -876,7 +867,7 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 	}
 	var answer listenerwire.RoleHolder
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return Session{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return Session{}, undecoded("GET "+route+" response", err)
 	}
 	holder := Session{
 		SessionID:    answer.Holder,
@@ -944,7 +935,7 @@ func (c *Client) Successors(ctx context.Context, sessionID string) (listenerwire
 	}
 	var answer listenerwire.SessionSuccessors
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return listenerwire.SessionSuccessors{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return listenerwire.SessionSuccessors{}, undecoded("GET "+route+" response", err)
 	}
 	return answer, nil
 }
@@ -1011,7 +1002,7 @@ func (c *Client) LiveMoveRegistration(ctx context.Context, sessionID string) (li
 	}
 	var registration listenerwire.LiveMoveRegistration
 	if err := json.NewDecoder(response.Body).Decode(&registration); err != nil {
-		return listenerwire.LiveMoveRegistration{}, fmt.Errorf("%w: decode live move registration: %v", ErrUnavailable, err)
+		return listenerwire.LiveMoveRegistration{}, undecoded("live move registration", err)
 	}
 	if registration.SessionID == sessionID && registration.RegistrationPrincipal != "" {
 		return registration, nil
@@ -1036,7 +1027,7 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 	}
 	var owner listenerwire.StoppedMoveOwner
 	if err := json.NewDecoder(response.Body).Decode(&owner); err != nil {
-		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: decode stopped move owner: %v", ErrUnavailable, err)
+		return listenerwire.StoppedMoveOwner{}, undecoded("stopped move owner", err)
 	}
 	if owner.SessionID != sessionID || (owner.NonPerson && owner.Unsupported) ||
 		(owner.Person != "") == (owner.NonPerson || owner.Unsupported) {
@@ -1082,7 +1073,7 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 
 	var info listenerwire.SessionInfo
 	if err := json.NewDecoder(response.Body).Decode(&info); err != nil {
-		return listenerwire.SessionInfo{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return listenerwire.SessionInfo{}, undecoded("GET "+route+" response", err)
 	}
 	return info, nil
 }
@@ -1225,7 +1216,7 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 	}
 	var answer listenerwire.SendResponse
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return SendResult{}, fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, sendRoute, err)
+		return SendResult{}, undecoded("POST "+sendRoute+" response", err)
 	}
 	return SendResult{
 		EnvelopeID: answer.EventID, Recipient: answer.Recipient, Duplicate: answer.Duplicate,
@@ -1357,7 +1348,7 @@ func (c *Client) publishToRole(ctx context.Context, input RolePublishInput) (Rol
 	}
 	var answer listenerwire.PublishResponse
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return RolePublishResult{}, fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, publishRoute, err)
+		return RolePublishResult{}, undecoded("POST "+publishRoute+" response", err)
 	}
 	result := RolePublishResult{EnvelopeID: answer.EventID, KeptUntil: answer.KeptUntil}
 	switch {
@@ -1400,7 +1391,7 @@ func (input SendInput) described() string {
 func keptSend(response *http.Response) (SendResult, error) {
 	var answer listenerwire.KeptSendResponse
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return SendResult{}, fmt.Errorf("%w: decode POST /v1/messages/send response: %v", ErrUnavailable, err)
+		return SendResult{}, undecoded("POST /v1/messages/send response", err)
 	}
 	if !answer.Kept {
 		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/send answered 202 naming no kept copy", ErrUnavailable)

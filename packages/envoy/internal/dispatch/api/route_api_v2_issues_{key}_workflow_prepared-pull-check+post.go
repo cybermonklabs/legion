@@ -18,6 +18,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:      core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: preparedPullCheckInput{}},
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: preparedPullCheckResult{}},
 		NoCommand: "program-only:task-workflow",
-		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal},
+		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportNoSessionRefusal},
 	}
 })

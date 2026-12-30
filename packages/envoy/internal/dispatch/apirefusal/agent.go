@@ -19,6 +19,11 @@ func (e *AgentRefusal) Error() string {
 	return e.Code + ": " + e.Message
 }
 
+// HasCode reports whether e is a refusal of code, as AgentError names it. A nil refusal is of no code.
+func (e *AgentRefusal) HasCode(code apicode.Code) bool {
+	return e != nil && e.Code != "" && e.Code == agentName(code)
+}
+
 // RefusalLogFields names the refusal's code for a log line that holds no refusal's words.
 func (e *AgentRefusal) RefusalLogFields() []any { return []any{"refusal_code", e.Code} }
 
@@ -32,16 +37,20 @@ type agentEnvelope struct {
 // mistake: it is answered INTERNAL with a fixed message and no reason, and the site that wrote it
 // is logged, so no text of a refusal that cannot be sent reaches the socket or the log line.
 func AgentError(code apicode.Code, message, reason string) *AgentRefusal {
-	name := code.FrameName()
-	if name == "" {
-		name = code.Name()
-	}
+	name := agentName(code)
 	if name == "" {
 		slog.Error("dispatch: an agent refusal was written with a code the agent socket does not answer",
 			"code", code.String(), "site", CallerSite())
 		name, message, reason = apicode.InternalError.Name(), internalMessage, ""
 	}
 	return &AgentRefusal{Code: name, Message: message, Reason: reason}
+}
+
+func agentName(code apicode.Code) string {
+	if name := code.FrameName(); name != "" {
+		return name
+	}
+	return code.Name()
 }
 
 // AgentBody is the body a refused plan row keeps in its landing: AgentError's code and message as

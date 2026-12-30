@@ -495,6 +495,8 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 	http.Redirect(w, req, authURL, http.StatusFound)
 }
 
+func init() { apirefusal.Forwards(issuerRefusalFields) }
+
 func issuerRefusalFields(code string, err error) []any {
 	fields := append([]any{"code", code, "operation", "GET /auth/callback"}, apirefusal.LogFields(err)...)
 	return append(fields, auth.IssuerRefusalFields(err)...)
