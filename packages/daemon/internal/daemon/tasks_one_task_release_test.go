@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -301,6 +303,17 @@ func (r *leftIssueRig) keptTheActiveLaunch(client *dispatch.HTTPClient, attempt 
 		launch.Placement.Repository != liveRepo || launch.Placement.PullRequest != r.number) {
 		r.t.Fatalf("the reviewer lost its original placement at %s in %s#%d: %+v",
 			r.implementationHead, liveRepo, r.number, launch.Placement)
+	}
+	worker := r.claims[r.token(role)]
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/owed", api.OwedRequest{
+		ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret,
+	}, false)
+	var owed api.OwedResponse
+	current := r.d.claim(worker.token)
+	want := fmt.Sprintf("task:%s:%s:%d:%d:%s", r.key, attempt.ID, launch.Number, current.Generation, key.Task)
+	if err := json.Unmarshal(body, &owed); err != nil || status != http.StatusOK || !owed.Owes || owed.WorkID != want {
+		r.t.Fatalf("the session's owed work returned %d %+v (%v), want %s. The claim generation is %d and the saved launch generation is %d",
+			status, owed, err, want, current.Generation, saved.ProcessGeneration)
 	}
 }
 
