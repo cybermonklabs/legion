@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -70,35 +69,35 @@ func (l *Ledger) PreparedDocumentMarkdown(artifactID string) (markdown string, v
 	return "", 0, false
 }
 
-// PrepareIssueClose queues pending document settlement in the caller's joined ledger, and returns
-// each ask that the settlement moved: the document's blocks and its approval request.
+// PrepareIssueClose queues pending document settlement in the caller's joined ledger, whose Asks
+// then hold each ask that the settlement moved.
 // The caller must already hold every issue and event-owner lock and must discard the
-// complete ledger on failure. It neither withdraws the projected asks nor commits them.
+// complete ledger on failure. It neither withdraws the asks nor commits them.
 // Like every settlement, it is made for no run, whatever run the close is made for.
-func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) ([]model.Ask, error) {
+func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil || ledger.service != s || ledger.tx == nil {
-		return nil, errUnjoined
+		return errUnjoined
 	}
 	if err := ledger.writes.Refusal(); err != nil {
-		return nil, err
+		return err
 	}
 	ctx = store.WithRun(withOwnerVerified(ctx), "")
 	mark := ledger.writes.Mark()
 	tx := ledger.tx
 	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
 	if err != nil {
-		return nil, fmt.Errorf("list the issue's close documents: %w", err)
+		return fmt.Errorf("list the issue's close documents: %w", err)
 	}
 	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read the issue's close documents: %w", err)
+		return fmt.Errorf("read the issue's close documents: %w", err)
 	}
 	writes := make([]*liveWrite, 0, len(documents))
 	for _, document := range documents {
 		write, err := s.joinLiveWrite(ctx, ledger, document)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		writes = append(writes, write)
 	}
@@ -114,7 +113,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 		}
 		owed, err := settlementPending(ctx, tx, write.artifactID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		_, queued := ledger.owedRows[write.artifactID]
 		if !owed && !queued && !s.roomHeld(write.artifactID) && len(write.updates) == 0 {
@@ -122,17 +121,17 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 		}
 		stored, deletes, err := historyHeadUnderDocumentLock(ctx, tx, write.artifactID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		stamp, err := readDocumentStamp(ctx, tx, write.artifactID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		snapshot := CloseSnapshot{document: write.artifactID, stored: stamp, deletes: deletes}
 		if slices.Contains(deferred, snapshot) {
 			live, err := s.roomToForkFrom(ctx, write, stored, deletes)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if live == nil {
 				continue
@@ -140,10 +139,10 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 		}
 		fork, err := s.forkLive(ctx, write)
 		if err != nil {
-			return nil, closePreparationFailure(snapshot, err)
+			return closePreparationFailure(snapshot, err)
 		}
 		if err := write.state.failure(); err != nil {
-			return nil, err
+			return err
 		}
 		snapshot.forked, snapshot.content = true, sha256.Sum256(crdt.EncodeStateAsUpdateV1(fork, nil))
 		if slices.Contains(deferred, snapshot) {
@@ -153,32 +152,16 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	}
 	for _, candidate := range candidates {
 		if err := lockSettlementFence(ctx, tx, candidate.write.artifactID); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	for _, candidate := range candidates {
 		if err := s.prepareCloseDocument(ctx, ledger, candidate.write, candidate.fork, candidate.snapshot.blockIDs()); err != nil {
-			return nil, closePreparationFailure(candidate.snapshot, err)
+			return closePreparationFailure(candidate.snapshot, err)
 		}
 	}
 	ledger.writes.WithoutRunSince(mark)
-	projected := map[string]model.Ask{}
-	for _, document := range documents {
-		for _, ask := range ledger.Asks.Blocks(document) {
-			projected[ask.ID] = ask
-		}
-		if request := ledger.Asks.Approval(document); request != nil && request.IssueKey != nil && *request.IssueKey == issueKey {
-			projected[request.ID] = *request
-		}
-	}
-	asks := slices.Collect(maps.Values(projected))
-	slices.SortFunc(asks, func(a, b model.Ask) int {
-		if order := a.CreatedAt.Compare(b.CreatedAt); order != 0 {
-			return order
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	return asks, nil
+	return nil
 }
 
 func closePreparationFailure(snapshot CloseSnapshot, err error) error {

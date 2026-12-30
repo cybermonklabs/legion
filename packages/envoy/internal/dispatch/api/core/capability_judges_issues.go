@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -360,12 +360,13 @@ func (s *Server) CloseChecksAtCall(ctx context.Context, q Queryer, key string, e
 }
 
 func issueAskStatesAtCall(ctx context.Context, q Queryer, key string, closing bool) (*RuleAtCall, error) {
-	asks := `a.issue_key = $1 and a.state = 'open'`
+	asks := askrows.Judged(askrows.IssueKey, askrows.RowOpen) + ` a where a.issue_key = $1 and a.row_open`
 	if !closing {
-		asks = `a.issue_key = $1 and ` + RestorableAsk + ` and (a.kind <> 'approval' or a.approval is null)`
+		asks = askrows.Judged(askrows.IssueKey, askrows.Restorable, askrows.Kind, askrows.Approval) +
+			` a where a.issue_key = $1 and a.restorable and (a.kind <> 'approval' or a.approval is null)`
 	}
 	var writes bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from asks a where `+asks+`)`, key).Scan(&writes); err != nil {
+	if err := q.QueryRow(ctx, `select exists (select 1 from `+asks+`)`, key).Scan(&writes); err != nil {
 		return nil, err
 	}
 	if closing && !writes {
@@ -386,7 +387,8 @@ func issueAskStatesAtCall(ctx context.Context, q Queryer, key string, closing bo
 }
 
 func reopenReadsNewerContentAtCall(ctx context.Context, q Queryer, key string) (*RuleAtCall, error) {
-	rows, err := q.Query(ctx, `select a.approval from asks a where a.issue_key = $1 and `+RestorableAsk+` and a.kind = 'approval' and a.approval is not null`, key)
+	rows, err := q.Query(ctx, `select a.approval from `+askrows.Judged(askrows.IssueKey, askrows.Restorable, askrows.Kind, askrows.Approval)+` a
+		where a.issue_key = $1 and a.restorable and a.kind = 'approval' and a.approval is not null`, key)
 	if err != nil {
 		return nil, fmt.Errorf("list the approval requests a reopen of %s restores: %w", key, err)
 	}

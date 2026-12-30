@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,6 +35,18 @@ func TestADiscardedLedgerRefusesAWrite(t *testing.T) {
 	}
 }
 
+func TestALedgerWithoutAQueueIsDiscardedAndRefusesAWrite(t *testing.T) {
+	t.Parallel()
+	ledger := &Ledger{}
+	ledger.Discard()
+	if err := ledger.Queue(func(*store.WriteBatch) error { return nil }); !errors.Is(err, writequeue.ErrNoQueue) {
+		t.Fatalf("a write queued without a queue: %v, want ErrNoQueue", err)
+	}
+	if err := ledger.writes.Write(context.Background(), nil); !errors.Is(err, writequeue.ErrNoQueue) {
+		t.Fatalf("a write run without a queue: %v, want ErrNoQueue", err)
+	}
+}
+
 func joinProbe(t *testing.T, service *Service) (pgx.Tx, *Ledger) {
 	t.Helper()
 	tx, err := service.store.Pool.Begin(context.Background())
@@ -46,45 +59,23 @@ func joinProbe(t *testing.T, service *Service) (pgx.Tx, *Ledger) {
 	return tx, ledger
 }
 
-func TestAQueuedAskCanBeResolvedBeforeItsInsertRuns(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	tx, ledger := joinProbe(t, service)
-	ctx := ledger.ReadContext(context.Background())
+func openBlockAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, block askBlock, author model.Actor) (asks.Ask, error) {
+	unsent, lock, err := lockedAsks(ctx, tx, artifactID)
+	if err != nil {
+		return asks.Ask{}, err
+	}
 	owner, err := documentOwner(ctx, tx, artifactID)
 	if err != nil {
-		t.Fatalf("read the document owner: %v", err)
+		return asks.Ask{}, err
 	}
-	author := model.Actor{Kind: "user", ID: "alice"}
-	ask, opening, err := createAskBlock(ctx, tx, artifactID, owner, askBlock{id: "pending-close", question: "Ship it?", urgency: "med", options: []model.AskOption{}}, author)
+	ask, opening, err := asks.Open(ctx, unsent, lock, asks.New{
+		IssueKey: owner.IssueKey, Author: author, Kind: "question", Question: block.question, Options: block.options, Urgency: block.urgency,
+		Block: &asks.Block{ID: block.id, Document: model.AskBlockArtifact{ID: artifactID, Slug: owner.Slug, Primary: owner.Primary}},
+	})
 	if err != nil {
-		t.Fatalf("queue the new ask: %v", err)
+		return asks.Ask{}, err
 	}
-	at, err := ledger.Now(ctx)
-	if err != nil {
-		t.Fatalf("read the close time: %v", err)
-	}
-	resolution := model.AskResolution{Kind: "withdrawn", Reason: "Issue closed.", Actor: author, At: at}
-	change := asks.Resolved(resolution)
-	var held graphstore.Uncaused
-	change.Who, change.At, change.Held = author, at, &held
-	settled, err := ledger.Asks.PlanSettle(ctx, ask.ID, change)
-	if err != nil {
-		t.Fatalf("plan withdrawal before the ask insert runs: %v", err)
-	}
-	if err := ledger.Queue(settled.Queue); err != nil {
-		t.Fatalf("queue withdrawal: %v", err)
-	}
-	if len(held.Tuples) == 0 || opening.node == nil || opening.followed == nil {
-		t.Fatalf("the queued opening and withdrawal lost their causes: opening=%+v withdrawal=%+v", opening, held)
-	}
-	if err := ledger.Commit(context.Background()); err != nil {
-		t.Fatalf("commit the new ask and withdrawal: %v", err)
-	}
-	rows := askRowsOn(t, service, artifactID)
-	if len(rows) != 1 || rows[0].State != "resolved" || rows[0].Resolution == nil || rows[0].Resolution.Kind != "withdrawn" || !rows[0].Author.SameAs(author) {
-		t.Fatalf("committed asks = %+v, want the original author's withdrawn ask", rows)
-	}
+	return ask, appendAskEvent(ctx, tx, broker, opening)
 }
 
 func TestMatchingPendingSiblingBlocksShareTheirQueuedAsk(t *testing.T) {
@@ -99,7 +90,7 @@ func TestMatchingPendingSiblingBlocksShareTheirQueuedAsk(t *testing.T) {
 	}
 	block := askBlock{id: "shared-pending", question: "Ship it?", urgency: "med", options: []model.AskOption{}}
 	author := model.Actor{Kind: "user", ID: "alice"}
-	queued, _, err := createAskBlock(ctx, tx, first, owner, block, author)
+	queued, err := openBlockAsk(ctx, tx, service.events, first, block, author)
 	if err != nil {
 		t.Fatalf("queue the first document's ask: %v", err)
 	}
@@ -137,11 +128,7 @@ func TestPendingSiblingSourcesKeepTheirOwnerAndRetractionRules(t *testing.T) {
 	author := model.Actor{Kind: "user", ID: "alice"}
 	var queued []model.Ask
 	for _, document := range []string{first, second, other} {
-		own, err := documentOwner(ctx, tx, document)
-		if err != nil {
-			t.Fatalf("read a sibling owner: %v", err)
-		}
-		ask, _, err := createAskBlock(ctx, tx, document, own, block, author)
+		ask, err := openBlockAsk(ctx, tx, service.events, document, block, author)
 		if err != nil {
 			t.Fatalf("queue a sibling ask: %v", err)
 		}
@@ -159,9 +146,10 @@ func TestPendingSiblingSourcesKeepTheirOwnerAndRetractionRules(t *testing.T) {
 		t.Fatalf("the pending sibling source is %s, want %s: equal creation times are ordered by id inside this issue", got, want.ID)
 	}
 	for _, ask := range queued[:2] {
-		ask.State = "resolved"
-		ask.Resolution = &model.AskResolution{Kind: model.AskResolutionDocumentDeleted}
-		recordAskBlock(ctx, tx, *ask.BlockArtifactID, ask)
+		deleted := asks.NowWithdrawn(asks.Resolution(model.AskResolutionDocumentDeleted, "The document was deleted.", author, time.Now()))
+		if _, err := settleAsk(ctx, tx, service.events, *ask.BlockArtifactID, ask.ID, deleted); err != nil {
+			t.Fatalf("withdraw a queued ask by deletion: %v", err)
+		}
 	}
 	sources, err = copiedAskSources(ctx, tx, target, owner, []askBlock{block}, []string{block.id})
 	if err != nil {

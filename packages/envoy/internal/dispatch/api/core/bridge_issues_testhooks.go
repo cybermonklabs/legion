@@ -92,6 +92,8 @@ const GroupInWorkForTest = groupInWork
 
 const GroupNotStartedForTest = groupNotStarted
 
+var HoldClosedIssueForTest = holdClosedIssue
+
 type HolderLivenessFieldsForTest struct {
 	Fetched bool
 	Holder  *envoy.Session
@@ -220,8 +222,6 @@ var LegionIssueStateOfForTest = legionIssueStateOf
 
 type LogPageForTest[T any] = LogPage[T]
 
-var MovedLoginsForTest = MovedLogins
-
 var NameTreeKindsForTest = nameTreeKinds
 
 var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
@@ -309,8 +309,6 @@ func QueuedRouteRosterNowForTest(v *queuedRouteRoster) time.Time { return v.now 
 
 var ReadOutageItemForTest = ReadOutageItem
 
-var ReaderIssueAsksQueryOpenForTest = ReaderIssueAsksQueryOpen
-
 const RepoLabelPrefixForTest = repoLabelPrefix
 
 type RepoScanForTest = repoScan
@@ -320,8 +318,6 @@ var RepoScanResolveForTest = (*repoScan).resolve
 var RepoScanTargetsForTest = (*repoScan).targets
 
 var ResolveIssueWaitsForTest = resolveIssueWaits
-
-type RewriteWordingReadForTest = RewriteWordingRead
 
 type RiskTextsForTest = RiskTexts
 
@@ -390,10 +386,6 @@ var StatusGroupForTest = StatusGroup
 var StopCauseOfForTest = stopCauseOf
 
 type StopNoticeForTest = stopNotice
-
-type SupersededApprovalGateForTest = supersededApprovalGate
-
-const ThreadActivityTimeForTest = ThreadActivityTime
 
 func TitleWordMarkedForTest(v *titleWord) bool { return v.marked }
 

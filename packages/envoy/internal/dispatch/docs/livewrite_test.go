@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -282,6 +284,25 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 	}
 }
 
+func prepareClose(ctx context.Context, service *Service, ledger *Ledger) ([]model.Ask, error) {
+	if err := service.PrepareIssueClose(ctx, "DOC-1", nil); err != nil {
+		return nil, err
+	}
+	rows, err := ledger.tx.Query(ctx, issueDocumentIDs, "DOC-1")
+	if err != nil {
+		return nil, err
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	var moved []model.Ask
+	for _, document := range documents {
+		moved = slices.AppendSeq(moved, maps.Values(ledger.Asks.Blocks(document)))
+	}
+	return moved, nil
+}
+
 func TestJoinedClosePreparationRollsBackWithoutPublishing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -297,7 +318,7 @@ func TestJoinedClosePreparationRollsBackWithoutPublishing(t *testing.T) {
 	event := latestEventID(t, service.store)
 	tx, ledger := joinProbe(t, service)
 	ctx := ledger.ReadContext(context.Background())
-	projected, err := service.PrepareIssueClose(ctx, "DOC-1", nil)
+	projected, err := prepareClose(ctx, service, ledger)
 	if err != nil {
 		t.Fatalf("prepare pending document work: %v", err)
 	}
@@ -335,7 +356,7 @@ func TestJoinedClosePreparationRefusesARoomThatFailedUnderItsFork(t *testing.T) 
 	testcleanup.Add(t, func() { close(evict) })
 	service.afterForkRead = onFirst(artifactID, func() { service.failRoom(artifactID, errors.New("the settlement's commit failed")) })
 	_, ledger := joinProbe(t, service)
-	_, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
 	if !errors.Is(err, ErrServiceUnavailable) {
 		t.Errorf("prepare from a failed room's fork = %v, want %v", err, ErrServiceUnavailable)
 	}
@@ -357,7 +378,7 @@ func TestJoinedClosePreparationIndexesAnUnchangedPendingAskWithoutAVersion(t *te
 	version := latestVersionNumber(t, service, artifactID)
 	_, _, beforeAuthors := latestDocumentVersion(t, service.store, artifactID)
 	_, ledger := joinProbe(t, service)
-	projected, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	projected, err := prepareClose(ledger.ReadContext(context.Background()), service, ledger)
 	if err != nil {
 		t.Fatalf("prepare the pending ask: %v", err)
 	}
@@ -401,7 +422,7 @@ func TestJoinedClosePreparationReturnsChangedAndRetractedAsks(t *testing.T) {
 	})
 	waitForLandedAppends(t, service, artifactID)
 	_, ledger := joinProbe(t, service)
-	projected, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	projected, err := prepareClose(ledger.ReadContext(context.Background()), service, ledger)
 	if err != nil {
 		t.Fatalf("prepare rewording and retraction: %v", err)
 	}
@@ -429,7 +450,7 @@ func TestJoinedClosePreparationMatchesPendingSiblingDocuments(t *testing.T) {
 	seedServiceText(t, service, first, pending)
 	seedServiceText(t, service, second, pending)
 	_, ledger := joinProbe(t, service)
-	projected, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	projected, err := prepareClose(ledger.ReadContext(context.Background()), service, ledger)
 	if err != nil {
 		t.Fatalf("prepare pending sibling documents: %v", err)
 	}
@@ -466,26 +487,26 @@ func TestJoinedClosePreparationDefersOnlyTheExactFailedSnapshot(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Context.\n")
 	corruptStoredHistory(t, service.store, artifactID)
-	prepare := func(deferred []CloseSnapshot) ([]model.Ask, error) {
+	prepare := func(deferred []CloseSnapshot) error {
 		tx, ledger := joinProbe(t, service)
-		rows, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", deferred)
+		err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", deferred)
 		_ = tx.Rollback(context.Background())
 		ledger.Discard()
-		return rows, err
+		return err
 	}
-	_, err := prepare(nil)
+	err := prepare(nil)
 	var failed *ClosePreparationError
 	if !errors.As(err, &failed) || failed.Snapshot.DocumentID() != artifactID || !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("prepare corrupted history = %v, want a typed failure for this document snapshot", err)
 	}
 	token := failed.Snapshot
-	if _, err := prepare([]CloseSnapshot{token}); err != nil {
+	if err := prepare([]CloseSnapshot{token}); err != nil {
 		t.Fatalf("defer the unchanged failed snapshot: %v", err)
 	}
 	if _, err := service.store.Pool.Exec(context.Background(), `update doc_updates set update = decode('deadbeefff', 'hex') where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("change the failed history in place: %v", err)
 	}
-	_, err = prepare([]CloseSnapshot{token})
+	err = prepare([]CloseSnapshot{token})
 	failed = nil
 	if !errors.As(err, &failed) || failed.Snapshot == token {
 		t.Fatalf("prepare changed corrupted history = %v, want a new failure snapshot", err)
@@ -495,7 +516,7 @@ func TestJoinedClosePreparationDefersOnlyTheExactFailedSnapshot(t *testing.T) {
 func TestJoinedClosePreparationRequiresAJoinedLedger(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	if _, err := service.PrepareIssueClose(context.Background(), "DOC-1", nil); !errors.Is(err, errUnjoined) {
+	if err := service.PrepareIssueClose(context.Background(), "DOC-1", nil); !errors.Is(err, errUnjoined) {
 		t.Fatalf("prepare outside the owner's ledger = %v, want errUnjoined", err)
 	}
 }
@@ -525,7 +546,7 @@ func TestJoinedClosePreparationConsumesAskAuthorsOnlyWhenCommitLands(t *testing.
 	var beforeHeld, afterHeld bool
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	if _, err := service.PrepareIssueClose(joined, "DOC-1", nil); err != nil {
+	if err := service.PrepareIssueClose(joined, "DOC-1", nil); err != nil {
 		t.Fatalf("prepare the pending ask: %v", err)
 	}
 	state.mu.Lock()
@@ -571,7 +592,7 @@ func TestJoinedClosePreparationKeepsALaterBrowserEditOutsideItsSnapshot(t *testi
 		service.removeConnection(artifactID, 2)
 	}
 	_, ledger := joinProbe(t, service)
-	projected, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	projected, err := prepareClose(ledger.ReadContext(context.Background()), service, ledger)
 	service.afterForkRead = nil
 	if err != nil {
 		t.Fatalf("prepare while a later edit reaches the room: %v", err)
@@ -601,7 +622,7 @@ func TestJoinedClosePreparationKeepsTheAskAuthorFromAnotherProcess(t *testing.T)
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
 	makeAliceTheLatestEditSource(t, pair.taskA, pair.artifactID)
 	_, ledger := joinProbe(t, pair.taskB)
-	projected, err := pair.taskB.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	projected, err := prepareClose(ledger.ReadContext(context.Background()), pair.taskB, ledger)
 	if err != nil {
 		t.Fatalf("prepare another process's pending edits: %v", err)
 	}
@@ -628,7 +649,7 @@ func TestJoinedClosePreparationCreditsARepeatedIDBeforeWithdrawal(t *testing.T) 
 	waitForLandedAppends(t, service, artifactID)
 	_, ledger := joinProbe(t, service)
 	ctx := ledger.ReadContext(context.Background())
-	projected, err := service.PrepareIssueClose(ctx, "DOC-1", nil)
+	projected, err := prepareClose(ctx, service, ledger)
 	if err != nil {
 		t.Fatalf("prepare the repeated ask id: %v", err)
 	}
@@ -644,7 +665,8 @@ func TestJoinedClosePreparationCreditsARepeatedIDBeforeWithdrawal(t *testing.T) 
 		t.Fatalf("prepare both block withdrawals: %v", err)
 	}
 	for _, ask := range []model.Ask{original, projected[0]} {
-		if _, err := WriteAskResolution(ctx, ledger.tx, ask, model.AskResolutionWithdrawn, "Issue closed.", closer, nil); err != nil {
+		withdrawn := asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Issue closed.", closer, time.Now()))
+		if _, err := settleAsk(ctx, ledger.tx, service.events, artifactID, ask.ID, withdrawn); err != nil {
 			t.Fatalf("queue a block withdrawal: %v", err)
 		}
 	}
@@ -676,7 +698,7 @@ func TestJoinedClosePreparationRollsBackAfterReadBackFails(t *testing.T) {
 	version := latestVersionNumber(t, service, artifactID)
 	event := latestEventID(t, service.store)
 	_, ledger := joinProbe(t, service)
-	projected, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	projected, err := prepareClose(ledger.ReadContext(context.Background()), service, ledger)
 	if err != nil {
 		t.Fatalf("prepare pending document work: %v", err)
 	}
@@ -709,7 +731,7 @@ func TestJoinedClosePreparationExposesItsProjectedDocumentWithoutAVersion(t *tes
 	if _, _, prepared := ledger.PreparedDocumentMarkdown(artifactID); prepared {
 		t.Fatal("the ledger reports an untouched document as prepared")
 	}
-	if _, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
+	if err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
 		t.Fatalf("prepare the pending ask: %v", err)
 	}
 	markdown, number, prepared := ledger.PreparedDocumentMarkdown(artifactID)
@@ -732,7 +754,7 @@ func TestJoinedClosePreparationPreservesRendererEquivalentApproval(t *testing.T)
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 	typeAndUndo(t, service, artifactID)
 	_, ledger := joinProbe(t, service)
-	if _, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
+	if err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
 		t.Fatalf("prepare the renderer-equivalent document: %v", err)
 	}
 	if err := ledger.Commit(context.Background()); err != nil {

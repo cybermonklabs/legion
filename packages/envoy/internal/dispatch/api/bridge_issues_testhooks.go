@@ -313,7 +313,7 @@ var PriorityReadSelectForTest = priorityReadSelect
 
 var PrioritySummaryQueryForTest = prioritySummaryQuery
 
-const ProjectListQueryForTest = projectListQuery
+var ProjectListQueryForTest = projectListQuery
 
 type PutNewIssueSettingsInputForTest = putNewIssueSettingsInput
 
@@ -336,6 +336,8 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 }
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
+
+var ServerAskUsesForTest = (*server).AskUses
 
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
 
@@ -404,8 +406,6 @@ var ServerScanIssueSummariesForTest = (*server).scanIssueSummaries
 var ServerShapeComponentsReasonsForTest = (*server).shapeComponentsReasons
 
 var ServerSinceHorizonForTest = (*server).SinceHorizon
-
-var ServerSweepClosedIssueAsksTxForTest = (*server).SweepClosedIssueAsksTx
 
 var ServerWriteIssueForTest = (*server).WriteIssue
 

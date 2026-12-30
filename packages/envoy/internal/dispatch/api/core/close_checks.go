@@ -299,7 +299,7 @@ func (s *Server) startCloseCheckRead(ctx context.Context, q Queryer, key string,
 	if err != nil {
 		if errors.Is(err, refs.ErrIssueRepoTooDeep) && edit != nil && edit.parent != nil {
 			parentErr := refuseParentTooDeep(ctx, q, key, *edit.parent)
-			var refusal *ApiError
+			var refusal *apicode.Refused
 			if errors.As(parentErr, &refusal) && refusal.Code == apicode.ParentTooDeep {
 				read.basisRefused = true
 				read.Refusal = parentErr

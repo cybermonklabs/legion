@@ -183,7 +183,7 @@ func (s *server) planStatusChangeOn(
 	}
 	if readViewer != nil && !access.SeesEveryRow(*readViewer) {
 		for _, step := range steps {
-			if step.Key != key && !core.ViewerReads(*readViewer, step.Project) {
+			if step.Key != key && !readViewer.Reads(step.Project) {
 				return statusChangePlan{}, nil, core.ErrStepTargetUnreadable
 			}
 		}

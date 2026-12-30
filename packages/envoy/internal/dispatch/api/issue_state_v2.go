@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -97,7 +98,7 @@ func parseIssueState(input issues.StateInput) (core.StatusChange, *string, error
 		return core.StatusChange{}, nil, err
 	}
 	if length := text.Units16(note.Body); length > contracts.DispatchEventBodyMax {
-		return core.StatusChange{}, nil, core.CapExceededError("reason", length, contracts.DispatchEventBodyMax)
+		return core.StatusChange{}, nil, apiform.CapExceeded("reason", length, contracts.DispatchEventBodyMax)
 	}
 	return change, &note.Body, nil
 }
@@ -334,7 +335,7 @@ func (run *issueStateRun) plan(
 	}
 	joined := &core.IssueWriteTransaction{
 		Plan: writes, Chains: chains, Owners: held,
-		Projected: make(map[string][]model.Ask), Named: run.key, Reason: run.reason,
+		Named: run.key, Reason: run.reason,
 		Dependencies: dependencies, ProvenSessions: provenSessions,
 	}
 	planned := &issueStatePlan{
@@ -352,11 +353,9 @@ func (run *issueStateRun) plan(
 			if _, set := preparation.deadline[step.Key]; !set {
 				preparation.deadline[step.Key] = s.Clock().Now().Add(issueStateSettleBudget)
 			}
-			projected, err := s.Deps.Docs.PrepareIssueClose(documentCtx, step.Key, preparation.deferred)
-			if err != nil {
+			if err := s.Deps.Docs.PrepareIssueClose(documentCtx, step.Key, preparation.deferred); err != nil {
 				return nil, nil, err
 			}
-			joined.Projected[step.Key] = projected
 			projection, err = s.preparedIssueVerification(ctx, tx, ledger, step.Key)
 			if err != nil {
 				return nil, nil, err
