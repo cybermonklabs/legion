@@ -1,9 +1,8 @@
 import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
-import { HOUR, SESSION } from "./bench";
-import { listsIn, type Reader, renewedAt, unreadLists } from "./service-order-reader";
+import { SESSION } from "./bench";
+import { beginsBy } from "./service-order-gaps";
+import { listsIn, RETAIN_MS, type Reader, renewedAt, unreadLists } from "./service-order-reader";
 import type { Message, Moment } from "./types";
-
-const RETAIN_MS = 72 * HOUR;
 
 interface Owed {
   readonly at: number;
@@ -71,7 +70,7 @@ export class OwedMail {
       if (
         copied.has(id) ||
         now - mail.at >= RETAIN_MS ||
-        told.some((gap) => gap.open_start === true || gap.since <= mail.at) ||
+        told.some((gap) => gap.open_start === true || beginsBy(gap, mail.at)) ||
         (!mail.isPassed && !canCome(id, mail))
       )
         this.#owed.delete(id);
