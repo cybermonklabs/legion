@@ -188,7 +188,7 @@ export function IssuePresets({
           return (
             // biome-ignore lint/a11y/useKeyWithClickEvents: the button in it is the keyboard's way in, and its click reaches this handler; the label itself takes no focus, so no key reaches it.
             <label
-              className={`-mb-px inline-flex shrink-0 cursor-pointer items-baseline whitespace-nowrap border-b-2 pt-2 pb-1 pl-3 text-sm ${
+              className={`-mb-px inline-flex shrink-0 cursor-pointer items-baseline whitespace-nowrap border-b-2 py-1 pl-3 text-sm ${
                 drawn === undefined ? "pr-4" : "gap-1 pr-3"
               } ${
                 on
@@ -218,7 +218,12 @@ export function IssuePresets({
                   tone="inherit"
                   wrap
                 >
-                  <span data-preset-name="" id={nameId(preset)} {...pageChrome}>
+                  <span
+                    className="flex min-h-6 items-center"
+                    data-preset-name=""
+                    id={nameId(preset)}
+                    {...pageChrome}
+                  >
                     {PRESET_NAMES[preset]}
                   </span>
                 </TextButton>
