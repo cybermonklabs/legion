@@ -1,9 +1,17 @@
+import { hearPresses } from "@legion/design/ui";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { hearPresses } from "../issue-page/focus-keeper";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 
-export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, settleMs = 400): T {
+/** The read a list draws, held back while the pointer travels over it, so a row does not move
+ *  under the pointer on the way to a press. `of` is what the hold is over: the view whose rows
+ *  these are. A hold is over one subject, so a change of subject ends it at once - the reader
+ *  asked for another list, and the one they were pointing at is gone. */
+export function useMotionHold<T>(
+  data: T,
+  root: RefObject<HTMLElement | null>,
+  { of, settleMs = 400 }: { of?: unknown; settleMs?: number } = {}
+): T {
   const [held, setHeld] = useState<{ readonly data: T } | null>(null);
   const shown = held === null ? data : held.data;
   const drawn = useRef(shown);
@@ -94,6 +102,11 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
       attached.current = null;
     };
   }, [leave, move, press, release]);
+
+  useLayoutEffect(() => {
+    movingNow.current = false;
+    setHeld(null);
+  }, [of]);
 
   useLayoutEffect(() => {
     drawn.current = shown;

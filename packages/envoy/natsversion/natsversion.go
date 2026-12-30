@@ -36,19 +36,31 @@ func ListenerRefusal(serverVersion string) error {
 	if major != 2 || minor >= 14 || minor == 12 && (patch > 5 || patch == 5 && !prerelease) {
 		return nil
 	}
-	return fmt.Errorf("the NATS server is nats-server %s, which is not a release that takes a consumer two of whose filters overlap in part, as a session's do where it follows every kind of Dispatch event of a project; the listener needs nats-server %s", serverVersion, ListenerReleases)
+	return &RefusedRelease{Release: serverVersion, Floor: ListenerReleases, text: fmt.Sprintf("the NATS server is nats-server %s, which is not a release that takes a consumer two of whose filters overlap in part, as a session's do where it follows every kind of Dispatch event of a project; the listener needs nats-server %s", serverVersion, ListenerReleases)}
 }
 
 func refusal(serverVersion, releases string) error {
 	major, minor, patch, prerelease, ok := Parse(serverVersion)
 	if !ok {
-		return fmt.Errorf("the NATS server reports version %q, which cannot be read; Envoy needs nats-server %s, whose scan of a consumer's stored messages reads every filter", serverVersion, releases)
+		return &RefusedRelease{Release: serverVersion, Floor: releases, text: fmt.Sprintf("the NATS server reports version %q, which cannot be read; Envoy needs nats-server %s, whose scan of a consumer's stored messages reads every filter", serverVersion, releases)}
 	}
 	if fixed(major, minor, patch, prerelease) {
 		return nil
 	}
-	return fmt.Errorf("the NATS server is nats-server %s, which is not a release whose scan of a consumer's stored messages reads every filter: from v2.10.26, and in 2.11 before v2.11.12 and 2.12 before v2.12.4, a consumer filtering on a wildcard and a literal at the same token can skip a message; Envoy needs nats-server %s", serverVersion, releases)
+	return &RefusedRelease{Release: serverVersion, Floor: releases, text: fmt.Sprintf("the NATS server is nats-server %s, which is not a release whose scan of a consumer's stored messages reads every filter: from v2.10.26, and in 2.11 before v2.11.12 and 2.12 before v2.12.4, a consumer filtering on a wildcard and a literal at the same token can skip a message; Envoy needs nats-server %s", serverVersion, releases)}
 }
+
+// RefusedRelease is the error Refusal and ListenerRefusal answer for a server they refuse, so a
+// caller that names the release apart from the text can read it (errors.As): the Envoy listener's
+// start logs Release beside Floor, the releases the refusing check takes, at each try while it waits
+// for a server it takes.
+type RefusedRelease struct {
+	Release string
+	Floor   string
+	text    string
+}
+
+func (r *RefusedRelease) Error() string { return r.text }
 
 func fixed(major, minor, patch int, prerelease bool) bool {
 	if major != 2 {
@@ -157,7 +169,7 @@ func connectedVersion(ctx context.Context, conn serverConn) (string, error) {
 			return version, nil
 		}
 		if conn.IsClosed() {
-			return "", errors.New("the NATS connection is closed and not connected")
+			return "", fmt.Errorf("the NATS connection is closed and not connected (%w)", nats.ErrConnectionClosed)
 		}
 		select {
 		case <-ctx.Done():
