@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -109,9 +110,9 @@ func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) 
 	if blocks != nil {
 		t.Fatalf("invalid markdown document blocks = %#v, want absent", blocks)
 	}
-	encoded, err := json.Marshal(core.WithAdviceForTest(map[string]bool{"ok": true}, core.NewWriteAdviceForTest(core.WriteAdviceFieldsForTest{
-		IssueStatus: "triage", YourOpenAsks: []core.AdviceAskForTest{}, DocumentBlocks: blocks,
-	})))
+	encoded, err := json.Marshal(displaymodel.WithAdvice(map[string]bool{"ok": true}, &displaymodel.WriteAdvice{
+		IssueStatus: "triage", YourOpenAsks: []displaymodel.AdviceAsk{}, DocumentBlocks: blocks,
+	}))
 	if err != nil {
 		t.Fatalf("marshal advice: %v", err)
 	}
@@ -142,13 +143,13 @@ func TestAnAdvisedResponseWritesTheAdviceAfterThePayloadsOwnFields(t *testing.T)
 		{"fields", map[string]any{"key": "ACME-1", "ok": true}, `{"key":"ACME-1","ok":true,"advice":{"decision_blocks":2}}`},
 		{"no field", struct{}{}, `{"advice":{"decision_blocks":2}}`},
 	} {
-		encoded, err := json.Marshal(core.WithRawAdviceForTest(row.payload, advice))
+		encoded, err := json.Marshal(displaymodel.WithRawAdvice(row.payload, advice))
 		if err != nil || string(encoded) != row.want {
 			t.Errorf("%s: %s, %v; want %s", row.name, encoded, err, row.want)
 		}
 	}
 	for _, payload := range []any{[]int{1}, "text", nil} {
-		if encoded, err := json.Marshal(core.WithRawAdviceForTest(payload, advice)); err == nil {
+		if encoded, err := json.Marshal(displaymodel.WithRawAdvice(payload, advice)); err == nil {
 			t.Errorf("payload %#v: %s, want a refusal", payload, encoded)
 		}
 	}

@@ -14,11 +14,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -294,15 +293,15 @@ func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, prior
 	defer tx.Rollback(ctx)
 	err = apiMoveCore.WriteIssueAdvancesForTest(ctx, tx, "CORE-9999", nil, []string{priority},
 		model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC())
-	var refusal *apiMoveCore.ApiErrorForTest
+	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) {
 		t.Fatalf("a relation on an issue nobody has answered %v, want a refusal", err)
 	}
-	if apiMoveCore.ApiErrorCodeForTest(refusal).V1Name() != apicode.AdvancesInput.V1Name() || apiMoveCore.ApiErrorCodeForTest(refusal).V1Status() != http.StatusBadRequest {
-		t.Fatalf("the refusal = %d %s %q, want 400 %s", apiMoveCore.ApiErrorCodeForTest(refusal).V1Status(), apiMoveCore.ApiErrorCodeForTest(refusal).V1Name(), apiMoveCore.ApiErrorMessageForTest(refusal), apicode.AdvancesInput.V1Name())
+	if refusal.Code.V1Name() != apicode.AdvancesInput.V1Name() || refusal.Code.V1Status() != http.StatusBadRequest {
+		t.Fatalf("the refusal = %d %s %q, want 400 %s", refusal.Code.V1Status(), refusal.Code.V1Name(), refusal.Message, apicode.AdvancesInput.V1Name())
 	}
-	if !strings.Contains(apiMoveCore.ApiErrorMessageForTest(refusal), "CORE-9999") {
-		t.Fatalf("the refusal %q does not name the issue", apiMoveCore.ApiErrorMessageForTest(refusal))
+	if !strings.Contains(refusal.Message, "CORE-9999") {
+		t.Fatalf("the refusal %q does not name the issue", refusal.Message)
 	}
 }
 

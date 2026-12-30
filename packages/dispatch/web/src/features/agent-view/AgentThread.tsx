@@ -102,8 +102,20 @@ import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
 import type { Activity } from "./activity";
+import {
+  AgentImagesBlock,
+  AgentImagesPart,
+  AgentImagesSession,
+  type PictureReadReports,
+  type PictureSession,
+} from "./agent-images-part";
 import { BackgroundResult } from "./BackgroundResult";
-import { AGENT_EVENT_PART, type AgentEventData, type ToolThreadPart } from "./conversation";
+import {
+  AGENT_EVENT_PART,
+  AGENT_IMAGES_PART,
+  type AgentEventData,
+  type ToolThreadPart,
+} from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
@@ -131,7 +143,8 @@ const ToolCall = ({
   result,
   isError,
   title,
-}: ToolCallMessagePartProps & Pick<ToolThreadPart, "title">): ReactNode => {
+  images,
+}: ToolCallMessagePartProps & Pick<ToolThreadPart, "title" | "images">): ReactNode => {
   const [expanded, setExpanded] = useState(false);
   const replies = useContext(ThreadTakesReplies);
   const previewAsk = useAuiState(
@@ -211,6 +224,7 @@ const ToolCall = ({
               {output}
             </ScrollingText>
           )}
+          {images === undefined ? null : <AgentImagesBlock {...images} />}
         </div>
       ) : null}
     </div>
@@ -276,9 +290,11 @@ function useCorrection(): { deleted: PostDeletion | null; edited: string | undef
   return { deleted: at === undefined ? null : { at, by: by ?? null }, edited };
 }
 
+const PICTURE_PARTS = { by_name: { [AGENT_IMAGES_PART]: AgentImagesPart } };
+
 function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
   return deleted === null ? (
-    <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+    <MessagePrimitive.Parts components={{ data: PICTURE_PARTS, Text: MarkdownText }} />
   ) : (
     <DeletedBody deleted={deleted} />
   );
@@ -360,7 +376,9 @@ function GenericEventPart({ data: { body, code, source } }: { data: AgentEventDa
   );
 }
 
-const EVENT_PARTS = { data: { by_name: { [AGENT_EVENT_PART]: EventPart } } };
+const EVENT_PARTS = {
+  data: { by_name: { [AGENT_EVENT_PART]: EventPart, [AGENT_IMAGES_PART]: AgentImagesPart } },
+};
 
 function EventMessage({ turn }: { turn: string }): ReactNode {
   return (
@@ -390,12 +408,20 @@ export interface SendAgainControl {
 
 const SendAgainContext = createContext<(SendAgainControl & { held: boolean }) | null>(null);
 
-function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNode {
+function SendMark({
+  body,
+  text,
+  turn,
+}: {
+  body: string | undefined;
+  text: string;
+  turn: string;
+}): ReactNode {
   const sendAgain = useContext(SendAgainContext);
   return (
     <div className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
-      <span>Not run</span>
-      {sendAgain === null || body === "" ? null : (
+      <span>{text}</span>
+      {sendAgain === null || body === undefined || body === "" ? null : (
         <RefusableButton
           busy={sendAgain.pending.has(turn) ? "Send again" : undefined}
           held={sendAgain.held}
@@ -437,8 +463,16 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   const withdrawnBody = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
   );
+  const sendStatus = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).sendStatus
+  );
+  const sendAgainBody = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).sendAgainBody
+  );
   const withdrawn =
-    withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />;
+    withdrawnBody === undefined ? null : (
+      <SendMark body={withdrawnBody} text="Not run" turn={turn} />
+    );
   return (
     <div
       className={actor === undefined ? "mt-4 flex flex-col items-end gap-1" : "mt-4"}
@@ -462,6 +496,9 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
         )}
         <CorrectedParts deleted={deleted} />
         {withdrawn}
+        {sendStatus === undefined ? null : (
+          <SendMark body={sendAgainBody} text={sendStatus} turn={turn} />
+        )}
       </div>
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
     </div>
@@ -518,7 +555,12 @@ function AssistantMessage(): ReactNode {
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
         <MessagePrimitive.Parts
-          components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
+          components={{
+            data: PICTURE_PARTS,
+            Reasoning,
+            Text: MarkdownText,
+            tools: { Fallback: ToolCall },
+          }}
         />
       </ReasoningTurn.Provider>
     </div>
@@ -1102,6 +1144,7 @@ export function AgentThread({
   onPickMode,
   onPlace,
   ownSendCount,
+  pictureReports,
   placeholder,
   replayCount,
   resetKey,
@@ -1133,6 +1176,7 @@ export function AgentThread({
   onPickMode: (mode: MessageDeliveryMode) => void;
   onPlace: (place: LivePlace | null) => void;
   ownSendCount: number;
+  pictureReports?: PictureReadReports;
   placeholder: string;
   replayCount: number;
   resetKey: string;
@@ -1146,6 +1190,14 @@ export function AgentThread({
 }): ReactNode {
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const boxTextEmpty = useAuiState((state) => state.composer.text === "");
+  const pictureSession = useMemo<PictureSession>(
+    () => ({
+      replays: replayCount,
+      sessionId,
+      ...(pictureReports !== undefined && { reports: pictureReports }),
+    }),
+    [pictureReports, replayCount, sessionId]
+  );
   const refusal = boxEmpty && !held ? "Type a message first." : null;
   const [refusedPress, setRefusedPress] = useState(false);
   const shownRefusal = refusedPress ? refusal : null;
@@ -1183,26 +1235,28 @@ export function AgentThread({
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
       <SendControls.Provider value={sends}>
         <SendAgainContext.Provider value={sendAgain === undefined ? null : { ...sendAgain, held }}>
-          <AgentTranscript
-            contentIds={contentIds}
-            earlierIds={earlierIds}
-            earlierTurns={earlierTurns}
-            empty={empty}
-            firstScreenReady={firstScreenReady}
-            front={front}
-            gapControls={gapControls}
-            historyPages={historyPages}
-            initialPlace={initialPlace}
-            lineHold={lineHold}
-            notice={notice}
-            onPlace={onPlace}
-            onViewportClick={phone && typing ? () => inputRef.current?.blur() : undefined}
-            ownSendCount={ownSendCount}
-            replayCount={replayCount}
-            resetKey={resetKey}
-            showRest={showRest}
-            storedPending={storedPending}
-          />
+          <AgentImagesSession.Provider value={pictureSession}>
+            <AgentTranscript
+              contentIds={contentIds}
+              earlierIds={earlierIds}
+              earlierTurns={earlierTurns}
+              empty={empty}
+              firstScreenReady={firstScreenReady}
+              front={front}
+              gapControls={gapControls}
+              historyPages={historyPages}
+              initialPlace={initialPlace}
+              lineHold={lineHold}
+              notice={notice}
+              onPlace={onPlace}
+              onViewportClick={phone && typing ? () => inputRef.current?.blur() : undefined}
+              ownSendCount={ownSendCount}
+              replayCount={replayCount}
+              resetKey={resetKey}
+              showRest={showRest}
+              storedPending={storedPending}
+            />
+          </AgentImagesSession.Provider>
         </SendAgainContext.Provider>
       </SendControls.Provider>
       {activity === undefined ? null : (

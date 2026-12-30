@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -54,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -64,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
@@ -115,6 +118,9 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		p := processes[i]
 		p.waitHealthy(t)
 		instances[i] = roleRegistryInstance(t, database, p)
+		if !upkeepSQLBool(t, database, `select exists (select from server_process_search_upkeep where instance::text = $1)`, instances[i]) {
+			t.Errorf("DISPATCH_ROLES=%q registered no knowledge of the search upkeep, which keeps it from activating", setting.value)
+		}
 		for path, status := range map[string]int{"/healthz": http.StatusOK, "/livez": http.StatusNoContent, "/metrics": http.StatusOK} {
 			p.call(t, http.MethodGet, path, "", status)
 		}
@@ -318,7 +324,7 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 			server, natsURL := multiprocessNATS(t)
 			const tag = "role-extra-caller"
 			p := startTaggedRole(t, database, tag, set.String(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
-				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_EXTRA_LEASE_CALLER": "extra", "DISPATCH_PPROF_PORT": "0",
+				"DISPATCH_TEST_EXTRA_LEASE_CALLER": "extra", "DISPATCH_PPROF_PORT": "0",
 			}})
 			p.WaitExit(t, "the undeclared caller")
 			requireRoleBootRefused(t, p, database)
@@ -1123,6 +1129,8 @@ const (
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
 var workerTakeovers = []workerTakeover{
+	{name: embedqueue.HoldName, otherTest: "TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce"},
+	{name: upkeep.HoldName, otherTest: "TestAStoppedWorkerResumesWithoutLossOrDouble"},
 	{name: outboxPublisherHold, doneSQL: `select exists (select from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `' and published_at is not null)`},
 	{name: "search-word-counts-fill", fill: "search_word_projects",
 		doneSQL: `select exists (select from search_word_projects where project_key = 'TAKE' and not listed)
@@ -1176,7 +1184,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
-	{name: "restore-decided-wordings", otherTest: bootRepairTakeoverTest},
 	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
 }
 
@@ -2069,6 +2076,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
+	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
+	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
 	{job: jobVersionPass, wait: 2 * time.Second, seed: (*workerAloneRig).seedVersionPass, check: workerAloneSQL(`select exists (
 		select from artifact_versions v join artifacts a on a.id = v.artifact_id join artifact_version_forms f on f.version_id = v.id
@@ -2685,11 +2694,11 @@ func (r *workerAloneRig) checkBlockIndex() {
 
 func (r *workerAloneRig) seedDecisionStep() {
 	const spec = "# Spec\n\nThe corpus is written once.\n"
-	const ask = ":::ask{#q-alone urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
+	const block = ":::ask{#q-alone urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
 	const decisions = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
 	var issue textversionstest.WrittenIssue
 	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		issue = textversionstest.InsertIssue(r.t, tx, 8, "Decisions to convert", spec+"\n"+ask, spec)
+		issue = textversionstest.InsertIssue(r.t, tx, 8, "Decisions to convert", spec+"\n"+block, spec)
 	})
 	var document string
 	r.scan(`insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
@@ -2699,10 +2708,34 @@ func (r *workerAloneRig) seedDecisionStep() {
 	r.seedUpdates(issue.Artifact, spec)
 	r.seedUpdates(document, decisions)
 	r.exec(`delete from doc_settlements_pending where artifact_id in ($1, $2)`, issue.Artifact, document)
-	r.exec(`insert into asks (issue_key, author, question, state, answer, block_id, block_artifact_id, created_at)
-		values ('ACME-8', `+workerAloneActor+`, 'Which build writes the corpus?', 'answered',
-			'{"user":"alice","selected":[],"text":"The base release.","at":"2026-11-01T01:00:00Z"}',
-			'q-alone', $1, '2026-11-01T00:00:00Z')`, issue.Artifact)
+	var ask string
+	r.scan(`insert into asks (issue_key, author, question, block_id, block_artifact_id, created_at)
+		values ('ACME-8', `+workerAloneActor+`, 'Which build writes the corpus?', 'q-alone', $1, '2026-11-01T00:00:00Z')
+		returning id::text`, []any{issue.Artifact}, &ask)
+	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
+		at, words := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC), "The base release."
+		places, err := graphstore.ReadAskPlaces(r.ctx, tx, nil, nil, &issue.Artifact)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		nodes, facts, _ := graphstore.AskFacts(ask, "ACME", nil, model.Actor{Kind: "session", ID: "worker-alone"}, at.Add(-time.Hour),
+			graphstore.NoEvent, places)
+		if err := graphstore.Write(r.ctx, tx, nodes, facts); err != nil {
+			r.t.Fatalf("state the ask that the step restores: %v", err)
+		}
+		if _, err := tx.Exec(r.ctx, `update asks set node_kind = 'ask', node_address = id::text where id = $1::uuid`, ask); err != nil {
+			r.t.Fatalf("mark the ask that the step restores: %v", err)
+		}
+		answered := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{}, Text: &words, At: at})
+		answered.Who, answered.At = model.Actor{Kind: "user", ID: "alice"}, at
+		if _, err := asks.SettleAtOnce(r.ctx, tx, ask, answered); err != nil {
+			r.t.Fatalf("answer the ask that the step restores: %v", err)
+		}
+	})
+	if !r.sqlBool(`select exists (select from graph_tuples where from_kind = 'ask' and from_id = $1
+		and kind = 'answer_state' and to_id = 'answered' and asserted)`, ask) {
+		r.t.Fatal("the node of the ask that the step restores holds no answer")
+	}
 }
 
 func (r *workerAloneRig) checkDecisionStep() {
@@ -2768,8 +2801,12 @@ func (r *workerAloneRig) seedMaintenance() {
 }
 
 func (r *workerAloneRig) seedRegistry() {
-	r.exec(`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)`, store.OwnerLockProtocol)
+	r.exec(`with stale as (
+			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
+			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
+			returning instance
+		)
+		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
 }
 
 func (r *workerAloneRig) checkRegistry() {

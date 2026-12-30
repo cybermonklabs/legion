@@ -383,10 +383,9 @@ func timelineIssues(t *testing.T) *timelineFixture {
 	return f
 }
 
-// timelineRows answers query as legion_dispatch_reader, Dispatch's login, under its limits.
 func timelineRows(t *testing.T, store *telemetrytest.Store, query string) string {
 	t.Helper()
-	return store.Query(t, telemetrytest.DispatchReader, query)
+	return store.Query(t, telemetrytest.DispatchRows, query)
 }
 
 // changedView makes a timeline view again, as its newest migration writes it (timelineStatement),

@@ -30,6 +30,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"where the Plan holds no row of the task, to each issue the reader may see that a stored qualified need " +
 			"of the issue's selected plan names. It holds at most 50 rows per page " +
 			"and cannot go with branch, kind or comments_before. " +
+			"view=conversation lists the issue's exchange in pre-order, at most 200 nodes and 2,000,000 bytes a page, " +
+			"where a node larger than that comes alone on its page: " +
+			"its asks, the root comments and messages a person wrote in, and the constraints under the issue, " +
+			"each followed by its replies and then the requirement and check nodes under it. " +
+			"A root comment on a document's text stands there with its thread only while a requirement or check stands in it, " +
+			"and each comment on a document's text carries on: the document's address, its slug and the words it quotes. " +
+			"An answered ask carries its answer, a requirement or check its revision, and a check what it serves. " +
+			"agent_threads counts the root threads only agents wrote, which it leaves out; may_write and may_settle " +
+			"say whether the caller may write and settle the issue's nodes. Once a requirement or check of the issue " +
+			"is made or moved, the cursor of an earlier page is refused: read the first page again. " +
+			"It cannot go with branch, kind or comments_before. " +
 			"An invisible node answers as missing.",
 		Handler:  (&server{Server: s}).getIssueTreeV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",

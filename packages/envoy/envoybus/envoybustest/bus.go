@@ -29,6 +29,8 @@ type (
 	KeyValue                = bus.KeyValue
 	CIConsumerState         = bus.CIConsumerState
 	NotificationStreamState = bus.NotificationStreamState
+	SequenceBinding         = bus.SequenceBinding
+	SequenceTarget          = bus.SequenceTarget
 	StoreNotMadeError       = bus.StoreNotMadeError
 )
 
@@ -53,6 +55,8 @@ const (
 	RepairBucketsCreate           = bus.RepairBucketsCreate
 )
 
+const SequenceUnknown = bus.SequenceUnknown
+
 // The bus's errors, each the same value as internal/bus's.
 var (
 	ErrInvalidKey                = bus.ErrInvalidKey
@@ -69,6 +73,7 @@ var (
 	ErrStreamNotMade             = bus.ErrStreamNotMade
 	ErrSubscriptionHeld          = bus.ErrSubscriptionHeld
 	ErrTooLarge                  = bus.ErrTooLarge
+	ErrUnacknowledged            = bus.ErrUnacknowledged
 	ErrUnavailable               = bus.ErrUnavailable
 	ErrWindowDeadline            = bus.ErrWindowDeadline
 )
@@ -87,14 +92,6 @@ func ConnectCIPurgeOperator(urls []string, token string, inboxPrefix string) (*b
 
 func Dial(name string, urls []string, environment func(string) (string, bool), options ...bus.DialOption) (*nats.Conn, error) {
 	return bus.Dial(name, urls, environment, options...)
-}
-
-func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
-	return bus.HoldFirstConnectForTest(gate)
-}
-
-func AfterSeverResetForTest(reset func()) (restore func()) {
-	return bus.AfterSeverResetForTest(reset)
 }
 
 func WithName(name string) ConnectOption {
@@ -207,6 +204,10 @@ func MsgIDKey(item contracts.Envelope) bus.MsgKey {
 
 func ForwardMsgID(key string, subject string) string {
 	return bus.ForwardMsgID(key, subject)
+}
+
+func StoredMsgID(item contracts.Envelope) string {
+	return bus.StoredMsgID(item)
 }
 
 func KeptRoleSubject(role string) string {

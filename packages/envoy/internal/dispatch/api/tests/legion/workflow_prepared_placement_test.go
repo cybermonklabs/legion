@@ -3,8 +3,11 @@
 package legion_test
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -367,7 +370,7 @@ func TestPreparedPlacementRefusesOutOfScopeImport(t *testing.T) {
 }
 
 func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
-	for _, name := range []string{"absent", "matching", "moved", "closed", "foreign", "unattributed", "fork", "ambiguous",
+	for _, name := range []string{"absent", "matching", "moved", "closed", "foreign", "unattributed", "fork", "moved_under_another_spelling",
 		"wrong_binding_head", "missing_binding_repository", "missing_binding_pull"} {
 		t.Run(name, func(t *testing.T) {
 			f := newPreparedPlacementFixture(t)
@@ -404,14 +407,10 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 				f.observePull(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", nil, false)
 			case "fork":
 				f.observePull(t, "acme/fork", preparedFixtureHead, "open", &issue, true)
-			case "ambiguous":
-				f.observePull(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &issue, true)
-				if _, err := f.Database.Pool.Exec(t.Context(), `insert into pull_request_heads
-					(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, attribution_complete)
-					select upper(repo), number, $3, head_ref, base_ref, state, issue_key, event_at, true
-					from pull_request_heads where repo = $1 and number = $2`, apitest.PreparedFixtureRepo, preparedPlacementNumber, preparedMovedHead); err != nil {
-					t.Fatal(err)
-				}
+			case "moved_under_another_spelling":
+				f.observePull(t, apitest.PreparedFixtureRepo, preparedMovedHead, "open", &issue, true)
+				apitest.SeedExec(t, f.Database, "the row holds the moved pull under another spelling of the repository", `update pull_request_heads
+					set repo = upper(repo) where repo = $1 and number = $2`, apitest.PreparedFixtureRepo, preparedPlacementNumber)
 			case "wrong_binding_head":
 				binding.Revision = preparedMovedHead
 			case "missing_binding_repository":
@@ -467,6 +466,130 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 			f.observePull(t, apitest.PreparedFixtureRepo, preparedMovedHead, "open", &issue, true)
 			apitest.WantStatus(t, "refuse reconfirmation after the exact observation moves", f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusConflict)
 			f.launchCount(t, 1)
+		})
+	}
+}
+
+func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
+	repositoryID, pullID := apitest.TestPullIDs(apitest.PreparedFixtureRepo, preparedPlacementNumber)
+	type identity struct{ repository, pull int64 }
+	whole, repositoryAlone, pullAlone := identity{repositoryID, pullID}, identity{repository: repositoryID}, identity{pull: pullID}
+	repositoryPath := "/repos/" + apitest.PreparedFixtureRepo
+	pullPath := fmt.Sprintf("%s/pulls/%d", repositoryPath, preparedPlacementNumber)
+	type answers map[string]http.HandlerFunc
+	failed := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
+	redirected := func(id int64) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(w, http.StatusOK, map[string]any{"id": id, "full_name": "acme/widgets-renamed", "default_branch": "main"})
+		}
+	}
+	elsewhere := func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": preparedPlacementNumber,
+			"base": map[string]any{"repo": map[string]any{"id": repositoryID + 1, "full_name": apitest.PreparedFixtureRepo}}})
+	}
+	const conflicting, unconfirmed = "RUN_REPORT_CONFLICT", "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
+	statuses := map[string]int{conflicting: http.StatusConflict, unconfirmed: http.StatusServiceUnavailable}
+	for _, tc := range []struct {
+		name, role     string
+		imported, want identity
+		github         answers
+		deferred       string
+		refused        bool
+		reportWaits    bool
+	}{
+		{name: "GitHub answers both ids", want: whole},
+		{name: "GitHub answers the repository's id alone", github: answers{pullPath: failed}, want: repositoryAlone},
+		{name: "GitHub answers neither", github: answers{repositoryPath: failed}},
+		{name: "GitHub's two answers disagree", github: answers{pullPath: elsewhere}, deferred: unconfirmed, want: whole},
+		{name: "the import's repository id, and GitHub answers both", imported: repositoryAlone, want: whole},
+		{name: "the import's repository id, and GitHub answers neither", imported: repositoryAlone, github: answers{repositoryPath: failed}, want: repositoryAlone},
+		{name: "the import's repository id, and GitHub's two answers disagree", imported: repositoryAlone, github: answers{pullPath: elsewhere}, deferred: unconfirmed, want: whole},
+		{name: "the import's repository id, and its name leads to another repository", imported: repositoryAlone, github: answers{repositoryPath: redirected(repositoryID + 1)}, deferred: conflicting, want: whole},
+		{name: "the import's repository id, and GitHub answers another", imported: identity{repository: repositoryID + 1}, refused: true},
+		{name: "both of the import's ids, and GitHub answers neither", imported: whole, github: answers{repositoryPath: failed}, want: whole},
+		{name: "both of the import's ids, and the repository has a new name", imported: whole, github: answers{repositoryPath: redirected(repositoryID)}, want: whole},
+		{name: "the import's pull id, and GitHub answers both", imported: pullAlone, want: whole},
+		{name: "the import's pull id, and GitHub answers the repository's alone", imported: pullAlone, github: answers{pullPath: failed}, want: whole, reportWaits: true},
+		{name: "the import's pull id, and GitHub answers neither", imported: pullAlone, github: answers{repositoryPath: failed}, deferred: unconfirmed, want: whole},
+		{name: "the import's pull id, and the repository has a new name", imported: pullAlone, github: answers{repositoryPath: redirected(repositoryID)}, deferred: unconfirmed, want: whole},
+		{name: "the import's pull id, and GitHub answers another", imported: identity{pull: pullID + 1}, refused: true},
+		{name: "a tester's import with the repository's id alone", role: "tester", imported: repositoryAlone, want: repositoryAlone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPreparedPlacementFixture(t)
+			f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = cmp.Or(tc.role, "implementer")
+			f.ServeTaskPullIdentity(apitest.PreparedFixtureRepo, preparedPlacementNumber)
+			for path, answer := range tc.github {
+				f.Github.Answer(http.MethodGet, path, answer)
+			}
+			prepared, want := f.want, f.want
+			prepared.RepositoryID, prepared.PullID = tc.imported.repository, tc.imported.pull
+			want.RepositoryID, want.PullID = tc.want.repository, tc.want.pull
+			f.queued["prepared_placement"] = prepared
+			f.importWorkflow(t, 1)
+			binding := f.binding(t)
+			ask := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return f.Call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, binding)
+			}
+			confirm := func(step string, accepted bool) {
+				t.Helper()
+				if !accepted {
+					apitest.RequireRefusedNaming(t, step, ask(), http.StatusConflict, conflicting)
+					return
+				}
+				response := apitest.WantStatus(t, step, ask(), http.StatusOK)
+				if got := apitest.DecodeBody[report.Confirmation](t, response); got.Placement == nil || *got.Placement != want {
+					t.Fatalf("%s: launch placement = %+v, want %+v", step, got.Placement, want)
+				}
+				f.launchCount(t, 1)
+			}
+			if tc.deferred != "" {
+				apitest.RequireRefused(t, ask(), statuses[tc.deferred], tc.deferred)
+				f.launchCount(t, 0)
+				f.ServeTaskPullIdentity(apitest.PreparedFixtureRepo, preparedPlacementNumber)
+			}
+			confirm("confirm before the session starts", !tc.refused)
+			if tc.refused {
+				f.launchCount(t, 0)
+				return
+			}
+			confirm("repeat the confirmation", true)
+			worker := f.Worker(t, "session-prepared-identity")
+			binding.Session = worker.Token
+			confirm("attach the session", true)
+			f.observePull(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true)
+			confirm("repeat it once the pull is stored without GitHub's ids", tc.imported == identity{})
+			submit := func(ids identity) *httptest.ResponseRecorder {
+				t.Helper()
+				facts := report.Facts{Summary: "Finished the prepared task", Commit: preparedFixtureHead, Body: "{}", PullRequest: &report.ResultPullRequest{
+					Repository: apitest.PreparedFixtureRepo, Number: preparedPlacementNumber, RepositoryID: ids.repository, PullID: ids.pull}}
+				if tc.role == "tester" {
+					facts.Verdict = "pass"
+				}
+				return f.Submit(t, f.attempt, binding.BindingID, worker, facts)
+			}
+			if tc.reportWaits {
+				apitest.WantStatus(t, "report while GitHub still answers the repository's id alone", submit(identity{}), http.StatusServiceUnavailable)
+			}
+			store := func(id identity) {
+				t.Helper()
+				apitest.SeedExec(t, f.Database, "store the pull's ids", `update pull_request_heads set pull_repository_id = $3, pull_request_id = $4
+					where repo = $1 and number = $2`, apitest.PreparedFixtureRepo, preparedPlacementNumber, id.repository, id.pull)
+			}
+			store(whole)
+			confirm("repeat it once the pull is stored with its ids", true)
+			store(identity{repositoryID, pullID + 1})
+			confirm("repeat it once the number names another pull", tc.want.pull == 0)
+			store(identity{repositoryID + 1, pullID})
+			confirm("repeat it once the name is another repository's", tc.want.repository == 0)
+
+			store(whole)
+			f.ServeTaskPullIdentity(apitest.PreparedFixtureRepo, preparedPlacementNumber)
+			receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report from the launch", submit(whole), http.StatusOK))
+			if pull := receipt.PullRequest; receipt.Status != report.Accepted || pull == nil || pull.RepositoryID != repositoryID || pull.PullID != pullID {
+				t.Fatalf("the launch's report is %+v, want it accepted with both ids", receipt)
+			}
 		})
 	}
 }

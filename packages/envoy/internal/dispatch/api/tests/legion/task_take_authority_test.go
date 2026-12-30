@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -943,7 +945,7 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 	response := source.Submit(t, grant.Attempt, binding, worker, facts)
 	if revoke {
 		apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); refusal.Error != core.ApiErrorMessageForTest(core.ErrReportStaleForTest) {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); refusal.Error != core.ErrReportStaleForTest.Message {
 			t.Fatalf("released outside worker received %+v, want the stale team refusal", refusal)
 		}
 		after := source.Snapshot(t)
@@ -958,6 +960,81 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 		receipt.Status != report.Accepted || len(after.Attempts) != 1 || after.Attempts[0].Report == nil ||
 		after.Attempts[0].Report.ID != receipt.ID || after.Attempts[0].Report.Commit != apitest.TaskWorkflowHead {
 		t.Fatalf("outside report lost its original source or author: receipt %+v, workflow %+v", receipt, after)
+	}
+}
+
+func TestATakeForAnAbsentTeamIssueRefusesItsOtherInputsFirst(t *testing.T) {
+	t.Parallel()
+	source, taker, team, _ := testserver.ManualOutsideTask(t)
+	absent := apitest.NextIssueKey(t, source.Database, core.LegionProjectOfForTest(taker.Issue.Key))
+	take := apitest.OutsideTaskTakeBody(absent, team, source.Revision(t, "work"), "acme/source", "implementer")
+	for _, test := range []struct {
+		name, task string
+		changed    map[string]any
+		status     int
+		code       string
+	}{
+		{"malformed team run", "work", map[string]any{"team_run": "not-a-uuid"}, http.StatusBadRequest, "RUN_REPORT_INPUT"},
+		{"malformed request", "work", map[string]any{"request_id": "not-a-uuid"}, http.StatusBadRequest, "RUN_REPORT_INPUT"},
+		{"missing task", "absent", nil, http.StatusNotFound, "RUN_REPORT_NOT_FOUND"},
+		{"malformed held attempt", "work", map[string]any{"held_attempt": "not-a-uuid"}, http.StatusBadRequest, "RUN_REPORT_INPUT"},
+		{"no other fault", "work", nil, http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+		{"another project's team issue", "absent", map[string]any{"team_issue": "ELSE-1", "team_run": "not-a-uuid"}, http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			apitest.RequireRefused(t, source.Call(t, http.MethodPost, "/tasks/"+test.task+"/take", taker.Daemon, apitest.WithFields(take, test.changed)), test.status, test.code)
+		})
+	}
+}
+
+func TestATakeRefusesATeamIssueCreatedWhileItWaited(t *testing.T) {
+	t.Parallel()
+	source, taker, _, _ := testserver.ManualOutsideTask(t)
+	project, revision := core.LegionProjectOfForTest(taker.Issue.Key), source.Revision(t, "work")
+	for _, test := range []struct {
+		name      string
+		holdsPlan bool
+		changed   map[string]any
+	}{
+		{"the team holds its plan", true, nil},
+		{"the team holds no plan", false, nil},
+		{"the team holds no plan and the source revision is stale", false, map[string]any{"readiness_revision": revision + 1}},
+		{"the team holds no plan and names a held attempt", false, map[string]any{"held_attempt": uuid.NewString()}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			team, unborn := uuid.NewString(), apitest.NextIssueKey(t, source.Database, project)
+			take := source.RequestFor(t, http.MethodPost, "/tasks/work/take", taker.Daemon,
+				apitest.WithFields(apitest.OutsideTaskTakeBody(unborn, team, revision, "acme/source", "implementer"), test.changed))
+			handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(source.Served)))
+			hold := apitest.HoldKeyOwner(t, source.Database, source.Issue.Key)
+			defer hold.Release()
+			answered := apitest.StartResultRequest(handler, take)
+			if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
+				t.Fatalf("the take answered %d %s before the source issue's lock was free", early.Code, early.Body)
+			}
+			born := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the team's issue", apitest.DispatchRequest(t, source.Handler, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": project, "title": "The team's issue", "spec": "# Spec\n\nThe work.", "force": true}, "alice"), http.StatusCreated))
+			if born.Key != unborn {
+				t.Fatalf("the project's next issue is %s, want %s", born.Key, unborn)
+			}
+			testserver.AwaitSettled(t, source.Database, born.Document)
+			rig := testserver.TaskWorkflowRig{RouteTour: source.RouteTour, Issue: born, Daemon: taker.Daemon}
+			if test.holdsPlan {
+				testserver.ActivateTaskTeamRun(t, rig, team)
+			} else {
+				testserver.ActivateTaskTeamIssue(t, rig)
+			}
+			slot := lockstep.HoldRow(t, source.Database, &lockstep.Hold{Name: "the team's plan slot"},
+				`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)
+				on conflict (issue_key, task_key) do update set task_id = excluded.task_id`, born.Key, workflowstore.PlanningTaskKey)
+			defer slot.Release()
+			hold.Release()
+			refused, answeredUnqueued := storetest.WaitForQueuedBehind(t, slot.Tx, pid, answered)
+			if !answeredUnqueued {
+				t.Fatalf("the take queued behind %s without the owner lock of the team's issue", slot.Name)
+			}
+			apitest.RequireRefused(t, refused, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+		})
 	}
 }
 

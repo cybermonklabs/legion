@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +41,7 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	issues, err := loadTreeIssues(r.Context(), pool, project)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
