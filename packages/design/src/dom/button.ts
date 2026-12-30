@@ -1,5 +1,5 @@
 import { buttonLook, type StandardButtonVariant } from "../ui/button-look";
-import { DOT_STROKE, ICONS, type IconName } from "../ui/icons";
+import { DOT_STROKE, ICONS, type IconName, SOLID_ICONS } from "../ui/icons";
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -47,8 +47,9 @@ function createIcon(doc: Document, name: IconName): SVGSVGElement {
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("class", "size-4 shrink-0");
   svg.setAttribute("data-icon", name);
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
+  const solid = SOLID_ICONS.has(name);
+  svg.setAttribute("fill", solid ? "currentColor" : "none");
+  svg.setAttribute("stroke", solid ? "none" : "currentColor");
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("stroke-width", String(DOT_STROKE[name] ?? 1.5));
