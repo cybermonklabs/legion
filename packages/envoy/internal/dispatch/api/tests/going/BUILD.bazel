@@ -28,6 +28,7 @@ go_test(
         "going_command_review_controls_test.go",
         "going_command_undo_deploys_test.go",
         "going_field_registry_test.go",
+        "going_grant_owner_rules_test.go",
         "going_grant_projects_test.go",
         "going_grant_test.go",
         "going_hour_test.go",

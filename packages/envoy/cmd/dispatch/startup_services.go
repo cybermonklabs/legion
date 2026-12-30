@@ -71,6 +71,7 @@ func (startup *startupState) prepareServices() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 		Metrics:     startup.met,
+		Rooms:       startup.connectRooms(signingKey),
 	})
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)

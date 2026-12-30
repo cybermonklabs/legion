@@ -1,4 +1,4 @@
-package store
+package sqlstate
 
 import (
 	"context"
@@ -37,7 +37,7 @@ func TestSQLStateIsComparesTheNamedCode(t *testing.T) {
 	}
 	for _, tt := range rows {
 		t.Run(tt.name, func(t *testing.T) {
-			s := ReadSQLState(tt.err)
+			s := Read(tt.err)
 			if s.PgError() != tt.want {
 				t.Fatalf("PgError() = %v, want original error %v", s.PgError(), tt.want)
 			}
@@ -49,10 +49,10 @@ func TestSQLStateIsComparesTheNamedCode(t *testing.T) {
 			}
 		})
 	}
-	if got := ReadSQLState(&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "permission denied"}).PgError(); got == nil || got.Message != "permission denied" {
+	if got := Read(&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "permission denied"}).PgError(); got == nil || got.Message != "permission denied" {
 		t.Errorf("PgError() = %v, want the original permission message", got)
 	}
-	s := SQLStateOf(pgerrcode.QueryCanceled)
+	s := Of(pgerrcode.QueryCanceled)
 	if s.PgError() != nil || !s.Is(pgerrcode.QueryCanceled) || !s.Is(pgerrcode.UniqueViolation, pgerrcode.QueryCanceled) || s.Is(pgerrcode.UniqueViolation, pgerrcode.UndefinedTable) || s.Is() {
 		t.Error("a code recorded as text should match its own code, alone or in a list, and carry no PgError")
 	}
@@ -62,19 +62,19 @@ func TestSQLStateReadsEachClassAsThePrefixDid(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		class    string
-		classify func(SQLState) bool
+		classify func(State) bool
 		listed   func(string) bool
 		members  []string
 		unlisted string
 	}{
-		{pgerrcode.DataException, SQLState.DataException, pgerrcode.IsDataException, []string{pgerrcode.InvalidTextRepresentation}, "P07"},
-		{pgerrcode.IntegrityConstraintViolation, SQLState.IntegrityConstraintViolation, pgerrcode.IsIntegrityConstraintViolation, []string{pgerrcode.UniqueViolation}, "ZZZ"},
-		{pgerrcode.TransactionRollback, SQLState.TransactionRollback, pgerrcode.IsTransactionRollback, []string{pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected}, "ZZZ"},
-		{pgerrcode.ObjectNotInPrerequisiteState, SQLState.ObjectNotInPrerequisiteState, pgerrcode.IsObjectNotInPrerequisiteState, []string{pgerrcode.LockNotAvailable, pgerrcode.ObjectInUse}, "ZZZ"},
-		{pgerrcode.ConnectionException, SQLState.ConnectionException, pgerrcode.IsConnectionException, []string{pgerrcode.ConnectionFailure}, "ZZZ"},
-		{pgerrcode.InsufficientResources, SQLState.InsufficientResources, pgerrcode.IsInsufficientResources, []string{pgerrcode.TooManyConnections}, "ZZZ"},
-		{pgerrcode.OperatorIntervention, SQLState.OperatorIntervention, pgerrcode.IsOperatorIntervention, []string{pgerrcode.QueryCanceled, pgerrcode.AdminShutdown}, "ZZZ"},
-		{pgerrcode.SystemError, SQLState.SystemError, pgerrcode.IsSystemError, []string{pgerrcode.IOError}, "P03"},
+		{pgerrcode.DataException, State.DataException, pgerrcode.IsDataException, []string{pgerrcode.InvalidTextRepresentation}, "P07"},
+		{pgerrcode.IntegrityConstraintViolation, State.IntegrityConstraintViolation, pgerrcode.IsIntegrityConstraintViolation, []string{pgerrcode.UniqueViolation}, "ZZZ"},
+		{pgerrcode.TransactionRollback, State.TransactionRollback, pgerrcode.IsTransactionRollback, []string{pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected}, "ZZZ"},
+		{pgerrcode.ObjectNotInPrerequisiteState, State.ObjectNotInPrerequisiteState, pgerrcode.IsObjectNotInPrerequisiteState, []string{pgerrcode.LockNotAvailable, pgerrcode.ObjectInUse}, "ZZZ"},
+		{pgerrcode.ConnectionException, State.ConnectionException, pgerrcode.IsConnectionException, []string{pgerrcode.ConnectionFailure}, "ZZZ"},
+		{pgerrcode.InsufficientResources, State.InsufficientResources, pgerrcode.IsInsufficientResources, []string{pgerrcode.TooManyConnections}, "ZZZ"},
+		{pgerrcode.OperatorIntervention, State.OperatorIntervention, pgerrcode.IsOperatorIntervention, []string{pgerrcode.QueryCanceled, pgerrcode.AdminShutdown}, "ZZZ"},
+		{pgerrcode.SystemError, State.SystemError, pgerrcode.IsSystemError, []string{pgerrcode.IOError}, "P03"},
 	} {
 		t.Run(tt.class, func(t *testing.T) {
 			prefix := tt.class[:2]
@@ -83,7 +83,7 @@ func TestSQLStateReadsEachClassAsThePrefixDid(t *testing.T) {
 				t.Fatalf("pgerrcode lists %s; the prefix fallback needs an unlisted code", unlisted)
 			}
 			for _, code := range append(tt.members, unlisted, pgerrcode.UndefinedTable, "") {
-				if got, want := tt.classify(SQLStateOf(code)), strings.HasPrefix(code, prefix); got != want {
+				if got, want := tt.classify(Of(code)), strings.HasPrefix(code, prefix); got != want {
 					t.Errorf("class %s for %q = %v, want %v (the old prefix check)", prefix, code, got, want)
 				}
 			}
@@ -110,8 +110,8 @@ func TestTextNamesSQLStateFindsTheCodeAPrintedErrorNames(t *testing.T) {
 		{"marker suffix of a longer word", "NOTSQLSTATE " + pgerrcode.QueryCanceled, []string{pgerrcode.QueryCanceled}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := TextNamesSQLState(tt.text, tt.codes...); got != tt.want {
-				t.Errorf("TextNamesSQLState(%q, %q) = %v, want %v", tt.text, tt.codes, got, tt.want)
+			if got := InText(tt.text, tt.codes...); got != tt.want {
+				t.Errorf("InText(%q, %q) = %v, want %v", tt.text, tt.codes, got, tt.want)
 			}
 		})
 	}

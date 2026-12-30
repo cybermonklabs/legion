@@ -4,7 +4,6 @@ package inbox_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -640,9 +639,12 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 			ends = append(ends, event)
 		}
 	}
-	var timeout *pgconn.PgError
-	if len(ends) != 1 || !errors.As(ends[0].Err, &timeout) || timeout.Code != "57014" || !strings.Contains(timeout.Message, "statement timeout") {
-		t.Fatalf("the press's lock of alice's threads ended %v, want once, with Postgres's statement timeout (57014)", ends)
+	timedOut := func(err error) bool {
+		state := store.ReadSQLState(err)
+		return state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout")
+	}
+	if len(ends) != 1 || !timedOut(ends[0].Err) {
+		t.Fatalf("the press's lock of alice's threads ended %v, want once, with Postgres's statement timeout (%s)", ends, pgerrcode.QueryCanceled)
 	}
 	if press.Response.Code != http.StatusInternalServerError {
 		t.Fatalf("the press whose wait outlasted its statement bound answered %s, want 500", press)
