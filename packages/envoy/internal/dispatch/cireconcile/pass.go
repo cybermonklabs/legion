@@ -1082,9 +1082,11 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bu
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile did not read the webhook marks of the CI bucket", "error", err)
 		}
-		return bucketMarks{}
+		if !unreadable(err) {
+			return bucketMarks{}
+		}
 	}
-	c.marksRead = true
+	c.marksRead = err == nil
 	r.markCursor = marks.Cursor
 	at := marks.Newest
 	if at.After(now) {

@@ -103,6 +103,7 @@ The verify loop answers the webhook listener's requests for CI evidence. With `E
   A failed GitHub head read or a failed workflow listing for a requested whole read records a retry deadline for that head version in PostgreSQL, so a successor waits for the same deadline.
   A new head version clears that retry state.
   CI record expiry is handled at the record's deadline.
+  If the NATS stream leader cannot read some records, the pass logs a warning and sets `marks_read` to `false`. It still uses the marks it read.
 
 - `kvwatch.BackoffScanIdleTimeout` must stay shorter than nats.go's first heartbeat check of an ordered consumer, 10 seconds after the create.
   Otherwise nats.go can create the consumer of a stalled read again before the watcher retires it, and a consumer that delivered nothing starts again at the stream's first sequence.
