@@ -2355,7 +2355,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		valid, err := tree.validated("MoveBlock")
 		var out *pmdoc.Node
 		if err == nil {
-			out, err = valid.MoveBlock(op.Block, target, after)
+			out, err = valid.MoveBlock(op.Block, target, after, kept)
 		}
 		err = blockNotFound(tree, op, "block", op.Block, err)
 		var doesNotFit *pmdoc.MoveDoesNotFitError

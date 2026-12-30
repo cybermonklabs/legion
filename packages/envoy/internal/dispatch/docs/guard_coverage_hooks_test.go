@@ -179,7 +179,7 @@ type guardedAnswer struct {
 
 func (a guardedAnswer) equal(b guardedAnswer) bool {
 	return a.refusal == b.refusal && slices.Equal(a.removed, b.removed) && slices.Equal(a.unguarded, b.unguarded) &&
-		(a.tree == nil) == (b.tree == nil) && (a.tree == nil || a.tree.Equal(b.tree))
+		(a.tree == nil) == (b.tree == nil) && (a.tree == nil || a.tree.EqualWithBlockIDs(b.tree))
 }
 
 func (a guardedAnswer) String() string {

@@ -20,6 +20,7 @@ const editedOnce = "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- ke
 var editsParsedOnce = []struct {
 	name   string
 	ops    []model.EditOp
+	moved  string
 	blocks []string
 	parses int64
 	stored string
@@ -67,6 +68,14 @@ var editsParsedOnce = []struct {
 		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- One.\n\n  Two.\n\n  - three\n- too\n\nBeside.\n",
 	},
 	{
+		name:   "an item moved before the one above it",
+		ops:    []model.EditOp{{Op: "move", Before: "kept"}},
+		moved:  "too",
+		blocks: []string{"kept", "too"},
+		parses: 1,
+		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- too\n- kept\n\nBeside.\n",
+	},
+	{
 		name:   "an added paragraph, then a changed word",
 		ops:    []model.EditOp{{Op: "insert", After: "Intro.", Markdown: "Added."}, {Op: "replace", Find: "Body", With: "Changed"}},
 		blocks: []string{"Intro.", "Body text."},
@@ -84,6 +93,10 @@ func TestAnEditParsesTheSameMarkdownOnce(t *testing.T) {
 				service.settle = time.Hour
 				seedServiceText(t, service, artifactID, editedOnce)
 				settleCurrentGeneration(t, service, artifactID)
+				ops := slices.Clone(test.ops)
+				if test.moved != "" {
+					ops[0].Block = blockIDOfText(t, liveTree(t, service, artifactID), test.moved)
+				}
 				var guard *model.EditPrecondition
 				if guarded {
 					guard = &model.EditPrecondition{}
@@ -109,7 +122,7 @@ func TestAnEditParsesTheSameMarkdownOnce(t *testing.T) {
 				var parses atomic.Int64
 				testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(int) { parses.Add(1) }))
 
-				outcome, err := joinedApplyOps(service, artifactID, test.ops, editingSession, guard)
+				outcome, err := joinedApplyOps(service, artifactID, ops, editingSession, guard)
 
 				if err != nil || !outcome.Changed {
 					t.Fatalf("the edit answered %+v, %v", outcome, err)

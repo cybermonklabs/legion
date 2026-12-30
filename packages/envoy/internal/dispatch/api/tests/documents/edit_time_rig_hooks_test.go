@@ -532,7 +532,7 @@ func servesEditPage(t *testing.T) bool {
 		t.Fatalf("decode %s: %v", editPageEnv, err)
 	}
 	version := strconv.Itoa(pmdoc.SchemaVersion())
-	peer := docstest.Dial(t, page.URL+"?schema_version="+version, http.Header{"X-Dispatch-User": {"alice"}}, page.Document, crdt.New())
+	peer := docstest.Dial(t, page.URL+"?schema_version="+version+"&schema_creatable="+strconv.Itoa(pmdoc.SchemaCreatable()), http.Header{"X-Dispatch-User": {"alice"}}, page.Document, crdt.New())
 	testcleanup.Add(t, peer.Close)
 	if scope, err := peer.Authenticate(version, math.MaxInt64); err != nil || scope != "read-write" {
 		t.Fatalf("the page's socket is answered the scope %q (%v), want read-write", scope, err)

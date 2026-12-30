@@ -25,7 +25,7 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
-	manifest *compiledManifest
+	schema   SchemaMark
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -83,7 +83,7 @@ func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
 }
 
 func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
-	if kept != nil && kept.Tree != nil && kept.manifest == active.Load() && kept.Markdown == markdown {
+	if kept != nil && kept.Tree != nil && kept.schema.Served() && kept.Markdown == markdown {
 		return *kept, nil
 	}
 	read, err := readStored(doc, markdown)
@@ -95,9 +95,9 @@ func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBac
 
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
 	countReadBack(len(markdown))
-	manifest := active.Load()
+	schema := MarkSchema()
 	back, err := ParseRendering(markdown)
-	return WrittenReadBack{Markdown: markdown, Tree: back, manifest: manifest}, renderedNesting(doc, err)
+	return WrittenReadBack{Markdown: markdown, Tree: back, schema: schema}, renderedNesting(doc, err)
 }
 
 func NewMisread(before, after *Node) (string, error) {
