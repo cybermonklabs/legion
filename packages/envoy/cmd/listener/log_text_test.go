@@ -323,6 +323,47 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 }
 
 //nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
+func TestNoLineOfTheListenersLogHoldsTheTextOfASendHandedOver(t *testing.T) {
+	const unheld = "legion-infra-infra-9-tester"
+	defaults, events := captureLogs(t)
+	rig := newPassRig(t)
+	logs := &cmdtest.LockedBuffer{}
+	logger := logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
+	rig.deps.delivery.logger, rig.pass.logger = logger, logger
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	caller := passSession(passSender, "INFRA")
+	marked := func(role string, change func(*contracts.Envelope)) []byte {
+		item := passEnvelope(role, "agent", passSender, "log-text-"+id.New(), "a summary of "+logTextWords)
+		item.Payload = "a payload of " + logTextWords
+		change(&item)
+		return encodedPass(t, passOf(t, caller, item))
+	}
+	whole := func(*contracts.Envelope) {}
+	unreadable := func(value string) []byte {
+		return bytes.Replace(marked(passRole, whole), []byte(`\"issued_at\":`), []byte(`\"issued_at\":`+value+`,\"other\":`), 1)
+	}
+	for _, row := range []struct {
+		what   string
+		pass   []byte
+		status int
+	}{
+		{"to a held role", marked(passRole, whole), http.StatusOK},
+		{"to a role nobody holds", marked(unheld, whole), http.StatusAccepted},
+		{"in a delivery mode there is none of", marked(passRole, func(item *contracts.Envelope) { item.Payload = `{"delivery":{"mode":"` + logTextWords + `"}}` }), http.StatusForbidden},
+		{"under a publisher's own source", marked(passRole, func(item *contracts.Envelope) { item.Source = "github" }), http.StatusBadRequest},
+		{"whose time is no whole number", unreadable(logTextNumber), http.StatusBadRequest},
+		{"whose text is malformed", unreadable(logTextRune), http.StatusBadRequest},
+	} {
+		before := len(linesIn(logs.String(), "listener publish", nil))
+		rig.askRaw(t, row.pass).require(t, "a send handed over "+row.what, row.status)
+		if after := len(linesIn(logs.String(), "listener publish", nil)); after != before+1 {
+			t.Errorf("a send handed over %s wrote %d lines, want 1", row.what, after-before)
+		}
+	}
+	requireNoLogText(t, map[string]string{"own logger": logs.String(), "default logger": defaults.String(), "event lines": string(events.Bytes())})
+}
+
+//nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
 func TestNoLineOfTheListenersWebhooksHoldsTheTextOfADelivery(t *testing.T) {
 	const (
 		delivery, redelivery = "log-text-delivery-1", "log-text-delivery-2"
