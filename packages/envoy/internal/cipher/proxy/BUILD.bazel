@@ -102,6 +102,7 @@ go_test(
         "handoff_direct_call_test.go",
         "handoff_fence_test.go",
         "handoff_setup_test.go",
+        "handoff_wait_test.go",
         "held_test.go",
         "held_values_test.go",
         "informational_test.go",

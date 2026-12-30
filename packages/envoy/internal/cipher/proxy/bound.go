@@ -129,19 +129,29 @@ func (rate githubRate) fields() []any {
 	return fields
 }
 
+// handoff is the check of a request's recipient before a credential leaves the proxy with it
+// (serveBound's verifyHandoff). read, made before the transport is asked for a connection, reads
+// the request's authority again without waiting for anything. fence, made once the transport holds
+// the connection and before it writes any byte of the request on it (recheckedOnConnection), waits
+// for every writer of the request's grants, checks the recipient again and reads the grants again
+// (requests.Machine.AirlockHandoffLive). A zero handoff checks nothing.
+type handoff struct {
+	read, fence func() error
+}
+
 type boundStatusTransport struct {
 	base          http.RoundTripper
 	result        *boundResult
 	github        bool
-	verifyHandoff func() error
+	verifyHandoff handoff
 }
 
 func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if t.verifyHandoff != nil {
-		if err := t.verifyHandoff(); err != nil {
+	if t.verifyHandoff.read != nil {
+		if err := t.verifyHandoff.read(); err != nil {
 			return nil, err
 		}
-		r = r.WithContext(recheckedOnConnection(r.Context(), t.verifyHandoff))
+		r = r.WithContext(recheckedOnConnection(r.Context(), t.verifyHandoff.fence))
 	}
 	answer, err := t.base.RoundTrip(r)
 	if answer != nil {
@@ -436,7 +446,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	password := cmp.Or(info.handledBy, info.password)
 	needsHandoffCheck := connection.RequirePodProof || !connection.LegacyOwnerUntil.IsZero()
 	legacyPodProof := !connection.LegacyOwnerUntil.IsZero() && info.podToken != ""
-	checkHandoff := func(ctx context.Context) error {
+	checkRecipient := func(ctx context.Context) error {
 		if until := connection.LegacyOwnerUntil; !until.IsZero() && !s.clock.Now().Before(until) {
 			return requests.ErrGrantNotLive
 		}
@@ -453,28 +463,37 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if legacyPodProof && current.LegacyOwnerUntil.IsZero() {
 			return requests.ErrGrantNotLive
 		}
-		return s.grants.AirlockHandoffLive(ctx, map[string]string{connection.GrantID: connection.EnrollmentID, current.GrantID: current.EnrollmentID})
+		return nil
 	}
-	handoffRefused := false
-	verifyHandoff := func() error {
+	checkHandoff := func(ctx context.Context) error {
 		if !needsHandoffCheck {
 			return nil
 		}
-		reads, endRead := s.grantReads(r.Context())
-		defer endRead()
-		before := s.values.generation()
-		err := checkHandoff(reads)
-		if err == nil {
-			return nil
-		}
-		valuesRemoved(w, s.endedRead(err, before))
-		status, code, why := s.grantRefusal(reads, "recipient at handoff", err)
-		c := info.callFor(chosen)
-		c.ended = endedOf(err)
-		handoffRefused = true
-		refuseAs(c, status, code, why)
-		return errHandoffRefused
+		return s.grants.AirlockHandoffLive(ctx, map[string]string{connection.GrantID: connection.EnrollmentID, info.grant.GrantID: info.grant.EnrollmentID}, checkRecipient)
 	}
+	handoffRefused := false
+	verifyWith := func(check func(context.Context) error) func() error {
+		return func() error {
+			if !needsHandoffCheck {
+				return nil
+			}
+			reads, endRead := s.grantReads(r.Context())
+			defer endRead()
+			before := s.values.generation()
+			err := check(reads)
+			if err == nil {
+				return nil
+			}
+			valuesRemoved(w, s.endedRead(err, before))
+			status, code, why := s.grantRefusal(reads, "recipient at handoff", err)
+			c := info.callFor(chosen)
+			c.ended = endedOf(err)
+			handoffRefused = true
+			refuseAs(c, status, code, why)
+			return errHandoffRefused
+		}
+	}
+	verifyHandoff := handoff{read: verifyWith(checkRecipient), fence: verifyWith(checkHandoff)}
 	var account githubAccount
 	// The GraphQL call GitHub runs (readGitHubGraphQL), the zero call for a request that is none:
 	// the account binding, the route and the call log read it, and an operation row's check reads

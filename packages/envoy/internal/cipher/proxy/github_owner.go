@@ -120,7 +120,7 @@ type githubOwnerLookup struct {
 	s             *Server
 	line          func(ownerAsk)
 	call          githubCall
-	verifyHandoff func() error
+	verifyHandoff handoff
 }
 
 // ownerAsk records one repository lookup under an installation slot of the bound App.
@@ -161,11 +161,11 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 		call := l.call
 		call.installation = value.valueInstallation
 		ask := ctx
-		if l.verifyHandoff != nil {
-			if err := l.verifyHandoff(); err != nil {
+		if l.verifyHandoff.read != nil {
+			if err := l.verifyHandoff.read(); err != nil {
 				return "", err
 			}
-			ask = recheckedOnConnection(ctx, l.verifyHandoff)
+			ask = recheckedOnConnection(ctx, l.verifyHandoff.fence)
 		}
 		status, fullName, rate, err := l.s.askRepositoryOwner(ask, repositoryID, value.token, call)
 		if refused := context.Cause(ask); errors.Is(refused, errHandoffRefused) {

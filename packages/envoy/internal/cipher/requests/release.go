@@ -885,15 +885,63 @@ func (m *Machine) awaitGrantWriters(ctx context.Context, grantID, enrollmentID s
 	return grantReleaseLive(ctx, tx, grantID, enrollmentID)
 }
 
-// AirlockHandoffLive waits for every writer that holds the row of a grant of grants, which maps
-// each grant id to the enrollment that holds it, such as a revoke that has not committed, and then
-// reads that grant again. It waits for and reads each grant in a transaction of its own
-// (awaitGrantWriters), so it never holds one grant's row while it waits for another's. It answers
-// ErrGrantNotLive unless every grant is unrevoked, unexpired by the database's clock and still
-// held by its enrollment, and that enrollment is unrevoked with a live lease. It writes nothing.
-func (m *Machine) AirlockHandoffLive(ctx context.Context, grants map[string]string) error {
-	for _, id := range slices.Sorted(maps.Keys(grants)) {
-		if err := m.awaitGrantWriters(ctx, id, grants[id]); err != nil {
+// AirlockHandoffLive is the proxy's last check of a request before the credential leaves with it:
+// grants maps each grant of the request to the enrollment that holds it, and verify checks the
+// request's recipient. It waits for every writer that holds the row of a grant of grants, such as a
+// revoke that has not committed, one grant at a time in a transaction of its own
+// (awaitGrantWriters), so it never holds one grant's row while it waits for another's. Then it runs
+// verify, and then, in one READ COMMITTED transaction, takes every grant's row for share without
+// waiting and reads each grant again (grantReleaseLive). A row a writer took after the waits sends
+// it back to the waits, so verify and the last reads come after every writer it saw; ctx bounds
+// the loop. It answers verify's error, or ErrGrantNotLive unless every grant is unrevoked,
+// unexpired by the database's clock and still held by its enrollment, and that enrollment is
+// unrevoked with a live lease. It writes nothing.
+func (m *Machine) AirlockHandoffLive(ctx context.Context, grants map[string]string, verify func(context.Context) error) error {
+	ids := slices.Sorted(maps.Keys(grants))
+	for {
+		for _, id := range ids {
+			if err := m.awaitGrantWriters(ctx, id, grants[id]); err != nil {
+				return err
+			}
+		}
+		if err := verify(ctx); err != nil {
+			return err
+		}
+		if err := m.grantsUnheldLive(ctx, ids, grants); !errors.Is(err, errGrantRowBusy) {
+			return err
+		}
+	}
+}
+
+// grantsUnheldLive takes the row of each grant of ids for share without waiting, all in one READ
+// COMMITTED transaction, and then reads each grant as grantReleaseLive does for the enrollment
+// grants maps it to. A row a writer holds answers errGrantRowBusy, and a grant with no row
+// ErrGrantNotLive.
+func (m *Machine) grantsUnheldLive(ctx context.Context, ids []string, grants map[string]string) error {
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	for _, id := range ids {
+		var held int
+		err := tx.QueryRow(ctx, `select 1 from grants where id=$1 for share skip locked`, id).Scan(&held)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var exists bool
+			if err := tx.QueryRow(ctx, `select exists(select 1 from grants where id=$1)`, id).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return ErrGrantNotLive
+			}
+			return errGrantRowBusy
+		}
+		if err != nil {
+			return err
+		}
+	}
+	for _, id := range ids {
+		if err := grantReleaseLive(ctx, tx, id, grants[id]); err != nil {
 			return err
 		}
 	}
