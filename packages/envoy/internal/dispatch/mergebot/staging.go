@@ -135,13 +135,13 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if mode == ModeDrain || !judged || !seen.readinessCurrent() {
 		return false, nil
 	}
-	if !seen.snapshot.Rules.Read {
-		b.log().Info("dispatch: merge bot starts no group: the rules of the default branch are not read", "repo", repo)
-		return false, nil
-	}
 	tester, err := b.newStagingTester()
 	if err != nil {
 		return false, err
+	}
+	if !seen.snapshot.Rules.Read {
+		b.log().Info("dispatch: merge bot starts no group: the rules of the default branch are not read", "repo", repo)
+		return false, nil
 	}
 	if mode == ModeLand {
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
