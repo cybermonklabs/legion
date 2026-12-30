@@ -9,6 +9,7 @@ import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readTextReferences } from "../refs/text-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
 import {
@@ -58,6 +59,7 @@ interface Store {
   askedAt?: Record<string, unknown>[];
   refuseDelete?: ApiError;
   refuseWrite?: ApiError;
+  refuseReword?: Error;
 }
 
 function addressOf(node: ConversationNode): string {
@@ -147,6 +149,7 @@ async function withTree(
     }
     const rewording = /^\/api\/v2\/asks\/([^/]+)$/u.exec(request.path);
     if (request.method === "PATCH" && rewording !== null) {
+      if (store.refuseReword !== undefined) throw store.refuseReword;
       const id = decodeURIComponent(rewording[1] ?? "");
       const words = (request.body as { readonly question: string }).question;
       store.reworded = [...(store.reworded ?? []), { id, words }];
@@ -155,6 +158,7 @@ async function withTree(
     }
     const editing = /^\/api\/v1\/comments\/([^/]+)$/u.exec(request.path);
     if (request.method === "PATCH" && editing !== null) {
+      if (store.refuseReword !== undefined) throw store.refuseReword;
       const id = decodeURIComponent(editing[1] ?? "");
       const words = (request.body as { readonly body: string }).body;
       store.reworded = [...(store.reworded ?? []), { id, words }];
@@ -453,6 +457,60 @@ test("the reader edits her own saved post in place, and her own open question, e
         id: MY_QUESTION,
         words: "How wide is the map on a phone?",
       })
+    );
+  });
+});
+
+test("a refused edit of the reader's own post, or one whose send failed, opens the editor again with the words they typed and says why", async () => {
+  const store: Store = {
+    held: undefined,
+    nodes: nodesWithMyQuestion(),
+    refuseReword: new ApiError(409, {
+      code: "COMMENT_LOCKED",
+      error: "the post is held by a review",
+    }),
+    sent: [],
+  };
+  await withTree(store, async ({ row, user }) => {
+    const post = row(`comment/${IDS.post}`);
+    act(() => post.focus());
+    await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    const field = await waitFor(() =>
+      within(post).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
+    );
+    await user.type(field, " Keep it quiet.");
+    await user.keyboard("{Escape}");
+    const again = await waitFor(() =>
+      within(row(`comment/${IDS.post}`)).getByRole<HTMLTextAreaElement>("textbox", {
+        name: TREE_WORDS.editLabel,
+      })
+    );
+    expect(again.value).toContain("Keep it quiet.");
+    expect(row(`comment/${IDS.post}`).querySelector("[data-tree-note]")?.textContent).toContain(
+      "the post is held by a review"
+    );
+    await user.keyboard("{Escape}");
+
+    store.refuseReword = new SendStoppedError();
+    const question = row(`ask/${MY_QUESTION}`);
+    act(() => question.focus());
+    await waitFor(() => expect(question.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    const words = await waitFor(() =>
+      within(question).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
+    );
+    await user.clear(words);
+    await user.type(words, "How wide is the map on a phone?");
+    await user.keyboard("{Escape}");
+    const kept = await waitFor(() =>
+      within(row(`ask/${MY_QUESTION}`)).getByRole<HTMLTextAreaElement>("textbox", {
+        name: TREE_WORDS.editLabel,
+      })
+    );
+    expect(kept.value).toBe("How wide is the map on a phone?");
+    expect(row(`ask/${MY_QUESTION}`).querySelector("[data-tree-note]")?.textContent).toBe(
+      TREE_WORDS.notes.unknown
     );
   });
 });

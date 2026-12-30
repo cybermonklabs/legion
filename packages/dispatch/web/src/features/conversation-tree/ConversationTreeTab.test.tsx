@@ -1360,6 +1360,44 @@ test("the reader's own answer opens the Inbox's change form in its row with a se
   }
 });
 
+test("a refused change of the reader's own answer keeps the form open with what they picked and wrote, and says why", async () => {
+  const back = atWidth(1440);
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes);
+  const answer = spyOn(api, "answerAsk").mockImplementation((async () => {
+    throw new ApiError(409, { code: "ASK_CLOSED", error: "the question was closed meanwhile" });
+  }) as never);
+  try {
+    await withTree(given, async ({ row, user }) => {
+      await pick(user, row(ANSWER_ROW));
+      await user.keyboard("e");
+      const form = await waitFor(() => {
+        const found = row(ANSWER_ROW).querySelector<HTMLElement>("[data-tree-answering]");
+        if (found === null) throw new Error("the answer row opened no change form");
+        return within(found);
+      });
+      await user.click(form.getByRole("radio", { name: "In a list of its own" }));
+      const words = form.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+      await user.clear(words);
+      await user.type(words, "A list keeps them apart.");
+      await user.click(form.getByRole("button", { name: "Save answer" }));
+      await waitFor(() => expect(row(ANSWER_ROW).textContent).toContain("was not saved"));
+      const kept = within(
+        row(ANSWER_ROW).querySelector<HTMLElement>("[data-tree-answering]") ?? row(ANSWER_ROW)
+      );
+      expect(
+        kept.getByRole<HTMLInputElement>("radio", { name: "In a list of its own" }).checked
+      ).toBe(true);
+      expect(kept.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" }).value).toBe(
+        "A list keeps them apart."
+      );
+    });
+  } finally {
+    answer.mockRestore();
+    back();
+  }
+});
+
 test("an answer the reader did not give offers no change: no Edit in its menu, and e and a second press open nothing", async () => {
   const back = atWidth(1440);
   const page = samplePage();

@@ -237,7 +237,9 @@ export function useNodeActs({
       hold(press.rows, false);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
-      const refusedText = press.ops.find((op) => op.op === "text")?.text;
+      const refusedText =
+        press.ops.find((op) => op.op === "text")?.text ??
+        (press.request === undefined ? undefined : press.session?.sent);
       if (press.act === "text" && press.session !== undefined && refusedText !== undefined) {
         onTextRefused?.(press.session, refusedText);
       }
