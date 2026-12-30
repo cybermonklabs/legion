@@ -10,9 +10,9 @@ func TestTheCutRefusesBadFlagsWithoutPrintingTheirValues(t *testing.T) {
 	t.Parallel()
 	const sensitive = "postgres://example.invalid/private-value"
 	for _, args := range [][]string{
-		{"cut", "--cut", sensitive},
-		{"cut", "--version", sensitive},
+		{"cut", "--calibrate=" + sensitive},
 		{"cut", "--" + sensitive},
+		{"cut", sensitive},
 		{"inventory", "--" + sensitive},
 		{"prove", "--" + sensitive},
 	} {

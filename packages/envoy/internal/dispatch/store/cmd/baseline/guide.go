@@ -1,0 +1,264 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"text/template"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+const recordedQuery = "COPY (SELECT version, name, checksum, applied_checksum FROM schema_migrations ORDER BY version) TO STDOUT"
+
+const (
+	needsMain = `The checkout does not hold the commits of main. Get them:
+     git fetch origin main`
+	needsHistory = `The checkout holds only a part of the history of main. The cut reads all of it. Get the rest:
+     git fetch --unshallow origin main`
+	needsTags = `The history of main holds no release tag (` + releaseTags + `). The proof starts an upgrade from a release. Get the tags:
+     git fetch --tags origin main`
+	workflowPath = "packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration.workflow.yaml"
+	howToDecide  = `
+If the line above names a statement of a migration, the command does not know if a baseline carries its work.
+Ask one question for each statement: does pg_dump of a clean server show what the statement does?
+  - If it does, add the kind of the statement to the list carried.
+  - If it does not, add the statement to the list guards. The baseline then repeats the statement.
+The two lists are in packages/envoy/internal/dispatch/store/cmd/baseline/varying.go.
+The reasons are in packages/envoy/internal/dispatch/store/README.md, "An empty database starts from the newest baseline".
+Then run this command again.`
+)
+
+func because(problem string) string {
+	if problem == "" {
+		return ""
+	}
+	return "   " + problem + ".\n"
+}
+
+func needsCheckoutOfMain(stale []string) string {
+	return fmt.Sprintf(`The checkout does not hold the migrations of main. The number of absent or different files is %d. The first is %s.
+   Start a branch at the tip of main:
+     git fetch origin main
+     git switch --create next-baseline origin/main`, len(stale), stale[0])
+}
+
+func needsServer(problem string) string {
+	return fmt.Sprintf(`%s <URL>: a PostgreSQL 18 server with no data to keep.
+%s   The command makes databases and roles there. It replays the migrations in them.
+   In a Legion pod, use the test server of the pod:
+     %[1]s "$LEGION_TEST_PG_DSN"
+   On another machine with Docker, start a server. The script prints the URL after DATABASE_URL=:
+     packages/envoy/scripts/dev-postgres.sh`, urlFlag, because(problem))
+}
+
+func needsRecorded(problem string) string {
+	return fmt.Sprintf(`--recorded <name>=<file>: what each deployed Dispatch database ran.
+%s   Run this query on each database that a running Dispatch server uses. The query only reads.
+     %s
+   The guide of your deployment gives the list of its databases and the way to read them.
+   To run the query with psql and the URL of a login that can read:
+     psql "$URL" --no-psqlrc -c "%[2]s" > production.tsv
+   Give each file with a name that you choose:
+     --recorded production=production.tsv --recorded staging=staging.tsv
+   Name each database. The command cannot find one that you do not name, and that one can lack a file that the baseline covers.`, because(problem), recordedQuery)
+}
+
+func (c *nextCut) needs(needs []string) int {
+	var text strings.Builder
+	_, _ = fmt.Fprintln(&text, "cut: this run needs more, and it changed no file.")
+	for i, need := range needs {
+		_, _ = fmt.Fprintf(&text, "\n%d. %s\n", i+1, need)
+	}
+	_, _ = fmt.Fprintf(&text, `
+Then run this command from the root of the checkout, with one --recorded for each database:
+     %[1]s %[2]s <URL> --recorded <name>=<file>
+
+To calibrate the newest baseline again, without a new cut:
+     %[1]s --calibrate
+`, calibration.CutCommand, urlFlag)
+	_, _ = fmt.Fprint(c.stderr, text.String())
+	return exitNoAnswer
+}
+
+func steps(text string) *template.Template {
+	return template.Must(template.New("steps").Option("missingkey=error").Parse(text))
+}
+
+func printed(t *template.Template, values map[string]any) string {
+	var text strings.Builder
+	if err := t.Execute(&text, values); err != nil {
+		panic(err)
+	}
+	return text.String()
+}
+
+func failedProof(baseline string) string {
+	return fmt.Sprintf(`
+cut: the proof of the new baseline FAILED, and no file of the checkout changed.
+Each line above that holds "FAILED" names a difference:
+  - In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in packages/envoy/internal/dispatch/store/cmd/baseline/varying.go.
+  - In the upgrade, a migration after the cut gives a new database another result than a deployed one. Correct that migration on main first.
+Then run this command again.
+The baseline that failed is %s
+`, baseline)
+}
+
+func undoOf(name string) string {
+	return fmt.Sprintf(`     rm %s/%s
+     git checkout origin/main -- %s %s
+If the cut is in a commit, commit this change too.`, migrationsPath, name, pinsPath, calibration.Path)
+}
+
+var calibrationText = steps(`
+{{if .isNew}}The new baseline{{else}}The baseline {{.name}}{{end}} needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time.
+{{- if .isNew}}
+Until the checkout holds the calibration, coldmigration_test fails.
+{{- end}}
+Do these steps from the root of the checkout.
+
+{{if .isNew}}1. Commit the new files, if they are not in a commit:
+     git add {{.migrations}}/{{.name}} {{.pins}}
+     git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations"
+{{- else}}1. Commit the change that needs the calibration, if it is not in a commit.
+{{- end}}
+
+2. Push a scratch branch that holds the workflow of the calibration. The push starts the three jobs:
+     scratch=$(mktemp -d)
+     git worktree add --detach "$scratch" HEAD
+     cp {{.workflow}} "$scratch/.github/workflows/cold-migration-calibration.yaml"
+     git -C "$scratch" add .github/workflows/cold-migration-calibration.yaml
+     git -C "$scratch" commit -m "ci: calibrate the cold migration of {{.name}}"
+     git -C "$scratch" push --force origin HEAD:refs/heads/{{.branch}}
+     git worktree remove --force "$scratch"
+
+3. Read the state of the run. Go to step 4 when it is "completed":
+     gh run list --branch {{.branch}}
+
+4. Give the three records of the run to this command:
+     records=$(mktemp -d)
+     gh run download --dir "$records" "$(gh run list --branch {{.branch}} --limit 1 --json databaseId --jq '.[0].databaseId')"
+     {{.command}} --calibration "$records"
+
+5. Delete the scratch branch:
+     git push origin --delete {{.branch}}
+{{- if .isNew}}
+
+To undo this cut:
+{{.undo}}
+{{- end}}
+`)
+
+func calibrationSteps(baseline pgmigrate.Migration, isNew bool) string {
+	return printed(calibrationText, map[string]any{
+		"isNew":      isNew,
+		"name":       baseline.Name,
+		"files":      len(baseline.Baseline.Covers),
+		"migrations": migrationsPath,
+		"pins":       pinsPath,
+		"workflow":   workflowPath,
+		"branch":     strings.TrimSuffix(baseline.Name, ".up.sql") + "-cold-migration-calibration",
+		"command":    calibration.CutCommand,
+		"undo":       undoOf(baseline.Name),
+	})
+}
+
+var calibratedText = steps(`
+The checkout holds the new calibration of {{.name}}.
+In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bound}} blocks, and the 12 s figure is {{.twelve}} blocks.
+{{- if .full}}
+The count is not below the 12 s figure, so a new cut is due. To start it, run this command without --calibration:
+     {{.command}}
+{{- end}}
+Commit the calibration with the change that needs it:
+     git add {{.record}}
+     git commit -m "test(dispatch): the calibration of {{.name}}"
+`)
+
+func figuresOf(record calibration.Record) map[string]any {
+	return map[string]any{
+		"name":    record.Baseline,
+		"blocks":  record.Set.Blocks,
+		"bound":   record.Bound(),
+		"twelve":  record.Figure(12),
+		"full":    record.Set.Blocks >= record.Figure(12),
+		"record":  calibration.Path,
+		"command": calibration.CutCommand,
+		"job":     record.Job,
+	}
+}
+
+func calibratedAlone(record calibration.Record) string {
+	return printed(calibratedText, figuresOf(record))
+}
+
+var lastText = steps(`
+The checkout holds the new baseline and its calibration.
+In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bound}} blocks, and the 12 s figure is {{.twelve}} blocks.
+{{- if .full}}
+The count is not below the 12 s figure, so this cut leaves too little room before the bound.
+Undo the cut. Wait for a deploy that runs more files of main. Then make a new cut.
+{{- end}}
+Do these steps from the root of the checkout.
+
+1. Commit the calibration, if it is not in a commit:
+     git add {{.record}}
+     git commit -m "test(dispatch): the calibration of {{.name}}"
+
+2. Merge the tip of main, and then run this command again. Main can change a file that the baseline covers:
+     git fetch origin main
+     git merge origin/main
+     {{.command}}
+{{- if .statements}}
+   After the source commit, main changed a statement in these files, and the new baseline covers them:
+{{- range .statements}}
+     {{.}}
+{{- end}}
+   The new baseline holds the result of the older text. Read the change of each file:
+     git diff {{.from}} origin/main -- <file>
+   No proof sees this difference. Decide if a new database can keep the result of the older text, as each deployed database does:
+     - It can, if the two texts give the same schema and the same rows, or if a later migration makes the difference good. Then the file needs no work.
+     - If it cannot, undo this cut. Make a new cut after a deploy that holds the changed file.
+{{- else}}
+   Now, main has no change to a statement that the new baseline covers.
+{{- end}}
+{{- if .comments}}
+   Main changed only comments in {{.comments}} other files that the new baseline covers. They need no work.
+{{- end}}
+
+3. Add a changelog entry. Write the file packages/envoy/.changes/unreleased/<issue>-Changed-<UTC time as 20060102-150405>.yaml:
+     kind: Changed
+     body: 'A new, empty Dispatch database starts from a newer baseline, so its first migration takes less time. A database that already holds Dispatch only records the baseline.'
+     time: <UTC time as 2006-01-02T15:04:05Z>
+     custom:
+         Issue: <issue>
+   Then commit it.
+
+4. Run these tests on the merge. CI does not run all of them before a merge:
+     bazel test \
+       //packages/envoy:edited_migrations \
+       //packages/envoy/internal/dispatch/store:store_test \
+       //packages/envoy/internal/dispatch/store/cmd/baseline:baseline_prove_test \
+       //packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test \
+       //packages/envoy/cmd/dispatch:dispatch_basebuild_test \
+       //packages/envoy/cmd/dispatch:dispatch_previous_schema_test \
+       //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test \
+       //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test
+   A test of store_test that reads the whole set of migrations must leave out the baselines. A baseline is a migration whose Baseline is not nil.
+   In a Legion pod, push the merge and give each of these labels to the build service:
+     "$LEGION_REMOTE_TEST" --ref "$(git rev-parse HEAD)" --bazel <label> --bazel <label>
+
+5. Open the pull request. Write in its body:
+   - each database that you named, how you found it, and when you read it
+   - the source commit: {{.from}}
+   - the calibration: {{.job}}
+
+To undo this cut:
+{{.undo}}
+`)
+
+func lastSteps(baseline pgmigrate.Migration, record calibration.Record, statements []string, comments int) string {
+	values := figuresOf(record)
+	values["statements"], values["comments"], values["from"], values["undo"] = statements, comments, baseline.Baseline.From, undoOf(baseline.Name)
+	return printed(lastText, values)
+}

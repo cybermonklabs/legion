@@ -1,0 +1,425 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+)
+
+const (
+	nextOlder = "20261201000000_baseline.up.sql"
+	nextA     = "0001_a.up.sql"
+	nextB     = "0002_b.up.sql"
+	nextC     = "20261202000000_c.up.sql"
+	nextLate  = "20261130000000_late.up.sql"
+	nextName  = "20261210000000_baseline.up.sql"
+
+	nextRunner = "example-runner"
+)
+
+const nextWorkflow = "jobs:\n  calibrate:\n    strategy:\n      matrix:\n        runner: [" + nextRunner + "]\n        run: [1, 2, 3]\n"
+
+type cutCheckout struct {
+	*scratchRepo
+	server    string
+	set       crafted
+	ranInFull string
+	recorded  string
+}
+
+func (r *scratchRepo) hold(name, text string) {
+	r.t.Helper()
+	file := filepath.Join(r.dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func newCutCheckout(t *testing.T, more crafted) *cutCheckout {
+	t.Helper()
+	server := testServer(t)
+	repo := newScratchRepo(t)
+	repo.hold(pinsPath, "{}\n")
+	repo.hold(calibration.Path, string(recordOf(nextOlder, 1, 1_000_000).Text()))
+	repo.hold(workflowPath, nextWorkflow)
+	first := crafted{
+		nextA: "create table next_a (id integer primary key, made_at timestamptz not null default now());\ninsert into next_a (id) values (2), (1);\n",
+		nextB: "create table next_b (id integer primary key);\n",
+	}
+	source := repo.commit(first)
+	repo.git("tag", "legion-envoy-v1.0.0")
+	repo.setMain(source)
+	older, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: source, release: source, cut: 2, version: 20261201000000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := first.with(crafted{nextOlder: older, nextC: "create index next_a_made_at on next_a (made_at);\n"}).with(more)
+	ranInFull := repo.commit(ran)
+	tip := ran.with(crafted{nextLate: "create table next_late (id integer primary key);\n"})
+	repo.setMain(repo.commit(tip))
+	repo.git("tag", "legion-envoy-v1.1.0")
+	return &cutCheckout{scratchRepo: repo, server: server, set: tip, ranInFull: ranInFull, recorded: copyOfVersions(t, migrated(t, server, ran))}
+}
+
+func copyOfVersions(t *testing.T, database testdb.Scratch) string {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := testdb.Connect(ctx, urlFlag, database.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var copied bytes.Buffer
+	if _, err := conn.PgConn().CopyTo(ctx, &copied, recordedQuery); err != nil {
+		t.Fatal(err)
+	}
+	return writeRecorded(t, copied.String())
+}
+
+func writeRecorded(t *testing.T, text string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "recorded.tsv")
+	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func (c *cutCheckout) run(args ...string) (int, string, string) {
+	c.t.Helper()
+	return c.runOn("template0", args...)
+}
+
+func (c *cutCheckout) runOn(template string, args ...string) (int, string, string) {
+	c.t.Helper()
+	var stdout, stderr bytes.Buffer
+	next := &nextCut{stdout: &stdout, stderr: &stderr, template: template, now: func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }}
+	code := next.run(append([]string{"--repo", c.dir}, args...))
+	c.t.Logf("baseline cut %q exited %d\nstdout:\n%sstderr:\n%s", args, code, stdout.String(), stderr.String())
+	return code, stdout.String(), stderr.String()
+}
+
+func (c *cutCheckout) changes() []string {
+	c.t.Helper()
+	if status := c.git("status", "--porcelain", "--untracked-files=all"); status != "" {
+		return strings.Split(status, "\n")
+	}
+	return nil
+}
+
+func (c *cutCheckout) requireUnchanged() {
+	c.t.Helper()
+	if changes := c.changes(); len(changes) > 0 {
+		c.t.Errorf("the run changed the checkout: %q", changes)
+	}
+}
+
+func recordOf(baseline string, job int, setBlocks int64) calibration.Record {
+	return calibration.Record{
+		Baseline: baseline,
+		Commit:   strings.Repeat("c", 40),
+		Job:      fmt.Sprintf("https://example.com/job/%d", job),
+		Runner:   nextRunner,
+		Race:     true,
+		Set:      calibration.Migration{Files: 2, Time: 4 * time.Second, Blocks: setBlocks},
+		Replay:   calibration.Migration{Files: 9, Time: 12 * time.Second, Blocks: 900_000},
+		Newest:   calibration.Migration{Files: 3, Time: 6 * time.Second, Blocks: 300_000},
+	}
+}
+
+func recordsIn(t *testing.T, records ...calibration.Record) string {
+	t.Helper()
+	dir := t.TempDir()
+	for i, record := range records {
+		run := filepath.Join(dir, fmt.Sprintf("cold-migration-calibration-%d", i+1))
+		if err := os.Mkdir(run, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(run, "calibration.json"), record.Text(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func requireWords(t *testing.T, text string, words ...string) {
+	t.Helper()
+	for _, w := range words {
+		if !strings.Contains(text, w) {
+			t.Errorf("the output does not hold %q", w)
+		}
+	}
+}
+
+func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
+	t.Parallel()
+	c := newCutCheckout(t, nil)
+	first := c.git("rev-list", "--max-parents=0", "HEAD")
+
+	code, stdout, _ := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+	if code != exitDone {
+		t.Fatalf("the cut exited %d; want %d", code, exitDone)
+	}
+	before, _, _ := strings.Cut(stdout, "cut: read the set of ")
+	requireWords(t, before, "adds 1 files to the 2 ", "1 files of main stay outside", first+", legion-envoy-v1.0.0")
+	want := []string{"M " + pinsPath, "?? " + migrationsPath + "/" + nextName}
+	if changes := c.changes(); !slices.Equal(changes, want) {
+		t.Errorf("the cut changed %q; want %q", changes, want)
+	}
+	text, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(migrationsPath), nextName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := migration(t, c.set.with(crafted{nextName: string(text)}).load(t), nextName).Baseline
+	var covers []string
+	for _, covered := range baseline.Covers {
+		covers = append(covers, covered.Identity.Name)
+	}
+	if baseline.From != c.ranInFull || baseline.Release != first || !slices.Equal(covers, []string{nextA, nextB, nextC}) {
+		t.Errorf("the baseline is from %s, release %s, over %q; want %s, its newest release %s, and every file but the late one", baseline.From, baseline.Release, covers, c.ranInFull, first)
+	}
+	digest := func(commit string) string {
+		archive := exec.Command("git", "-c", "tar.umask=0002", "archive", "--format=tar", commit, "--", "packages/envoy")
+		archive.Dir = c.dir
+		out, err := archive.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(out)
+		return hex.EncodeToString(sum[:])
+	}
+	written, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(pinsPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pins historyPins
+	if err := json.Unmarshal(written, &pins); err != nil {
+		t.Fatal(err)
+	}
+	oldest, source := historyPin{Commit: first, SHA256: digest(first)}, historyPin{Commit: c.ranInFull, SHA256: digest(c.ranInFull)}
+	if pins.Main != c.ranInFull || pins.Depth != 2 || pins.Release != oldest || !slices.Equal(pins.Sources, []historyPin{oldest, source}) {
+		t.Errorf("the pins are %+v", pins)
+	}
+
+	c.git("add", "-A")
+	c.git("commit", "-q", "-m", "the cut")
+	code, stdout, _ = c.run()
+	if code != exitDone {
+		t.Errorf("the run after the cut exited %d; want %d", code, exitDone)
+	}
+	requireWords(t, stdout, nextName, "-cold-migration-calibration", "--calibration")
+	c.requireUnchanged()
+
+	raceless, faster := recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000)
+	raceless.Race, faster.Runner = false, "faster-runner"
+	for _, row := range []struct {
+		name    string
+		records []calibration.Record
+		says    []string
+	}{
+		{"records of the older baseline", []calibration.Record{recordOf(nextOlder, 1, 500_000), recordOf(nextOlder, 2, 500_000), recordOf(nextOlder, 3, 500_000)}, []string{nextOlder, nextName}},
+		{"two records", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000)}, []string{"2 records"}},
+		{"one job three times", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000)}, []string{"1 jobs"}},
+		{"a binary without the race detector", []calibration.Record{raceless, recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)}, []string{"race detector"}},
+		{"another runner class", []calibration.Record{faster, recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)}, []string{"faster-runner", nextRunner}},
+	} {
+		code, _, stderr := c.run("--calibration", recordsIn(t, row.records...))
+		if code != exitNoAnswer {
+			t.Errorf("%s: the run exited %d; want %d", row.name, code, exitNoAnswer)
+		}
+		requireWords(t, stderr, row.says...)
+		c.requireUnchanged()
+	}
+
+	lowest := recordOf(nextName, 2, 400_000)
+	code, stdout, _ = c.run("--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), lowest, recordOf(nextName, 3, 450_000)))
+	if code != exitDone {
+		t.Errorf("the run with three records exited %d; want %d", code, exitDone)
+	}
+	recorded, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(calibration.Path)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(recorded, lowest.Text()) {
+		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest 20 s figure\n%s", recorded, lowest.Text())
+	}
+	requireWords(t, stdout, "400000 blocks", "main has no change to a statement")
+	c.git("add", "-A")
+	c.git("commit", "-q", "-m", "the calibration")
+
+	c.git("checkout", "-q", "-b", "moved", "origin/main")
+	replaces := func(name string) string {
+		return "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(c.set[name])) + "\n"
+	}
+	edited := c.set.with(crafted{
+		nextA: replaces(nextA) + strings.Replace(c.set[nextA], "create table next_a (", "create table next_a ( -- a comment\n  ", 1),
+		nextB: replaces(nextB) + "create table next_b (id bigint primary key);\n",
+	})
+	moved := c.commit(edited)
+	c.git("checkout", "-q", "main")
+	c.setMain(moved)
+	code, stdout, _ = c.run()
+	if code != exitDone {
+		t.Errorf("the last run exited %d; want %d", code, exitDone)
+	}
+	requireWords(t, stdout, migrationsPath+"/"+nextB, "only comments in 1 other files", "bazel test")
+	if strings.Contains(stdout, nextA) || strings.Contains(stdout, nextC) {
+		t.Error("the last run names a covered file of which main changed no statement")
+	}
+	c.requireUnchanged()
+}
+
+func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
+	t.Parallel()
+	c := newCutCheckout(t, nil)
+	fresh := "if exists (select from schema_migrations where name = '" + nextName + "') then"
+	for _, row := range []struct {
+		name, late string
+		code       int
+		says       []string
+	}{
+		{"a file that gives an empty database another table", "do $$ begin " + fresh + " create table only_when_fresh (id integer); end if; end $$;\n", exitFinding, []string{"schema: FAILED", "only_when_fresh"}},
+		{"a file that fails on an upgraded database", "do $$ begin " + fresh + " return; end if; raise exception 'only an empty database takes this'; end $$;\n", exitFinding, []string{"the upgrade", "migration: FAILED", "only an empty database takes this", "20261130000001_late.up.sql"}},
+	} {
+		c.setMain(c.commit(c.set.with(crafted{"20261130000001_late.up.sql": row.late})))
+		code, stdout, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+		if code != row.code {
+			t.Errorf("%s: the cut exited %d; want %d", row.name, code, row.code)
+		}
+		requireWords(t, stdout+stderr, append(row.says, "o file of the checkout changed")...)
+		c.requireUnchanged()
+	}
+}
+
+func TestACalibrationAloneTakesTheRecordsOfTheNewestBaseline(t *testing.T) {
+	t.Parallel()
+	repo := newScratchRepo(t)
+	c := &cutCheckout{scratchRepo: repo}
+	source := repo.commit(crafted{nextA: "select 1;\n"})
+	identity := nextA + " sha256:" + pgmigrate.Checksum([]byte("select 1;\n"))
+	c.set = crafted{nextA: "select 1;\n", nextOlder: "-- pgmigrate:baseline\n-- pgmigrate:from " + source + "\n-- pgmigrate:release " + source + "\n-- pgmigrate:covers " + identity + " applied sha256:" + pgmigrate.Checksum([]byte("select 1;\n")) + "\n\nselect 1;\n"}
+	repo.hold(calibration.Path, string(recordOf(nextOlder, 1, 1_000_000).Text()))
+	repo.hold(workflowPath, nextWorkflow)
+	c.setMain(c.commit(c.set))
+
+	code, stdout, _ := c.run("--calibrate")
+	if code != exitDone {
+		t.Errorf("without records, the run exited %d; want %d", code, exitDone)
+	}
+	requireWords(t, stdout, nextOlder, "gh run download", "--calibration")
+	if strings.Contains(stdout, "undo") {
+		t.Error("the steps say how to undo a cut that nobody made")
+	}
+	c.requireUnchanged()
+
+	lowest := recordOf(nextOlder, 3, 500_000)
+	code, stdout, _ = c.run("--calibration", recordsIn(t, recordOf(nextOlder, 2, 600_000), lowest, recordOf(nextOlder, 4, 600_000)))
+	if code != exitDone {
+		t.Errorf("with three records, the run exited %d; want %d", code, exitDone)
+	}
+	if recorded, err := os.ReadFile(filepath.Join(repo.dir, filepath.FromSlash(calibration.Path))); err != nil || !bytes.Equal(recorded, lowest.Text()) {
+		t.Errorf("the calibration in force is %q, %v; want the record with the lowest 20 s figure", recorded, err)
+	}
+	requireWords(t, stdout, "500000 blocks", calibration.Path)
+	if want := []string{"M " + calibration.Path}; !slices.Equal(c.changes(), want) {
+		t.Errorf("the run changed %q; want %q", c.changes(), want)
+	}
+}
+
+func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
+	t.Parallel()
+	c := newCutCheckout(t, crafted{"20261202000001_owner.up.sql": "alter default privileges revoke all on tables from public;\n"})
+	rows, err := os.ReadFile(c.recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(rows), "\n")
+	withC := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return strings.Contains(line, nextC) || strings.Contains(line, "_owner") })
+	other := testDatabase(t, c.server).Name + "_c"
+	execOn(t, c.server, "create database "+other+" template template0 locale 'C'")
+	t.Cleanup(func() { execOn(t, c.server, "drop database "+other) })
+	server, production := []string{"--database-url", c.server}, []string{"--recorded", "production=" + c.recorded}
+
+	for _, row := range []struct {
+		name     string
+		template string
+		args     []string
+		code     int
+		says     []string
+	}{
+		{"no input", "", nil, exitNoAnswer, []string{"1. --database-url", "2. --recorded", recordedQuery, "dev-postgres.sh"}},
+		{"no server", "", production, exitNoAnswer, []string{"1. --database-url"}},
+		{"no database", "", server, exitNoAnswer, []string{"1. --recorded", recordedQuery}},
+		{"a server that does not answer", "", append([]string{"--database-url", "postgres://user:canary-word@127.0.0.1:1/none"}, production...), exitNoAnswer, []string{"1. --database-url", "127.0.0.1"}},
+		{"another collation", other, append(slices.Clone(server), production...), exitNoAnswer, []string{"1. --database-url", "collation C", "en_US.utf8"}},
+		{"a file with a line of another form", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, "1\t0001_a.up.sql\n")), exitNoAnswer, []string{"the file of production", "2 fields"}},
+		{"an empty file", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, "")), exitNoAnswer, []string{"the file of production", "no row"}},
+		{"a file with no name", "", append(slices.Clone(server), "--recorded", c.recorded), exitNoAnswer, []string{"--recorded number 1", "<name>=<file>"}},
+		{"a database that lacks a covered file", "", append(append(slices.Clone(server), production...), "--recorded", "staging="+writeRecorded(t, strings.Join(slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return strings.Contains(line, nextB) }), ""))), exitFinding, []string{"staging", nextB, nextOlder, "deploy"}},
+		{"nothing newer than the newest baseline", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, strings.Join(withC, ""))), exitFinding, []string{"no more files", nextOlder, "deploy"}},
+		{"a statement that no cut takes", "", append(slices.Clone(server), production...), exitNoAnswer, []string{"20261202000001_owner.up.sql", "carried", "guards", "varying.go"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			run := *c
+			repo := *c.scratchRepo
+			repo.t, run.scratchRepo = t, &repo
+			template := row.template
+			if template == "" {
+				template = "template0"
+			}
+			code, stdout, stderr := run.runOn(template, row.args...)
+			if code != row.code {
+				t.Errorf("the run exited %d; want %d", code, row.code)
+			}
+			requireWords(t, stdout+stderr, row.says...)
+			if strings.Contains(stdout+stderr, "canary-word") {
+				t.Error("the run printed the password of the URL")
+			}
+			run.requireUnchanged()
+		})
+	}
+
+	t.Run("no release in the history of main", func(t *testing.T) {
+		c.git("tag", "--delete", "legion-envoy-v1.0.0", "legion-envoy-v1.1.0")
+		code, _, stderr := c.run(append(slices.Clone(server), production...)...)
+		if code != exitNoAnswer {
+			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+		}
+		requireWords(t, stderr, "1. The history of main holds no release", "git fetch --tags")
+		c.requireUnchanged()
+	})
+	t.Run("a checkout behind main", func(t *testing.T) {
+		c.setMain(c.sideCommit("HEAD", c.set.with(crafted{"20261203000000_more.up.sql": "select 1;\n"})))
+		code, _, stderr := c.run(append(slices.Clone(server), production...)...)
+		if code != exitNoAnswer {
+			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+		}
+		requireWords(t, stderr, "different files is 1", "20261203000000_more.up.sql", "git switch --create")
+		c.requireUnchanged()
+	})
+	t.Run("no main", func(t *testing.T) {
+		c.git("update-ref", "-d", "refs/remotes/origin/main")
+		code, _, stderr := c.run()
+		if code != exitNoAnswer {
+			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+		}
+		requireWords(t, stderr, "git fetch origin main")
+	})
+}

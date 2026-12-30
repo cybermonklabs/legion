@@ -47,9 +47,11 @@ func cutSet(t *testing.T) crafted {
 	})
 }
 
-func cutArgs(server, repo, from, release string, cut, version int, out string) []string {
-	return []string{"cut", "--database-url", server, "--repo", repo, "--from", from, "--release", release,
-		"--cut", strconv.Itoa(cut), "--version", strconv.Itoa(version), "--out", out}
+func cutOf(t *testing.T, server, repo, from, release string, cut, version int) (string, error) {
+	t.Helper()
+	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo, from: from, release: release, cut: cut, version: version, guards: guards})
+	t.Logf("the cut of %s through %d ended with %v", from, cut, err)
+	return text, err
 }
 
 func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
@@ -62,26 +64,19 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	repo.setMain(from)
 	side := repo.sideCommit(from, set)
 	const cut = 10
-	dir := t.TempDir()
-	first, second := filepath.Join(dir, "first.sql"), filepath.Join(dir, "second.sql")
-	for _, out := range []string{first, second} {
-		if code, _, _ := runCommand(t, cutArgs(server, repo.dir, from, release, cut, cutVersion, out)...); code != exitDone {
-			t.Fatalf("cut exited %d; want %d", code, exitDone)
-		}
-	}
-	firstText, err := os.ReadFile(first)
+	firstText, err := cutOf(t, server, repo.dir, from, release, cut, cutVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondText, err := os.ReadFile(second)
+	secondText, err := cutOf(t, server, repo.dir, from, release, cut, cutVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(firstText) != string(secondText) {
-		t.Fatalf("two cuts of one input wrote different bytes:\n%s", schemaDiffOf(string(firstText), string(secondText)))
+	if firstText != secondText {
+		t.Fatalf("two cuts of one input gave different bytes:\n%s", schemaDiffOf(firstText, secondText))
 	}
 	name := strconv.Itoa(cutVersion) + "_baseline.up.sql"
-	loaded, err := pgmigrate.Load(set.with(crafted{name: string(firstText)}).fs(), "migrations")
+	loaded, err := pgmigrate.Load(set.with(crafted{name: firstText}).fs(), "migrations")
 	if err != nil {
 		t.Fatalf("Load refuses the cut's baseline beside its set: %v", err)
 	}
@@ -191,31 +186,24 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 
 	t.Run("refusals", func(t *testing.T) {
 		t.Parallel()
-		out := filepath.Join(t.TempDir(), "refused.sql")
 		for _, row := range []struct {
 			name          string
 			from, release string
 			cut, version  int
 			want          []string
 		}{
-			{"a cut that is no file's version", from, release, 3, cutVersion, []string{"--cut 3", "no ordinary file"}},
-			{"a version not above the set", from, release, cut, 10, []string{"--version 10", "not above"}},
-			{"an invalid timestamp above the set", from, release, cut, 20261340000000, []string{"--version", "14-digit UTC timestamp"}},
-			{"a --from main does not hold", side, release, cut, cutVersion, []string{side, "git fetch origin main"}},
-			{"a --release main does not hold", from, side, cut, cutVersion, []string{side, "git fetch origin main"}},
-			{"a --release that is not an ancestor of --from", release, from, 2, cutVersion, []string{from, "not an ancestor of " + release}},
+			{"a cut that is no file's version", from, release, 3, cutVersion, []string{"the cut 3", "no ordinary file"}},
+			{"a version not above the set", from, release, cut, 10, []string{"the version 10", "not above"}},
+			{"an invalid timestamp above the set", from, release, cut, 20261340000000, []string{"the version", "14-digit UTC timestamp"}},
+			{"a source commit main does not hold", side, release, cut, cutVersion, []string{"the source commit", side, "git fetch origin main"}},
+			{"a release main does not hold", from, side, cut, cutVersion, []string{"the release", side, "git fetch origin main"}},
+			{"a release that is not an ancestor of the source commit", release, from, 2, cutVersion, []string{from, "not an ancestor of " + release}},
 		} {
-			code, _, stderr := runCommand(t, cutArgs(server, repo.dir, row.from, row.release, row.cut, row.version, out)...)
-			if code != exitNoAnswer {
-				t.Errorf("%s: cut exited %d; want %d", row.name, code, exitNoAnswer)
-			}
+			_, err := cutOf(t, server, repo.dir, row.from, row.release, row.cut, row.version)
 			for _, word := range row.want {
-				if !strings.Contains(stderr, word) {
-					t.Errorf("%s: the refusal names no %q", row.name, word)
+				if err == nil || !strings.Contains(err.Error(), word) {
+					t.Errorf("%s: the cut is not refused with %q", row.name, word)
 				}
-			}
-			if _, err := os.Stat(out); !os.IsNotExist(err) {
-				t.Errorf("%s: the cut wrote %s (%v)", row.name, out, err)
 			}
 		}
 	})
@@ -251,18 +239,11 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 			repo := newScratchRepo(t)
 			commit := repo.commit(refusalSet(t).with(crafted{"0002_extra.up.sql": row.statement}))
 			repo.setMain(commit)
-			out := filepath.Join(t.TempDir(), "refused.sql")
-			code, _, stderr := runCommand(t, cutArgs(server, repo.dir, commit, commit, 2, cutVersion, out)...)
-			if code != exitNoAnswer {
-				t.Errorf("cut exited %d; want %d", code, exitNoAnswer)
-			}
+			_, err := cutOf(t, server, repo.dir, commit, commit, 2, cutVersion)
 			for _, word := range row.want {
-				if !strings.Contains(stderr, word) {
-					t.Errorf("the refusal names no %q", word)
+				if err == nil || !strings.Contains(err.Error(), word) {
+					t.Errorf("the cut is not refused with %q", word)
 				}
-			}
-			if _, err := os.Stat(out); !os.IsNotExist(err) {
-				t.Errorf("the cut wrote %s (%v)", out, err)
 			}
 		})
 	}
@@ -423,8 +404,8 @@ func TestTheCutRefusesACutNoFileHoldsBeforeItBuildsTheSourceDriver(t *testing.T)
 	from := repo.commit(cutSet(t))
 	repo.setMain(from)
 	_, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{repo: repo.dir, from: from, release: from, cut: 7, version: cutVersion})
-	if err == nil || !strings.Contains(err.Error(), "--cut 7 is no ordinary file's version") {
-		t.Fatalf("the cut through version 7, which no file holds, answered %v; want the refusal of --cut before any build", err)
+	if err == nil || !strings.Contains(err.Error(), "the cut 7 is no ordinary file's version") {
+		t.Fatalf("the cut through version 7, which no file holds, answered %v; want the refusal of the cut before any build", err)
 	}
 }
 

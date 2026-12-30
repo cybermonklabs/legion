@@ -475,7 +475,9 @@ func loadMigrationsWithTexts(fsys fs.FS, dir string, texts func([]pgmigrate.Migr
 	return set, nil
 }
 
-func loadDirectoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
+// LoadMigrations is the set of the directory fsys, as MigrateVersions applies it: each file whose
+// earlier text this build lists names that text as applied.
+func LoadMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
 	return loadMigrationsWithTexts(fsys, ".", func(set []pgmigrate.Migration) pgmigrate.EarlierTexts {
 		texts := earlierTexts
 		texts.Versions = map[int]string{}
@@ -496,7 +498,7 @@ func loadDirectoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
 func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) ([]int, error) {
 	load := embeddedMigrations
 	if fsys != nil {
-		load = func() ([]pgmigrate.Migration, error) { return loadDirectoryMigrations(fsys) }
+		load = func() ([]pgmigrate.Migration, error) { return LoadMigrations(fsys) }
 	}
 	migrations, err := s.loadSet(load)
 	if err != nil {

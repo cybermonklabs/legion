@@ -82,7 +82,7 @@ func TestDirectoryRecordsListedTextsOnlyForFilesItHolds(t *testing.T) {
 	files := fstest.MapFS{
 		directoryListedFile: {Data: fmt.Appendf(nil, "-- replaces: %[1]s sha256:%[2]s\n-- replaces: %[1]s sha256:%[3]s\nselect 1;\n", directoryListedFile, first, want)},
 	}
-	set, err := loadDirectoryMigrations(files)
+	set, err := LoadMigrations(files)
 	if err != nil {
 		t.Fatalf("load the directory without the other listed versions: %v", err)
 	}

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -29,48 +28,6 @@ type cutInputs struct {
 	guards        []guard
 }
 
-func runCut(args []string, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("baseline cut", flag.ContinueOnError)
-	server := flags.String("database-url", "", "the URL of the Postgres server to replay the files on (required)")
-	repo := flags.String("repo", "", "a checkout of this repository whose main holds both commits (required)")
-	from := flags.String("from", "", "the commit of main whose files the baseline is cut from (required)")
-	release := flags.String("release", "", "the release, an ancestor of --from, whose database the proof of an upgrade migrates first (required)")
-	cut := flags.Int("cut", 0, "the version of the last file the baseline covers (required)")
-	version := flags.Int("version", 0, "the baseline's version, above every version of the set: the UTC second of the cut, date -u +%Y%m%d%H%M%S (required)")
-	out := flags.String("out", "", "the file to write, which must not exist, in place of the checkout's migrations")
-	if !parseFlags(flags, args, stderr) {
-		return exitNoAnswer
-	}
-	switch {
-	case flags.NArg() > 0:
-		// The arguments are not printed: a URL given without its flag would be one of them.
-		_, _ = fmt.Fprintf(stderr, "cut: it takes no argument but its flags, and was given %d\n", flags.NArg())
-		return exitNoAnswer
-	case *server == "" || *repo == "" || *from == "" || *release == "" || *cut <= 0 || *version <= 0:
-		_, _ = fmt.Fprintf(stderr, "cut: %s, --repo, --from, --release, --cut and --version are required\n", urlFlag)
-		return exitNoAnswer
-	}
-	if _, err := testdb.ServerOf(urlFlag, *server); err != nil {
-		_, _ = fmt.Fprintf(stderr, "cut: no baseline: %v\n", err)
-		return exitNoAnswer
-	}
-	text, err := cutBaseline(context.Background(), stdout, cutInputs{server: *server, repo: *repo, from: *from, release: *release, cut: *cut, version: *version, guards: guards})
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "cut: no baseline: %v\n", err)
-		return exitNoAnswer
-	}
-	path := *out
-	if path == "" {
-		path = filepath.Join(*repo, filepath.FromSlash(migrationsPath), baselineName(*version))
-	}
-	if err := writeNewFile(path, text); err != nil {
-		_, _ = fmt.Fprintf(stderr, "cut: %v\n", err)
-		return exitNoAnswer
-	}
-	_, _ = fmt.Fprintf(stdout, "cut: wrote %s, %d bytes\n", path, len(text))
-	return exitDone
-}
-
 func baselineName(version int) string {
 	return strconv.Itoa(version) + "_baseline.up.sql"
 }
@@ -91,18 +48,18 @@ func writeNewFile(path, text string) error {
 }
 
 func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, error) {
-	from, err := commitOfMain(ctx, in.repo, "--from", in.from)
+	from, err := commitOfMain(ctx, in.repo, "the source commit", in.from)
 	if err != nil {
 		return "", err
 	}
-	release, err := commitOfMain(ctx, in.repo, "--release", in.release)
+	release, err := commitOfMain(ctx, in.repo, "the release", in.release)
 	if err != nil {
 		return "", err
 	}
 	if ancestor, err := isAncestor(ctx, in.repo, release, from); err != nil {
 		return "", err
 	} else if !ancestor {
-		return "", fmt.Errorf("--release %s is not an ancestor of %s, the --from commit, so it could hold a file the source commit lacks", release, from)
+		return "", fmt.Errorf("the release %s is not an ancestor of %s, the source commit, so it could hold a file the source commit lacks", release, from)
 	}
 	scratch, err := os.MkdirTemp("", "baseline-cut-*")
 	if err != nil {
@@ -231,28 +188,28 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	return baseline, nil
 }
 
-func commitOfMain(ctx context.Context, repo, flag, commit string) (string, error) {
-	resolved, err := resolveCommit(ctx, repo, flag, commit)
+func commitOfMain(ctx context.Context, repo, what, commit string) (string, error) {
+	resolved, err := resolveCommit(ctx, repo, what, commit)
 	if err != nil {
 		return "", err
 	}
 	if err := onMain(ctx, repo, resolved); err != nil {
-		return "", fmt.Errorf("%s: %w", flag, err)
+		return "", fmt.Errorf("%s: %w", what, err)
 	}
 	return resolved, nil
 }
 
 func replayedFiles(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.Migration, error) {
 	if !slices.ContainsFunc(source, func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Version == cut }) {
-		return nil, fmt.Errorf("--cut %d is no ordinary file's version in the source commit's set", cut)
+		return nil, fmt.Errorf("the cut %d is no ordinary file's version in the source commit's set", cut)
 	}
 	if highest := source[len(source)-1].Version; version <= highest {
-		return nil, fmt.Errorf("--version %d is not above %d, the highest version of the source commit's set", version, highest)
+		return nil, fmt.Errorf("the version %d is not above %d, the highest version of the source commit's set", version, highest)
 	}
 	if timestamp := strconv.Itoa(version); len(timestamp) != 14 {
-		return nil, errors.New("--version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
+		return nil, errors.New("the version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
 	} else if _, err := time.Parse("20060102150405", timestamp); err != nil {
-		return nil, errors.New("--version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
+		return nil, errors.New("the version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
 	}
 	return slices.DeleteFunc(slices.Clone(source), func(m pgmigrate.Migration) bool { return m.Version > cut }), nil
 }

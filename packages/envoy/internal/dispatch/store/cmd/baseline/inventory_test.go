@@ -89,13 +89,11 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 			"inventory crafted: baseline 0004_baseline.up.sql names 2 files\n",
 			"inventory crafted: the next run applies no file\n",
 			"inventory crafted: baseline 0004_baseline.up.sql is recorded already\n",
-			"inventory crafted: every ordinary file qualifies, through version 3\n",
 			"inventory crafted: eligible\n",
 		}, nil},
 		{"a covered version missing", strings.Replace(recorded, lines[1], "", 1), exitFinding, []string{
 			"inventory crafted: MISSING version 2 (0002_b.up.sql), which baseline 0004_baseline.up.sql names\n",
 			"inventory crafted: the next run applies 1 file: 0002_b.up.sql\n",
-			"inventory crafted: the highest eligible cut is version 1; version 2 is the first ordinary file this table lacks or refuses\n",
 			"inventory crafted: NOT ELIGIBLE\n",
 		}, nil},
 		{"a checksum the file does not accept", strings.Replace(recorded, b.Checksum, strings.Repeat("0", 64), 1), exitFinding, []string{
@@ -106,7 +104,6 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 		{"an empty table", "", exitDone, []string{
 			"inventory crafted: 0 rows\n",
 			"inventory crafted: the next run runs baseline 0004_baseline.up.sql, then applies 1 file: 0003_c.up.sql\n",
-			"inventory crafted: no row bounds a cut\n",
 			"inventory crafted: eligible\n",
 		}, nil},
 		{"a tab escape in a field", strings.Replace(recorded, "0002_b.up.sql", `0002\tb.up.sql`, 1), exitNoAnswer, nil, nil},
