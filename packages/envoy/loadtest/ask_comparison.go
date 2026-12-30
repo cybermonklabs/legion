@@ -41,6 +41,7 @@ const (
 	askComparisonLimit     = 15 * time.Second
 	askComparisonSettle    = 30 * time.Second
 	askComparisonQuietWait = 15 * time.Minute
+	askComparisonBusyReads = 6
 )
 
 const askComparisonSynopsis = "(ready | block | report <block.json>...) [flags]"
@@ -50,6 +51,9 @@ that a server would find no vector to make, and writes how many questions and op
 block asks questions of one Dispatch at a steady rate and writes what they cost to a file. At the
 head it compares each question with the answered ones first, as dispatch ask does. To the merge base
 and to the negative control it sends the same creates alone.
+A block begins once at most 6 of the last 30 reads, one a second, and none of the last 5, see a
+statement active: a backlog holds it, and a server's periodic work does not. ready wants 30 reads in
+a row that see none, since it says whether a database may be kept.
 report puts the blocks of each side together, prints them, and judges them.
 Each of the three describes its flags with -h.
 
@@ -314,7 +318,7 @@ func writeAskComparisonFile(path string, value any) error {
 func runAskComparisonReady(ctx context.Context, opts askComparisonOptions, clocks askComparisonClocks, stdout, stderr io.Writer) int {
 	var site askComparisonSite
 	err := onAskComparisonDB(ctx, opts, clocks, stdout, func(run *askComparisonRun) (err error) {
-		site, err = run.ready(ctx, 0, "the check of the database")
+		site, err = run.ready(ctx, 0, 0, "the check of the database")
 		return err
 	})
 	if err == nil {
@@ -338,7 +342,7 @@ func onAskComparisonDB(ctx context.Context, opts askComparisonOptions, clocks as
 	return use(&askComparisonRun{askComparisonOptions: opts, clocks: clocks, api: newAPI(opts.url, opts.token, 256), db: db, out: out})
 }
 
-func (r *askComparisonRun) ready(ctx context.Context, creates int, phase string) (askComparisonSite, error) {
+func (r *askComparisonRun) ready(ctx context.Context, creates, busyReads int, phase string) (askComparisonSite, error) {
 	site, err := r.db.site(ctx)
 	if err != nil {
 		return site, err
@@ -348,7 +352,7 @@ func (r *askComparisonRun) ready(ctx context.Context, creates int, phase string)
 			creates, len(site.open), site.Project)
 	}
 	gate := &quietGate{
-		command: "ask-comparison", read: continuationDB{conn: r.db.conn}.active, now: r.clocks.run.Now, out: r.out, bound: r.quietWait,
+		command: "ask-comparison", read: continuationDB{conn: r.db.conn}.active, now: r.clocks.run.Now, out: r.out, bound: r.quietWait, busyReads: busyReads,
 		sleep: func(ctx context.Context, d time.Duration) bool { return r.clocks.run.Sleep(ctx, d) == nil },
 	}
 	if _, err := gate.wait(ctx, phase); err != nil {
@@ -358,7 +362,7 @@ func (r *askComparisonRun) ready(ctx context.Context, creates int, phase string)
 }
 
 func (r *askComparisonRun) measure(ctx context.Context, block *askComparisonBlock) error {
-	site, err := r.ready(ctx, r.creates, "a block at the "+r.side)
+	site, err := r.ready(ctx, r.creates, askComparisonBusyReads, "a block at the "+r.side)
 	if err != nil {
 		return err
 	}
