@@ -506,17 +506,45 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 	}
 
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
-		var launch runtime.SpawnSpec
-		testwait.Eventually(t, "the daemon to launch the "+string(role)+" of "+child, func() bool {
-			for _, call := range rt.Calls() {
-				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == child && call.Spec.Role == role {
-					launch = call.Spec
-				}
+	var launch runtime.SpawnSpec
+	testwait.Eventually(t, "the daemon to launch the architect of "+child, func() bool {
+		for _, call := range rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == child && call.Spec.Role == claim.RoleArchitect {
+				launch = call.Spec
 			}
-			return launch.Claim != ""
-		})
-		registerLaunch(t, d, launch)
+		}
+		return launch.Claim != ""
+	})
+	registerLaunch(t, d, launch)
+	var ranBlocker, held struct {
+		Plan  *struct{} `json:"plan"`
+		Tasks []struct {
+			Role  string `json:"role"`
+			Ready bool   `json:"ready"`
+		} `json:"tasks"`
+	}
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+blocked+"/workflow", nil, &ranBlocker)
+	if ranBlocker.Plan == nil {
+		t.Fatalf("Dispatch shows no plan of %s, which Legion took into work before a person closed it; want the plan Legion selected", blocked)
+	}
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+child+"/workflow", nil, &held)
+	planners := 0
+	for _, task := range held.Tasks {
+		if task.Role != string(claim.RolePlanner) {
+			continue
+		}
+		planners++
+		if task.Ready {
+			t.Fatalf("Dispatch shows the planner of %s ready, though %s, the issue it waits on, closed its planned work unverified", child, blocked)
+		}
+	}
+	if planners == 0 {
+		t.Fatalf("Dispatch shows no planner task of %s once its architect launched", child)
+	}
+	for _, call := range rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == child && call.Spec.Role == claim.RolePlanner {
+			t.Fatalf("the daemon launched the planner of %s, though %s, the issue it waits on, closed its planned work unverified", child, blocked)
+		}
 	}
 
 	ran := state.Issues[child].Generation
