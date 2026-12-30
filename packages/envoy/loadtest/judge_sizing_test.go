@@ -34,7 +34,8 @@ func sizingRunInput() judgeInput {
 		Measured:   reportWindow{From: winStart, To: winStart.Add(time.Hour)},
 		Layout:     &stepLayout{Layout: layoutSplit},
 		Copy:       &copyFacts{Multiple: 3, MultipleRule: copyRuleSmallestMultiple},
-		Load:       &loadFacts{RateMultiple: 11.7, TenfoldRateMultiple: 11.7, MixHour: mixHourPeak, BusiestHour: 22, WindowSeconds: 3600},
+		Load:       &loadFacts{MixSHA256: "planned", RateMultiple: 11.7, SessionMultiple: 11.7, MixHour: mixHourPeak, BusiestHour: 22, WindowSeconds: 3600},
+		Plan:       &mixPlanFile{Name: "mix-agents.json", SHA256: "planned", Doc: agentsMix(11.7)},
 		Background: reportBackground{Start: &backgroundFile{Multiple: 10}},
 		Sizing: &sizingReadings{Roles: []sizingRoleReading{{Deployment: "dispatch", Roles: []string{"api", "rooms"}, Replicas: 2, CPU: "4",
 			CPUCoresP95: new(7.0), CPUCoresMax: new(10.0), ConnectionsPerPod: new(87)}}},
@@ -63,25 +64,32 @@ func TestEachFamilyMeasureReachesTheSizing(t *testing.T) {
 
 // TestTheSizingIsForProductionOnlyFromR21sRun: a run of R21's gives counts for production and
 // records its copy's multiple, its rate multiple, its window and its background multiple; a run
-// short of each condition (the copy at a multiple the run gave, the rate multiple 10 under R2's,
-// a ten-minute window, the background at multiple 1) gives counts that are not for production,
-// naming the condition it missed.
+// short of each condition (the copy at a multiple the run gave, the rate multiple 10, not the mix file's,
+// or a share of 0.5 of the load, a ten-minute window, the background at multiple 1, or a whole hour that its searches chose)
+// gives counts that are not for production, naming the condition it missed. A step after the judged hour has no peak hour and
+// no raised background work, and says that the two are not part of it.
 func TestTheSizingIsForProductionOnlyFromR21sRun(t *testing.T) {
 	t.Parallel()
 	s := sizingOf(sizingRunInput(), nil)
 	if r := s.Run; r == nil || !r.ForProduction || r.RateMultiple != 11.7 || r.CopyMultiple != 3 || r.BackgroundMultiple == nil || *r.BackgroundMultiple != 10 || r.Window.To.Sub(r.Window.From) != time.Hour {
 		t.Fatalf("R21's run: %+v, want for production with its multiples and window recorded", s.Run)
 	}
-	for condition, short := range map[string]func(*judgeInput){
-		sizingDataTenfold:       func(in *judgeInput) { in.Copy = &copyFacts{Multiple: 3, MultipleRule: copyRuleGivenMultiple} },
-		sizingLoadTenfold:       func(in *judgeInput) { in.Load.RateMultiple = 10 },
-		sizingPeakHour:          func(in *judgeInput) { in.Load.WindowSeconds = 600 },
-		sizingBackgroundTenfold: func(in *judgeInput) { in.Background.Start = &backgroundFile{Multiple: 1} },
+	for _, c := range []struct {
+		condition string
+		short     func(*judgeInput)
+	}{
+		{sizingDataTenfold, func(in *judgeInput) { in.Copy = &copyFacts{Multiple: 3, MultipleRule: copyRuleGivenMultiple} }},
+		{sizingLoadTenfold, func(in *judgeInput) { in.Load.RateMultiple = 10 }},
+		{sizingLoadTenfold, func(in *judgeInput) { in.Load.Share = 0.5 }},
+		{sizingPeakHour, func(in *judgeInput) { in.Load.WindowSeconds = 600 }},
+		{sizingBackgroundTenfold, func(in *judgeInput) { in.Background.Start = &backgroundFile{Multiple: 1} }},
+		{sizingPeakHour, func(in *judgeInput) { chooseStepsHour(in.Plan.Doc.Agents, mixChosenBySearches) }},
 	} {
+		condition := c.condition
 		in := sizingRunInput()
 		load := *in.Load
 		in.Load = &load
-		short(&in)
+		c.short(&in)
 		r := sizingOf(in, nil).Run
 		i := slices.IndexFunc(r.Conditions, func(c sizingCondition) bool { return c.Condition == condition })
 		if r.ForProduction || i < 0 || r.Conditions[i].Met {
@@ -91,6 +99,17 @@ func TestTheSizingIsForProductionOnlyFromR21sRun(t *testing.T) {
 		renderSizingMarkdown(&b, sizingOf(in, nil))
 		if !strings.Contains(b.String(), "not for production") || !strings.Contains(b.String(), "| "+condition+" | no |") {
 			t.Errorf("a run short of %s: the Sizing section does not say so:\n%s", condition, b.String())
+		}
+	}
+
+	in := sizingRunInput()
+	chooseStepsHour(in.Plan.Doc.Agents, mixChosenByWrites)
+	in.Load.WindowSeconds, in.Background.Start = 1200, &backgroundFile{Multiple: 1}
+	var b strings.Builder
+	renderSizingMarkdown(&b, sizingOf(in, nil))
+	for _, condition := range []string{sizingPeakHour, sizingBackgroundTenfold} {
+		if want := "| " + condition + " | no | not part of this step: "; !strings.Contains(b.String(), want) {
+			t.Errorf("the Sizing section of a step after the judged hour does not hold %q:\n%s", want, b.String())
 		}
 	}
 }
