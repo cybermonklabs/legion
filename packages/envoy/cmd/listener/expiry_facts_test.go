@@ -137,7 +137,7 @@ func TestALossOfPrivateMailIsToldOnlyToASessionThatMayReadItNow(t *testing.T) {
 	lose := func(t *testing.T, send func(access *privateRig, body string) *httptest.ResponseRecorder) (*privateRig, *edgeClock, *expiryRig, uint64) {
 		t.Helper()
 		clock := &edgeClock{}
-		access := newPrivateRigWith(t, privateRigOptions{now: clock.now, clock: newAheadClock()})
+		access := newPrivateRigWith(t, privateRigOptions{now: clock.now, url: expiryURL(t), clock: newAheadClock()})
 		access.relays.setOwned(false)
 		rig := expiryRigOn(t, access.relayRig)
 		rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
