@@ -13,23 +13,24 @@ import (
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
-func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg bus.SessionMessage) (bus.SessionMessage, bool, error) {
+func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg bus.SessionMessage) (bus.SessionMessage, frameVerdict, error) {
+	absent := frameDrops("ci_copy_absent")
 	canonical := m.cfg.repositoryRenames.CanonicalTopic(msg.Subject)
 	subject := contracts.GitHubCICopyReferenceStreamSubject(canonical)
 	if subject == "" {
-		return msg, true, nil
+		return msg, framePasses(), nil
 	}
 	var envelope contracts.Envelope
 	if roleframe.DecodeEnvelope(msg.Data, &envelope) != nil || envelope.Source != "envoy" {
-		return msg, true, nil
+		return msg, framePasses(), nil
 	}
 	if envelope.Topic != msg.Subject {
-		return msg, false, nil
+		return msg, absent, nil
 	}
 	envelope.Topic = canonical
 	reference, ok := contracts.DecodeGitHubCICopyReference(canonical, envelope)
 	if !ok {
-		return msg, false, nil
+		return msg, absent, nil
 	}
 	call, cancel := context.WithTimeout(ctx, relayRestartCallBudget())
 	defer cancel()
@@ -37,35 +38,38 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 		return m.cfg.client.JS().GetMsg(cievidence.CopiesStream, reference.RawSequence, nats.Context(call))
 	})
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return msg, false, nil
+		return msg, absent, nil
 	}
 	if errors.Is(err, nats.ErrStreamNotFound) {
-		return msg, false, bus.MissingStore(cievidence.CopiesStream, m.cfg.client.StreamsOperatorMade(), false, err)
+		return msg, absent, bus.MissingStore(cievidence.CopiesStream, m.cfg.client.StreamsOperatorMade(), false, err)
 	}
 	if err != nil {
-		return msg, false, err
+		return msg, absent, err
 	}
 	// A sequence can be reused after the copy stream is recreated.
 	if raw.Subject != subject || raw.Sequence != reference.RawSequence || raw.Time.After(msg.StoredAt) ||
 		roleframe.DecodeEnvelope(raw.Data, &envelope) != nil || envelope.Source != "github" || envelope.Topic != subject ||
 		envelope.SourceEventID != reference.DeliveryGUID || envelope.DedupeKey != contracts.GithubCICopyDedupeKey(reference.DeliveryGUID) {
-		return msg, false, nil
+		return msg, absent, nil
+	}
+	if judged := judgeSource(m.cfg, canonical, canonical, raw.Data); judged.reason != "" {
+		return msg, frameFailsSourceRule(judged), nil
 	}
 	repo, named, err := ciFrameRepository([]byte(envelope.Payload))
 	if err != nil || !named || !strings.EqualFold(repo, reference.Repository.FullName) {
-		return msg, false, nil
+		return msg, absent, nil
 	}
 	envelope.Topic = msg.Subject
 	msg.Data, err = json.Marshal(envelope)
 	if err != nil {
-		return msg, false, err
+		return msg, absent, err
 	}
 	switch m.edgeWithholds(sessionID, msg).action {
 	case framePass:
-		return msg, true, nil
+		return msg, framePasses(), nil
 	case frameDrop:
-		return msg, false, nil
+		return msg, absent, nil
 	default:
-		return msg, false, errors.New("the session's repository permission could not be confirmed for the resolved CI copy")
+		return msg, absent, errors.New("the session's repository permission could not be confirmed for the resolved CI copy")
 	}
 }

@@ -229,11 +229,16 @@ describe("inbound delivery policy", () => {
   );
 
   test("the session a message names is a publisher's name as the shared rows say", () => {
-    const read = sessionNames.vectors.map(({ source_session }) => {
+    const read = sessionNames.vectors.map(({ source_session, names_publisher }) => {
       const raw = JSON.stringify(envelope({ source_session }));
-      const names_publisher =
-        renderInbound(raw, reader).envelope?.source_session !== source_session;
-      return { source_session, names_publisher };
+      const parsed = renderInbound(raw, reader).envelope;
+      expect(parsed).toBeDefined();
+      if (names_publisher) {
+        expect(parsed?.source_session).toBeUndefined();
+      } else {
+        expect(parsed?.source_session).toBe(source_session);
+      }
+      return { source_session, names_publisher: parsed?.source_session === undefined };
     });
     expect(read).toEqual([...sessionNames.vectors]);
   });

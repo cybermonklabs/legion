@@ -169,9 +169,6 @@ func workflowRoleToken(token string) bool {
 
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
 	target.envelope = *item
-	if h != nil && requestForged(h.client, *item) {
-		target.optedOut = true
-	}
 	handed, err = h.handOffToLegion(ctx, target)
 	if err != nil {
 		record.charge.published(bus.StoredAck{}, err)

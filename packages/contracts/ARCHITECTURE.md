@@ -29,6 +29,9 @@ The side that defines a shape holds its source; the other side is generated from
   A non-JSON payload or one with no exact `delivery` field requests no mode.
   A present delivery request must have an unambiguous, known string `mode`; additive fields are allowed.
 
+- The listener's `sourceSessionNamesPublisher` in `cmd/listener/source_rule.go` and TypeScript's `PUBLISHER_NAME` in `envoy-client/src/delivery.ts` read `fixtures/envoy-native/source-session.json`.
+  They trim and fold a sender's session name the same way before deciding whether it names a publisher.
+
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.

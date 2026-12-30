@@ -413,7 +413,6 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 
 func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload(t *testing.T) {
 	t.Parallel()
-	session := "s1"
 	frame := []byte(`{"event":{"id":7,"issue_key":"PRIV-1","project":"PRIV","type":"message.created","payload":{"id":"m1","body":"` +
 		strings.Repeat("a", 2*model.StandInFieldBytes) + `"}},"delivery":{"attempt":1,"mode":"steer"}}`)
 	for _, tc := range []struct {
@@ -421,11 +420,6 @@ func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload
 		send       func(*server) sendOutcome
 		wantKey    string
 	}{
-		{name: "a post for a session", path: "/v1/messages/send", wantKey: "m1:steer", send: func(s *server) sendOutcome {
-			d := testDelivery(ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &session}, "session:s1")
-			d.frame = frame
-			return s.sendResolvedDelivery(context.Background(), d)
-		}},
 		{name: "a post for a role that no session holds", path: "/v1/messages/publish", wantKey: "m1:steer", send: func(s *server) sendOutcome {
 			d := testDelivery(keptForPlanner(), "role:planner")
 			d.frame = frame

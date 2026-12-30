@@ -21,8 +21,6 @@ import (
 
 const topicMismatchReason = "topic_mismatch"
 
-const sourceRefusedSend = "send"
-
 const sourceRefusedLine = "listener refused a message before delivery: its source may not publish on its subject, its source_session is a publisher's name, or its topic does not match its subject"
 
 var sourceRuleSources = listenerwire.EnvelopeSources()
@@ -34,10 +32,10 @@ type sourceJudgment struct {
 
 func newSourceRefusedCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter("envoy_source_messages_refused_total",
-		"Copies refused before delivery, forwarding or handover, by reason (forged_source or topic_mismatch), the claimed source, other for one outside the envelope's source list, and path, the reader that refused: relay, durable, lane, drain, takeover or handover, or send for a send that the route answered 404 with nothing stored for a reader. Each reader judges the copy it reads, so one message counts once for each reader of it. Each refusal has an INFO line, and a publisher copy missing its required origin header also has an ERROR line",
+		"Copies refused before delivery, forwarding or handover, by reason (forged_source or topic_mismatch), the claimed source, other for one outside the envelope's source list, and reader path: relay, durable, lane, drain, takeover or handover. Each reader judges the copy it reads, so one message counts once for each reader of it. Each refusal has an INFO line, and a publisher copy missing its required origin header also has an ERROR line",
 		metrics.Label{Name: "reason", Values: []string{native.ForgedSourceReason, topicMismatchReason}},
 		metrics.Label{Name: "source", Values: sourceRuleSources},
-		metrics.Label{Name: "path", Values: []string{originCopyRelay, laneRefusedDurable, originCopyLane, originCopyDrain, originCopyTakeover, originCopyHandover, sourceRefusedSend}})
+		metrics.Label{Name: "path", Values: []string{originCopyRelay, laneRefusedDurable, originCopyLane, originCopyDrain, originCopyTakeover, originCopyHandover}})
 }
 
 func sourceSessionNamesPublisher(session string) bool {
@@ -45,12 +43,8 @@ func sourceSessionNamesPublisher(session string) bool {
 	return slices.ContainsFunc(sourceRuleSources, func(source string) bool { return strings.EqualFold(source, session) })
 }
 
-func sourceForged(source, sourceSession, subject string, sourceProven bool) bool {
-	return !sourceProven && !native.PublisherSourceAllowed(source, subject) || sourceSessionNamesPublisher(sourceSession)
-}
-
-func requestForged(client *bus.Client, item contracts.Envelope) bool {
-	return client.SourceCheckEnabled() && sourceForged(item.Source, item.SourceSession, item.Topic, item.Source == "dispatch")
+func sourceForged(source, sourceSession, subject string) bool {
+	return !native.PublisherSourceAllowed(source, subject) || sourceSessionNamesPublisher(sourceSession)
 }
 
 func sourceTopicChecked(subject string) bool {
@@ -158,7 +152,7 @@ func judgeSource(cfg listenerDeliveryHandlerConfig, subject, origin string, data
 	judged.sender, _ = roleframe.FieldText("source_session", sender)
 	judged.missing = origin == subject && judged.source != "" && judged.source != "agent" && bus.OriginHeaderTrusted(subject)
 	switch {
-	case sourceAmbiguous || sourceForged(judged.source, judged.sender, origin, false):
+	case sourceAmbiguous || sourceForged(judged.source, judged.sender, origin):
 		judged.reason = native.ForgedSourceReason
 	case sourceTopicChecked(subject) && topicAmbiguous:
 		judged.reason = topicMismatchReason

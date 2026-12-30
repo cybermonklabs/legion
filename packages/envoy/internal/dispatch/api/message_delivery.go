@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -609,9 +610,7 @@ func finishPendingMessageDelivery(
 		return fmt.Errorf("encode target delivery frame: %w", err)
 	}
 	if message.IssueKey != nil {
-		if pending.project, _, err = issueProject(ctx, tx, *message.IssueKey); err != nil {
-			return fmt.Errorf("read the project of the message's issue %s: %w", *message.IssueKey, err)
-		}
+		pending.project, _ = contracts.IssueProject(*message.IssueKey)
 	}
 	pending.frame, pending.message = frame, message
 	return tx.Commit(ctx)

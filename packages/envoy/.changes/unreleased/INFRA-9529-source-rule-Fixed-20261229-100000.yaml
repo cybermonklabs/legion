@@ -3,7 +3,8 @@ body: |-
   The listener can check a message's claimed publisher against the subject on which it was first
   published. Set ENVOY_LISTENER_SOURCE_CHECK=true to enable the check; it is off by default.
   Remove the setting or set it to false and restart the listener to turn it back off. Before either
-  change, read when to make it under "The session listener" in infra/docs/clustered-nats-hub.md.
+  change, read the source-check conditions in infra/docs/gcp-dispatch-inputs.md under "NATS routing,
+  replicas and consumers".
   The relay, role lane, durable reader, takeover and handover passes, and kept drain refuse a forged
   source before delivery or copying. On subjects a session may publish, the envelope topic must
   also name the same role claim, session and project, or exact topic as the stored subject.
@@ -15,14 +16,18 @@ body: |-
   An envelope's role mark cannot redirect an ordinary message. Refusals are counted by reason,
   claimed source and the reader that refused, with an INFO line naming the publication, the path,
   the message's source_session and the session or role. Each reader counts its own refusal of one
-  message. A forged send that the send route answers 404, with nothing stored, counts there under
-  the path send, and a forged send wakes no stopped session. A publisher copy
-  missing its required origin header also ends in an ERROR line; a kept copy ends through its
-  sender's dead letter or Dispatch's expiry notice without holding back later messages.
+  message. A route's refusal counts none. A publisher copy missing its required origin header also
+  ends in an ERROR line; a kept copy ends through its sender's dead letter or Dispatch's expiry
+  notice without holding back later messages.
   Publisher copies never lose their origin header to fit the payload limit while the check is on.
-  Both message routes refuse source envoy with 400 naming the source while the check is on, and
-  hand a stopped agent's message to its Legion daemon only where its source may stand on its
-  subject or Dispatch's own principal sent it, and its source_session is no publisher's name.
+  With the check on, both message routes answer 400 naming the field, its value and what to send
+  instead before storing, waking or handing over a request a reader would refuse. This also holds
+  for Dispatch's role messages. Source envoy is refused on every topic. Programs send under source
+  agent or none, and name a session's id in source_session or leave it out.
+  The listener's own letters never fall back to an agent subject with the check on. A missing
+  notice lane leaves kept letters and pending handover notices owed until the stream stores it.
+  An unnameable session gives up its letter without blocking the next role message. An unkept
+  message ends with one ERROR naming its event, sender session and why its letter could not go out.
   The expiry walk records no loss for a message the enabled source or topic rule would refuse.
   With the check on or off, each copy, notice and hand-off that the listener makes of a message now
   takes its source_session from that exact key and its last value, as the hosts read it. Another

@@ -74,6 +74,9 @@ func TestSourceRuleTakesTheSenderOfEachCopyFromItsExactKey(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/on=%t", path, on), func(t *testing.T) {
 				t.Parallel()
 				rig := sourceRuleRig(t, on)
+				if on {
+					addStreamSubject(t, rig.harness.client.JS(), "notifications.envoy.notice.>")
+				}
 				const holder, previous, role = "ses_source_exact_holder", "ses_source_exact_previous", "PP.source-exact"
 				cfg := rig.harness.config
 				cfg.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
@@ -138,7 +141,7 @@ func (r oneStoredMessage) NextStoredMessage(context.Context, string, uint64) (bu
 	return r.stored, nil
 }
 
-func (r oneStoredMessage) StoredCopyAt(context.Context, uint64) (bus.StoredMessage, error) {
+func (r oneStoredMessage) StoredCopyAt(context.Context, uint64, ...string) (bus.StoredMessage, error) {
 	return r.stored, nil
 }
 

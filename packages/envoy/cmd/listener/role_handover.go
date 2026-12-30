@@ -39,6 +39,8 @@ func newHandoversPending(met *metrics.Registry) *metrics.Counter {
 
 const handoverPendingLine = "listener held a handover: the replaced session has no known-session record"
 
+const handoverNoticeRefusedLine = "listener could not send the pending handover notice"
+
 const (
 	handoverMailFound      = "found mail"
 	handoverMailUnfinished = "did not finish"
@@ -82,6 +84,16 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil
 	}
+	path, err := chooseSessionNoticePath(ctx, cfg, successor)
+	if err != nil {
+		return err
+	}
+	if path.refusal != nil {
+		cfg.logger.Error(handoverNoticeRefusedLine,
+			slog.String("role", role), slog.String("previous_session_id", previous),
+			slog.String("session_id", successor), slog.String("error", path.refusal.Error()))
+		return nil
+	}
 	identity, err := cfg.client.HandoverNoticeIdentity(ctx, role, previous, successor, newNoticeIdentity())
 	if err != nil {
 		return err
@@ -91,7 +103,7 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		return err
 	}
 	notice.SourceEventID = notice.EventID
-	if err := publishSessionNotice(ctx, cfg, successor, notice, msgID); err != nil {
+	if err := path.publish(ctx, cfg, notice, msgID); err != nil {
 		return fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, previous, err)
 	}
 	return nil

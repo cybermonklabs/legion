@@ -2167,14 +2167,14 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
-	msg, found, err := m.resolveCICopy(callCtx, run.sessionID, msg)
+	msg, resolved, err := m.resolveCICopy(callCtx, run.sessionID, msg)
 	if err != nil {
 		m.logger.Warn("session relay could not resolve a CI copy reference; it pauses and sends the frame again",
 			slog.String("session_id", run.sessionID), slog.String("subject", msg.Subject),
 			slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", err.Error()))
 		return relayPaused, relayCancelUnknown
 	}
-	if !found {
+	if resolved.action != framePass {
 		return rewind(relayRewindMismatch)
 	}
 	if ctx.Err() != nil {
@@ -2372,7 +2372,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict))
 			continue
 		}
-		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
+		msg, resolved, err := m.resolveCICopy(ctx, sessionID, msg)
 		if err != nil {
 			named, nakErr := m.giveBackUnresolvedCopy(run, msg, err)
 			if named {
@@ -2382,8 +2382,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			continue
 		}
-		if !found {
-			m.acknowledgeWithheld(sessionID, streamID, msg, frameDrops("ci_copy_absent"))
+		if resolved.action != framePass {
+			acked := m.acknowledgeWithheld(sessionID, streamID, msg, resolved)
+			if resolved.source != nil {
+				m.refuse(run, streamID, msg, resolved.reason, acked)
+			}
 			continue
 		}
 		if owed == "" {

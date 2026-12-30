@@ -390,6 +390,8 @@ func (f Frame) Envelope() contracts.Envelope {
 
 // DecodeEnvelope decodes data into item as encoding/json does, but reads source_session under its exact
 // key alone: the last of a repeated key, and empty where that is null or absent.
+// OtherSpelling catches every other spelling of that key and must stand first, so encoding/json's
+// case-insensitive match cannot put one in Sender.
 func DecodeEnvelope(data []byte, item *contracts.Envelope) error {
 	exact := exactSender{Envelope: item}
 	err := json.Unmarshal(data, &exact)

@@ -946,3 +946,44 @@ func TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing(t *testing.
 		t.Errorf("the message's delivery intents = %+v (%v), want its one intent failed with the listener's answer", settled, err)
 	}
 }
+
+func TestAQueueStandInPastTheIntentBoundIsNotPublished(t *testing.T) {
+	t.Parallel()
+	fake := newFixedStartFake()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"no live session ghost","state":"gone"}`))
+	}))
+	testcleanup.Add(t, listener.Close)
+	var calls atomic.Int64
+	var bound time.Time
+	publisher := agentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
+		calls.Add(1)
+		fake.Set(bound.Add(time.Second))
+		return false, bus.ErrTooLarge
+	})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: fake, takeoverWindow: time.Nanosecond, agentPublisher: publisher,
+	})
+	message := requireCreatedMessage(t, postAgentMessage(t, handler, "ghost", map[string]any{"body": "Queue me", "delivery": "steer"}, "alice"))
+	intents, err := readDeliveryIntents(t.Context(), database.Pool, `post_id = $1::uuid and state = 'pending'`, message.ID)
+	if err != nil || len(intents) != 1 {
+		t.Fatalf("pending intents = %+v (%v)", intents, err)
+	}
+	bound = intents[0].CreatedAt.Add(model.IntentMaxRetryAge)
+	fake.Set(bound.Add(-time.Second))
+	if _, err := served.background().RelayIntent(t.Context(), intents[0], nil, model.Fence{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("the queue made %d publishes, want only the original before the bound", got)
+	}
+	attempts := messageAttempts(t, database, message.ID)
+	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || !strings.Contains(deref(attempts[0].Error), bus.ErrTooLarge.Error()) {
+		t.Errorf("attempts = %+v, want one failed attempt naming its size refusal", attempts)
+	}
+	settled, err := readDeliveryIntents(t.Context(), database.Pool, `post_id = $1::uuid`, message.ID)
+	if err != nil || len(settled) != 1 || settled[0].State != model.IntentFailed {
+		t.Errorf("settled intents = %+v (%v), want one failed intent", settled, err)
+	}
+}

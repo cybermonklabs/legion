@@ -71,7 +71,7 @@ func sourceRuleMarker(t *testing.T, rig *relayRig, standIn *sessionStandIn, sid 
 func requireSourceRuleCount(t *testing.T, harness listenerDeliveryHarness, reason, source string, want int64) {
 	t.Helper()
 	got := int64(0)
-	for _, path := range []string{"relay", "durable", "lane", "drain", "takeover", "handover", "send"} {
+	for _, path := range []string{"relay", "durable", "lane", "drain", "takeover", "handover"} {
 		got += sourceRuleCountOn(t, harness, reason, source, path)
 	}
 	if got != want {

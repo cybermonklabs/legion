@@ -721,7 +721,28 @@ name before it registers a resource, and `clusterOnly` refuses both inputs by na
 It enables the publisher-source and stored-topic checks and rolls the listener when changed.
 The component refuses this input on a one-machine deployment.
 Set it to `false` or remove it to turn both checks off; the update rolls the listener.
-[The session listener](clustered-nats-hub.md#the-session-listener) says when to turn them on and off.
+These conditions also apply to every listener position of `gcp:ClusteredNatsHub`.
+Turn the check on only when every writer uses a subject its source may stand on, including every build and setting a rollback can restore, and both waits below have ended on that stack.
+With the check on, the send and publish routes answer `400` naming `source` or `source_session` and its value before storing, waking or handing over a message that a reader would refuse.
+A program sending a session's message must use source `agent` or name no source, and must name a session's id in `source_session` or leave it out.
+Before turning the check on, search every caller of both routes, including scripts and programs outside the deployment.
+Dispatch must set `DISPATCH_SESSION_COPY_FORM=on` and send its role messages by another way than the listener's role publish route, which refuses them with `400`.
+This release of Dispatch has no setting that changes that way, so the check cannot be turned on beside it yet.
+
+- **Messages to a role: wait 75 hours** from the latest of: the end of the last Dispatch process that stored role messages itself instead of sending them through the role service; the last role message stored without its origin header under a publisher's source; and the last request to a role under source `envoy`, shown by `listener send` or `listener publish` with `source` and `role` or `topic`.
+- **Messages to one session: wait 72 hours** from the latest of: the last message a publisher, including the listener's own notices, wrote on a session's agent subject; the last such copy handed over to a successor, logged at INFO as `listener handed over a publisher's copy that was first published on an agent subject`; and the last such message stored without its origin header under a publisher's source.
+
+The WARN line `listener sends a copy without the header that names the subject it was first published on, since only that header took it past the server's max payload` names each copy sent without its header.
+`envoy_origin_headers_dropped_total{path,source}` counts them before the send.
+Where that line starts a wait, add one hour: wait 76 hours for a role and 73 hours for one session.
+Have `BROKER_ENVOY_WAKE_LANE=brokerwake` on for 72 hours first.
+The broker's old path logs at INFO `broker: a wake went out on its session's agent subject, through the listener`.
+A deployment must first add `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>` to the stream's subjects; consumer filters alone do not store either lane.
+With the source check on, the listener keeps a kept letter and a pending handover notice owed until the stream takes the notice lane.
+A letter whose session name has no notice subject is refused without blocking the role's next message.
+For a message it did not keep, the listener drops the letter with one ERROR naming the event, the sender's session and why.
+Each reader counts its own refusal on `envoy_source_messages_refused_total{reason,source,path}`, so one message can count more than once: ask only whether the count is zero.
+Before turning the check off, close the grants that let sessions publish messages to NATS themselves, and wait 72 hours.
 
 ### Signing keys and agent tokens
 

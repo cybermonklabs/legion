@@ -895,6 +895,7 @@ go_test(
         "notice_delivery_replay_test.go",
         "notice_lane_test.go",
         "notice_record_test.go",
+        "notice_source_guard_test.go",
         "notice_window_test.go",
         "notice_writer_test.go",
         "observation_barriers_test.go",

@@ -25,13 +25,24 @@ import (
 
 func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T) {
 	t.Parallel()
-	for _, expired := range []bool{false, true} {
-		name, maxAge := "retained copy", 12*time.Hour
-		if expired {
-			name, maxAge = "expired copy", 100*time.Millisecond
-		}
-		t.Run(name, func(t *testing.T) {
-			rig := newRelayRig(t)
+	for _, row := range []struct {
+		name        string
+		expired     bool
+		forged      bool
+		sourceCheck bool
+	}{
+		{name: "retained copy"},
+		{name: "expired copy", expired: true},
+		{name: "forged copy", forged: true, sourceCheck: true},
+		{name: "forged copy with the rule off", forged: true},
+		{name: "publisher copy with the rule on", sourceCheck: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := sourceRuleRig(t, row.sourceCheck)
+			maxAge := 12 * time.Hour
+			if row.expired {
+				maxAge = 100 * time.Millisecond
+			}
 			ctx := testwait.Context(t)
 			js := rig.harness.client.JS()
 			if _, err := js.AddStream(&natsgo.StreamConfig{
@@ -55,6 +66,9 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 				t.Fatal("fixture has no raw copy")
 			}
 			delivery := raw
+			if row.forged {
+				raw.SourceSession = "Slack"
+			}
 			raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
 			store := func(item contracts.Envelope) uint64 {
 				t.Helper()
@@ -72,7 +86,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			}
 			refSeq := store(contracts.GitHubCICopyReference(delivery, receipt))
 			receiptSeq := store(receipt)
-			if expired {
+			if row.expired {
 				testwait.Until(t, "the raw copy to age out", func() (error, bool) {
 					_, err := js.GetMsg("ENVOY_CI_COPIES", rawSeq, testnats.MaxWait(t))
 					return err, err == natsgo.ErrMsgNotFound
@@ -87,7 +101,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 				return got.seq == receiptSeq && got.item.Topic == receipt.Topic && got.item.Source == receipt.Source &&
 					got.item.EventID == receipt.EventID && got.item.Payload == receipt.Payload
 			}
-			if !expired {
+			if !row.expired && !(row.forged && row.sourceCheck) {
 				if initial.seq != refSeq || initial.item.Payload != body || initial.item.Topic != "notifications.github.acme.widgets.ci.workflow_job.completed" {
 					t.Fatalf("reference was not delivered as the original copy on notification sequence %d: %+v", refSeq, initial.item)
 				}
@@ -99,10 +113,17 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 				t.Fatalf("expired reference reached the session before its receipt: %+v", initial)
 			}
 			awaitAcked(t, rig.consumers, follower, receiptSeq)
-			if expired {
+			if row.expired || row.forged && row.sourceCheck {
 				rig.noneThroughMarker(t, client, follower)
 			}
 			rig.noneThroughMarker(t, other, wildcard)
+			want := int64(0)
+			if row.forged && row.sourceCheck {
+				want = 1
+			}
+			if got := sourceRuleCountOn(t, rig.harness, "forged_source", "github", "relay"); got != want {
+				t.Errorf("the resolved copy counts %d source refusals, want %d", got, want)
+			}
 		})
 	}
 }
@@ -164,8 +185,8 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 				t.Fatal(err)
 			}
 			ref := store(contracts.GitHubCICopyReference(delivery, receipt), `,"source_session":"ses_reference"`)
-			got, ok, err := relays.resolveCICopy(ctx, "ses_test", bus.SessionMessage{Subject: ref.Subject, Data: ref.Data, StoredAt: ref.Time})
-			if err != nil || ok != row.ok {
+			got, verdict, err := relays.resolveCICopy(ctx, "ses_test", bus.SessionMessage{Subject: ref.Subject, Data: ref.Data, StoredAt: ref.Time})
+			if ok := verdict.action == framePass; err != nil || ok != row.ok {
 				t.Fatalf("resolved=%t err=%v, want resolved=%t", ok, err, row.ok)
 			}
 			if !row.ok {

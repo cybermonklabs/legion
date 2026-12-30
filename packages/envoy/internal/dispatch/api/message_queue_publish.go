@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,7 +32,7 @@ func (s *server) mayQueueForUnknownSession(
 
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
-	wanted contracts.ExpectsReply, failure string,
+	wanted contracts.ExpectsReply, failure string, limit time.Time,
 ) (sendOutcome, error) {
 	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
 	if err != nil {
@@ -53,6 +54,13 @@ func (s *server) queueForUnknownSession(
 	envelope.Topic = placed.Topic
 	duplicate, err := s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
 	if errors.Is(err, bus.ErrTooLarge) {
+		now, clockErr := s.relayNow(ctx)
+		if clockErr != nil {
+			return sendOutcome{}, clockErr
+		}
+		if !now.Before(limit) {
+			return sendOutcome{failure: queueFailure(failure, err)}, nil
+		}
 		slog.Warn("dispatch: a queued message was refused for its size, so it goes out again with the payload left out",
 			"subject", placed.Subject, "event_id", envelope.EventID, "error", err)
 		envelope.Payload = model.StandInFrame(envelope.Payload)

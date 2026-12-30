@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -41,13 +40,6 @@ func refuseWithoutList(w http.ResponseWriter, record *requestRecord) {
 	refusal := privateProjectsUnknownRefusal()
 	w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfter))
 	record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
-}
-
-func sendMsgID(item contracts.Envelope, body listenerwire.MessageBody) string {
-	if body.IdempotencyKey != "" {
-		return bus.KeyedMsgID(item, item.Topic)
-	}
-	return bus.StoredMsgID(item)
 }
 
 func optedOutOfHandoff(body listenerwire.MessageBody) bool {
@@ -651,11 +643,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source")
 				return
 			}
-		default:
-			if refusal := routeSourceRefusal(d.client, item.Source); refusal != "" {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
-				return
-			}
+		}
+		if refusal, field := routeSourceRefusal(d.client, item.Source, item.SourceSession, placed.subject, item.Source == "dispatch"); refusal != "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
+			return
 		}
 		if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
 			return
@@ -694,6 +685,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
+			if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
+				return
+			}
 		}
 		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
 		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, found, err); confErr != nil {
@@ -736,6 +730,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			target, recipientState, err = result.Entry, result.HolderState, nil
+			if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
+				return
+			}
 		}
 		hasEntry := err == nil
 		wakeOwed := false
@@ -781,13 +778,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					return
 				}
 			}
-			forged := requestForged(d.client, item)
-			wakeOwed = !forged
+			wakeOwed = true
 			if !sought.recorded {
-				if forged {
-					d.delivery.reportSourceRefusal(sourceRefusedSend, targetSession, "", item.Topic, sendMsgID(item, body), "", 0,
-						sourceJudgment{reason: native.ForgedSourceReason, source: item.Source, sender: item.SourceSession, event: item.EventID})
-				}
 				wake()
 				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, sought.refusal(d.sessions, targetSession, hold))
 				return
@@ -1034,11 +1026,22 @@ func publisherSourceRefusal(source string) string {
 	return ""
 }
 
-func routeSourceRefusal(client *bus.Client, source string) string {
-	if client.SourceCheckEnabled() && strings.TrimSpace(source) == "envoy" {
-		return "source envoy is refused: only Envoy writes it; name source agent, or none"
+func routeSourceRefusal(client *bus.Client, source, sourceSession, subject string, dispatchAllowed bool) (string, string) {
+	if client.SourceCheckEnabled() {
+		if strings.TrimSpace(source) == "envoy" {
+			return "source envoy is refused: only Envoy writes it; name source agent, or none", "source"
+		}
+		if !handedToNoSession(subject) && sourceForged(source, sourceSession, subject) {
+			if sourceSessionNamesPublisher(sourceSession) {
+				return fmt.Sprintf("source_session %q is a publisher's name; name a session's id, or leave source_session out", sourceSession), "source_session"
+			}
+			return fmt.Sprintf("source %q is refused on %s; name source agent, or none", source, subject), "source"
+		}
 	}
-	return publisherSourceRefusal(source)
+	if dispatchAllowed {
+		return "", ""
+	}
+	return publisherSourceRefusal(source), "source"
 }
 
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
@@ -1086,14 +1089,12 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
 		takenFromDispatch := request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
-		if !takenFromDispatch {
-			if refusal := routeSourceRefusal(d.client, request.Source); refusal != "" {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
-				return
-			}
-		}
 		if strings.TrimSpace(request.Topic) == "" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "topic is required", "topic")
+			return
+		}
+		if refusal, field := routeSourceRefusal(d.client, request.Source, request.SourceSession, request.Topic, takenFromDispatch); refusal != "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
 			return
 		}
 		if strings.TrimSpace(request.Message) == "" {
@@ -1256,10 +1257,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			if request.IdempotencyKey != "" {
-				return d.client.PublishAckByKeyOn(ctx, item, jetStream)
-			}
-			return d.client.PublishAckOn(ctx, item, jetStream)
+			return d.client.PublishAckOn(ctx, item, msgID, jetStream)
 		}
 		duplicate, err := publishHeld(ctx, d.client, item.Topic, publish, record, senderOf(r, item), &item)
 		if err != nil {

@@ -149,8 +149,11 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 
 - Listener notices: a session's dead letter and pending hand-over notice use `notifications.envoy.notice._.<session id>`, never the role's project, so a sender's edge token need not name that project.
   Before every publish the listener reads the stream's current subjects (`bus.Client.CapturesNow`), including after a lane is added or removed while it runs.
-  Where no stream stores the lane, it sends the notice on the session's agent subject and logs `listener sent a notice on an agent subject` with `event_id` and `session_id`, also where the send was not acknowledged, with the `error` then.
-  A session id the notice lane cannot name uses the agent subject too, with that line at WARN and a reason.
+  With source checking off, where no stream stores the lane, it sends the notice on the session's agent subject and logs `listener sent a notice on an agent subject` with `event_id` and `session_id`, also where the send was not acknowledged, with the `error` then.
+  With source checking off, a session id the notice lane cannot name uses the agent subject too, with that line at WARN and a reason.
+  With source checking on, no letter goes to an agent subject: a missing notice lane leaves a kept letter or pending handover notice owed, before a claim or notice identity is recorded.
+  An unkept message ends with one ERROR naming its event id, sender session and why its letter could not be stored.
+  A session name with no notice subject gives up the letter with an ERROR and does not hold back a role's next message or its claim.
   The notice envelope keeps its agent topic and source `envoy`.
   A kept letter, a pending notice, or an unkept letter stored on the notice lane uses the `Nats-Msg-Id` `notice.kept.<nonce>`, a fresh 32-character lowercase hexadecimal nonce.
   A kept cursor's `notice` field records that nonce, a separately minted event id and a minted `publish.<random id>` dedupe key before the first publish.
@@ -206,9 +209,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   One switch reaches the listener and bus so the source rule and its origin-header size rule cannot differ.
   The relay checks before takeover or delivery, the role lane before forwarding or keeping, the durable reader before holding, waking or handing off, the takeover and handover passes before copying, and the kept drain before forwarding.
   The durable reader acknowledges without a judgment what it hands no session: the delivery exceptions, and every `notifications.legion.` subject but a project's controller notice lane.
-  The send and publish routes hand a message to a Legion daemon only where its source may stand on the message's own subject, or Dispatch's principal sent it under source `dispatch`, and only where its `source_session` is no publisher's name (`requestForged`).
-  They treat any other message as if no daemon answered for its target, so a reader judges the copy they store.
-  For such a message the send route reports no wake of the stopped session, and where it answers 404 with nothing stored it counts and logs the refusal itself, under the path `send`.
+  With the switch on, the send and publish routes answer `400` before storing, waking or handing over any request that the source rule would refuse.
+  The answer names `source` or `source_session`, its value and what to send instead: source `agent` or none, and a session's id or no `source_session`.
+  The send route judges the subject it would store on; the publish route judges its requested topic, including Dispatch's messages to a role.
+  A topic that no reader hands to a session keeps the route's existing source restriction, and source `envoy` is refused on every topic.
   The first judgment reads the exact `source` field and calls `native.PublisherSourceAllowed`.
   Dispatch and the Legion daemon each have a row for `notifications.envoy.github_rate.`, which a session can follow even though it is absent from the listener's default filters.
   Repeated or case-variant `source` keys count as `forged_source`; repeated or case-variant `topic` keys count as `topic_mismatch` where the topic is checked.
@@ -223,21 +227,22 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   On the three-token agent subject and the listener's own lanes (`bus.OriginHeaderTrusted`) it judges the concrete `Envoy-Origin-Subject`; on every other subject it judges the stored subject and ignores that header.
   A publisher copy on a lane that reads the header is refused where the header is missing, malformed or names that same subject, with an ERROR line naming the event, publication, subject and session or role.
   The kept drain ends it through the sender's dead letter or Dispatch's expiry notice where there is one and continues with the copy behind it.
-  The listener writes its own letters to a session, that dead letter among them, under source `envoy` on the session's agent subject, which no row allows, so while the switch is on its readers refuse those letters too, with the same ERROR line.
+  The listener's own letters use the notice lane while the switch is on; a missing lane leaves a kept letter owed, and an unkept letter ends with an ERROR instead of falling back to an agent subject.
   After the source passes, a copy on a subject a session may publish must have an envelope `topic` naming the same stored destination.
   Role subjects agree only when both successful `RoleClaimOf` calls name the same claim; an error never agrees.
   Agent subjects agree by session, and by project when both name one; every other pair must be equal word for word.
   The stored subject alone chooses the role, never an envelope's `role` mark, and a message handed over to a successor is stored without its mark.
   Publisher subjects, the four per-session forms, listener-owned lanes and the three-token agent form are exempt from the comparison, so forwards and subagent mail retain their intended routing.
   Neither `TopicForms` nor `LegacyTwin` decides this comparison.
-  A refusal reaches no host, holder or daemon: it is acknowledged, logged at INFO with the claimed source and `source_session`, stored subject, publication, session or role and the path that refused it, and counted on `envoy_source_messages_refused_total{reason,source,path}` (`path` one of `relay`, `durable`, `lane`, `drain`, `takeover`, `handover`, `send`; core delivery counts as `lane`).
+  A refusal by a reader reaches no host, holder or daemon: it is acknowledged, logged at INFO with the claimed source and `source_session`, stored subject, publication, session or role and the path that refused it, and counted on `envoy_source_messages_refused_total{reason,source,path}` (`path` one of `relay`, `durable`, `lane`, `drain`, `takeover`, `handover`; core delivery counts as `lane`).
   The line names a copy without a `Nats-Msg-Id` by its stream position, and leaves the publication empty where the copy has no position, as on core delivery of a role lane, or the stream's id cannot be read.
   A copy failing both counts only as `forged_source`; an otherwise valid source with a different stored destination counts as `topic_mismatch`, and an unknown source counts as `other`.
   Each reader judges the copy it reads and counts its own refusal, so one publication may count more than once: compare a count only within one path, and across paths ask only whether it is zero.
   A publisher copy that fits only without its origin header ends as a copy too large for its origin header, never as a headerless forward.
-  Both message routes also refuse source `envoy` with 400 naming `source` while the switch is on.
+  A route's `400` is not a reader's refusal and increments none of that counter.
   Set the variable to `false` or remove it and restart the listener to turn both checks and the publisher-header size rule off.
   To inspect refusals, read `envoy_source_messages_refused_total{reason,source,path}` and the INFO line `listener refused a message before delivery: its source may not publish on its subject, its source_session is a publisher's name, or its topic does not match its subject`.
+  Before changing the switch, follow the [source-check deployment conditions](../infra/docs/gcp-dispatch-inputs.md#nats-routing-replicas-and-consumers).
 
 - The broker's wakes (`internal/cipher/wake`): the sweep that expires a request, or denies it on a broker that signs nobody in, writes a row of `session_wakes` in the same transaction (`requests.Machine.endPending`, `Wakes.Record`), and the last sweep of each tick sends the rows that are due (`Wakes.SendOwed`).
   A row holds the nonce of the wake's `Nats-Msg-Id`, its event id and its dedupe key, each random, and its path, `lane`.
@@ -966,7 +971,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
 | `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy fits the max payload only without an `Envoy-Origin-Subject` header it may not lose, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for its origin header", above); one message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it | sum |
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
-| `envoy_source_messages_refused_total` | listener | counter | `reason`: `forged_source`, `topic_mismatch`, `other`; `source`: the envelope's sources, `other` for an unknown source; `path`: `relay`, `durable`, `lane`, `drain`, `takeover`, `handover`, `send` | each source or stored-topic refusal before a reader delivers, forwards, keeps or hands over a copy, and each forged send that the route answers 404 with nothing stored (`send`), with an INFO line; source wins over topic; each reader counts its own judgment, so one publication may count more than once | sum |
+| `envoy_source_messages_refused_total` | listener | counter | `reason`: `forged_source`, `topic_mismatch`, `other`; `source`: the envelope's sources, `other` for an unknown source; `path`: `relay`, `durable`, `lane`, `drain`, `takeover`, `handover` | each source or stored-topic refusal before a reader delivers, forwards, keeps or hands over a copy, with an INFO line; source wins over topic; each reader counts its own judgment, so one publication may count more than once; route refusals count none | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
