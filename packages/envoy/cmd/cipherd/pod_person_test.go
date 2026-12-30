@@ -518,6 +518,7 @@ type managedFixture struct {
 	placementStamp    string
 	placementOrigin   string
 	placementWorkload string
+	recorded          string
 }
 
 func (f managedFixture) launchMetadata() map[string]any {
@@ -565,6 +566,9 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 		case "/api/v1/namespaces/engineering/pods/" + managedFixturePod:
 			metadata["uid"] = snapshot.podUID
 			metadata["ownerReferences"] = []podperson.OwnerReference{parent}
+			if snapshot.recorded != "" {
+				metadata["annotations"].(map[string]string)["agent-session/omp-session"] = snapshot.recorded
+			}
 			encode(map[string]any{"kind": "Pod", "metadata": metadata, "status": map[string]string{"phase": "Pending"}})
 		case "/apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + managedFixturePod:
 			metadata["uid"] = snapshot.parentUID
@@ -577,6 +581,9 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 			}
 			if snapshot.placementWorkload != "" {
 				annotations["example.com/workload"] = snapshot.placementWorkload
+			}
+			if snapshot.recorded != "" {
+				annotations[podperson.RecordedSessionAnnotation] = snapshot.recorded
 			}
 			encode(map[string]any{
 				"apiVersion": podperson.SandboxAPIVersion, "kind": "Sandbox", "metadata": metadata,
@@ -1038,6 +1045,77 @@ func TestManagedPersonPodOwnerRequiresCurrentVerifiedSignIn(t *testing.T) {
 	renew(http.StatusOK)
 	recordManagedFixtureOwnerSignIn(t, b.databaseURL, changed.workspace)
 	renew(http.StatusForbidden)
+}
+
+func TestManagedPersonPodAdoptsOnlyTheWatchRecordedSession(t *testing.T) {
+	t.Parallel()
+	const labelled = "16f8b7b4-20a0-40e1-a729-41cda63bfd44"
+	for _, tc := range []struct {
+		name, recorded string
+		moves          bool
+	}{
+		{"label without a watch record", "", false},
+		{"watch records another session", "0b0e7a52-6f3c-4d1e-9a51-2b8a3c4d5e6f", false},
+		{"watch records the labelled session", labelled, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := startManagedPersonPodBroker(t, []memory.Secret{
+				requesterRow(podPersonHumanSecret, personPodPerson, policy.TierHuman, "approved-fixture-value", nil),
+			})
+			db := connectToBroker(t, b.databaseURL)
+			recordedHolder := b.live
+			recordedHolder.recorded = labelled
+			b.state.Store(&recordedHolder)
+			holder := b.enrol(b.oldToken, b.live.podUID)
+			request, err := record.Sign(holder.key, b.base, []record.AuthorizationDetail{
+				{Type: record.KindAgentSecret, Identifier: podPersonHumanSecret, Actions: []string{"inject"}},
+			}, "run a fixture command after approval", "", nil, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, response := b.signed(holder, "/v1/requests", map[string]any{"request": request, "session_id": nil})
+			var pending struct {
+				RequestID string `json:"request_id"`
+				RecordID  string `json:"record_id"`
+			}
+			b.decode(response, &pending)
+			if status != http.StatusOK || pending.RequestID == "" || pending.RecordID == "" {
+				t.Fatalf("the owner's request got %d %s; want a pending request", status, response)
+			}
+			ciphertest.Decide(t, b.base, b.issuer, personPodPerson, pending.RecordID, true)
+			calls := ciphertest.NewClient(t, b.base, b.process.Addr)
+			status, response = calls.Session(t, holder.key, holder.enrollmentID, http.MethodGet, "/v1/requests/"+pending.RequestID, nil)
+			var approved requestReply
+			b.decode(response, &approved)
+			if status != http.StatusOK || approved.State != "granted" || approved.GrantID == nil {
+				t.Fatalf("the approved request got %d %s; want a grant", status, response)
+			}
+			devBox, err := db.Exec(t.Context(), `update enrollments set kind='session', managed_recipient=null
+				where id=$1 and session_id=$2`, holder.enrollmentID, labelled)
+			if err != nil || devBox.RowsAffected() != 1 {
+				t.Fatalf("make the holder the owner's dev-box session on %s: %d rows, error %v", labelled, devBox.RowsAffected(), err)
+			}
+
+			launched := b.live
+			launched.podUID, launched.recorded = "replacement-pod-uid", tc.recorded
+			b.state.Store(&launched)
+			pod := b.enrol(b.replacementToken, launched.podUID)
+			var heldBy string
+			if err := db.QueryRow(t.Context(), `select enrollment_id::text from grants where id=$1`, *approved.GrantID).Scan(&heldBy); err != nil {
+				t.Fatalf("read the approved grant's enrollment: %v", err)
+			}
+			if moved := heldBy == pod.enrollmentID; moved != tc.moves || (!moved && heldBy != holder.enrollmentID) {
+				t.Fatalf("the approved grant on the dev-box session moved to the launched Pod = %t (held by %s); want %t", moved, heldBy, tc.moves)
+			}
+			if !tc.moves {
+				status, response := b.release(pod.key, pod.enrollmentID, *approved.GrantID, b.replacementToken)
+				if status == http.StatusOK || strings.Contains(string(response), "approved-fixture-value") {
+					t.Fatalf("the launched Pod released the dev-box session's grant: %d %s", status, response)
+				}
+			}
+		})
+	}
 }
 
 type managedAirlockGrant struct {

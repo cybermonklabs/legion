@@ -352,6 +352,7 @@ _MANAGED_PERSON_POD_TESTS = [
     "TestManagedPersonPodAirlockRechecksCachedAndRemintedValues",
     "TestManagedPersonPodStopsBeforeProviderMint",
     "TestManagedPersonPodOrdinaryNamespaceEnrollment",
+    "TestManagedPersonPodAdoptsOnlyTheWatchRecordedSession",
 ]
 
 go_test(
