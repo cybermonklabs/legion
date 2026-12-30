@@ -122,7 +122,7 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 		}
 		var branch string
 		if !claim.IsBuiltin(role) {
-			read, err := w.defaultBranches.Fresh(ctx, repo)
+			read, err := w.defaultBranches.Named(ctx, repo)
 			if err != nil {
 				return err
 			}
