@@ -174,7 +174,7 @@ type liveEnv struct {
 	agentSecretsURL, agentSecretsAutoSHA, agentSecretsBin, agentSecretsTokenFile string
 	agentSecretsAudience                                                         string
 	sessionDSNFile, sessionDBAddress, sessionDSNLocalFile                        string
-	piLegionTarball, piEnvoyTarball, piLegionVersion, piEnvoyVersion             string
+	piLegionTarball, piEnvoyTarball, piDispatchTarball, piLegionVersion, piEnvoyVersion string
 	previousHarness, previousImage                                               string
 }
 
@@ -220,6 +220,7 @@ func readLiveEnv(t *testing.T) liveEnv {
 		sessionDSNLocalFile:   get("LEGION_E2E_SESSION_DSN_LOCAL_FILE"),
 		piLegionTarball:       os.Getenv("LEGION_E2E_PI_LEGION_TARBALL"),
 		piEnvoyTarball:        os.Getenv("LEGION_E2E_PI_ENVOY_TARBALL"),
+		piDispatchTarball:     os.Getenv("LEGION_E2E_PI_DISPATCH_TARBALL"),
 		piLegionVersion:       os.Getenv("LEGION_E2E_PI_LEGION_VERSION"),
 		piEnvoyVersion:        os.Getenv("LEGION_E2E_PI_ENVOY_VERSION"),
 		previousHarness:       os.Getenv("LEGION_E2E_PREVIOUS_HARNESS"),

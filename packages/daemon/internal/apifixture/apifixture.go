@@ -230,6 +230,7 @@ runtime:
     plugins:
       pi_legion: 10.4.0
       pi_envoy: https://legion:fixture-plugin-password@plugins.internal.example/pi-envoy-10.4.0.tgz?token=fixture-plugin-token
+      pi_dispatch: 0.1.0
     setup: [/bin/sh, -c, 'echo fixture-setup']
     test_postgres: true
     test_postgres_disk: 8Gi

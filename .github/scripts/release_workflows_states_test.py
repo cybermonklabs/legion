@@ -19,7 +19,7 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
             ("pi-envoy-deferred", dict(deferred=["pi_envoy"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("pi-legion-deferred", dict(deferred=["pi_legion"]), ("pi_envoy", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("claude-deferred", dict(deferred=["claude_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats")),
-            ("pi-dispatch-deferred", dict(deferred=["pi_dispatch"]), ("pi_envoy", "pi_legion", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("pi-dispatch-deferred", dict(deferred=["pi_dispatch"]), ("pi_envoy", "pi_legion", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("legion-deferred", dict(deferred=["legion"]), (*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("mixed-deferred", dict(deferred=["legion_envoy", "envoy_infra"]), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "nats")),
             ("all-deferred", dict(deferred=list(FAMILIES)), ("nats",)),
@@ -71,7 +71,7 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
         for name, options, groups in (
             ("pi-envoy-build", dict(failures=["pi_envoy_build"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *rest)),
             ("claude-build", dict(failures=["claude_envoy_build"]), ("pi_envoy", "pi_legion", "pi_dispatch", *rest)),
-            ("pi-dispatch-build", dict(failures=["pi_dispatch_build"]), ("pi_envoy", "pi_legion", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *rest)),
+            ("pi-dispatch-build", dict(failures=["pi_dispatch_build"]), ("pi_envoy", "pi_legion", *CLAUDE_GROUPS, *rest)),
             ("worker-and-archives", dict(failures=["worker_image", "envoy_archive_build"]), (*PLUGIN_GROUPS, "infra", "nats", "postgres")),
             ("legion-and-receiver", dict(failures=["legion_build.1:Build legion", "intake_receiver_docker"]), (*PLUGIN_GROUPS, "worker", "infra", "nats", "postgres")),
             ("infra-build", dict(failures=["infra_build"]), (*without_infra, "nats", "postgres")),

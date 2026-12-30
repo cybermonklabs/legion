@@ -61,7 +61,7 @@ func TestTheKeptPodPluginCheckRefusesAManifestOfAnotherContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, tc.declared)
-			bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\n"
+			bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion node_modules/@sjawhar/pi-dispatch/bin\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n"
 			if err := execfile.Write(filepath.Join(dir, "bun"), []byte(bun), 0o700); err != nil {
 				t.Fatal(err)
 			}

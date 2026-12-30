@@ -136,19 +136,21 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	contractProofNote("legion %s and the launch adapter %s, both built from %s", legion, l.adapterTool, root)
 	envoyTarball := packContractProofPlugin(t, root, work, "pi-envoy", "")
 	legionTarball := packContractProofPlugin(t, root, work, "pi-legion", "")
+	dispatchTarball := packContractProofPlugin(t, root, work, "pi-dispatch", "")
 	olderTarball := packContractProofPlugin(t, root, work, "pi-legion", strconv.Itoa(l.older))
-	l.configured = l.image(t, work, "configured", idleRigImage, envoyTarball, legionTarball, contract)
-	l.other = l.image(t, work, "other", contractProofOtherImage, envoyTarball, legionTarball, contract)
-	l.olderImage = l.image(t, work, "older", moveOlderImage, envoyTarball, olderTarball, l.older)
+	l.configured = l.image(t, work, "configured", idleRigImage, envoyTarball, legionTarball, dispatchTarball, contract)
+	l.other = l.image(t, work, "other", contractProofOtherImage, envoyTarball, legionTarball, dispatchTarball, contract)
+	l.olderImage = l.image(t, work, "older", moveOlderImage, envoyTarball, olderTarball, dispatchTarball, l.older)
 	l.images = map[string]contractProofImage{idleRigImage: l.configured, contractProofOtherImage: l.other, moveOlderImage: l.olderImage}
-	l.pinned = legionruntime.PluginInstall{PiLegion: legionTarball, PiEnvoy: envoyTarball, Contract: contract}
+	l.pinned = legionruntime.PluginInstall{PiLegion: legionTarball, PiEnvoy: envoyTarball, PiDispatch: dispatchTarball, Contract: contract}
 	l.configuredPair = legionruntime.PluginInstall{
-		PiLegion: copyContractProofFile(t, legionTarball, filepath.Join(work, "configured-pair")),
-		PiEnvoy:  copyContractProofFile(t, envoyTarball, filepath.Join(work, "configured-pair")),
-		Contract: contract,
+		PiLegion:   copyContractProofFile(t, legionTarball, filepath.Join(work, "configured-pair")),
+		PiEnvoy:    copyContractProofFile(t, envoyTarball, filepath.Join(work, "configured-pair")),
+		PiDispatch: copyContractProofFile(t, dispatchTarball, filepath.Join(work, "configured-pair")),
+		Contract:   contract,
 	}
-	contractProofNote("the pinned pair %s and %s; the configured pair, the same builds, %s and %s",
-		l.pinned.PiLegion, l.pinned.PiEnvoy, l.configuredPair.PiLegion, l.configuredPair.PiEnvoy)
+	contractProofNote("the pinned pair %s, %s and %s; the configured pair, the same builds, %s, %s and %s",
+		l.pinned.PiLegion, l.pinned.PiEnvoy, l.pinned.PiDispatch, l.configuredPair.PiLegion, l.configuredPair.PiEnvoy, l.configuredPair.PiDispatch)
 	if err := os.MkdirAll(l.links, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +161,7 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	l.adapter = newLaunchAdapterRig(t, legion, filepath.Join(l.evidence, "launch-adapter"), bun)
 
 	t.Cleanup(l.keepEvidence)
-	configuredPair, pinned := config.PluginsConfig{PiLegion: l.configuredPair.PiLegion, PiEnvoy: l.configuredPair.PiEnvoy}, l.pinned
+	configuredPair, pinned := config.PluginsConfig{PiLegion: l.configuredPair.PiLegion, PiEnvoy: l.configuredPair.PiEnvoy, PiDispatch: l.configuredPair.PiDispatch}, l.pinned
 	newIdleWakeRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			cfg.Runtime.Kubernetes.Plugins = &configuredPair
@@ -307,10 +309,10 @@ func packContractProofPlugin(t *testing.T, root, work, pkg, contract string) str
 	return strings.TrimSpace(string(tarball))
 }
 
-func (l *contractProofLive) image(t *testing.T, work, name, ref, envoy, legion string, contract int) contractProofImage {
+func (l *contractProofLive) image(t *testing.T, work, name, ref, envoy, legion, dispatch string, contract int) contractProofImage {
 	t.Helper()
 	dir := filepath.Join(work, "images", name)
-	for pkg, tarball := range map[string]string{"pi-envoy": envoy, "pi-legion": legion} {
+	for pkg, tarball := range map[string]string{"pi-envoy": envoy, "pi-legion": legion, "pi-dispatch": dispatch} {
 		dest := filepath.Join(dir, pkg)
 		if err := os.MkdirAll(dest, 0o755); err != nil {
 			t.Fatal(err)
