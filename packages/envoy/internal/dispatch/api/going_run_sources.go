@@ -371,7 +371,7 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, path st
 		if err != nil {
 			return err
 		}
-		maps.DeleteFunc(read, func(source goingSource, _ bool) bool { return hidden[source] })
+		maps.DeleteFunc(read, func(source goingSource, _ bool) bool { return source.kind == sourceProject && hidden[source] })
 	}
 	w.sources.record(read, dropped)
 	return nil
