@@ -8,6 +8,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "edit_decode_cap_plain_test.go",
+        "issue_close_item_limit_plain_test.go",
         "main_test.go",
         "results_ci_parity_events_test.go",
         "spec_form_bound_plain_test.go",
@@ -74,6 +75,7 @@ go_test(
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
     ],
 )
