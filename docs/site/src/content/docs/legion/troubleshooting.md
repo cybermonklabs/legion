@@ -2410,7 +2410,7 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
 While NATS does not confirm the last matching Dispatch event, recovery changes nothing and tries
 again. The `error` of its line then holds `read notification stream target`. The line is `workflow:
 the issues of the repositories to recover were not recovered from Dispatch's listing; recovering
-them again`, or `workflow: the issue reconcile's apply did not commit; it reads Dispatch again`.
+them again`.
 With shared intake, if a hold persists while the consumer reports no waiting messages, look for
 `read Dispatch stream coverage for a quiet consumer`. This means the daemon could not confirm the
 hold's target sequence. For each of these lines, check the logged `error` and any NATS permission
@@ -2510,10 +2510,10 @@ A give-up of a Dispatch message also has the daemon read the issue it was about 
 once, and apply that issue's status, `legion` label or parent, where its record shows another,
 down the path the event of that move takes: a person's `backlog` or `done` whose event was given up
 still stops the issue, and a removal of the label still takes a root waiting in the line out of it.
-When the Dispatch consumer is created where the stream may have passed events it never delivered —
-at the next message because the database keeps no position for it, or at a stored position older
-than the stream's first message, of which the daemon warns — the daemon reads every issue of
-its project the same way, in one listing; at boot, the boot's own listing is that read. Neither
+When the daemon makes the Dispatch consumer again, at the next message or at the place that the
+database keeps for it, the stream may have passed events that the consumer never delivered. So the
+daemon then reads every issue of its project the same way, in one listing; at boot, the boot's own
+listing is that read. Neither
 read writes anything to Dispatch of its own: a write either queues through the outbox, as that
 event's own write would, or does not happen. Each field it repairs is logged at `WARN` as
 `workflow: the issue reconcile repaired the daemon's copy of an issue from Dispatch`, naming the

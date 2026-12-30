@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/testnatsinprocess"
@@ -373,6 +374,41 @@ func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.
 }
 
 //nolint:paralleltest // The fake-clock deadline must be reached before the probe's wall-clock limit.
+// The two calls share one NATS connection, whose locks order most of their passes, so the race
+// detector sees a race between them only in some of many passes.
+func TestADispatchTargetMayBeReadBesideAChangeOfTheRankProjects(t *testing.T) {
+	t.Parallel()
+	const changes = 200
+	ctx := testwait.Context(t)
+	js, _ := testJetStream(t)
+	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	var changed atomic.Bool
+	var group errgroup.Group
+	group.Go(func() error {
+		defer changed.Store(true)
+		for i := range changes {
+			if err := consumers.SetRankProjects(ctx, [][]string{{"ACME"}, nil}[i%2]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	reads := 0
+	for ; !changed.Load(); reads++ {
+		if target, err := consumers.DispatchTarget(ctx); err == nil && target.sequence != int64(issue.Sequence) || err != nil && !errors.Is(err, errDispatchFiltersChanged) && !errors.Is(err, errDispatchConsumersChanged) {
+			t.Errorf("DispatchTarget beside a change = %s, %v, want %d or a change of the consumer", target, err, issue.Sequence)
+			break
+		}
+	}
+	if err := group.Wait(); err != nil {
+		t.Fatalf("SetRankProjects beside the reads: %v", err)
+	}
+	if reads == 0 {
+		t.Fatalf("no target was read beside %d changes of the rank projects", changes)
+	}
+}
+
 func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 	ctx, clock := testwait.Context(t), clocktest.New(time.Now())
 	daemonSeed, daemonPublic := testnkeys.User(t)

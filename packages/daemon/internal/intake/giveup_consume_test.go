@@ -524,9 +524,10 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 			if readErr != nil || saw == nil || saw.inTransaction != 0 || saw.committed != 1 || saw.processed != 1 {
 				t.Fatalf("the applying handler saw %+v (%v), want no open failure in its transaction beside its processed_events row, and the one committed before it", saw, readErr)
 			}
-			if _, found := intakeRecordOf(t, pool, dispatch, sent.Sequence); found {
-				t.Fatal("the open failure outlived the fact that applied")
-			}
+			testwait.Eventually(t, "the applied fact to have no open failure, a delivery that comes after it included", func() bool {
+				_, found := intakeRecordOf(t, pool, dispatch, sent.Sequence)
+				return !found
+			})
 		})
 	}
 }
