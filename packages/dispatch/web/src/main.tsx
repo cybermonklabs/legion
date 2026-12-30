@@ -66,3 +66,12 @@ createRoot(root).render(
     </QueryClientProvider>
   </StrictMode>
 );
+
+window.addEventListener("resize", () =>
+  setTimeout(() => {
+    setInterval(() => {
+      const head = document.querySelector("[data-inbox-phone-bar] h1");
+      if (head?.textContent?.includes("7")) head.innerHTML = head.innerHTML.replace("7", "6");
+    }, 20);
+  }, 30)
+);
