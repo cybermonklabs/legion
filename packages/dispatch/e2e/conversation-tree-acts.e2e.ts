@@ -373,21 +373,21 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       await expect(below).toBeVisible();
       const drawn = await wordsPlace(field);
       const [aboveTop, belowTop] = [await topOfRow(above), await topOfRow(below)];
-      expect(drawn, "the field is as high as one line of text").toMatchObject({
+      expect.soft(drawn, "the field is as high as one line of text").toMatchObject({
         height: line,
         line,
       });
 
       await question.getByRole("radio", { name: "Other" }).click();
       await expect(field).toBeFocused();
-      expect(await wordsPlace(field), "starting the answer moved the field").toEqual(drawn);
-      expect(await topOfRow(below), "starting the answer moved the row below").toBe(belowTop);
+      expect.soft(await wordsPlace(field), "starting the answer moved the field").toEqual(drawn);
+      expect.soft(await topOfRow(below), "starting the answer moved the row below").toBe(belowTop);
 
       const words = await writeUntilTwoLines(field);
       const grown = { ...drawn, height: drawn.height + line };
-      expect(await wordsPlace(field), "the field grew by one line, downwards").toEqual(grown);
-      expect(await topOfRow(above), "the second line moved the row above").toBe(aboveTop);
-      expect(await topOfRow(below), "the row below went down by one line").toBe(belowTop + line);
+      expect.soft(await wordsPlace(field), "the field grew by one line, downwards").toEqual(grown);
+      expect.soft(await topOfRow(above), "the second line moved the row above").toBe(aboveTop);
+      expect.soft(await topOfRow(below), "the row below went down by one line").toBe(belowTop + line);
 
       await page.route("**/api/v1/asks/*/answer", (route) =>
         route.fulfill({
@@ -398,19 +398,19 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       await field.press("Control+Enter");
       await expect(question.getByRole("alert")).toContainText("Dispatch refused the answer");
       await expect(field).toHaveValue(words);
-      expect(await wordsPlace(field), "the refusal moved the words").toEqual(grown);
-      expect(await topOfRow(above), "the refusal moved the row above").toBe(aboveTop);
+      expect.soft(await wordsPlace(field), "the refusal moved the words").toEqual(grown);
+      expect.soft(await topOfRow(above), "the refusal moved the row above").toBe(aboveTop);
 
       await page.unroute("**/api/v1/asks/*/answer");
       await field.press("Control+Enter");
       const answer = rowOf(page, `ask/${id}/answer`).locator(".dispatch-markdown");
       await expect(answer).toHaveText(words);
       await expect(field).toHaveCount(0);
-      expect((await wordsPlace(answer)).height, "the answer is as high as its field").toBe(
+      expect.soft((await wordsPlace(answer)).height, "the answer is as high as its field").toBe(
         grown.height
       );
-      expect(await topOfRow(above), "sending moved the row above").toBe(aboveTop);
-      expect(await topOfRow(below), "sending moved the row below").toBe(belowTop + line);
+      expect.soft(await topOfRow(above), "sending moved the row above").toBe(aboveTop);
+      expect.soft(await topOfRow(below), "sending moved the row below").toBe(belowTop + line);
     });
   });
 }
