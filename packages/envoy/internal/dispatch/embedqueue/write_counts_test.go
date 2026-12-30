@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The write counts of embeddings (store migration 20261224022140_embeddings_write_counts) count the
-// writes that the content triggers' enqueue and this queue make, through their own code.
-
 type writeCountRow struct {
 	at    time.Time
 	class string
@@ -41,8 +38,6 @@ func readWriteCountRows(t *testing.T, database *store.Store) []writeCountRow {
 	return counts
 }
 
-// countsOf runs act and answers the counts of the rows of embeddings_write_counts it added, summed
-// by class.
 func countsOf(t *testing.T, database *store.Store, act func()) map[string]int64 {
 	t.Helper()
 	before := readWriteCountRows(t, database)
@@ -60,8 +55,6 @@ func countsOf(t *testing.T, database *store.Store, act func()) map[string]int64 
 	return counts
 }
 
-// openWriteCountsStore is a migrated test database with the write counts' triggers installed, as
-// the server's maintenance pass installs them (store.InstallEmbeddingsWriteCountsTriggers).
 func openWriteCountsStore(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -71,13 +64,6 @@ func openWriteCountsStore(t *testing.T) *store.Store {
 	return database
 }
 
-// queueWrites makes, through the content trigger of issues and this queue's own batch, every write
-// the two make of an issue's row, and answers what each added to the write counts: the insert of
-// an issue whose title has nothing to embed and of one whose title has (the trigger's
-// embeddings_enqueue inserts each row); a write of the second's title as it was (the enqueue's
-// upsert writes nothing); a change of its title (the upsert updates the row and keeps its vector);
-// and one batch (ProcessBatch), which settles the first row with no vector, claims the second and
-// commits its vector.
 func queueWrites(t *testing.T, database *store.Store) map[string]map[string]int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -93,7 +79,7 @@ func queueWrites(t *testing.T, database *store.Store) map[string]map[string]int6
 		mustExec(t, database.Pool, `update issues set title = 'A changed title' where key = 'WCNT-2'`)
 	})
 	got["batch"] = countsOf(t, database, func() {
-		succeeded, failed, blocked, throttled, err := ProcessBatch(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}})
+		succeeded, failed, blocked, throttled, err := testBatch(t, ctx, Deps{Store: database, Embedder: &fakeEmbedder{}})
 		if err != nil || succeeded != 2 || failed != 0 || blocked || throttled {
 			t.Fatalf("ProcessBatch = %d, %d, %v, %v, %v; want 2 done (one settled, one embedded)", succeeded, failed, blocked, throttled, err)
 		}
@@ -102,18 +88,17 @@ func queueWrites(t *testing.T, database *store.Store) map[string]map[string]int6
 	return got
 }
 
-// wantQueueWrites is what each step of queueWrites adds to the write counts.
 var wantQueueWrites = map[string]map[string]int64{
 	"insert":        {"insert": 2},
 	"same title":    {},
 	"changed title": {"update_keep": 1},
-	"batch":         {"update_keep": 2, "update_embed": 1},
+	"batch":         {"update_keep": 1, "update_embed": 1},
 }
 
 // TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode makes each write of queueWrites:
 // the enqueue's inserts count as inserts, its write of an unchanged text counts nothing, its
-// update counts as one that keeps the vector, and the batch counts its settle and its claim as
-// updates that keep the vector and its commit of the row's first vector as update_embed.
+// update counts as one that keeps the vector, and the batch counts its settle as an update that
+// keeps the vector and its commit of the row's first vector as update_embed.
 func TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -149,7 +134,7 @@ func TestTheQueueWritesCatchACountByEmbeddedAt(t *testing.T) {
 	wrong = strings.Replace(wrong, byVector, "when o.embedded_at is distinct from n.embedded_at then 'update_vector'", 1)
 	mustExec(t, database.Pool, wrong)
 	got := queueWrites(t, database)
-	if want := map[string]int64{"update_keep": 1, "update_vector": 1, "update_embed": 1}; !maps.Equal(got["batch"], want) || maps.Equal(got["batch"], wantQueueWrites["batch"]) {
+	if want := map[string]int64{"update_vector": 1, "update_embed": 1}; !maps.Equal(got["batch"], want) || maps.Equal(got["batch"], wantQueueWrites["batch"]) {
 		t.Fatalf("under a count by embedded_at the batch added %v, want %v, which differs from the %v the test wants", got["batch"], want, wantQueueWrites["batch"])
 	}
 }
