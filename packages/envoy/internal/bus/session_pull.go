@@ -194,7 +194,9 @@ func PullRequeued(n int) PullOption {
 // its first unread message. Once the session answered a frame of the pull (FrameSent, FrameAnswered),
 // each request asks for sessionPullBatch messages. Until then the pull sends no request while a
 // frame waits for its answer, asks for twice as many after a request that was filled, and for as
-// many again after one that ran out.
+// many again after one that ran out. A request for more than one message, after the listener settled
+// a silent session's first messages itself, can still search past the message that the session is
+// then sent.
 func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, options ...PullOption) (*SessionPull, error) {
 	if !consumerNameToken(name) {
 		return nil, fmt.Errorf("%w: consumer %q", ErrNoSessionConsumerName, name)

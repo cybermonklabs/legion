@@ -185,6 +185,11 @@ func (c leakCheck) tellWaiting(live []liveService) {
 	}
 }
 
+// The check flushes the stopped timers before each look (flushStoppedTimers): one P takes over the
+// timers of the others, which drops the stopped ones, and then clears its own, because the check has
+// just stopped more timers than a quarter of its heap. The check therefore does not show a stopped
+// timer that keeps a service in memory for hours.
+//
 //nolint:paralleltest // the check sets the whole process's GOMAXPROCS, and a case puts its timers on one processor.
 func TestTheLeakCheckFailsForAServiceThatMoreThanAStoppedTimerHolds(t *testing.T) {
 	for _, arm := range []struct {
