@@ -687,7 +687,7 @@ agent subject carries the envelope's `holder_epoch` from the claim its resolutio
 role lane's forward (`roleForward.forwarded`, `cmd/listener/role_lane.go`), the publish route's
 (`sendToRole`, `cmd/listener/confirmed.go`), the delivery path's
 (`resolveRoleForward`, `cmd/listener/delivery.go`), the kept lane walk's
-(`cmd/listener/role_keep.go`), and a role-marked send to the target that holds the role
+(`cmd/listener/role_keep_walk.go`), and a role-marked send to the target that holds the role
 (`sendHandler` and `resolveMarkedKeepSend`, `cmd/listener/send_role.go`). The relay's notice in
 place of such a frame too large to relay carries the frame's `holder_epoch` where it is 1 or more
 (`tooLargeMessage.notice`, `cmd/listener/relay_too_large.go`), but for the bare notice, which

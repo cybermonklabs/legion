@@ -1932,6 +1932,7 @@
         "packages/envoy/cmd/listener/confirmed.go",
         "packages/envoy/cmd/listener/relay_receipt.go",
         "packages/envoy/cmd/listener/role_keep.go",
+        "packages/envoy/cmd/listener/role_keep_walk.go",
         "packages/envoy/cmd/listener/role_takeover.go",
         "packages/envoy/cmd/listener/send_role.go",
         "packages/envoy/cmd/listener/session_relay.go",
