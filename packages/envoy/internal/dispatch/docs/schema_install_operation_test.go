@@ -444,6 +444,23 @@ func TestAnOvertakenEditEndsWithItsCaller(t *testing.T) {
 	}
 }
 
+// Each repeat of an overtaken edit whose document was loaded before the owner's lock starts from
+// the stored document: the run before it has already written into the copy that the load handed over.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnOvertakenEditOfADocumentLoadedBeforeTheLockIsStoredOnce(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	service, database, loads, id := newPreloadService(t, preloadedText)
+	loaded := loadBeforeTheLock(t, service, loads, id)
+	checks := installAtFirstTwoWriteChecks(t, service)
+	ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "Delta paragraph.\n"}}
+	outcome, repeats := editUnderTheLock(t, service, loads, loaded, id, ops, nil)
+	if *checks < 3 || repeats != 2 {
+		t.Fatalf("the edit ran to %d write checks and loaded the stored document %d times under the lock, want two overtaken runs and one load for each repeat", *checks, repeats)
+	}
+	requireEditStored(t, database, id, outcome, preloadedText+"\nDelta paragraph.\n")
+}
+
 // An install of the schema the process already serves, landing during an agent's edit, neither
 // refuses the edit nor makes the room render the document whole.
 //

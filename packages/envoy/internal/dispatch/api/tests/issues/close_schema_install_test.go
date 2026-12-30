@@ -164,7 +164,7 @@ func TestAStatesReasonAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "DECISION_BLOCK_IN_BODY" {
 			t.Fatalf("the state write = %d %s, want the installed schema's refusal of its reason", response.Code, response.Body.String())
 		}
-		if *checks == 0 {
+		if checks.Load() == 0 {
 			t.Fatal("the state write reached no commit, so no install overtook it")
 		}
 		messages := apitest.CountRows(t, database, `select count(*) from messages where issue_key = $1`, issue)

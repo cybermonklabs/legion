@@ -166,6 +166,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
   A settlement that an install overtakes before its stamp keeps its pending row and schedules another pass without counting a failure.
   Where an install lands between the two walks of the stamp, it stores the stamp alone and schedules that pass.
+  It stores that stamp in the transaction it already has: it never waits again for the owner lock while it keeps its room from closing, because the close of a deleted document holds that lock while it waits for the room.
   A settlement whose version an install overtakes runs the version stage again, as a write step does, so it keeps the repairs it has already made to its room and their events, which another pass would not recreate.
 
 - `internal/dispatch/asks` alone writes an ask, but for the restore of the decisions step (`internal/dispatch/docs/decision_restore.go`), and hands every other package what it reads of one.
