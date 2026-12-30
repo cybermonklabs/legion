@@ -82,7 +82,7 @@ func recordEvidenceOwn(t *testing.T, database *Store, own oauthwire.OwnSessionUs
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
-	number, err := RecordOwnSessionUse(t.Context(), tx, own, true)
+	number, _, err := RecordOwnSessionUse(t.Context(), tx, own, "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestOwnUseNumbersStayInvisibleUntilEarlierCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer first.Rollback(t.Context())
-	number, err := RecordOwnSessionUse(t.Context(), first, personalEvidence("first-writer"), true)
+	number, _, err := RecordOwnSessionUse(t.Context(), first, personalEvidence("first-writer"), "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,7 @@ func TestOwnUseNumbersStayInvisibleUntilEarlierCommit(t *testing.T) {
 	if _, err := second.Exec(t.Context(), `set local lock_timeout='1ms'`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = RecordOwnSessionUse(t.Context(), second, personalEvidence("second-writer"), true)
+	_, _, err = RecordOwnSessionUse(t.Context(), second, personalEvidence("second-writer"), "", true)
 	if !ReadSQLState(err).Is("55P03") {
 		t.Fatalf("second writer escaped commit lock: %v", err)
 	}
@@ -727,10 +727,10 @@ func TestOutstandingCapacityRefusesNewButNotIdenticalOwnUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
-	if repeated, err := RecordOwnSessionUse(t.Context(), tx, own, true); err != nil || repeated != number {
+	if repeated, _, err := RecordOwnSessionUse(t.Context(), tx, own, "", true); err != nil || repeated != number {
 		t.Fatalf("identical full-list record=%d (%v)", repeated, err)
 	}
-	_, err = RecordOwnSessionUse(t.Context(), tx, personalEvidence("over-capacity"), true)
+	_, _, err = RecordOwnSessionUse(t.Context(), tx, personalEvidence("over-capacity"), "", true)
 	if !errors.Is(err, ErrSessionUseOutstandingFull) {
 		t.Fatalf("capacity allowed a new row: %v", err)
 	}
@@ -1020,7 +1020,7 @@ func TestNoBrokerRecordsMoreThanCapacityWithoutOutstandingEntries(t *testing.T) 
 		}
 		own := personalEvidence(fmt.Sprintf("no-broker-%d", index))
 		own.Unresolved = true
-		if _, err := RecordOwnSessionUse(t.Context(), tx, own, false); err != nil {
+		if _, _, err := RecordOwnSessionUse(t.Context(), tx, own, "", false); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {
@@ -1235,8 +1235,9 @@ func TestProvenUseKeepsPlacementAndSkipsOnlyExactAlreadyToldIdentity(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	placed := SessionUse{Session: first.Session, Person: *first.Person, Project: "PA", Projects: *first.Projects, Broker: true}
 	proven := oauthwire.SessionUse{Session: first.Session, Principal: first.Principal, Person: first.Person, Service: first.Service, ProjectScope: first.ProjectScope, Projects: first.Projects}
-	if number, err := RecordProvenSessionUse(t.Context(), tx, proven, true); err != nil || number != 0 {
+	if number, settled, err := RecordProvenSessionUse(t.Context(), tx, placed, proven, true); err != nil || number != 0 || !settled {
 		t.Fatalf("exact already told=%d (%v)", number, err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
@@ -1252,7 +1253,7 @@ func TestProvenUseKeepsPlacementAndSkipsOnlyExactAlreadyToldIdentity(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if number, err := RecordProvenSessionUse(t.Context(), tx, proven, true); err != nil || number == 0 {
+	if number, settled, err := RecordProvenSessionUse(t.Context(), tx, placed, proven, true); err != nil || number == 0 || !settled {
 		t.Fatalf("different original identity=%d (%v)", number, err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
@@ -1267,11 +1268,14 @@ func TestAnEdgesReportIsNoUseFromBeforeTheRecords(t *testing.T) {
 	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "session", "id": "wrote-before"}})
 	for session, want := range map[string]string{"first-seen": "person@example.com, known", "wrote-before": "nobody, unknown"} {
 		use := evidenceUse(0, session, "PA")
-		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Person: *use.Person, Project: "PA", Projects: *use.Projects, Broker: true, AtEdge: true}); err != nil {
+		reported := SessionUse{Session: session, Person: *use.Person, Project: "PA", Projects: *use.Projects, Broker: true, AtEdge: true}
+		if _, err := RecordSessionUse(t.Context(), database.Pool, reported); err != nil {
 			t.Fatal(err)
 		}
+		proved := reported
+		proved.AtEdge = false
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			_, err := RecordProvenSessionUse(t.Context(), tx, oauthwire.SessionUse{Session: session, Principal: use.Principal, Person: use.Person, Service: use.Service, ProjectScope: use.ProjectScope, Projects: use.Projects}, true)
+			_, _, err := RecordProvenSessionUse(t.Context(), tx, proved, oauthwire.SessionUse{Session: session, Principal: use.Principal, Person: use.Person, Service: use.Service, ProjectScope: use.ProjectScope, Projects: use.Projects}, true)
 			return err
 		}); err != nil {
 			t.Fatal(err)

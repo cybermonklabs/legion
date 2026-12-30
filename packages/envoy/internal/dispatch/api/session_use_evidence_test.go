@@ -424,6 +424,7 @@ func TestNonBrokerListenerHeldProjectKeepsItsPlacement(t *testing.T) {
 func TestOversizedNamedSessionPreservesIgnoredMetadataBehavior(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	seedSessionProjects(t, database, "LONG")
 	issue := createProjectIssue(t, handler, "LONG", "An accepted name outside metadata storage", "")
 	token := mintPersonalToken(t, handler, "alice", "a long named session", nil).Token
 	session := strings.Repeat("s", store.MaxSessionIDBytes+1)

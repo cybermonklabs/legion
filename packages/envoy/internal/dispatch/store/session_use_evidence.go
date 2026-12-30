@@ -994,24 +994,25 @@ func applyBrokerUseIn(ctx context.Context, tx pgx.Tx, use oauthwire.NumberedUse)
 }
 
 func applyOwnEvidence(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessionUse) error {
-	if own.Kind == oauthwire.OwnRestoreClosed {
-		return nil
-	}
-	if own.Kind == oauthwire.OwnTranscriptSources {
+	switch {
+	case own.Kind == oauthwire.OwnTranscriptSources:
 		return rebuildSessionOrigin(ctx, tx, own.Session)
-	}
-	if own.Unresolved {
+	case own.Kind == oauthwire.OwnRestoreClosed || own.Unresolved:
 		return nil
 	}
-	person, projects := "", []string{}
+	_, err := recordSessionUseIn(ctx, tx, ownUseOf(own))
+	return err
+}
+
+func ownUseOf(own oauthwire.OwnSessionUse) SessionUse {
+	use := SessionUse{Session: own.Session}
 	if own.Person != nil {
-		person = *own.Person
+		use.Person = *own.Person
 	}
 	if own.Projects != nil {
-		projects = *own.Projects
+		use.Projects = *own.Projects
 	}
-	_, err := recordSessionUseIn(ctx, tx, SessionUse{Session: own.Session, Person: person, Projects: projects})
-	return err
+	return use
 }
 
 func validateBrokerCoverageIn(ctx context.Context, tx pgx.Tx, attestation oauthwire.NumberedUse) error {
@@ -1082,122 +1083,116 @@ func reconcileBrokerEvidencePlacement(ctx context.Context, tx pgx.Tx, session st
 	return err
 }
 
-// RecordOwnSessionUse records a personal/shared use; unresolved evidence takes no session lock. It answers zero for a
-// session longer than MaxSessionIDBytes, which holds no evidence, so what it writes counts as of an unknown session.
-func RecordOwnSessionUse(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessionUse, brokerConfigured bool) (int64, error) {
+// RecordOwnSessionUse records a personal/shared use, also in the session's row, and answers its number and what
+// RecordSessionUse says of the row. heldTo is the one project that the credential itself is held to. Unresolved evidence
+// takes no session lock and has no row. The number is zero for a session longer than MaxSessionIDBytes, which holds no
+// evidence, so what it writes counts as of an unknown session.
+func RecordOwnSessionUse(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessionUse, heldTo string, brokerConfigured bool) (number int64, settled bool, err error) {
 	if own.Number != 0 || own.Kind != oauthwire.OwnUseRecord {
-		return 0, errors.New("new own credential use requires number zero and kind use")
+		return 0, false, errors.New("new own credential use requires number zero and kind use")
 	}
 	if len(own.Session) > MaxSessionIDBytes {
-		return 0, nil
+		return 0, true, nil
 	}
 	if err := validateOwnSessionUse(own, true); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if !own.Unresolved {
 		if err := lockEvidenceSessions(ctx, tx, []string{own.Session}); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	if err := lockSessionUseState(ctx, tx); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if !own.Unresolved {
 		if err := enterEvidenceSessions(ctx, tx, []string{own.Session}); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	number, inserted, err := allocateOwnSessionUseIn(ctx, tx, own, brokerConfigured, 0)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if !own.Unresolved {
-		if err := applyOwnEvidence(ctx, tx, own); err != nil {
-			return 0, err
+		use := ownUseOf(own)
+		use.Project = heldTo
+		if settled, err = recordSessionUseIn(ctx, tx, use); err != nil {
+			return 0, false, err
 		}
 	}
 	if inserted {
 		if !own.Unresolved {
 			if err := rebuildSessionUseEvidence(ctx, tx, own.Session); err != nil {
-				return 0, err
+				return 0, false, err
 			}
 		}
 		if err := announceSessionUseEvidence(ctx, tx); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
-	return number, nil
+	return number, settled, nil
 }
 
-// RecordProvenSessionUse records an actual request or non-edge listener's full broker credential. It answers zero for a
-// session longer than MaxSessionIDBytes, as RecordOwnSessionUse does.
-func RecordProvenSessionUse(ctx context.Context, tx pgx.Tx, use oauthwire.SessionUse, brokerConfigured bool) (int64, error) {
-	if len(use.Session) > MaxSessionIDBytes {
-		return 0, nil
+// RecordProvenSessionUse records an actual request or non-edge listener's full broker credential. use is what the session's
+// row takes of it, and proven is what the broker says of it, unchanged. The answers are those of RecordOwnSessionUse, and
+// the number is zero too where the broker has told that very use.
+func RecordProvenSessionUse(ctx context.Context, tx pgx.Tx, use SessionUse, proven oauthwire.SessionUse, brokerConfigured bool) (number int64, settled bool, err error) {
+	if len(proven.Session) > MaxSessionIDBytes {
+		return 0, true, nil
 	}
-	if !validEvidenceSession(use.Session) {
-		return 0, errors.New("proven use requires a valid session credential")
+	if !validEvidenceSession(proven.Session) || proven.Session != use.Session {
+		return 0, false, errors.New("proven use requires a valid session credential")
 	}
-	for _, claim := range []*string{use.Principal, use.Person, use.Service, use.HeldFor, use.ProjectScope} {
+	for _, claim := range []*string{proven.Principal, proven.Person, proven.Service, proven.HeldFor, proven.ProjectScope} {
 		if claim != nil && !validEvidenceText(*claim) {
-			return 0, errors.New("proven credential identity must be UTF-8 without NUL")
+			return 0, false, errors.New("proven credential identity must be UTF-8 without NUL")
 		}
 	}
-	if err := validateEvidenceProjects(use.Projects); err != nil {
-		return 0, err
+	if err := validateEvidenceProjects(proven.Projects); err != nil {
+		return 0, false, err
 	}
-	if err := lockEvidenceSessions(ctx, tx, []string{use.Session}); err != nil {
-		return 0, err
+	if err := lockEvidenceSessions(ctx, tx, []string{proven.Session}); err != nil {
+		return 0, false, err
 	}
 	if err := lockSessionUseState(ctx, tx); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	if err := enterEvidenceSessions(ctx, tx, []string{use.Session}); err != nil {
-		return 0, err
+	if err := enterEvidenceSessions(ctx, tx, []string{proven.Session}); err != nil {
+		return 0, false, err
 	}
-	person, projects, project := "", []string{}, ""
-	if use.Person != nil {
-		person = *use.Person
+	if settled, err = recordSessionUseIn(ctx, tx, use); err != nil {
+		return 0, false, err
 	}
-	if use.Projects != nil {
-		projects = *use.Projects
-	}
-	if use.ProjectScope != nil && len(projects) == 1 && (oauthwire.BaseProjectScope(*use.ProjectScope) == oauthwire.ProjectScopeNamed || *use.ProjectScope == oauthwire.ProjectScopeResults) {
-		project = projects[0]
-	}
-	if _, err := recordSessionUseIn(ctx, tx, SessionUse{Session: use.Session, Person: person, Project: project, Projects: projects, Broker: true}); err != nil {
-		return 0, err
-	}
-	if _, err := tx.Exec(ctx, `update public.agent_sessions set broker_use_placement=false where id=$1 and broker_use_placement is distinct from false`, use.Session); err != nil {
-		return 0, err
+	if _, err := tx.Exec(ctx, `update public.agent_sessions set broker_use_placement=false where id=$1 and broker_use_placement is distinct from false`, proven.Session); err != nil {
+		return 0, false, err
 	}
 	var told bool
-	identity, err := json.Marshal(use)
+	identity, err := json.Marshal(proven)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if err := tx.QueryRow(ctx, `select exists(select from public.session_use_broker_records where session_id=$1 and kind in ('use','issued_without_yes')
 		and payload->'principal'=$2::jsonb->'principal' and payload->'person'=$2::jsonb->'person' and payload->'service'=$2::jsonb->'service'
-		and payload->'held_for'=$2::jsonb->'held_for' and payload->'project_scope'=$2::jsonb->'project_scope' and payload->'projects'=$2::jsonb->'projects')`, use.Session, identity).Scan(&told); err != nil {
-		return 0, err
+		and payload->'held_for'=$2::jsonb->'held_for' and payload->'project_scope'=$2::jsonb->'project_scope' and payload->'projects'=$2::jsonb->'projects')`, proven.Session, identity).Scan(&told); err != nil {
+		return 0, false, err
 	}
-	if told {
-		return 0, rebuildSessionUseEvidence(ctx, tx, use.Session)
+	inserted := false
+	if !told {
+		own := oauthwire.OwnSessionUse{Kind: oauthwire.OwnUseRecord, Session: proven.Session, Person: proven.Person, Projects: proven.Projects, TranscriptSources: json.RawMessage("null")}
+		if number, inserted, err = allocateOwnSessionUseIn(ctx, tx, own, brokerConfigured, 0); err != nil {
+			return 0, false, err
+		}
 	}
-	own := oauthwire.OwnSessionUse{Kind: oauthwire.OwnUseRecord, Session: use.Session, Person: use.Person, Projects: use.Projects, TranscriptSources: json.RawMessage("null")}
-	number, inserted, err := allocateOwnSessionUseIn(ctx, tx, own, brokerConfigured, 0)
-	if err != nil {
-		return 0, err
-	}
-	if err := rebuildSessionUseEvidence(ctx, tx, use.Session); err != nil {
-		return 0, err
+	if err := rebuildSessionUseEvidence(ctx, tx, proven.Session); err != nil {
+		return 0, false, err
 	}
 	if inserted {
 		if err := announceSessionUseEvidence(ctx, tx); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
-	return number, nil
+	return number, settled, nil
 }
 
 // RecordSessionOrigin records a registration without manufacturing a first credential use. It answers zero for a session

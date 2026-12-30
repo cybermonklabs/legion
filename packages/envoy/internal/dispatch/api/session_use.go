@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"reflect"
 	"slices"
@@ -236,29 +235,25 @@ func (s *server) writeSessionUseBriefly(ctx context.Context, use store.SessionUs
 func (s *server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.SessionUse, named bool, proven *oauthwire.SessionUse) (sessionUseState, error) {
 	defer tx.Rollback(ctx)
 	state := sessionUseState{proven: proven}
-	if err := store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) error {
-		if !named && proven != nil && proven.Session != use.Session {
-			return errors.New("the broker credential has no exact original session-use evidence")
-		}
-		var err error
-		if named {
+	brokerConfigured := s.deps.SessionUses != nil && s.deps.SessionUses.BrokerConfigured
+	if err := store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) (err error) {
+		switch {
+		case named:
 			projects := slices.Clone(use.Projects)
 			if projects == nil {
 				projects = []string{}
 			}
-			state.own, err = store.RecordOwnSessionUse(ctx, tx, oauthwire.OwnSessionUse{
+			state.own, state.settled, err = store.RecordOwnSessionUse(ctx, tx, oauthwire.OwnSessionUse{
 				Kind: oauthwire.OwnUseRecord, Session: use.Session, Person: new(use.Person),
 				Projects: &projects, TranscriptSources: json.RawMessage("null"),
-			}, s.deps.SessionUses != nil && s.deps.SessionUses.BrokerConfigured)
-		} else if proven != nil {
-			state.own, err = store.RecordProvenSessionUse(ctx, tx, *proven, s.deps.SessionUses != nil && s.deps.SessionUses.BrokerConfigured)
-		}
-		if err == nil {
-			state.settled, err = store.RecordSessionUse(ctx, tx, use)
-			state.settled = state.settled && (named || proven != nil)
-		}
-		if err == nil && named {
-			state.marked, err = sessionTuplesMarked(ctx, tx, use.Session)
+			}, use.Project, brokerConfigured)
+			if err == nil {
+				state.marked, err = sessionTuplesMarked(ctx, tx, use.Session)
+			}
+		case proven != nil:
+			state.own, state.settled, err = store.RecordProvenSessionUse(ctx, tx, use, *proven, brokerConfigured)
+		default:
+			_, err = store.RecordSessionUse(ctx, tx, use)
 		}
 		return err
 	}); err != nil {

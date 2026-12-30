@@ -311,34 +311,28 @@ func listenerSessionAccess(ctx context.Context, system *store.Store, authorize L
 		return envoybus.SessionAccessAnswer{}, err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	var own int64
-	if !request.AtEdge {
-		brokerConfigured := uses != nil && uses.BrokerConfigured
-		if credential.Broker {
-			if credential.SessionUse != nil {
-				if credential.SessionUse.Session != request.Session {
-					return envoybus.SessionAccessAnswer{}, errors.New("the listener credential has no exact original session-use evidence")
-				}
-				own, err = store.RecordProvenSessionUse(ctx, tx, *credential.SessionUse, brokerConfigured)
-			}
-		} else {
-			projects := slices.Clone(credential.Projects)
-			if projects == nil {
-				projects = []string{}
-			}
-			own, err = store.RecordOwnSessionUse(ctx, tx, oauthwire.OwnSessionUse{
-				Kind: oauthwire.OwnUseRecord, Session: request.Session, Person: new(model.CanonicalLogin(credential.Person)),
-				Projects: &projects, TranscriptSources: json.RawMessage("null"),
-			}, brokerConfigured)
-		}
-		if err != nil {
-			return envoybus.SessionAccessAnswer{}, err
-		}
-	}
-	settled, err := store.RecordSessionUse(ctx, tx, store.SessionUse{
+	brokerConfigured := uses != nil && uses.BrokerConfigured
+	use := store.SessionUse{
 		Session: request.Session, Person: model.CanonicalLogin(credential.Person),
 		Project: credential.HeldTo, Projects: credential.Projects, Broker: credential.Broker, AtEdge: request.AtEdge,
-	})
+	}
+	var own int64
+	var settled bool
+	switch {
+	case request.AtEdge || credential.Broker && credential.SessionUse == nil:
+		settled, err = store.RecordSessionUse(ctx, tx, use)
+	case credential.Broker:
+		own, settled, err = store.RecordProvenSessionUse(ctx, tx, use, *credential.SessionUse, brokerConfigured)
+	default:
+		projects := slices.Clone(credential.Projects)
+		if projects == nil {
+			projects = []string{}
+		}
+		own, settled, err = store.RecordOwnSessionUse(ctx, tx, oauthwire.OwnSessionUse{
+			Kind: oauthwire.OwnUseRecord, Session: request.Session, Person: new(use.Person),
+			Projects: &projects, TranscriptSources: json.RawMessage("null"),
+		}, use.Project, brokerConfigured)
+	}
 	if err != nil {
 		return envoybus.SessionAccessAnswer{}, err
 	}

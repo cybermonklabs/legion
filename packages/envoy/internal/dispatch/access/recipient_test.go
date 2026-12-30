@@ -678,8 +678,8 @@ func TestAnUndecidedOldMessageStaysReadableToTheSessionThatItReached(t *testing.
 		row.evidence(messages[index])
 	}
 	waitInTx(t, database, func(tx pgx.Tx) error {
-		_, err := store.RecordOwnSessionUse(t.Context(), tx, oauthwire.OwnSessionUse{Kind: oauthwire.OwnUseRecord, Session: waitPrivateWriter,
-			Person: new(carol), Projects: &[]string{"PRIV"}, TranscriptSources: json.RawMessage("null")}, true)
+		_, _, err := store.RecordOwnSessionUse(t.Context(), tx, oauthwire.OwnSessionUse{Kind: oauthwire.OwnUseRecord, Session: waitPrivateWriter,
+			Person: new(carol), Projects: &[]string{"PRIV"}, TranscriptSources: json.RawMessage("null")}, "", true)
 		return err
 	})
 	sweepOldEntries(t, database)

@@ -509,6 +509,7 @@ func TestABrokerPersonIsStoredCanonicalOnASessionsRow(t *testing.T) {
 	if author.Owner == nil || *author.Owner != want {
 		t.Fatalf("the session-authored row stores owner %s, want the canonical login %q: Dispatch takes the broker's person as it reads it", stored, want)
 	}
+	wantSessionUse(t, rig.database, says.Session, brokerTestProject, "broker", want, brokerTestProject)
 }
 
 // TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession: each credential below writes an

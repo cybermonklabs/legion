@@ -272,12 +272,9 @@ func TestAnUnrecordedSessionUseIsRefusedUnlessTheDeploymentIsKnownPublic(t *test
 			proven := canonicalUseAnswer(token).SessionUse
 			if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
 				return store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) error {
-					if _, err := store.RecordProvenSessionUse(ctx, tx, *proven, false); err != nil {
-						return err
-					}
-					_, err := store.RecordSessionUse(ctx, tx, store.SessionUse{
+					_, _, err := store.RecordProvenSessionUse(ctx, tx, store.SessionUse{
 						Session: session, Person: "alice", Project: brokerTestProject, Projects: []string{brokerTestProject}, Broker: true,
-					})
+					}, *proven, false)
 					return err
 				})
 			}); err != nil {
