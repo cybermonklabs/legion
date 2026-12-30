@@ -3420,11 +3420,20 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 
 func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseKind) error {
 	m.finishTaskProcessEnd()
-	if !m.claim.DeathCharged && cause != runtime.DeathMissingCheckout {
-		m.claim.DeathCharged = true
-		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
-			return m.persistFailedClaim(ctx, CauseDied, "deaths with work outstanding ran out")
+	if m.claim.DeathCharged || cause == runtime.DeathMissingCheckout {
+		return m.queueEndedTaskProcess(ctx)
+	}
+	m.claim.DeathCharged = true
+	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+	if m.claim.State != StateQueued && slices.Contains(unready, m.claim.State) {
+		// A process that ended before it was ready failed its launch, as a role's does (died).
+		if Charges(o) {
+			m.claim.PendingCause = ""
 		}
+		return m.finishTaskLaunchFailure(ctx, o)
+	}
+	if m.chargeDeath(o) {
+		return m.persistFailedClaim(ctx, CauseDied, "deaths with work outstanding ran out")
 	}
 	return m.queueEndedTaskProcess(ctx)
 }
