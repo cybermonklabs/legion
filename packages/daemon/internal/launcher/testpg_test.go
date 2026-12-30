@@ -680,6 +680,7 @@ func TestTheTestDatabaseScriptRetriesAProbeOnlyForANewRefusal(t *testing.T) {
 		{"tail_of_a_line_begun_before_the_probe", "an unrelated line", scriptPGFATAL + "\n", 1, 1, 0, []string{fmt.Sprintf("STAT_FIRST_LESS=%d", len(fragment))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newScriptPGFixture(t)
 			if err := os.WriteFile(r.log, []byte(tc.earlier), 0o600); err != nil {
 				t.Fatal(err)
@@ -718,6 +719,7 @@ func TestTheTestDatabaseScriptAsksAServerThatLeftItsPIDFileAgainAfterANewRefusal
 		{"refused_every_time", []string{"PROBE_FAILURES=10"}, scriptPGEveryOne, 0, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newScriptPGFixture(t)
 			pidFile := filepath.Join(r.data, "postmaster.pid")
 			if err := os.WriteFile(pidFile, []byte("1\n"), 0o600); err != nil {
