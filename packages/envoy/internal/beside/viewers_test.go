@@ -55,17 +55,19 @@ func TestAViewerGetsTheAgentsLastLines(t *testing.T) {
 	_, err = lines.ReadString('\n')
 	require.NoError(t, err)
 	last := strings.Repeat(`{"jsonrpc":"2.0","method":"last","params":{"text":"`+strings.Repeat("x", 1<<10)+`"}}`+"\n", 200)
+	p.sayEnded()
 	p.mu.Lock()
 	for c := range p.clients {
-		if !c.joined {
-			go func() {
-				_, _ = io.WriteString(c.conn, last)
-				_ = c.conn.Close()
-			}()
+		if c.joined {
+			_ = c.conn.Close()
+			continue
 		}
+		go func() {
+			_, _ = io.WriteString(c.conn, last)
+			_ = c.conn.Close()
+		}()
 	}
 	p.mu.Unlock()
-	p.sayEnded()
 	got, err := io.ReadAll(lines)
 	require.ErrorIs(t, err, io.EOF)
 	require.True(t, string(got) == last, "%d of %d bytes came", len(got), len(last))

@@ -86,11 +86,17 @@ func Run(ctx context.Context, s Settings) error {
 		s.Title = fmt.Sprintf("%s %.8s", filepath.Base(s.Dir), session) // as Claude Code's plugin names a session
 	}
 	l := &link{
-		Settings: s, session: session, dial: dial, sources: conversation.Sources, forks: conversation.Forks, put: conversation.Put, instance: id.New(), changed: make(chan struct{}, 1),
+		Settings: s, session: session, dial: dial, sources: conversation.Sources, forks: conversation.Forks, put: conversation.Put, changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	if l.asked, err = readAsked(s.askedFile()); err != nil {
 		s.Log.Error("what the agent asked of Envoy earlier cannot be read", "error", err)
+	}
+	if l.asked.Instance == "" {
+		l.asked.Instance = id.New()
+		if err := l.asked.save(s.askedFile()); err != nil {
+			s.Log.Error("the next start of this program is another one to the listener, which can cost the agent its role", "error", err)
+		}
 	}
 	l.mail = NewMail(MailConfig{
 		Session: session, Names: s.namesFile(session), Put: conversation.Put, Stored: l.stored, Unfollowed: l.unfollowed, Log: s.Log,
@@ -144,16 +150,15 @@ func (s Settings) namesFile(session string) string {
 // link is the session at Envoy's hub and listener, and at Dispatch.
 type link struct {
 	Settings
-	session  string
-	instance string
-	hub      *nats.Conn
-	http     *http.Client
-	mail     *Mail
-	dial     func(context.Context) (io.ReadWriteCloser, error)
-	sources  func() json.RawMessage
-	forks    func() bool
-	put      func(Message, func(refused string))
-	changed  chan struct{}
+	session string
+	hub     *nats.Conn
+	http    *http.Client
+	mail    *Mail
+	dial    func(context.Context) (io.ReadWriteCloser, error)
+	sources func() json.RawMessage
+	forks   func() bool
+	put     func(Message, func(refused string))
+	changed chan struct{}
 
 	// changing is held for one registration or change at a time, mu for the fields.
 	changing sync.Mutex
@@ -213,6 +218,15 @@ func (l *link) register(ctx context.Context) error {
 	return err
 }
 
+// registerAsked registers for a request of the agent. After a fault it does not wait for the heartbeat.
+func (l *link) registerAsked(ctx context.Context, asking []string) ([]string, error) {
+	warnings, err := l.registerNow(ctx, asking)
+	if err != nil {
+		l.again()
+	}
+	return warnings, err
+}
+
 // fault is why the session is not registered as the agent asked, or empty.
 func (l *link) fault() string {
 	l.mu.Lock()
@@ -244,7 +258,7 @@ func (l *link) registerNow(ctx context.Context, asking []string) (warnings []str
 	var answer listenerwire.SubscribeResponse
 	err = l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
 		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(l.wants().Topics), Capabilities: l.abilities(),
-		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.instance, Delivery: l.mail.Registration(),
+		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.wants().Instance, Delivery: l.mail.Registration(),
 	}}, &answer)
 	if err != nil && l.refusedTopics(err, asking) {
 		return l.registerNow(ctx, asking)
@@ -255,7 +269,7 @@ func (l *link) registerNow(ctx context.Context, asking []string) (warnings []str
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
 		return nil, errors.New("the listener gives the session no consumer")
 	}
-	l.mail.Registered(answer.Delivery, without(answer.Topics, forms(l.wants().Leaving)))
+	l.mail.Registered(answer.Delivery, without(answer.Topics, l.wants().ending()))
 	if err := l.leave(ctx); err != nil {
 		return nil, err
 	}
@@ -352,7 +366,7 @@ type refusal struct {
 	body   string
 }
 
-func (r *refusal) Error() string { return fmt.Sprintf("status %d: %s", r.status, r.body) }
+func (r *refusal) Error() string { return fmt.Sprintf("status %d: %.500s", r.status, r.body) }
 
 // final reports an answer that another try does not change.
 func (r *refusal) final() bool {
@@ -397,7 +411,7 @@ func (l *link) fetch(ctx context.Context, method, address string, body any) ([]b
 		return nil, err
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, &refusal{status: response.StatusCode, body: string(raw[:min(len(raw), 500)])}
+		return nil, &refusal{status: response.StatusCode, body: string(raw)}
 	}
 	return raw, nil
 }

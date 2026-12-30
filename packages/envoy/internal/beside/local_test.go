@@ -132,10 +132,36 @@ func TestARoleReplacesTheEarlierOne(t *testing.T) {
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "second"}, &said))
 	require.Equal(t, "first", said["released"])
 	require.Equal(t, []string{"second"}, p.registered(t).Roles)
+	// The listener lists this one without its project.
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "_.infra-lead"}, &said))
+	require.Equal(t, "infra-lead", said["role"])
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "second"}, &said))
+	require.Equal(t, "infra-lead", said["released"])
+	require.Equal(t, []string{"second"}, p.registered(t).Roles)
+}
 
-	p.killProgram(t)
-	p.startProgram(t)
-	require.Equal(t, "second", p.described(t).Role)
+// The listener sees the earlier claim as alive for minutes, so to it the new program must be the same one.
+func TestARoleHoldsAfterARestart(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "lead"}, &said))
+	for _, conversation := range []string{hubSession, "conversation-2"} {
+		p.killProgram(t)
+		p.stop()
+		p.startAs(conversation)
+		p.startProgram(t)
+		testwait.Eventually(t, "the program to be connected", func() bool { return p.described(t).Connected })
+		// The answer comes after the registration, which claims the role again.
+		require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+		require.NotContains(t, said, "registration_error")
+		require.Equal(t, "lead", p.described(t).Role, "the role is lost in %s", conversation)
+		status, answer := p.call(t, http.MethodGet, "/v1/roles/lead", nil)
+		require.Equal(t, http.StatusOK, status, "%s", answer)
+		var holder listenerwire.RoleHolder
+		require.NoError(t, json.Unmarshal(answer, &holder))
+		require.Equal(t, conversation, holder.Holder)
+	}
 }
 
 func TestTheInboxNamesTheSenderAndTheState(t *testing.T) {
@@ -169,6 +195,7 @@ func TestARequestThatCannotBeRead(t *testing.T) {
 		{"/unsubscribe", map[string]any{"topics": []string{""}}},
 		{"/subscribe", map[string]any{"topics": []string{"not a topic"}}},
 		{"/subscribe", map[string]any{"topics": []string{"a.>.b"}}},
+		{"/subscribe", map[string]any{"topics": []string{team, "notifications.role.lead"}}},
 	} {
 		var said map[string]any
 		require.Equal(t, http.StatusBadRequest, p.ask(t, http.MethodPost, row.path, row.body, &said), "%v", row)
@@ -193,13 +220,14 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 	_, hub := testnats.Start(t)
 	l := &link{
 		forks:    func() bool { return false },
-		Settings: Settings{ListenerURL: server.URL, StateDir: state, Log: slog.New(slog.DiscardHandler)}, session: ownSession, instance: "instance-1",
+		Settings: Settings{ListenerURL: server.URL, StateDir: state, Log: slog.New(slog.DiscardHandler)}, session: ownSession,
 		http: server.Client(), hub: testnats.Connect(t, hub), changed: make(chan struct{}, 1), sources: func() json.RawMessage { return nil },
 		put: func(m Message, _ func(string)) { *told = append(*told, m) }, mail: NewMail(MailConfig{}),
 	}
 	var err error
 	l.asked, err = readAsked(l.askedFile())
 	require.NoError(t, err)
+	l.asked.Instance = ownInstance
 	return l, told
 }
 
@@ -212,7 +240,7 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 	const private = "notifications.github.example.private.pr.7.>"
 	l, told := startLink(t, t.TempDir(), func(_ string, body map[string]any) (int, any) {
 		if topics := body["topics"].([]any); slices.Contains(topics, any(private)) {
-			return http.StatusForbidden, listenerwire.EdgeRefusal{Error: "no", Reason: "repository_not_in_project", Refused: []string{private}}
+			return http.StatusForbidden, listenerwire.EdgeRefusal{Error: "no: " + strings.Repeat(private, 20), Reason: "repository_not_in_project", Refused: []string{private}}
 		}
 		return http.StatusOK, registeredAnswer(team)
 	})
@@ -297,7 +325,7 @@ func TestARoleWhoseAnswerIsLost(t *testing.T) {
 					return http.StatusOK, listenerwire.UnsubscribeResponse{}
 				default:
 					if role, ok := strings.CutPrefix(path, "/v1/roles/"); ok {
-						return http.StatusOK, listenerwire.RoleHolder{Role: role, Holder: ownSession, ClientInstanceID: "instance-1"}
+						return http.StatusOK, listenerwire.RoleHolder{Role: role, Holder: ownSession, ClientInstanceID: ownInstance}
 					}
 				}
 				return http.StatusOK, registeredAnswer()
@@ -322,6 +350,64 @@ func TestARoleWhoseAnswerIsLost(t *testing.T) {
 	}
 }
 
+// Between the listener's yes and what is on the disk the program can end. Its next start gives the role back.
+func TestARoleThatTheProgramDidNotSaveGoesBack(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "first"}, &said))
+	p.killProgram(t)
+	file := Settings{StateDir: p.state}.askedFile()
+	was, err := readAsked(file)
+	require.NoError(t, err)
+	was.Leaving = append(was.Leaving, contracts.RoleTopicPrefix+"second")
+	require.NoError(t, was.save(file))
+	status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: hubSession, Role: "second", ClientInstanceID: was.Instance})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+	require.ElementsMatch(t, []string{"first", "second"}, p.registered(t).Roles)
+	p.startProgram(t)
+	testwait.Eventually(t, "the second role to go back", func() bool { return slices.Equal(p.registered(t).Roles, []string{"first"}) })
+	require.Equal(t, "first", p.described(t).Role)
+}
+
+func TestTheIntentOfARoleIsOnTheDiskBeforeTheClaim(t *testing.T) {
+	t.Parallel()
+	var l *link
+	var atClaim asked
+	l, _ = startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		switch path {
+		case "/v1/registry/" + ownSession:
+			return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession}
+		case "/v1/roles/set":
+			atClaim, _ = readAsked(l.askedFile())
+		}
+		return http.StatusOK, registeredAnswer()
+	})
+	_, err := l.takeRole(t.Context(), "lead")
+	require.NoError(t, err)
+	require.Equal(t, []string{contracts.RoleTopicPrefix + "lead"}, atClaim.Leaving)
+	saved, err := readAsked(l.askedFile())
+	require.NoError(t, err)
+	require.Equal(t, "lead", saved.Role)
+	require.Empty(t, saved.Leaving)
+}
+
+// Legion's role stays, also when the agent asks for it again and then for another one.
+func TestTheRoleThatLegionGaveStays(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: hubSession, Role: "infra-lead"})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+	for _, same := range []string{"infra-lead", "_.infra-lead"} {
+		var said map[string]any
+		require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": same}, &said))
+		require.Equal(t, "infra-lead", said["role"])
+		require.Equal(t, http.StatusConflict, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "other"}, &said))
+		require.Equal(t, "role_fixed", said["code"])
+	}
+	require.Equal(t, []string{"infra-lead"}, p.registered(t).Roles)
+}
+
 func TestANewConversationTakesTheRoleOver(t *testing.T) {
 	t.Parallel()
 	var previous any
@@ -339,6 +425,106 @@ func TestANewConversationTakesTheRoleOver(t *testing.T) {
 	require.NoError(t, l.register(t.Context()))
 	require.Equal(t, "session-0", previous)
 	require.Equal(t, ownSession, l.wants().Session)
+}
+
+func TestUnsubscribeWhileTheListenerDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	const byPlugin = "notifications.team.plugin"
+	away := true
+	var left []any
+	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+		switch {
+		case away:
+			return http.StatusServiceUnavailable, listenerwire.APIError{Error: "away"}
+		case path == "/v1/interests/unsubscribe":
+			left = body["topics"].([]any)
+			return http.StatusOK, listenerwire.UnsubscribeResponse{}
+		}
+		return http.StatusOK, registeredAnswer(byPlugin)
+	})
+	_, err := l.unsubscribe(t.Context(), nil)
+	var failed *fault
+	require.ErrorAs(t, err, &failed)
+	require.Equal(t, "not_connected", failed.Code)
+	require.Empty(t, l.wants().Leaving)
+
+	answer, err := l.unsubscribe(t.Context(), []string{byPlugin})
+	require.NoError(t, err)
+	raw, err := json.Marshal(answer)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"removed":["`+byPlugin+`"],"kept":[],"registration_error":"`)
+	away = false
+	require.NoError(t, l.register(t.Context()))
+	require.Equal(t, []any{byPlugin}, left)
+}
+
+// The listener stores "a.b.>" as two topics, and one of them can be a topic of its own.
+func TestALeftTopicTakesNoOtherAlong(t *testing.T) {
+	t.Parallel()
+	const base = "notifications.team.pair"
+	var left []any
+	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+		if path == "/v1/interests/unsubscribe" {
+			left = body["topics"].([]any)
+			return http.StatusOK, listenerwire.UnsubscribeResponse{}
+		}
+		return http.StatusOK, registeredAnswer(base, base+".>")
+	})
+	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{base, base + ".>"} }))
+	_, err := l.unsubscribe(t.Context(), []string{base + ".>"})
+	require.NoError(t, err)
+	require.Equal(t, []any{base + ".>"}, left)
+	require.Equal(t, []string{base}, l.wants().Topics)
+
+	// The other way round nothing is left to take off, and no topics would mean all of them.
+	left = nil
+	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{base, base + ".>"} }))
+	_, err = l.unsubscribe(t.Context(), []string{base})
+	require.NoError(t, err)
+	require.Nil(t, left, "the listener was asked to take topics off")
+	require.Equal(t, []string{base + ".>"}, l.wants().Topics)
+	require.Empty(t, l.wants().Leaving)
+}
+
+// Another agent took the role, and the next heartbeat is far away.
+func TestTheSessionDoesNotNameARoleThatItLost(t *testing.T) {
+	t.Parallel()
+	away := false
+	l, _ := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		if away {
+			return http.StatusServiceUnavailable, listenerwire.APIError{Error: "away"}
+		}
+		return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Topics: []string{team}}
+	})
+	require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "lead", ownSession }))
+	require.Empty(t, l.describe(t.Context()).Role)
+	require.Len(t, l.changed, 1, "the agent hears of it only at the next heartbeat")
+
+	away = true
+	said := l.describe(t.Context())
+	require.Equal(t, "lead", said.Role)
+	require.False(t, said.Connected)
+	require.Contains(t, said.RegistrationError, "away")
+}
+
+func TestARoleThatDoesNotGoBackYetIsNotReleased(t *testing.T) {
+	t.Parallel()
+	away := false
+	l, _ := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		if away {
+			return http.StatusServiceUnavailable, listenerwire.APIError{Error: "away"}
+		}
+		away = path == "/v1/roles/set"
+		return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: []string{"first"}}
+	})
+	require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "first", ownSession }))
+	answer, err := l.takeRole(t.Context(), "second")
+	require.NoError(t, err)
+	raw, err := json.Marshal(answer)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "released")
+	require.Contains(t, string(raw), "the role first goes back as soon as Envoy answers")
+	require.Len(t, l.changed, 1, "it goes back only at the next heartbeat")
 }
 
 func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
@@ -362,6 +548,10 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	require.NoError(t, err)
 	i.Receive(frame(t, 1, listenerwire.Envelope{EventID: "e1", Source: "dispatch", Topic: "notifications.agent." + ownSession, Payload: string(payload)}))
 	require.Equal(t, []string{team}, l.wants().Topics)
+	i.mu.Lock()
+	require.Len(t, i.put, 1)
+	require.True(t, i.put[0].Quiet)
+	i.mu.Unlock()
 	require.Len(t, l.changed, 1, "the listener hears of it only at the next heartbeat")
 	require.NoError(t, l.register(t.Context()))
 	require.Equal(t, []any{"notifications.dispatch.issue.INFRA-1", issue}, left)

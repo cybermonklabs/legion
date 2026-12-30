@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	ownSession = "session-1"
-	stream     = "stream-1"
+	ownSession  = "session-1"
+	ownInstance = "instance-1"
+	stream      = "stream-1"
 )
 
 // inbox is a Mail whose replies, messages and questions to Dispatch a test reads. A message stays
