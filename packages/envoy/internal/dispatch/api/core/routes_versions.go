@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type Versions int
@@ -199,6 +200,7 @@ type RouteRow struct {
 	Pattern      string
 	Caller       CallerRule
 	Sight        SightClassForAPI
+	OwnerRules   []store.OwnerRule
 	Description  string
 	Handler      http.HandlerFunc
 	VariesOnAsks bool
@@ -270,7 +272,6 @@ type RouteRow struct {
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness
 	Deadline               Deadline
-	DecisionBlockExempt    string
 	GoingExempt            string
 }
 

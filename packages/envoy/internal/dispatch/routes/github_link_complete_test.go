@@ -100,10 +100,10 @@ type linkCompletionRig struct {
 
 func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
 	t.Helper()
-	return newLinkCompletionRigOn(t, github, nil)
+	return newLinkCompletionRigOn(t, github, nil, nil)
 }
 
-func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config)) linkCompletionRig {
+func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config), principalErr error) linkCompletionRig {
 	t.Helper()
 	server := httptest.NewServer(github)
 	t.Cleanup(server.Close)
@@ -118,7 +118,7 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 		People:     newMemoryPeople(),
 		Sessions:   sessions,
 		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
-			Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: linkPrincipal}},
+			Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: linkPrincipal, err: principalErr}},
 		ServerURL:     linkOrigin,
 		ServedOrigins: []string{linkServedOrigin},
 		GitHubLink:    GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: server.URL, CallbackURL: linkCallback},
@@ -210,7 +210,7 @@ func TestAnAbortedLinkStartKeepsItsPooledConnection(t *testing.T) {
 	var closed sync.Map
 	rig := newLinkCompletionRigOn(t, &linkGitHub{}, func(config *pgxpool.Config) {
 		config.BeforeClose = func(conn *pgx.Conn) { closed.Store(conn.PgConn().PID(), true) }
-	})
+	}, nil)
 	holder, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the pending links: %v", err)
@@ -334,7 +334,7 @@ func TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin(t *testing.T) {
 	}
 
 	completed := rig.complete(linkOrigin, withFlow, "the-code", flow.state)
-	if completed.Code != http.StatusOK || !strings.Contains(completed.Body.String(), `"ok":true`) {
+	if completed.Code != http.StatusOK || completed.Body.String() != "{\"ok\":true}\n" {
 		t.Fatalf("the flow's own completion: %d %s", completed.Code, completed.Body.String())
 	}
 	if cleared := flowCookieOf(completed); cleared == nil || cleared.MaxAge >= 0 {
@@ -407,7 +407,7 @@ func TestACompletionWhoseOutcomeIsUnknownRevokesNothing(t *testing.T) {
 	github := &linkGitHub{}
 	rig := newLinkCompletionRigOn(t, github, func(config *pgxpool.Config) {
 		config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
-	})
+	}, nil)
 	flow := rig.startAt(t, linkOrigin, rig.cookies)
 	fault.Arm(commitfaulttest.Cut, "insert into github_connections")
 	completed := rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)

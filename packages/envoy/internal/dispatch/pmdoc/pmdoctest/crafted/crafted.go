@@ -10,13 +10,18 @@ import (
 	"github.com/reearth/ygo/encoding"
 )
 
+type nestedLink struct {
+	Href   string `json:"href"`
+	Nested any    `json:"nested"`
+}
+
 func NestedLinkUpdate(doc *crdt.Doc, nested any) ([]byte, error) {
 	text := FirstText(doc.GetXmlFragment("prosemirror"))
 	if text == nil {
 		return nil, errors.New("the document holds no text to link")
 	}
-	link := func(nested any) map[string]any {
-		return map[string]any{"href": "https://example.com", "nested": nested}
+	link := func(nested any) nestedLink {
+		return nestedLink{Href: "https://example.com", Nested: nested}
 	}
 	before := doc.StateVector()
 	doc.Transact(func(txn *crdt.Transaction) {
@@ -26,7 +31,7 @@ func NestedLinkUpdate(doc *crdt.Doc, nested any) ([]byte, error) {
 	written := func(v any) ([]byte, error) {
 		text, err := json.Marshal(v)
 		if err != nil {
-			return nil, fmt.Errorf("encode %T as JSON: %w", v, err)
+			return nil, fmt.Errorf("encode map[string]interface {} as JSON: %w", err)
 		}
 		return encoding.EncodeBytes(func(encoder *encoding.Encoder) { encoder.WriteVarString(string(text)) }), nil
 	}

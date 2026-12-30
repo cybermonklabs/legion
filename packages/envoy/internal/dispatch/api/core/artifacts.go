@@ -91,6 +91,19 @@ func (target ArtifactTarget) RefPrefix() string {
 	return target.Project
 }
 
+// Owned is the condition, with owner as its $1, that an artifact is the target's. A project's also
+// says that the other two columns are null, because the planner reads artifacts_project_documents
+// only for a condition that states its predicate.
+func (target ArtifactTarget) Owned() (where, owner string) {
+	switch {
+	case target.Session != "":
+		return `session_id = $1`, target.Session
+	case target.IssueKey != nil:
+		return `issue_key = $1`, *target.IssueKey
+	}
+	return `project_key = $1 and issue_key is null and session_id is null`, target.Project
+}
+
 func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
 	refKey := target.RefPrefix() + "/" + slug
 	switch {
@@ -580,6 +593,12 @@ func (s *Server) storeArtifact(
 	target ArtifactTarget,
 	answer uploadAnswer,
 ) {
+	if target.IssueKey != nil {
+		if err := s.RefuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	checksum := sha256.Sum256(input.content)
 	sha := hex.EncodeToString(checksum[:])
 	if !s.putUploadedFile(w, r, kind, sha, input, target) {
@@ -594,12 +613,6 @@ func (s *Server) storeArtifact(
 	personScoped := kind == "doc" && s.personScoped(r, actor)
 	if kind == "doc" {
 		s.pauseUploadWrite(r.Context(), target, input.name)
-	}
-	if target.IssueKey != nil {
-		if err := s.RefuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 	}
 	tx, err := s.Begin(r.Context())
 	if err != nil {
@@ -1685,14 +1698,14 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			const answerType = "text/markdown; charset=utf-8"
 			if RequestAPIVersion(r) == ApiV2 {
 				tag := versionETag(markdown, filename, answerType)
-				if versionNotModified(w, r, tag, downloadCacheControl) {
+				if versionNotModified(w, r, tag) {
 					return
 				}
 				w.Header().Set("ETag", tag)
 			}
 			w.Header().Set("Content-Type", answerType)
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
-			w.Header().Set("Cache-Control", downloadCacheControl)
+			w.Header().Set("Cache-Control", TaggedAnswerCacheControl)
 			w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.WriteString(w, markdown)
@@ -1754,7 +1767,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, options.Download, content, contentType, sha, size)
+	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size)
 }
 
 const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`
@@ -2286,7 +2299,7 @@ var latestArtifactVersionsStatement = `
 	select ` + VersionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
 	from artifacts
 	join lateral (
-		select number from artifact_versions where artifact_id = artifacts.id order by number desc limit 1
+		` + newestListedVersionNumber + `
 	) newest on true
 	left join lateral (
 		select version from artifact_reviews where artifact_id = artifacts.id order by ` + docs.ReviewOrder + ` limit 1
@@ -2802,14 +2815,6 @@ func LoadLiveArtifactRowByID(ctx context.Context, q Queryer, id string) (model.A
 	return LiveArtifact(LoadArtifactRowByID(ctx, q, id))
 }
 
-const ArtifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_id)`
-
-const (
-	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where ` + ArtifactOwnerKey +
-		` = $1 and $2 in (name, slug) order by slug = $2 desc limit 1`
-	artifactSlugTakenSQL = `select exists(select 1 from artifacts where ` + ArtifactOwnerKey + ` = $1 and slug = $2)`
-)
-
 func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
 	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
 	if err != nil {
@@ -2825,18 +2830,22 @@ func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target
 }
 
 func LookupArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
-	if target.Session != "" {
-		return docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL, target.Session, name))
-	}
-	return docs.ScanArtifact(q.QueryRow(ctx, artifactByNameOrSlugSQL, target.RefPrefix(), name))
+	where, owner := target.Owned()
+	return docs.ScanArtifact(q.QueryRow(ctx, `select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+` where `+where+` and $2 in (name, slug)
+		order by slug = $2 desc, created_at, id limit 1`, owner, name))
 }
 
 var VersionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
 
-var artifactVersionsStatement = `
-		select ` + VersionColumns + `, v.artifact_id::text
-		from artifact_versions v where v.artifact_id = any($1::uuid[]) order by v.artifact_id, v.number
-	`
+func selectListedVersions(columns, artifactID string) string {
+	return `select ` + columns + ` from artifact_versions v where v.artifact_id = ` + artifactID
+}
+
+var (
+	artifactVersionsStatement = selectListedVersions(VersionColumns+`, v.artifact_id::text`, `any($1::uuid[])`) +
+		` order by v.artifact_id, v.number`
+	newestListedVersionNumber = selectListedVersions(`v.number`, `artifacts.id`) + ` order by v.number desc limit 1`
+)
 
 type VersionAuthors map[string][]model.Actor
 
@@ -3114,17 +3123,11 @@ func (s *Server) nextArtifactSlug(ctx context.Context, q Queryer, target Artifac
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
 		}
-		var taken pgx.Row
-		if target.Session != "" {
-			taken = q.QueryRow(ctx, agentArtifactSlugTakenSQL, target.Session, candidate)
-		} else {
-			taken = q.QueryRow(ctx, artifactSlugTakenSQL, target.RefPrefix(), candidate)
-		}
-		var inUse bool
-		if err := taken.Scan(&inUse); err != nil {
+		var taken bool
+		if err := q.QueryRow(ctx, `select exists(select 1 from artifacts where ref_key = $1)`, target.RefPrefix()+"/"+candidate).Scan(&taken); err != nil {
 			return "", err
 		}
-		if !inUse {
+		if !taken {
 			return candidate, nil
 		}
 	}

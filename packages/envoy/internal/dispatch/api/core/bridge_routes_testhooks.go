@@ -140,8 +140,6 @@ var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
-const DownloadCacheControlForTest = downloadCacheControl
-
 var ErrNoRequestViewerForTest = ErrNoRequestViewer
 
 var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
@@ -258,6 +256,10 @@ func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { retu
 
 type RunReportRecoveryForTest = RunReportRecovery
 
+type CommentRecoveryForTest = commentRecovery
+
+type UploadRecoveryForTest = uploadRecovery
+
 type SeenDocumentKeyForTest = seenDocumentKey
 
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
@@ -283,8 +285,6 @@ var V2AsOfForTest = v2AsOf
 var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name
 
 var V2ReaderSeesEveryProjectForTest = v2ReaderSeesEveryProject
-
-const VersionCacheControlForTest = VersionCacheControl
 
 var WholeDurationUnitsForTest = WholeDurationUnits
 
