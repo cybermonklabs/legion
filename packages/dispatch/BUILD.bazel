@@ -120,6 +120,7 @@ web_test_shards(
     small = [
         "web/src/components/list",
         "web/src/features/conversation-tree",
+        "web/src/features/conversation-tree/views",
         "web/src/features/issue-threads",
         "web/src/features/push",
     ],
@@ -513,6 +514,7 @@ bun_script_test(
         "//:biome_config",
     ],
     script = "lint:gate",
+    tags = ["cpu:4"],
     tools = ["node"],
 )
 
@@ -622,6 +624,7 @@ filegroup(
         "e2e/api.ts",
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
+        "e2e/conversation-option.ts",
         "e2e/delivery-seed.ts",
         "e2e/expect-timeout.ts",
         "e2e/fake-broker.ts",
@@ -1617,7 +1620,9 @@ _MULTIPROCESS_PHASES = [
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}),
+        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}) | ({
+            "DISPATCH_E2E_STORE_PROBE_SCOPE": "read-write",
+        } if phase.startswith("dashboard_") else {}),
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
             "cpu:2",
@@ -1881,7 +1886,7 @@ _CROSS_BUILD_PHASES = [
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross-build-previous-pg.tar.gz)",
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        },
+        } | ({"DISPATCH_E2E_STORE_PROBE_SCOPE": "readonly"} if suffix == "_store" else {}),
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
@@ -2136,6 +2141,7 @@ e2e_import_closure(
     srcs = [
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
+        "e2e/conversation-option.ts",
         "e2e/fake-broker-account-token",
         "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-launcher.ts",
