@@ -41,8 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The command's exits: the migration hit or read the bound or fewer blocks, or a calibration was
-// measured; more; and no measurement was taken or a database it made was not dropped.
 const (
 	exitWithin     = 0
 	exitOver       = 1
@@ -60,9 +58,6 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run is the command over args: it writes the verdict's two lines, or a calibration's (calibrate),
-// to stdout and each failure to stderr, and answers the exit. It drops the database it made on
-// every path, a failed migration's included, and a failed drop exits 2 whatever the verdict.
 func run(args []string, stdout, stderr io.Writer) (code int) {
 	flags := flag.NewFlagSet("coldmigration", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -144,9 +139,6 @@ func verdict(migrations int, blocks, bound int64) (bool, [2]string) {
 	return false, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %d blocks is above %d", blocks, bound)}
 }
 
-// migrate opens a store on the database databaseURL names, runs apply on it and closes its pool,
-// which ends the store's backends on the database. It answers apply's wall time alone, from just
-// before the call to just after it returns: not the store's open or its close.
 func migrate(ctx context.Context, databaseURL string, apply func(*store.Store) error) (time.Duration, error) {
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -162,13 +154,6 @@ func migrate(ctx context.Context, databaseURL string, apply func(*store.Store) e
 	return took, nil
 }
 
-// blocksOf is the shared-buffer blocks the backends of the database name have hit or read
-// (pg_stat_database's blks_hit and blks_read), read once no backend is attached to it: a backend
-// adds its counts there as it exits. The database is new and only the store's open and its
-// migration reached it, so the count is theirs. A server that collects no counts (track_counts
-// off), or a count of no block, is no measurement: a migration of the whole set reads blocks, so a
-// zero means the counts were never kept or were reset, and it must not pass the bound. It reads
-// over one connection of its own to the database serverURL names, which is not the database name.
 func blocksOf(ctx context.Context, serverURL, name string) (int64, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, serverURL)
 	if err != nil {
