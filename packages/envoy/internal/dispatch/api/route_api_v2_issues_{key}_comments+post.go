@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -27,6 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: writeAdvice{}, Refusals: anchorRefusalAnswers()},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Replay:   replayRecovered(s, s.replayComment),
+		Going:    goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}"}, Edit: []string{"body"}},
 		Refusals: commentWriteRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal),
 	}
 })

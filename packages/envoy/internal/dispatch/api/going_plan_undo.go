@@ -138,6 +138,17 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 
 func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goingplan.UndoLine) ([]string, bool) {
 	effect := l.Effect
+	if goingCallEffect(effect) {
+		if receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row || len(receipt.Fields) != len(effect.Fields) {
+			return nil, false
+		}
+		for i, field := range effect.Fields {
+			if receipt.Fields[i].Field != field {
+				return nil, false
+			}
+		}
+		return keys, true
+	}
 	if effect == nil || effect.Item == "" || receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row ||
 		len(effect.Fields) == 0 || len(receipt.Fields) != len(effect.Fields) {
 		return nil, false
@@ -241,6 +252,17 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 		if l.Effect == nil {
 			continue
 		}
+		if goingCallEffect(l.Effect) {
+			line, visible, err := s.undoGoingCall(ctx, id, person, signIn, l)
+			if err != nil {
+				return out, err
+			}
+			if visible {
+				targets = append(targets, reversalTargets{end: len(keys), effect: l.Effect})
+				out.Lines = append(out.Lines, line)
+			}
+			continue
+		}
 		line, visible, err := s.undoGoingEffect(ctx, id, person, signIn, l)
 		if err != nil {
 			return out, err
@@ -257,7 +279,7 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 	if err := s.confirmGoingSignInOn(ctx, pool, signIn); err != nil {
 		return out, err
 	}
-	if len(keys) != 0 {
+	if len(out.Lines) != 0 {
 		reader, err := s.goingPlanReader(ctx, pool, person)
 		if err != nil {
 			return out, err
@@ -516,6 +538,13 @@ func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingp
 }
 
 func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) (bool, error) {
+	if goingCallEffect(effect) {
+		if effect.Read == "" {
+			return true, nil
+		}
+		status, _, err := reader.get(ctx, effect.Read)
+		return err == nil && status == http.StatusOK, err
+	}
 	if effect.Kind != "suggestion" {
 		return true, nil
 	}

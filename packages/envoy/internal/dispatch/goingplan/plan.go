@@ -46,7 +46,7 @@ type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
 	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document,call"`
-	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped"`
+	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped,unknown"`
 	Arguments json.RawMessage       `json:"arguments"`
 	Needs     []int                 `json:"needs"`
 	Created   string                `json:"created,omitempty"`

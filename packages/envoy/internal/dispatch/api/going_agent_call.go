@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -213,6 +214,16 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *agentwire.Error) {
 	var path string
 	switch request.Tool {
+	case agentwire.ToolDispatch:
+		call, err := goingapi.ParseCall(request.Arguments)
+		if err != nil {
+			return "", goingAgentRefusal(agentwire.CodeBadRequest, "%s", err.Error())
+		}
+		operation, _, err := a.s.goingAPI.Resolve(call)
+		if err != nil || operation.Writes() {
+			return "", goingAgentRefusal(agentwire.CodeBadRequest, "a saved dispatch call is no read this server offers")
+		}
+		path = call.Target(operation)
 	case "dispatch_whoami":
 		path = "/api/v1/whoami"
 	case "dispatch_limits":
@@ -284,13 +295,17 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 }
 
 func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
+	return a.s.serveAgentRead(ctx, caller, path)
+}
+
+func (s *server) serveAgentRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.deps.Origins.Canonical()+path, nil)
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
-	a.s.agentReads.ServeHTTP(out, req)
+	s.agentReads.ServeHTTP(out, req)
 	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut,
 		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
 }

@@ -2801,7 +2801,7 @@ func (s *server) actingPersonOf(w http.ResponseWriter, r *http.Request, actor mo
 		}
 	}
 	personWithCredential := personActor(actor, session)
-	if goingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
+	if goingActs(r.Context()) && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		personWithCredential.Act = actor.Act
 	}
 	personWithCredential.Credential = actor.Credential

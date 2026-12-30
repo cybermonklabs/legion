@@ -1,6 +1,7 @@
 package goingplan
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -203,7 +204,7 @@ func nearestRead(catalogue *goingapi.Catalogue, pattern string) (goingapi.Operat
 	var best goingapi.Operation
 	found := false
 	for _, operation := range catalogue.Operations() {
-		if operation.Writes() || !segmentPrefix(operation.Pattern, pattern) {
+		if operation.Writes() || !strings.HasSuffix(operation.Pattern, "}") || !segmentPrefix(operation.Pattern, pattern) {
 			continue
 		}
 		if !found || len(operation.Pattern) > len(best.Pattern) {
@@ -229,7 +230,7 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 	if err != nil {
 		return Call{}, err
 	}
-	translated := Call{Method: call.Method, Path: call.Target(operation)}
+	translated := Call{Method: call.Method, Path: call.Target(operation), Keyed: operation.Keyed}
 	if call.Body != nil {
 		if translated.Body, err = json.Marshal(call.Body); err != nil {
 			return Call{}, err
@@ -380,22 +381,61 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 			ID  string `json:"id"`
 		}
 		_ = json.Unmarshal(answer, &made)
-		if made.Key != "" || made.ID != "" {
-			effect.Kind, effect.Item = "made", made.Key
-			if effect.Item == "" {
-				effect.Item = made.ID
+		for member, value := range map[string]string{"key": made.Key, "id": made.ID} {
+			if _, named := values[member]; !named && value != "" {
+				values[member] = value
 			}
-			values["id"], values["key"] = effect.Item, effect.Item
+		}
+		if made.Key != "" || made.ID != "" {
+			effect.Kind, effect.Item = "made", cmp.Or(made.Key, made.ID)
 		}
 	}
-	if operation.Undo.Made() {
-		undo, err := undoCall(operation, values, before)
-		if err != nil {
-			return nil, err
-		}
-		effect.Undo = &undo
+	if !operation.Undo.Made() {
+		return effect, nil
 	}
-	return effect, nil
+	undo, err := undoCall(operation, values, before)
+	if err != nil {
+		return nil, err
+	}
+	effect.Undo = &undo
+	if operation.Since.Kept() && effect.Kind == "call" {
+		_, pattern, _ := strings.Cut(operation.Since.Read, " ")
+		effect.Read, err = goingapi.Path(pattern, values)
+		for _, member := range operation.Since.Members {
+			if slices.Contains(effect.Fields, member) {
+				effect.Compare = append(effect.Compare, member)
+			}
+		}
+	} else if read, found := nearestRead(lookups.Catalogue, operation.Pattern); found {
+		effect.Read, err = goingapi.Path(read.Pattern, values)
+	}
+	return effect, err
+}
+
+// UndoStands reads, as the person, the record a call row's landing changed, and says whether the
+// row's Undo may still be sent: the record is there, and each member the route compares still
+// holds what the row wrote. It refuses a record the person can no longer read.
+func UndoStands(ctx context.Context, lookups Lookups, effect *Effect) (bool, error) {
+	if effect.Undo == nil {
+		return false, nil
+	}
+	if effect.Read == "" {
+		return true, nil
+	}
+	record, err := readTarget(ctx, lookups, effect.Read)
+	if err != nil || len(effect.Compare) == 0 {
+		return err == nil, err
+	}
+	var live map[string]json.RawMessage
+	if err := json.Unmarshal(record, &live); err != nil {
+		return false, fmt.Errorf("the read %s is no JSON object", effect.Read)
+	}
+	for _, member := range effect.Compare {
+		if !SameValue(effect.After[member], live[member]) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func undoCall(operation goingapi.Operation, values map[string]string, before map[string]json.RawMessage) (goingapi.Call, error) {

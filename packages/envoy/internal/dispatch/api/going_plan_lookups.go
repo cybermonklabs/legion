@@ -23,6 +23,7 @@ import (
 
 type planBackend struct {
 	server     *server
+	person     model.Actor
 	q          queryer
 	viewer     model.Viewer
 	visibility []byte
@@ -45,11 +46,19 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 	if err != nil {
 		return nil, err
 	}
-	b := &planBackend{server: s, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
+	b := &planBackend{server: s, person: person, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
 		writer: issueWriter{actor: person, credential: credential}, issues: make(map[string]model.Issue)}
 	b.lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID}, SessionID: credential.Session,
-		Read: b.read, Document: b.documentIDs}
+		Read: b.read, Document: b.documentIDs, Catalogue: &s.goingAPI, Get: b.get}
 	return b, nil
+}
+
+func (b *planBackend) get(ctx context.Context, target string) (int, json.RawMessage, error) {
+	answer := b.server.serveAgentRead(ctx, resolvedCaller{actor: b.person, human: b.person.Credential == personCredential}, target)
+	if answer.Cut {
+		return 0, nil, fmt.Errorf("the read of a change's target ran past %d bytes", agentwire.CallBodyLimit)
+	}
+	return answer.Status, answer.Body, nil
 }
 
 func goingVisibilityActor(actor model.Actor) model.Actor {
@@ -60,6 +69,9 @@ func goingVisibilityActor(actor model.Actor) model.Actor {
 }
 
 func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
+	if goingplan.IsCall(change.Tool) {
+		return nil
+	}
 	var args struct {
 		Issue    string `json:"issue"`
 		Artifact string `json:"artifact"`
@@ -208,8 +220,8 @@ func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 		return b.observeDocument(ctx, change)
 	}
 	shown, err := goingplan.Observe(ctx, b.lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs}, nil)
-	if err != nil {
-		return goingplan.Observation{}, err
+	if err != nil || goingplan.IsCall(change.Tool) {
+		return shown, err
 	}
 	if err := shown.FilterRelationships(ctx, b.visibleIssues); err != nil {
 		return goingplan.Observation{}, err

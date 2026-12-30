@@ -73,9 +73,18 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 	if err != nil {
 		return nil, err
 	}
+	landings, err := goingplan.Landings(ctx, pool, run)
+	if err != nil {
+		return nil, err
+	}
+	landed := make(map[int]bool)
+	for _, l := range landings {
+		landed[l.Row] = landed[l.Row] || l.Plan == plan.Number
+	}
 	var rows []agentwire.PlanRun
 	for _, row := range plan.Rows {
-		if row.State != "approved" {
+		lost := row.State == "unknown" && goingplan.IsCall(row.Tool) && !landed[row.Number]
+		if row.State != "approved" && !lost {
 			continue
 		}
 		if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {
@@ -137,6 +146,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
+	if plan.State == "approved" && row.State == "unknown" && goingplan.IsCall(row.Tool) {
+		return a.finishUnknownCall(ctx, request, goingplan.Landing{Plan: plan.Number, Row: row.Number, Step: request.Step, Call: request.Call})
+	}
 	if err := goingplan.CheckVisibility(ctx, backend.lookups, row); err != nil {
 		return unless(err, "the row's target is no longer available")
 	}
@@ -162,7 +174,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		if sameRow || sameKey {
 			return denied("the row or the call key has already run")
 		}
-		if l.Plan == plan.Number && l.Effect != nil && l.Effect.Kind == "create" {
+		if l.Plan == plan.Number && l.Effect != nil && (l.Effect.Kind == "create" || l.Effect.Kind == "made") {
 			created[l.Row] = l.Effect.Item
 		}
 	}
@@ -189,6 +201,8 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		switch plan.Rows[need].State {
 		case "failed", "skipped":
 			return skip(fmt.Sprintf("Change %d was not made, and this one needs it.", need+1))
+		case "unknown":
+			return skip(fmt.Sprintf("Change %d may not have been made, and this one needs it.", need+1))
 		case "done":
 		default:
 			return denied("a required earlier row has not run")
@@ -218,6 +232,15 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	if len(calls) != 1 {
 		return denied("the approved row no longer translates to one route")
+	}
+	if goingplan.IsCall(row.Tool) {
+		resolved.Observation = before
+		if !goingplan.SameValue(resolved.Arguments, row.Arguments) {
+			if resolved.Observation, err = backend.Observe(ctx, resolved.Change()); err != nil {
+				return unless(err, "the row's target is no longer available")
+			}
+		}
+		return a.carryOutCall(ctx, request, caller, try, plan.Number, resolved, calls[0], backend.lookups)
 	}
 	mutation := &goingRouteMutation{item: row.Item, fields: row.Fields, session: backend.lookups.SessionID, made: slices.Collect(maps.Values(created))}
 	if row.Class == goingtools.Link {
@@ -516,18 +539,7 @@ func readGoingApproval(ctx context.Context, q queryer, run string, plan int, log
 }
 
 func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) agentwire.CallAnswer {
-	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
-	ctx = context.WithValue(ctx, goingMutationKey{}, mutation)
-	r, err := http.NewRequestWithContext(ctx, call.Method, s.deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
-	if err != nil {
-		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
-	}
-	if len(call.Body) != 0 {
-		r.Header.Set("Content-Type", "application/json")
-	}
-	out := &goingAgentResponse{header: make(http.Header)}
-	s.goingWrites.ServeHTTP(out, r)
-	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
+	return s.sendGoingWrite(context.WithValue(ctx, goingMutationKey{}, mutation), caller, call, nil)
 }
 
 func goingWriteRoute(method, pattern string) bool {

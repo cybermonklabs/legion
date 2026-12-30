@@ -27,11 +27,14 @@ type Lookups struct {
 	Get       func(ctx context.Context, target string) (int, json.RawMessage, error)
 }
 
-// Call describes a request; Translate never sends it. A nil Body means no body.
+// Call describes a request; Translate never sends it. A nil Body means no body. Keyed says the
+// route keeps its answer under an Idempotency-Key, so the request may be sent again under the key
+// it was first sent with.
 type Call struct {
 	Method string
 	Path   string
 	Body   json.RawMessage
+	Keyed  bool
 }
 
 // Translate prepares a field-class call. The runner must substitute the keys of

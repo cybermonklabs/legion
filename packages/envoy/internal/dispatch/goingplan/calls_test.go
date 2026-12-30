@@ -37,6 +37,7 @@ func newCallWorld(t *testing.T) *callWorld {
 	reads := []goingapi.Operation{
 		{Name: "GET /api/v2/comments/{id}", Method: http.MethodGet, Pattern: "/api/v2/comments/{id}", Group: "comments"},
 		{Name: "GET /api/v2/issues/{key}", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}", Group: "issues"},
+		{Name: "GET /api/v2/issues/{key}/comments", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}/comments", Group: "issues"},
 	}
 	catalogue, err := goingapi.New(append([]goingapi.Operation{edit, post, send}, reads...), nil, nil)
 	if err != nil {
@@ -106,6 +107,18 @@ func TestACallRowShowsWhatItsRouteDeclaresAndRunsAsItWasShown(t *testing.T) {
 	}
 	if effect.Undo.Method != http.MethodPatch || effect.Undo.Path != "/api/v2/comments/c1" || effect.Undo.Body["body"] != "Old words." {
 		t.Errorf("the undo is %+v, want the comment's earlier words written back", *effect.Undo)
+	}
+	world.records["/api/v2/comments/c1"] = `{"id":"c1","body":"New words."}`
+	if stands, err := UndoStands(ctx, world.lookups(), effect); err != nil || !stands {
+		t.Errorf("the Undo of a comment that still holds the row's words does not stand (%v)", err)
+	}
+	world.records["/api/v2/comments/c1"] = `{"id":"c1","body":"Later words."}`
+	if stands, err := UndoStands(ctx, world.lookups(), effect); err != nil || stands {
+		t.Errorf("the Undo would write over words another writer put in after the row (%v)", err)
+	}
+	delete(world.records, "/api/v2/comments/c1")
+	if _, err := UndoStands(ctx, world.lookups(), effect); err == nil {
+		t.Error("the Undo of a comment the person can no longer read was offered")
 	}
 }
 
