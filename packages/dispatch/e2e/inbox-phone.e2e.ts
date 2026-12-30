@@ -431,7 +431,15 @@ test("on a phone an opened item's strip comes first in the focus order and stays
     await page.keyboard.press("Shift+Tab");
     await expect(next, "the strip's last control does not come before the item").toBeFocused();
 
-    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
+    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 200));
+    await frameAndTask(page);
+    await expect(strip, "the strip leaves under the focus").not.toHaveAttribute(
+      "data-inbox-strip-hidden",
+      ""
+    );
+    await page.keyboard.press("Tab");
+    await expect(paneScroller(page)).toBeFocused();
+    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 200));
     await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
     await more.focus();
     await page.keyboard.press("Enter");

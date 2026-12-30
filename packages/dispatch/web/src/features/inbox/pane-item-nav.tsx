@@ -11,6 +11,7 @@ import {
 import { dsGhostControl } from "../../components/design-controls";
 import { useTooltips } from "../../components/tooltips";
 import { dsCardHead } from "../../theme/classes";
+import { coveredTop, STUCK_LINE_SELECTOR } from "../doc/scroll-block";
 import {
   type DrawnHead,
   HeadControlsPlace,
@@ -90,11 +91,11 @@ function readersBlock(scroller: HTMLElement): Element | undefined {
   if (kept?.block.isConnected && Math.abs(scroller.scrollTop - kept.scrollTop) < 1) {
     return kept.block;
   }
-  const edge =
-    scroller.querySelector(PANE_HEAD_SELECTOR)?.getBoundingClientRect().bottom ??
-    scroller.getBoundingClientRect().top;
+  const edge = scroller.getBoundingClientRect().top + coveredTop(scroller);
   return [...scroller.querySelectorAll(READERS_BLOCKS)].find(
-    (one) => !one.closest(PANE_HEAD_SELECTOR) && one.getBoundingClientRect().top >= edge
+    (one) =>
+      one.closest(`${PANE_HEAD_SELECTOR}, ${STUCK_LINE_SELECTOR}`) === null &&
+      one.getBoundingClientRect().top >= edge
   );
 }
 

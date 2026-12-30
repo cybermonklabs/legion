@@ -4,8 +4,10 @@ import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import { moveTheBox } from "./readers-place";
 import { refocusWhenSettled } from "./refocus-when-settled";
 
+export const STUCK_LINE_SELECTOR = "[data-pane-stuck-line]";
+
 export function coveredTop(container: HTMLElement): number {
-  return Array.from(container.querySelectorAll("[data-pane-stuck-line]")).reduce(
+  return Array.from(container.querySelectorAll(STUCK_LINE_SELECTOR)).reduce(
     (room, line) => room + line.getBoundingClientRect().height,
     Number.parseFloat(getComputedStyle(container).scrollPaddingTop) || 0
   );

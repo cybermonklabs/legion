@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { NoTooltips } from "../issue-page/NoTooltips";
 import type { DrawnHead } from "./head-parts";
+import { keepHeadHeight } from "./pane-head";
 import {
   arrowsStayWith,
   keepThePlaceAcross,
@@ -238,6 +239,50 @@ test("a change keeps the first block under the pane's top where it stood in the 
     host.remove();
   }
 });
+
+test("a line that stays under the head is not the reader's line, nor is one it covers", () => {
+  const layout: Layout = { shift: 0, wide: false };
+  const { blocks, host, scroller } = laidOutScroller(layout, 60);
+  const stuck = scroller.ownerDocument.createElement("p");
+  stuck.setAttribute("data-pane-stuck-line", "");
+  stuck.getBoundingClientRect = () => new DOMRect(0, 0, 600, 60);
+  scroller.prepend(stuck);
+  try {
+    expect(blocks.one.getBoundingClientRect().top, "covered by the line").toBe(40);
+    expect(blocks.two.getBoundingClientRect().top).toBe(140);
+    keepThePlaceAcross(scroller, () => {
+      layout.wide = true;
+      layout.shift = 44;
+    });
+    expect(blocks.two.getBoundingClientRect().top).toBe(140);
+  } finally {
+    host.remove();
+  }
+});
+
+for (const { height, loose } of [
+  { height: 180, loose: false },
+  { height: 120, loose: true },
+]) {
+  test(`in a column ${height} px high a 44 px head under a 43 px strip ${loose ? "scrolls with the item" : "stays in view"}`, () => {
+    const host = inBody(
+      '<section data-inbox-pane-scroller style="padding-top: 43px"><div data-head></div></section>'
+    );
+    const scroller = host.querySelector<HTMLElement>("[data-inbox-pane-scroller]");
+    const head = host.querySelector<HTMLElement>("[data-head]");
+    if (scroller === null || head === null) throw new Error("no column");
+    Object.defineProperty(scroller, "clientHeight", { value: height });
+    head.getBoundingClientRect = () => new DOMRect(0, 0, 320, 44);
+    const stop = keepHeadHeight(head);
+    try {
+      expect(head.hasAttribute("data-pane-head-loose")).toBe(loose);
+      expect(scroller.style.getPropertyValue("--pane-head")).toBe(loose ? "0px" : "44px");
+    } finally {
+      stop();
+      host.remove();
+    }
+  });
+}
 
 test("hiding and showing the list brings the reader back to the same line, even where the text reflows", () => {
   const layout: Layout = { shift: 0, wide: false };

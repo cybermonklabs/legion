@@ -821,12 +821,14 @@ async function blockUnderHead(card: Locator): Promise<{ text: string; top: numbe
   const place = await scroller(card).evaluate((column) => {
     let block = column.querySelector("[data-test-place]");
     if (block === null) {
-      const edge =
-        column.querySelector("[data-pane-head]")?.getBoundingClientRect().bottom ??
-        column.getBoundingClientRect().top;
+      const stays = "[data-pane-head], [data-pane-stuck-line]";
+      const edge = Math.max(
+        column.getBoundingClientRect().top,
+        ...[...column.querySelectorAll(stays)].map((one) => one.getBoundingClientRect().bottom)
+      );
       block =
         [...column.querySelectorAll("[data-ask-documents] :is(p, h2)")].find(
-          (one) => one.getBoundingClientRect().top >= edge
+          (one) => one.closest(stays) === null && one.getBoundingClientRect().top >= edge
         ) ?? null;
       block?.setAttribute("data-test-place", "");
     }
@@ -873,6 +875,44 @@ for (const config of WINDOWS.slice(0, 2)) {
     await expect(row).toBeVisible();
     await twoFrames(page);
     await expectPlace(card, place, "showing the list");
+  });
+}
+
+for (const config of WINDOWS) {
+  // SLOW(>=2s): one long approval seeded, then its head's controls focused in the middle of it.
+  test(`at ${config.width} px the focus walks the head's controls and the open More, and the reader's line stays to the pixel`, async ({
+    page,
+  }) => {
+    const card = await openItem(page, config, await seedApproval());
+    await readToTheMiddle(page, card);
+    const controls = paneHead(card).locator("a:visible, button:visible");
+    await expect(controls.first()).toBeVisible();
+    await scroller(card).evaluate((column) => {
+      column.scrollTop -= 200;
+    });
+    await expect(controls.first()).toBeInViewport({ ratio: 1 });
+    await page.waitForTimeout(300);
+    const place = await blockUnderHead(card);
+    const count = await controls.count();
+    expect(count, "the head's controls").toBeGreaterThan(2);
+    for (let at = 0; at < count; at++) {
+      const control = controls.nth(at);
+      await control.evaluate((element) => (element as HTMLElement).focus());
+      await expect(control).toBeFocused();
+      await twoFrames(page);
+      await expectPlace(card, place, `the focus on control ${at + 1} of ${count}`);
+    }
+    await paneHead(card).locator("[data-ask-more]").focus();
+    await page.keyboard.press("Enter");
+    const items = paneHead(card).getByRole("menuitem").filter({ visible: true });
+    await page.keyboard.press("Tab");
+    await expect(items.first()).toBeFocused();
+    await expectPlace(card, place, "the focus on More's first action");
+    const actions = await items.count();
+    for (let at = 1; at < actions; at++) await page.keyboard.press("ArrowDown");
+    await expect(items.last()).toBeFocused();
+    await twoFrames(page);
+    await expectPlace(card, place, "the focus on More's last action");
   });
 }
 
@@ -1110,10 +1150,15 @@ test("each kind's head names its kind with glyph and word at the top right where
     }
     const kind = await kindOf(row);
     expect(kind.word, "the word with the list hidden").toBeGreaterThan(20);
+    const issue = await boxOf(paneHead(pane).locator("[data-ask-head-issue]"), "the issue");
+    const controls = await boxOf(
+      paneHead(pane).locator("[data-ask-head-controls]"),
+      "the head's controls"
+    );
     expect(
-      Math.round((await boxOf(paneHead(pane), "the head")).height),
+      Math.abs(issue.top + issue.bottom - controls.top - controls.bottom) / 2,
       "one head line holds the controls with the list hidden"
-    ).toBe(44);
+    ).toBeLessThanOrEqual(2);
   }
 
   await paneHead(pane.locator("article").first())
