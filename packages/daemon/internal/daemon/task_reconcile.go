@@ -494,7 +494,7 @@ func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient re
 		return 0, nil
 	}
 	current, err := q.readTaskIssue(ctx, "read the recipient of a stop notice after its event log", recipient.Key)
-	if err != nil || current == nil || !current.Behind(moved.Seq) {
+	if err != nil || current == nil || current.Generation != recipient.Generation || !current.Behind(moved.Seq) {
 		return 0, err
 	}
 	if _, raises := stopNoticeRaisesHold(*current, by); raises {
