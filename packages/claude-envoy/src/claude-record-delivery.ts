@@ -946,7 +946,7 @@ export function createClaudeRecordDelivery(
       if (runtime === undefined) {
         return Promise.reject(new Error("this session's delivery records are not open"))
       }
-      const recipient = runtime.binding.sessionId
+      const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
       const identity = owed ?? frameIdentity(recipient, rendered, frame)
       const saved = Promise.withResolvers<true>()
@@ -1893,7 +1893,7 @@ export async function recordClaudeGap(
         admitted.resolve()
         requireNotWithdrawn(outcome)
         if (typeof outcome === "object" && "settlement" in outcome) {
-          const end = await runtime.carriedEnd(identity, outcome.settlement, check)
+          const end = await runtime.carriedEnd(identity, outcome.settlement, () => undefined)
           if (end !== "taken") throw new Error("no request carried the gap's notice")
         } else runtime.carried(identity)
         return {
