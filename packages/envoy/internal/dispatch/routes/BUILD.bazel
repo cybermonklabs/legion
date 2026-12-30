@@ -109,6 +109,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/horizontest",
