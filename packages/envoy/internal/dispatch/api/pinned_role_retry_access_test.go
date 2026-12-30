@@ -74,14 +74,16 @@ func TestAPinnedRoleMessageRetryRechecksTheWritersAccess(t *testing.T) {
 
 	rig.listCarolOnPriv(t, true)
 	allowed, revoked := post(), post()
-	before := rig.sends()
+	before, roleReads := rig.sends(), rig.front.reads.Load()
 	if attempt := retry(allowed); attempt.State != model.DeliveryStateSent || attempt.SessionID != pinnedRetryHolder || rig.sends() != before+1 {
 		t.Fatalf("authorized retry = %#v, new sends = %d, want one send to %s", attempt, rig.sends()-before, pinnedRetryHolder)
 	}
+	if rig.front.reads.Load() != roleReads {
+		t.Errorf("authorized retry made %d role reads, want none: the attempt names its session", rig.front.reads.Load()-roleReads)
+	}
 
 	rig.listCarolOnPriv(t, false)
-	before = rig.sends()
-	roleReads := rig.front.reads.Load()
+	before, roleReads = rig.sends(), rig.front.reads.Load()
 	attempt := retry(revoked)
 	if attempt.State != model.DeliveryStateFailed || attempt.EnvelopeID != nil || deref(attempt.Error) != listenerwire.NoRoleHolderError(pinnedRetryRole) {
 		t.Errorf("retry after access removal = %#v, want an ordinary no-holder failure without an envelope", attempt)
@@ -92,7 +94,8 @@ func TestAPinnedRoleMessageRetryRechecksTheWritersAccess(t *testing.T) {
 }
 
 // TestAPinnedRoleMentionRetryRechecksTheWritersAccess has the relay try attempt 1 again, the attempt
-// that names the role's holder: a person's Retry of a mention opens a new attempt that names no session.
+// that names the role's holder, and then has the writer Retry: a person's Retry of a mention opens a
+// new attempt that names no session, which asks the writer rule as a first send does.
 func TestAPinnedRoleMentionRetryRechecksTheWritersAccess(t *testing.T) {
 	t.Parallel()
 	rig := newPinnedRoleRetryRig(t)
@@ -123,19 +126,36 @@ func TestAPinnedRoleMentionRetryRechecksTheWritersAccess(t *testing.T) {
 
 	rig.listCarolOnPriv(t, true)
 	allowed, revoked := post(), post()
-	before := rig.sends()
+	before, roleReads := rig.sends(), rig.front.reads.Load()
 	if attempt := retry(allowed); attempt.State != model.DeliveryStateSent || deref(attempt.SessionID) != pinnedRetryHolder || rig.sends() != before+1 {
 		t.Fatalf("authorized retry = %#v, new sends = %d, want one send to %s", attempt, rig.sends()-before, pinnedRetryHolder)
 	}
+	if rig.front.reads.Load() != roleReads {
+		t.Errorf("authorized retry made %d role reads, want none: the attempt names its session", rig.front.reads.Load()-roleReads)
+	}
 
 	rig.listCarolOnPriv(t, false)
-	before = rig.sends()
-	roleReads := rig.front.reads.Load()
+	before, roleReads = rig.sends(), rig.front.reads.Load()
 	attempt := retry(revoked)
 	if attempt.State != model.DeliveryStateFailed || attempt.EnvelopeID != nil || deref(attempt.Error) != listenerwire.NoRoleHolderError(pinnedRetryRole) {
 		t.Errorf("retry after access removal = %#v, want an ordinary no-holder failure without an envelope", attempt)
 	}
 	if rig.sends() != before || rig.front.reads.Load() != roleReads {
 		t.Errorf("retry after access removal made %d sends and %d role reads, want none", rig.sends()-before, rig.front.reads.Load()-roleReads)
+	}
+
+	before, roleReads = rig.sends(), rig.front.reads.Load()
+	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+revoked+"/deliveries",
+		map[string]any{"delivery": "btw"}, restrictedCarol)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("carol's Retry of %s: status=%d body=%s", revoked, response.Code, response.Body.String())
+	}
+	settled := settledCommentDeliveries(t, rig.database, revoked)
+	if len(settled) != 2 || settled[1].Attempt != 2 || settled[1].State != model.DeliveryStateFailed ||
+		settled[1].EnvelopeID != nil || deref(settled[1].Error) != listenerwire.NoRoleHolderError(pinnedRetryRole) {
+		t.Errorf("carol's Retry after access removal settled %#v, want a new attempt 2 with the ordinary no-holder failure and no envelope", settled)
+	}
+	if rig.sends() != before || rig.front.reads.Load() != roleReads {
+		t.Errorf("carol's Retry after access removal made %d sends and %d role reads, want none", rig.sends()-before, rig.front.reads.Load()-roleReads)
 	}
 }
