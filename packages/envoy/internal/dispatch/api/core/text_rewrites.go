@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -26,9 +27,8 @@ func (s *Server) AskReads() *asks.Reads {
 	})
 }
 
-func readerInSnapshot(ctx context.Context, tx store.Tx) (context.Context, error) {
-	ctx, _, err := SnapshotViewerOf(ctx, tx)
-	return ctx, err
+func readerInSnapshot(ctx context.Context, tx store.Tx, caller model.Actor) (context.Context, model.Viewer, error) {
+	return SnapshotViewerOf(WithRequestViewer(ctx, caller), tx)
 }
 
 func (s *Server) logUnreadEdit(ctx context.Context, askID string, event int64, err error) {

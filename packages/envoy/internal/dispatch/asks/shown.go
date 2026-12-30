@@ -50,8 +50,8 @@ type Settings struct {
 	// HidesRows says that the request's reader may not see every issue, so that the database shows no
 	// row of an issue that is hidden from them.
 	HidesRows func(ctx context.Context) bool
-	// InSnapshot gives a request that reads in a snapshot what its reader may see there.
-	InSnapshot func(ctx context.Context, tx store.Tx) (context.Context, error)
+	// InSnapshot gives a request of caller that reads in a snapshot what caller may see there.
+	InSnapshot func(ctx context.Context, tx store.Tx, caller model.Actor) (context.Context, model.Viewer, error)
 }
 
 // NewReads returns the reads of a server's pool.
@@ -71,14 +71,14 @@ func (r *Reads) InRead(tx store.Tx) *Reads {
 	}}
 }
 
-// Snapshot runs read over one snapshot of the database, which its first statement takes.
-func (r *Reads) Snapshot(ctx context.Context, read func(ctx context.Context, tx store.Tx) error) error {
+// Snapshot runs read over one snapshot of the database, with what caller may see there.
+func (r *Reads) Snapshot(ctx context.Context, caller model.Actor, read func(ctx context.Context, tx store.Tx, viewer model.Viewer) error) error {
 	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		inside, err := r.InSnapshot(ctx, tx)
+		inside, viewer, err := r.InSnapshot(ctx, tx, caller)
 		if err != nil {
 			return err
 		}
-		return read(inside, tx)
+		return read(inside, tx, viewer)
 	})
 }
 
