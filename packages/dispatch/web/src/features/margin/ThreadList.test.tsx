@@ -207,6 +207,45 @@ test.each([
   }
 );
 
+test.each([
+  { anchored: true, showResolved: false, shows: "a folded", to: "beside its text" },
+  { anchored: false, showResolved: true, shows: "an open", to: "in Discussion" },
+])(
+  "a focus on the Retry of a failed Reopen under $shows Resolved goes along when another person reopens the thread, $to",
+  ({ anchored, showResolved }) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const drawn = (resolved: boolean): Thread => {
+      const root = comment("back", "Comment back", resolved);
+      const anchor = anchored ? root.anchor : null;
+      return { ...thread("back", resolved), anchor, root: { comment: root, kind: "comment" } };
+    };
+    const failed = { id: "back", message: "Could not save this action.", retryable: true };
+    const view = renderList({
+      actionFailures: new Map([[failed.id, failed]]),
+      resolvedThreads: [drawn(true)],
+      showResolved,
+      threads: [],
+    });
+    try {
+      const retry = screen.getByRole("button", { name: "Retry" });
+      act(() => retry.focus());
+      view.rerender(
+        list({
+          actionFailures: new Map(),
+          resolvedThreads: [],
+          showResolved,
+          threads: [drawn(false)],
+        })
+      );
+      expect(retry.isConnected).toBe(false);
+      expect(screen.getByTestId("margin-comment-back")).toHaveFocus();
+    } finally {
+      view.unmount();
+      stopFocusFixup();
+    }
+  }
+);
+
 test("a refused thread under an open Resolved is drawn once", () => {
   const view = renderList({
     actionFailures: new Map([
