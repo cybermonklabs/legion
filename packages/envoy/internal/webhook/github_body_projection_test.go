@@ -1,7 +1,9 @@
 package webhook
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -226,10 +228,7 @@ func TestTheRouteOmitsBodiesOfOtherGitHubEvents(t *testing.T) {
 		event, fixture string
 		topics         int
 	}{
-		{"issues", "recorded/issues-opened.json", 1},
 		{"merge_group", "recorded/merge_group-checks_requested.json", 1},
-		{"pull_request_review_comment", "recorded/pull_request_review_comment-created.json", 1},
-		{"issue_comment", "issue-comment-pr-created.json", 3},
 		{"workflow_run", "workflow-run-default-branch-push.json", 2},
 		{"check_run", "check-run-actions-job-without-pr.json", 1},
 	} {
@@ -238,11 +237,6 @@ func TestTheRouteOmitsBodiesOfOtherGitHubEvents(t *testing.T) {
 			publisher := &bodyPublisher{tooLarge: true}
 			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
 			raw := githubFixtureBody(t, row.fixture)
-			if row.event == "issue_comment" {
-				raw = bodyVariant(t, raw, func(body map[string]any) {
-					body["comment"].(map[string]any)["body"] = "@legion please look"
-				})
-			}
 			if rec := serveSigned(handler, row.event, uuid.NewString(), raw, "", ""); rec.Code != http.StatusOK || len(publisher.published) != row.topics {
 				t.Fatalf("status = %d %q, published %d envelopes, want 200 and %d envelopes", rec.Code, rec.Body.String(), len(publisher.published), row.topics)
 			}
@@ -252,6 +246,455 @@ func TestTheRouteOmitsBodiesOfOtherGitHubEvents(t *testing.T) {
 			for _, item := range publisher.published {
 				if item.GithubEvent != "" || item.GithubBody != "" || item.GithubBodyOmitted != nil || item.Payload == "" {
 					t.Errorf("%s carries %q, %d body bytes, marker %v, payload %q, want just the payload", item.Topic, item.GithubEvent, len(item.GithubBody), item.GithubBodyOmitted, item.Payload)
+				}
+			}
+		})
+	}
+}
+
+// ctxShape is what ctx-memory reads of one kind's body, in dotted paths: a name followed by []
+// stands for each item of that array, and a path that ends in {} for a field read only for being
+// there. fields are the paths a projection keeps; required are the paths whose absence makes the
+// listener send the github_body_omitted marker rather than a body that ctx would take for whole.
+// The lists are those CTX gave (Envoy e414ad63, 30 Dec 2026), as ctx-memory v0.4.32-15 reads them:
+// Event::parse (src/source/github/bus.rs:556-650) the action, the repository and the
+// installation; Item::new (src/source/github/bus/changes.rs:270-310) the item's number, a comment's
+// id and, of a sub_issues delivery, the issue of the delivery's own repository; issue_built,
+// pull_as_issue, comment_built, review_built and review_comment_built
+// (src/source/github/records.rs:61-254, 476-525) the rest.
+type ctxShape struct {
+	fields, required []string
+}
+
+func (s ctxShape) with(more ...ctxShape) ctxShape {
+	out := ctxShape{fields: slices.Clone(s.fields), required: slices.Clone(s.required)}
+	for _, m := range more {
+		out.fields = append(out.fields, m.fields...)
+		out.required = append(out.required, m.required...)
+	}
+	return out
+}
+
+// ctxCommon is what ctx reads of every kind. repository.name and repository.owner.login are not
+// ctx's: githubbody.Of reads them where a body names no full_name.
+var ctxCommon = ctxShape{
+	fields:   []string{"action", "repository.id", "repository.full_name", "installation.id", "repository.name", "repository.owner.login"},
+	required: []string{"action"},
+}
+
+func ctxIssue(at string) ctxShape {
+	s := ctxShape{fields: []string{at + ".pull_request{}"}, required: []string{at + ".user", at + ".assignees"}}
+	for _, field := range []string{"number", "title", "body", "html_url", "state", "updated_at", "user.login", "user.id", "user.type", "assignees[].login"} {
+		s.fields = append(s.fields, at+"."+field)
+		s.required = append(s.required, at+"."+field)
+	}
+	return s
+}
+
+func ctxComment(parent string) ctxShape {
+	s := ctxShape{fields: []string{parent + ".number"}, required: []string{parent + ".number", "comment.user"}}
+	for _, field := range []string{"id", "body", "html_url", "created_at", "updated_at", "user.login", "user.id", "user.type"} {
+		s.fields = append(s.fields, "comment."+field)
+		s.required = append(s.required, "comment."+field)
+	}
+	return s
+}
+
+// decodeNumbers decodes JSON with each number as GitHub sent it, so that an id that became a
+// string, or a number re-encoded, compares unequal.
+func decodeNumbers(t *testing.T, raw []byte) any {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	return value
+}
+
+func ctxVariant(t *testing.T, raw []byte, change func(map[string]any)) []byte {
+	t.Helper()
+	body, ok := decodeNumbers(t, raw).(map[string]any)
+	if !ok {
+		t.Fatalf("the body %s is no object", raw)
+	}
+	change(body)
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+// ctxExpected is what a projection of raw that keeps fields holds: each field as raw sends it, an
+// array's items each with the fields kept of it, and {} for a field read for being there where raw
+// sends an object.
+func ctxExpected(raw any, fields []string) any {
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return raw
+	}
+	rests := map[string][]string{}
+	for _, field := range fields {
+		name, rest, _ := strings.Cut(field, ".")
+		rests[name] = append(rests[name], rest)
+	}
+	out := map[string]any{}
+	for name, below := range rests {
+		key, presence := strings.CutSuffix(name, "{}")
+		key, items := strings.CutSuffix(key, "[]")
+		value, ok := object[key]
+		if !ok {
+			continue
+		}
+		switch list, isList := value.([]any); {
+		case presence:
+			if _, isObject := value.(map[string]any); isObject {
+				value = map[string]any{}
+			}
+		case items && isList:
+			kept := make([]any, len(list))
+			for i, item := range list {
+				kept[i] = ctxExpected(item, below)
+			}
+			value = kept
+		case !slices.Contains(below, ""):
+			value = ctxExpected(value, below)
+		}
+		out[key] = value
+	}
+	return out
+}
+
+// ctxPick is the value at path in raw, the first item's for a name followed by [].
+func ctxPick(raw any, path string) (any, bool) {
+	value := raw
+	for name := range strings.SplitSeq(strings.TrimSuffix(path, "{}"), ".") {
+		key, items := strings.CutSuffix(name, "[]")
+		object, ok := value.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if value, ok = object[key]; !ok {
+			return nil, false
+		}
+		if items {
+			list, ok := value.([]any)
+			if !ok || len(list) == 0 {
+				return nil, false
+			}
+			value = list[0]
+		}
+	}
+	return value, true
+}
+
+// ctxDelete takes the field at path out of raw, of the first item for a name followed by [].
+func ctxDelete(raw any, path string) bool {
+	parent, name := "", strings.TrimSuffix(path, "{}")
+	if at := strings.LastIndex(name, "."); at >= 0 {
+		parent, name = name[:at], name[at+1:]
+	}
+	holder := raw
+	if parent != "" {
+		var ok bool
+		if holder, ok = ctxPick(raw, parent); !ok {
+			return false
+		}
+	}
+	object, ok := holder.(map[string]any)
+	if _, there := object[name]; !ok || !there {
+		return false
+	}
+	delete(object, name)
+	return true
+}
+
+// ctxDiffers names each of fields whose value differs between raw and projected, or that one of
+// them holds and the other does not.
+func ctxDiffers(raw, projected any, fields []string) []string {
+	var differ []string
+	for _, field := range fields {
+		sent, inRaw := ctxPick(raw, field)
+		kept, inProjection := ctxPick(projected, field)
+		if inRaw != inProjection || !reflect.DeepEqual(sent, kept) {
+			differ = append(differ, field)
+		}
+	}
+	return differ
+}
+
+// subIssuesDelivery is a sub_issues delivery of the action, as GitHub sends one where both issues
+// are in the delivery's repository: octokit/webhooks holds no sub_issues example, so its parent is
+// the issue of octokit's issues opened example and its sub-issue that issue numbered 2.
+func subIssuesDelivery(t *testing.T, action string) []byte {
+	t.Helper()
+	opened := githubFixtureBody(t, "recorded/issues-opened.json")
+	parent, _ := decodeNumbers(t, opened).(map[string]any)
+	sub, _ := decodeNumbers(t, opened).(map[string]any)
+	child, _ := sub["issue"].(map[string]any)
+	htmlURL, _ := child["html_url"].(string)
+	child["number"], child["id"], child["title"] = json.Number("2"), json.Number("1000009"), "A sub-issue"
+	child["html_url"] = strings.TrimSuffix(htmlURL, "/1") + "/2"
+	issue, _ := parent["issue"].(map[string]any)
+	body, err := json.Marshal(map[string]any{
+		"action": action, "parent_issue_id": issue["id"], "parent_issue": issue, "sub_issue_id": child["id"], "sub_issue": child,
+		"repository": parent["repository"], "sender": parent["sender"],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+type ctxKindRow struct {
+	name, event string
+	body        []byte
+	shape       ctxShape
+	own         []string // the delivery's own subjects, after the repository's, before its body copy
+	number      string   // the path of the number the subject and a marker name
+	object      string   // the path of the id a marker names
+}
+
+func ctxKindRows(t *testing.T) []ctxKindRow {
+	t.Helper()
+	comment := githubFixtureBody(t, "recorded/issue_comment-created.json")
+	return []ctxKindRow{
+		{"an issue opened", "issues", githubFixtureBody(t, "recorded/issues-opened.json"), ctxCommon.with(ctxIssue("issue")), []string{"issue.1"}, "issue.number", "issue.id"},
+		{"an issue comment", "issue_comment", comment, ctxCommon.with(ctxComment("issue")), []string{"issue.1.comment"}, "issue.number", "comment.id"},
+		{"an issue comment that mentions the trigger", "issue_comment", ctxVariant(t, comment, func(body map[string]any) {
+			body["comment"].(map[string]any)["body"] = "@legion please look"
+		}), ctxCommon.with(ctxComment("issue")), []string{"issue.1.mention", "mention", "issue.1.comment"}, "issue.number", "comment.id"},
+		{"a review comment", "pull_request_review_comment", githubFixtureBody(t, "recorded/pull_request_review_comment-created.json"), ctxCommon.with(ctxComment("pull_request")), []string{"pr.2.comment"}, "pull_request.number", "comment.id"},
+		{"a sub-issue added, read for its parent", "sub_issues", subIssuesDelivery(t, "sub_issue_added"), ctxCommon.with(ctxIssue("parent_issue")), []string{"issue.1.sub_issue"}, "parent_issue.number", "parent_issue.id"},
+		{"a parent added, read for its sub-issue", "sub_issues", subIssuesDelivery(t, "parent_issue_added"), ctxCommon.with(ctxIssue("sub_issue")), []string{"issue.2.sub_issue"}, "sub_issue.number", "sub_issue.id"},
+	}
+}
+
+// ctxServe serves the delivery and answers its envelopes, which it checks are on the delivery's own
+// subjects (after its repository's) and then its body copy, or, for own nil, end with its body copy.
+func ctxServe(t *testing.T, event string, body []byte, own []string) []contracts.Envelope {
+	t.Helper()
+	const repository = "notifications.github.scrubbed-login-1.Hello-World."
+	publisher := &bodyPublisher{maxPayload: 1 << 20}
+	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
+	if rec := serveSigned(handler, event, uuid.NewString(), body, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
+	}
+	var got []string
+	for _, item := range publisher.published {
+		got = append(got, item.Topic)
+	}
+	want := make([]string, 0, len(own)+1)
+	for _, subject := range own {
+		want = append(want, repository+subject)
+	}
+	want = append(want, repository+contracts.GithubBodyKind)
+	if own == nil && len(got) > 1 {
+		want = append(got[:len(got)-1:len(got)-1], want...)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("published on %q, want the delivery's own subjects and its body copy, %q", got, want)
+	}
+	return publisher.published
+}
+
+// Each envelope of an issue, issue comment, review comment or sub-issue delivery, its own, its
+// mention copies and its body copy, carries what ctx-memory reads of the body, as GitHub sent it,
+// and nothing else: ctx reads no such object from GitHub then. Of a sub_issues delivery it keeps
+// the issue of the delivery's repository alone, the one ctx reads, and not the other, which can be
+// another repository's.
+func TestTheRouteProjectsWhatCtxReadsOfIssuesAndComments(t *testing.T) {
+	t.Parallel()
+	rows := ctxKindRows(t)
+	issue := rows[0].body
+	rows = append(rows,
+		ctxKindRow{"an issue with no author, no assignee, an installation and a pull request", "issues", ctxVariant(t, issue, func(body map[string]any) {
+			fields := body["issue"].(map[string]any)
+			fields["user"], fields["assignees"] = nil, []any{}
+			fields["pull_request"] = map[string]any{"url": "https://example.invalid/repos/o/r/pulls/1", "merged_at": nil}
+			body["installation"] = map[string]any{"id": json.Number("1000099"), "node_id": "SCRUBBED_NODE_ID_99"}
+		}), rows[0].shape, rows[0].own, rows[0].number, rows[0].object},
+		ctxKindRow{"a sub-issue of another repository added", "sub_issues", ctxVariant(t, subIssuesDelivery(t, "sub_issue_added"), func(body map[string]any) {
+			body["sub_issue"].(map[string]any)["title"] = "A title of another repository"
+			body["sub_issue_repo"] = map[string]any{"full_name": "scrubbed-login-1/private-elsewhere", "id": json.Number("1000098")}
+		}), rows[4].shape, rows[4].own, rows[4].number, rows[4].object},
+	)
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			want := ctxExpected(decodeNumbers(t, row.body), row.shape.fields)
+			for _, item := range ctxServe(t, row.event, row.body, row.own) {
+				if item.GithubEvent != row.event || item.GithubBodyOmitted != nil || item.GithubBody == "" {
+					t.Fatalf("%s carries event %q, marker %+v and %d bytes of body, want the projection", item.Topic, item.GithubEvent, item.GithubBodyOmitted, len(item.GithubBody))
+				}
+				got := decodeNumbers(t, []byte(item.GithubBody))
+				if !reflect.DeepEqual(got, want) {
+					expected, _ := json.Marshal(want)
+					t.Errorf("%s carries the body\n%s\nwant what ctx reads of the delivery, as sent:\n%s", item.Topic, item.GithubBody, expected)
+				}
+				if strings.Contains(item.GithubBody, "another repository") {
+					t.Errorf("%s carries the other repository's issue: %s", item.Topic, item.GithubBody)
+				}
+				// Negative control: the comparison sees an author's type go, and an array of assignees.
+				for _, path := range row.shape.required {
+					if !strings.HasSuffix(path, ".user.type") && !strings.HasSuffix(path, ".assignees") {
+						continue
+					}
+					mutated := decodeNumbers(t, []byte(item.GithubBody))
+					if ctxDelete(mutated, path) && reflect.DeepEqual(mutated, want) {
+						t.Errorf("negative control: the comparison missed %s taken out of %s", path, item.Topic)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A delivery of one of those kinds that lacks a field ctx reads goes as the github_body_omitted
+// marker on every envelope that would carry the projection, never as a body that ctx would take
+// for whole. The marker names the delivery's object, as ctx's read of it from GitHub takes it: the
+// item's number, and the comment's or issue's id. A field ctx reads where GitHub sends it, such as
+// the installation's id, leaves the body whole when the delivery lacks it.
+func TestABodyThatLacksAFieldCtxReadsGoesAsTheMarker(t *testing.T) {
+	t.Parallel()
+	for _, row := range ctxKindRows(t) {
+		raw := decodeNumbers(t, row.body)
+		number, _ := ctxPick(raw, row.number)
+		object, _ := ctxPick(raw, row.object)
+		for _, path := range row.shape.required {
+			t.Run(row.name+" without "+path, func(t *testing.T) {
+				t.Parallel()
+				body := ctxVariant(t, row.body, func(body map[string]any) {
+					if !ctxDelete(body, path) {
+						t.Fatalf("the delivery holds no %s to take out", path)
+					}
+				})
+				// The number names the subject, and a sub_issues delivery's action picks the issue
+				// whose number it names: without either, the subject is another, which this test leaves
+				// to the normalizer's.
+				own, wantNumber, wantObject := row.own, fmt.Sprint(number), fmt.Sprint(object)
+				switch {
+				case path == row.number:
+					own, wantNumber = nil, ""
+				case path == "action" && row.event == "sub_issues":
+					own, wantNumber, wantObject = nil, "", ""
+				case path == row.object:
+					wantObject = ""
+				}
+				for _, item := range ctxServe(t, row.event, body, own) {
+					marker := item.GithubBodyOmitted
+					if item.GithubBody != "" || item.GithubEvent != row.event || marker == nil {
+						t.Fatalf("%s carries %d bytes of body %s, event %q and marker %+v, want the marker alone", item.Topic, len(item.GithubBody), item.GithubBody, item.GithubEvent, marker)
+					}
+					if marker.Event != row.event || wantNumber != "" && marker.Number != wantNumber || wantObject != "" && marker.ObjectID != wantObject ||
+						marker.BodyBytes != int64(len(body)) || marker.Repository != "scrubbed-login-1/Hello-World" || !strings.Contains(marker.BodyOmitted, path) {
+						t.Errorf("%s carries the marker %+v, want event %s, number %q, object %q, %d body bytes and a reason that names %s", item.Topic, *marker, row.event, wantNumber, wantObject, len(body), path)
+					}
+				}
+			})
+		}
+	}
+	for _, row := range []struct {
+		name, path string
+		row        int
+	}{
+		{"an issue without its repository's id", "repository.id", 0},
+		{"a review comment without its installation", "installation.id", 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			kind := ctxKindRows(t)[row.row]
+			body := ctxVariant(t, kind.body, func(body map[string]any) {
+				if !ctxDelete(body, row.path) {
+					t.Fatalf("the delivery holds no %s to take out", row.path)
+				}
+			})
+			want := ctxExpected(decodeNumbers(t, body), kind.shape.fields)
+			for _, item := range ctxServe(t, kind.event, body, kind.own) {
+				if item.GithubBodyOmitted != nil || !reflect.DeepEqual(decodeNumbers(t, []byte(item.GithubBody)), want) {
+					t.Errorf("%s carries marker %+v and body %s, want the projection without %s", item.Topic, item.GithubBodyOmitted, item.GithubBody, row.path)
+				}
+			}
+		})
+	}
+}
+
+// The body copy of a pull request, a review and a push carries each field ctx-memory reads of it,
+// as GitHub sent it. ctx takes a body without the pull request's or the review's html_url, or the
+// push's compare, for a cut one and builds nothing from it (Event::parse,
+// src/source/github/bus.rs:592-604), and from v0.4.32-17 it reads a pull request again from GitHub
+// where its body has no assignees key, or an author no type, so GitHub's empty list of assignees
+// stays [] and an author GitHub sends as null stays null.
+func TestTheBodyCopyCarriesWhatCtxReadsOfAPullRequestAReviewAndAPush(t *testing.T) {
+	t.Parallel()
+	pullRequest := ctxCommon.with(ctxShape{fields: []string{"pull_request.number", "pull_request.title", "pull_request.body", "pull_request.html_url", "pull_request.url",
+		"pull_request.state", "pull_request.updated_at", "pull_request.user.login", "pull_request.user.id", "pull_request.user.type", "pull_request.assignees[].login"}})
+	review := ctxCommon.with(ctxShape{fields: []string{"pull_request.number", "review.id", "review.state", "review.submitted_at", "review.body", "review.html_url",
+		"review.user.login", "review.user.id", "review.user.type"}})
+	push := ctxCommon.with(ctxShape{fields: []string{"ref", "before", "after", "compare", "forced", "commits"}})
+	opened := githubFixtureBody(t, "recorded/pull_request-opened.json")
+	submitted := githubFixtureBody(t, "recorded/pull_request_review-submitted.json")
+	for _, row := range []struct {
+		name, event string
+		body        []byte
+		shape       ctxShape
+		whole       string   // the field without which ctx takes the body for a cut one
+		control     []string // fields whose removal from the copy this test must see
+		null        string   // a field GitHub sent as null, which the copy keeps as null
+	}{
+		{"a pull request", "pull_request", opened, pullRequest, "pull_request.html_url", []string{"pull_request.assignees", "pull_request.user.type", "pull_request.user.id"}, ""},
+		{"a pull request with no assignee and no author", "pull_request", ctxVariant(t, opened, func(body map[string]any) {
+			fields := body["pull_request"].(map[string]any)
+			fields["assignees"], fields["user"] = []any{}, nil
+		}), pullRequest, "pull_request.html_url", []string{"pull_request.assignees"}, "pull_request.user"},
+		{"a review", "pull_request_review", submitted, review, "review.html_url", []string{"review.user.type", "review.user.id", "review.html_url"}, ""},
+		{"a review with no author", "pull_request_review", ctxVariant(t, submitted, func(body map[string]any) {
+			body["review"].(map[string]any)["user"] = nil
+		}), review, "review.html_url", []string{"review.html_url"}, "review.user"},
+		{"a push", "push", githubFixtureBody(t, "recorded/push.json"), push, "compare", []string{"compare", "commits"}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			publisher := &bodyPublisher{maxPayload: 1 << 20}
+			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
+			if rec := serveSigned(handler, row.event, uuid.NewString(), row.body, "", ""); rec.Code != http.StatusOK || len(publisher.published) == 0 {
+				t.Fatalf("status = %d %q, %d envelopes, want 200 and the delivery's envelopes", rec.Code, rec.Body.String(), len(publisher.published))
+			}
+			copied := publisher.published[len(publisher.published)-1]
+			if !strings.HasSuffix(copied.Topic, "."+contracts.GithubBodyKind) || copied.GithubBody == "" {
+				t.Fatalf("the last envelope is on %s with %d bytes of body, want the body copy", copied.Topic, len(copied.GithubBody))
+			}
+			raw := decodeNumbers(t, row.body)
+			// faults names what keeps ctx from taking projected for the whole of raw's fields.
+			faults := func(projected any) []string {
+				differ := ctxDiffers(raw, projected, row.shape.fields)
+				if _, ok := ctxPick(projected, row.whole); !ok {
+					differ = append(differ, row.whole+" (ctx takes the body for a cut one)")
+				}
+				if value, ok := ctxPick(projected, row.null); row.null != "" && (!ok || value != nil) {
+					differ = append(differ, row.null+" (null where GitHub sent null)")
+				}
+				sent, _ := ctxPick(raw, "pull_request.assignees")
+				kept, _ := ctxPick(projected, "pull_request.assignees")
+				sentList, _ := sent.([]any)
+				if keptList, isList := kept.([]any); row.event == "pull_request" && (!isList || len(keptList) != len(sentList)) {
+					differ = append(differ, "pull_request.assignees (GitHub's list, [] for none)")
+				}
+				return differ
+			}
+			if differ := faults(decodeNumbers(t, []byte(copied.GithubBody))); len(differ) > 0 {
+				t.Errorf("the body copy differs from the delivery in %q: %s", differ, copied.GithubBody)
+			}
+			// Negative control: the check sees each of these fields go from the copy.
+			for _, path := range row.control {
+				mutated := decodeNumbers(t, []byte(copied.GithubBody))
+				if !ctxDelete(mutated, path) {
+					t.Fatalf("negative control: the body copy holds no %s", path)
+				}
+				if len(faults(mutated)) == 0 {
+					t.Errorf("negative control: the check missed %s taken out of the copy", path)
 				}
 			}
 		})
