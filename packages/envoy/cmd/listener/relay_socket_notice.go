@@ -154,7 +154,7 @@ func (socket *relaySocket) canonicalNotice(msg *nats.Msg, subject string, origin
 	if err != nil {
 		return fmt.Errorf("the notice's issued_at %.40s is no time in milliseconds", raw)
 	}
-	message := newTooLargeMessage(bus.SessionMessage{StreamSeq: original.Sequence, Subject: subject, Data: original.Data},
+	message := newTooLargeMessage(bus.SessionMessage{StreamSeq: original.Sequence, Subject: subject, Data: original.Data, Header: msg.Header},
 		streamID, frameSize, limit, issuedAt)
 	var unbuilt error
 	for _, form := range []tooLargeMessage{message, message.beforeHolderEpoch()} {

@@ -179,25 +179,30 @@ func parseDeliveryPermitAck(data []byte, id string, count uint64) (nats.PubAck, 
 
 // ResolveDeliveryPermit cancels a pending permit or returns the outcome that won the broker race.
 func (c *Client) ResolveDeliveryPermit(ctx context.Context, permit DeliveryPermit) (DeliveryPermitResult, error) {
+	result, _, err := c.resolveDeliveryPermit(ctx, permit)
+	return result, err
+}
+
+func (c *Client) resolveDeliveryPermit(ctx context.Context, permit DeliveryPermit) (DeliveryPermitResult, StoredMessage, error) {
 	subject, err := deliveryPermitSubject(permit)
 	if err != nil {
-		return "", err
+		return "", StoredMessage{}, err
 	}
 	header := expectLastSubjectSequence(permit.Sequence)
 	header.Set(nats.ExpectedStreamHdr, Stream)
 	if _, err := c.publishStoredRaw(ctx, subject, []byte(DeliveryPermitCanceled), header); err == nil {
-		return DeliveryPermitCanceled, nil
+		return DeliveryPermitCanceled, StoredMessage{}, nil
 	}
 	message, err := c.LastStoredMessage(ctx, subject)
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return "", ErrDeliveryPermitLost
+		return "", StoredMessage{}, ErrDeliveryPermitLost
 	}
 	if err != nil {
-		return "", err
+		return "", StoredMessage{}, err
 	}
 	result := DeliveryPermitResult(message.Data)
 	if message.Sequence <= permit.Sequence || (result != DeliveryPermitCommitted && result != DeliveryPermitCanceled) {
-		return "", fmt.Errorf("%w: no final broker result for delivery permit %s", ErrUnacknowledged, permit.ID)
+		return "", StoredMessage{}, fmt.Errorf("%w: no final broker result for delivery permit %s", ErrUnacknowledged, permit.ID)
 	}
-	return result, nil
+	return result, message, nil
 }

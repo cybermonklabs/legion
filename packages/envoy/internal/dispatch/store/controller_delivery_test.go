@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -193,6 +194,161 @@ func TestControllerDeliveryGateKeepsSeparateMemberships(t *testing.T) {
 	stale := bus.DeliveryPermit{ID: "stale-after-reacquire", Sequence: 27}
 	require.ErrorIs(t, gate.Reserve(ctx, session, vacant.Epoch, stale), store.ErrControllerDeliveryStale)
 	require.ErrorIs(t, gate.Reserve(ctx, session, current.Epoch, stale), store.ErrControllerDeliveryMember)
+}
+
+func TestControllerDeliveryGateReserveBatchPinsOnlyOrdinaryRecipients(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenLatestMigratedTestStore(t)
+	gate := store.NewControllerDeliveryGate(db.Pool)
+	require.NoError(t, gate.Initialize(ctx, map[string]string{
+		"kept-role": "controller", "moved-role": "pending-old", "released-role": "ordinary",
+	}))
+	release := listenerwire.ControllerClaimChange{
+		ID: "release", Role: "released-role", Key: "released-role",
+		OldHolder: "ordinary", Revision: 1, Delete: true,
+	}
+	_, err := gate.BeginClaimChange(ctx, release)
+	require.NoError(t, err)
+	require.NoError(t, gate.CompleteClaimChange(ctx, release.Role, release.ID, ""))
+	move := listenerwire.ControllerClaimChange{
+		ID: "move", Role: "moved-role", Key: "moved-role", OldHolder: "pending-old",
+		NewHolder: "pending-new", Revision: 2, Value: []byte(`{"holder_session_id":"pending-new"}`),
+	}
+	_, err = gate.BeginClaimChange(ctx, move)
+	require.NoError(t, err)
+
+	request := []bus.ControllerDeliveryBatchReservation{
+		{SessionID: "controller", Permit: bus.DeliveryPermit{ID: "permit-1", Sequence: 1}},
+		{SessionID: "ordinary", Permit: bus.DeliveryPermit{ID: "permit-2", Sequence: ^uint64(0)}},
+		{SessionID: "pending-new", Permit: bus.DeliveryPermit{ID: "permit-3", Sequence: 3}},
+		{SessionID: "other-ordinary", Permit: bus.DeliveryPermit{ID: "permit-4", Sequence: 4}},
+		{SessionID: "pending-old", Permit: bus.DeliveryPermit{ID: "permit-5", Sequence: 5}},
+	}
+	want := []bus.ControllerDeliveryBatchAdmission{
+		{Controller: true}, {Epoch: 2}, {Pending: true}, {Epoch: 1}, {Pending: true},
+	}
+	admissions, err := gate.ReserveBatch(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, want, admissions)
+	helper := store.NewControllerDeliveryGate(storetest.SecondProcess(t, db).Pool)
+	admissions, err = helper.ReserveBatch(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, want, admissions)
+
+	pending, err := helper.PendingClaimChange(ctx, move.Role)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	require.Empty(t, pending.Reservations)
+	suppressed, err := helper.BeginClaimChange(ctx, listenerwire.ControllerClaimChange{
+		ID: "release-controller", Role: "kept-role", Key: "kept-role",
+		OldHolder: "controller", Revision: 3, Delete: true,
+	})
+	require.NoError(t, err)
+	require.Empty(t, suppressed)
+	unresolved, err := helper.BeginClaimChange(ctx, listenerwire.ControllerClaimChange{
+		ID: "claim-ordinary", Role: "new-role", Key: "new-role", NewHolder: "ordinary",
+		Value: []byte(`{"holder_session_id":"ordinary"}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, []listenerwire.ControllerDeliveryReservation{
+		{Permit: request[1].Permit, SessionID: "ordinary", Epoch: 2},
+	}, unresolved)
+	require.ErrorIs(t, helper.CompleteClaimChange(ctx, "new-role", "claim-ordinary", "ordinary"), store.ErrControllerClaimReservations)
+	admissions, err = helper.ReserveBatch(ctx, request[1:2])
+	require.NoError(t, err)
+	require.Equal(t, []bus.ControllerDeliveryBatchAdmission{{Pending: true}}, admissions)
+	require.NoError(t, helper.FinishBatch(ctx, []bus.ControllerDeliveryFinishRequest{
+		{Permit: request[1].Permit, Result: bus.DeliveryPermitCommitted},
+		{Permit: request[3].Permit, Result: bus.DeliveryPermitCanceled},
+	}))
+	require.NoError(t, helper.CompleteClaimChange(ctx, "new-role", "claim-ordinary", "ordinary"))
+	require.Equal(t, listenerwire.ControllerDeliveryState{Epoch: 3, Controller: true}, controllerState(t, helper, "ordinary"))
+}
+
+func TestControllerDeliveryGateBatchRejectsConflictsAtomically(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenLatestMigratedTestStore(t)
+	gate := store.NewControllerDeliveryGate(db.Pool)
+	request := []bus.ControllerDeliveryBatchReservation{
+		{SessionID: "first", Permit: bus.DeliveryPermit{ID: "first-permit", Sequence: 10}},
+		{SessionID: "second", Permit: bus.DeliveryPermit{ID: "second-permit", Sequence: 11}},
+	}
+	admissions, err := gate.ReserveBatch(ctx, request)
+	require.ErrorIs(t, err, store.ErrControllerDeliveryUninitialized)
+	require.Nil(t, admissions)
+	require.NoError(t, gate.Initialize(ctx, nil))
+	admissions, err = gate.ReserveBatch(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, []bus.ControllerDeliveryBatchAdmission{{Epoch: 1}, {Epoch: 1}}, admissions)
+
+	fresh := bus.ControllerDeliveryBatchReservation{SessionID: "fresh", Permit: bus.DeliveryPermit{ID: "fresh-permit", Sequence: 12}}
+	changedSequence := request[1]
+	changedSequence.Permit.Sequence++
+	changedSession := request[1]
+	changedSession.SessionID = "unrelated"
+	for _, conflict := range []bus.ControllerDeliveryBatchReservation{changedSequence, changedSession, fresh, {Permit: request[1].Permit}} {
+		admissions, err = gate.ReserveBatch(ctx, []bus.ControllerDeliveryBatchReservation{fresh, conflict})
+		require.ErrorIs(t, err, store.ErrControllerDeliveryPermit)
+		require.Nil(t, admissions)
+	}
+	require.ErrorIs(t, gate.FinishReservation(ctx, fresh.Permit, bus.DeliveryPermitCanceled), store.ErrControllerDeliveryPermit)
+
+	results := []bus.ControllerDeliveryFinishRequest{
+		{Permit: request[0].Permit, Result: bus.DeliveryPermitCommitted},
+		{Permit: request[1].Permit, Result: bus.DeliveryPermitCanceled},
+	}
+	wrongFinish := results[1]
+	wrongFinish.Permit.Sequence++
+	require.ErrorIs(t, gate.FinishBatch(ctx, []bus.ControllerDeliveryFinishRequest{results[0], wrongFinish}), store.ErrControllerDeliveryPermit)
+	pendingFinish := results[1]
+	pendingFinish.Result = bus.DeliveryPermitPending
+	require.ErrorIs(t, gate.FinishBatch(ctx, []bus.ControllerDeliveryFinishRequest{results[0], pendingFinish}), store.ErrControllerDeliveryPermit)
+	require.NoError(t, gate.FinishReservation(ctx, request[0].Permit, bus.DeliveryPermitCanceled))
+	require.ErrorIs(t, gate.FinishBatch(ctx, results), store.ErrControllerDeliveryPermit)
+	require.NoError(t, gate.FinishReservation(ctx, request[1].Permit, bus.DeliveryPermitCommitted))
+	results[0].Result = bus.DeliveryPermitCanceled
+	results[1].Result = bus.DeliveryPermitCommitted
+	helper := store.NewControllerDeliveryGate(storetest.SecondProcess(t, db).Pool)
+	require.NoError(t, helper.FinishBatch(ctx, results))
+
+	admissions, err = helper.ReserveBatch(ctx, []bus.ControllerDeliveryBatchReservation{fresh, request[0]})
+	require.ErrorIs(t, err, store.ErrControllerDeliveryPermit)
+	require.Nil(t, admissions)
+	require.ErrorIs(t, helper.FinishReservation(ctx, fresh.Permit, bus.DeliveryPermitCanceled), store.ErrControllerDeliveryPermit)
+}
+
+func TestControllerDeliveryGateBatchBounds(t *testing.T) {
+	ctx := t.Context()
+	gate := store.NewControllerDeliveryGate(store.OpenLatestMigratedTestStore(t).Pool)
+	require.NoError(t, gate.Initialize(ctx, nil))
+	admissions, err := gate.ReserveBatch(ctx, nil)
+	require.ErrorIs(t, err, store.ErrControllerDeliveryPermit)
+	require.Nil(t, admissions)
+	require.ErrorIs(t, gate.FinishBatch(ctx, nil), store.ErrControllerDeliveryPermit)
+	reservations := make([]bus.ControllerDeliveryBatchReservation, 200)
+	results := make([]bus.ControllerDeliveryFinishRequest, len(reservations))
+	for i := range reservations {
+		id := strconv.Itoa(i)
+		permit := bus.DeliveryPermit{ID: "permit-" + id, Sequence: uint64(i + 1)}
+		reservations[i] = bus.ControllerDeliveryBatchReservation{SessionID: "ordinary-" + id, Permit: permit}
+		results[i] = bus.ControllerDeliveryFinishRequest{Permit: permit, Result: bus.DeliveryPermitCanceled}
+	}
+	admissions, err = gate.ReserveBatch(ctx, append(reservations, bus.ControllerDeliveryBatchReservation{
+		SessionID: "overflow", Permit: bus.DeliveryPermit{ID: "overflow", Sequence: 201},
+	}))
+	require.ErrorIs(t, err, store.ErrControllerDeliveryPermit)
+	require.Nil(t, admissions)
+	require.ErrorIs(t, gate.FinishBatch(ctx, results), store.ErrControllerDeliveryPermit)
+	admissions, err = gate.ReserveBatch(ctx, reservations)
+	require.NoError(t, err)
+	require.Len(t, admissions, len(reservations))
+	for _, admission := range admissions {
+		require.Equal(t, bus.ControllerDeliveryBatchAdmission{Epoch: 1}, admission)
+	}
+	require.ErrorIs(t, gate.FinishBatch(ctx, append(results, bus.ControllerDeliveryFinishRequest{
+		Permit: bus.DeliveryPermit{ID: "overflow", Sequence: 201}, Result: bus.DeliveryPermitCanceled,
+	})), store.ErrControllerDeliveryPermit)
+	require.NoError(t, gate.FinishBatch(ctx, results))
 }
 
 func controllerState(t *testing.T, gate *store.ControllerDeliveryGate, session string) listenerwire.ControllerDeliveryState {

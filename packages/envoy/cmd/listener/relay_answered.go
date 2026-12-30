@@ -100,7 +100,7 @@ func (m *sessionRelays) settleArchitectWithheld(parent context.Context, frame *r
 		m.logger.Warn("could not return an architect notice withheld by the relay socket",
 			slog.String("session_id", request.SessionID), slog.Uint64("sequence", request.Sequence), slog.Any("error", err))
 		m.framesMu.Lock()
-		m.replyCountedLocked(frame.relay, frame.identity, bus.RelayReplyNak, true, withheldProjectNotHeld)
+		m.replyCountedLocked(frame.receiptOf(false), bus.RelayReplyNak, true, withheldProjectNotHeld)
 		m.framesMu.Unlock()
 		delay := relayNakDelayFor(m.nakDelay, frame.delivered)
 		m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
@@ -108,7 +108,7 @@ func (m *sessionRelays) settleArchitectWithheld(parent context.Context, frame *r
 	}
 	m.settleWithheld(request.SessionID, request.StreamID, request.Sequence)
 	m.framesMu.Lock()
-	m.replyCountedLocked(frame.relay, frame.identity, bus.RelayReplyDone, true, withheldProjectNotHeld)
+	m.replyCountedLocked(frame.receiptOf(false), bus.RelayReplyDone, true, withheldProjectNotHeld)
 	m.framesMu.Unlock()
 	m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
 	return time.Time{}

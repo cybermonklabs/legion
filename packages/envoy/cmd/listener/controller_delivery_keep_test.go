@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1306,6 +1307,53 @@ func TestKeptRoleControllerDeliveryCommit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAStaleHandoverPendingNoticeIsDeclinedAfterAControllerClaim(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const previous, recipient = "ses_before_pending_notice", "ses_pending_notice_recipient"
+	role := contracts.ControllerRoleToken("acme")
+	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	require.NoError(t, gate.Initialize(ctx, nil))
+	rig := newRelayRigPatient(t, func(relays *sessionRelays) {
+		relays.cfg.controllerDeliveryGate = true
+		serveKeptControllerDelivery(t, relays.cfg.client, gate)
+	})
+	state, err := gate.State(ctx, recipient)
+	require.NoError(t, err)
+	require.NotZero(t, state.Epoch)
+	require.False(t, state.Controller)
+	pending, key := handoverPendingNotice("reviewer", previous, recipient, time.Now(), time.Now().Add(time.Hour))
+	pending.ControllerDelivery = contracts.ControllerDeliveryRoutine
+	message := bus.SessionMessage{Subject: pending.Topic, StreamSeq: 1, Data: marshalListenerEnvelope(t, pending),
+		Header: nats.Header{nats.MsgIdHdr: {key}, bus.ControllerDeliveryEpochHeader: {strconv.FormatUint(state.Epoch, 10)}}}
+	require.Equal(t, framePass, rig.relays.controllerDeliveryFrame(ctx, recipient, "stream", message).action)
+
+	change := listenerwire.ControllerClaimChange{
+		ID: "claim-after-pending-notice", Role: role, Key: role, NewHolder: recipient, Revision: 1,
+		Value: []byte(`{"holder_session_id":"` + recipient + `"}`),
+	}
+	_, err = gate.BeginClaimChange(ctx, change)
+	require.NoError(t, err)
+	require.NoError(t, gate.CompleteClaimChange(ctx, role, change.ID, recipient))
+	got, err := gate.State(ctx, recipient)
+	require.NoError(t, err)
+	require.True(t, got.Controller)
+	require.Greater(t, got.Epoch, state.Epoch)
+	require.Equal(t, frameDrops("handover_pending_notice_refused"),
+		rig.relays.controllerDeliveryFrame(ctx, recipient, "stream", message))
+
+	legacy, _ := handoverPendingNotice("reviewer", previous, "ses_original_recipient", time.Now(), time.Now().Add(time.Hour))
+	legacy.DedupeKey = takenFrameDedupeKey(legacy.DedupeKey, legacy.Source, 2)
+	legacy.Topic = pending.Topic
+	older := bus.SessionMessage{Subject: legacy.Topic, StreamSeq: 2, Data: marshalListenerEnvelope(t, legacy),
+		Header: nats.Header{nats.MsgIdHdr: {handedOverMsgID(recipient, legacy.EventID)}}}
+	require.Equal(t, frameDrops("handover_pending_notice_refused"),
+		rig.relays.controllerDeliveryFrame(ctx, recipient, "stream", older))
+	legacy.Source = "agent"
+	older.Data = marshalListenerEnvelope(t, legacy)
+	require.Equal(t, framePass, rig.relays.controllerDeliveryFrame(ctx, recipient, "stream", older).action)
 }
 
 func serveKeptControllerDelivery(t *testing.T, client *bus.Client, gate *dispatchstore.ControllerDeliveryGate) *nats.Subscription {

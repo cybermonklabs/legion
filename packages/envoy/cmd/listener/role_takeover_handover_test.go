@@ -53,6 +53,9 @@ func (rig *copiesRig) sendDirect(t *testing.T, sessionID, source, text string) s
 	subject := contracts.LegacyAgentSubject(sessionID)
 	item := listenerTestEnvelope(subject, contracts.AgentSendDedupeKey(sessionID, id.New()))
 	item.Source = source
+	if source == "dispatch" {
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	}
 	item.PayloadSummary = text
 	if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatalf("store a message to %s on its own subject: %v", sessionID, err)

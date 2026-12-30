@@ -811,6 +811,9 @@ func takenFrame(subject string, data []byte, role, previous string, handover boo
 
 func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleframe.Frame, takenKind) {
 	frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover)
+	if kind == takenDirectCopy && isHandoverPendingNotice(record.Previous, message.Subject, message.MsgID, frame.Envelope()) {
+		return roleframe.Frame{}, takenNone
+	}
 	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
 		if _, controller := bus.ControllerNoticeLane(frame.Role); controller {
 			item := frame.Envelope()

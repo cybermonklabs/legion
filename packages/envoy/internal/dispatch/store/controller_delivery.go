@@ -6,11 +6,13 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // ErrControllerDeliveryUninitialized means the store has no verified snapshot of controller claims.
@@ -103,9 +105,10 @@ func (g *ControllerDeliveryGate) Initialize(ctx context.Context, holders map[str
 }
 
 const controllerDeliveryStateFields = `
-	coalesce((select epoch from public.controller_delivery_epochs where session_id = $1), 1::bigint),
-	exists (select from public.controller_delivery_memberships where session_id = $1),
-	exists (select from public.controller_delivery_claim_changes where observed_holder is null and (old_holder = $1 or new_holder = $1))`
+	coalesce((select epoch from public.controller_delivery_epochs where session_id = recipient.session_id), 1::bigint) as epoch,
+	exists (select from public.controller_delivery_memberships where session_id = recipient.session_id) as controller,
+	exists (select from public.controller_delivery_claim_changes
+		where observed_holder is null and (old_holder = recipient.session_id or new_holder = recipient.session_id)) as pending`
 
 // State reads the recipient's epoch, membership and pending changes in one database snapshot.
 func (g *ControllerDeliveryGate) State(ctx context.Context, sessionID string) (listenerwire.ControllerDeliveryState, error) {
@@ -113,7 +116,7 @@ func (g *ControllerDeliveryGate) State(ctx context.Context, sessionID string) (l
 }
 
 const controllerDeliveryStateSQL = `select initialized, ` + controllerDeliveryStateFields + `
-		from public.controller_delivery_projection where singleton`
+		from public.controller_delivery_projection cross join (values ($1::text)) as recipient(session_id) where singleton`
 
 // WithLockedState keeps membership changes ordered with a decision based on one session's state.
 func (g *ControllerDeliveryGate) WithLockedState(ctx context.Context, sessionID string, apply func(listenerwire.ControllerDeliveryState) error) error {
@@ -151,7 +154,7 @@ func (g *ControllerDeliveryGate) Reserve(ctx context.Context, sessionID string, 
 	}
 	return g.write(ctx, func(tx pgx.Tx) error {
 		var state listenerwire.ControllerDeliveryState
-		if err := tx.QueryRow(ctx, `select `+controllerDeliveryStateFields, sessionID).
+		if err := tx.QueryRow(ctx, `select `+controllerDeliveryStateFields+` from (values ($1::text)) as recipient(session_id)`, sessionID).
 			Scan(&state.Epoch, &state.Controller, &state.Pending); err != nil {
 			return err
 		}
@@ -209,6 +212,131 @@ func (g *ControllerDeliveryGate) FinishReservation(ctx context.Context, permit b
 		}
 		_, err = tx.Exec(ctx, `update public.controller_delivery_reservations set result = $2 where permit_id = $1`, permit.ID, string(result))
 		return err
+	})
+}
+
+const controllerDeliveryBatchLimit = 200
+
+const reserveControllerDeliveryBatch = `
+	with requested as (
+		select session_id, permit_id, sequence_text::numeric as permit_sequence, ordinal
+		from unnest($1::text[], $2::text[], $3::text[]) with ordinality
+			as input(session_id, permit_id, sequence_text, ordinal)
+	), recipient_states as (
+		select recipient.*, ` + controllerDeliveryStateFields + `
+		from requested as recipient
+	), decisions as (
+		select s.*, prior.permit_id is null as unbound,
+			prior.permit_id is null or (
+				prior.session_id = s.session_id and prior.permit_sequence = s.permit_sequence
+				and prior.epoch = s.epoch and prior.result is null
+			) as valid
+		from recipient_states s
+		left join public.controller_delivery_reservations prior using (permit_id)
+	), inserted as (
+		insert into public.controller_delivery_reservations (permit_id, permit_sequence, session_id, epoch)
+		select permit_id, permit_sequence, session_id, epoch from decisions
+		where unbound and not controller and not pending and not exists (select from decisions where not valid)
+		returning permit_id
+	)
+	select case when d.controller or d.pending then 0 else d.epoch end,
+		d.controller and not d.pending, d.pending,
+		d.valid and (d.controller or d.pending or not d.unbound or inserted.permit_id is not null)
+	from decisions d left join inserted using (permit_id)
+	order by d.ordinal`
+
+// ReserveBatch classifies recipients and binds eligible permits under the projection lock.
+// The batch statement takes its snapshot after the projection lock has been acquired.
+// A retry can reuse only the original unresolved binding and must still pass admission.
+func (g *ControllerDeliveryGate) ReserveBatch(ctx context.Context, reservations []bus.ControllerDeliveryBatchReservation) ([]bus.ControllerDeliveryBatchAdmission, error) {
+	if len(reservations) == 0 || len(reservations) > controllerDeliveryBatchLimit {
+		return nil, ErrControllerDeliveryPermit
+	}
+	sessions := make([]string, len(reservations))
+	ids := make([]string, len(reservations))
+	sequences := make([]string, len(reservations))
+	seen := make(map[string]bool, len(reservations))
+	for i, item := range reservations {
+		permit := item.Permit
+		if !native.ValidSubjectToken(item.SessionID) || !native.ValidSubjectToken(permit.ID) || permit.Sequence == 0 || seen[permit.ID] {
+			return nil, ErrControllerDeliveryPermit
+		}
+		seen[permit.ID] = true
+		sessions[i], ids[i], sequences[i] = item.SessionID, permit.ID, strconv.FormatUint(permit.Sequence, 10)
+	}
+	var admissions []bus.ControllerDeliveryBatchAdmission
+	err := g.write(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, reserveControllerDeliveryBatch, sessions, ids, sequences)
+		if err != nil {
+			return err
+		}
+		admissions, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (bus.ControllerDeliveryBatchAdmission, error) {
+			var admission bus.ControllerDeliveryBatchAdmission
+			var valid bool
+			if err := row.Scan(&admission.Epoch, &admission.Controller, &admission.Pending, &valid); err != nil {
+				return admission, err
+			}
+			if !valid {
+				return admission, ErrControllerDeliveryPermit
+			}
+			return admission, nil
+		})
+		if err == nil && len(admissions) != len(reservations) {
+			return ErrControllerDeliveryPermit
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return admissions, nil
+}
+
+const finishControllerDeliveryBatch = `
+	with requested as (
+		select permit_id, sequence_text::numeric as permit_sequence, result
+		from unnest($1::text[], $2::text[], $3::text[]) as input(permit_id, sequence_text, result)
+	), matched as (
+		select q.*, prior.result as previous_result
+		from requested q
+		join public.controller_delivery_reservations prior using (permit_id, permit_sequence)
+		where prior.result is null or prior.result = q.result
+	), settled as (
+		update public.controller_delivery_reservations r set result = m.result
+		from matched m where r.permit_id = m.permit_id and m.previous_result is null
+			and (select count(*) from matched) = (select count(*) from requested)
+		returning r.permit_id
+	)
+	select count(*) from matched m left join settled using (permit_id)
+	where m.previous_result is not null or settled.permit_id is not null`
+
+// FinishBatch settles all supplied permits together. An exact terminal result can be recorded again.
+func (g *ControllerDeliveryGate) FinishBatch(ctx context.Context, results []bus.ControllerDeliveryFinishRequest) error {
+	if len(results) == 0 || len(results) > controllerDeliveryBatchLimit {
+		return ErrControllerDeliveryPermit
+	}
+	ids := make([]string, len(results))
+	sequences := make([]string, len(results))
+	terminal := make([]string, len(results))
+	seen := make(map[string]bool, len(results))
+	for i, item := range results {
+		permit := item.Permit
+		if !native.ValidSubjectToken(permit.ID) || permit.Sequence == 0 || seen[permit.ID] ||
+			(item.Result != bus.DeliveryPermitCommitted && item.Result != bus.DeliveryPermitCanceled) {
+			return ErrControllerDeliveryPermit
+		}
+		seen[permit.ID] = true
+		ids[i], sequences[i], terminal[i] = permit.ID, strconv.FormatUint(permit.Sequence, 10), string(item.Result)
+	}
+	return g.write(ctx, func(tx pgx.Tx) error {
+		var finished int
+		if err := tx.QueryRow(ctx, finishControllerDeliveryBatch, ids, sequences, terminal).Scan(&finished); err != nil {
+			return err
+		}
+		if finished != len(results) {
+			return ErrControllerDeliveryPermit
+		}
+		return nil
 	})
 }
 

@@ -140,6 +140,8 @@ func subscribeControllerDelivery(ctx context.Context, conn *nats.Conn, workerID 
 		bus.ControllerDeliveryStateOperation,
 		bus.ControllerDeliveryReserveOperation,
 		bus.ControllerDeliveryFinishOperation,
+		bus.ControllerDeliveryBatchReserveOperation,
+		bus.ControllerDeliveryBatchFinishOperation,
 		bus.ControllerDeliveryReturnArchitectOperation,
 		bus.ControllerDeliveryAcceptArchitectOperation,
 		bus.ControllerDeliveryArchitectDispositionOperation,
@@ -220,6 +222,14 @@ func handleControllerDelivery(ctx context.Context, client *bus.Client, gate *sto
 	case bus.ControllerDeliveryFinishOperation:
 		return answerControllerDelivery(data, func(req bus.ControllerDeliveryFinishRequest) (struct{}, error) {
 			return struct{}{}, gate.FinishReservation(ctx, req.Permit, req.Result)
+		})
+	case bus.ControllerDeliveryBatchReserveOperation:
+		return answerControllerDelivery(data, func(req bus.ControllerDeliveryBatchReserveRequest) ([]bus.ControllerDeliveryBatchAdmission, error) {
+			return gate.ReserveBatch(ctx, req.Reservations)
+		})
+	case bus.ControllerDeliveryBatchFinishOperation:
+		return answerControllerDelivery(data, func(req bus.ControllerDeliveryBatchFinishRequest) (struct{}, error) {
+			return struct{}{}, gate.FinishBatch(ctx, req.Results)
 		})
 	case bus.ControllerDeliveryReturnArchitectOperation:
 		return answerControllerDelivery(data, func(req bus.ControllerArchitectReturnRequest) (bus.ControllerArchitectReturnAnswer, error) {

@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,6 +26,39 @@ func (a *probeTerminalAnswers) Ack() error {
 func (a *probeTerminalAnswers) NakWithDelay(delay time.Duration) error {
 	a.naks.Add(1)
 	return a.SessionAcker.NakWithDelay(delay)
+}
+
+func TestAnOversizeProbeLetsAnAlreadyRecordedReplySettleItOnce(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_oversize_probe_answer"
+	rig, fake := newRelayRigOnFakeClock(t)
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	subject := contracts.LegacyAgentSubject(sessionID)
+	item, seq := rig.storeEvent(t, subject)
+	original := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{original}, item)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+
+	var answers probeTerminalAnswers
+	var probe *relayFrame
+	withHeldRelayFrame(t, rig, original, func(frame *relayFrame) {
+		answers.SessionAcker = frame.acker
+		frame.acker = &answers
+		frame.answered = true
+		frame.probeReply = bus.RelayReplyDone
+		probe = frame
+	})
+	rig.relays.retireOversizeFrame(probe, bus.SessionMessage{Subject: subject, StreamSeq: seq, SessionAcker: &answers}, true)
+	if acks := answers.acks.Load(); acks != 0 {
+		t.Fatalf("retiring the oversized probe sent %d acknowledgments before processing its saved reply", acks)
+	}
+	fake.Set(backoff)
+	awaitAcked(t, rig.consumers, sessionID, seq)
+	if acks, naks := answers.acks.Load(), answers.naks.Load(); acks != 1 || naks != 0 {
+		t.Fatalf("the probe got %d acknowledgments and %d negative acknowledgments, want one acknowledgment", acks, naks)
+	}
 }
 
 func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {

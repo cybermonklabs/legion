@@ -910,3 +910,40 @@ func TestAnExistingOutageWriteLocksItsIssueBeforeItsProject(t *testing.T) {
 		t.Fatalf("outage create, join, end and replay produced %+v, want one creation and one close", feeds)
 	}
 }
+
+func TestAnOutageCloseLocksRankProjectsInOwnerOrder(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOutageRig(t)
+	api.ServerDepsForTest(rig.Served).ControllerFeedWrites = true
+	outageProject := store.ProjectOwner(apitest.BrokerTestProject)
+	var earlierProject string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select 'P' || n from generate_series(1, 10000) n
+		where hashtext('project:P' || n) < hashtext($1) order by n limit 1
+	`, outageProject.LockKey()).Scan(&earlierProject); err != nil {
+		t.Fatalf("choose a project owner that sorts before %s: %v", outageProject.LockKey(), err)
+	}
+	created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": earlierProject, "name": earlierProject})
+	apitest.RequireTaken(t, "create the earlier project", created, http.StatusCreated)
+	blocker := apitest.CreatedIssue(t, "create the foreign blocker", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": earlierProject, "title": "Outage blocker", "force": true,
+	}))
+	opened := rig.Send(t, "open", apitest.OutageJoin(1, 11, "first", "Can not start the first worker"))
+	apitest.RequireTaken(t, "open the outage", opened, http.StatusOK)
+	key := apitest.DecodeBody[core.LegionOutageRecord](t, opened).Issue
+	linked := rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"blocked_by": []string{blocker.Key}})
+	apitest.RequireTaken(t, "link the outage to the foreign blocker", linked, http.StatusOK)
+
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	start := func() <-chan *httptest.ResponseRecorder {
+		finished := make(chan struct{})
+		t.Cleanup(func() { testwait.Receive(t, "the outage close to finish", finished) })
+		go func() {
+			defer close(finished)
+			answer <- rig.Send(t, "end", map[string]any{"action": "end", "item": 1, "effect": 12})
+		}()
+		return answer
+	}
+	proveFeedWriterLockOrder(t, rig.Database, store.ProjectOwner(earlierProject), outageProject, start)
+	apitest.RequireTaken(t, "close the outage after the earlier project unlocks", apitest.AwaitResponse(t, answer), http.StatusOK)
+}

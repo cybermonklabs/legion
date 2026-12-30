@@ -136,8 +136,12 @@ type ControllerDeliveryCompleteRequest struct {
 
 // ControllerDeliveryRequest invokes a typed operation on the durable reservation authority.
 func ControllerDeliveryRequest[T any](ctx context.Context, client *Client, operation string, request any) (T, error) {
-	var result T
 	answer, err := client.CallControllerDelivery(ctx, operation, request)
+	return decodeControllerDeliveryAnswer[T](operation, answer, err)
+}
+
+func decodeControllerDeliveryAnswer[T any](operation string, answer ControllerDeliveryAnswer, err error) (T, error) {
+	var result T
 	if err != nil {
 		return result, err
 	}
@@ -311,6 +315,24 @@ func (c *Client) PublishAutomaticEnvelope(ctx context.Context, session, subject 
 // The caller's context and PublishBound still limit staging.
 func (c *Client) PublishAutomaticEnvelopeWithin(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep, forwardBound time.Duration) (StoredAck, error) {
 	return c.publishAutomaticEnvelope(ctx, session, subject, item, messageID, keep, time.Now().Add(forwardBound), nil)
+}
+
+// PublishAutomaticEnvelopeUntil checks the current forwarding deadline at each broker write.
+func (c *Client) PublishAutomaticEnvelopeUntil(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep, deadline func() time.Time) (StoredAck, error) {
+	check := c.automaticDeliveryDeadline(deadline)
+	if err := check(); err != nil {
+		return StoredAck{}, unsentBy(err)
+	}
+	return c.publishAutomaticEnvelope(ctx, session, subject, item, messageID, keep, time.Time{}, check)
+}
+
+func (c *Client) automaticDeliveryDeadline(deadline func() time.Time) func() error {
+	return func() error {
+		if deadline != nil && !c.windowTime().Now().Before(deadline()) {
+			return ErrWindowDeadline
+		}
+		return nil
+	}
 }
 
 func (c *Client) publishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep, forwardDeadline time.Time, beforePublish func() error) (StoredAck, error) {

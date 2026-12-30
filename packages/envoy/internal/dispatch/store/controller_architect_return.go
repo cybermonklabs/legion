@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // ErrControllerArchitectAlreadyReturned means Dispatch recorded custody before the session's acceptance.
@@ -51,9 +50,8 @@ func (g *ControllerDeliveryGate) ReturnArchitectDelivery(ctx context.Context, cl
 			return nil
 		}
 		if !request.Handover && !request.PrivacyDenied && !copy.EpochMissing {
-			var state listenerwire.ControllerDeliveryState
-			if err := tx.QueryRow(ctx, `select `+controllerDeliveryStateFields, request.SessionID).
-				Scan(&state.Epoch, &state.Controller, &state.Pending); err != nil {
+			state, err := scanControllerDeliveryState(tx.QueryRow(ctx, controllerDeliveryStateSQL, request.SessionID))
+			if err != nil {
 				return err
 			}
 			if state.Pending {

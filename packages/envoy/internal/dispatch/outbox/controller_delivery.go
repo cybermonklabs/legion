@@ -104,6 +104,25 @@ func controllerDeliveryGateUnavailable(item contracts.Envelope, subject string) 
 		item.ControllerDelivery, item.EventID, subject, bus.ControllerDeliveryGateEnvVar)
 }
 
+type automaticBatchPublisher interface {
+	PublishAutomaticBatchUntil(context.Context, []bus.AutomaticDeliveryBatchItem, func() time.Time) bus.BatchSends
+}
+
+func classifyPlannedSessionCopy(send *chainSend, item contracts.Envelope) contracts.Envelope {
+	if send.dest.forward != nil || item.ControllerDelivery != "" || !bus.RequiresControllerDeliveryClass(send.dest.subject, item) {
+		return item
+	}
+	switch {
+	case deliberateMentionCopy(send.event.event, send.intentKey):
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	case send.dest.architectNotice && send.dest.routineSession != "":
+		item.ControllerDelivery = contracts.ControllerDeliveryArchitect
+	default:
+		item.ControllerDelivery = send.dest.controllerDelivery
+	}
+	return item
+}
+
 func publishAutomaticCopy(ctx context.Context, deps Deps, holder, subject string, item contracts.Envelope, messageID string) <-chan error {
 	if !deps.ControllerDeliveryGate {
 		return failedAnswer(controllerDeliveryGateUnavailable(item, subject))

@@ -158,6 +158,38 @@ func TestControllerDeliveryService(t *testing.T) {
 	require.ErrorContains(t, err, store.ErrControllerDeliveryPending.Error())
 	require.NotErrorIs(t, err, bus.ErrAutomaticDeliveryIneligible)
 
+	t.Run("batch reserve and finish", func(t *testing.T) {
+		const ordinary = "ses_ordinary"
+		batchPermit, err := client.PrepareDeliveryPermit(ctx, "batch-ordinary")
+		require.NoError(t, err)
+		pendingPermit, err := client.PrepareDeliveryPermit(ctx, "batch-pending")
+		require.NoError(t, err)
+		request := bus.ControllerDeliveryBatchReserveRequest{Reservations: []bus.ControllerDeliveryBatchReservation{
+			{SessionID: newHolder, Permit: pendingPermit},
+			{SessionID: ordinary, Permit: batchPermit},
+		}}
+		want := []bus.ControllerDeliveryBatchAdmission{{Pending: true}, {Epoch: 1}}
+		for range 2 {
+			admissions, err := bus.ControllerDeliveryRequest[[]bus.ControllerDeliveryBatchAdmission](ctx, client, bus.ControllerDeliveryBatchReserveOperation, request)
+			require.NoError(t, err)
+			require.Equal(t, want, admissions)
+		}
+		batchResult, err := client.ResolveDeliveryPermit(ctx, batchPermit)
+		require.NoError(t, err)
+		require.Equal(t, bus.DeliveryPermitCanceled, batchResult)
+		finish := bus.ControllerDeliveryBatchFinishRequest{Results: []bus.ControllerDeliveryFinishRequest{
+			{Permit: batchPermit, Result: batchResult},
+		}}
+		for range 2 {
+			_, err := bus.ControllerDeliveryRequest[struct{}](ctx, client, bus.ControllerDeliveryBatchFinishOperation, finish)
+			require.NoError(t, err)
+		}
+		_, err = bus.ControllerDeliveryRequest[[]bus.ControllerDeliveryBatchAdmission](ctx, client, bus.ControllerDeliveryBatchReserveOperation, request)
+		require.ErrorContains(t, err, store.ErrControllerDeliveryPermit.Error())
+		_, err = client.ResolveDeliveryPermit(ctx, pendingPermit)
+		require.NoError(t, err)
+	})
+
 	completion := bus.ControllerDeliveryCompleteRequest{Role: role, OperationID: change.ID, ObservedHolder: newHolder}
 	_, err = bus.ControllerDeliveryRequest[struct{}](ctx, client, bus.ControllerDeliveryCompleteOperation, completion)
 	require.ErrorContains(t, err, store.ErrControllerClaimReservations.Error())

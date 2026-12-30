@@ -261,7 +261,8 @@ type chainSend struct {
 }
 
 func busHandedOff(err error) bool {
-	return !errors.Is(err, bus.ErrUnsent)
+	return !errors.Is(err, bus.ErrUnsent) && !errors.Is(err, bus.ErrAutomaticDeliveryNotStarted) &&
+		!errors.Is(err, bus.ErrAutomaticDeliveryIneligible)
 }
 
 func (s *chainSend) envelope() contracts.Envelope {
@@ -596,16 +597,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		switch forward := send.dest.forward; {
 		case forward == nil:
 			if bus.RequiresControllerDeliveryClass(routed.Topic, routed) {
-				if routed.ControllerDelivery == "" {
-					switch {
-					case deliberateMentionCopy(send.event.event, send.intentKey):
-						routed.ControllerDelivery = contracts.ControllerDeliveryDeliberate
-					case send.dest.architectNotice && send.dest.routineSession != "":
-						routed.ControllerDelivery = contracts.ControllerDeliveryArchitect
-					default:
-						routed.ControllerDelivery = send.dest.controllerDelivery
-					}
-				}
 				if !validOutboxDeliveryClass(routed.ControllerDelivery) {
 					send.answer = failedAnswer(bus.ControllerDeliveryClassError(routed.Topic, routed))
 					break
@@ -752,6 +743,13 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.state = lost
 		case send.state == skipped, send.state == waiting:
 			// The mention decision already suppressed the copy or made it wait.
+		case errors.Is(err, bus.ErrAutomaticDeliveryIneligible):
+			if classifyPlannedSessionCopy(send, send.envelope()).ControllerDelivery == contracts.ControllerDeliveryArchitect {
+				send.event.awaitingArchitect = architectControllerPending
+			}
+			send.state = skipped
+		case errors.Is(err, bus.ErrAutomaticDeliveryNotStarted) && errors.Is(err, bus.ErrDeliveryPermitLost):
+			send.state = waiting
 		case send.dest.intent != nil && orderChanged:
 			// The relay took a value copy and has returned. This pointer is shared with the
 			// event's destinations, so its remaining debt is recorded under the current class.

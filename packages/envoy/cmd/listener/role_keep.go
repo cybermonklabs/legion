@@ -1901,7 +1901,7 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 		judged: judged,
 		claim:  claimReason(judged.drop),
 		publish: func(ctx context.Context) error {
-			return publishKeptRoleDeadLetter(ctx, cfg, item.SourceSession, letter, msgID)
+			return publishNoticeToOrdinarySession(ctx, cfg, item.SourceSession, letter, msgID)
 		},
 		what:          fmt.Sprintf("send the dead letter of role %s's kept message %s to %s", role, item.EventID, item.SourceSession),
 		report:        report,
@@ -1909,7 +1909,7 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 	})
 }
 
-func publishKeptRoleDeadLetter(ctx context.Context, cfg listenerDeliveryHandlerConfig, sender string, letter contracts.Envelope, msgID string) error {
+func publishNoticeToOrdinarySession(ctx context.Context, cfg listenerDeliveryHandlerConfig, sender string, letter contracts.Envelope, msgID string) error {
 	if letter.Topic != contracts.LegacyAgentSubject(sender) {
 		return cfg.publishDeadLetter(ctx, letter.Topic, letter, msgID)
 	}

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -157,7 +159,10 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, 
 		return frameDrops("origin_size_notice_refused")
 	}
 	if isKeptRoleDeadLetter(sessionID, msg, item) {
-		return m.keptRoleDeadLetterFrame(ctx, sessionID, item.DispatchDeliveryClass(), epoch)
+		return m.ordinaryNoticeFrame(ctx, sessionID, item.DispatchDeliveryClass(), epoch, "kept_role_dead_letter_refused")
+	}
+	if isHandoverPendingNotice(sessionID, msg.Subject, msg.Header.Get(nats.MsgIdHdr), item) {
+		return m.ordinaryNoticeFrame(ctx, sessionID, item.DispatchDeliveryClass(), epoch, "handover_pending_notice_refused")
 	}
 	switch item.DispatchDeliveryClass() {
 	case "":
@@ -214,31 +219,35 @@ func isKeptRoleDeadLetter(sessionID string, msg bus.SessionMessage, item contrac
 		strings.HasPrefix(item.Payload, "Envoy dropped a message that you published to role ")
 }
 
-func (m *sessionRelays) keptRoleDeadLetterFrame(ctx context.Context, sessionID, class, epoch string) frameVerdict {
-	const refused = "kept_role_dead_letter_refused"
+func (m *sessionRelays) ordinaryNoticeFrame(ctx context.Context, sessionID, class, epoch, refused string) frameVerdict {
 	if epoch == "" && class != "" || epoch != "" && class != contracts.ControllerDeliveryRoutine {
 		return frameDrops(refused)
 	}
+	_, verdict := m.ordinaryNoticeAdmission(ctx, sessionID, epoch, refused)
+	return verdict
+}
+
+func (m *sessionRelays) ordinaryNoticeAdmission(ctx context.Context, sessionID, epoch, refused string) (uint64, frameVerdict) {
 	ctx, cancel := context.WithTimeout(ctx, bus.PublishBound)
 	defer cancel()
 	if epoch == "" && !m.cfg.controllerDeliveryGate {
 		controllers, err := roles.NewBuckets(m.cfg.client, roles.Windows{}).ReadControllerHolders(ctx)
 		if err != nil {
-			return frameGivesBack()
+			return 0, frameGivesBack()
 		}
 		if _, controller := controllers[sessionID]; controller {
-			return frameDrops(refused)
+			return 0, frameDrops(refused)
 		}
-		return framePasses()
+		return 0, framePasses()
 	}
 	state, err := readControllerDeliveryForSession(ctx, m.cfg.client, sessionID, m.machineID, m.cfg.edge != nil)
 	if err != nil || state.Epoch == 0 || state.Pending {
-		return frameGivesBack()
+		return 0, frameGivesBack()
 	}
 	if state.Controller || epoch != "" && strconv.FormatUint(state.Epoch, 10) != epoch {
-		return frameDrops(refused)
+		return 0, frameDrops(refused)
 	}
-	return framePasses()
+	return state.Epoch, framePasses()
 }
 
 func isOriginSizeDigest(digest string) bool {

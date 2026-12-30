@@ -2380,6 +2380,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	m.endGiveBacks(run.sessionID, verdict)
 	msg.Data = verdict.data(msg.Data)
 	if err := m.sendFrame(callCtx, run, msg, frame); err != nil {
+		if errors.Is(err, errOversizeNoticeDeclined) {
+			m.retireOversizeFrame(frame, msg, true)
+		}
 		return rewind(relayRewindSendFailed)
 	}
 	if notice {
@@ -2591,6 +2594,18 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if err := m.publishFrame(ctx, run, msg, read.Role, streamID, gap, gapReason, owed, notice); err != nil {
 			if ctx.Err() != nil {
 				return relayEnded
+			}
+			if errors.Is(err, errOversizeNoticeDeclined) {
+				continue
+			}
+			if errors.Is(err, errOversizeNoticeDeferred) {
+				named, nakErr := m.giveBackUnresolvedCopy(run, msg, err)
+				if named {
+					m.logger.Warn("session relay kept an oversized frame pending without a replacement notice",
+						slog.String("session_id", sessionID), slog.Uint64("stream_seq", msg.StreamSeq),
+						slog.Any("error", errors.Join(err, nakErr)))
+				}
+				continue
 			}
 			m.logger.Warn("session relay could not publish a frame; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			return relayRetry
@@ -2881,11 +2896,32 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	m.framesMu.Unlock()
 	if err := m.sendFrame(ctx, run, msg, frame); err != nil {
 		m.framePublishFailed(frame)
+		declined := errors.Is(err, errOversizeNoticeDeclined)
+		if declined || errors.Is(err, errOversizeNoticeDeferred) {
+			m.retireOversizeFrame(frame, msg, declined)
+		}
 		return err
 	}
 	m.gaps.frameSent(run.sessionID, gap && (notice == nil || notice.front))
 	m.framePublished(frame)
 	return nil
+}
+
+func (m *sessionRelays) retireOversizeFrame(frame *relayFrame, msg bus.SessionMessage, declined bool) {
+	run := frame.run
+	_, token, _ := strings.Cut(strings.TrimPrefix(frame.reply, m.replyPrefix), ".")
+	m.framesMu.Lock()
+	if frame.answered {
+		m.framesMu.Unlock()
+		return
+	}
+	delete(m.frames, token)
+	delete(run.outstanding, token)
+	delete(m.noticeFrames, frame.noticeToken())
+	frame.answered = true
+	m.framesMu.Unlock()
+	settled := declined && m.acknowledgeWithheld(run.sessionID, frame.streamID, msg, "oversize_notice_refused")
+	m.refuse(run, frame.streamID, msg, frame.role, refusalTooLarge, settled)
 }
 
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
@@ -2963,7 +2999,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		}
 	}
 	out.Reply = m.noticeReply(run, frame.reply)
-	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge); err != nil {
+	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, item, frame.streamID, tooLarge); err != nil {
 		return err
 	}
 	m.refuse(run, frame.streamID, msg, "", refusalTooLarge, false)

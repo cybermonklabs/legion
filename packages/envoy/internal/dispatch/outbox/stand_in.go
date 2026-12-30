@@ -21,7 +21,7 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 	if send.dest.followsThread {
 		routed.Payload = followerFrame(routed.Payload)
 	}
-	return routed
+	return classifyPlannedSessionCopy(send, routed)
 }
 
 func (d Deps) replaceRefused(send *chainSend, err error) {

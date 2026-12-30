@@ -66,6 +66,10 @@ func (c *Client) RequestControllerDeliveryRPC(ctx context.Context, subject, repl
 	if err != nil {
 		return ControllerDeliveryAnswer{}, err
 	}
+	return c.requestControllerDeliveryOn(ctx, watch, subject, replyPrefix, data)
+}
+
+func (c *Client) requestControllerDeliveryOn(ctx context.Context, watch connWatch, subject, replyPrefix string, data []byte) (ControllerDeliveryAnswer, error) {
 	reply, err := c.requestConfirmedOnReply(ctx, watch, &nats.Msg{Subject: subject, Data: data}, false, 0, replyPrefix+rand.Text())
 	if err != nil {
 		return ControllerDeliveryAnswer{}, fmt.Errorf("controller delivery %s: %w", subject, err)

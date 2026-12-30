@@ -18,7 +18,8 @@ const (
 	MaxLaneWindow = bus.MaxBatchMessages
 	// A fast batch costs two round trips, its first message's answer and its commit's, so a shorter
 	// run goes one at a time.
-	minLaneBatch = 3
+	minLaneBatch        = 3
+	maxGuardedLaneBatch = 200
 )
 
 func (d Deps) laneWindow() int {
@@ -28,9 +29,9 @@ func (d Deps) laneWindow() int {
 	return d.LaneWindow
 }
 
-// batchable reports whether s may go in a fast batch: a plain publish - no role forward, no delivery
-// intent, reply suppression or copy decided behind a mention - with no send-time delivery
-// classification or admission and no topic send still open (after).
+// batchable reports whether s is a plain publish with its class already decided. A role forward,
+// intent, reply suppression, copy decided behind a mention or copy whose topic is still open
+// goes alone. Architect copies also go alone to keep their individual return witness.
 //
 // A send whose event an earlier pass or holder may have sent when the pass read it (priorSends) goes
 // alone: on a stream with more than one copy a fast batch counts as stored a message whose earlier
@@ -39,18 +40,40 @@ func (d Deps) laneWindow() int {
 // the old form's message id (publishCopy) and a batch the id of the subject as it is, so a stopped
 // batch's rest, sent again alone, would be stored twice.
 func (s *chainSend) batchable() bool {
-	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" &&
-		s.dest.messageReplyID == "" && s.dest.controllerReplySession == "" &&
-		!bus.RequiresControllerDeliveryClass(s.dest.subject, s.envelope()) &&
-		(s.after == nil || s.after.passed()) && !s.event.mayBeSent &&
-		subjectnames.OldForm(s.dest.subject) == s.dest.subject
+	if s.dest.forward != nil || s.dest.intent != nil || s.dest.postIntentComment != "" ||
+		s.dest.messageReplyID != "" || s.dest.controllerReplySession != "" || s.dest.architectReoffer != nil ||
+		(s.after != nil && !s.after.passed()) || s.event.mayBeSent ||
+		subjectnames.OldForm(s.dest.subject) != s.dest.subject {
+		return false
+	}
+	item := s.envelope()
+	if !bus.RequiresControllerDeliveryClass(s.dest.subject, item) {
+		return true
+	}
+	switch classifyPlannedSessionCopy(s, item).ControllerDelivery {
+	case contracts.ControllerDeliveryDeliberate, contracts.ControllerDeliveryRoutine, contracts.ControllerDeliverySearch:
+		return true
+	default:
+		return false
+	}
 }
 
-// laneRun is the run of c's sends from its next that may go as one fast batch: up to window sends,
-// ending before the first that is not batchable.
+func (s *chainSend) batchNeedsReservation() bool {
+	item := s.envelope()
+	return bus.RequiresControllerDeliveryClass(s.dest.subject, item) && ordinaryOutboxDelivery(classifyPlannedSessionCopy(s, item))
+}
+
+// laneRun is the run of c's sends from its next that may go through the same batch publisher.
 func laneRun(c *chain, window int) []*chainSend {
+	if c.next == len(c.sends) {
+		return nil
+	}
+	guarded := c.sends[c.next].batchNeedsReservation()
+	if guarded {
+		window = min(window, maxGuardedLaneBatch)
+	}
 	end := c.next
-	for end < len(c.sends) && end-c.next < window && c.sends[end].batchable() {
+	for end < len(c.sends) && end-c.next < window && c.sends[end].batchable() && c.sends[end].batchNeedsReservation() == guarded {
 		end++
 	}
 	return c.sends[c.next:end]
@@ -85,6 +108,11 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	}
 	run := laneRun(c, window)
 	if len(run) < minLaneBatch {
+		return false, nil
+	}
+	guarded := run[0].batchNeedsReservation()
+	automatic, canReserve := deps.Publisher.(automaticBatchPublisher)
+	if guarded && (!deps.ControllerDeliveryGate || !canReserve) {
 		return false, nil
 	}
 	items := make([]contracts.Envelope, len(run))
@@ -129,13 +157,26 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	if cut < minLaneBatch {
 		return false, nil
 	}
-	sends := sender.PublishBatchAsync(ctx, items[:cut])
+	var sends bus.BatchSends
+	if guarded {
+		batch := make([]bus.AutomaticDeliveryBatchItem, cut)
+		for i, item := range items[:cut] {
+			sessionID, ok := subjectnames.AgentSession(item.Topic)
+			if !ok {
+				return false, nil
+			}
+			batch[i] = bus.AutomaticDeliveryBatchItem{SessionID: sessionID, Envelope: item, MessageID: bus.StoredMsgID(item)}
+		}
+		sends = automatic.PublishAutomaticBatchUntil(ctx, batch, deps.holdDeadline)
+	} else {
+		sends = sender.PublishBatchAsync(ctx, items[:cut])
+	}
 	pending := sends.Outcome
 	select {
 	case completed := <-sends.Outcome:
 		deps.countWindow(completed)
 		deps.noteBatches(completed)
-		if completed.Sent == 0 && errors.Is(completed.Err, bus.ErrBatchStopped) {
+		if !guarded && completed.Sent == 0 && errors.Is(completed.Err, bus.ErrBatchStopped) {
 			c.alone = max(c.alone, c.next+cut)
 			return false, nil
 		}

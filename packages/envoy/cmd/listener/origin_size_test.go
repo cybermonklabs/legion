@@ -132,23 +132,24 @@ func (r *sizedRig) handOver(t *testing.T, role, previous, successor string) {
 func (r *sizedRig) handoverRecord(t *testing.T, role, previous, successor string) bus.StoredTakeoverRecord {
 	t.Helper()
 	ctx := testwait.Context(t)
+	registerScoped(t, r.cfg.known, "person:ada@example.com", nil, previous, successor)
 	subject := writeHandoverMailRecord(t, ctx, r.harness.client, r.cfg, role, previous, successor)
 	return readTakeoverRecordOn(t, ctx, r.harness.client, role, subject)
 }
 
 func handOverMail(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
 	t.Helper()
-	subject := writeHandoverMailRecord(t, testwait.Context(t), client, cfg, role, previous, successor)
-	runPassOfRecord(t, client, cfg, role, subject)
-}
-
-func writeHandoverMailRecord(t *testing.T, ctx context.Context, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) string {
-	t.Helper()
 	registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
 	passHandover(t, client, cfg, role, previous, successor)
 }
 
 func passHandover(t *testing.T, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) {
+	t.Helper()
+	subject := writeHandoverMailRecord(t, testwait.Context(t), client, cfg, role, previous, successor)
+	runPassOfRecord(t, client, cfg, role, subject)
+}
+
+func writeHandoverMailRecord(t *testing.T, ctx context.Context, client *bus.Client, cfg listenerDeliveryHandlerConfig, role, previous, successor string) string {
 	t.Helper()
 	subject := bus.HandoverSubject(role, previous, successor)
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli(), FloorMissed: true}

@@ -89,8 +89,12 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil
 	}
+	if _, controller := bus.ControllerNoticeLane(role); controller {
+		return nil
+	}
 	notice, msgID := handoverPendingNotice(role, previous, successor, at, endsAt)
-	if err := cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID); err != nil {
+	err := publishNoticeToOrdinarySession(ctx, cfg, successor, notice, msgID)
+	if err != nil && !errors.Is(err, bus.ErrAutomaticDeliveryIneligible) {
 		return fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, previous, err)
 	}
 	return nil
@@ -397,10 +401,13 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 }
 
+const handoverPendingNoticePrefix = "envoy.handover-pending."
+const handoverPendingSummaryPrefix = "The handover to you of the messages of session "
+
 func handoverPendingNotice(role, previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
-	key := "envoy.handover-pending." + role + "." + previous + "." + successor
+	key := handoverPendingNoticePrefix + role + "." + previous + "." + successor
 	text := strings.Join([]string{
-		"The handover to you of the messages of session " + previous + " is pending.",
+		handoverPendingSummaryPrefix + previous + " is pending.",
 		"Envoy has no record of the principal that " + previous + " registered as, so Envoy cannot confirm that you and " + previous + " are the same principal.",
 		"Any message that " + previous + " did not read waits. Envoy hands such messages to you only when a record of " + previous + " shows that you and " + previous + " are the same principal.",
 		"The record of this handover ends at " + endsAt.UTC().Format(time.RFC3339) + ". After it ends, Envoy hands you no message of " + previous + ".",
@@ -413,10 +420,30 @@ func handoverPendingNotice(role, previous, successor string, at, endsAt time.Tim
 		Topic:          contracts.LegacyAgentSubject(successor),
 		DedupeKey:      key,
 		IssuedAt:       at.UnixMilli(),
-		PayloadSummary: "The handover to you of the messages of session " + previous + " is pending.",
+		PayloadSummary: handoverPendingSummaryPrefix + previous + " is pending.",
 		Payload:        text,
 		TraceID:        id.New(),
 	}, key
+}
+
+func isHandoverPendingNotice(sessionID, subject, messageID string, item contracts.Envelope) bool {
+	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
+		subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != subject || item.SourceEventID != item.EventID {
+		return false
+	}
+	if strings.HasPrefix(item.DedupeKey, handoverPendingNoticePrefix) {
+		return strings.HasSuffix(item.DedupeKey, "."+sessionID) && messageID == item.DedupeKey &&
+			item.EventID == id.Keyed(item.DedupeKey)
+	}
+	digest, handed := strings.CutPrefix(item.DedupeKey, takenFrameKeyPrefix)
+	if !handed || !isOriginSizeDigest(digest) || !isOriginSizeDigest(item.EventID) ||
+		messageID != handedOverMsgID(sessionID, item.EventID) {
+		return false
+	}
+	lines := strings.SplitN(item.Payload, "\n", 5)
+	return len(lines) == 4 && lines[0] == item.PayloadSummary &&
+		strings.HasPrefix(lines[0], handoverPendingSummaryPrefix) && strings.HasSuffix(lines[0], " is pending.") &&
+		strings.HasPrefix(lines[3], "The record of this handover ends at ")
 }
 
 type principalRecord uint8

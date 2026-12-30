@@ -10132,6 +10132,74 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("Pi checks the relay's oversize replacement again before handing it to the session", async () => {
+    const atFinalRead = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let state = { epoch: "1", controller: false, pending: false };
+    let reads = 0;
+    const { agent, fixture, sends } = await bootDirectSession("controller-stale-oversize-notice", {
+      dispatch: async (url) => {
+        if (url.pathname !== "/v1/registry/ses_delivery/controller-delivery") return undefined;
+        if (++reads === 4) {
+          atFinalRead.resolve();
+          await release.promise;
+        }
+        return response(state);
+      },
+    });
+    const notice = (id: string, body: string) => {
+      const topic = "notifications.agent.ses_delivery";
+      return JSON.stringify({
+        event_id: id,
+        source: "envoy",
+        source_event_id: `original-${id}`,
+        topic,
+        dedupe_key: `envoy.too_large.${id}`,
+        issued_at: Date.now(),
+        payload_summary: body,
+        payload: JSON.stringify({ reason: "too_large", original_topic: topic, stream_seq: 1 }),
+        trace_id: id,
+        controller_delivery: "routine",
+      });
+    };
+    const answers = (reply: string) =>
+      natsState.published
+        .filter(({ subject }) => subject === reply)
+        .map(({ data }) => new TextDecoder().decode(data));
+    const epoch = { [RelayHeader.controllerDeliveryEpoch]: "1" };
+    const admitted = "a message too large to deliver: before the claim";
+    const stale = "a message too large to deliver: after the claim";
+    const handed = (body: string) => sends.some(({ content }) => String(content).includes(body));
+    try {
+      const firstReply = "_INBOX.oversize-before-claim";
+      agent.push(notice("ordinary-oversize", admitted), firstReply, epoch);
+      await until(
+        "the ordinary session receives or refuses the oversize notice",
+        () => handed(admitted) || answers(firstReply).includes("nak")
+      );
+      expect({ handed: handed(admitted), answers: answers(firstReply), reads }).toMatchObject({
+        handed: true,
+        reads: 2,
+      });
+
+      const staleReply = "_INBOX.oversize-during-claim";
+      agent.push(notice("stale-oversize", stale), staleReply, epoch);
+      await settled("the replacement reaches the final recipient check", atFinalRead.promise);
+      state = { epoch: "2", controller: true, pending: false };
+      release.resolve();
+      await until(
+        "Pi returned or handed off the stale oversize notice",
+        () => answers(staleReply).includes("nak") || handed(stale)
+      );
+      expect(answers(staleReply)).toContain("nak");
+      expect(answers(staleReply)).not.toContain("done");
+      expect(handed(stale)).toBe(false);
+      expect(fixture.deliveries.some(({ content }) => content.includes(stale))).toBe(false);
+    } finally {
+      release.resolve();
+    }
+  });
+
   function guardedDefinitionBtw(key: string, body: string, bodyTruncated = false): string {
     const frame = directDispatchEnvelope("btw", key, {
       actor: { kind: "system", id: "dispatch-reviewer" },

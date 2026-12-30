@@ -145,6 +145,17 @@ func (handoverReads) ReadKeptRoleCursor(context.Context, string) (bus.StoredKept
 	return bus.StoredKeptRoleCursor{}, nil
 }
 
+func (handoverReads) ReadKeptClaim(context.Context, bus.StoredKeptRoleCursor) (bus.StoredMessage, error) {
+	return bus.StoredMessage{}, nats.ErrMsgNotFound
+}
+
+func (handoverReads) ReadKeptPredecessors(_ context.Context, after uint64, candidate bus.StoredMessage) ([]bus.StoredMessage, error) {
+	if candidate.Sequence != after+1 {
+		return nil, bus.ErrUnacknowledged
+	}
+	return nil, nil
+}
+
 func (handoverReads) StreamID(context.Context) (string, error) { return "", bus.ErrNoStreamID }
 
 func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {

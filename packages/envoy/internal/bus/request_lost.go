@@ -18,6 +18,7 @@ type connWatch struct {
 	reconnects    uint64
 	changed       <-chan struct{}
 	beforePublish func() error
+	onPublish     func(error)
 }
 
 func (c *Client) watchConnection() connWatch {

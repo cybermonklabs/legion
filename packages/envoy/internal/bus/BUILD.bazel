@@ -30,6 +30,8 @@ go_library(
         "consumer_names.go",
         "controller_architect_return.go",
         "controller_delivery.go",
+        "controller_delivery_batch.go",
+        "controller_delivery_batch_wire.go",
         "controller_delivery_service.go",
         "controller_delivery_stream.go",
         "controller_feed_receipt.go",

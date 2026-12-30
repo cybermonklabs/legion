@@ -697,8 +697,18 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			return IssueWriteResult{}, err
 		}
 	}
+	var outageRankProjects []string
 	if call.outageEnd != nil {
-		if err := store.LockOwner(ctx, tx, store.ProjectOwner(call.outageEnd.project)); err != nil {
+		blockers, err := readAdmissionBlockerKeys(ctx, tx, key)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		outageRankProjects, err = rankOrderProjects(ctx, tx, slices.Concat([]string{key}, blockers, targets.targets))
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		owners := rankOrderOwners(slices.Concat(outageRankProjects, feedProjects, []string{call.outageEnd.project}), actor)
+		if err := s.Deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 			return IssueWriteResult{}, err
 		}
 		replayed, err := call.outageEnd.prepare(ctx, tx, key)
@@ -1000,25 +1010,30 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 	var rankOrdersBefore rankOrders
 	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0 {
-		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
-		for _, position := range rankPlaced.Rewritten {
-			seeds = append(seeds, position.Key)
-		}
-		for _, descendant := range inheriting {
-			seeds = append(seeds, descendant.Key)
-		}
-		projects, err := rankOrderProjects(ctx, tx, seeds)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		if err := s.Deps.Events.LockOwners(ctx, tx, rankOrderOwners(slices.Concat(projects, feedProjects), actor)...); err != nil {
-			return IssueWriteResult{}, err
+		projects := outageRankProjects
+		if call.outageEnd == nil {
+			seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
+			for _, position := range rankPlaced.Rewritten {
+				seeds = append(seeds, position.Key)
+			}
+			for _, descendant := range inheriting {
+				seeds = append(seeds, descendant.Key)
+			}
+			projects, err = rankOrderProjects(ctx, tx, seeds)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			if err := s.Deps.Events.LockOwners(ctx, tx, rankOrderOwners(slices.Concat(projects, feedProjects), actor)...); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
 		if rankOrdersBefore, err = readRankOrders(ctx, tx, projects); err != nil {
 			return IssueWriteResult{}, err
 		}
-	} else if err := LockPriorityFeedProjects(ctx, tx, feedProjects); err != nil {
-		return IssueWriteResult{}, err
+	} else if call.outageEnd == nil {
+		if err := LockPriorityFeedProjects(ctx, tx, feedProjects); err != nil {
+			return IssueWriteResult{}, err
+		}
 	}
 	p0Role, err := recheckPatchP0(ctx, tx, LockProjectP0ControllerMatch, p0Decision, before.Project, key, actor.ID, p0, move)
 	if err != nil {

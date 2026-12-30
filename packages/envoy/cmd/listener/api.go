@@ -573,7 +573,7 @@ func refuseClasslessDispatch(w http.ResponseWriter, record *requestRecord, item 
 	return true
 }
 
-func (d *listenerDeps) manualDirectSend(r *http.Request, record *requestRecord, item contracts.Envelope) bool {
+func (d *listenerDeps) deliberateSessionSend(r *http.Request, record *requestRecord, item contracts.Envelope) bool {
 	if item.Source != "agent" && item.Source != "human" {
 		return false
 	}
@@ -719,7 +719,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					"controller_delivery and automatic delivery options require the authenticated Dispatch source", controllerDeliveryField)
 				return
 			}
-			if d.manualDirectSend(r, record, item) {
+			if d.deliberateSessionSend(r, record, item) {
 				item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 			}
 		}
@@ -1354,6 +1354,8 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,
 				"controller_delivery requires the authenticated Dispatch source", controllerDeliveryField)
 			return
+		} else if isRole && d.deliberateSessionSend(r, record, item) {
+			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 		}
 		if err := item.ValidateSend(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
