@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/natsgrant"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -455,22 +454,11 @@ func (s durableServer) Delete(_ context.Context, name string) (bool, error) {
 
 type freshNaming struct {
 	*durableNames
-	fixed      *fixedNaming
-	fixedNames []string
-}
-
-func newFreshNaming(names *durableNames, fixed *fixedNaming, rows []natsgrant.DaemonConsumer) freshNaming {
-	f := freshNaming{durableNames: names, fixed: fixed}
-	for _, row := range rows {
-		if row.FixedName {
-			f.fixedNames = append(f.fixedNames, row.Name)
-		}
-	}
-	return f
+	fixed *fixedNaming
 }
 
 func (f freshNaming) owner(name string) consumerNaming {
-	if slices.Contains(f.fixedNames, name) {
+	if slices.Contains(f.fixed.always, name) {
 		return f.fixed
 	}
 	return f.durableNames

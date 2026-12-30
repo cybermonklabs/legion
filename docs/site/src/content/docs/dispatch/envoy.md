@@ -1525,7 +1525,8 @@ delete and a copy of those denies. A user sets one of the two.
 The NATS client library chooses the `$JS.API` subjects.
 To check a grant, run the daemon under that grant against a real server.
 Create the consumers, restart onto them, check that the daemon acknowledges a Dispatch event, a
-wake report and a stored notice, and read their lag with `legion state`.
+wake report on each of its three wake subjects and a stored notice, and read their lag with
+`legion state`.
 The daemon logs every refusal at error as `NATS refused the daemon a permission: its NATS user
 lacks that grant`, with the operation and subject.
 See `packages/daemon/internal/daemon/nats_permissions_test.go` for permission checks against the

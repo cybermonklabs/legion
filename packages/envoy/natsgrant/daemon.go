@@ -27,16 +27,16 @@ var daemonGeneration = regexp.MustCompile(fmt.Sprintf(`^[a-zA-Z0-9]{%d}$`, consu
 
 // DaemonConsumer is a named consumer and its one authorized filter. NATS validates
 // the subject against the consumer request's filter; a bare create cannot do that.
-// A daemon opens a consumer with FixedName under Name in both naming modes. The auth service
-// still grants its changing names, so that the two can be updated in any order, unless
-// NoGenerations says that no daemon release opens one.
+// A daemon opens a consumer with FixedName under Name in both naming modes, and starts it at the
+// beginning of its subject when it is new or lost. The auth service still grants its changing names,
+// so that the two can be updated in any order, unless NoGenerations says that no daemon release opens
+// one.
 type DaemonConsumer struct {
 	Name, Filter  string
 	Intake        bool
 	Dispatch      bool
 	Probe         bool
 	StartsAfter   string
-	FromStart     bool
 	MoveFailures  bool
 	FixedName     bool
 	NoGenerations bool
@@ -74,8 +74,8 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 		{Name: name(consumernames.DaemonKept), Filter: bus.KeptDaemonPrefix + project + ".>", Intake: true},
 		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateProject), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
-		{Name: name(consumernames.DaemonPrivateWake), Filter: private, Intake: true, Probe: true, FromStart: true, FixedName: true},
-		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Intake: true, Probe: true, FromStart: true, FixedName: true, NoGenerations: true},
+		{Name: name(consumernames.DaemonPrivateWake), Filter: private, Intake: true, Probe: true, FixedName: true},
+		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Intake: true, Probe: true, FixedName: true, NoGenerations: true},
 		{Name: consumernames.DaemonHandoffName(token), Filter: listenerwire.LegionHandoffSubject(token, ">")},
 	}, nil
 }

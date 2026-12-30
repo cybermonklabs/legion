@@ -685,6 +685,7 @@ var goldenIntakeReplay = IntakeReplayResponse{
 		{ID: 43, Consumer: "legion-go-LEGION-dispatch", StreamSeq: 6044850, Outcome: intake.ReplayNoFact},
 		{ID: 44, Consumer: "legion-go-LEGION-dispatch", StreamSeq: 6044896, Outcome: intake.ReplayFailed,
 			Error: "decode Envoy envelope: unexpected end of JSON input"},
+		{ID: 45, Consumer: "legion-go-LEGION-wake", StreamSeq: 6044901, Outcome: intake.ReplayDiscarded},
 	},
 	Remaining: 1,
 }

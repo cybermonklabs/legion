@@ -100,6 +100,17 @@ esac
                 self.assertIn("UNKNOWN", result.stderr)
                 self.assertEqual(result.stdout, "")
 
+    def test_a_second_client_of_the_daemons_account_is_unknown(self):
+        self.acknowledged_through(2)
+        other = {**self.daemon(self.inbox), "name": "legion-daemon EXAMPLE legion@" + "e" * 40}
+        stranger = {**other, "authorized_user": "daemon/system:serviceaccount:example:another-daemon"}
+        for connections, code, words in (((self.daemon(self.inbox), other), 3, "another client"),
+                                         ((self.daemon(self.inbox), stranger), 0, '"verdict": "pass"')):
+            with self.subTest(connections=connections):
+                result = self.prove(*connections)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertIn(words, result.stdout + result.stderr)
+
     def test_the_proof_passes_only_where_the_daemon_acknowledged_the_wake_of_its_own_reader(self):
         for options in ({}, {"consumer": "legion-go-EXAMPLE-private-wake", "private": True}):
             for floor, code, words in ((2, 0, '"wake_acknowledged_through": 2'), (0, 1, "did not acknowledge the proof wake"),

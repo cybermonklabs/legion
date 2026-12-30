@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -73,15 +74,31 @@ func TestAWakeOfASessionTheDaemonDoesNotKnowWaitsForNoProjectBarrier(t *testing.
 	acked := func(sequence uint64) func() bool {
 		return func() bool { return wakeAcked(testwait.Context(t), r.js, r.cfg.Project, sequence) }
 	}
+	var pid int32
+	if err := holder.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	barrierWaits := func() (waits bool) {
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select from pg_stat_activity
+			where $1::int = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("advisory")+`)`, pid).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	}
 	at := time.Now().UnixMilli()
 	testwait.Eventually(t, "the acknowledgement of a wake whose session no claim holds", acked(
 		report("nobodys-wake", fmt.Sprintf(`{"kind":"agent_message","session":"nobody","at":%d}`, at))))
-	waits := acked(report("a-roles-wake", fmt.Sprintf(`{"kind":"role_message","role":%q,"at":%d}`, string(role), at)))
-	if testwait.Holds(time.Second, testwait.Poll, waits) {
+	roleWake := report("a-roles-wake", fmt.Sprintf(`{"kind":"role_message","role":%q,"at":%d}`, string(role), at))
+	roleAcked := acked(roleWake)
+	testwait.Eventually(t, "control: the role wake delivered, and a transaction that waits behind the project's barrier", func() bool {
+		consumer, err := r.js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", consumernames.DaemonConsumerName(r.cfg.Project, consumernames.DaemonWake))
+		return err == nil && consumer.CachedInfo().Delivered.Stream >= roleWake && barrierWaits()
+	})
+	if roleAcked() {
 		t.Error("control: a role wake was acknowledged although the project's barrier is held, so the barrier proves nothing")
 	}
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the acknowledgement of the role wake once the barrier is free", waits)
+	testwait.Eventually(t, "the acknowledgement of the role wake once the barrier is free", roleAcked)
 }

@@ -133,6 +133,8 @@ def prove(args):
     if (daemon[0].get('authorized_user') != 'daemon/' + args.account
             or (daemon[0].get('account') or '$G') != args.nats_account):
         raise CheckFailed('the requested daemon release is not running with its own service identity on the scratch hub')
+    if any(row is not daemon[0] and row.get('authorized_user') == daemon[0]['authorized_user'] for row in rows):
+        raise Unreadable('another client of the daemon\'s account is connected to the scratch hub, and it could acknowledge the proof wake')
     if not any(sub.startswith(prefix + '.') for sub in daemon[0].get('subscriptions_list', [])):
         raise CheckFailed('the daemon did not subscribe for replies under its scoped inbox')
 

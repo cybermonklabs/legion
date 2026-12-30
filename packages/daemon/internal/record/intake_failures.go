@@ -176,6 +176,8 @@ const (
 const (
 	openGiveUp     = `given_up_at is not null and closed_at is null`
 	replayClosable = `given_up_at is not null and (closed_at is null or closed_how = '` + string(IntakeDiscarded) + `')`
+	discardGiveUp  = `update intake_failures set closed_at = $3, closed_how = '` + string(IntakeDiscarded) + `', closed_by = $4,
+		discarded_at = $3, discarded_by = $4, discard_reason = $5, replay_claimed_at = null, updated_at = $3`
 )
 
 func scanIntakeFailure(row scanner) (IntakeFailure, error) {
@@ -694,18 +696,27 @@ func (s *Postgres) FailIntakeReplay(ctx context.Context, tx pgx.Tx, project stri
 	return tag.RowsAffected() == 1, nil
 }
 
-// ProcessedOrDiscarded reads the discard from the give-up itself: a discard writes no processed
-// mark, because a later replay of the record would then apply nothing. The caller names the
-// consumers that can hold the event, since no index leads to a closed give-up by its event.
-func (s *Postgres) ProcessedOrDiscarded(ctx context.Context, tx pgx.Tx, project string, consumers []string, source, eventID string) (bool, error) {
-	var ended bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $3 and event_id = $4)
-		or exists (select 1 from intake_failures where project = $1 and consumer = any($2) and closed_how = '`+string(IntakeDiscarded)+`'
-			and event_source = $3 and event_id = $4)`,
-		project, consumers, source, eventID).Scan(&ended); err != nil {
-		return false, fmt.Errorf("read whether %s event %s is processed or discarded: %w", source, eventID, err)
+// EventEnd reads how an event of project ended: marked as processed, else the id of a give-up that
+// holds it and was discarded, 0 for none. A discard writes no processed mark, because a later replay
+// of the record would then apply nothing. The caller names the consumers that can hold the event,
+// since no index leads to a closed give-up by its event.
+func (s *Postgres) EventEnd(ctx context.Context, tx pgx.Tx, project string, consumers []string, source, eventID string) (processed bool, discarded int64, err error) {
+	if err := tx.QueryRow(ctx, `select marked, case when marked then 0 else coalesce((select id from intake_failures
+			where project = $1 and consumer = any($2) and closed_how = '`+string(IntakeDiscarded)+`' and event_source = $3 and event_id = $4 limit 1), 0) end
+		from (select exists (select 1 from processed_events where source = $3 and event_id = $4) as marked) event`,
+		project, consumers, source, eventID).Scan(&processed, &discarded); err != nil {
+		return false, 0, fmt.Errorf("read whether %s event %s is processed or discarded: %w", source, eventID, err)
 	}
-	return ended, nil
+	return processed, discarded, nil
+}
+
+func (s *Postgres) FollowIntakeDiscard(ctx context.Context, tx pgx.Tx, project string, id, discarded int64, by string, now time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, discardGiveUp+` where id = $1 and project = $2 and `+openGiveUp,
+		id, project, now, by, fmt.Sprintf("another copy of this message was discarded with give-up %d", discarded))
+	if err != nil {
+		return false, fmt.Errorf("close give-up %d as discarded with give-up %d: %w", id, discarded, err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (s *Postgres) DiscardIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, selector IntakeSelector, by, reason string, staleAfter time.Duration, now time.Time) ([]int64, error) {
@@ -716,8 +727,6 @@ func (s *Postgres) DiscardIntakeGiveUps(ctx context.Context, tx pgx.Tx, project 
 		return nil, errors.New("a discard names its reason")
 	}
 	live := now.Add(-staleAfter)
-	const discard = `update intake_failures set closed_at = $3, closed_how = '` + string(IntakeDiscarded) + `', closed_by = $4,
-		discarded_at = $3, discarded_by = $4, discard_reason = $5, replay_claimed_at = null, updated_at = $3`
 	if selector.ID > 0 {
 		failure, err := giveUpForUpdate(ctx, tx, project, selector.ID)
 		if err != nil {
@@ -729,12 +738,12 @@ func (s *Postgres) DiscardIntakeGiveUps(ctx context.Context, tx pgx.Tx, project 
 		if claimHolds(failure, live) {
 			return nil, ErrIntakeGiveUpBeingReplayed
 		}
-		if _, err := tx.Exec(ctx, discard+` where id = $1 and project = $2`, failure.ID, project, now, by, reason); err != nil {
+		if _, err := tx.Exec(ctx, discardGiveUp+` where id = $1 and project = $2`, failure.ID, project, now, by, reason); err != nil {
 			return nil, fmt.Errorf("discard give-up %d: %w", failure.ID, err)
 		}
 		return []int64{failure.ID}, nil
 	}
-	rows, err := tx.Query(ctx, discard+`
+	rows, err := tx.Query(ctx, discardGiveUp+`
 		where project = $1 and consumer = $2 and stream_seq <= $6 and `+openGiveUp+`
 		and (replay_claimed_at is null or replay_claimed_at < $7)
 		returning id, stream_seq, stored_at`, project, selector.Consumer, now, by, reason, throughSeqArg(selector.ThroughSeq), live)

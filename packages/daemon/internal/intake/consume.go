@@ -98,6 +98,8 @@ type ConsumerSpec struct {
 	Names   consumernames.Mode
 	Scoped  bool
 	Connect func(ctx context.Context, name string) (*nats.Conn, error)
+
+	wakeReaders []string
 }
 
 type RetryLater struct {
@@ -312,7 +314,7 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 		names.close()
 		return nil, err
 	}
-	return newFreshNaming(names, fixed, rows), nil
+	return freshNaming{names, fixed}, nil
 }
 
 func (c *Consumers) Close() {
@@ -502,22 +504,22 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 func createConsumer(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, fromStart bool) (jetstream.Consumer, error) {
 	var start time.Time
 	var stored bool
-	if !fromStart {
+	if fromStart {
+		config.DeliverPolicy, config.OptStartTime, config.OptStartSeq = jetstream.DeliverAllPolicy, nil, 0
+	} else {
 		var err error
 		if start, stored, err = storedStreamTime(ctx, pool, config.Durable); err != nil {
 			return nil, err
 		}
-	}
-	switch {
-	case fromStart:
-		config.DeliverPolicy, config.OptStartTime, config.OptStartSeq = jetstream.DeliverAllPolicy, nil, 0
-	case stored:
-		if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
-			return nil, err
+		switch {
+		case stored:
+			if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
+				return nil, err
+			}
+			config.DeliverPolicy, config.OptStartTime, config.OptStartSeq = jetstream.DeliverByStartTimePolicy, &start, 0
+		case config.OptStartSeq == 0:
+			config.DeliverPolicy = jetstream.DeliverNewPolicy
 		}
-		config.DeliverPolicy, config.OptStartTime, config.OptStartSeq = jetstream.DeliverByStartTimePolicy, &start, 0
-	case config.OptStartSeq == 0:
-		config.DeliverPolicy = jetstream.DeliverNewPolicy
 	}
 	consumer, err := writeEachTry(ctx, spec.Clock, js, config, func(ctx context.Context) (jetstream.Consumer, error) {
 		return js.CreateConsumer(ctx, notificationStream, config)
@@ -1096,7 +1098,7 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 	names := &issueNames{}
 	applied := newAppliedEvents()
 	filter := consumer.CachedInfo().Config.FilterSubject
-	run := consumerRun{spec: c.spec, pool: c.pool, names: names, remade: c.remade, applied: applied}
+	run := consumerRun{spec: c.spec, pool: c.pool, names: names, remade: c.remade, applied: applied, placed: &atomic.Int64{}}
 	handle := func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.settle(metadata, c.spec.Clock.Now())
@@ -1408,13 +1410,12 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 			"nak the wake whose state was not read", err))
 	}
 	switch early {
-	case endsUnmarked:
+	case endsAlone:
 		stop()
 		return acknowledged(message, metadata, run, mayHaveFailed)
 	case endsAsDuplicate:
 		stop()
-		logDuplicate(log, decoded, metadata.Consumer, metadata.NumDelivered)
-		return run.acknowledgeTaskSource(ctx, message, metadata, decoded, mayHaveFailed)
+		return run.acknowledgeDuplicate(ctx, log, message, metadata, decoded, mayHaveFailed)
 	}
 	started := time.Now()
 	outcome := handleMessage(work, log, position, spec, run.pool, decoded, handlers)
@@ -1444,8 +1445,9 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return run.acknowledgeTaskSource(ctx, message, metadata, decoded, mayHaveFailed)
 	case outcomeDuplicate:
 		run.remember(metadata, decoded)
-		logDuplicate(log, decoded, metadata.Consumer, metadata.NumDelivered)
-		return run.acknowledgeTaskSource(ctx, message, metadata, decoded, mayHaveFailed)
+		return run.acknowledgeDuplicate(ctx, log, message, metadata, decoded, mayHaveFailed)
+	case outcomeDiscarded:
+		return acknowledged(message, metadata, run, mayHaveFailed)
 	default:
 		return run.acknowledgeUnapplied(ctx, message, metadata, decoded)
 	}
@@ -1469,6 +1471,8 @@ const (
 	outcomeApplied
 
 	outcomeDuplicate
+
+	outcomeDiscarded
 
 	outcomeNak
 )
@@ -1520,13 +1524,20 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	}
 	decoded.Fact = prepared
 
-	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
+	applying := withStreamPosition(work, position)
+	if _, wake := decoded.Fact.(ListenerWake); wake && !replayedByID(work) {
+		applying = context.WithValue(applying, wakeCopiesKey{}, wakeCopies{spec.Project, spec.wakeReaders})
+	}
+	result, err := ApplyFact(applying, pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
 		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
 	}
 
 	if result.Duplicate {
 		return duplicateOutcome()
+	}
+	if result.Discarded {
+		return messageOutcome{kind: outcomeDiscarded}
 	}
 
 	if result.OutdatedBy != 0 {
@@ -1753,19 +1764,21 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	if spec.Names == consumernames.ModeFresh && spec.Connect == nil {
 		return ConsumerSpec{}, errors.New("intake consumers on fresh names need Connect: each generation's calls go on a connection of its own")
 	}
+	rows, err := natsgrant.DaemonConsumers(spec.Project)
+	if err != nil {
+		return ConsumerSpec{}, err
+	}
+	spec.wakeReaders = nil
+	for _, row := range rows {
+		if intakeSubject(spec.Project, row.Filter) == legionWakeSubject {
+			spec.wakeReaders = append(spec.wakeReaders, row.Name)
+		}
+	}
 	return spec, nil
 }
 
 func dispatchConsumerName(project string) string {
 	return consumernames.DaemonConsumerName(project, consumernames.DaemonDispatch)
-}
-
-func wakeConsumerNames(project string) []string {
-	return []string{
-		consumernames.DaemonConsumerName(project, consumernames.DaemonWake),
-		consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake),
-		consumernames.DaemonConsumerName(project, consumernames.DaemonPrivateWake),
-	}
 }
 
 func githubConsumerName(project string) string {

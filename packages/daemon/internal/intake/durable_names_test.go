@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -788,4 +789,42 @@ func TestTheHandoffConsumerTakesTheIntakesNaming(t *testing.T) {
 			t.Fatalf("the refused boot created the fixed name %s", logical)
 		}
 	})
+}
+
+func TestAFreshDaemonStillWatchesItsDispatchGenerationsConnection(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, _, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	var dispatch atomic.Pointer[nats.Conn]
+	connect := spec.Connect
+	spec.Connect = func(ctx context.Context, name string) (*nats.Conn, error) {
+		conn, err := connect(ctx, name)
+		if err == nil && strings.HasPrefix(name, dispatchConsumerName(spec.Project)+"/") {
+			dispatch.Store(conn)
+		}
+		return conn, err
+	}
+	var gaps atomic.Int64
+	spec.DispatchGap = func() { gaps.Add(1) }
+	consumers := openIntake(t, js, pool, spec)
+	t.Cleanup(consumers.Close)
+	opened := gaps.Load()
+	watching, stop := context.WithCancel(testwait.Context(t))
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		consumers.WatchTaskDispatchConnection(watching)
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the end of the watch", ended)
+	})
+	testwait.Eventually(t, "the watch begun", func() bool { return gaps.Load() > opened })
+	begun := gaps.Load()
+	if err := dispatch.Load().ForceReconnect(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the roster asked for after the Dispatch generation's connection came back", func() bool { return gaps.Load() > begun })
 }

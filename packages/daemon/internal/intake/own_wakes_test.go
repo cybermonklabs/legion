@@ -16,14 +16,18 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type wakeReader struct{ name, subject string }
@@ -167,15 +171,25 @@ func TestALostReaderOfOwnWakesTakesAnOlderWakeThatWaitsForItsRetry(t *testing.T)
 		wakeReader
 		kept bool
 	}{{ownPublicWakes, true}, {ownPrivateWakes, true}, {sharedWakes, false}} {
-		for _, runs := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, lost while the daemon runs %t", reader.name, runs), func(t *testing.T) {
+		for _, row := range []struct {
+			name    string
+			runs    bool
+			newer   string
+			applied []string
+		}{
+			{"lost while the daemon is stopped", false, "newer", []string{"newer"}},
+			{"lost while the daemon runs", true, "newer", []string{"newer"}},
+			{"with the place of a newer wake that ended early", false, "nobody", nil},
+		} {
+			t.Run(reader.name+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
 				pool := migratedPool(t)
 				createWrites(t, pool)
 				js, stream := ownWakeStream(t)
 				spec := consumerSpec(&lockedBuffer{})
-				spec.NakDelay = time.Hour
+				spec.AckWait, spec.NakDelay = testwait.Remaining(t), time.Hour
+				spec.KnowsSession = func(_ context.Context, _ pgx.Tx, session string) (bool, error) { return session != "nobody", nil }
 				var ready atomic.Bool
 				var place atomic.Int64
 				handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
@@ -202,9 +216,15 @@ func TestALostReaderOfOwnWakesTakesAnOlderWakeThatWaitsForItsRetry(t *testing.T)
 				ended, stop := run()
 				older := publish(t, js, reader.subject, nativeWakeEnvelope(t, "older"))
 				waitOpenFailures(t, pool, reader.name, older.Sequence)
-				newer := publish(t, js, reader.subject, nativeWakeEnvelope(t, "newer"))
-				wantWakesApplied(t, pool, "newer")
-				if runs {
+				newer := publish(t, js, reader.subject, nativeWakeEnvelope(t, row.newer))
+				testwait.Eventually(t, "the daemon's place at the newer wake, past the one that waits", func() (at bool) {
+					if err := pool.QueryRow(ctx, `select exists (select from consumer_positions where consumer = $1 and stream_seq = $2)`,
+						reader.name, int64(newer.Sequence)).Scan(&at); err != nil {
+						t.Fatal(err)
+					}
+					return at
+				})
+				if row.runs {
 					if err := stream.DeleteConsumer(ctx, reader.name); err != nil {
 						t.Fatal(err)
 					}
@@ -213,7 +233,7 @@ func TestALostReaderOfOwnWakesTakesAnOlderWakeThatWaitsForItsRetry(t *testing.T)
 					}
 				}
 				stop()
-				if !runs {
+				if !row.runs {
 					testwait.Receive(t, "the end of the stopped run", ended)
 					if err := stream.DeleteConsumer(ctx, reader.name); err != nil {
 						t.Fatal(err)
@@ -228,20 +248,88 @@ func TestALostReaderOfOwnWakesTakesAnOlderWakeThatWaitsForItsRetry(t *testing.T)
 				}()
 				last := publish(t, js, reader.subject, nativeWakeEnvelope(t, "last"))
 				assertAcknowledgedThrough(t, stream, reader.name, last)
+				failure, found := intakeRecordOf(t, pool, reader.name, older.Sequence)
 				if !reader.kept {
-					wantWakesApplied(t, pool, "newer", "last")
+					wantWakesApplied(t, pool, append(row.applied, "last")...)
+					if !found || !failure.GivenUpAt.IsZero() {
+						t.Errorf("the failure of the wake that is not read again is %+v (found %t), want it open for the sweep", failure, found)
+					}
 					return
 				}
-				wantWakesApplied(t, pool, "newer", "older", "last")
+				wantWakesApplied(t, pool, append(row.applied, "older", "last")...)
 				if got := place.Load(); got != int64(newer.Sequence) {
 					t.Errorf("the daemon's place while it applied the older wake %d is %d, want it kept at the newer wake, %d", older.Sequence, got, newer.Sequence)
 				}
-				if failure, found := intakeRecordOf(t, pool, reader.name, older.Sequence); found {
+				if found {
 					t.Errorf("the applied wake leaves the open failure %+v", failure)
 				}
 			})
 		}
 	}
+}
+
+func TestEndedWakesWriteTheirPlaceOnceASecond(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	createWrites(t, pool)
+	clock := clocktest.New(time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC))
+	run := productionRun(t, pool, &lockedBuffer{}, clock)
+	run.spec.KnowsSession = func(_ context.Context, _ pgx.Tx, session string) (bool, error) {
+		return !strings.HasPrefix(session, "nobody"), nil
+	}
+	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
+		if fact.(ListenerWake).Session == "fails" {
+			return Result{}, errAlwaysFails
+		}
+		return factMarks().Apply(ctx, tx, fact)
+	})
+	write := func(statement string) func() {
+		return func() {
+			if _, err := pool.Exec(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, step := range []struct {
+		name      string
+		before    func()
+		wake      string
+		seq       uint64
+		delivered uint64
+		acked     bool
+		place     int64
+	}{
+		{"the first ended wake", nil, "nobody-1", 1, 1, true, 1},
+		{"the next one within the second", nil, "nobody-2", 2, 1, true, 1},
+		{"an applied wake within the second", nil, "applied", 3, 1, true, 3},
+		{"its copy within the second", nil, "applied", 4, 1, true, 3},
+		{"a wake whose handler fails", nil, "fails", 5, 1, false, 3},
+		{"the same wake within the second, ended by its other copy", write(`insert into processed_events (source, event_id) values ('envoy', 'fails')`), "fails", 5, 2, true, 5},
+		{"an ended wake a second later", func() { clock.Advance(time.Second) }, "nobody-6", 6, 1, true, 6},
+		{"an ended wake whose place is not written", func() {
+			clock.Advance(time.Second)
+			write(`alter table consumer_positions rename to consumer_positions_away`)()
+		}, "nobody-7", 7, 1, false, 6},
+		{"the same wake delivered again", nil, "nobody-7", 7, 2, true, 7},
+	} {
+		if step.before != nil {
+			step.before()
+		}
+		delivery := newDelivery(t, ownPublicWakes.name, ownPublicWakes.subject, nativeWakeEnvelope(t, step.wake), step.seq, clock.Now()).deliveredAgain(step.delivered)
+		acked := consumeDelivery(ctx, delivery, run, handler)
+		write(`alter table if exists consumer_positions_away rename to consumer_positions`)()
+		if acks, _, naks := delivery.asked(); acked != step.acked || acks+len(naks) != 1 || (acks == 1) != step.acked {
+			t.Fatalf("%s: the delivery ended %t with %d acks and %d naks, want it acknowledged %t", step.name, acked, acks, len(naks), step.acked)
+		}
+		if _, open := intakeRecordOf(t, pool, ownPublicWakes.name, step.seq); open == step.acked {
+			t.Fatalf("%s: the wake has an open failure %t, want %t", step.name, open, !step.acked)
+		}
+		if place := storedStreamSeq(t, pool, ownPublicWakes.name); place != step.place {
+			t.Fatalf("%s: the daemon's place is %d, want %d", step.name, place, step.place)
+		}
+	}
+	wantWakesApplied(t, pool, "applied")
 }
 
 func TestAFreshDaemonTakesTheWakesThatWaitUnderAnEarlierChangingName(t *testing.T) {
@@ -322,7 +410,7 @@ func TestADiscardedWakeStaysDiscarded(t *testing.T) {
 			js, stream := ownWakeStream(t)
 			spec := consumerSpec(&lockedBuffer{})
 			spec.GiveUpDeliveries, spec.GiveUpAfter = 1, time.Nanosecond
-			spec.NakDelay = 10 * time.Millisecond
+			spec.AckWait, spec.NakDelay = testwait.Remaining(t), 10*time.Millisecond
 			var broken atomic.Bool
 			broken.Store(true)
 			handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
@@ -370,7 +458,7 @@ func TestAGivenUpWakeIsTriedOnceWhereItsReaderIsLost(t *testing.T) {
 	pool := migratedPool(t)
 	js, stream := ownWakeStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	spec.NakDelay, spec.NakDelayCap = 10*time.Millisecond, 10*time.Millisecond
+	spec.AckWait, spec.NakDelay, spec.NakDelayCap = testwait.Remaining(t), 10*time.Millisecond, 10*time.Millisecond
 	spec.GiveUpDeliveries, spec.GiveUpAfter = 3, time.Nanosecond
 	var tries atomic.Int64
 	fails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
@@ -395,22 +483,202 @@ func TestAGivenUpWakeIsTriedOnceWhereItsReaderIsLost(t *testing.T) {
 	}
 }
 
-func TestAnotherProjectsDiscardHoldsNoWakeOfThisProject(t *testing.T) {
+func TestADiscardWhileACopyWaitsForTheBarrierHoldsThatCopy(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	js, stream := ownWakeStream(t)
-	spec := consumerSpec(&lockedBuffer{})
-	envelope := nativeWakeEnvelope(t, "shared")
-	other := storedGiveUp(t, pool, "legion-go-OTHER-wake", sharedWakes.subject, envelope, 7, 21)
-	if _, err := pool.Exec(ctx, `update intake_failures set project = 'OTHER', closed_at = now(), closed_how = 'discarded', closed_by = 'the operator',
-		discarded_at = now(), discarded_by = 'the operator', discard_reason = 'nobody waits for it' where id = $1`, other.ID); err != nil {
-		t.Fatal(err)
+	for _, row := range []struct {
+		name    string
+		discard bool
+		applied []string
+	}{
+		{"discarded while the copy waits", true, nil},
+		{"control: not discarded", false, []string{"the-wake"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool := migratedPool(t)
+			createWrites(t, pool)
+			js, stream := ownWakeStream(t)
+			spec := consumerSpec(&lockedBuffer{})
+			spec.AckWait = testwait.Remaining(t)
+			envelope := nativeWakeEnvelope(t, "the-wake")
+			given := storedGiveUp(t, pool, ownPublicWakes.name, ownPublicWakes.subject, envelope, 100, 21)
+
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			if err := treelock.HoldExclusiveForTests(ctx, holder, testpg.Project); err != nil {
+				t.Fatal(err)
+			}
+			var pid int32
+			if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			startConsume(t, js, spec, pool, factMarks())
+			sent := publish(t, js, sharedWakes.subject, envelope)
+			testwait.Eventually(t, "the copy to wait behind the project's barrier", func() bool {
+				var waits bool
+				if err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+					where $1::int = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("advisory")+`)`, pid).Scan(&waits); err != nil {
+					t.Fatal(err)
+				}
+				return waits
+			})
+			if row.discard {
+				if _, err := giveUpsOf(t, pool, spec).Discard(ctx, record.IntakeSelector{ID: given.ID}, "the operator", "nobody waits for it"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			assertAcknowledgedThrough(t, stream, sharedWakes.name, sent)
+			if applied := writeHandlers(t, pool); !slices.Equal(applied, row.applied) {
+				t.Errorf("applied the wakes %q, want %q", applied, row.applied)
+			}
+			if _, marks := processedFacts(t, pool, "envoy", "the-wake"); marks != len(row.applied) {
+				t.Errorf("the wake has %d marks, want %d", marks, len(row.applied))
+			}
+			if place := storedStreamSeq(t, pool, sharedWakes.name); place != int64(sent.Sequence) {
+				t.Errorf("the daemon's place is %d, want the wake, %d", place, sent.Sequence)
+			}
+		})
 	}
-	startConsume(t, js, spec, pool, factMarks())
-	assertAcknowledgedThrough(t, stream, sharedWakes.name, publish(t, js, sharedWakes.subject, envelope))
-	wantWakesApplied(t, pool, "shared")
+}
+
+func TestAReplayAfterTheOtherCopyWasDiscarded(t *testing.T) {
+	t.Parallel()
+	const discarded = ReplayOutcome(record.IntakeDiscarded)
+	ofReader := record.IntakeSelector{Consumer: sharedWakes.name, ThroughSeq: 7}
+	type step struct {
+		copy    string
+		outcome ReplayOutcome
+		applied int
+	}
+	for _, row := range []struct {
+		name    string
+		discard bool
+		steps   []step
+	}{
+		{"of its reader skips the wake, and of its own id applies it", true,
+			[]step{{"the reader", discarded, 0}, {"the open copy", ReplayApplied, 1}}},
+		{"of the discarded copy applies it, and the open copy ends as already applied", true,
+			[]step{{"the discarded copy", ReplayApplied, 1}, {"the reader", ReplayAlreadyApplied, 1}}},
+		{"control: with no discard the reader's applies it", false, []step{{"the reader", ReplayApplied, 1}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool := migratedPool(t)
+			createWrites(t, pool)
+			spec := consumerSpec(&lockedBuffer{})
+			spec.AckWait = testwait.Remaining(t)
+			giveUps := giveUpsOf(t, pool, spec, factMarks())
+			envelope := nativeWakeEnvelope(t, "the-wake")
+			other := storedGiveUp(t, pool, ownPublicWakes.name, ownPublicWakes.subject, envelope, 100, 21)
+			open := storedGiveUp(t, pool, sharedWakes.name, sharedWakes.subject, envelope, 7, 21)
+			if row.discard {
+				if _, err := giveUps.Discard(ctx, record.IntakeSelector{ID: other.ID}, "the operator", "nobody waits for it"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			selectors := map[string]record.IntakeSelector{"the reader": ofReader, "the open copy": {ID: open.ID}, "the discarded copy": {ID: other.ID}}
+			for _, step := range row.steps {
+				answer, err := giveUps.Replay(ctx, selectors[step.copy], "the controller")
+				if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != step.outcome || answer.Remaining != 0 {
+					t.Fatalf("the replay of %s = %+v, %v; want it %s with none left", step.copy, answer, err, step.outcome)
+				}
+				if applied := writeCount(t, pool); applied != step.applied {
+					t.Fatalf("after the replay of %s the wake is applied %d times, want %d", step.copy, applied, step.applied)
+				}
+				if _, marks := processedFacts(t, pool, "envoy", "the-wake"); marks != step.applied {
+					t.Fatalf("after the replay of %s the wake has %d marks, want %d", step.copy, marks, step.applied)
+				}
+				if step.outcome != discarded {
+					continue
+				}
+				skipped, _ := intakeRecordOf(t, pool, sharedWakes.name, 7)
+				if skipped.ClosedHow != record.IntakeDiscarded || skipped.DiscardedBy != "the controller" || skipped.DiscardedAt.IsZero() ||
+					!strings.Contains(skipped.DiscardReason, fmt.Sprintf("give-up %d", other.ID)) {
+					t.Fatalf("the skipped record = %+v, want it discarded by the controller for the discard of give-up %d", skipped, other.ID)
+				}
+			}
+		})
+	}
+}
+
+func TestOnlyTheCopyThatAppliedAKeptRoleWakeAsksForItsReload(t *testing.T) {
+	t.Parallel()
+	const role = "legion-capture-capture-208-implementer"
+	const again = "an intake fact was delivered again and dropped as already applied"
+	for _, row := range []struct {
+		name    string
+		discard string
+		refuse  int64
+		reloads int64
+		lines   int
+	}{
+		{"two copies", "", 0, 1, 0},
+		{"control: the copy that applied comes back, since its first reload failed", "", 1, 2, 1},
+		{"a wake that somebody discarded", "before", 0, 0, 0},
+		{"a wake that somebody discarded before its second delivery", "at the first delivery", 0, 0, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool := migratedPool(t)
+			createWrites(t, pool)
+			js, stream := ownWakeStream(t)
+			logs := &lockedBuffer{}
+			spec := consumerSpec(logs)
+			spec.AckWait = testwait.Remaining(t)
+			var reloads atomic.Int64
+			spec.HandoffIssue = func(_ context.Context, hint IssueHint, complete func(error)) bool {
+				if hint.Issue != "CAPTURE-208" || !hint.Reload {
+					t.Errorf("the hand-off of a kept role wake = %+v, want a reload of CAPTURE-208", hint)
+				}
+				if reloads.Add(1) <= row.refuse {
+					complete(errors.New("Dispatch did not answer"))
+				} else {
+					complete(nil)
+				}
+				return true
+			}
+			envelope := envelopeJSON(t, "the-wake", "envoy", fmt.Sprintf(`{"kind":%q,"role":%q,"kept":true,"at":%d}`, ListenerWakeRole, role, time.Now().UnixMilli()))
+			discard := func() error {
+				given := storedGiveUp(t, pool, ownPrivateWakes.name, ownPrivateWakes.subject, envelope, 100, 21)
+				_, err := giveUpsOf(t, pool, spec).Discard(ctx, record.IntakeSelector{ID: given.ID}, "the operator", "nobody waits for it")
+				return err
+			}
+			if row.discard == "before" {
+				if err := discard(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var applies atomic.Int64
+			startConsume(t, js, spec, pool, handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
+				if applies.Add(1) == 1 && row.discard == "at the first delivery" {
+					return Result{}, errors.Join(errors.New("the first delivery fails"), discard())
+				}
+				return factMarks().Apply(ctx, tx, fact)
+			}))
+			shared := publish(t, js, sharedWakes.subject, envelope)
+			assertAcknowledgedThrough(t, stream, sharedWakes.name, shared)
+			if failure, open := intakeRecordOf(t, pool, sharedWakes.name, shared.Sequence); open {
+				t.Errorf("the acknowledged wake leaves the failure %+v", failure)
+			}
+			assertAcknowledgedThrough(t, stream, ownPublicWakes.name, publish(t, js, ownPublicWakes.subject, envelope))
+			if got := reloads.Load(); got != row.reloads {
+				t.Errorf("the issue was reloaded %d times, want %d", got, row.reloads)
+			}
+			if got := strings.Count(logs.String(), again); got != row.lines {
+				t.Errorf("%d lines say %q, want %d:\n%s", got, again, row.lines, logs)
+			}
+		})
+	}
 }
 
 func TestOldWakesReadAgainTakeNoFactLock(t *testing.T) {
@@ -449,9 +717,6 @@ func TestOldWakesReadAgainTakeNoFactLock(t *testing.T) {
 					last = publish(t, js, reader.subject, nativeWakeEnvelope(t, fmt.Sprintf("nobody-%d", number)))
 				}
 				assertAcknowledgedThrough(t, stream, reader.name, last)
-				if place := storedStreamSeq(t, pool, reader.name); place != int64(last.Sequence) {
-					t.Errorf("the daemon's place after the wake %d of a session nobody holds is %d, want that wake", last.Sequence, place)
-				}
 				stop()
 				dropped := nativeWakeEnvelope(t, "discarded")
 				given := storedGiveUp(t, pool, reader.name, reader.subject, dropped, last.Sequence+100, 21)
@@ -545,42 +810,4 @@ func TestTheProjectsOwnWakeSubjectsDecodeAsItsWakes(t *testing.T) {
 			t.Errorf("a wake on %s decodes as %#v, %v; want a wake of CAPTURE %t", row.subject, decoded.Fact, err, row.wake)
 		}
 	}
-}
-
-func TestAFreshDaemonStillWatchesItsDispatchGenerationsConnection(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	cutover(t, pool, consumernames.CutoverDone)
-	js, _, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
-	var dispatch atomic.Pointer[nats.Conn]
-	connect := spec.Connect
-	spec.Connect = func(ctx context.Context, name string) (*nats.Conn, error) {
-		conn, err := connect(ctx, name)
-		if err == nil && strings.HasPrefix(name, dispatchConsumerName(spec.Project)+"/") {
-			dispatch.Store(conn)
-		}
-		return conn, err
-	}
-	var gaps atomic.Int64
-	spec.DispatchGap = func() { gaps.Add(1) }
-	consumers := openIntake(t, js, pool, spec)
-	t.Cleanup(consumers.Close)
-	opened := gaps.Load()
-	watching, stop := context.WithCancel(testwait.Context(t))
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		consumers.WatchTaskDispatchConnection(watching)
-	}()
-	t.Cleanup(func() {
-		stop()
-		testwait.Receive(t, "the end of the watch", ended)
-	})
-	testwait.Eventually(t, "the watch begun", func() bool { return gaps.Load() > opened })
-	begun := gaps.Load()
-	if err := dispatch.Load().ForceReconnect(); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "the roster asked for after the Dispatch generation's connection came back", func() bool { return gaps.Load() > begun })
 }

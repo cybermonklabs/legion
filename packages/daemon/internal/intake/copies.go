@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
@@ -57,9 +58,24 @@ func (a *appliedEvents) appliedFrom(source, eventID string) (uint64, bool) {
 }
 
 func (r consumerRun) remember(metadata *jetstream.MsgMetadata, decoded decodedMessage) {
-	if decoded.EventID != "" {
+	if _, wake := decoded.Fact.(ListenerWake); decoded.EventID != "" && !wake {
 		r.applied.add(decoded.Source, decoded.EventID, metadata.Sequence.Stream)
 	}
+}
+
+func (r consumerRun) acknowledgeDuplicate(ctx context.Context, log messageLog, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
+	if _, wake := decoded.Fact.(ListenerWake); wake && metadata.NumDelivered == 1 {
+		return acknowledged(message, metadata, r, failed)
+	}
+	logDuplicate(log, decoded, metadata.Consumer, metadata.NumDelivered)
+	return r.acknowledgeTaskSource(ctx, message, metadata, decoded, failed)
+}
+
+type wakeCopiesKey struct{}
+
+type wakeCopies struct {
+	project string
+	readers []string
 }
 
 type earlyEnd int
@@ -67,7 +83,7 @@ type earlyEnd int
 const (
 	endsNotEarly earlyEnd = iota
 	endsAsDuplicate
-	endsUnmarked
+	endsAlone
 )
 
 func (r consumerRun) readEarly(ctx context.Context, metadata *jetstream.MsgMetadata, position *streamPosition, decoded decodedMessage) (earlyEnd, error) {
@@ -83,31 +99,36 @@ func (r consumerRun) readEarly(ctx context.Context, metadata *jetstream.MsgMetad
 func (r consumerRun) readWake(ctx context.Context, position *streamPosition, decoded decodedMessage, wake ListenerWake) (earlyEnd, error) {
 	read, cancel := context.WithTimeout(ctx, r.spec.AckWait)
 	defer cancel()
-	var end earlyEnd
-	if err := store.Transact(read, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		end = endsNotEarly
-		ended, err := record.NewStore().ProcessedOrDiscarded(ctx, tx, r.spec.Project, wakeConsumerNames(r.spec.Project),
+	end, err := store.ReadOnly(read, r.pool, "read whether the wake still has work", func(ctx context.Context, tx pgx.Tx) (earlyEnd, error) {
+		processed, discarded, err := record.NewStore().EventEnd(ctx, tx, r.spec.Project, r.spec.wakeReaders,
 			storetext.Text(decoded.Source), storetext.Text(decoded.EventID))
-		if err != nil {
-			return err
-		}
-		if ended {
-			end = endsAsDuplicate
-			return position.record(ctx, tx)
-		}
-		if r.spec.KnowsSession == nil || !wake.NamesSession() {
-			return nil
+		switch {
+		case err != nil:
+			return endsNotEarly, err
+		case processed:
+			return endsAsDuplicate, nil
+		case discarded != 0:
+			return endsAlone, nil
+		case r.spec.KnowsSession == nil || !wake.NamesSession():
+			return endsNotEarly, nil
 		}
 		known, err := r.spec.KnowsSession(ctx, tx, wake.Session)
 		if err != nil || known {
-			return err
+			return endsNotEarly, err
 		}
-		end = endsUnmarked
-		return position.record(ctx, tx)
-	}); err != nil {
-		return endsNotEarly, err
+		return endsAlone, nil
+	})
+	if err != nil || end == endsNotEarly || !r.placeDue(position) {
+		return end, err
 	}
-	return end, nil
+	return end, store.Transact(read, r.pool, position.record)
+}
+
+// placeDue has a run of ended wakes write its place at most once a second. A reader made again
+// from the older place reads those wakes again and ends them again.
+func (r consumerRun) placeDue(position *streamPosition) bool {
+	now, last := r.spec.Clock.Now().UnixNano(), r.placed.Load()
+	return position.openFailure || now-last >= int64(time.Second) && r.placed.CompareAndSwap(last, now)
 }
 
 func (r consumerRun) appliedCopy(ctx context.Context, metadata *jetstream.MsgMetadata, position *streamPosition, decoded decodedMessage) bool {

@@ -1311,6 +1311,7 @@ type Result struct {
 	WaitEnded  bool
 	Started    []claim.Role
 	OutdatedBy int64
+	Discarded  bool
 }
 
 type Refusal struct {
@@ -1570,6 +1571,19 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		} else if stale != nil {
 			result = Result{Refusal: stale}
 			return nil
+		}
+		if copies, ok := ctx.Value(wakeCopiesKey{}).(wakeCopies); ok {
+			processed, discarded, err := record.NewStore().EventEnd(ctx, tx, copies.project, copies.readers, source, eventID)
+			if err != nil {
+				return err
+			}
+			if !processed && discarded != 0 {
+				result = Result{Discarded: true}
+				if err := recordStreamPosition(ctx, tx); err != nil {
+					return err
+				}
+				return closeReplayedAsDiscarded(ctx, tx, discarded)
+			}
 		}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {

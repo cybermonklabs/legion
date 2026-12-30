@@ -105,8 +105,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   They never start at the daemon's recorded place, since a newer wake that was applied moves that place past an older one that waits for its retry.
   So these readers read old wakes again.
   Whether a wake still has work is read before the project barrier: a marked wake, one that a discarded give-up of this project holds, and one for a session that no claim of the project holds end there, so an old wake holds up no other fact.
-  A discard writes no mark, because a replay of the discarded give-up must still apply, so nothing under the barrier would find it.
-  A wake whose early read fails is therefore delivered again, as one whose handler failed.
+  That read writes nothing, and a run of wakes that end there writes its place at most once a second, because each write waits for the disk and a new wake waits behind them all.
+  A discard writes no mark, because a replay of the discarded give-up by its id must still apply, so the transaction that applies a wake reads the discard again under the barrier.
+  A replay by the id of any copy's give-up applies the wake; a replay of a consumer's give-ups follows the discard of another copy and closes its own record as discarded.
+  A wake whose early read or place write fails is delivered again, as one whose handler failed.
+  The first delivery of a wake that is already marked is the other copy, so it is acknowledged alone: the copy that applied asks for the reload of a kept role wake's issue, also when it is delivered again.
   A wake for a session that no claim of the project holds stays unmarked, so that the daemon of another project on the same database can apply it.
   A role names its project, so a role wake is always marked, also while the role has no agent; without the mark, a reader that starts again could start the agent that came later.
 

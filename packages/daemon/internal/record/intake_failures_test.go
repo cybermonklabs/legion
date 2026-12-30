@@ -377,6 +377,25 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			want.DiscardedAt, want.DiscardedBy, want.DiscardReason = later, "operator", "the event is of an issue deleted since"
 			holds(t, st, "DiscardIntakeGiveUps", want)
 		}},
+		{"FollowIntakeDiscard", func(t *testing.T, st *store.Store) {
+			gave := givenUp(t, st, failingMessage("LEGION", 41))
+			inTx(t, st, func(tx pgx.Tx) {
+				_, err := records.ClaimIntakeReplay(ctx, tx, "LEGION", IntakeSelector{Consumer: gave.Consumer, ThroughSeq: 41}, 100, time.Minute, later)
+				must(t, err)
+				for _, row := range []struct {
+					project string
+					closed  bool
+				}{{"OTHER", false}, {"LEGION", true}, {"LEGION", false}} {
+					if ok, err := records.FollowIntakeDiscard(ctx, tx, row.project, gave.ID, 7, "operator", later); err != nil || ok != row.closed {
+						t.Fatalf("FollowIntakeDiscard for %s = %t, %v; want %t", row.project, ok, err, row.closed)
+					}
+				}
+			})
+			want := gave
+			want.ClosedAt, want.ClosedHow, want.ClosedBy, want.UpdatedAt = later, IntakeDiscarded, "operator", later
+			want.DiscardedAt, want.DiscardedBy, want.DiscardReason = later, "operator", "another copy of this message was discarded with give-up 7"
+			holds(t, st, "FollowIntakeDiscard", want)
+		}},
 		{"countIntakeGiveUp", func(t *testing.T, st *store.Store) {
 			giveUp := NoticeGiveUp{ID: 41, Consumer: "legion-go-LEGION-dispatch", Subject: "notifications.dispatch.issue.LEGION-208.issue.updated"}
 			var id int64
@@ -520,29 +539,32 @@ func TestAnEventEndsByItsMarkOrByADiscardOfItsOwnProjectAlone(t *testing.T) {
 	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	gave := giveUpAt(t, st, failingMessage("LEGION", 41), at)
 	inTx(t, st, func(tx pgx.Tx) {
-		wantEnded := func(when string, own, others bool) {
+		wantEnd := func(when string, marked bool, own int64) {
 			t.Helper()
-			for project, want := range map[string]bool{"LEGION": own, "OTHER": others} {
-				ended, err := records.ProcessedOrDiscarded(ctx, tx, project, []string{"another-consumer", gave.Consumer}, gave.EventSource, gave.EventID)
+			for project, want := range map[string]int64{"LEGION": own, "OTHER": 0} {
+				processed, discarded, err := records.EventEnd(ctx, tx, project, []string{"another-consumer", gave.Consumer}, gave.EventSource, gave.EventID)
 				must(t, err)
-				if ended != want {
-					t.Errorf("%s the event is ended for %s: %t, want %t", when, project, ended, want)
+				if processed != marked || discarded != want {
+					t.Errorf("%s the event is processed for %s: %t, and discarded with give-up %d; want %t and %d", when, project, processed, discarded, marked, want)
 				}
 			}
-			if ended, err := records.ProcessedOrDiscarded(ctx, tx, "LEGION", []string{gave.Consumer}, gave.EventSource, "another-event"); err != nil || ended {
-				t.Errorf("%s another event is ended: %t, %v; want it open", when, ended, err)
+			for source, id := range map[string]string{gave.EventSource: "another-event", "another-source": gave.EventID} {
+				if processed, discarded, err := records.EventEnd(ctx, tx, "LEGION", []string{gave.Consumer}, source, id); err != nil || processed || discarded != 0 {
+					t.Errorf("%s the event %s of %s is processed: %t, discarded with %d, %v; want it open", when, id, source, processed, discarded, err)
+				}
 			}
 		}
-		wantEnded("with an open give-up", false, false)
+		wantEnd("with an open give-up", false, 0)
 		_, err := records.DiscardIntakeGiveUps(ctx, tx, "LEGION", IntakeSelector{ID: gave.ID}, "operator", "nobody waits for it", time.Minute, at)
 		must(t, err)
-		wantEnded("after LEGION's discard", true, false)
-		_, err = records.CloseIntakeGiveUp(ctx, tx, "LEGION", gave.ID, IntakeApplied, "operator", at)
-		must(t, err)
-		wantEnded("after a replay that left no mark", false, false)
+		wantEnd("after LEGION's discard", false, gave.ID)
 		_, err = records.MarkProcessed(ctx, tx, gave.EventSource, gave.EventID)
 		must(t, err)
-		wantEnded("after its mark", true, true)
+		wantEnd("after its mark", true, 0)
+		must(t, records.ForgetProcessed(ctx, tx, gave.EventSource, gave.EventID))
+		_, err = records.CloseIntakeGiveUp(ctx, tx, "LEGION", gave.ID, IntakeApplied, "operator", at)
+		must(t, err)
+		wantEnd("after a replay that left no mark", false, 0)
 	})
 }
 
@@ -565,8 +587,8 @@ func TestTheReadOfADiscardReadsNoGiveUpOfAnotherConsumer(t *testing.T) {
 		_, err := tx.Exec(ctx, "set local plan_cache_mode = auto")
 		must(t, err)
 		for range 10 {
-			if ended, err := NewStore().ProcessedOrDiscarded(ctx, tx, "LEGION", readers, "envoy", "a new wake"); err != nil || ended {
-				t.Fatalf("a new wake is ended: %t, %v; want it open", ended, err)
+			if processed, discarded, err := NewStore().EventEnd(ctx, tx, "LEGION", readers, "envoy", "a new wake"); err != nil || processed || discarded != 0 {
+				t.Fatalf("a new wake is processed: %t, discarded with %d, %v; want it open", processed, discarded, err)
 			}
 		}
 		var generic, custom int64
@@ -577,10 +599,10 @@ func TestTheReadOfADiscardReadsNoGiveUpOfAnotherConsumer(t *testing.T) {
 		}
 
 		meter := pgplan.New(t, "intake_failures")
-		if ended, err := NewStore().ProcessedOrDiscarded(ctx, meter.Tx(tx), "LEGION", readers, "envoy", "event-2"); err != nil || !ended {
-			t.Fatalf("the discarded wake is ended: %t, %v; want it ended", ended, err)
+		if processed, discarded, err := NewStore().EventEnd(ctx, meter.Tx(tx), "LEGION", readers, "envoy", "event-2"); err != nil || processed || discarded == 0 {
+			t.Fatalf("the discarded wake is processed: %t, discarded with %d, %v; want its discard", processed, discarded, err)
 		}
-		if _, err := NewStore().ProcessedOrDiscarded(ctx, meter.Tx(tx), "LEGION", readers, "envoy", "a new wake"); err != nil {
+		if _, _, err := NewStore().EventEnd(ctx, meter.Tx(tx), "LEGION", readers, "envoy", "a new wake"); err != nil {
 			t.Fatal(err)
 		}
 		read := 0

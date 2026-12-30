@@ -64,6 +64,10 @@ Two kinds of row keep an exact count.
   The relay's own wait for a receipt, 3 s, never ends there, because that wait reads a clock that the test never moves.
   In five runs on a build machine with 16 processors, each of the two rows took 0.50 s or less, with its server's start and every acknowledgement in it.
 
+- `TestOldWakesReadAgainTakeNoFactLock` and `TestOnlyTheCopyThatAppliedAKeptRoleWakeAsksForItsReload` (`packages/daemon/internal/intake/own_wakes_test.go`) are of the first kind: one counts how often old wakes that are read again take the fact lock, the other counts the reloads and the duplicate lines of a wake's two copies.
+  Both set `spec.AckWait` to `testwait.Remaining(t)`, as the first row above does.
+  Over 2,000 old wakes read again on a machine with 2 processors, one took 2.7 ms on average with its acknowledgement in the slowest of three runs, and each row of the two tests took 18 s or less with its server's start in it.
+
 A new row of either kind names its window, and the measurement that sized it, on this page, as the row of the first kind does above.
 A later reader changes the window, the handler or the keeper's period, and this page is what tells the reader which number the count rests on.
 

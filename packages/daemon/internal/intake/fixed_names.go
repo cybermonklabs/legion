@@ -20,25 +20,25 @@ import (
 )
 
 type fixedNaming struct {
-	js        jetstream.JetStream
-	pool      store.TxPool
-	spec      ConsumerSpec
-	remade    *remadeFailures
-	fromStart []string
+	js     jetstream.JetStream
+	pool   store.TxPool
+	spec   ConsumerSpec
+	remade *remadeFailures
+	always []string
 }
 
 func newFixedNaming(js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, rows []natsgrant.DaemonConsumer) *fixedNaming {
 	f := &fixedNaming{js: js, pool: pool, spec: spec, remade: remade}
 	for _, row := range rows {
-		if row.FromStart {
-			f.fromStart = append(f.fromStart, row.Name)
+		if row.FixedName {
+			f.always = append(f.always, row.Name)
 		}
 	}
 	return f
 }
 
 func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	return openConsumer(ctx, f.js, f.pool, f.spec, f.remade, config, slices.Contains(f.fromStart, config.Durable))
+	return openConsumer(ctx, f.js, f.pool, f.spec, f.remade, config, slices.Contains(f.always, config.Durable))
 }
 
 func (f *fixedNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
