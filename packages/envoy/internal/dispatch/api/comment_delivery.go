@@ -1065,7 +1065,6 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	})
 	if err != nil {
 		if core.Unaddressed(err) {
-			_ = tx.Rollback(r.Context())
 			if s.answerDefinitionFrame(w, r, actor, input.Body) {
 				return
 			}
