@@ -110,8 +110,7 @@ func TestTheDecisionStepKeepsAtMostTwoConnectionsWhileItWaitsForIssues(t *testin
 	}
 	unmarked := make([]string, 2)
 	for index := range unmarked {
-		ask, issue := seedUnmarkedAsk(t, database, fmt.Sprintf("OWED%c", 'A'+index))
-		unmarked[index], issues = ask, append(issues, issue)
+		unmarked[index], _ = seedUnmarkedAsk(t, database, fmt.Sprintf("OWED%c", 'A'+index))
 	}
 	process := stepProcess(t, database)
 	documents := newTestServiceOn(t, process)
