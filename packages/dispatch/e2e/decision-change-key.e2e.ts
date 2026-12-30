@@ -55,7 +55,7 @@ test("Ctrl+Enter in a decision's Your change box sends the change, as Send chang
 });
 
 // SLOW(>=2s): Seeds an issue whose decisions wait for review, then opens a Change on one and sends it once its box holds words.
-test("Tab reaches Send change of an empty Your change box, which says why it sends nothing", async ({
+test("Tab passes Send change of an empty Your change box, whose press says why it sends nothing", async ({
   browser,
 }) => {
   test.setTimeout(150_000);
@@ -72,18 +72,23 @@ test("Tab reaches Send change of an empty Your change box, which says why it sen
       await row.locator('button[data-row-action="change"]').click();
       const field = row.getByLabel(CONTROL_LABELS.your_change);
       await expect(field).toBeFocused();
-      await page.keyboard.press("Tab");
       const send = row.getByRole("button", { exact: true, name: CONTROL_LABELS.send_change });
-      await expect(send, "Tab passes Send change by").toBeFocused();
       await expect(send).toHaveAccessibleDescription(DECISION_ACT_WORDS.change_blank);
-      await page.keyboard.press("Enter");
+      await page.keyboard.press("Tab");
+      await expect(
+        row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel }),
+        "Tab stops at Send change while its box is blank"
+      ).toBeFocused();
       await send.click({ force: true });
+      await page.keyboard.press("Enter");
       await afterPress(page);
       await expect(send, "a refused press drops the focus").toBeFocused();
       expect(posts.count(), "a refused press sends a comment").toBe(0);
       await field.fill("Tie it to the first statement instead.");
       await expect(send).toHaveAccessibleDescription("");
-      await send.press("Enter");
+      await page.keyboard.press("Tab");
+      await expect(send, "Tab passes Send change once its box holds words").toBeFocused();
+      await page.keyboard.press("Enter");
       await expect.poll(posts.count).toBe(1);
     } finally {
       await posts.release();
