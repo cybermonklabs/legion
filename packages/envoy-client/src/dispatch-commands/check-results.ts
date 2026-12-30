@@ -249,6 +249,10 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
   }
 }
 
+function explanationLines(pass: CheckPassStands | undefined): string[] {
+  return pass?.explanation === undefined ? [] : [`  ${pass.explanation}`];
+}
+
 function subjectLines(check: CheckBlock): string[] {
   const lines = (check.pass_stands?.subjects ?? []).flatMap((subject) => {
     const { basis } = subject;
@@ -320,7 +324,7 @@ function ciCheckLines(
         : results.find((result) => result.id === ci.result);
   const others = results.filter((result) => result !== derived);
   const recorded = others.flatMap((result) => resultLines(check, result, brief, undefined));
-  const passStandsLine = `  ${passStandsText(check, pass)}.`;
+  const passStandsLines = [`  ${passStandsText(check, pass)}.`, ...explanationLines(pass)];
   const perHead = subjects.some((subject) => subject.ci !== undefined);
   const pullRequestLine =
     perHead || ci.case === "no_head" ? [] : [`  Pull request line: ${ci.line}`];
@@ -328,7 +332,7 @@ function ciCheckLines(
   if (derived === undefined) {
     return [
       `${checkHeading(check)}: no result: ${ci.detail} ${check.text}`,
-      passStandsLine,
+      ...passStandsLines,
       ...heads,
       ...pullRequestLine,
       ...recorded,
@@ -337,7 +341,7 @@ function ciCheckLines(
   const stands = commitStandsText(derived.commit_stands, undefined);
   return [
     `${checkHeading(check)}: ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (CI run ${ci.run}, ${ci.case}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
-    passStandsLine,
+    ...passStandsLines,
     ...heads,
     ...pullRequestLine,
     readingLine(derived, brief, "  "),
@@ -386,6 +390,7 @@ function checkLines(
   const deploy = pass?.deploy;
   return [
     `${checkHeading(check)}. ${compared}.${passWords}`,
+    ...explanationLines(pass),
     ...(deploy === undefined
       ? []
       : [

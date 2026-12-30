@@ -21,7 +21,9 @@ import (
 // MergedAt nil where no write has carried the time, which a reader that orders two or more such
 // rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
 // row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
-// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads).
+// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads). CutCredit is the
+// number of the pull request that a commit message credits to its issue where Dispatch did not get
+// every commit of it (AttributedHead.ListCut), and 0 for any other. LandedMerge keeps it.
 type MergedPullRequest struct {
 	Repo            string
 	Number          int
@@ -31,6 +33,7 @@ type MergedPullRequest struct {
 	MergedAt        *time.Time
 	AttributionRule int
 	MergedThrough   bool
+	CutCredit       int
 	joiner          struct {
 		repo            string
 		number          int
@@ -57,15 +60,17 @@ func (pull MergedPullRequest) LandedMerge() (MergedPullRequest, bool) {
 	return MergedPullRequest{
 		Repo: pull.joiner.repo, Number: pull.joiner.number, BaseRef: pull.BaseRef, HeadSHA: pull.joiner.head,
 		MergeCommitSHA: pull.joiner.commit, MergedAt: pull.joiner.mergedAt, AttributionRule: pull.joiner.attributionRule,
+		CutCredit: pull.CutCredit,
 	}, true
 }
 
 const mergedColumns = `h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha, h.merged_at, h.attribution_rule,
 	j.number is not null, coalesce(j.repo, ''), coalesce(j.number, 0), coalesce(j.head_sha, ''), coalesce(j.delivered_merge, ''),
-	j.merged_at as joiner_merged_at, coalesce(j.attribution_rule, 0)`
+	j.merged_at as joiner_merged_at, coalesce(j.attribution_rule, 0),
+	case when ` + creditRestsOnCutList + ` then h.number else 0 end`
 
 const mergedNames = `"Repo", "Number", "BaseRef", "HeadSHA", "MergeCommitSHA", "MergedAt", "AttributionRule",
-	"MergedThrough", "JoinerRepo", "JoinerNumber", "JoinerHead", "JoinerCommit", "JoinerMergedAt", "JoinerAttributionRule"`
+	"MergedThrough", "JoinerRepo", "JoinerNumber", "JoinerHead", "JoinerCommit", "JoinerMergedAt", "JoinerAttributionRule", "CutCredit"`
 
 // UnmarshalJSON reads a merged row as ReadCloseFacts folds it under mergedNames, with the joiner
 // LandedMerge answers.
@@ -78,12 +83,13 @@ func (pull *MergedPullRequest) UnmarshalJSON(data []byte) error {
 		JoinerRepo, JoinerHead, JoinerCommit   string
 		JoinerNumber, JoinerAttributionRule    int
 		JoinerMergedAt                         *time.Time
+		CutCredit                              int
 	}
 	if err := json.Unmarshal(data, &row); err != nil {
 		return err
 	}
 	*pull = MergedPullRequest{Repo: row.Repo, Number: row.Number, BaseRef: row.BaseRef, HeadSHA: row.HeadSHA,
-		MergeCommitSHA: row.MergeCommitSHA, MergedAt: row.MergedAt, AttributionRule: row.AttributionRule, MergedThrough: row.MergedThrough}
+		MergeCommitSHA: row.MergeCommitSHA, MergedAt: row.MergedAt, AttributionRule: row.AttributionRule, MergedThrough: row.MergedThrough, CutCredit: row.CutCredit}
 	pull.joiner.repo, pull.joiner.number, pull.joiner.head = row.JoinerRepo, row.JoinerNumber, row.JoinerHead
 	pull.joiner.commit, pull.joiner.mergedAt, pull.joiner.attributionRule = row.JoinerCommit, row.JoinerMergedAt, row.JoinerAttributionRule
 	return nil
@@ -112,7 +118,7 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what,
 		var pull MergedPullRequest
 		if err := rows.Scan(&pull.Repo, &pull.Number, &pull.BaseRef, &pull.HeadSHA, &pull.MergeCommitSHA,
 			&pull.MergedAt, &pull.AttributionRule, &pull.MergedThrough, &pull.joiner.repo, &pull.joiner.number,
-			&pull.joiner.head, &pull.joiner.commit, &pull.joiner.mergedAt, &pull.joiner.attributionRule); err != nil {
+			&pull.joiner.head, &pull.joiner.commit, &pull.joiner.mergedAt, &pull.joiner.attributionRule, &pull.CutCredit); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
 		merged = append(merged, pull)

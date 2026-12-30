@@ -339,6 +339,14 @@ function Check({
         {}
         <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{check.text}</span>
       </div>
+      {check.pass_stands.explanation === undefined ? null : (
+        <p
+          className={`text-sm break-words ${textSecondaryOnSurface}`}
+          data-testid="verification-check-explanation"
+        >
+          {check.pass_stands.explanation}
+        </p>
+      )}
       <Heads check={check} />
       <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
         <Fact label="When" testId="verification-check-when">

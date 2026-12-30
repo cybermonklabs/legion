@@ -643,11 +643,13 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		checks, ciChecks []displaymodel.CheckBlock
 		cis              map[string]core.CheckStateCI
 		pullChecks       []workflowstore.PullCheckScope
+		listCut          map[string]bool
 	}
 	reads := make([]subjectCI, len(subjects))
 	var mapRepos []string
 	for index, subject := range subjects {
 		applicable := make(map[string]bool, len(checks))
+		reads[index].listCut = map[string]bool{}
 		for _, pr := range subject.PullRequests {
 			ids := checkapply.ChecksForPR(doc, subject.Repo, pr.Branch)
 			reads[index].pullChecks = append(reads[index].pullChecks, workflowstore.PullCheckScope{
@@ -655,6 +657,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			})
 			for _, id := range ids {
 				applicable[id] = true
+				reads[index].listCut[id] = reads[index].listCut[id] || pr.ListCut
 			}
 		}
 		slices.SortFunc(reads[index].pullChecks, func(a, b workflowstore.PullCheckScope) int {
@@ -762,7 +765,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				continue
 			}
 			read, proved := reads[index].cis[key.check]
-			head.states = append(head.states, stateAtSubject(placed[key.check], subject, read, proved, derived[key]))
+			state := stateAtSubject(placed[key.check], subject, read, proved, derived[key])
+			if reads[index].listCut[key.check] {
+				state = checkStateAt{check: state.check, version: state.version, state: model.PassStandsUnknown, ciCase: state.ciCase, roles: []string{}, results: []string{}}
+			}
+			head.states = append(head.states, state)
 		}
 		computed.heads = append(computed.heads, head)
 	}

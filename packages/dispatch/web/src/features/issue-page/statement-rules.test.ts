@@ -294,6 +294,17 @@ for (const [read, partial] of Object.entries(UNREAD)) {
   });
 }
 
+test("a check the server cannot tell of and explains reads Cannot tell, over a pass at its basis", () => {
+  const block = twoHeads({
+    block_id: "c-cut",
+    pass_stands: { answer: "unknown", explanation: "Link the pull request on its issue." },
+    results: [result({ check_block_id: "c-cut", id: "pass-cut" })],
+  });
+
+  expect(rowReading(block)).toEqual({ state: "unmarked", word: "Cannot tell" });
+  expect(checkStanding(block).stands).toBeUndefined();
+});
+
 test("a check whose CI could not be read names no result, though one passes at the head", () => {
   const unread = twoHeads({
     block_id: "c-ci",

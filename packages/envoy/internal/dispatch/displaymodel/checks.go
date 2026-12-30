@@ -34,6 +34,11 @@ import (
 // A code check with `after_merge` or `default_branch` counts both verdicts at its deciding commit
 // until an explicit supersession replaces one result for that branch. Both results remain readable.
 // Equally recent candidates with no conflicting verdict give unknown for same_recorded_time.
+//
+// Where the answer rests on a pull request that only a commit message credits to the issue, and
+// Dispatch did not get every commit of it, Answer is unknown with no Reason, unless a read also
+// failed. The pull request's entry in Subjects is unknown too. Explanation names the pull request
+// and says what settles it. It is absent from every other answer.
 type CheckPassStands struct {
 	Answer   string                    `json:"answer" enum:"yes,no,unknown"`
 	Roles    []string                  `json:"roles,omitempty"`
@@ -43,6 +48,8 @@ type CheckPassStands struct {
 	Results  []string                  `json:"results,omitempty"`
 	Commit   string                    `json:"commit,omitempty"`
 	Deploy   *CheckDeploy              `json:"deploy,omitempty"`
+
+	Explanation string `json:"explanation,omitempty"`
 }
 
 // CheckResult is one result recorded against a `check` block of an issue's Verification

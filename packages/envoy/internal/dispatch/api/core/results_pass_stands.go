@@ -1,6 +1,8 @@
 package core
 
 import (
+	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -39,6 +41,44 @@ func (p passRoles) any() bool {
 }
 
 func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
+	stands := comparedPassStands(check, compared)
+	pulls := decidingCutCredits(check, compared, stands)
+	if len(pulls) == 0 {
+		return stands
+	}
+	unknown := displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Subjects: stands.Subjects, Deploy: stands.Deploy}
+	if stands.Reason == model.PassStandsReasonReadFailed {
+		unknown.Reason = stands.Reason
+	}
+	for index, pull := range pulls {
+		pulls[index] = fmt.Sprintf("Only a commit message says that pull request %s belongs to %s, and Dispatch did not get every commit of it, "+
+			"so it can belong to another issue. Link it on the issue it belongs to: a link decides.", pull, check.IssueKey)
+	}
+	unknown.Explanation = strings.Join(pulls, " ")
+	return unknown
+}
+
+func decidingCutCredits(check displaymodel.CheckBlock, compared comparison, stands displaymodel.CheckPassStands) []string {
+	var pulls []string
+	for _, head := range compared.subjects {
+		if head.listCut {
+			pulls = append(pulls, fmt.Sprintf("%s#%d", cmp.Or(head.basis.Repo, head.repo), *head.basis.PullRequest))
+		}
+	}
+	if number := compared.branchMerge.cutCredit; number != 0 && !decidedInLinkedRepository(check, stands) {
+		pulls = append(pulls, fmt.Sprintf("%s#%d", check.Repo, number))
+	}
+	return pulls
+}
+
+func decidedInLinkedRepository(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands) bool {
+	return len(stands.Results) != 0 && !slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		placed := result.CommitStands
+		return slices.Contains(stands.Results, result.ID) && placed.Repo == "" && (placed.Basis == nil || placed.Basis.Repo == "")
+	})
+}
+
+func comparedPassStands(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
 	if compared.live {
 		return liveResultStands(check, compared)
 	}
@@ -173,6 +213,9 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 	for _, head := range compared.subjects {
 		ci, read := compared.ci[ciHeadKeyOf(head.repo, head.basis.Commit)]
 		subject := SubjectState(check, head.basis, head.repo, read && ci == nil, conflicted, ci)
+		if head.listCut {
+			subject = model.PassStandsSubject{Basis: head.basis, Answer: model.PassStandsUnknown, CI: ci}
+		}
 		stands.Subjects = append(stands.Subjects, subject)
 		switch {
 		case subject.Answer == model.PassStandsNo:

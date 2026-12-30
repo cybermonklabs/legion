@@ -381,6 +381,37 @@ describe("dispatch results: the state at each head", () => {
   });
 
   // If this test fails because it is brittle, delete it.
+  test("prints what the server says settles a not-known answer, under the check's line", () => {
+    const explanation =
+      "Only a commit message says that pull request acme/widgets#4253 belongs to ACME-1.";
+    const stands = {
+      answer: "unknown",
+      explanation,
+      subjects: [{ basis: openHead(4253, hex("1")), answer: "unknown" }],
+    };
+    const lines = printed(
+      answer(
+        check("c-session", "before_merge", { pass_stands: stands }),
+        check("c-ci", "before_merge", {
+          ci: { run: "build", case: "success", detail: "CI passed.", line: "build", state: "pass" },
+          pass_stands: stands,
+        }),
+        check("c-merged", "after_merge", { pass_stands: { answer: "unknown", explanation } })
+      )
+    );
+    const head = `  - #4253 at ${hex("1")}: not known.`;
+    expect(checkBlock(lines, "c-session").slice(1, 3)).toEqual([`  ${explanation}`, head]);
+    expect(checkBlock(lines, "c-ci").slice(1, 4)).toEqual([
+      "  A pass stands: not known.",
+      `  ${explanation}`,
+      head,
+    ]);
+    expect(checkBlock(lines, "c-merged").slice(0, 2)).toEqual([
+      expect.stringContaining("A pass stands: not known."),
+      `  ${explanation}`,
+    ]);
+  });
+
   test("names the repository of a pull request in another repository", () => {
     const [h70, h9] = [hex("7"), hex("9")];
     const pass = "eeeeeeee-0000-4000-8000-000000000001";

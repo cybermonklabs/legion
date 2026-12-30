@@ -65,10 +65,10 @@ func closeFactsRow(t *testing.T, ctx context.Context, pool *store.Pool, repo str
 func describeCloseHeads(heads []AttributedHead) []string {
 	described := make([]string, len(heads))
 	for index, head := range heads {
-		described[index] = fmt.Sprintf("%s#%d %s ref=%s base=%s merge=%s open=%t inRepo=%t linked=%s pull=%s rule=%d rank=%d whole=%s asks=%d checked=%s event=%s merged=%s",
+		described[index] = fmt.Sprintf("%s#%d %s ref=%s base=%s merge=%s open=%t inRepo=%t linked=%s pull=%s rule=%d rank=%d whole=%s asks=%d checked=%s event=%s merged=%s cut=%t",
 			head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.MergeCommitSHA, head.Open, head.InRepo,
 			head.LinkedRepo, head.PullRepo, head.AttributionRule, head.MergeRank, head.CIReadWholeSHA, head.CIReadWholeAsks,
-			describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), describeFoldTime(head.MergedAt))
+			describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), describeFoldTime(head.MergedAt), head.ListCut)
 	}
 	return described
 }
@@ -77,9 +77,9 @@ func describeCloseMerges(pulls []MergedPullRequest) []string {
 	described := make([]string, len(pulls))
 	for index, pull := range pulls {
 		landed, known := pull.LandedMerge()
-		described[index] = fmt.Sprintf("%s#%d base=%s head=%s merge=%s rule=%d merged=%s landed=%t:%s#%d@%s head=%s rule=%d merged=%s",
-			pull.Repo, pull.Number, pull.BaseRef, pull.HeadSHA, pull.MergeCommitSHA, pull.AttributionRule, describeFoldTime(pull.MergedAt),
-			known, landed.Repo, landed.Number, landed.MergeCommitSHA, landed.HeadSHA, landed.AttributionRule, describeFoldTime(landed.MergedAt))
+		described[index] = fmt.Sprintf("%s#%d base=%s head=%s merge=%s rule=%d merged=%s cut=%d landed=%t:%s#%d@%s head=%s rule=%d merged=%s cut=%d",
+			pull.Repo, pull.Number, pull.BaseRef, pull.HeadSHA, pull.MergeCommitSHA, pull.AttributionRule, describeFoldTime(pull.MergedAt), pull.CutCredit,
+			known, landed.Repo, landed.Number, landed.MergeCommitSHA, landed.HeadSHA, landed.AttributionRule, describeFoldTime(landed.MergedAt), landed.CutCredit)
 	}
 	return described
 }
@@ -318,6 +318,10 @@ func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 	closeFactsRow(t, ctx, pool, gadgetsRepo, 7, closeFactsGadget, "legion/gadgets", "main", "merged", "", closeFactsGadgetMrg, true)
 	if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_whole_sha = head_sha, ci_read_whole_asks = 7
 		where repo = $1 and number = 11`, deliveryRepo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_source = 'commit_message', commit_list_read = state || '_cut'
+		where repo = $1 and number in (10, 11)`, deliveryRepo); err != nil {
 		t.Fatal(err)
 	}
 	for _, landing := range []struct {

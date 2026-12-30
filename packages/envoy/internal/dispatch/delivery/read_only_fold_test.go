@@ -303,6 +303,18 @@ func foldHistories() []foldHistory {
 			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(6), read(20))),
 			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(6), nil)),
 		}},
+		{"a cut commit list answered over a row credited from a whole one", []foldStep{
+			delivered(timed(byCommit(credited(head(5, sha("1")), foldIssue), new(false)), at(1), read(10))),
+			answered(timed(byCommit(credited(head(5, sha("2")), foldIssue), new(true)), at(2), read(20))),
+		}},
+		{"a whole commit list answered over a row credited from a cut one", []foldStep{
+			delivered(timed(byCommit(credited(head(5, sha("1")), foldIssue), new(true)), at(1), read(10))),
+			answered(timed(byCommit(credited(head(5, sha("2")), foldIssue), new(false)), at(2), read(20))),
+		}},
+		{"an answer that read no commit list over a row credited from a cut one", []foldStep{
+			delivered(timed(byCommit(credited(merged(head(5, sha("1")), "release", sha("m")), foldIssue), new(true)), at(1), read(10))),
+			answered(timed(byCommit(credited(merged(head(5, sha("1")), "release", sha("m")), foldIssue), nil), at(2), read(20))),
+		}},
 		{"a newer answer under another case of the stored row's name", []foldStep{
 			delivered(timed(foldHead("Acme/Gadgets", 70, sha("1")), at(3), read(10))),
 			answered(timed(foldHead(gadgetsRepo, 70, sha("2")), at(5), read(20))),
@@ -388,6 +400,11 @@ func head(number int, commit string) PullRequestHead {
 
 func credited(head PullRequestHead, issue string) PullRequestHead {
 	head.IssueKey, head.AttributionSource = &issue, "title"
+	return head
+}
+
+func byCommit(head PullRequestHead, cut *bool) PullRequestHead {
+	head.AttributionSource, head.CommitListCut = "commit_message", cut
 	return head
 }
 
@@ -651,8 +668,8 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 func describeAttributedHeads(heads []AttributedHead) string {
 	described := make([]string, 0, len(heads))
 	for _, head := range heads {
-		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s under rule %d updated %s linked %q",
-			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), head.AttributionRule, describeFoldTime(head.EventAt), head.LinkedRepo))
+		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s under rule %d updated %s linked %q cut %t",
+			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), head.AttributionRule, describeFoldTime(head.EventAt), head.LinkedRepo, head.ListCut))
 	}
 	return "[" + strings.Join(described, "; ") + "]"
 }

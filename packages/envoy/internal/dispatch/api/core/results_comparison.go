@@ -106,8 +106,9 @@ func (c comparison) namedCommit() (model.CheckBasis, bool) {
 }
 
 type headSubject struct {
-	basis model.CheckBasis
-	repo  string
+	basis   model.CheckBasis
+	repo    string
+	listCut bool
 }
 
 func noBases(reason string) comparison {

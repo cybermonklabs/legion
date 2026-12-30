@@ -369,6 +369,29 @@ test("each open head has a row in the words of the command, and the merged ones 
   );
 });
 
+test("a check the server cannot tell of shows what settles it", async () => {
+  const explanation = "Link the pull request on the issue it belongs to: a link decides.";
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c1", [result({ id: "result-pass" })], {
+      pass_stands: {
+        answer: "unknown",
+        explanation,
+        subjects: [{ answer: "unknown", basis: head }],
+      },
+    }),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await screen.findByTestId("verification-checks");
+  expect(screen.getByTestId("verification-check-explanation").textContent).toBe(explanation);
+  expect(screen.getByTestId("verification-check-head").textContent).toBe(
+    `#7 at ${commit}: not known.`
+  );
+});
+
 test("a pass of a session with no role reads as such, beside the roles and alone", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check(

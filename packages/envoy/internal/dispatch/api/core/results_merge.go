@@ -24,8 +24,9 @@ const (
 )
 
 type mergeAnswer struct {
-	state  mergeState
-	commit string
+	state     mergeState
+	commit    string
+	cutCredit int
 }
 
 type mergeTimeFills struct {
@@ -140,10 +141,19 @@ func (c *ComparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 	if err != nil {
 		slog.Warn("dispatch: read the merges of a result's issue", "issue", issueKey, "repo", repo, "error", err)
 	} else {
+		if linked {
+			clearCutCredits(pulls)
+		}
 		set.pulls = pulls
 	}
 	c.mergeSets[key] = set
 	return set
+}
+
+func clearCutCredits(pulls []delivery.MergedPullRequest) {
+	for index := range pulls {
+		pulls[index].CutCredit = 0
+	}
 }
 
 type afterMergeSelection struct {
@@ -227,6 +237,7 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 			pulls = append(pulls, pull)
 		}
 	}
+	clearCutCredits(pulls)
 	return pulls, true
 }
 
@@ -239,7 +250,8 @@ func (c *ComparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 	unknown := mergeAnswer{state: mergeUnknown}
 	var first [1]delivery.MergedPullRequest
 	candidates := first[:0]
-	var sideMerges []afterMergeStep
+	var wholeSides, cutSides []afterMergeStep
+	states := make(map[int]mergeState, len(pulls))
 	for _, pull := range pulls {
 		if !strings.EqualFold(pull.Repo, repo) {
 			continue
@@ -248,33 +260,41 @@ func (c *ComparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 		if !known {
 			return unknown
 		}
-		if pull.BaseRef == branch {
+		states[pull.Number] = mergeHeld
+		switch {
+		case pull.BaseRef == branch:
 			candidates = append(candidates, pull)
-			continue
+		case pull.CutCredit == 0:
+			wholeSides = append(wholeSides, afterMergeStep{pull: pull})
+		default:
+			cutSides = append(cutSides, afterMergeStep{pull: pull})
 		}
-		sideMerges = append(sideMerges, afterMergeStep{pull: pull})
 	}
-	if len(sideMerges) != 0 {
-		var complete bool
-		candidates, complete = c.afterMergeLandings(ctx, repo, branch, sideMerges, candidates)
-		if !complete {
+	for _, sideMerges := range [...][]afterMergeStep{wholeSides, cutSides} {
+		var read bool
+		if candidates, read = c.afterMergeLandings(ctx, repo, branch, sideMerges, candidates, states); !read {
 			return unknown
 		}
 	}
-	pull, state := c.selectMergeCandidate(ctx, repo, candidates)
+	for _, state := range states {
+		if state == mergeUnknown {
+			return unknown
+		}
+	}
+	selected, state := c.selectMergeCandidate(ctx, repo, candidates)
 	if state != mergeHeld {
 		return mergeAnswer{state: state}
 	}
-	pull, learned := c.mergeCommitOf(ctx, pull)
+	pull, learned := c.mergeCommitOf(ctx, selected)
 	if !learned || pull.BaseRef != branch {
-		return unknown
+		return mergeAnswer{state: mergeUnknown, cutCredit: selected.CutCredit}
 	}
-	return mergeAnswer{state: mergeHeld, commit: pull.MergeCommitSHA}
+	return mergeAnswer{state: mergeHeld, commit: pull.MergeCommitSHA, cutCredit: selected.CutCredit}
 }
 
 func (c *ComparisonReader) selectMergeCandidate(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
 	var candidates []delivery.MergedPullRequest
-	seen := make(map[mergeRow]struct{}, len(pulls))
+	seen := make(map[mergeRow]int, len(pulls))
 	for _, pull := range pulls {
 		if !strings.EqualFold(pull.Repo, repo) {
 			continue
@@ -284,9 +304,11 @@ func (c *ComparisonReader) selectMergeCandidate(ctx context.Context, repo string
 			return delivery.MergedPullRequest{}, mergeUnknown
 		}
 		key := mergeRowOf(landed.Repo, landed.Number)
-		if _, duplicate := seen[key]; !duplicate {
-			seen[key] = struct{}{}
+		if index, duplicate := seen[key]; !duplicate {
+			seen[key] = len(candidates)
 			candidates = append(candidates, landed)
+		} else if landed.CutCredit == 0 {
+			candidates[index].CutCredit = 0
 		}
 	}
 	candidates, err := c.facts.Uncontained(ctx, repo, candidates)
@@ -310,17 +332,11 @@ func (c *ComparisonReader) afterMergePullBase(ctx context.Context, pull delivery
 		return pull, true
 	}
 	learned := c.mergedPull(ctx, pull.Repo, pull.Number)
+	learned.pull.CutCredit = pull.CutCredit
 	return learned.pull, learned.found && learned.pull.BaseRef != noMergedBranch
 }
 
-func (c *ComparisonReader) afterMergeLandings(ctx context.Context, repo, branch string, queue []afterMergeStep, candidates []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, bool) {
-	states := make(map[int]mergeState, len(queue)+len(candidates))
-	for _, step := range queue {
-		states[step.pull.Number] = mergeHeld
-	}
-	for _, pull := range candidates {
-		states[pull.Number] = mergeHeld
-	}
+func (c *ComparisonReader) afterMergeLandings(ctx context.Context, repo, branch string, queue []afterMergeStep, candidates []delivery.MergedPullRequest, states map[int]mergeState) (landed []delivery.MergedPullRequest, read bool) {
 	for index := 0; index < len(queue); index++ {
 		step := &queue[index]
 		set := c.landingsFrom(ctx, repo, step.pull.BaseRef, landedCommit(step.pull))
@@ -354,6 +370,7 @@ func (c *ComparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 				states[landing.Number] = mergeUnknown
 				continue
 			}
+			landing.CutCredit = step.pull.CutCredit
 			landing, known := c.afterMergePullBase(ctx, landing)
 			if !known {
 				return nil, false
@@ -364,11 +381,6 @@ func (c *ComparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 			} else if depth < mergeLandings {
 				queue = append(queue, afterMergeStep{pull: landing, depth: depth})
 			}
-		}
-	}
-	for _, state := range states {
-		if state == mergeUnknown {
-			return nil, false
 		}
 	}
 	return candidates, true
@@ -389,12 +401,12 @@ func (c *ComparisonReader) readMergeOn(ctx context.Context, issueKey, repo, bran
 	if !set.read {
 		return mergeAnswer{state: mergeUnknown}
 	}
-	pull, state := c.selectMergeCandidate(ctx, repo, set.pulls)
+	selected, state := c.selectMergeCandidate(ctx, repo, set.pulls)
 	if state != mergeHeld {
 		return mergeAnswer{state: state}
 	}
-	pull, state = c.followMerge(ctx, repo, branch, pull)
-	return mergeAnswer{state: state, commit: pull.MergeCommitSHA}
+	pull, state := c.followMerge(ctx, repo, branch, selected)
+	return mergeAnswer{state: state, commit: pull.MergeCommitSHA, cutCredit: selected.CutCredit}
 }
 
 func (c *ComparisonReader) followMerge(ctx context.Context, repo, branch string, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {

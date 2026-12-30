@@ -33,6 +33,11 @@ func (g *GateOpenHeads) Heads(ctx context.Context, s *Server, issue string, broa
 	if err != nil {
 		return nil, err
 	}
+	for index := range claimed {
+		claimed[index].ListCut = slices.ContainsFunc(broad, func(h delivery.AttributedHead) bool {
+			return h.ListCut && h.Number == claimed[index].Number && strings.EqualFold(h.RowRepo(), g.Repo)
+		})
+	}
 	broad = slices.DeleteFunc(broad, func(h delivery.AttributedHead) bool {
 		return h.Open && strings.EqualFold(h.RowRepo(), g.Repo)
 	})
@@ -155,12 +160,12 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 		basis := headBasis(head, issueRepo)
 		bases = append(bases, basis)
 		if open && head.Open {
-			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo})
+			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo, listCut: head.ListCut})
 		}
 	}
 	if !open && ordered {
 		if newest := newestMergedHead(heads); newest >= 0 {
-			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo})
+			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo, listCut: heads[newest].ListCut})
 		}
 	}
 	return bases, subjects

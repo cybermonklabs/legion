@@ -78,6 +78,7 @@ go_test(
         "results_ci_unread_test.go",
         "results_concurrent_discovery_test.go",
         "results_currency_test.go",
+        "results_cut_list_test.go",
         "results_cut_short_test.go",
         "results_daemon_fixtures_test.go",
         "results_dependency_keys_test.go",
