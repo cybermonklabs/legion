@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +61,7 @@ func TestIssueTreePagesRetryCompletePreparationAfterSchemaInstalls(t *testing.T)
 	}{
 		{"ordinary", "", "with recent as (", "with recursive chain (ordinality, artifact_id", 3},
 		{"plan", "?view=plan", "with recursive held(key,title,status,parent,path,visible,closed,rank)", "with recursive chain (ordinality, artifact_id", 4},
+		{"conversation", "?view=conversation", "), tree as materialized (", "k(kind, id, above_kind, above_id, position)", 1},
 		{"children", "?kind=issue", "select exists(select from ancestors where key=$4)", "select exists(select from ancestors where key=$4)", 1},
 	} {
 		t.Run(view.name, func(t *testing.T) {
@@ -121,7 +123,12 @@ func TestIssueTreePagesRetryCompletePreparationAfterSchemaInstalls(t *testing.T)
 					if len(answer.Nodes) == 0 {
 						t.Fatal("the accepted page has no fixture nodes")
 					}
-					if moves == 1 && view.name != "children" {
+					if moves == 1 && view.name == "conversation" && !slices.ContainsFunc(answer.Nodes, func(node displaymodel.IssueTreeNode) bool {
+						return node.Kind == "comment" && bytes.Contains(node.TextTree, []byte(`"kind":"note"`))
+					}) {
+						t.Fatalf("no comment of the conversation holds its callout's kind: %s", response.Body.Bytes())
+					}
+					if moves == 1 && view.name != "children" && view.name != "conversation" {
 						wantBlocks := []string{"first-role", "second-role"}
 						if view.name == "ordinary" {
 							wantBlocks = []string{"c1", "c4"}

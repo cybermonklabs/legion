@@ -110,6 +110,8 @@ func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { re
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 
+var OpenAPIRoutesForTest = openAPIRoutes
+
 var OpenAPITimestampForTest = openAPITimestamp
 
 type PersonNodesV2QueryForTest = personNodesV2Query
@@ -222,6 +224,8 @@ var ServerViewerAtForTest = (*server).ViewerAt
 
 func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) { return v.whoami }
 
+var ServerWithinGoingRunForTest = (*server).withinGoingRun
+
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 
 const SessionAnswersOldestForTest = sessionAnswersOldest
@@ -229,6 +233,8 @@ const SessionAnswersOldestForTest = sessionAnswersOldest
 var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge
+
+var SweepRequestInvocationsForTest = sweepRequestInvocations
 
 var TakeFilePickerUploadForTest = takeFilePickerUpload
 

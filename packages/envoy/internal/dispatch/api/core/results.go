@@ -87,7 +87,7 @@ type preparedIssueChecks struct {
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees bool, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
-	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
+	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.wholeReads); flushErr != nil {
 			return IssueCheckResults{}, nil, flushErr
@@ -99,7 +99,10 @@ func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, r
 	return body, reader, nil
 }
 
-func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees bool, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+func (s *Server) discoverIssueChecks(
+	ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees bool,
+	view ResultsView, projection *IssueStateVerification,
+) (IssueCheckResults, *ComparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -128,7 +131,7 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		}
 	}()
 	prepared, _, prepareErr := texttrees.PrepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (preparedIssueChecks, error) {
-		return s.prepareIssueChecksView(attempt, issueKey, at, readOnly, gate, trees, view, artifact, repo, atCut, &reader, &readTaken)
+		return s.prepareIssueChecks(attempt, issueKey, at, readOnly, gate, trees, view, projection, artifact, repo, atCut, &reader, &readTaken)
 	})
 	if errors.Is(prepareErr, pmdoc.ErrSchemaChangedTwice) {
 		return IssueCheckResults{}, nil, prepareErr
@@ -141,7 +144,11 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	return prepared.IssueCheckResults, reader, prepareErr
 }
 
-func (s *Server) prepareIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, wantsTrees bool, view ResultsView, artifact model.Artifact, repo RepositoryAnswer, atCut bool, retained **ComparisonReader, readTaken *bool) (preparedIssueChecks, error) {
+func (s *Server) prepareIssueChecks(
+	ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, wantsTrees bool,
+	view ResultsView, projection *IssueStateVerification, artifact model.Artifact, repo RepositoryAnswer, atCut bool,
+	retained **ComparisonReader, readTaken *bool,
+) (preparedIssueChecks, error) {
 	trees := s.ReadDisplayTrees(ctx, wantsTrees)
 	body := preparedIssueChecks{IssueCheckResults: IssueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}}
 	reader := *retained
@@ -164,7 +171,7 @@ func (s *Server) prepareIssueChecksView(ctx context.Context, issueKey, at string
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = CheckBlocksOf(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees)
+		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
 		return preparedIssueChecks{}, err
@@ -202,6 +209,9 @@ func (s *Server) prepareIssueChecksView(ctx context.Context, issueKey, at string
 			if gate != nil {
 				reader.gateHeads = gate.Heads
 			}
+		}
+		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
+			return preparedIssueChecks{}, err
 		}
 		reader.learn(ctx, checks)
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
