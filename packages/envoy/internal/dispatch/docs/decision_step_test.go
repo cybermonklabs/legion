@@ -89,7 +89,7 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 		t.Fatalf("store a list of gated steps holding decisions: %v", err)
 	}
 	if _, err := events.NewBroker().Append(ctx, tx, model.Event{
-		ProjectKey: &key, Type: "project.created", Actor: catchUpAlice, Payload: map[string]string{"key": key},
+		ProjectKey: &key, Type: "project.created", Actor: catchUpAlice, Payload: model.ProjectCreatedPayload{Project: model.Project{Key: key}},
 	}); err != nil {
 		t.Fatalf("append the project.created of %s: %v", key, err)
 	}

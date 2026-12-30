@@ -800,13 +800,11 @@ in a provider error; the task is kept and sent again`, which names the model, th
 whether the provider marked the error retryable, and the send that follows it logs `supervise: this
 provider error can clear; the task goes to the same session again after a wait`, with the attempt
 and the wait. The re-sent prompt tells the agent the turn stopped, names the HTTP status the
-provider answered when it answered one, and carries none of the provider's own words. A content
-filter is sent again because Oh My Pi's router has already cooled the model that refused, so the
-next prompt goes to the next model of its fallback chain that is not cooling
-([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged));
-a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
-too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
-any other and the `provider-errors` notice at six (below) is what tells a person. A session that
+provider answered when it answered one, and carries none of the provider's own words.
+A content filter is sent again because Oh My Pi's router has already cooled the model that refused, so while that model is still cooling, the next prompt goes to the next model of its fallback chain that is not cooling ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged)).
+OpenAI's refusal coded `cyber_policy` is the exception: nothing cools the model for it, so the router chooses the model of the next prompt as it does for any run (below).
+A 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like any other and the `provider-errors` notice at six (below) is what tells a person.
+A session that
 reached Oh My Pi's cost cap (`session.maxCost`; Oh My Pi gives the result the code `cost_cap` and
 sends no request) climbs the ladder too: the re-sent prompt and the notice name the cost cap, and
 the next send after a person raises the cap goes through. A turn that no model the session may
@@ -2087,24 +2085,24 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 
 ## A pod no reader can read
 
-An issue pod that nothing uses can stay for days, on an old worker image and with an old size,
-because the daemon cannot read its workspace. Read the pod's hold and its records:
+No issue pod stays because no reader can read its workspace.
+The daemon reads no workspace before an update round replaces a pod, or before it closes the pod of an issue that left the workflow.
+So it records no `workspace_unread` or `workspace_no_reader` hold, and no `unowned_` form of either.
+At boot, it ends each `unpushed_work`, `workspace_unread` or `workspace_no_reader` hold, or `unowned_` form of one, that an earlier release recorded.
+It also deletes each `workspace-no-reader` notice that was not sent.
+`legion state --json` no longer has the `podReleaseRecords` key.
+
+The daemon does not shut down an issue's pod for idle time.
+When an issue other than its tree's root leaves the workflow while its tree still runs, the daemon's idle pass, which runs once a minute, closes the issue's pod.
+If that pod still stands, read what keeps it:
 
 ```sh
-legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold, podReleaseRecords}'
+legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"].podHold'
 ```
 
-- **`workspace_unread`** or **`unowned_workspace_unread`**: a read of the workspace failed. It ran
-  out of time, the shim or the launcher refused it, or no launcher of the pod was ready. The
-  daemon reads the pod again after an hour, and a clean read ends the hold.
-- **`workspace_no_reader`** or **`unowned_workspace_no_reader`**: no reader of the pod can read
-  its workspace.
-  [A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)
-  says how the daemon decides it, what the `workspace-no-reader` notice and `podReleaseRecords`
-  hold, what ends the hold, and what an operator does. To record a person's confirmation, run
-  `legion issue confirm-pod-release` as
-  [Confirm the release of a pod no reader can read](/legion/legion/running-legion/#confirm-the-release-of-a-pod-no-reader-can-read)
-  shows.
+`reason` names the hold, such as `paused`, `in_turn` or `background_work`.
+For `background_work`, `detail` names the background work that a role reports.
+No confirmation lets a pod go: [Confirm the release of a pod no reader can read](/legion/legion/running-legion/#confirm-the-release-of-a-pod-no-reader-can-read) says what the daemon does instead.
 
 ## The work loops or stops
 

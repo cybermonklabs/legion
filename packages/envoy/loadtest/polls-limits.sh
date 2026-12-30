@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# polls-limits.sh: the polls' limits at two commits on one seed (README.md "The polls run").
+# polls-limits.sh: the polls' limits at two commits on one seed (README.md).
 #
+#   polls-limits.sh -h | --help
+#     print this help; it reads and writes nothing of LOADTEST_ROOT.
 #   polls-limits.sh <base> <head> <out> [--step all|base|head|control] [--control-src <dir>]
 #
 # Run it from a checkout of <head>, so that loadgen, stack.sh and routes-polls.txt are the head's;
@@ -31,7 +33,7 @@
 #      start (meta.json window_start) to the log's end. For a polls step, with --routes naming both
 #      polls (<out>/routes-polls-judged.txt) and --scheduled naming the step's summary.json: each
 #      poll's p95, p99 and 5xx limits, a schedule of its own, its 200s against 95% of that schedule,
-#      no 304, and a request line for every sent request. For a writes step, every route's server
+#      no 304, and at least as many request lines as requests sent. For a writes step, every route's server
 #      time, as evidence of the revision triggers' cost beside the base's: it gates nothing.
 #   5. <out>/head-cache-stats.txt: envoy_dispatch_question_blocks_cache_entries and
 #      envoy_dispatch_question_blocks_cache_bytes, read every 30 s from the head polls step's
@@ -53,6 +55,9 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 resolve_paths
 unset LOADTEST_DISPATCH_COMMIT LOADTEST_DISPATCH_SRC
 
