@@ -22,6 +22,7 @@ func (s seconds) d() time.Duration { return time.Duration(float64(s) * float64(t
 type Runs struct {
 	World struct {
 		AnswerAfter    seconds             `json:"answer_after"`
+		ServeAfter     seconds             `json:"serve_after"`
 		LiveAfter      seconds             `json:"live_after"`
 		Late           seconds             `json:"late"`
 		LiveLate       seconds             `json:"live_late"`
@@ -34,6 +35,8 @@ type Runs struct {
 		ListReadAfter  seconds             `json:"list_read_after"`
 		LaterWait      seconds             `json:"later_wait"`
 		HostTakes      seconds             `json:"host_takes"`
+		FirstNumber    uint64              `json:"first_number"`
+		FirstLog       uint64              `json:"first_log"`
 		PageLimit      int                 `json:"page_limit"`
 		ListSize       int                 `json:"list_size"`
 		Rights         map[string][]string `json:"rights"`

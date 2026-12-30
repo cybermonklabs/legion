@@ -11,10 +11,8 @@ import (
 )
 
 const (
-	keptFor     = 72 * time.Hour
-	farAbove    = 1_000_000
-	firstNumber = 40
-	firstLog    = 90_100
+	keptFor  = 72 * time.Hour
+	farAbove = 1_000_000
 )
 
 type message struct {
@@ -100,10 +98,10 @@ type stores struct {
 
 func newStores(world *Runs, session string) *stores {
 	s := &stores{world: world, session: session, kept: keptFor, ids: map[string]int{}, losses: map[string]time.Time{}, moments: map[string]stores{}, lacked: map[string]uint64{}, deferred: map[string]time.Time{}}
-	s.log = logStore{id: s.newID("l"), last: firstLog}
-	s.box = mailbox{id: s.newID("m"), last: firstNumber}
-	s.record = record{mailboxID: s.box.id, logID: s.log.id, place: native.SessionPlace{Seq: firstNumber, LogID: s.log.id, LogSeq: firstLog}}
-	s.highestList = firstLog
+	s.log = logStore{id: s.newID("l"), last: world.World.FirstLog}
+	s.box = mailbox{id: s.newID("m"), last: world.World.FirstNumber}
+	s.record = record{mailboxID: s.box.id, logID: s.log.id, place: native.SessionPlace{Seq: world.World.FirstNumber, LogID: s.log.id, LogSeq: world.World.FirstLog}}
+	s.highestList = world.World.FirstLog
 	return s
 }
 
@@ -193,7 +191,7 @@ func (s *stores) noteLosses() {
 				place = native.SessionPlace{Seq: c.seq, LogID: c.logID, LogSeq: c.logSeq}
 			}
 		}
-		if place.Seq == 0 && s.record.place.Seq == firstNumber {
+		if place.Seq == 0 && s.record.place.Seq == s.world.World.FirstNumber {
 			place = s.record.place
 		}
 		s.record.place = place

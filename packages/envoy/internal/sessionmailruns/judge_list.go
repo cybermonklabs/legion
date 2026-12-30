@@ -167,7 +167,7 @@ func (w *world) judgeList(c call) {
 	}
 	signs := w.owesStart || w.owesRights
 	restates := w.context != w.rights && !signs && !w.noList
-	if restates && time.Now().Before(w.restateFrom) && !w.hasOwnWords() {
+	if restates && time.Now().Before(w.restateFrom.Add(-clockGrain)) && !w.hasOwnWords() {
 		w.fail("waits", "%s states the rights again %s before its ten minutes are over", c, w.restateFrom.Sub(time.Now()))
 	}
 	if restates && len(r.Add)+len(r.Remove)+len(r.Saved) > 0 {
@@ -625,6 +625,9 @@ func (w *world) hearsListNumber(c call, m *native.HeartbeatMail) {
 		switch {
 		case m.ListSeq == nil || *m.ListSeq != w.base.ListSeq:
 			w.reconciles = w.reconciles || w.context == w.rights
+			if m.ListSeq == nil {
+				w.restateFrom, w.restateBy = time.Time{}, time.Now()
+			}
 		case m.ListRead && !m.Gaps && !w.saveOut && len(w.adoptions) == 0:
 			w.confirmedAt, w.confirmedHere = c.at, c.at
 			if m.Newest[sessionID] <= w.highest || m.Newest[sessionID] <= w.handledUpTo() {

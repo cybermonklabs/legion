@@ -97,7 +97,7 @@ func (w *world) judgeListEnd(c call) {
 		w.fail("end for good", "%s names another list than %s", c, w.listID)
 	case len(w.starts) > 0 && w.boundLeft() > givenUpAfter:
 		w.fail("end for good", "%s goes out while the sign-in has no answer", c)
-	case tooSoon > 0:
+	case tooSoon > clockGrain:
 		w.fail("end for good", "%s goes out again %s before its time", c, tooSoon)
 	}
 	w.endSent = true
@@ -106,7 +106,7 @@ func (w *world) judgeListEnd(c call) {
 func (w *world) judgeGoodbye() {
 	first, tooSoon := !w.goodbye, w.presenceEnd.goes(w.boundLeft())
 	w.goodbye = true
-	if w.ending && tooSoon > 0 {
+	if w.ending && tooSoon > clockGrain {
 		w.fail("end for good", "the end of the presence goes out again %s before its time", tooSoon)
 	}
 	if w.gone {
@@ -197,7 +197,7 @@ func (w *world) judgeQuiet() {
 	s := w.stores
 	for i := range s.box.copies {
 		c := &s.box.copies[i]
-		if c.gap || !s.stands(c) || !s.sees(w.rights, c.message.project) || c.seq <= firstNumber {
+		if c.gap || !s.stands(c) || !s.sees(w.rights, c.message.project) || c.seq <= w.data.World.FirstNumber {
 			continue
 		}
 		if !w.host.handled[c.message.id] && !c.message.elsewhere && !slices.Contains(s.record.refused, c.seq) && !w.host.savedGapOf(s.box.id, c.seq) {

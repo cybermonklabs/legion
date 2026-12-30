@@ -253,9 +253,10 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	f := w.fault(verb)
 	c.name = f.call
 	w.judgeCall(c)
-	half := w.data.World.AnswerAfter.d() / 2
+	served := w.data.World.ServeAfter.d()
+	rest := w.data.World.AnswerAfter.d() - served
 	if time.Now().Before(w.slowUntil) {
-		half = w.slowFor / 2
+		served, rest = w.slowFor/2, w.slowFor/2
 	}
 	stands := func() bool { return o == w.out && conn == w.conn && w.up }
 	if !stands() || time.Now().Before(w.awayUntil) {
@@ -298,48 +299,48 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	serve := func(after time.Duration, then func(raw []byte)) {
 		w.locked(after, func() { then(w.serve(c)) })
 	}
-	nothing, answered := func([]byte) {}, func(raw []byte) { reply(raw, half) }
+	nothing, answered := func([]byte) {}, func(raw []byte) { reply(raw, rest) }
 	late, twice := w.data.World.Late.d(), w.data.World.TwiceAfter.d()
 	switch f.due {
 	case "request_lost":
 	case "request_late":
 		serve(late, answered)
 	case "request_twice":
-		serve(half, answered)
-		serve(half+time.Second, nothing)
+		serve(served, answered)
+		serve(served+time.Second, nothing)
 	case "answer_lost":
-		serve(half, nothing)
+		serve(served, nothing)
 	case "answer_late":
-		serve(half, func(raw []byte) { reply(raw, late) })
+		serve(served, func(raw []byte) { reply(raw, late) })
 	case "answer_unreadable":
-		serve(half, func([]byte) { reply(unreadable(c), half) })
+		serve(served, func([]byte) { reply(unreadable(c), rest) })
 	case "answer_unavailable":
-		reply(w.unavailable(c, w.data.World.Unavailable.d()), 2*half)
+		reply(w.unavailable(c, w.data.World.Unavailable.d()), served+rest)
 	case "answer_slow":
-		serve(half, func(raw []byte) { reply(raw, 3*time.Second) })
+		serve(served, func(raw []byte) { reply(raw, 3*time.Second) })
 	case "answer_unavailable_short":
-		reply(w.unavailable(c, 10*time.Millisecond), 2*half)
+		reply(w.unavailable(c, 10*time.Millisecond), served+rest)
 	case "mail_part_unreadable":
-		reply(w.badMailPart(c), 2*half)
+		reply(w.badMailPart(c), served+rest)
 	case "page_says_more", "page_without_own":
-		reply(w.badPage(c, f.due == "page_says_more"), 2*half)
+		reply(w.badPage(c, f.due == "page_says_more"), served+rest)
 	case "answer_malformed":
-		reply(malformed(c), 2*half)
+		reply(malformed(c), served+rest)
 	case "two_answers":
-		serve(half, func(raw []byte) { reply(raw, half); reply(w.other(c, raw), half+twice) })
+		serve(served, func(raw []byte) { reply(raw, rest); reply(w.other(c, raw), rest+twice) })
 	case "two_answers_other_first":
-		serve(half, func(raw []byte) { reply(w.other(c, raw), half); reply(raw, half+twice) })
+		serve(served, func(raw []byte) { reply(w.other(c, raw), rest); reply(raw, rest+twice) })
 	case "connection_breaks":
-		serve(half, nothing)
-		w.later(half, func() { w.breakConnection() })
+		serve(served, nothing)
+		w.later(rest, func() { w.breakConnection() })
 	case "crash_before_answer":
-		serve(half, nothing)
-		w.later(half+half/2, func() { w.crash(o) })
+		serve(served, nothing)
+		w.later(rest+rest/2, func() { w.crash(o) })
 	case "crash_after_answer":
-		serve(half, answered)
-		w.later(2*half+time.Millisecond, func() { w.crash(o) })
+		serve(served, answered)
+		w.later(served+rest+time.Millisecond, func() { w.crash(o) })
 	default:
-		serve(half, answered)
+		serve(served, answered)
 	}
 }
 
@@ -354,7 +355,7 @@ func (w *world) sendLive(c *stored, old bool) {
 	}
 	copied := *c
 	if old {
-		copied.listSeq = firstLog
+		copied.listSeq = w.data.World.FirstLog
 	}
 	f := w.fault(callLive)
 	w.takes(f)

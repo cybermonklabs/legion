@@ -1359,6 +1359,12 @@ func (c *sample) takeMail(m native.HeartbeatMail, sent time.Time) {
 	if own := c.base; own != nil && own.LogID == m.LogID {
 		if m.ListSeq == nil || *m.ListSeq != own.ListSeq {
 			c.reconciles = c.reconciles || c.listRights == c.rights && !c.is(neverReconciles)
+			if m.ListSeq == nil && !c.is(waitsWhereNoListIs) {
+				c.restateAt = time.Now()
+				if c.listRights != c.rights && c.is(hurriesWhereNoListIs) {
+					c.list.notYet = time.Time{}
+				}
+			}
 		} else {
 			c.confirms(m, sent)
 		}

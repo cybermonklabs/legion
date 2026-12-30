@@ -1,6 +1,7 @@
 {
-  "what": "Runs that each client library of session mail plays on a virtual clock against a model of fan-out, of the read service and of the host. Each script is played as it stands, and once more for each fault at each call, save, item of the host and live copy that it brings about.",
+  "what": "Runs that each client library of session mail plays on a virtual clock against a model of fan-out, of the read service and of the host. Each script is played as it stands, and once more for each fault at each call, save, item of the host and live copy that it brings about. Where no fault says otherwise, the service acts on a request `serve_after` seconds after it went out, and its answer is there `answer_after` seconds after it went out. The host needs `host_takes` seconds for each item, also for one that it knew before; for the kinds `slow` and `off_late` the step names the time. It answers at once where the item was given on an older count of its \"not now\". Before the first start the own mailbox and its answered place are at `first_number`, and the log is at `first_log`. Lists take their numbers from the log, and the one that stands before the start has the first number after that.",
   "world": {
+    "serve_after": 0.05,
     "answer_after": 0.1,
     "live_after": 0.05,
     "late": 7,
@@ -14,6 +15,8 @@
     "list_read_after": 0.3,
     "later_wait": 30,
     "host_takes": 0.2,
+    "first_number": 40,
+    "first_log": 90100,
     "page_limit": 100,
     "list_size": 1000,
     "rights": { "full": ["ACME", "OPS"], "narrow": ["ACME"] },
@@ -1925,6 +1928,33 @@
         { "at": 300, "do": "store", "kinds": ["plain"], "topic": "T1" },
         { "at": 310, "do": "other_program", "rights": "narrow" },
         { "at": 390, "do": "crash" }
+      ]
+    },
+    {
+      "name": "no list is in force under other rights",
+      "why": "FO24: the ten minutes are over at once",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 95, "do": "other_program", "rights": "narrow" },
+        { "at": 400, "do": "other_program", "rights": "narrow" },
+        { "at": 460, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 700, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "no list is in force after a change",
+      "why": "FO24: the pause after `changed` holds",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 95, "do": "other_program", "rights": "narrow" },
+        { "at": 400, "do": "other_program", "rights": "narrow" },
+        { "at": 775, "do": "other_program", "rights": "narrow" },
+        { "at": 783, "do": "other_program", "rights": "narrow" },
+        { "at": 791, "do": "other_program", "rights": "narrow" },
+        { "at": 800, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 1000, "do": "store", "kinds": ["plain"], "topic": "T1" }
       ]
     },
     {

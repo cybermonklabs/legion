@@ -83,6 +83,8 @@ const (
 	neverAsksTheHost                = "never asks the host for its topics"
 	keepsASavedWord                 = "never says which words the host has saved"
 	neverRestates                   = "never states its rights over other rights"
+	waitsWhereNoListIs              = "waits out its ten minutes where no list is in force"
+	hurriesWhereNoListIs            = "ends the pause after a change where no list is in force"
 	neverReconciles                 = "never asks for the list of another program"
 	readsAfterStop                  = "reads on after the word to stop"
 	readsAhead                      = "reads while a page waits for the host"
@@ -270,6 +272,8 @@ var flaws = []flaw{
 	{name: sendsReceiptsSideBySide, statement: "one at a time", says: "goes out while", script: "a full row"},
 	{name: givesTheNewestFirst, statement: "order", says: "before m", script: "mail waits at the start"},
 	{name: keepsAListToItself, statement: "list in the end", says: "the host has saved another list than the service has", script: "two programs that change nothing"},
+	{name: waitsWhereNoListIs, statement: "sign-in", says: "the own rights are not stated over", script: "no list is in force under other rights"},
+	{name: hurriesWhereNoListIs, statement: "waits", says: "before its time", script: "no list is in force after a change"},
 	{name: waitsInTheRepair, statement: "place", says: "no receipt names the place", script: "two programs with other rights"},
 	{name: keepsAFollowThatEnded, statement: "told", says: "which follows it again, is not struck", script: "a topic is taken off while its follow waits"},
 	{name: takesARemovalAskedFor, statement: "told", says: "the host hears of", script: "a topic is taken off while its follow is on its way", call: "list 3", fault: "request_late"},

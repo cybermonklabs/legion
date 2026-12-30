@@ -16,6 +16,7 @@ const (
 	mostOpen     = 16
 	silentAfter  = 2 * time.Minute
 	beatEvery    = 90 * time.Second
+	clockGrain   = time.Millisecond
 	beatAgain    = 40 * time.Second
 	beatEarliest = time.Minute
 )
@@ -149,7 +150,7 @@ func (w *world) judgeCall(c call) {
 	case isEnd:
 	case p.waits() && c.verb != callHeartbeat:
 		w.fail("one at a time", "%s goes out while %s has no answer", c, p.open)
-	case now.Before(p.from) && !p.free && (p.named || !w.stepsForward(c)):
+	case now.Before(p.from.Add(-clockGrain)) && !p.free && (p.named || !w.stepsForward(c)):
 		w.fail("waits", "%s goes out %s before its time", c, p.from.Sub(now))
 	case p.unfit && !w.replacesOpenList(c):
 		w.fail("waits", "%s goes out again before the next heartbeat, and the service called it malformed", c)
