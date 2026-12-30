@@ -32,7 +32,24 @@ A read that finds the default branch at a tip whose push event Dispatch has not 
 The branch's saved file lists stay where it does, and are dropped where it does not or where GitHub proves that it no longer holds the stored commit.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
 A complete changed-file list can be read again once it is `windowFileMaxAge` old, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
-Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing ends at its own bound and leaves time for the next pull request.
+The names of changed files come from GraphQL, 20 pull requests in a query, in the targeted slot; after an approval they come in the query that reads the approval.
+A list goes by REST instead in the cases that `files_by_rest` counts by reason in the pass and the refresh lines:
+
+|Reason|The list goes by REST because|
+|---|---|
+|`renamed`|It holds a renamed or copied file, and GraphQL names no old path, which can have an owner too.|
+|`counts`|The names, or the facts of two pages, do not agree with GitHub's count of the changed files.|
+|`moved`|GraphQL answered another head or base branch than Dispatch holds.|
+|`refused`|GraphQL left out the pull request or a part of its files.|
+|`cursor`|A page's cursor is not the one that Dispatch built to ask for all pages at once, as when GitHub changes the form of its cursors.|
+|`query_failed`, `limit`|The query failed, or the installation's hourly GraphQL limit is spent.|
+|`base_moved`|A migration or a push with no `forced` flag dropped the list, and the allowance for such lists counts REST requests.|
+|`force_pushed`|A force push moved the base branch in the last hour (`windowRewrittenBaseAge`), and it is not known that GraphQL's answer is right so soon after one.|
+
+A steady count of `cursor` means that every list of more than 100 files costs REST requests again.
+Keep `windowFileNamesTimeout` and `windowFileReadTimeout` together below `windowFileReadsLeast`, so a failed query and the first listing after it end at their own bounds and leave time for the next pull request.
+The longest pass (`windowPassMost`) then takes 295 of the 300 seconds before the next is due: 240 for the repositories, 10 to choose the lists and 45 for the lists.
+Single writes after a deadline have 1 second each and come out of the 5 seconds that are left, so do not raise one of these bounds without lowering another.
 Keep `windowPushCommitsWhole` at or below GitHub's [push-payload commit limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push): a payload at that limit can omit the commit that changed CODEOWNERS.
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The merge window takes the names of changed files from GraphQL, 20 pull requests in a query, and no longer from two or more REST requests for each pull request.
+  After an approval the names come in the query that reads the approval.
+  A list goes by REST where it holds a renamed or copied file, where GraphQL does not answer it whole, and where a move of the base branch dropped it.
+  The lines `dispatch: merge window reconcile pass` and `dispatch: merge window refresh` count the lists that went by REST in the new field `files_by_rest`, split by the reason.
+time: 2026-12-30T07:30:00Z
+custom:
+  Issue: merge-window-file-names

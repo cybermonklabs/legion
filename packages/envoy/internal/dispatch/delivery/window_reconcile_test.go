@@ -1803,7 +1803,7 @@ func TestMissingDirectAliasMarksThatPullUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cost windowPassCost
-	if err := r.readDirect(t.Context(), repo, []int{7, 8, 9}, &cost); err != nil {
+	if err := r.readDirect(t.Context(), repo, []int{7, 8, 9}, nil, &cost); err != nil {
 		t.Fatal(err)
 	}
 	var unread []string

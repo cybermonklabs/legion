@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -408,6 +409,88 @@ type windowPerHeadCI struct {
 func (c windowPerHeadCI) Read(context.Context, string, string) (cievents.Head, error) {
 	c.clock.Advance(c.per)
 	return windowGreenRecord, nil
+}
+
+func TestTheLongestPassEndsBeforeTheNextIsDue(t *testing.T) {
+	t.Parallel()
+	const choosing = windowFileChooseTimeout - 100*time.Millisecond
+	r, g := newSlowFilesReconcile(t, []string{"acme/widgets", "acme/other"}, 8, time.Second, 7, 8)
+	clock := r.clock.(*clocktest.Fake)
+	r.fileChoosing = func() { clock.Advance(choosing) }
+
+	sweepCtx, stop := context.WithCancel(t.Context())
+	held, release, swept := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var sweeping atomic.Bool
+	var named atomic.Int32
+	t.Cleanup(func() {
+		stop()
+		close(release)
+		if sweeping.Load() {
+			<-swept
+		}
+	})
+	g.mu.Lock()
+	g.beforeSlot = func(ctx context.Context, bulk bool) {
+		var cut bool
+		if err := r.pool.QueryRow(t.Context(), `select exists (select from merge_window_reconcile_attempts where repo = 'acme/other')`).Scan(&cut); err != nil {
+			t.Error(err)
+		}
+		if !bulk || !cut || ctx.Err() != nil {
+			return
+		}
+		if sweeping.CompareAndSwap(false, true) {
+			r.WithGitHubReadiness([]string{"acme/widgets"})
+			go func() {
+				defer close(swept)
+				_ = r.sweepGitHubReadiness(sweepCtx)
+			}()
+			select {
+			case <-held:
+			case <-swept:
+				t.Error("the readiness sweep ended before it held the bulk slot")
+			}
+		}
+		select {
+		case <-held:
+			clock.Advance(windowPassTimeout)
+		default:
+		}
+	}
+	g.slowQuery = func(_, query string) {
+		switch {
+		case strings.Contains(query, "files(first:"):
+			named.Add(1)
+			clock.Advance(windowFileNamesTimeout)
+		case sweeping.Load():
+			close(held)
+			<-release
+		}
+	}
+	g.mu.Unlock()
+
+	begin := clock.Now()
+	err := r.Pass(t.Context())
+	took := clock.Now().Sub(begin)
+	if err == nil || !strings.Contains(err.Error(), "merge window acme/other: queue") {
+		t.Fatalf("the pass answered %v; want acme/other's read cut while the readiness sweep held the bulk slot", err)
+	}
+	if named.Load() != 1 {
+		t.Fatalf("GitHub was asked for names of changed files %d times while the readiness sweep held the bulk slot, want once", named.Load())
+	}
+	if want := windowPassTimeout + choosing + windowFileReadsLeast; took != want {
+		t.Fatalf("a pass that used all of its bounds took %s, want %s", took, want)
+	}
+	if took >= WindowReconcileInterval {
+		t.Fatalf("a pass that used all of its bounds took %s; want it to end before the next is due after %s", took, WindowReconcileInterval)
+	}
+	requireSlowFilesRead(t, r, "the longest pass", "acme/widgets", nil, []int{7, 8})
+	var failed []int
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(number order by number), '{}') from merge_window_file_failures where repo = 'acme/widgets'`).Scan(&failed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(failed, []int{7}) {
+		t.Fatalf("the failed reads recorded are %v; want #7's, cut by its own bound, and not #8's, cut by the end of the pass", failed)
+	}
 }
 
 func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {

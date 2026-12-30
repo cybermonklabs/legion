@@ -167,6 +167,7 @@ type windowPassCost struct {
 	openPages                                      int
 	headsWritten, headsRepaired, linkedHeadsRead   int
 	filesRead, filesCapped, filesFailed, filesLeft int
+	filesByREST                                    map[string]int
 	filesChoosing, filesLongest                    time.Duration
 	github, wait                                   time.Duration
 	requests                                       githubapp.RequestCounter
@@ -212,7 +213,7 @@ const (
 	windowReconcileLease    = "merge-window-reconcile"
 	windowPassTimeout       = 4 * time.Minute
 	windowMergeableTimeout  = time.Minute
-	windowFileReadsLeast    = 35 * time.Second
+	windowFileReadsLeast    = 45 * time.Second
 	windowFileChooseTimeout = 10 * time.Second
 	windowPassMost          = windowPassTimeout + windowFileChooseTimeout + windowFileReadsLeast
 	windowPassMargin        = WindowReconcileInterval - windowPassMost
@@ -463,7 +464,8 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			"github_time", cost.github, "wait", cost.wait, "checks_unread", cost.checksUnread,
 			"queue_entries_unread", cost.queueEntriesUnread, "heads_written", cost.headsWritten,
 			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
-			"files_read", cost.filesRead, "files_capped", cost.filesCapped, "files_failed", cost.filesFailed, "files_left", cost.filesLeft, "requests", requests)
+			"files_read", cost.filesRead, "files_capped", cost.filesCapped, "files_failed", cost.filesFailed, "files_left", cost.filesLeft,
+			"files_by_rest", cost.filesByREST, "requests", requests)
 	}
 	return errors.Join(errs...)
 }
@@ -477,14 +479,18 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 	}
 	var deferred []PullRequestHead
 	if direct := asks.with(approvals); len(direct) > 0 {
-		err := r.readDirect(ctx, repo, direct, cost)
+		names, err := r.approvalFileNames(ctx, repo, direct)
+		if err != nil {
+			failed("missing file lists", err)
+		}
+		err = r.readDirect(ctx, repo, direct, names, cost)
 		if answerErr := r.answerApprovalCheckAsks(ctx, repo.full, asks, cost); answerErr != nil {
 			errs = append(errs, fmt.Errorf("merge window approval check reads %s: %w", repo.full, answerErr))
 		}
 		if err != nil && failed("approvals", err) {
 			return errs
 		}
-		if err := r.readApprovedFiles(ctx, repo, direct, &deferred, cost); err != nil && failed("approved pull requests' files", err) {
+		if err := r.readApprovedFiles(ctx, repo, direct, names, &deferred, cost); err != nil && failed("approved pull requests' files", err) {
 			cost.filesLeft += len(deferred)
 			return errs
 		}
@@ -603,12 +609,13 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 // a repository started near a deadline still gets a full first turn after a lease handoff; the file
 // reads take the same order. An attempt is recorded before its read starts and is not a complete
 // read. Where the order cannot be read, the repositories are read in configuration order. The reads
-// remain sequential and their queries use the bulk GraphQL slot. A failure does not stop
-// another unless the deadline ends. A repository
-// the deadline left unstarted is a failure of the pass, logged as not started, while file reads
-// their end left undone are none. Each repository logs its result and failed stage; the pass's line
-// counts the repositories read completely (complete). The reads of the pull requests are counted
-// under mergewindow.GitHubListCaller, and every other call under mergewindow.GitHubCaller.
+// remain sequential. The queries of a repository's read use the bulk GraphQL slot, and those for
+// the names of changed files the targeted one. A failure does not stop another unless the deadline
+// ends. A repository the deadline left unstarted is a failure of the pass, logged as not started,
+// while file reads their end left undone are none. Each repository logs its result and failed
+// stage; the pass's line counts the repositories read completely (complete). The reads of the pull
+// requests are counted under mergewindow.GitHubListCaller, and every other call under
+// mergewindow.GitHubCaller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	return r.sweep(ctx, true)
 }
@@ -847,6 +854,10 @@ type windowGraphQLError struct {
 }
 
 func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost) (time.Time, error) {
+	return r.send(ctx, repo, query, vars, dest, cost, true)
+}
+
+func (r *WindowReconcile) send(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost, again bool) (time.Time, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -855,7 +866,7 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		return time.Time{}, err
 	}
 	var started time.Time
-	body, status, header, err := askGitHubGraphQLPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error) {
+	body, status, header, err := askGitHubGraphQLPage(ctx, r.clock, again, func(asked context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error) {
 		at, err := r.windowClock(asked)
 		if err != nil {
 			started = time.Time{}
@@ -1138,6 +1149,10 @@ type windowGitHubPull struct {
 	Causes              map[string]string              `json:"-"`
 	Refused             string                         `json:"-"`
 	Labels              *windowLabels                  `json:"labels"`
+	ChangedFiles        int                            `json:"changedFiles"`
+	Additions           int                            `json:"additions"`
+	Deletions           int                            `json:"deletions"`
+	Files               *windowFilesAnswer             `json:"files"`
 }
 
 func (p windowGitHubPull) approved() bool {
@@ -1291,7 +1306,7 @@ func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, see
 	if err != nil {
 		return err
 	}
-	return r.readDirect(ctx, repo, slices.DeleteFunc(retained, func(n int) bool { return seen[n] }), cost)
+	return r.readDirect(ctx, repo, slices.DeleteFunc(retained, func(n int) bool { return seen[n] }), nil, cost)
 }
 
 const (
@@ -1320,20 +1335,12 @@ func windowCheckModeSelect(unread, name string) string {
 							and f.approval_check_conclusion is not distinct from run->>'conclusion', false)))`, unread, name)
 }
 
-func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbers []int, cost *windowPassCost) error {
-	const perQuery = 20
+func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbers []int, names map[int]*windowFileNames, cost *windowPassCost) error {
 	var failed []error
-	for start := 0; start < len(numbers); start += perQuery {
-		batch := numbers[start:min(start+perQuery, len(numbers))]
-		vars := map[string]any{"owner": repo.owner, "name": repo.name}
-		var declared, fields strings.Builder
-		for i, number := range batch {
-			fmt.Fprintf(&declared, ",$n%d:Int!", i)
-			fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, r.selection)
-			vars["n"+strconv.Itoa(i)] = number
-		}
+	for start := 0; start < len(numbers); start += windowPullsPerQuery {
+		batch := numbers[start:min(start+windowPullsPerQuery, len(numbers))]
 		var data windowDirectRead
-		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
+		started, err := r.queryDirect(ctx, repo, batch, names, &data, cost)
 		var answered windowRepo
 		switch {
 		case err != nil:
@@ -2176,6 +2183,8 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 			refused = part(2)
 			switch {
 			case data.Repository.failures[alias] != nil:
+				continue
+			case pull != nil && refused == "files":
 				continue
 			case pull != nil && (refused == "stack" || refused == "approvalCheck"):
 			case len(e.Path) == 2 && pull == nil:

@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,6 +59,102 @@ type codeOwnersGitHub struct {
 	slowFiles         func(number int)
 	slowQuery         func(repo, query string)
 	withoutRateLedger bool
+	namesRefused      bool
+	namesRefusedOf    map[int]bool
+	nameAnswer        func(number, offset int, answer map[string]any) map[string]any
+	nameReply         func(w http.ResponseWriter, query string) bool
+	nameQueries       []string
+	nameLanes         []githubapp.GraphQLLane
+	lane              githubapp.GraphQLLane
+	beforeSlot        func(ctx context.Context, bulk bool)
+	graphQLReads      int
+	restReads         map[int]int
+}
+
+type codeOwnersSlots struct {
+	*ratelimit.Store
+	g *codeOwnersGitHub
+}
+
+func (s codeOwnersSlots) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (func(), error) {
+	s.g.mu.Lock()
+	s.g.lane = githubapp.GraphQLLane(bulk)
+	beforeSlot := s.g.beforeSlot
+	s.g.mu.Unlock()
+	if beforeSlot != nil {
+		beforeSlot(ctx, bulk)
+	}
+	return s.Store.TakeGraphQLSlot(ctx, installation, bulk)
+}
+
+var fileNamesCursor = regexp.MustCompile(`after:"([^"]*)"`)
+
+func (g *codeOwnersGitHub) refusesNames(number int) bool {
+	_, listing := g.listing[number]
+	_, failing := g.failOnce[number]
+	return g.namesRefused || g.namesRefusedOf[number] || g.slowFiles != nil || g.slow != nil ||
+		g.filesRefused[number] || g.filesLimited[number] || listing || failing || number == g.fileTimeoutOnce
+}
+
+func (g *codeOwnersGitHub) changedFiles(pull map[string]any) map[string]any {
+	number, _ := pull["number"].(int)
+	changed, ok := g.changed[number]
+	if !ok {
+		changed = max(len(g.paged[number]), len(g.files[number]))
+	}
+	counts := map[string]any{"changed_files": changed, "additions": 0, "deletions": 0}
+	for name := range counts {
+		if value, ok := pull[name]; ok {
+			counts[name] = value
+		}
+	}
+	return counts
+}
+
+func (g *codeOwnersGitHub) answerFileNames(t *testing.T, repo string, pull map[string]any, field windowQueryField) map[string]any {
+	t.Helper()
+	number, _ := pull["number"].(int)
+	offset := 0
+	if after := fileNamesCursor.FindStringSubmatch(field.text); after != nil {
+		decoded, err := base64.RawStdEncoding.DecodeString(after[1])
+		if err != nil {
+			t.Errorf("the query pages by the cursor %q, which GitHub never answered: %v", after[1], err)
+		}
+		offset, _ = strconv.Atoi(string(decoded))
+	}
+	g.countFileRead(repo, number)
+	all := g.files[number]
+	if paged, ok := g.paged[number]; ok {
+		all = paged
+	}
+	end := min(offset+100, len(all))
+	nodes := []any{}
+	for _, value := range all[min(offset, len(all)):end] {
+		listed, _ := value.(map[string]any)
+		status, _ := listed["status"].(string)
+		nodes = append(nodes, map[string]any{"path": listed["filename"], "changeType": strings.ToUpper(status), "additions": 0, "deletions": 0})
+	}
+	counts := g.changedFiles(pull)
+	answer := maps.Clone(pull)
+	answer["changedFiles"], answer["additions"], answer["deletions"] = counts["changed_files"], counts["additions"], counts["deletions"]
+	answer["files"] = map[string]any{"totalCount": min(len(all), PullRequestFilesMost), "nodes": nodes,
+		"pageInfo": map[string]any{"hasNextPage": end < len(all), "endCursor": base64.RawStdEncoding.EncodeToString([]byte(strconv.Itoa(end)))}}
+	if head, ok := g.moved[number]; ok {
+		answer["headRefOid"] = head
+	}
+	if g.nameAnswer != nil {
+		return g.nameAnswer(number, offset, answer)
+	}
+	return answer
+}
+
+func (g *codeOwnersGitHub) countFileRead(repo string, number int) {
+	g.fileReads[number]++
+	key := fmt.Sprintf("%s#%d", repo, number)
+	g.listed[key]++
+	if g.listOrder != nil {
+		g.listOrder = append(g.listOrder, key)
+	}
 }
 
 func answerWindowComparison(t *testing.T, w http.ResponseWriter, status string) {
@@ -89,6 +187,17 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 	return newCodeOwnersReconcileOf(t, g, "acme/widgets")
 }
 
+func answerUnlessGone(t *testing.T, w http.ResponseWriter, v any) {
+	t.Helper()
+	body, err := json.Marshal(v)
+	if err != nil {
+		t.Errorf("encode response: %v", err)
+	}
+	if _, err := w.Write(body); err != nil {
+		t.Logf("the client gave up before its answer: %v", err)
+	}
+}
+
 func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string) *WindowReconcile {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -98,7 +207,7 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		}
 		g.pulls = append(g.pulls, windowTestPull(n, "main"))
 	}
-	g.fileReads, g.listed = map[int]int{}, map[string]int{}
+	g.fileReads, g.restReads, g.listed = map[int]int{}, map[int]int{}, map[string]int{}
 	fake := newFakeGitHub(t)
 	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
@@ -121,11 +230,13 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		g.graphQLReads++
 		base := g.base
 		if base == "" {
 			base = "base"
 		}
 		data := selection.projectObject(map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}, nil)
+		var errs []any
 		switch nameWithOwner := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]); {
 		case strings.Contains(body.Query, "mergeQueue"):
 			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": nameWithOwner,
@@ -179,6 +290,12 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			t.Errorf("the window read a team's members: %s", body.Query)
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
 			repository := repositoryFields.projectObject(map[string]any{"nameWithOwner": nameWithOwner}, nil)
+			if strings.Contains(body.Query, "files(first:") {
+				g.nameQueries, g.nameLanes = append(g.nameQueries, body.Query), append(g.nameLanes, g.lane)
+				if g.nameReply != nil && g.nameReply(w, body.Query) {
+					return
+				}
+			}
 			for i, n := range windowAliasNumbers(body.Variables) {
 				alias := fmt.Sprintf("p%d", i)
 				field := repositoryFields.field(alias)
@@ -187,16 +304,31 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 				}
 				repository[alias] = nil
 				for _, pull := range g.pulls {
-					if pull["number"] == n {
-						repository[alias] = field.children.projectObject(pull, nil)
+					if pull["number"] != n {
+						continue
 					}
+					if files := field.children.field("files"); files.name == "files" {
+						if g.refusesNames(n) {
+							pull = maps.Clone(pull)
+							maps.Copy(pull, map[string]any{"files": nil, "changedFiles": 0, "additions": 0, "deletions": 0})
+							errs = append(errs, map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query.",
+								"path": []any{"repository", alias, "files"}})
+						} else {
+							pull = g.answerFileNames(t, nameWithOwner, pull, files)
+						}
+					}
+					repository[alias] = field.children.projectObject(pull, nil)
 				}
 			}
 			data["repository"] = repository
 		default:
 			t.Errorf("the pass sent a query the fake does not answer: %s", body.Query)
 		}
-		mustEncode(t, w, map[string]any{"data": data})
+		answer := map[string]any{"data": data}
+		if errs != nil {
+			answer["errors"] = errs
+		}
+		answerUnlessGone(t, w, answer)
 	})
 	fake.handle("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, req *http.Request) {
 		g.mu.Lock()
@@ -237,12 +369,8 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		g.fileReads[number]++
-		key := fmt.Sprintf("%s#%d", req.PathValue("owner")+"/"+req.PathValue("repo"), number)
-		g.listed[key]++
-		if g.listOrder != nil {
-			g.listOrder = append(g.listOrder, key)
-		}
+		g.restReads[number]++
+		g.countFileRead(req.PathValue("owner")+"/"+req.PathValue("repo"), number)
 		if g.filesRefused[number] {
 			w.WriteHeader(http.StatusForbidden)
 			mustEncode(t, w, map[string]any{"message": "Resource not accessible by integration"})
@@ -282,7 +410,7 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			if hi < len(all) {
 				githubtest.LinkNextPage(w, req, page+1)
 			}
-			mustEncode(t, w, all[lo:hi])
+			answerUnlessGone(t, w, all[lo:hi])
 			return
 		}
 		mustEncode(t, w, append([]any{}, g.files[number]...))
@@ -297,6 +425,7 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		g.restReads[number]++
 		for _, pull := range g.pulls {
 			if pull["number"] != number {
 				continue
@@ -305,17 +434,9 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			if moved, ok := g.moved[number]; ok {
 				head = moved
 			}
-			changed, ok := g.changed[number]
-			if !ok {
-				changed = max(len(g.paged[number]), len(g.files[number]))
-			}
 			answer := map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": pull["headRefName"]},
-				"base": map[string]any{"ref": pull["baseRefName"]}, "changed_files": changed}
-			for _, count := range []string{"changed_files", "additions", "deletions"} {
-				if value, ok := pull[count]; ok {
-					answer[count] = value
-				}
-			}
+				"base": map[string]any{"ref": pull["baseRefName"]}}
+			maps.Copy(answer, g.changedFiles(pull))
 			mustEncode(t, w, answer)
 			return
 		}
@@ -324,7 +445,7 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 	})
 	options := []githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
 	if !g.withoutRateLedger {
-		options = append(options, githubapp.WithLimits(ratelimit.New(pool)))
+		options = append(options, githubapp.WithLimits(codeOwnersSlots{ratelimit.New(pool), g}))
 	}
 	client := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP}, options...)
 	r := NewWindowReconcile(pool, client, &windowTestCI{}, repos, nil)
@@ -404,8 +525,8 @@ func TestWindowReconcileReadsTheCodeOwners(t *testing.T) {
 		g.pulls[0]["headRefOid"] = "head-7b"
 		g.files[7] = []any{file("README.md", "")}
 		g.mu.Unlock()
-		if reads != 2 || files != "7:1 8:1" {
-			t.Fatalf("after two passes the CODEOWNERS file was read %d times and the files %s; want 2 and once for each head", reads, files)
+		if reads != 2 || files != "7:1 8:2" {
+			t.Fatalf("after two passes the CODEOWNERS file was read %d times and the files %s; want 2, and once for each head, #8's by REST too for its renamed file", reads, files)
 		}
 		if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "head-7b", HeadRef: "branch-7", BaseRef: "main", State: "open"}); err != nil {
 			t.Fatal(err)
@@ -586,7 +707,7 @@ func TestWindowRefreshFileReadWakesTheEvaluator(t *testing.T) {
 	g.filesRefused[7] = false
 	g.mu.Unlock()
 	conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
-	if err := r.readApprovedFiles(t.Context(), windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}, []int{7}, nil, &windowPassCost{}); err != nil {
+	if err := r.readApprovedFiles(t.Context(), windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}, []int{7}, nil, nil, &windowPassCost{}); err != nil {
 		t.Fatalf("the files read failed: %v", err)
 	}
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the refresh's file read", true)
@@ -815,7 +936,7 @@ func checkTruncatedAgedFileRead(t *testing.T, oversized bool) {
 		t.Fatal(err)
 	}
 	g.mu.Lock()
-	wantReads := 1 + PullRequestFilesMost/100
+	wantReads := 2
 	if oversized {
 		g.listing = map[int][]byte{7: []byte(`[{"filename":"` + newPath + `","patch":"` + strings.Repeat("x", githubapp.PollResponseLimit) + `"}]`)}
 		wantReads = 3
@@ -922,7 +1043,7 @@ func TestAgedFileReadCommitsOnlyCurrentListAndCounts(t *testing.T) {
 
 func TestAgedFileReadsUseOnlyTimeLeftAfterCatchUp(t *testing.T) {
 	t.Parallel()
-	for _, pageTime := range []time.Duration{0, 20 * time.Second} {
+	for _, pageTime := range []time.Duration{0, 25 * time.Second} {
 		t.Run(pageTime.String(), func(t *testing.T) {
 			t.Parallel()
 			const agedRepo, catchUpRepo = "acme/widgets", "acme/other"
@@ -1002,6 +1123,7 @@ func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
 		files:           map[int][]any{7: {file("skills/x/SKILL.md", "")}, 11: {file("skills/w/SKILL.md", "")}},
 		listing:         map[int][]byte{8: page("skills/y/SKILL.md", 2<<20), 9: page("big.txt", githubapp.PollResponseLimit)},
 		paged:           map[int][]any{10: eleven},
+		namesRefusedOf:  map[int]bool{10: true},
 		changed:         map[int]int{8: 1, 9: 1},
 		failOnce:        map[int][]byte{11: []byte(strings.Repeat("c", githubapp.PollResponseLimit+1))},
 		fileTimeoutOnce: 8,
@@ -1085,12 +1207,13 @@ func TestAListOfThreeThousandFilesIsWholeOnlyWhereGitHubCountsAsMany(t *testing.
 		listed  []any
 		changed int
 		unread  string
+		pages   int
 	}{
-		{"no count", manyFiles(PullRequestFilesMost), 0, ""},
-		{"a smaller count", manyFiles(PullRequestFilesMost), PullRequestFilesMost - 1, ""},
-		{"a larger count", manyFiles(PullRequestFilesMost), PullRequestFilesMost + 1, "GitHub lists 3000 of its 3001 files, the most it lists"},
-		{"one file listed twice", append(manyFiles(PullRequestFilesMost-1), file("generated/0000.txt", "")), PullRequestFilesMost, ""},
-		{"one file listed twice below the cap", append(manyFiles(PullRequestFilesMost-2), file("generated/0000.txt", "")), PullRequestFilesMost - 1, ""},
+		{"no count", manyFiles(PullRequestFilesMost), 0, "", 1 + 30 + 30},
+		{"a smaller count", manyFiles(PullRequestFilesMost), PullRequestFilesMost - 1, "", 1 + 30 + 30},
+		{"a larger count", manyFiles(PullRequestFilesMost), PullRequestFilesMost + 1, "GitHub lists 3000 of its 3001 files, the most it lists", 1},
+		{"one file listed twice", append(manyFiles(PullRequestFilesMost-1), file("generated/0000.txt", "")), PullRequestFilesMost, "", 30 + 30 + 30},
+		{"one file listed twice below the cap", append(manyFiles(PullRequestFilesMost-2), file("generated/0000.txt", "")), PullRequestFilesMost - 1, "", 30 + 30 + 30},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1123,16 +1246,16 @@ func TestAListOfThreeThousandFilesIsWholeOnlyWhereGitHubCountsAsMany(t *testing.
 				g.paged[7] = manyFiles(PullRequestFilesMost)
 				g.mu.Unlock()
 				codeOwnersPass(t, r)
-				if lists, paths, unread, _ := stored(); lists != 1 || paths != PullRequestFilesMost || unread != "" || pages() != 60 {
-					t.Fatalf("once GitHub counts 3,000, the pass at the same head stored %d lists of #7, %d paths, unread %q, over %d pages in all; want one whole list of 3000 paths, over 60 pages",
-						lists, paths, unread, pages())
+				if lists, paths, unread, _ := stored(); lists != 1 || paths != PullRequestFilesMost || unread != "" || pages() != row.pages {
+					t.Fatalf("once GitHub counts 3,000, the pass at the same head stored %d lists of #7, %d paths, unread %q, over %d pages in all; want one whole list of 3000 paths, over %d pages",
+						lists, paths, unread, pages(), row.pages)
 				}
 				return
 			}
 			codeOwnersPass(t, r)
-			if lists, paths, unread, failures := stored(); lists != 1 || paths != 0 || unread != row.unread || failures != 0 || pages() != 30 {
-				t.Fatalf("over two passes at one head #7's list was stored %d times with %d paths, unread %q, beside %d failures, over %d pages; want once, unread %q, no failure, over 30 pages",
-					lists, paths, unread, failures, pages(), row.unread)
+			if lists, paths, unread, failures := stored(); lists != 1 || paths != 0 || unread != row.unread || failures != 0 || pages() != row.pages {
+				t.Fatalf("over two passes at one head #7's list was stored %d times with %d paths, unread %q, beside %d failures, over %d pages; want once, unread %q, no failure, over %d pages",
+					lists, paths, unread, failures, pages(), row.unread, row.pages)
 			}
 		})
 	}
@@ -1332,7 +1455,7 @@ func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T
 	}
 	done := make(chan error, 1)
 	go func() { done <- r.Pass(ctx) }()
-	refreshErr := refresh.readApprovedFiles(ctx, target, backlog, nil, &windowPassCost{})
+	refreshErr := refresh.readApprovedFiles(ctx, target, backlog, nil, nil, &windowPassCost{})
 	if err := errors.Join(refreshErr, <-done); err != nil {
 		t.Fatal(err)
 	}
@@ -1391,10 +1514,10 @@ func TestAQueuedBootstrapReadSkipsTheListAnotherCallerRepaired(t *testing.T) {
 	if err != nil || len(heads) != 2 {
 		t.Fatalf("the scheduler chose %d lists with error %v, want two", len(heads), err)
 	}
-	if err := r.readApprovedFiles(ctx, target, []int{7}, nil, &windowPassCost{}); err != nil {
+	if err := r.readApprovedFiles(ctx, target, []int{7}, nil, nil, &windowPassCost{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.readHeadsFiles(ctx, target, heads, nil, false, &windowPassCost{}); err != nil {
+	if err := r.readHeadsFiles(ctx, target, heads, nil, nil, false, &windowPassCost{}); err != nil {
 		t.Fatal(err)
 	}
 	g.mu.Lock()
@@ -1682,7 +1805,7 @@ func TestApprovalRefreshReadsAFileListInvalidatedByAForcePush(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := r.readApprovedFiles(t.Context(), target, []int{7}, nil, &windowPassCost{}); err != nil {
+		if err := r.readApprovedFiles(t.Context(), target, []int{7}, nil, nil, &windowPassCost{}); err != nil {
 			t.Fatal(err)
 		}
 	}

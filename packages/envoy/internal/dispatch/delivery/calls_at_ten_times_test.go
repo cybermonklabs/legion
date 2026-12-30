@@ -86,14 +86,23 @@ func (c *gitHubCallCounts) reset() {
 	c.listCalls = 0
 }
 
-// requireFileLists checks the calls for file lists, which no line of the counts holds: the budget
-// table counts them by their cause.
-func (c *gitHubCallCounts) requireFileLists(t *testing.T, lists int) {
+// requireNoRESTFileLists checks the REST calls for file lists, which no line of the counts holds: the
+// budget table counts them by their cause. The queries for the names of changed files are in the lines.
+func (c *gitHubCallCounts) requireNoRESTFileLists(t *testing.T) {
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if want := 2 * lists; c.listCalls != want {
-		t.Errorf("%d calls for file lists, want %d: a page and the pull request for each of %d lists", c.listCalls, want, lists)
+	if c.listCalls != 0 {
+		t.Errorf("%d REST calls for file lists, want none: GraphQL answers each list whole", c.listCalls)
+	}
+}
+
+func requireRenewedLists(t *testing.T, r *WindowReconcile, lists int) {
+	t.Helper()
+	var renewed int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_window_files where additions = 1 and read_at > clock_timestamp() - $1::interval`,
+		windowFileMaxAge).Scan(&renewed); err != nil || renewed != lists {
+		t.Errorf("%d lists are renewed, %v; want %d", renewed, err, lists)
 	}
 }
 
@@ -204,8 +213,12 @@ func newCountedWindow(t *testing.T, open int) countedWindow {
 		pull := windowTestPull(n, "main")
 		pull["mergeable"] = "MERGEABLE"
 		pull["commits"] = approvalCheckAnswer(head)
+		pull["changedFiles"], pull["additions"], pull["deletions"] = 1, 1, 0
+		pull["files"] = map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false},
+			"nodes": []any{map[string]any{"path": "a.go", "changeType": "MODIFIED"}}}
 		if approvedPull(n) {
 			approved = append(approved, n)
+			fake.direct[n] = pull
 			pull["commits"] = approvalCheckAnswer(head, approvalCheckSuite(windowTestApprovalCheck.AppID, head, approvalCheckRun(int64(n), "success")))
 		} else {
 			pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
@@ -239,7 +252,8 @@ func newCountedWindow(t *testing.T, open int) countedWindow {
 			insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
 			select $1, n, 'head-' || n, 'main', '{a.go}', '', clock_timestamp() - ($2::interval + $3::interval) * place / cardinality($4::integer[])
 			from unnest($4::integer[]) with ordinality listed(n, place)
-			on conflict (repo, number) do update set read_at = excluded.read_at`,
+			on conflict (repo, number) do update set read_at = excluded.read_at,
+				changed_files = excluded.changed_files, additions = excluded.additions, deletions = excluded.deletions`,
 		callsRepo, windowFileMaxAge, WindowReconcileInterval, approved); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +287,8 @@ func TestTheWindowsCompleteReadCallsAtTenTimes(t *testing.T) {
 		if list := counted[mergewindow.GitHubListCaller]; list.graphQL < (open+99)/100 {
 			t.Errorf("a pass read %d open pull requests in %d queries", open, list.graphQL)
 		}
-		w.counts.requireFileLists(t, windowAgedFileReads)
+		w.counts.requireNoRESTFileLists(t)
+		requireRenewedLists(t, r, windowAgedFileReads)
 	})
 }
 
@@ -315,7 +330,8 @@ func TestTheWindowsRefreshCallsAtTenTimes(t *testing.T) {
 					t.Fatalf("the refresh left #%d unread: %v", number, err)
 				}
 				w.counts.log(t, "event", open, mergewindow.GitHubCaller)
-				w.counts.requireFileLists(t, event.lists)
+				w.counts.requireNoRESTFileLists(t)
+				requireRenewedLists(t, w.r, event.lists)
 			})
 		})
 	}
