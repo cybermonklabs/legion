@@ -90,6 +90,7 @@ const (
 	waitUnsealedPeer  = "0f000000-0000-4000-8000-000000000002"
 	waitUnknownWriter = "0f000000-0000-4000-8000-000000000003"
 	waitPrivateWriter = "0f000000-0000-4000-8000-000000000004"
+	waitTokenID       = "7a000000-0000-4000-8000-000000000001"
 
 	waitReads     = "reads it"
 	waitRefused   = "is refused it"
@@ -105,7 +106,7 @@ func waitProven(session string) string {
 }
 
 func waitNamed(session string) string {
-	return fmt.Sprintf(`{"kind":"session","id":%q,"owner":%q,"act":{"token_id":"7a000000-0000-4000-8000-000000000001"}}`, session, alice)
+	return fmt.Sprintf(`{"kind":"session","id":%q,"owner":%q,"act":{"token_id":%q}}`, session, alice, waitTokenID)
 }
 
 func waitPerson(login string) string {
@@ -350,6 +351,7 @@ func TestAPersonalTokenUnderAnUnsealedSessionReachesNoOtherSessionOfItsPerson(t 
 	t.Parallel()
 	database := seedAccess(t)
 	settleWaitSessions(t, database)
+	waitExec(t, database, `insert into agent_tokens (id, owner, name, token_hash, prefix) values ($1, $2, 'laptop', '\x01', 'probe')`, waitTokenID, alice)
 	receiver, target := waitReaderOf(waitReader, alice), "session:"+waitReader
 	message := waitMessage(t, database, waitNamed(waitUnsealed), target)
 	requireWaitCause(t, database, "messages", message, "uses")
