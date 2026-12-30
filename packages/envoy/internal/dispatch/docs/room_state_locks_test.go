@@ -129,6 +129,10 @@ func isLockWaitLift(sql string) bool {
 	return line == oneLine(store.SaveStatementTimeout) || line == oneLine(store.LiftDefaultStatementTimeout)
 }
 
+func isTransactionDeadline(sql string) bool {
+	return oneLine(sql) == oneLine(store.LimitTransactionToDeadlineQuery)
+}
+
 func isLockWaitSetting(sql string) bool {
 	return isLockWaitLift(sql) || oneLine(sql) == oneLine(store.RestoreStatementTimeout)
 }
@@ -186,8 +190,9 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 					t.Fatalf("%s: %s ran on pool=%q dedicated=%t (pid=%d), want pooled connection on %q",
 						what, wantLock, s.pool, s.dedicated, s.pid, wantPool)
 				}
-				opened := i - 1
-				for opened >= 0 && isLockWaitLift(seq[opened].sql) {
+				opened, deadline := i-1, false
+				for opened >= 0 && (isLockWaitLift(seq[opened].sql) || isTransactionDeadline(seq[opened].sql)) {
+					deadline = deadline || isTransactionDeadline(seq[opened].sql)
 					opened--
 				}
 				if opened < 0 || !isBeginSQL(seq[opened].sql) {
@@ -195,8 +200,12 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 					if opened >= 0 {
 						prev = strings.TrimSpace(seq[opened].sql)
 					}
-					t.Fatalf("%s: %s on pool=%q pid=%d was preceded by %q, want `begin` before it, with nothing between but the lock wait's statement_timeout settings (store.ExecLockWait)",
+					t.Fatalf("%s: %s on pool=%q pid=%d was preceded by %q, want `begin` before it, with nothing between but the lock wait's statement_timeout settings (store.ExecLockWait) and a compaction's transaction deadline",
 						what, wantLock, s.pool, s.pid, prev)
+				}
+				if wantDeadline := wantPool == "dispatch-compaction"; deadline != wantDeadline {
+					t.Fatalf("%s: %s on pool=%q pid=%d: transaction deadline between `begin` and the lock = %t, want %t (only compaction bounds its transaction, by store.ServerTransactionBound)",
+						what, wantLock, s.pool, s.pid, deadline, wantDeadline)
 				}
 				found = true
 				lockedAt, under, wrote = i, 0, false
@@ -299,7 +308,8 @@ func parkedUpdate(client crdt.ClientID) []byte {
 
 // TestNoRoomWriterHoldsASessionLockOnAPooledConnection:
 // every single-transaction room writer takes a transaction advisory lock as the first statement
-// after `begin` on its pool (try form for a compaction that does not wait) and sends its writes of
+// after `begin` on its pool (try form for a compaction that does not wait; a compaction first sets
+// its transaction's deadline, store.LimitTransactionToDeadlineQuery) and sends its writes of
 // the room after that lock and before that transaction's commit, no room writer holds a session
 // advisory lock on a pooled connection, and PruneAfter runs on a dedicated connection named
 // `dispatch-prune <processID>` behind a capacity-1 semaphore and closes it when done.

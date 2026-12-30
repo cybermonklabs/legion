@@ -216,10 +216,11 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 	}
 }
 
-// A waiting room lock (withRoomTx with wait true: its writers and a failed room's eviction through
-// passRoomLock or writeCompaction) waits for its holder past the role's default
-// statement_timeout, and its transaction's later statements run under the bound it had before. Here a
-// second transaction holds the room's advisory lock until withRoomTx queues behind it. The batch
+// A waiting room lock (withRoomTx with wait true) waits for its holder past the role's default
+// statement_timeout, and its transaction's later statements run under the bound it had before. A
+// room's writers wait under no statement_timeout. A failed room's eviction through passRoomLock or
+// writeCompaction passes store.ServerTransactionBound, so its wait runs under that bound. Here a
+// second transaction holds the room's advisory lock until withRoomTx, with no bound, queues behind it. The batch
 // of the wait then reads the statement_timeout the wait ran under (lockWaitBounds), which must be
 // none, where the role's default is in force around it. Once the lock is let go withRoomTx answers
 // nil, and its callback reads the role's default in its transaction.
