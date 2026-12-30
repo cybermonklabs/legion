@@ -448,6 +448,51 @@ html[data-issue-page-drawn] {
   }
 }
 
+/* The conversation tree draws its controls at the sizes the approved prototype gives them, and a
+   finger presses each over a larger area that moves no line: the bullet and the fold mark over
+   their column 44 px tall, an act button 9 px above and below. A menu, a dialog and the options of
+   an answer form keep 44 px, and an answered question's options keep the same lines, so its answer
+   moves no row. A row's words start 8 px after the bullet, so the phone's touch adjustment does not
+   move a tap at the start of the words onto the bullet. */
+@media (width < 80rem) and (any-pointer: coarse) {
+  [data-conversation-tree]
+    :is(button, a, input, select, textarea, label):not([role="menu"] *):not([role="dialog"] *):not(
+      [data-tree-answering] label
+    ) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+    display: revert-layer;
+    align-items: revert-layer;
+  }
+
+  [data-conversation-tree] :is([data-tree-bullet], [data-fold-mark], [data-tree-act]) {
+    position: relative;
+  }
+
+  [data-conversation-tree] :is([data-tree-bullet], [data-fold-mark])::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    height: 44px;
+    translate: 0 -50%;
+  }
+
+  [data-conversation-tree] [data-tree-act]::after {
+    content: "";
+    position: absolute;
+    inset: -9px -3px;
+  }
+
+  [data-conversation-tree] :is([data-tree-words], [data-tree-fields]) {
+    margin-left: 8px;
+  }
+
+  [data-conversation-tree] li[data-selected] {
+    min-height: 44px;
+  }
+}
+
 @media (width < 1024px) and (any-pointer: coarse) {
   [data-inbox-row-head] a[data-inbox-owner][href] {
     min-width: 0;
@@ -912,6 +957,12 @@ html[data-issue-page-drawn]
   font-weight: inherit;
   text-decoration-color: var(--color-page-bullet);
   text-underline-offset: 3px;
+}
+
+/** A by-line too narrow for the whole name drops the person an agent writes for first, so the
+    agent's name and "unanswered" stay (TreeRow's FIT_STEPS). */
+[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
+  display: none;
 }
 
 [data-node-words] a[data-row-chip] {

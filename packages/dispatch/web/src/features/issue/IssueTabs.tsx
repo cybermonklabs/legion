@@ -10,12 +10,14 @@ export function IssueTabs({
   activeTab,
   artifactCount,
   issueKey,
+  keptSearch = "",
   onBeforeTabChange,
   toolbar,
 }: {
   activeTab: IssueTab;
   artifactCount: number;
   issueKey: string;
+  keptSearch?: string;
   onBeforeTabChange: (current: IssueTab) => void;
   toolbar?: ReactNode;
 }): ReactNode {
@@ -32,7 +34,13 @@ export function IssueTabs({
         compact
         idPrefix="issue"
         onBeforeTabChange={onBeforeTabChange}
-        onSelect={(tab) => navigate(buildIssuePath({ key: issueKey, kind: tab }))}
+        onSelect={(tab) =>
+          navigate(
+            keptSearch === ""
+              ? buildIssuePath({ key: issueKey, kind: tab })
+              : { pathname: buildIssuePath({ key: issueKey, kind: tab }), search: keptSearch }
+          )
+        }
         tabs={issueTabs(artifactCount, threads, waiting)}
         trailing={toolbar}
       />

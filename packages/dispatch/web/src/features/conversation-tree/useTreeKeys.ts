@@ -1,0 +1,238 @@
+import { useEffect, useRef } from "react";
+
+import { ASK_OPTION_KEYS } from "../inbox/option-digits";
+import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
+import { type AssembledTree, isProposalKind, type TreeRow } from "./assemble";
+import { ANSWERING } from "./TreeAnswer";
+import type { NodeActs } from "./useNodeActs";
+
+export const TREE_SCOPE = "tree";
+
+/** Every letter, small and capital: the prototype keeps each letter typed on a row in the tree. */
+const LETTERS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz"].flatMap((letter) => [
+  letter,
+  `Shift+${letter.toUpperCase()}`,
+]);
+
+export interface TreeKeys {
+  readonly acts: Pick<NodeActs, "accept" | "reject" | "undo" | "undoSteps">;
+  readonly editing: boolean;
+  readonly enter: () => void;
+  readonly folded: ReadonlySet<string>;
+  readonly leave: () => void;
+  readonly list: HTMLElement | null;
+  readonly option: (key: string) => boolean;
+  readonly maySettle: boolean;
+  readonly mayWrite: boolean;
+  readonly select: (id: string) => void;
+  readonly selected: string | null;
+  readonly shown: readonly string[];
+  readonly startEdit: (row: TreeRow) => void;
+  readonly toggleFold: (id: string, open?: boolean) => void;
+  readonly tree: AssembledTree;
+}
+
+function inAnswer(): boolean {
+  return document.activeElement?.closest(`[${ANSWERING}]`) != null;
+}
+
+/** Inside an answer form the tree's own keys stand aside for the form's; a fallback, which takes
+    only the keys nobody else uses, stays on, so a letter typed on an option stays in the tree. */
+export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
+  return rowBindings(keys).map((binding) => ({
+    ...binding,
+    when: () => (binding.fallback === true || !inAnswer()) && (binding.when?.() ?? true),
+  }));
+}
+
+function rowBindings(keys: () => TreeKeys): KeyBinding[] {
+  const current = (): TreeRow | undefined => {
+    const { selected, tree } = keys();
+    return selected === null ? undefined : tree.rows.get(selected);
+  };
+  const step = (by: number) => {
+    const { selected, shown, select } = keys();
+    if (shown.length === 0) return;
+    const at = selected === null ? -1 : shown.indexOf(selected);
+    const next = at === -1 ? 0 : Math.min(shown.length - 1, Math.max(0, at + by));
+    const id = shown[next];
+    if (id !== undefined) select(id);
+  };
+  const waiting = (): TreeRow | undefined => {
+    const row = current();
+    return row !== undefined &&
+      keys().maySettle &&
+      isProposalKind(row.kind) &&
+      row.state === "proposed"
+      ? row
+      : undefined;
+  };
+  return [
+    {
+      effect: "moves the reader",
+      id: "tree-next",
+      keys: ["j", "ArrowDown"],
+      label: "Next row",
+      run: () => step(1),
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-previous",
+      keys: ["k", "ArrowUp"],
+      label: "Row above",
+      run: () => step(-1),
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-first",
+      keys: "Home",
+      label: "First row",
+      run: () => step(-Number.MAX_SAFE_INTEGER),
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-last",
+      keys: "End",
+      label: "Last row",
+      run: () => step(Number.MAX_SAFE_INTEGER),
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-fold",
+      keys: "ArrowLeft",
+      label: "Fold, or go to the row above it",
+      run: () => {
+        const row = current();
+        if (row === undefined) return;
+        const { folded, select, toggleFold } = keys();
+        if (row.children.length > 0 && !folded.has(row.id)) toggleFold(row.id, false);
+        else if (row.parent !== null) select(row.parent);
+      },
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-unfold",
+      keys: "ArrowRight",
+      label: "Unfold, or go to the first row under it",
+      run: () => {
+        const row = current();
+        if (row === undefined || row.children.length === 0) return;
+        const { folded, select, toggleFold } = keys();
+        if (folded.has(row.id)) toggleFold(row.id, true);
+        else if (row.children[0] !== undefined) select(row.children[0]);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-accept",
+      keys: "a",
+      label: "Accept the proposal",
+      run: () => {
+        const row = waiting();
+        if (row !== undefined) keys().acts.accept(row);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-edit",
+      keys: "e",
+      label: "Edit the proposal's words",
+      run: () => {
+        const row = current();
+        if (row !== undefined && keys().mayWrite) keys().startEdit(row);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-enter",
+      keys: "Enter",
+      label: "Answer, or write under the row",
+      run: () => {
+        if (!keys().editing) keys().enter();
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-reject",
+      keys: "r",
+      label: "Reject the proposal",
+      run: () => {
+        const row = waiting();
+        if (row !== undefined) keys().acts.reject(row);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-option",
+      keys: ASK_OPTION_KEYS,
+      label: "Pick an option of the question",
+      run: (event) => {
+        keys().option(event.key);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-undo",
+      keys: ["$mod+z", "u"],
+      label: "Undo the last act",
+      run: () => keys().acts.undo(),
+      when: () => keys().acts.undoSteps.length > 0,
+    },
+    {
+      effect: "moves nothing",
+      fallback: true,
+      help: false,
+      id: "tree-letters",
+      keys: LETTERS,
+      label: "A letter the tree does not use stays in the tree",
+      run: () => {},
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-leave-editor",
+      inEditable: true,
+      keys: ["Escape", "$mod+Enter"],
+      label: "Save the words and stop editing",
+      run: () => keys().leave(),
+      when: () => keys().editing,
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-save-proposal",
+      inEditable: true,
+      keys: "Enter",
+      label: "Save a proposal's words and stop editing",
+      run: () => keys().leave(),
+      when: () => keys().editing,
+    },
+  ];
+}
+
+export function useTreeKeys(keys: TreeKeys): void {
+  const latest = useRef(keys);
+  latest.current = keys;
+  const bindings = useRef<KeyBinding[] | null>(null);
+  bindings.current ??= treeBindings(() => latest.current);
+  useKeymap(TREE_SCOPE, bindings.current);
+  const { list } = keys;
+  useEffect(() => {
+    if (list === null) return undefined;
+    let leaveScope: (() => void) | null = null;
+    const enter = () => {
+      leaveScope ??= appKeymap.pushScope(TREE_SCOPE);
+    };
+    const leave = (event: FocusEvent) => {
+      if (event.relatedTarget instanceof Node && list.contains(event.relatedTarget)) return;
+      leaveScope?.();
+      leaveScope = null;
+    };
+    list.addEventListener("focusin", enter);
+    list.addEventListener("focusout", leave);
+    if (list.contains(document.activeElement)) enter();
+    return () => {
+      list.removeEventListener("focusin", enter);
+      list.removeEventListener("focusout", leave);
+      leaveScope?.();
+    };
+  }, [list]);
+}

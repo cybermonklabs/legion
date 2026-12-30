@@ -221,6 +221,30 @@ test("an open ask's narrow header clears a long question, for a person and a tok
     const asked = ownedHeader.locator("[data-ask-card-asked]");
     await expect(asked.locator("button[aria-expanded]")).toBeVisible();
     await expect(asked).toContainText(`${planner.title} (for alice)`);
+    /** What the card shows, not what its markup holds: the card draws the name as a flex line,
+        which drops a text node that holds only a space, so the space before the person the agent
+        writes for has to stand inside that part. */
+    const shown = await asked.evaluate((element) => {
+      const part = element.querySelector<HTMLElement>("[data-agent-attribution]");
+      const before = part?.previousElementSibling ?? null;
+      if (part === null || before === null) return null;
+      const walk = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+      const node = walk.nextNode();
+      const at = (node?.textContent ?? "").indexOf("(");
+      if (node === null || at < 0) return null;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      return {
+        gap: range.getBoundingClientRect().left - before.getBoundingClientRect().right,
+        text: (element as HTMLElement).innerText,
+      };
+    });
+    expect(shown, "the card draws the name and the part after it").not.toBeNull();
+    expect(
+      shown?.gap ?? 0,
+      `the card draws no space before "(for alice)": ${JSON.stringify(shown?.text)}`
+    ).toBeGreaterThan(1);
     await expect(asked.locator('a[aria-label^="Open live conversation"]')).toBeVisible();
     await holdsAt(
       ownedHeader,

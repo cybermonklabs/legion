@@ -12,6 +12,10 @@ export type ConversationNode = Omit<IssueTreeNode, "text_tree" | "answer"> & {
   readonly answer?: NodeAnswer;
 };
 
+export type NodeResolution = NonNullable<ConversationNode["resolution"]>;
+
+export type NodePlace = NonNullable<ConversationNode["on"]>;
+
 export type ConversationPage = Omit<IssueTreeRead, "nodes"> & {
   readonly nodes: readonly ConversationNode[];
 };
@@ -36,6 +40,9 @@ export interface CreateOperation {
   readonly under: string;
   readonly after?: string;
   readonly serves?: readonly string[];
+  /** A check's own attributes: negative_control, how the check could fail, is the one a check run
+   *  before a merge must carry. */
+  readonly fields?: Readonly<Record<string, string>>;
 }
 export interface NodeOperationResult {
   readonly address: string;
