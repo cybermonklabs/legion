@@ -689,10 +689,12 @@ func (p *mpPublisher) publishOn(target mpTarget) (mpMessage, error) {
 		PayloadSummary: "multiprocess message mp-event=" + event,
 		TraceID:        "trace-" + event,
 	}
+	began := time.Now()
 	if err := p.client.Publish(item); err != nil {
 		return mpMessage{}, fmt.Errorf("publish %s on %s for %s: %w", event, target.topic, target.session, err)
 	}
 	m := mpMessage{event: event, session: target.session, published: time.Now()}
+	m.took = m.published.Sub(began)
 	p.sent = append(p.sent, m)
 	mpJournalOf(p.t).publish(m, target.topic)
 	return m, nil

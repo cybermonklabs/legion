@@ -15,6 +15,7 @@ type mpMessage struct {
 	event     string
 	session   string
 	published time.Time
+	took      time.Duration
 }
 
 type mpFrame struct {

@@ -106,6 +106,114 @@ func mpAwaitAfterRenewal(t *testing.T, publisher *mpPublisher, moment time.Durat
 	return after
 }
 
+// The node of the active pod is lost while its sessions are idle. The server keeps that pod's
+// connection and its relays' pull requests, and a request takes a stored message for as long as it
+// lasts. Messages go to one session after the other from the loss until 35 s after it, and to one
+// more session only once the standby is active. Each must reach its session once, in order and
+// within the hard bound of the loss or of its publish, whichever is later, and no publish may take
+// a second. A request that is left takes the first message of an idle session, which then comes
+// back after the 60 s ack wait, behind the second.
+func TestTwoPodsANodeLossTakesNoMessageOfAnIdleSession(t *testing.T) {
+	// Not parallel: every message must reach its session within mpHardBound (15 s) of the loss.
+	uri := mpNATS(t)
+	binary := cmdtest.Build(t, "envoy-listener")
+	a, b := mpStartPair(t, binary, uri)
+	serving := mpStartNATSSessions(t, uri)
+	publisher := mpConnectPublisher(t, uri)
+	var sessions []string
+	for index := range 80 {
+		sessions = append(sessions, fmt.Sprintf("ses_mp_idle_%02d", index))
+		a.registerNATS(t, serving, sessions[index])
+	}
+	const quiet = "ses_mp_idle_quiet"
+	a.registerNATS(t, serving, quiet)
+	consumer, _ := bus.SessionConsumerName(quiet)
+	mpEventually(t, 10*time.Second, "the relay of "+quiet+" to pull", func() bool {
+		info, err := publisher.client.JS().ConsumerInfo(bus.Stream, consumer)
+		return err == nil && info.NumWaiting == 1 && info.NumAckPending == 0
+	})
+
+	var thaw func()
+	lost := publisher.quiesce(t, serving, func() { thaw = a.relay.freeze() })
+	t.Cleanup(thaw)
+	stop := publisher.every(100*time.Millisecond, sessions...)
+	mpWaitActive(t, b, mpHardBound)
+	active := time.Now()
+	publisher.mustPublish(t, quiet)
+	publisher.mustPublish(t, quiet)
+	publisher.awaitPublishedThrough(t, lost.Add(35*time.Second))
+	stop()
+
+	messages := publisher.since(lost)
+	t.Logf("%s was active %s after the loss; %d messages went to %d sessions", b.instance, active.Sub(lost).Round(time.Millisecond), len(messages), len(sessions)+1)
+	testwait.Holds(mpHardBound, 100*time.Millisecond, func() bool { return serving.tookAll(messages) })
+	t.Log(serving.deliveryTable(messages, mpHardBound, lost))
+	serving.awaitAll(t, messages, time.Second)
+	serving.requireWithin(t, messages, mpHardBound, lost)
+	serving.requireOrder(t, messages)
+	serving.requireOnceFor(t, messages, mpQuiet)
+	mpRequirePublishesWithin(t, messages, time.Second)
+}
+
+// deliveryTable is one line of what the session took of messages: how many reached it later than
+// bound after their publish or since, whichever is later, how many never did, how many more than
+// once, how many came behind one published after them, the slowest and the longest publish.
+func (s *mpNATSSession) deliveryTable(messages []mpMessage, bound time.Duration, since time.Time) string {
+	counts := s.counts()
+	late, missing, twice, outOfOrder := 0, 0, 0, 0
+	var slowest, longest time.Duration
+	sent := map[string][]string{}
+	for _, m := range messages {
+		sent[m.session] = append(sent[m.session], m.event)
+		longest = max(longest, m.took)
+		switch at, ok := s.first(m.session, m.event); {
+		case !ok:
+			missing++
+		default:
+			from := m.published
+			if since.After(from) {
+				from = since
+			}
+			took := at.Sub(from)
+			slowest = max(slowest, took)
+			if took > bound {
+				late++
+			}
+		}
+		if counts[m.event] > 1 {
+			twice++
+		}
+	}
+	for sessionID, events := range sent {
+		last := -1
+		for _, event := range s.order(sessionID) {
+			index := slices.Index(events, event)
+			if index < 0 {
+				continue
+			}
+			if index < last {
+				outOfOrder++
+			}
+			last = max(last, index)
+		}
+	}
+	return fmt.Sprintf("delivery table: messages=%d late=%d missing=%d twice=%d out_of_order=%d slowest=%s longest_publish=%s",
+		len(messages), late, missing, twice, outOfOrder, slowest.Round(time.Millisecond), longest.Round(time.Millisecond))
+}
+
+func mpRequirePublishesWithin(t *testing.T, messages []mpMessage, bound time.Duration) {
+	t.Helper()
+	var slow []string
+	for _, m := range messages {
+		if m.took > bound {
+			slow = append(slow, fmt.Sprintf("%s to %s took %s", m.event, m.session, m.took.Round(time.Millisecond)))
+		}
+	}
+	if len(slow) > 0 {
+		t.Fatalf("%d of %d publishes took longer than %s: %v", len(slow), len(messages), bound, slow)
+	}
+}
+
 // A short drop: the active pod's link is cut for 2 s, under the lease's 5 s, at another moment
 // between two renewals in each run. It reconnects and renews in time, so its lease neither lapses
 // nor is released, it stays the machine's active pod and the standby never delivers: every

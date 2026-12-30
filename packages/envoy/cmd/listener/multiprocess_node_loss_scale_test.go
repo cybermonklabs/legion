@@ -1,0 +1,166 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// mpNodeLossSessions names the environment variable that sets how many idle sessions
+// TestTwoPodsANodeLossAtScaleTakesNoMessageOfAnIdleSession registers; unset, the test is skipped.
+const mpNodeLossSessions = "ENVOY_TEST_NODE_LOSS_SESSIONS"
+
+// The node of the active pod of a pair on three NATS servers, whose stores replicate three times,
+// is lost while ENVOY_TEST_NODE_LOSS_SESSIONS sessions are idle, each with its relay's pull request
+// on the server. Messages go to one session after the other every 10 ms from the loss until 35 s
+// after it, and another client stores a message every 20 ms on another subject all through. Each
+// message must reach its session once, in order and within 15 s of the loss or of its publish,
+// whichever is later, and no publish of either client may take a second: a take-over that writes
+// each session's consumer again makes the servers' disks the queue of both.
+func TestTwoPodsANodeLossAtScaleTakesNoMessageOfAnIdleSession(t *testing.T) {
+	count, err := strconv.Atoi(os.Getenv(mpNodeLossSessions))
+	if err != nil || count <= 0 {
+		t.Skipf("%s is not a positive count of sessions", mpNodeLossSessions)
+	}
+	binary := cmdtest.Build(t, "envoy-listener")
+	cluster := testnats.StartCluster(t, 3)
+	urls := cluster.URLs()
+	listenertest.Provision(t, strings.Join(urls, ","), []string{"ENVOY_NATS_REPLICAS=3"})
+	link := startListenerRelay(t, urls[0])
+	a := mpStartUngrantedPod(t, binary, link.relayed, "pod-a")
+	a.relay = link
+	mpWaitActive(t, a, 60*time.Second)
+	b := mpStartUngrantedPod(t, binary, urls[1], "pod-b")
+	mpWaitStandby(t, b, 60*time.Second)
+	serving := mpStartNATSSessions(t, urls[2])
+	publisher := mpConnectPublisher(t, urls[2])
+	other := mpConnectPublisher(t, urls[1])
+
+	sessions := make([]string, count)
+	for index := range sessions {
+		sessions[index] = fmt.Sprintf("ses_mp_scale_%04d", index)
+	}
+	began := time.Now()
+	slots := make(chan struct{}, 16)
+	var refused atomic.Int64
+	var registering sync.WaitGroup
+	for _, sessionID := range sessions {
+		slots <- struct{}{}
+		registering.Go(func() {
+			defer func() { <-slots }()
+			for range 5 {
+				if a.call(http.MethodPost, "/v1/interests/subscribe", mpNATSRegistration(t, serving, sessionID)).status == http.StatusOK {
+					return
+				}
+				time.Sleep(time.Second)
+			}
+			refused.Add(1)
+		})
+	}
+	registering.Wait()
+	registered := time.Since(began)
+	if refused.Load() > 0 {
+		t.Fatalf("%d of %d sessions could not register", refused.Load(), count)
+	}
+	for _, sessionID := range sessions {
+		publisher.mustPublish(t, sessionID)
+	}
+	serving.awaitAll(t, publisher.all(), 60*time.Second)
+	time.Sleep(time.Until(began.Add(30*time.Second + registered + time.Second)))
+
+	var storedMu sync.Mutex
+	var storedMax time.Duration
+	var storedFailed int
+	stopOther, otherDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(otherDone)
+		var each sync.WaitGroup
+		defer each.Wait()
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for n := 0; ; n++ {
+			select {
+			case <-stopOther:
+				return
+			case <-tick.C:
+			}
+			each.Go(func() {
+				at := time.Now()
+				_, err := other.client.JS().Publish(contracts.LegacyAgentSubject(fmt.Sprintf("ses_mp_elsewhere_%d", n%50)), []byte("elsewhere"))
+				took := time.Since(at)
+				storedMu.Lock()
+				defer storedMu.Unlock()
+				storedMax = max(storedMax, took)
+				if err != nil {
+					storedFailed++
+				}
+			})
+		}
+	}()
+	time.Sleep(3 * time.Second)
+
+	lost := time.Now()
+	t.Cleanup(a.relay.freeze())
+	stop := publisher.every(10*time.Millisecond, sessions...)
+	mpWaitActive(t, b, mpHardBound)
+	active := time.Since(lost)
+	publisher.awaitPublishedThrough(t, lost.Add(35*time.Second))
+	stop()
+	messages := publisher.since(lost)
+	testwait.Holds(mpHardBound, 100*time.Millisecond, func() bool { return serving.tookAll(messages) })
+	close(stopOther)
+	<-otherDone
+
+	t.Logf("%d sessions registered in %s; %s was active %s after the loss; %d consumers made again",
+		count, registered.Round(100*time.Millisecond), b.instance, active.Round(time.Millisecond),
+		strings.Count(b.Output.String(), "a relay restart makes the session's consumer again"))
+	t.Log(serving.deliveryTable(messages, mpHardBound, lost))
+	storedMu.Lock()
+	t.Logf("the other client's longest publish took %s; %d of its publishes failed", storedMax.Round(time.Millisecond), storedFailed)
+	if storedMax > time.Second || storedFailed > 0 {
+		t.Errorf("the other client's longest publish took %s and %d failed, want each within 1s", storedMax.Round(time.Millisecond), storedFailed)
+	}
+	storedMu.Unlock()
+	serving.requireWithin(t, messages, mpHardBound, lost)
+	serving.requireOrder(t, messages)
+	serving.requireOnceFor(t, messages, mpQuiet)
+	mpRequirePublishesWithin(t, messages, time.Second)
+}
+
+func mpStartUngrantedPod(t *testing.T, binary, dial, instance string) *mpPod {
+	t.Helper()
+	held := cmdtest.HoldPort(t)
+	cmd := exec.Command(binary)
+	cmd.Env = []string{
+		"PORT=" + strconv.Itoa(held.Port),
+		"ENVOY_LISTEN_HOST=127.0.0.1",
+		"ENVOY_MACHINE_ID=" + mpMachine,
+		"ENVOY_INSTANCE_ID=" + instance,
+		"NATS_URLS=" + dial,
+		"ENVOY_API_TOKEN=" + mpToken,
+		"ENVOY_NATS_REPLICAS=3",
+	}
+	held.Pass(cmd, "ENVOY_LISTEN_FD")
+	pod := &mpPod{Process: cmdtest.Start(t, "the listener "+instance, cmd), instance: instance, port: held.Port}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("%s's output, but for each delivery's lines (last 150 lines):\n%s", instance, mpTail(mpLinesWithout(pod.Output.String()), 150))
+		}
+	})
+	return pod
+}
