@@ -10,12 +10,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"reflect"
 
 	"regexp"
-	"runtime"
 
-	"strconv"
 	"strings"
 
 	"time"
@@ -32,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -407,7 +405,7 @@ type Server struct {
 
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
-// several statements at once queues them in one batch on it (loadArtifactDetails)
+// several statements at once queues them in one batch on it (LoadArtifactDetails)
 // rather than spending a round trip on each.
 type Queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -1636,32 +1634,14 @@ func RenderCode(version ApiVersion, code apicode.Code, callStatus int) (string, 
 	}
 	if !answers || code.StatusFromCall() != (callStatus != 0) {
 		slog.Error("dispatch: a refusal was written with a code its API version does not answer",
-			"code", code.String(), "version", int(version), "call_status", callStatus, "site", refusalSite())
+			"code", code.String(), "version", int(version), "call_status", callStatus, "site", apirefusal.CallerSite())
 		name, status, _ = CodePair(version, apicode.InternalError)
 	}
 	return name, status
 }
 
-var refusalWriters = map[string]bool{}
-
 func init() {
-	for _, writer := range []any{RenderCode, WriteVersionedError, WriteError, writeErrorAt, RefusalPair, (*Server).WriteHandlerError} {
-		refusalWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
-	}
-}
-
-func refusalSite() string {
-	pcs := make([]uintptr, 16)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
-	for {
-		frame, more := frames.Next()
-		if !refusalWriters[frame.Function] {
-			return frame.File + ":" + strconv.Itoa(frame.Line)
-		}
-		if !more {
-			return "unknown"
-		}
-	}
+	apirefusal.Forwards(RenderCode, WriteVersionedError, WriteError, writeErrorAt, RefusalPair, (*Server).WriteHandlerError)
 }
 
 func EncodeJSON(value any) ([]byte, error) {

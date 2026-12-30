@@ -40,7 +40,7 @@ func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	if !ok {
 		return askroutes.Caller{}, ErrNoAdmittedCaller
 	}
-	caller := askroutes.Caller{Actor: actor, Human: human, Credential: actor.Credential, Session: RequestSession(r)}
+	caller := askroutes.Caller{Actor: actor, Human: human, Credential: actor.Credential, SessionParameter: RequestSession(r)}
 	if caller.Credential == nil {
 		caller.Credential = scopelessCredential
 	}
