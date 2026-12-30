@@ -1,0 +1,14 @@
+# nats-session-path-login-change-in-a-quoted-statement-not-seen: a later migration that changes a table of a sign-in in a quoted statement passes without its marker.
+# package: ./internal/cipher/store/
+# must fail: TestAChangeOfATableThatASignInReadsIsOneQuery
+--- a/packages/envoy/internal/cipher/store/signin_tables_test.go
++++ b/packages/envoy/internal/cipher/store/signin_tables_test.go
+@@ -39,7 +39,7 @@
+ 		if _, err := tx.Exec(t.Context(), migration.SQL); err != nil {
+ 			t.Fatalf("%s: %v", migration.Name, err)
+ 		}
+-		rows, err := tx.Query(t.Context(), `select relname::text from pg_locks l join pg_class c on c.oid = l.relation where l.pid = pg_backend_pid() and l.mode = 'AccessExclusiveLock'`)
++		rows, err := tx.Query(t.Context(), `select relname::text from pg_locks l join pg_class c on c.oid = l.relation where l.pid = pg_backend_pid() and l.mode = 'no lock'`)
+ 		if err != nil {
+ 			t.Fatal(err)
+ 		}

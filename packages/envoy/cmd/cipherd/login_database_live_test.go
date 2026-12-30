@@ -85,7 +85,7 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 
 	for table, want := range map[string]int{
 		"nats_hold": 1, "nats_hold_log": 3, "connection_label_key": 1,
-		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_login_schema_migrations": 4, "login_copies": 1,
+		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_login_schema_migrations": 3,
 	} {
 		if got := rowsOf(t, login, table); got != want {
 			t.Errorf("the login's database holds %d rows of %s, want %d", got, table, want)
@@ -191,7 +191,11 @@ func TestTheAuthServiceStartsWhileTheLoginsDatabaseIsAway(t *testing.T) {
 			}
 
 			through.route("")
+			began := time.Now()
 			s.start(t, settings)
+			if took := time.Since(began); took < loginTurn {
+				t.Errorf("a copy without its tables was at the hub after %s, want it to look for another one for %s first", took, loginTurn)
+			}
 			token, told, problem := p.token(t, s.brokers[0])
 			if told != "" || problem != "try_again" {
 				t.Errorf("a token names the path %q and the problem %q while the login's database is away, want none and try_again", told, problem)
@@ -637,38 +641,28 @@ const (
 	namesTheRefusal = "9001_another_branch.up.sql"
 )
 
-// requireNotJoined waits past the copy's second question about the other copies, which follows the first after 2
-// seconds.
-func requireNotJoined(t *testing.T, broker *brokerProcess, why string) {
-	t.Helper()
-	broker.AwaitListening(t)
-	testwait.Pause(3 * time.Second)
-	if len(recordsWith(broker.Log(), loginAnswering, nil)) > 0 {
-		t.Errorf("the copy joined the hub %s", why)
-	}
-	if status := statusOf(t, http.MethodGet, "http://"+broker.Addr+"/healthz"); status != http.StatusServiceUnavailable {
-		t.Errorf("GET /healthz = %d %s, want 503", status, why)
-	}
-}
-
 func TestAStartRefusesALoginDatabaseThatRecordsOtherMigrations(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, before string
-		after        string
-		joins        bool
-	}{
-		{name: "recorded-before-the-start", before: recordsAnother},
-		{name: "recorded-after-no-copy-served", after: recordsAnother, joins: true},
-		{name: "recorded-after-another-copy-served", after: recordsAnother,
-			before: `insert into login_copies (copy, served_at) values ('another', clock_timestamp() + interval '1 hour')`},
+	for name, row := range map[string]struct{ recordedBefore, anotherServes bool }{
+		"recorded-before-the-start":            {recordedBefore: true},
+		"recorded-after-no-copy-served":        {},
+		"recorded-after-another-copy-served":   {anotherServes: true},
+		"recorded-before-with-another-serving": {recordedBefore: true, anotherServes: true},
 	} {
-		t.Run(row.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			loginURL := storetest.URL(t)
+			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			settings := []string{operatorAndDaemon, config.NATSLoginDatabaseVariable + "=" + loginURL}
+			if row.anotherServes {
+				s.start(t, settings)
+				s.awaitServing(t, 1)
+			}
 			conn := connectTo(t, loginURL)
-			if _, err := conn.Exec(t.Context(), row.before); err != nil {
-				t.Fatal(err)
+			if row.recordedBefore {
+				if _, err := conn.Exec(t.Context(), recordsAnother); err != nil {
+					t.Fatal(err)
+				}
 			}
 			held, err := conn.Begin(t.Context())
 			if err != nil {
@@ -678,19 +672,19 @@ func TestAStartRefusesALoginDatabaseThatRecordsOtherMigrations(t *testing.T) {
 			if _, err := held.Exec(t.Context(), `select pg_advisory_xact_lock($1)`, migrationsLock); err != nil {
 				t.Fatal(err)
 			}
-			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-			broker := startBroker(t, brokerOptions{Binary: s.binary, NoWaitForListening: true,
-				Env: append(slices.Clone(s.env), config.NATSLoginDatabaseVariable+"="+loginURL, laterRelease(t, loginChange))})
-			if row.joins {
-				broker.AwaitRecord(t, loginAnswering, nil)
-			} else {
-				requireNotJoined(t, broker, "before its migrations could refuse the database")
-			}
-			if _, err := held.Exec(t.Context(), row.after); err != nil {
-				t.Fatal(err)
-			}
-			if err := held.Commit(t.Context()); err != nil {
-				t.Fatal(err)
+			broker := s.startWaiting(t, append(settings, laterRelease(t, loginChange))...)
+			if !row.recordedBefore {
+				if row.anotherServes {
+					requireStaysOut(t, ninetySeconds, "before its migrations could refuse the database, while another one serves", func() {}, broker)
+				} else {
+					broker.AwaitRecord(t, loginAnswering, nil)
+				}
+				if _, err := held.Exec(t.Context(), recordsAnother); err != nil {
+					t.Fatal(err)
+				}
+				if err := held.Commit(t.Context()); err != nil {
+					t.Fatal(err)
+				}
 			}
 			testwait.Receive(t, "the refused copy to end", broker.Exited)
 			exit, refusals := broker.Cmd.ProcessState.ExitCode(), recordsWith(broker.Log(), "broker: fatal", nil)
@@ -699,6 +693,12 @@ func TestAStartRefusesALoginDatabaseThatRecordsOtherMigrations(t *testing.T) {
 			}
 			if refusal := fmt.Sprint(refusals[0]["error"]); !strings.Contains(refusal, "NATS login") || !strings.Contains(refusal, namesTheRefusal) {
 				t.Errorf("the start was refused with %q, want the login's tables and the other migration's name", refusal)
+			}
+			if row.recordedBefore && len(recordsWith(broker.Log(), loginAnswering, nil)) > 0 {
+				t.Error("the copy joined the hub before the refusal that its database held from the start")
+			}
+			if row.anotherServes {
+				s.requireOperatorAndSecret(t, "example-host")
 			}
 		})
 	}
@@ -722,37 +722,24 @@ func TestARefusalAfterTheLoginsDatabaseWasAwayEndsNoCopyThatServes(t *testing.T)
 	s.requireSecretReleased(t, "example-host")
 }
 
-func TestACopyThatMakesTheTableOfTheCopiesDoesNotTakeItselfForTheOnlyOne(t *testing.T) {
+func TestANewCopyStaysOutWhileACopyOfTheReleaseBeforeServes(t *testing.T) {
 	t.Parallel()
 	loginURL := storetest.DatabaseURL(t)
 	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
 	release, settings := s.binary, []string{offersNative, startsOnNative, operatorAndDaemon, config.NATSLoginDatabaseVariable + "=" + loginURL}
-	s.binary = releaseBefore(t)
+	s.runs(t, releaseBefore(t))
 	s.start(t, settings)
+	s.awaitServing(t, 1)
 	p := s.session(t, "ses_during")
 	p.requireAdmittedOn(t, "native")
 
-	held, err := connectTo(t, loginURL).Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = held.Rollback(context.WithoutCancel(t.Context())) }()
-	if _, err := held.Exec(t.Context(), `select from session_path_changes`); err != nil {
-		t.Fatal(err)
-	}
-	broker := startBroker(t, brokerOptions{Binary: release, NoWaitForListening: true,
-		Env: slices.Concat(s.env, settings, []string{laterRelease(t, loginChange)})})
-	watch := connectTo(t, loginURL)
-	testwait.Eventually(t, "the new copy to make the table of the copies", func() bool {
-		return countRows(t, watch, `select count(*) from nats_login_schema_migrations where version = 4`) == 1
-	})
-	requireNotJoined(t, broker, "while a copy of the release before serves, which never writes into the new table")
-	p.requireAdmittedOn(t, "native")
-	if err := held.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	free := holdTable(t, loginURL, `select from session_path_changes`)
+	s.runs(t, release)
+	broker := s.startWaiting(t, append(settings, laterRelease(t, loginChange))...)
+	requireStaysOut(t, ninetySeconds, "while a copy of the release before serves", func() { p.requireAdmittedOn(t, "native") }, broker)
+	free()
 	broker.AwaitRecord(t, loginAnswering, nil)
-	if !loginChange.made(t, watch) {
+	if !loginChange.made(t, connectTo(t, loginURL)) {
 		t.Error("the new copy joined the hub before it had changed the tables")
 	}
 }
