@@ -76,9 +76,10 @@ func TestHeldWorkIsReleasedOnlyByAPositionOfItsConsumer(t *testing.T) {
 			release(t, a, short, 0)
 			release(t, a, enough, 1)
 		}},
-		{"an acknowledgement of the consumer before the new target's", func(t *testing.T, a *Admission) {
+		{"an acknowledgement of another consumer than the target's", func(t *testing.T, a *Admission) {
 			hold(a, "LEGION-1", intake.BarrierAt(earlier, 5))
 			early := at(a, earlier, 9)
+			release(t, a, at(a, current, 9), 0)
 			retarget(t, a, intake.BarrierAt(current, 7))
 			release(t, a, early, 0)
 			release(t, a, at(a, current, 7), 1)

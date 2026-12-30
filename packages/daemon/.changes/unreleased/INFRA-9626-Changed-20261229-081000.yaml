@@ -15,6 +15,7 @@ body: |-
   - `intake: could not compare the Dispatch consumer with the stream`
   - `intake: the Dispatch consumer position is beyond the stream`
   - `intake: the last stored message for the Dispatch consumer could not be read`
+  - `intake: where the Dispatch consumer's stored messages end is not known`, as an unreleased build named the one before it
 
   A daemon that starts without the stream now stops with `open the consumers of ENVOY_NOTIFICATIONS: …`, not `open ENVOY_NOTIFICATIONS: …`.
 time: 2026-12-29T08:10:00Z
