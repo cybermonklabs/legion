@@ -13,6 +13,12 @@ export interface MarginAsksRead {
   readonly issueRead: boolean;
 }
 
+export interface PinnedAsksStatus {
+  readonly pending: boolean;
+  readonly retry: (() => void) | undefined;
+  readonly retrying: boolean;
+}
+
 interface AsksRead {
   readonly queryKey: readonly unknown[];
   readonly queryFn: () => Promise<AskWithTrees[]>;
@@ -149,13 +155,31 @@ export function useAnsweredAsks(
     [all, artifactID, owner?.kind]
   );
 
+  const scopedFailed = readFailed(client, scopedKey);
+  const pinnedQuery =
+    pinnedRead !== undefined
+      ? every
+      : pinned && issueKey !== undefined && read.everyAskAtOnce
+        ? query
+        : undefined;
+  const pinnedFailed = pinnedRead === undefined ? scopedFailed : readFailed(client, everyKey);
+  const pinnedAsksStatus: PinnedAsksStatus | undefined =
+    pinnedQuery === undefined
+      ? undefined
+      : {
+          pending: pinnedQuery.isPending,
+          retry: pinnedFailed ? () => void pinnedQuery.refetch() : undefined,
+          retrying: pinnedQuery.isFetching,
+        };
+
   return {
     all,
     asks,
-    error: readFailed(client, scopedKey) ? query : readFailed(client, everyKey) ? every : undefined,
+    error: scopedFailed ? query : undefined,
     listed,
     listedAnswered,
     listedReadAt,
     pending: query.isPending,
+    pinnedAsksStatus,
   };
 }

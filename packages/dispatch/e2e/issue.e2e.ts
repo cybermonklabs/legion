@@ -29,7 +29,7 @@ import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
 import { clearIssueCreator } from "./seed";
 import { type Browser, expect, type Locator, test } from "./test";
-import { expectQueriesSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, issueAskReads, watchApiRequests } from "./traffic";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -491,20 +491,6 @@ test("an answered ask remains in the issue conversation", async ({ browser }) =>
 });
 
 type AskListRow = { id: string; state: string };
-
-function issueAskReads(key: string) {
-  const isList = (url: URL) =>
-    url.pathname === `/api/v1/issues/${key}/asks` &&
-    url.searchParams.get("state") === "all" &&
-    !url.searchParams.has("thread");
-  return {
-    document: (id: string | null | undefined) => (url: URL) =>
-      isList(url) &&
-      url.searchParams.get("document") === id &&
-      url.searchParams.get("include_issue_open") === "1",
-    whole: (url: URL) => isList(url) && !url.searchParams.has("document"),
-  };
-}
 
 // SLOW(>=2s): Visit cached Notes after answering on Spec, then retry a refused Notes read.
 test("Back keeps a pending question visible while the previous document's ask read fails", async ({

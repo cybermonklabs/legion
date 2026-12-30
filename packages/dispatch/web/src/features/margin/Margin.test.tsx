@@ -1282,6 +1282,77 @@ test("Pinned keeps an externally answered ask out of the count when an overlappi
   }
 });
 
+test("returning to Pinned before its old read lands keeps the answer made in Comments", async () => {
+  const user = userEvent.setup();
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const answered: Ask = {
+    ...unanchoredAsk,
+    answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
+    state: "answered",
+  };
+  const scopedKey = issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey;
+  const pinnedKey = issueAsksQuery(issue.key).queryKey;
+  const freshRows = [askRow(anchoredAsk)];
+  const staleRows = [askRow(unanchoredAsk), ...freshRows];
+  const stale = Promise.withResolvers<IssueAskRow[]>();
+  client.setQueryData(["issue", issue.key], issue);
+  client.setQueryData(scopedKey, staleRows);
+  client.setQueryData(["user-state"], {});
+  client.setQueryData(issueMarginCommentsKey(issue.key, specArtifact.id), []);
+  const getAsk = answerAskThreads(unanchoredAsk, anchoredAsk);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const answer = answerAskAnswers().mockResolvedValue(answered);
+  const lists = spyOn(api, "listIssueAsks")
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(freshRows);
+  const restoreViewport = stubViewport(COMPACT_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: "Open review panel (2 open asks)" })
+    );
+    const pinned = screen.getByRole("tab", { name: "Pinned" });
+    const comments = screen.getByRole("tab", { name: "Comments" });
+    const fullCall = [issue.key, "all"];
+    await user.click(pinned);
+    await waitFor(() => expect(lists.mock.calls).toEqual([fullCall]));
+    await user.click(comments);
+    const card = await marginAskCard(unanchoredAsk.id, "needs-you");
+    await user.click(within(card).getByRole("radio", { name: "Ship" }));
+    await user.click(within(card).getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(client.getQueryData(scopedKey)).toEqual(freshRows));
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(client.getQueryState(pinnedKey)?.fetchStatus).toBe("fetching");
+    await user.click(pinned);
+    await act(async () => stale.resolve(staleRows));
+    await waitFor(() => expect(client.getQueryData(pinnedKey)).toEqual(staleRows));
+    await act(nextFrame);
+    expect(pinned).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Close review panel (1 open ask)" })).toBeVisible();
+    expect(lists.mock.calls).toEqual([fullCall, [issue.key, "all", specArtifact.id, true]]);
+
+    await user.click(comments);
+    expect(await marginAskCard(anchoredAsk.id, "needs-you")).toBeVisible();
+    expect(screen.queryByTestId(`ask-${unanchoredAsk.id}`)).not.toBeInTheDocument();
+  } finally {
+    stale.resolve(staleRows);
+    view.unmount();
+    client.clear();
+    for (const spy of [getAsk, getIssue, answer, lists]) spy.mockRestore();
+    restoreViewport();
+  }
+});
+
 test("a reply typed into an answered ask's thread survives leaving the Comments tab and back", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -2039,7 +2110,9 @@ test("a newer compose while the open compose's send is out brings that compose b
   }));
   const sent = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockImplementation(() => sent.promise);
-  const view = renderMarginWithBridge(fake.bridge);
+  const queryClient = marginQueryClient();
+  queryClient.setQueryData(issueAsksQuery(issue.key).queryKey, []);
+  const view = renderMarginWithBridge(fake.bridge, undefined, queryClient);
 
   try {
     await user.click(screen.getByRole("button", { name: "Compose first" }));
@@ -4002,9 +4075,11 @@ test("Answer and Comments stay scoped through the answer's refresh, and Pinned r
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const write = Promise.withResolvers<Ask>();
   const refresh = Promise.withResolvers<IssueAskRow[]>();
+  const refusedPinned = Promise.withResolvers<IssueAskRow[]>();
   const pinnedRows = [askRow(answered), ...openRows];
   const listIssueAsks = spyOn(api, "listIssueAsks")
     .mockReturnValueOnce(refresh.promise)
+    .mockReturnValueOnce(refusedPinned.promise)
     .mockResolvedValueOnce(pinnedRows);
   const answerAsk = answerAskAnswers().mockReturnValue(write.promise);
   const view = render(
@@ -4047,10 +4122,20 @@ test("Answer and Comments stay scoped through the answer's refresh, and Pinned r
     const pinned = margin.getByRole("tab", { name: "Pinned" });
     await user.click(pinned);
     expect(pinned).toHaveAttribute("aria-selected", "true");
+    const wholeCall = [issue.key, "all"];
+    await waitFor(() => expect(listIssueAsks.mock.calls).toEqual([scopedCall, wholeCall]));
+    const emptyWhileLoading = margin.queryByText("No pinned items.");
+    await act(async () => refusedPinned.reject(new Error("offline")));
+    const problem = await margin.findByText("Could not load this issue's asks.");
+    expect(problem).toBeVisible();
+    expect(emptyWhileLoading).toBeNull();
+    expect(margin.queryByText("No pinned items.")).not.toBeInTheDocument();
+    await user.click(within(margin.getByRole("alert")).getByRole("button", { name: "Retry" }));
     expect(await margin.findByText(answered.question)).toBeVisible();
     expect(margin.getByRole("button", { name: "Unpin" })).toBeVisible();
     expect(margin.queryByRole("heading", { name: "Needs you" })).not.toBeInTheDocument();
-    expect(listIssueAsks.mock.calls).toEqual([scopedCall, [issue.key, "all"]]);
+    expect(margin.queryByText("Could not load this issue's asks.")).not.toBeInTheDocument();
+    expect(listIssueAsks.mock.calls).toEqual([scopedCall, wholeCall, wholeCall]);
     expect(queryClient.getQueryData<IssueAskRow[]>(pinnedKey)).toEqual(pinnedRows);
   } finally {
     write.resolve(answered);

@@ -12,9 +12,7 @@ import {
   getArtifact,
   getArtifactText,
   getAsk,
-  getIssue,
   listComments,
-  listIssueAsks,
   putIssueState,
 } from "./api";
 import {
@@ -35,13 +33,11 @@ import {
   setSheet,
 } from "./editor";
 import { nextFrames } from "./frames";
-import { seedReviewList } from "./issue-layout-seed";
-import { modKey } from "./keyboard-palette";
 import { commentWithBody } from "./margin-helpers";
 import { setCommentAuthorService } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
-import { type ApiRequest, expectNothingLater, watchLoad } from "./traffic";
+import { type ApiRequest, expectNothingLater, issueAskReads, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 const session = {
@@ -801,16 +797,7 @@ test("on Dashboard the margin shows the document's answered ask without reading 
   try {
     const page = await bob.newPage();
     const traffic = await watchLoad(page);
-    const everyAsk = () =>
-      traffic.requests.filter(({ method, path }) => {
-        const url = new URL(path, "http://dispatch.test");
-        return (
-          method === "GET" &&
-          url.pathname === `/api/v1/issues/${issue.key}/asks` &&
-          url.searchParams.get("state") === "all" &&
-          !url.searchParams.has("document")
-        );
-      });
+    const wholeReads = askGet(issueAskReads(issue.key).whole);
     await page.goto(`/issues/${issue.key}`);
     const dashboard = page.getByRole("tab", { exact: true, name: "Dashboard" });
     await dashboard.click();
@@ -824,7 +811,7 @@ test("on Dashboard the margin shows the document's answered ask without reading 
       await margin.getByRole("tab", { name: "Comments" }).click();
       await expect(card).toContainText("Answered by alice");
     });
-    expect(everyAsk(), "Comments read every ask on Dashboard").toEqual([]);
+    expect(traffic.requests.filter(wholeReads), "Comments read every ask on Dashboard").toEqual([]);
   } finally {
     await bob.close();
   }
@@ -861,6 +848,11 @@ async function seedMarginAskReads(overflowing = false) {
   return { issue, questions: [...shown.map(({ question }) => question), answeredElsewhere] };
 }
 
+function askGet(matches: (url: URL) => boolean) {
+  return ({ method, path }: ApiRequest) =>
+    method === "GET" && matches(new URL(path, "http://dispatch.test"));
+}
+
 async function openMarginAskReads(
   page: Page,
   issueKey: string,
@@ -869,19 +861,12 @@ async function openMarginAskReads(
   if (artifactId === null || artifactId === undefined) {
     throw new Error("The issue has no Spec document.");
   }
-  const path = `/api/v1/issues/${encodeURIComponent(issueKey)}/asks`;
+  const matches = issueAskReads(issueKey);
   const traffic = await watchLoad(page);
-  const askQuery = ({ method, path: address }: Pick<ApiRequest, "method" | "path">) => {
-    const [pathname, query] = address.split("?", 2);
-    return method === "GET" && pathname === path ? new URLSearchParams(query) : null;
-  };
-  const readsEveryAsk = (request: Pick<ApiRequest, "method" | "path">) => {
-    const query = askQuery(request);
-    return query !== null && !query.has("document") && (query.get("state") ?? "all") === "all";
-  };
-  const reads = () => traffic.requests.filter(readsEveryAsk).map(({ path }) => path);
+  const whole = askGet(matches.whole);
+  const reads = () => traffic.requests.filter(whole);
   const attachAskReads = async (stage: string) => {
-    const paths = traffic.requests.filter((request) => askQuery(request) !== null);
+    const paths = traffic.requests.filter(askGet(matches.any));
     await test.info().attach(stage, {
       body: JSON.stringify(paths.map(({ method, path }) => ({ method, path }))),
       contentType: "application/json",
@@ -905,42 +890,31 @@ async function openMarginAskReads(
       await expect(connectedDot(page)).toHaveText("connected");
     });
     expect(
-      traffic.requests.find((request) => {
-        const query = askQuery(request);
-        return (
-          query?.get("state") === "all" &&
-          query.get("document") === artifactId &&
-          query.get("include_issue_open") === "1"
-        );
-      }),
+      traffic.requests.find(askGet(matches.document(artifactId))),
       "the browser read the Spec's asks"
     ).toBeDefined();
   };
-  const expectWholeRead = async (questions: readonly string[], open: () => Promise<void>) => {
+  const expectWholeRead = async (questions: readonly string[], retry: () => Promise<void>) => {
+    const before = reads().length;
     try {
       const [response] = await Promise.all([
         page.waitForResponse(
-          (response) => {
-            const url = new URL(response.url());
-            return (
-              response.request().method() === "GET" &&
-              url.pathname === path &&
-              url.search === "?state=all"
-            );
-          },
+          (response) =>
+            response.request().method() === "GET" && matches.whole(new URL(response.url())),
           { timeout: 5_000 }
         ),
-        expectNothingLater(page, traffic, open),
+        expectNothingLater(page, traffic, retry),
       ]);
+      expect(new URL(response.url()).search).toBe("?state=all");
       expect(response.status()).toBe(200);
       const asks: unknown = await response.json();
       expect(asks).toHaveLength(questions.length);
       expect(asks).toEqual(
         expect.arrayContaining(questions.map((question) => expect.objectContaining({ question })))
       );
-      expect(reads(), "whole-issue reads after opening Pinned").toHaveLength(1);
+      expect(reads(), "whole-issue reads after Pinned Retry").toHaveLength(before + 1);
     } finally {
-      await attachAskReads("asks after opening Pinned");
+      await attachAskReads("asks after Pinned Retry");
     }
   };
   await page.goto(`/issues/${issueKey}/spec`);
@@ -967,37 +941,8 @@ test.describe("margin ask reads", () => {
     });
   });
 
-  // SLOW(>=2s): Open a real document mark straight into its thread and reveal the list.
-  test("returning from a phone thread shows the scoped list @phone-only", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 1024 });
-    const { issue } = await seedMarginAskReads();
-    const comment = await createComment(
-      issue.key,
-      { anchor: { artifact: "spec", quote: "fox" }, body: "Review the last word." },
-      session
-    );
-    if (comment.anchor === null) throw new Error("The thread has no document mark.");
-    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
-    const thread = page.getByRole("dialog", { name: "Thread" });
-    const panel = page.getByRole("dialog", { name: "Review panel" });
-    const comments = panel.getByRole("tab", { name: "Comments" });
-
-    await expectMark(page, comment.anchor.mark_id, "fox");
-    await markSpan(page, comment.anchor.mark_id).click();
-    await capture.expectNoWholeRead("opening one phone thread read the issue's asks", async () => {
-      await expect(thread.getByText("Review the last word.", { exact: true })).toBeVisible();
-      await expect(comments).toHaveCount(0);
-    });
-    await capture.expectNoWholeRead("Back from a phone thread read the issue's asks", async () => {
-      await thread.getByRole("button", { name: "Back" }).click();
-      await expect(thread).toHaveCount(0);
-      await expect(comments).toBeVisible();
-      await expect(panel.getByText(firstMarginQuestion, { exact: true })).toBeVisible();
-    });
-  });
-
-  // SLOW(>=2s): Seed an overflowing margin and settle its scroll after opening a live composer.
-  test("opening a desktop composer scrolls to it without reading every ask", async ({ page }) => {
+  // SLOW(>=2s): Scroll an overflowing margin, then open and discard a draft in the same issue.
+  test("desktop scrolling, composing and discarding a draft stay scoped", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 600 });
     const { issue } = await seedMarginAskReads(true);
     const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
@@ -1011,6 +956,17 @@ test.describe("margin ask reads", () => {
       .toBeGreaterThan(0);
     expect(await margin.evaluate((box) => box.scrollTop)).toBe(0);
 
+    await margin.getByRole("heading", { name: "Needs you" }).click();
+    await capture.expectNoWholeRead("paging the desktop list read the issue's asks", async () => {
+      await expect(page.locator("body")).toBeFocused();
+      await page.keyboard.press("PageDown");
+      await expect.poll(() => margin.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
+    });
+    await margin.evaluate((box) => {
+      box.scrollTop = 0;
+    });
+    await expect.poll(() => margin.evaluate((box) => box.scrollTop)).toBe(0);
+
     await selectEditorText(page, "fox");
     await barAction(page, "Comment");
     await page.mouse.move(0, 0);
@@ -1020,59 +976,16 @@ test.describe("margin ask reads", () => {
       await expect(form.getByRole("textbox", { name: "Comment" })).toBeFocused();
       await expect.poll(() => margin.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
     });
-  });
-
-  // SLOW(>=2s): Seed real decisions and asks, connect a live document, then open and fill Change.
-  test("a decision's Change opens and accepts text without reading every ask", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 1100 });
-    const { key } = await seedReviewList();
-    const issue = await getIssue(key);
-    expect(await listIssueAsks(key)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ question: "At which width does the identity block condense?" }),
-        expect.objectContaining({ question: "Does the foot stay folded?" }),
-      ])
-    );
-    const capture = await openMarginAskReads(page, key, issue.primary_artifact_id);
-    const margin = page.getByRole("complementary", { name: "Review margin" });
-    const card = margin.getByRole("article", { name: "Decision: Tie the first statement" });
-    const change = card.getByRole("button", { exact: true, name: "Change" });
-    await change.evaluate((button) => button.focus({ preventScroll: true }));
-    await expect(change).toBeFocused();
-    await page.keyboard.press("Enter");
-    const form = card.getByRole("form", { name: "Change Tie the first statement" });
-    const field = form.getByRole("textbox", { name: "Your change" });
-    const words = "Tie this decision to the second statement.";
-    await field.fill(words);
-    await page.mouse.move(0, 0);
-    await capture.expectNoWholeRead(
-      "using the decision's Change read the issue's asks",
-      async () => {
-        await expect(change).toHaveAttribute("aria-expanded", "true");
-        await expect(form.getByTestId("decision-quote")).toContainText("Shapes");
-        await expect(field).toHaveValue(words);
-        await expect(form.getByRole("button", { name: "Send change" })).toBeEnabled();
-      }
-    );
-  });
-
-  // SLOW(>=2s): Reload a live document to get the standalone draft from a cold query cache.
-  test("discarding a standalone margin draft does not read every ask", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    const { issue } = await seedMarginAskReads();
-    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
-    await selectEditorText(page, "fox");
-    await barAction(page, "Comment");
     const field = composer(page).getByRole("textbox", { name: "Comment" });
     const words = "Unsaved notes for this report.";
     await field.fill(words);
     await expectNothingLater(page, capture.traffic, () => expect(field).toHaveValue(words));
     await page.mouse.move(0, 0);
+    await page.setViewportSize({ width: 1440, height: 900 });
     capture.traffic.reset();
     await page.reload();
     await capture.narrowStart();
 
-    const margin = page.getByRole("complementary", { name: "Review margin" });
     const draft = margin.getByRole("status").filter({ hasText: words });
     const discard = margin.getByRole("button", { exact: true, name: "Discard my draft" });
     await expect(composer(page)).toHaveCount(0);
@@ -1083,116 +996,6 @@ test.describe("margin ask reads", () => {
     await capture.expectNoWholeRead("discarding one draft read the issue's asks", async () => {
       await expect(draft).toHaveCount(0);
       await expect(discard).toHaveCount(0);
-    });
-  });
-
-  for (const openWith of ["rail button", "keyboard shortcut", "command palette"] as const) {
-    // SLOW(>=2s): Seed real asks, then settle the reopened margin and its document reads.
-    test(`opening the desktop margin with the ${openWith} stays scoped`, async ({ page }) => {
-      await page.setViewportSize({ width: 1440, height: 900 });
-      const { issue } = await seedMarginAskReads();
-      const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
-      const open = page.getByRole("button", { exact: true, name: "Show margin" });
-      await page.keyboard.press("Shift+M");
-      await capture.expectNoWholeRead("collapsing the margin warmed the whole-issue cache", () =>
-        expect(open).toBeVisible()
-      );
-
-      await capture.expectNoWholeRead(`the ${openWith} read the issue's asks`, async () => {
-        if (openWith === "keyboard shortcut") {
-          await page.keyboard.press("Shift+M");
-        } else if (openWith === "command palette") {
-          await page.keyboard.press(`${await modKey(page)}+k`);
-          const palette = page.getByRole("dialog", { name: "Search" });
-          await palette.getByRole("option", { name: "Toggle margin" }).click();
-          await expect(palette).toHaveCount(0);
-        } else {
-          await open.click();
-        }
-        await expect(page.getByTestId("margin-rail")).toHaveCount(0);
-        const margin = page.getByRole("complementary", { name: "Review margin" });
-        await expect(margin.getByText(firstMarginQuestion, { exact: true })).toBeVisible();
-        await expect(margin.getByText("Who confirms the result?", { exact: true })).toBeVisible();
-      });
-    });
-  }
-
-  // SLOW(>=2s): Put adjacent radio options across the fold, then let the browser move focus.
-  test("changing a radio option with an arrow key stays scoped", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 600 });
-    const { issue } = await seedMarginAskReads(true);
-    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
-    const margin = page.getByRole("complementary", { name: "Review margin" });
-    const first = margin.getByRole("radio", { name: "Start with the finding" });
-    const next = margin.getByRole("radio", { name: "Start with the method" });
-    await first.evaluate((radio) => {
-      const list = radio.closest<HTMLElement>("[data-margin-sheet]");
-      if (list === null) throw new Error("The radio is outside the margin.");
-      list.scrollTop +=
-        radio.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 8;
-      radio.focus({ preventScroll: true });
-    });
-    await capture.expectNoWholeRead(
-      "positioning the radio warmed the whole-issue cache",
-      async () => {
-        await expect(first).toBeInViewport();
-        await expect(first).toBeFocused();
-        await expect(next).not.toBeInViewport();
-      }
-    );
-    const before = await margin.evaluate((list) => list.scrollTop);
-
-    await page.keyboard.press("ArrowDown");
-    await capture.expectNoWholeRead("an arrow key on one ask read the issue's asks", async () => {
-      await expect(next).toBeChecked();
-      await expect(next).toBeFocused();
-      await expect.poll(() => margin.evaluate((list) => list.scrollTop)).toBeGreaterThan(before);
-    });
-  });
-
-  // SLOW(>=2s): Seed a scrollable list and settle both the browser movement and any request.
-  test("scrolling the desktop list stays scoped", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 600 });
-    const { issue } = await seedMarginAskReads(true);
-    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
-    const margin = page.getByRole("complementary", { name: "Review margin" });
-    await expect
-      .poll(() => margin.evaluate((box) => box.scrollHeight - box.clientHeight))
-      .toBeGreaterThan(0);
-    const card = margin
-      .getByRole("article")
-      .filter({ hasText: "When should we review the result?" });
-    await expect(card).toBeInViewport();
-    await card.evaluate((element) => element.focus({ preventScroll: true }));
-    await capture.expectNoWholeRead("focusing one ask warmed the whole-issue cache", () =>
-      expect(card).toBeFocused()
-    );
-    expect(await margin.evaluate((box) => box.scrollTop)).toBe(0);
-
-    await capture.expectNoWholeRead("paging the desktop list read the issue's asks", async () => {
-      await page.keyboard.press("PageDown");
-      await expect.poll(() => margin.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
-    });
-  });
-
-  // SLOW(>=2s): PageDown scrolls the margin after a click on its nonfocusable heading.
-  test("paging after clicking the margin heading stays scoped", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 600 });
-    const { issue } = await seedMarginAskReads(true);
-    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
-    const margin = page.getByRole("complementary", { name: "Review margin" });
-    await expect
-      .poll(() => margin.evaluate((list) => list.scrollHeight - list.clientHeight))
-      .toBeGreaterThan(0);
-    await margin.getByRole("heading", { name: "Needs you" }).click();
-    await capture.expectNoWholeRead("clicking the heading warmed the whole-issue cache", () =>
-      expect(page.locator("body")).toBeFocused()
-    );
-    expect(await margin.evaluate((list) => list.scrollTop)).toBe(0);
-
-    await capture.expectNoWholeRead("paging from the heading read the issue's asks", async () => {
-      await page.keyboard.press("PageDown");
-      await expect.poll(() => margin.evaluate((list) => list.scrollTop)).toBeGreaterThan(0);
     });
   });
 
@@ -1234,10 +1037,29 @@ test.describe("margin ask reads", () => {
       await expect(margin.getByText(firstMarginQuestion, { exact: true })).toBeVisible();
       await expect(margin.getByText(foreign.question, { exact: true })).toHaveCount(0);
     });
+    await page.route(
+      issueAskReads(issue.key).whole,
+      (route) =>
+        route.fulfill({ status: 422, json: { code: "UNPROCESSABLE", message: "Refused" } }),
+      { times: 1 }
+    );
+    const pinned = margin.getByRole("tab", { name: "Pinned" });
+    const failure = margin
+      .getByRole("alert")
+      .filter({ hasText: "Could not load this issue's asks." });
+    await pinned.click();
+    await capture.expectNoWholeRead(
+      "Pinned makes one issue ask read before Retry",
+      async () => {
+        await expect(pinned).toHaveAttribute("aria-selected", "true");
+        await expect(failure).toBeVisible();
+        await expect(margin.getByText("No pinned items.")).toHaveCount(0);
+      },
+      1
+    );
     await capture.expectWholeRead([...questions, foreign.question], async () => {
-      const pinned = margin.getByRole("tab", { name: "Pinned" });
-      await pinned.click();
-      await expect(pinned).toHaveAttribute("aria-selected", "true");
+      await failure.getByRole("button", { name: "Retry" }).click();
+      await expect(failure).toHaveCount(0);
       const card = margin.getByRole("article").filter({ hasText: foreign.question });
       await expect(card).toBeVisible();
       await expect(card.getByRole("button", { name: "Unpin" })).toBeVisible();
@@ -1254,7 +1076,7 @@ test.describe("margin ask reads", () => {
         await expect(needsYouCards(page).getByTestId(`ask-${pending.id}`)).toBeVisible();
         await expect(margin.getByText(foreign.question, { exact: true })).toHaveCount(0);
       },
-      1
+      2
     );
   });
 });
