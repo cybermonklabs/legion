@@ -55,7 +55,7 @@ func (v *sessionView) Request(_ string, item contracts.Envelope, _ envoybustest.
 	return v.PublishAsync(item)
 }
 
-func (v *sessionView) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ bus.Keep) <-chan error {
+func (v *sessionView) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ envoybustest.Keep) <-chan error {
 	return v.PublishAsync(item)
 }
 

@@ -971,7 +971,7 @@ func (acceptingPublisher) Request(string, contracts.Envelope, envoybustest.Reque
 	return accepted
 }
 
-func (acceptingPublisher) PublishStoredAsync(string, contracts.Envelope, string, bus.Keep) <-chan error {
+func (acceptingPublisher) PublishStoredAsync(string, contracts.Envelope, string, envoybustest.Keep) <-chan error {
 	accepted := make(chan error, 1)
 	accepted <- nil
 	return accepted
