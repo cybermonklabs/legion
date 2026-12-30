@@ -129,7 +129,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return err
 		}
 		if rev == 0 {
-			_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) {
+			_, err := readAcrossRewatches(ctx, s, func(kv bus.KeyValue) (nats.KeyValueEntry, error) {
 				return kv.GetListedFromLeader(ctx, pendingJobsKey(identity.Owner, identity.Repo, identity.SHA))
 			})
 			if errors.Is(err, bus.ErrUnreadableSubject) {
@@ -139,7 +139,8 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		if s.casHook != nil {
 			s.casHook(key)
 		}
-		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
+		rewatched, kv := s.nextRewatch(), s.kv()
+		_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}

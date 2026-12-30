@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -518,9 +519,14 @@ type rewatchRig struct {
 
 func newRewatchRig(t *testing.T) *rewatchRig {
 	t.Helper()
+	return newRewatchRigOver(t, testnats.URL(t))
+}
+
+func newRewatchRigOver(t *testing.T, url string) *rewatchRig {
+	t.Helper()
 	direct, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	proxy := testnats.StartProxy(t, testnats.URL(t))
+	proxy := testnats.StartProxy(t, url)
 	conn := bustest.Connect(t, proxy.URL())
 	t.Cleanup(conn.Close)
 	r := &rewatchRig{
@@ -550,21 +556,39 @@ func (r *rewatchRig) withholdRead(key string) *testnats.Withheld {
 
 func (r *rewatchRig) noteUntilHeld(open *testnats.Withheld) <-chan error {
 	r.t.Helper()
-	ctx, noted := testwait.Context(r.t), make(chan error, 1)
-	go func() {
+	return r.untilHeld(open, func(ctx context.Context) error {
 		_, err := r.store.NoteJobAttempt(ctx, r.job)
-		noted <- err
-	}()
-	testwait.Receive(r.t, "the note's call to the CI store to be held", open.Held())
-	return noted
+		return err
+	})
+}
+
+func (r *rewatchRig) recordUntilHeld(open *testnats.Withheld, h head) <-chan error {
+	r.t.Helper()
+	return r.untilHeld(open, func(ctx context.Context) error {
+		_, err := r.store.Record(ctx, pendingRun(h, "b", r.job.JobID))
+		return err
+	})
+}
+
+func (r *rewatchRig) untilHeld(open *testnats.Withheld, call func(ctx context.Context) error) <-chan error {
+	r.t.Helper()
+	ctx, answered := testwait.Context(r.t), make(chan error, 1)
+	go func() { answered <- call(ctx) }()
+	testwait.Receive(r.t, "the call to the CI store to be held", open.Held())
+	return answered
+}
+
+func (r *rewatchRig) moveStore(open *testnats.Withheld, conn *nats.Conn) {
+	r.t.Helper()
+	open.Drop()
+	if err := r.store.Rewatch(testwait.Context(r.t), conn); err != nil {
+		r.t.Fatalf("rewatch the store: %v", err)
+	}
 }
 
 func (r *rewatchRig) rewatch(open *testnats.Withheld, noted <-chan error) {
 	r.t.Helper()
-	open.Drop()
-	if err := r.store.Rewatch(testwait.Context(r.t), r.conn); err != nil {
-		r.t.Fatalf("rewatch the store: %v", err)
-	}
+	r.moveStore(open, r.conn)
 	if err := testwait.Receive(r.t, "the note to return", noted); err != nil {
 		r.t.Fatalf("the note whose call to the CI store a rewatch ended = %v, want no error", err)
 	}
@@ -639,6 +663,55 @@ func TestAJobAttemptWhoseWriteLandedBeforeARewatchIsWrittenOnce(t *testing.T) {
 	r.requirePending()
 	if last := r.lastSequence(); last != landed {
 		t.Errorf("the CI store's stream ends at sequence %d, want %d, the note's one write", last, landed)
+	}
+}
+
+func TestAnUnreadPendingEntryRefusesACreateAcrossARewatch(t *testing.T) {
+	t.Parallel()
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	r := newRewatchRigOver(t, unread.URL())
+	if err := r.writer.notePending(testwait.Context(t), r.job); err != nil {
+		t.Fatalf("note the job's attempt: %v", err)
+	}
+	pending := pendingJobsKey(r.job.Owner, r.job.Repo, r.job.SHA)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, pending), -1)
+	h := head{r.job.Owner, r.job.Repo, "133", r.job.SHA}
+	check := r.withholdRead(pending)
+	wrote := r.recordUntilHeld(check, h)
+	r.moveStore(check, r.conn)
+	if err := testwait.Receive(t, "the write to return", wrote); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("the write whose check of an unread pending entry a rewatch ended = %v, want the unread error", err)
+	}
+	if _, err := r.writer.kv().GetFromLeader(testwait.Context(t), h.key()); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Errorf("the read of the refused write's record = %v, want no record", err)
+	}
+}
+
+// TestACreateGoesOutOnTheHandleThatARewatchInstalled: the connection that the store leaves can be closed for good,
+// and a write on a closed connection is not tried again.
+func TestACreateGoesOutOnTheHandleThatARewatchInstalled(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	h := head{r.job.Owner, r.job.Repo, "134", r.job.SHA}
+	left := r.proxy.Withhold(testnats.KVSubject(bus.CIStateBucket, h.key()), "")
+	t.Cleanup(left.Release)
+	check := r.withholdRead(pendingJobsKey(r.job.Owner, r.job.Repo, r.job.SHA))
+	wrote := r.recordUntilHeld(check, h)
+	next, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	r.moveStore(check, next)
+	select {
+	case err := <-wrote:
+		if err != nil {
+			t.Fatalf("the write whose check a rewatch ended = %v, want no error", err)
+		}
+	case <-left.Held():
+		t.Fatal("the create went out on the connection that the store had left")
+	case <-testwait.Context(t).Done():
+		t.Fatal("the write neither returned nor sent its create on the connection that the store had left")
+	}
+	if got := getRecord(t, r.writer, h.key()).state; len(got.Checks) != 1 {
+		t.Errorf("the record holds the checks %v, want the one written", got.Checks)
 	}
 }
 
