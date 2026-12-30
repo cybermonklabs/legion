@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `listenerwire/native` and `src/envoy-native-session-mail.ts` gain the codecs of the three calls by
+  which a session reads its mail and says what it has handled: `mail`, `receipt` and `refuse`, each
+  with its request and its answer, and of a live copy of the same mail, whose headers and body together
+  are a copy of a page (`DecodeSessionLiveCopy`). `DecodeSessionMailRequest` and its siblings read a request and give
+  its `request_id` beside an error, since the answer to a wrong request names it. Every decoder passes
+  over a field that it does not know, and keeps a refusal's code and the kind of a copy or a gap of a
+  later release. A copy that can be named and not read takes nothing from the rest of its page: it has a
+  `Fault`, and a session refuses it alone. `EncodeSessionMailAnswer` writes such a copy, and one of an
+  unknown kind, by its name and its kind alone. The kind `too_large` is fan-out's word in place of a
+  text that was too large. A page holds at most 100 copies, 32 gaps, 16 copies given again and 64
+  mailboxes. No released program sends or reads these calls yet.
+time: 2026-12-28T23:25:00Z
+custom:
+  Issue: INFRA-9024

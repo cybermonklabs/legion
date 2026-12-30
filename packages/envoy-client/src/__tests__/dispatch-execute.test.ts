@@ -4803,27 +4803,27 @@ describe("executeDispatchTool", () => {
         href: "/issues/ACME-233",
       },
     ];
-    const dispatch = recordingDispatch(() =>
-      response(
-        {
-          error: "possible duplicate of ACME-233: Print a receipt after checkout",
-          code: "POSSIBLE_DUPLICATE",
-          candidates,
-        },
-        409
-      )
-    );
+    const attempt = async (error: string, visible: readonly unknown[]) => {
+      const dispatch = recordingDispatch(() =>
+        response({ error, code: "POSSIBLE_DUPLICATE", candidates: visible }, 409)
+      );
+      const failure = await executeDispatchTool({
+        tool: "dispatch_issue",
+        args: { project: "ACME", title: "Print a receipt after checkout" },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: dispatch.fetchImpl,
+      }).catch((caught: unknown) => caught);
+      return { failure, calls: dispatch.calls };
+    };
 
-    const failure = await executeDispatchTool({
-      tool: "dispatch_issue",
-      args: { project: "ACME", title: "Print a receipt after checkout" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: dispatch.fetchImpl,
-    }).catch((error: unknown) => error);
+    const { failure, calls } = await attempt(
+      "possible duplicate of ACME-233: Print a receipt after checkout",
+      candidates
+    );
 
     expect(unsettledWrite(failure)).toMatchObject({
       status: 409,
@@ -4837,13 +4837,31 @@ describe("executeDispatchTool", () => {
     expect(advice).toContain("http://dispatch.test/issues/ACME-233");
     expect(advice).toContain('dispatch api --path "/api/v1/issues?project=ACME"');
     expect(advice).not.toContain("--force");
-    expect(dispatch.calls).toEqual([
+    expect(calls).toEqual([
       expect.objectContaining({
         method: "POST",
         path: "/api/v1/issues",
         body: expect.objectContaining({ project: "ACME", title: "Print a receipt after checkout" }),
       }),
     ]);
+
+    const withheld = await attempt(
+      "possible duplicate of an issue the caller may no longer read: this request wrote nothing, so it may be sent again under a new Idempotency-Key",
+      []
+    );
+    expect(unsettledWrite(withheld.failure)).toMatchObject({
+      status: 409,
+      code: "POSSIBLE_DUPLICATE",
+      attempts: 1,
+      last: { fromDispatch: true, candidates: [] },
+    });
+    const withheldAdvice = messageFor(withheld.failure);
+    expect(withheldAdvice).toContain("The issue creation may have taken effect.");
+    expect(withheldAdvice).toContain('dispatch api --path "/api/v1/issues?project=ACME"');
+    expect(withheldAdvice).not.toContain("ACME-233");
+    expect(withheldAdvice).not.toContain("wrote nothing");
+    expect(withheldAdvice).not.toContain("may be sent again");
+    expect(withheld.calls).toEqual(calls);
   });
 
   // If this test fails because it is brittle, delete it.

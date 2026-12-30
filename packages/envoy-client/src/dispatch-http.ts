@@ -4978,6 +4978,8 @@ export class DispatchClient {
             : `Dispatch reported a transaction bound of ${bound}.`;
       } else if (response.status === 403 && safe === DISPATCH_READ_ONLY_TOKEN) {
         detail = printable(scrubbed.trimEnd().replace(/: nothing ran\.?$/, ""));
+      } else if (response.status === 409 && safe === "POSSIBLE_DUPLICATE") {
+        detail = "The response reports a possible duplicate.";
       } else {
         detail = printable(scrubbed);
       }
