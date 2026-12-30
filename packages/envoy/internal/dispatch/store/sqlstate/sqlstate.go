@@ -74,14 +74,29 @@ const (
 	CallerLeft
 )
 
+// ReadCancellation reads err as the end of a statement: a 57014 (query_canceled) is CallerLeft
+// where ctx ended canceled, and TimedOut where ctx is live or ended at its own deadline, since a
+// statement bound set from that deadline, as a bounded transaction sets Postgres's timers, can end
+// the statement just after it; any other error is NotCanceled.
 func ReadCancellation(ctx context.Context, err error) Cancellation {
 	if !Read(err).Is(pgerrcode.QueryCanceled) {
 		return NotCanceled
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() == context.Canceled {
 		return CallerLeft
 	}
 	return TimedOut
+}
+
+// ClientLeft reports whether err ended a statement because the request it ran for was ended by its
+// caller: err is context.Canceled, or a 57014 that came back once ctx had ended canceled, which is
+// how the server's cancel of a request its client ended answers, or pgconn.ErrConnClosed once ctx
+// had ended canceled, which is how a statement answers on the connection that cancel's handler
+// closed for not keeping it. A 57014 on a live ctx, or on one that ended at its own deadline, is
+// the statement's own bound, and a closed connection on such a ctx is a fault.
+func ClientLeft(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || ReadCancellation(ctx, err) == CallerLeft ||
+		errors.Is(err, pgconn.ErrConnClosed) && ctx.Err() == context.Canceled
 }
 
 func InText(text string, codes ...string) bool {

@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,8 +67,7 @@ func (e *CommitUnknownError) Unwrap() error { return e.Err }
 
 func CommitMarkingUnknown(ctx context.Context, tx Committer) error {
 	err := tx.Commit(ctx)
-	var stepFailed *store.BeforeCommitError
-	if err == nil || pgconn.SafeToRetry(err) || errors.As(err, &stepFailed) {
+	if err == nil || store.CommitWasNotSent(err) {
 		return err
 	}
 	return &CommitUnknownError{Err: err}
@@ -81,7 +79,7 @@ func EndedAtBound(ctx context.Context, err error) bool {
 
 func stoppedBeforeCommit(ctx context.Context, err error) bool {
 	if state := store.ReadSQLState(err); state.PgError() != nil {
-		return state.Is(pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, sqlstate.TransactionTimeout)
+		return state.Is(pgerrcode.LockNotAvailable, sqlstate.TransactionTimeout) || store.ReadCancellation(ctx, err) == store.TimedOut
 	}
 	return EndedAtBound(ctx, err)
 }
