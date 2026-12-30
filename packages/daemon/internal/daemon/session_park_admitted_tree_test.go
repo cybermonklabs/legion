@@ -915,6 +915,11 @@ func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write
 			active, waiting = p.architectClaim(tree.child), p.architectClaim(tree.root)
 			return active.InTurn && waiting.Token != "" && !waiting.InTurn
 		}) {
+			for _, line := range strings.Split(p.logs.String(), "\n") {
+				if (strings.Contains(line, strings.ToLower(tree.child)+"-") || strings.Contains(line, "\""+tree.child+"\"") || strings.Contains(line, "outbox")) && !strings.Contains(line, "two pods") {
+					t.Log(line)
+				}
+			}
 			t.Fatalf("premise: %s's architect claim %+v is not in a turn, or %s's architect claim %+v is not waiting", tree.child, active, tree.root, waiting)
 		}
 		t.Logf("local workers before the move: %s's architect claim %s is active, in a turn since %v; %s's architect claim %s waits, its last turn ended %v",
