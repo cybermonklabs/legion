@@ -1,7 +1,9 @@
 //! The modules that a build needs, each with its imports.
 
+use crate::hold;
 use crate::project::{Header, Import, Project, import_of, sha256, text_of};
 use incremental::{Error, Result};
+use memchr::memmem;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -58,6 +60,8 @@ pub struct Graph {
     pub(crate) loads: OnceLock<crate::native::Loads>,
     /// What the setups of all compiles share, once there was one.
     pub(crate) entries: OnceLock<crate::compile::Entries>,
+    /// The file of what the starts of the sources say, and its new text, where it has to be written ([`Graph::keep_headers`]).
+    unwritten: Option<(PathBuf, String)>,
     /// What is below each module, once somebody asked. The imports of a run do not change, so it is worked out once; a
     /// graph that is read anew has its own.
     reach: OnceLock<crate::reach::Reach>,
@@ -93,10 +97,10 @@ impl Headers {
         rest.lines().map(one).collect()
     }
 
-    /// Writes those of these sources. Without the file, Lean reads them again.
-    fn close(&self, used: &[&str]) {
+    /// The new text of the file, with those of these sources. `None` where the file can stay.
+    fn text(&self, used: &[&str]) -> Option<String> {
         if !self.is_new && self.of.len() < used.len() * 2 {
-            return;
+            return None;
         }
         let mut text = String::new();
         let mut used = used.to_vec();
@@ -109,11 +113,7 @@ impl Headers {
             }
             text.push('\n');
         }
-        let new = self.file.with_extension(format!("{}.new", std::process::id()));
-        let written = std::fs::write(&new, format!("{HEADERS} {}\n{text}", sha256(text.as_bytes())));
-        if written.and_then(|()| std::fs::rename(&new, &self.file)).is_err() {
-            let _ = std::fs::remove_file(&new);
-        }
+        Some(format!("{HEADERS} {}\n{text}", sha256(text.as_bytes())))
     }
 }
 
@@ -135,7 +135,7 @@ pub fn side_by_side<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> 
 impl Graph {
     fn named(nodes: Vec<Node>, names: HashMap<String, usize>) -> Self {
         let (loads, entries, reach) = (OnceLock::new(), OnceLock::new(), OnceLock::new());
-        Self { nodes, order: Vec::new(), names, loads, entries, reach }
+        Self { nodes, order: Vec::new(), names, loads, entries, unwritten: None, reach }
     }
 
     /// What is below each module. The first one to ask works it out for all.
@@ -143,11 +143,24 @@ impl Graph {
         self.reach.get_or_init(|| crate::reach::Reach::of(&self.nodes, &self.order))
     }
 
-    /// Finds all modules that the targets of the project need. What the starts of the sources say is kept below `cache`.
+    /// Writes what the starts of the sources say. Without the file, Lean reads them again. It is put in place at once: where
+    /// that fails, or a run is broken off there, the one from before stays.
+    pub fn keep_headers(&self) {
+        let Some((file, text)) = &self.unwritten else { return };
+        let new = file.with_extension(format!("{}.new", std::process::id()));
+        let written = std::fs::write(&new, text);
+        hold::at("headers are written");
+        if written.and_then(|()| std::fs::rename(&new, file)).is_err() {
+            let _ = std::fs::remove_file(&new);
+        }
+    }
+
+    /// Finds all modules that the targets of the project need. What the starts of the sources say is kept below `cache`, once
+    /// somebody calls [`Graph::keep_headers`].
     pub fn find(project: &Project, cache: &Path) -> Result<Self> {
         let look = |at: usize| {
             let bytes = std::fs::read(&project.modules[at].source).ok()?;
-            Some((sha256(&bytes), bytes.windows(STRICT.len()).any(|part| part == STRICT.as_bytes())))
+            Some((sha256(&bytes), memmem::find(&bytes, STRICT.as_bytes()).is_some()))
         };
         let looks = side_by_side(project.modules.len(), look);
         let mut headers = Headers::open(cache, project);
@@ -207,7 +220,7 @@ impl Graph {
             }
         }
         let used: Vec<&str> = found.iter().flatten().map(|header| header.sha256.as_str()).collect();
-        headers.close(&used);
+        graph.unwritten = headers.text(&used).map(|text| (headers.file.clone(), text));
         graph.names = graph.nodes.iter().enumerate().map(|(at, node)| (node.name.clone(), at)).collect();
         let first = graph.nodes.len();
         for module in &project.toolchain {

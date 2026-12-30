@@ -14,6 +14,7 @@ use crate::compile::Compiled;
 use crate::contrib;
 use crate::graph::{Graph, side_by_side};
 use crate::heads::{Below, Heads, record_of};
+use crate::hold;
 use crate::keys::{self, wrong};
 use crate::lists::{self, RECORD};
 use crate::native::{self, Input, Load, Step};
@@ -712,11 +713,24 @@ impl Lake {
                 answer(shared.node(name).and_then(|node| shared.steady(node).inputs.clone()))
             }
             Question::Own(kind, path) if kind == opens::OPENS => {
-                Given::Answer(opens::answer(&shared.project.root.join(path)))
+                resting(opens::answer(&shared.project.root.join(path)), opens::rests_on(path))
             }
             _ => Given::Answer(Answer::Unknown),
         }
     }
+}
+
+/// An answer that rests on these questions and on nothing else. The engine keeps it for as long as theirs stay the same.
+fn resting(answer: Answer, rests_on: Vec<Question>) -> Given {
+    Given::Full(Full {
+        answer: Some(answer),
+        text: None,
+        value: None,
+        file: None,
+        by_asker: false,
+        rests_on,
+        complete: Complete::Yes,
+    })
 }
 
 /// What a unit is until it did its work.
@@ -772,10 +786,10 @@ impl Plugin for Lake {
     }
 
     fn vouch(&mut self, ended: &[&str]) -> Option<String> {
-        // A step that ended after a program of its C compiler or linker changed may have run another one than its identity
-        // says. One look for all that ended, and only where a step did.
+        // A step that ended after its C compiler or linker changed may have run another one than its identity says, which was
+        // found before that. It is found once more for all that ended, and only where a step did.
         if ended.iter().any(|unit| self.shared.step_of.contains_key(*unit))
-            && let Some(why) = native::replaced()
+            && let Some(why) = native::replaced(&self.shared.project)
         {
             return Some(why);
         }
@@ -811,15 +825,7 @@ impl Plugin for Lake {
                 return self.known(question);
             };
             let below = below.next().expect("there is one for each");
-            Given::Full(Full {
-                answer: Some(Shared::below_text(below)),
-                text: None,
-                value: None,
-                file: None,
-                by_asker: false,
-                rests_on: vec![Question::View(self.shared.list_of(node))],
-                complete: Complete::Yes,
-            })
+            resting(Shared::below_text(below), vec![Question::View(self.shared.list_of(node))])
         });
         Ok(answers.collect())
     }
@@ -867,6 +873,7 @@ impl Plugin for Lake {
                 return Err(Error::new("a thread that compiled is gone"));
             }
         };
+        hold::at("ran");
         self.ended += 1;
         if let Work::Module(node) = work {
             locked(&self.shared.heads).made_anew(node);

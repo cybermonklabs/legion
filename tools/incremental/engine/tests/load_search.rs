@@ -2314,6 +2314,8 @@ impl Case {
     /// repair that kept no layer would pass the rest of a test.
     fn kept_on_its_layer(&self) {
         self.run();
+        // No layer is kept on a file that was written less than a tick of the clock before it was looked at.
+        std::thread::sleep(Duration::from_millis(50));
         self.run();
         let asked = self.asked(1);
         let (said, errors) = self.run();

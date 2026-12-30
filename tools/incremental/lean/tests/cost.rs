@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, symlink};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 
@@ -46,7 +46,10 @@ impl Project {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("root/Use")).unwrap();
         fs::create_dir_all(dir.join("root/Fast")).unwrap();
-        fs::create_dir_all(dir.join("toolchain")).unwrap();
+        for part in ["headers", "toolchain/lib"] {
+            fs::create_dir_all(dir.join(part)).unwrap();
+        }
+        fs::write(dir.join("toolchain/Init.olean"), "as it came").unwrap();
         let this = Self(dir.canonicalize().unwrap());
         for program in ["lakeside", "lean", "cc", "counted"] {
             symlink(env!("CARGO_BIN_EXE_stand-in"), this.0.join("toolchain").join(program)).unwrap();
@@ -135,10 +138,12 @@ impl Project {
         let digest = leanplug::project::sha256(b"");
         fs::write(&graph, format!("lakeside toolchain 2 {digest}\n")).unwrap();
         let mut files = "lean-compiler-digest-verified 2\n".to_owned();
-        let is = fs::metadata(toolchain.join("lean")).unwrap();
-        let (changed, state) = ((is.mtime(), is.mtime_nsec()), (is.ctime(), is.ctime_nsec()));
-        let _ = write!(files, "{}\t{}\t{}\t{}.{:09}", is.dev(), is.ino(), is.size(), changed.0, changed.1);
-        let _ = writeln!(files, "\t{}.{:09}\tlean", state.0, state.1);
+        for name in ["lean", "Init.olean"] {
+            let is = fs::metadata(toolchain.join(name)).unwrap();
+            let (changed, state) = ((is.mtime(), is.mtime_nsec()), (is.ctime(), is.ctime_nsec()));
+            let _ = write!(files, "{}\t{}\t{}\t{}.{:09}", is.dev(), is.ino(), is.size(), changed.0, changed.1);
+            let _ = writeln!(files, "\t{}.{:09}\t{name}", state.0, state.1);
+        }
         let mut modules = vec![module("Fast", 0)];
         modules.extend(more.iter().map(|name| module(name, 0)));
         modules.extend(names.iter().map(|name| module(name, 1)));
@@ -156,10 +161,32 @@ impl Project {
             "libs": [lib("Fast", true), lib("Use", false)],
             "modules": modules,
             "native": {
-                "cc": toolchain.join("cc"), "cc_flags": [], "link_flags": [], "include_dir": toolchain,
-                "lean_lib_dir": toolchain, "env": [],
+                "cc": toolchain.join("cc"), "cc_flags": [], "link_flags": [],
+                "include_dir": self.0.join("headers"), "lean_lib_dir": toolchain.join("lib"), "env": [],
             },
         })
+    }
+
+    /// Makes what the native compiles use another thing, by its name (`lakeside`, `toolsOf`).
+    fn uses(&self, values: &Value) {
+        let file = self.0.join("root/project.json");
+        let mut json: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for (name, value) in values.as_object().unwrap() {
+            json["native"][name] = value.clone();
+        }
+        fs::write(file, json.to_string()).unwrap();
+    }
+
+    /// Two directories of headers, `one` and `two`, each with a file `it.h` of its own, and `other`, another program that stands
+    /// in for a C compiler, or for one that it runs.
+    fn with_others(&self) {
+        for name in ["one", "two"] {
+            fs::create_dir(self.0.join(name)).unwrap();
+            fs::write(self.0.join(name).join("it.h"), format!("int {name};\n")).unwrap();
+        }
+        let other = self.0.join("other");
+        fs::copy(env!("CARGO_BIN_EXE_stand-in"), &other).unwrap();
+        fs::write(&other, [&fs::read(&other).unwrap()[..], b"another one"].concat()).unwrap();
     }
 
     /// Builds it. Gives the identity of each compile that ran, by its module, and what the run cost.
@@ -168,8 +195,9 @@ impl Project {
         (ran, cost)
     }
 
-    /// How many tools the run read the start of, and how often it asked whether a step runs a script (`INCREMENTAL_PROFILE`).
-    fn looks_at_tools(&self) -> (u64, u64) {
+    /// How many tools the run read the start of, how often it found the tools once more before it recorded what steps made, and
+    /// how often it asked whether a step runs a script (`INCREMENTAL_PROFILE`).
+    fn looks_at_tools(&self) -> [u64; 3] {
         let (_, _, said) = self.run_with(&[("INCREMENTAL_PROFILE", "1")]);
         let profile: Value = said
             .lines()
@@ -179,7 +207,7 @@ impl Project {
             let count = profile["profile"]["counts"][name].as_u64();
             count.unwrap_or_else(|| panic!("the profile says nothing of {name}: {profile}"))
         };
-        (count("tools_looked_at"), count("steps_asked_for_scripts"))
+        ["tools_looked_at", "tools_found_again", "steps_asked_for_scripts"].map(count)
     }
 
     /// Builds it, and says what it told of the build as well.
@@ -189,14 +217,39 @@ impl Project {
 
     /// Builds it with these variables beside the short list.
     fn run_with(&self, more: &[(&str, &str)]) -> (BTreeMap<String, String>, Cost, String) {
-        let _ = fs::remove_file(self.0.join("log"));
+        let (is_good, ran, cost, [_, said]) = self.try_with(more);
+        assert!(is_good, "{said}");
+        (ran, cost, said)
+    }
+
+    /// The same where the build can fail, and first whether it did not. At the end what it said on both of its outputs.
+    fn try_with(&self, more: &[(&str, &str)]) -> (bool, BTreeMap<String, String>, Cost, [String; 2]) {
+        self.try_of(&[], more)
+    }
+
+    /// The same for these modules alone.
+    fn try_of(&self, of: &[&str], more: &[(&str, &str)]) -> (bool, BTreeMap<String, String>, Cost, [String; 2]) {
         let mut command = Command::new(self.0.join("toolchain/counted"));
         command.arg(self.0.join("io")).arg(env!("CARGO_BIN_EXE_leanplug"));
+        let run = self.with(&mut command, of, more).output().unwrap();
+        let said = [run.stdout, run.stderr].map(|said| String::from_utf8_lossy(&said).into_owned());
+        let io = fs::read_to_string(self.0.join("io")).unwrap();
+        let count = |name: &str| io.lines().find_map(|line| line.strip_prefix(name)?.trim().parse().ok()).unwrap();
+        let log = fs::read_to_string(self.0.join("log")).unwrap_or_default();
+        let ran: BTreeMap<_, _> = log.lines().filter_map(|line| line.split_once(' ')).map(owned).collect();
+        assert_eq!(ran.len(), log.lines().count(), "each compiles once: {log}");
+        (run.status.success(), ran, Cost { read: count("rchar:"), written: count("wchar:") }, said)
+    }
+
+    /// Gives this command what it takes to build these modules, with these variables beside the short list.
+    fn with<'a>(&self, command: &'a mut Command, of: &[&str], more: &[(&str, &str)]) -> &'a mut Command {
+        let _ = fs::remove_file(self.0.join("log"));
         command
             .args(["run", "--jobs", "4", "--store"])
             .arg(self.0.join("store"))
             .arg("--root")
-            .arg(self.0.join("root"));
+            .arg(self.0.join("root"))
+            .args(of);
         // A trial starts the program with a short list of variables, never with all of this one's.
         command.env_clear();
         for name in ["PATH", "HOME", "LANG", "TMPDIR"] {
@@ -205,16 +258,9 @@ impl Project {
             }
         }
         command.env("LAKESIDE", self.0.join("toolchain/lakeside"));
-        command.envs(more.iter().copied());
-        let run = command.output().unwrap();
-        let said = [run.stdout, run.stderr].map(|said| String::from_utf8_lossy(&said).into_owned());
-        assert!(run.status.success(), "{said:?}");
-        let io = fs::read_to_string(self.0.join("io")).unwrap();
-        let count = |name: &str| io.lines().find_map(|line| line.strip_prefix(name)?.trim().parse().ok()).unwrap();
-        let log = fs::read_to_string(self.0.join("log")).unwrap_or_default();
-        let ran: BTreeMap<_, _> = log.lines().filter_map(|line| line.split_once(' ')).map(owned).collect();
-        assert_eq!(ran.len(), log.lines().count(), "each compiles once: {log}");
-        (ran, Cost { read: count("rchar:"), written: count("wchar:") }, said[1].clone())
+        let path = std::env::var("PATH").unwrap_or_default();
+        command.env("PATH", format!("{0}/early:{0}/toolchain:{path}", self.0.display()));
+        command.envs(more.iter().copied())
     }
 }
 
@@ -427,14 +473,561 @@ fn what_a_module_declares_is_read_again_where_another_result_comes_later_in_the_
 
 /// Every compile that loads native code asks whether the steps that made it run a script. That answer is found once for each
 /// step and each tool, never for each compile. With ten times the modules in the native library, and so ten times the steps,
-/// the run reads the start of the same few tools; with four times the compiles, it asks the same steps as often as before.
+/// the run reads the start of the same tool; with four times the compiles, it asks the same steps as often as before.
+///
+/// The tool is read once more each time before what steps made is recorded. How often that is hangs on how long the run takes,
+/// so it is counted, and the rest is exact: this project has one tool.
 #[test]
 fn the_tools_are_read_once_however_many_steps_and_compiles_there_are() {
-    let (tools, asked) = Project::of("tools-few", "-- one\n", 4, 2).looks_at_tools();
-    let (tools_of_many, asked_of_many) = Project::of("tools-many", "-- one\n", 4, 20).looks_at_tools();
-    let (_, asked_by_many) = Project::of("tools-wide", "-- one\n", 16, 2).looks_at_tools();
-    println!("{tools} and {tools_of_many} tools, {asked}, {asked_of_many} and {asked_by_many} steps");
-    assert!(tools > 0 && asked_of_many > 5 * asked, "there are not many more steps, so this test could not fail");
-    assert_eq!(tools_of_many, tools, "tools read with 20 native modules and with 2");
-    assert_eq!(asked_by_many, asked, "steps asked by 16 compiles and by 4");
+    let [few, many, wide] = [("tools-few", 4, 2), ("tools-many", 4, 20), ("tools-wide", 16, 2)]
+        .map(|(name, count, native)| Project::of(name, "-- one\n", count, native).looks_at_tools());
+    println!("tools read, found once more, steps asked: {few:?}, {many:?} and {wide:?}");
+    for [tools, again, _] in [few, many, wide] {
+        assert_eq!(tools, 1 + again, "the tool is read once each time that it is found");
+    }
+    let [few, many, wide] = [few, many, wide].map(|[_, _, asked]| asked);
+    assert!(many > 5 * few, "there are not many more steps, so this test could not fail");
+    assert_eq!(wide, few, "steps asked by 16 compiles and by 4");
+}
+
+/// What came of a run.
+struct Came {
+    is_good: bool,
+    ran: BTreeMap<String, String>,
+    /// What became of each unit, and all that is in the build directory after it, with `@` for the directory of the project.
+    ends: String,
+    built: BTreeMap<PathBuf, String>,
+}
+
+/// Each file below these directories of the project, with its text and `@` for the directory of the project.
+fn left(project: &Project, dirs: &[&str]) -> BTreeMap<PathBuf, String> {
+    fn walk(project: &Project, dir: &Path, into: &mut BTreeMap<PathBuf, String>) {
+        for path in fs::read_dir(dir).into_iter().flatten().map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                walk(project, &path, into);
+                continue;
+            }
+            let text = project.apart(&String::from_utf8_lossy(&fs::read(&path).unwrap()));
+            into.insert(path.strip_prefix(&project.0).unwrap().to_owned(), text);
+        }
+    }
+    let mut all = BTreeMap::new();
+    dirs.iter().for_each(|dir| walk(project, &project.0.join(dir), &mut all));
+    all
+}
+
+/// The paths of which the two do not say the same.
+fn others<'a>(one: &'a BTreeMap<PathBuf, String>, two: &'a BTreeMap<PathBuf, String>) -> BTreeSet<&'a PathBuf> {
+    one.keys().chain(two.keys()).filter(|path| one.get(*path) != two.get(*path)).collect()
+}
+
+/// What was written right before a look can change again and nothing would show it, so it is read once more later in that run.
+fn settle() {
+    std::thread::sleep(std::time::Duration::from_millis(100));
+}
+
+/// The start of a text for a path that becomes a link (`tests/programs/stand_in.rs`).
+const LINK: &str = "a link to ";
+
+/// What happens to a project while Lake loads it: each of these files gets this text.
+type Writes = Vec<(PathBuf, String)>;
+
+impl Project {
+    fn apart(&self, text: &str) -> String {
+        text.replace(self.0.to_str().unwrap(), "@")
+    }
+
+    /// What Lake says of it with the modules `Use.M<n>` for each `n` below this.
+    fn of_count(&self, count: usize) -> Value {
+        self.json(&(0..count).map(|at| format!("Use.M{at}")).collect::<Vec<_>>(), &[])
+    }
+
+    fn has(&self, count: usize) {
+        self.says(&self.of_count(count));
+    }
+
+    /// Where it stands what Lake says of it.
+    fn file_of_lake(&self) -> PathBuf {
+        self.0.join("root/project.json")
+    }
+
+    fn says(&self, json: &Value) {
+        fs::write(self.file_of_lake(), json.to_string()).unwrap();
+    }
+
+    /// What Lake says of it now, with another option for the library that loads the native code.
+    fn with_option(&self) -> Value {
+        let mut json: Value = serde_json::from_slice(&fs::read(self.file_of_lake()).unwrap()).unwrap();
+        json["libs"][1]["lean_args"] = json!(["-DmaxRecDepth=1000"]);
+        json["libs"][1]["identity"] = json!({"package": "p", "lean_args": ["-DmaxRecDepth=1000"]});
+        json
+    }
+
+    /// Builds it. While Lake loads it, these files are written, and at the end the load can fail.
+    fn run_while(&self, writes: &Writes, fails: bool) -> (Came, String) {
+        let loading = json!({"write": writes, "fails": fails}).to_string();
+        let (is_good, ran, _, [ends, said]) = self.try_with(&[("LOADING", &*loading)]);
+        (Came { is_good, ran, ends: self.apart(&ends), built: left(self, &["root/.lake"]) }, said)
+    }
+
+    /// Builds it, and gives which modules compiled. Where none did, no step ran either.
+    fn compiled(&self) -> Vec<String> {
+        let (came, said) = self.run_while(&Vec::new(), false);
+        assert!(came.is_good, "{said}");
+        assert!(!came.ran.is_empty() || !came.has_run(), "{}", came.ends);
+        came.ran.into_keys().collect()
+    }
+
+    /// Begins to build it and kills that run once it has come to this place (`src/hold.rs`).
+    fn run_killed_at(&self, place: &str) {
+        let holds = self.0.join("holds");
+        let _ = fs::remove_dir_all(&holds);
+        fs::create_dir(&holds).unwrap();
+        fs::write(holds.join(format!("{place}.hold")), "").unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_leanplug"));
+        let mut run = self.with(&mut command, &[], &[("LEANPLUG_HOLDS", holds.to_str().unwrap())]).spawn().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !holds.join(format!("{place}.reached")).exists() {
+            assert!(
+                std::time::Instant::now() < until && run.try_wait().unwrap().is_none(),
+                "it does not come to: {place}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        run.kill().unwrap();
+        run.wait().unwrap();
+    }
+}
+
+impl Came {
+    /// Whether a unit ran, a module or a step.
+    fn has_run(&self) -> bool {
+        self.ends.lines().any(|line| line.starts_with("ran "))
+    }
+}
+
+/// The last module with another text and the same imports, and with one import less.
+const TEXT: &str = "import Fast\nimport Use.M2\n-- two\n";
+const IMPORTS: &str = "import Fast\n-- two\n";
+
+/// The project becomes another one while Lake loads it. A lakefile can do that, and so can anybody else. The run has looked at
+/// nothing of the project by then, so it comes to the same as where all was so before it began.
+mod a_project_that_changes_while_lake_loads_it {
+    use super::*;
+
+    /// Two projects that are the same, were built once and then went through `before`. In one this is written while Lake loads
+    /// it, and in the other one before the run. The run after it finds all made. Gives what came of the first.
+    fn changes(name: &str, before: impl Fn(&Project), writes: impl Fn(&Project) -> Writes) -> Came {
+        let [during, earlier] = ["during", "earlier"].map(|which| {
+            let project = Project::new(&format!("{name}-{which}"), "-- one\n", 4);
+            project.run();
+            before(&project);
+            project
+        });
+        let (came, said) = during.run_while(&writes(&during), false);
+        assert!(came.is_good, "{name}: {said}");
+        for (path, text) in writes(&earlier) {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if let Some(to) = text.strip_prefix(LINK) {
+                let _ = fs::remove_file(&path);
+                symlink(to, path).unwrap();
+            } else {
+                fs::write(path, text).unwrap();
+            }
+        }
+        let (same, said) = earlier.run_while(&Vec::new(), false);
+        assert_eq!((&came.ends, &came.ran), (&same.ends, &same.ran), "{name}: {said}");
+        assert_eq!(others(&came.built, &same.built), BTreeSet::new(), "{name}: what was built");
+        assert_eq!(during.compiled(), [""; 0], "{name}: the run after it");
+        came
+    }
+
+    fn source(name: &str, text: &str) {
+        let source = changes(name, |_| (), |project| vec![(project.source("Use.M3"), text.to_owned())]);
+        assert_eq!(names(&source.ran), ["Use.M3"]);
+    }
+
+    #[test]
+    fn by_a_source() {
+        source("text", TEXT);
+    }
+
+    #[test]
+    fn by_an_import() {
+        source("import", IMPORTS);
+    }
+
+    #[test]
+    fn by_the_lakefile() {
+        let writes = |project: &Project| vec![(project.file_of_lake(), project.with_option().to_string())];
+        assert_eq!(changes("lakefile", |_| (), writes).ran.len(), 4, "each module of that library compiles again");
+    }
+
+    #[test]
+    fn by_a_new_module() {
+        let writes = |project: &Project| {
+            let of_lake = (project.file_of_lake(), project.of_count(5).to_string());
+            vec![(project.source("Use.M4"), "import Fast\n".to_owned()), of_lake]
+        };
+        assert_eq!(names(&changes("module", |_| (), writes).ran), ["Use.M4"]);
+    }
+
+    /// The toolchain changes after Lake has looked at it, a module compiles, and then the old bytes of the toolchain are there
+    /// again. By its digest it is the one of before, and what the other one made is not to be taken for a result of it.
+    #[test]
+    fn by_the_toolchain() {
+        let project = Project::new("comes-back", "-- one\n", 4);
+        project.run();
+        project.write("Use.M3", TEXT);
+        let file = project.0.join("toolchain/Init.olean");
+        let (first, said) = project.run_while(&vec![(file.clone(), "as it was!".to_owned())], false);
+        assert_eq!((first.is_good, names(&first.ran)), (true, vec!["Use.M3"]), "{said}");
+        fs::write(file, "as it came").unwrap();
+        // Lake says the same digest, with the times of now.
+        project.has(4);
+        assert_eq!(project.compiled(), ["Use.M3"], "another toolchain made what it has");
+        assert_eq!(project.compiled(), [""; 0]);
+    }
+
+    /// A file in a directory in which the C compiler looks for headers.
+    #[test]
+    fn by_a_header() {
+        let writes = |project: &Project| vec![(project.0.join("headers/new.h"), "int one;\n".to_owned())];
+        let header = changes("header", |_| (), writes);
+        assert!(header.has_run(), "the C code compiles again: {}", header.ends);
+    }
+
+    /// What the C compiler is rests on what is not there too, and on where a path leads. `before` makes what is around the
+    /// project, `native` says what its native compiles use, and `now` is what comes while Lake loads the project.
+    fn compiler(
+        name: &str,
+        before: impl Fn(&Project),
+        native: impl Fn(&Path) -> Value,
+        now: impl Fn(&Path) -> (PathBuf, String),
+    ) {
+        let built = |project: &Project| {
+            project.with_others();
+            before(project);
+            project.uses(&native(&project.0));
+            project.write_fast("-- two\n");
+            let (is_good, _, _, [ends, said]) = project.try_with(&[]);
+            assert!(is_good && ends.contains("ran "), "{name}: the C code of this one compiles: {ends}{said}");
+        };
+        let came = changes(name, built, |project| vec![now(&project.0)]);
+        assert!(came.has_run(), "{name}: the C code compiles again: {}", came.ends);
+    }
+
+    fn header(dir: PathBuf) -> (PathBuf, String) {
+        (dir.join("new.h"), "int new;\n".to_owned())
+    }
+
+    fn link(from: PathBuf, to: &str) -> (PathBuf, String) {
+        (from, format!("{LINK}{to}"))
+    }
+
+    fn as_it_is(_: &Path) -> Value {
+        json!({})
+    }
+
+    /// A directory in which the C compiler would look for headers is not there, and comes.
+    #[test]
+    fn by_headers_that_come() {
+        let native = |dir: &Path| json!({"cc_flags": ["-I", dir.join("gone")]});
+        compiler("headers-come", |_| (), native, |dir| header(dir.join("gone")));
+    }
+
+    /// The same where a variable names the directory.
+    #[test]
+    fn by_headers_that_come_where_a_variable_says() {
+        let native = |dir: &Path| json!({"env": [["CPATH", dir.join("gone")]]});
+        compiler("headers-variable", |_| (), native, |dir| header(dir.join("gone")));
+    }
+
+    /// A directory of headers is one that the C compiler has by another path, so it skips it, and becomes another one.
+    #[test]
+    fn by_headers_that_were_there_twice() {
+        let before = |project: &Project| symlink("one", project.0.join("now")).unwrap();
+        let native = |dir: &Path| json!({"cc_flags": ["-I", dir.join("one"), "-I", dir.join("now")]});
+        compiler("headers-twice", before, native, |dir| link(dir.join("now"), "two"));
+    }
+
+    /// The directory of headers is a link, which leads to another one.
+    #[test]
+    fn by_a_link_to_headers() {
+        let before = |project: &Project| {
+            fs::remove_dir(project.0.join("headers")).unwrap();
+            symlink("one", project.0.join("headers")).unwrap();
+        };
+        compiler("headers-link", before, as_it_is, |dir| link(dir.join("headers"), "two"));
+    }
+
+    /// The same where it led to a directory of the project, which is no part of what the C compiler is.
+    #[test]
+    fn by_a_link_that_led_into_the_project() {
+        let before = |project: &Project| {
+            fs::create_dir(project.0.join("root/headers")).unwrap();
+            symlink("root/headers", project.0.join("now")).unwrap();
+        };
+        let native = |dir: &Path| json!({"cc_flags": ["-I", dir.join("now")]});
+        compiler("headers-inside", before, native, |dir| link(dir.join("now"), "two"));
+    }
+
+    /// A header is a link through a link outside its directory, and that one leads elsewhere.
+    #[test]
+    fn by_a_link_behind_a_header() {
+        let before = |project: &Project| {
+            symlink("one", project.0.join("now")).unwrap();
+            symlink("../now/it.h", project.0.join("headers/it.h")).unwrap();
+        };
+        compiler("header-link", before, as_it_is, |dir| link(dir.join("now"), "two"));
+    }
+
+    /// Another C compiler of the same name comes into a directory that is earlier on `PATH`.
+    #[test]
+    fn by_an_earlier_c_compiler() {
+        compiler("cc-comes", |_| (), |_| json!({"cc": "cc"}), |dir| link(dir.join("early/cc"), "../other"));
+    }
+
+    /// An assembler comes where the C compiler looks for one first.
+    #[test]
+    fn by_an_assembler_that_comes() {
+        let native = |dir: &Path| json!({"cc_flags": [format!("-B{}", dir.join("tools").display())]});
+        compiler("as-comes", |_| (), native, |dir| link(dir.join("tools/as"), "../other"));
+    }
+
+    /// A library comes in a directory that the C compiler names to the linker only where it is there.
+    #[test]
+    fn by_a_library_that_comes() {
+        let before = |project: &Project| fs::write(project.0.join("one/libfoo.a"), "one").unwrap();
+        let native = |dir: &Path| {
+            let dirs = format!("{0}/gone:{0}/one", dir.display());
+            json!({"link_flags": ["-lfoo"], "env": [["LIBRARY_PATH", dirs]]})
+        };
+        compiler("library-comes", before, native, |dir| (dir.join("gone/libfoo.a"), "two".to_owned()));
+    }
+}
+
+/// A run that ends before its time leaves nothing that the next one takes for more than it is.
+mod a_run_that_was_broken_off {
+    use super::*;
+
+    /// It is killed while it writes what the starts of the sources say. The file from before stays whole.
+    #[test]
+    fn while_it_kept_the_headers() {
+        let project = Project::new("killed-headers", "-- one\n", 4);
+        project.run();
+        let headers = |ends: &str| {
+            let mut all = left(&project, &["store/cache"]);
+            all.retain(|path, _| path.to_str().unwrap().contains("headers-") && path.to_str().unwrap().ends_with(ends));
+            all
+        };
+        let then = headers("-1");
+        assert_eq!(then.len(), 1, "{then:?}");
+        // A text that Lean has not read yet, so that the file is written.
+        project.write("Use.M4", "import Fast\n-- new\n");
+        project.has(5);
+        project.run_killed_at("headers are written");
+        assert_eq!(headers("-1"), then, "the file from before stays as it was");
+        assert_eq!(headers(".new").len(), 1, "it was killed before the new one was in its place");
+        assert_eq!(project.compiled(), [""; 0], "it had built all");
+        assert_ne!(headers("-1"), then);
+    }
+
+    /// The outputs of a module are in their places, and no record says so.
+    #[test]
+    fn between_a_compile_and_its_record() {
+        for (name, text) in [("killed-imports", IMPORTS), ("killed-text", TEXT)] {
+            let [killed, whole] = ["killed", "whole"].map(|which| {
+                let project = Project::new(&format!("{name}-{which}"), "-- one\n", 4);
+                project.run();
+                project.write("Use.M3", text);
+                project
+            });
+            killed.run_killed_at("ran");
+            let olean = killed.0.join("root/.lake/build/lib/lean/Use/M3.olean");
+            assert_eq!(fs::read_to_string(olean).unwrap(), text, "the outputs are in their places");
+            assert_eq!((killed.compiled(), whole.compiled()), (vec!["Use.M3".to_owned()], vec!["Use.M3".to_owned()]));
+            let made = ["root/.lake/build/lib", "root/.lake/build/ir"];
+            assert_eq!(others(&left(&killed, &made), &left(&whole, &made)), BTreeSet::new(), "{name}: what was built");
+            assert_eq!(killed.compiled(), [""; 0], "{name}");
+        }
+    }
+
+    /// A module has an error, and compiles again until it is repaired.
+    #[test]
+    fn by_an_error_in_a_module() {
+        let project = Project::new("fails", "-- one\n", 4);
+        project.run();
+        project.write("Use.M3", "import Fast\nimport Use.M2\n-- fails\n");
+        for _ in 0..2 {
+            let (is_good, ran, _, _) = project.try_with(&[]);
+            assert_eq!((is_good, names(&ran)), (false, vec!["Use.M3"]));
+        }
+        project.write("Use.M3", IMPORTS);
+        assert_eq!(project.compiled(), ["Use.M3"]);
+        assert_eq!(project.compiled(), [""; 0]);
+    }
+
+    /// Lake can not load the project. Then nothing at all is written.
+    #[test]
+    fn by_an_error_in_the_load() {
+        let project = Project::new("load", "-- one\n", 4);
+        project.run();
+        project.write("Use.M3", TEXT);
+        let all = ["store", "root/.lake"];
+        let then = left(&project, &all);
+        let (failed, said) = project.run_while(&Vec::new(), true);
+        assert_eq!((failed.is_good, failed.ran.len(), &*failed.ends), (false, 0, ""), "{said}");
+        assert!(said.contains("lakeside ended before it answered"), "{said}");
+        assert_eq!(others(&then, &left(&project, &all)), BTreeSet::new());
+        assert_eq!(project.compiled(), ["Use.M3"], "the next one does it");
+    }
+}
+
+/// The files of a module that left the project stay while its source is there, though Lake does not name it, and go with it.
+#[test]
+fn what_a_module_left_stays_while_its_source_is_there() {
+    let project = Project::new("stays", "-- one\n", 4);
+    project.write("Use.M4", "import Fast\n");
+    project.has(5);
+    project.run();
+    project.has(4);
+    let olean = project.0.join("root/.lake/build/lib/lean/Use/M4.olean");
+    assert_eq!((project.compiled().len(), olean.exists()), (0, true));
+    fs::remove_file(project.source("Use.M4")).unwrap();
+    assert_eq!((project.compiled().len(), olean.exists()), (0, false));
+}
+
+/// What else a run reads, such as the programs that stand in for a C compiler, is the same with a small source and with a large
+/// one.
+#[test]
+fn a_run_reads_each_source_once() {
+    let size: usize = 8 << 20;
+    let [small, large] = [1, size].map(|size| {
+        let project = Project::new(&format!("reads-{size}"), "-- one\n", 4);
+        project.write("Use.M3", &format!("import Fast\n--{}\n", "x".repeat(size)));
+        settle();
+        assert_eq!(project.run().0.len(), 5);
+        // The first run after a compile reads its outputs, which here are copies of the source, and the next one knows them.
+        [0, 1].map(|_| {
+            settle();
+            let (ran, cost) = project.run();
+            assert_eq!(ran, BTreeMap::new());
+            cost.read
+        })
+    });
+    let ([after, more], size) = ([0, 1].map(|at| large[at] - small[at]), size as u64);
+    println!("for a source of {size} bytes: {after} more are read right after the compile, and then {more}");
+    assert!((size * 9 / 10..size * 3 / 2).contains(&more), "{more} bytes more are read for a source of {size}");
+}
+
+/// A run in which a step runs finds at least twice what the C compiler is, and reads the bytes of its programs once for all.
+#[test]
+fn a_run_reads_the_c_compiler_once() {
+    let size: usize = 8 << 20;
+    let [small, large] = [1, size].map(|size| {
+        let project = Project::new(&format!("reads-compiler-{size}"), "-- one\n", 4);
+        // An assembler of that size, which the C compiler runs. What stands behind a program does not change what it does.
+        let tools = project.0.join("tools");
+        fs::create_dir(&tools).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_stand-in"), tools.join("as")).unwrap();
+        fs::write(tools.join("as"), [fs::read(tools.join("as")).unwrap(), vec![0; size]].concat()).unwrap();
+        project.uses(&json!({"cc_flags": [format!("-B{}", tools.display())]}));
+        project.run();
+        project.write_fast("-- two\n");
+        settle();
+        let (_, cost, said) = project.run_with(&[("INCREMENTAL_PROFILE", "1")]);
+        let profile: Value = said.lines().find_map(|line| serde_json::from_str(line).ok()).unwrap();
+        let found_again = profile["profile"]["counts"]["tools_found_again"].as_u64().unwrap();
+        assert!(found_again > 0, "a step ran, so the C compiler is found once more: {said}");
+        cost.read
+    });
+    let (more, size) = (large - small, size as u64);
+    println!("for an assembler of {size} bytes {more} more are read");
+    assert!((size * 9 / 10..size * 3 / 2).contains(&more), "{more} bytes more are read for an assembler of {size}");
+}
+
+/// What else Lake makes is said once, also where the run fails.
+#[test]
+fn what_else_lake_makes_is_said_once() {
+    let project = Project::new("others", "-- one\n", 4);
+    let mut json = project.of_count(4);
+    json["others"] = json!(["the program p"]);
+    project.says(&json);
+    let times = |said: &str| said.matches("`lake build` makes the program p too").count();
+    assert_eq!(times(&project.run_said().2), 1, "the first run");
+    assert_eq!(times(&project.run_said().2), 1, "a run that finds all made");
+    let (is_good, _, _, [_, said]) = project.try_of(&["Use.None"], &[]);
+    assert!(!is_good && times(&said) == 1, "{said}");
+}
+
+/// The C compiler, or a place where it looks, becomes another one while a build runs, and then a step runs. What that step made
+/// is not of the compiler that the run had asked about before. So it is in no record: with all as before, it would be kept.
+///
+/// The run has asked before the change, for the steps of another module: the compile that makes the change waits for what they
+/// make. So this is no matter of which is faster.
+mod a_c_compiler_that_changes_while_a_build_runs {
+    use super::*;
+
+    /// `native` says what the native compiles use. `path` is a link to `was`, or not there, and the compile of a module lets it
+    /// lead to `to`. After that build it is as before.
+    fn changes(name: &str, native: &Value, path: &str, was: Option<&str>, to: &str) {
+        let project = Project::of(name, "-- one\n", 4, 2);
+        project.with_others();
+        let link = project.0.join(path);
+        let as_before = || {
+            let _ = fs::remove_file(&link);
+            if let Some(was) = was {
+                symlink(was, &link).unwrap();
+            }
+        };
+        as_before();
+        let native = native.to_string().replace('@', project.0.to_str().unwrap());
+        project.uses(&serde_json::from_str(&native).unwrap());
+        let build = || {
+            let (is_good, _, _, [ends, said]) = project.try_with(&[]);
+            assert!(is_good, "{name}: {said}");
+            (ends.lines().any(|line| line.starts_with("ran ") && line.contains("Fast:c.o")), ends)
+        };
+        build();
+        let other = project.0.join("root/.lake/build/ir/Fast/A1.c.o.export");
+        assert!(other.exists(), "{}", other.display());
+        project.write("Fast.A1", "-- another text\n");
+        let waits = format!("-- waits until {} has another text", other.display());
+        project.write_fast(&format!("import Fast.A1\n{waits}\n-- links {} to {to}\n", link.display()));
+        let (has_run, ends) = build();
+        assert!(has_run && link.is_symlink(), "{name}: the step runs after the change: {ends}");
+        as_before();
+        assert!(build().0, "{name}: what another compiler made is kept");
+    }
+
+    #[test]
+    fn by_a_header() {
+        changes("late-header", &json!({}), "headers/it.h", Some("../one/it.h"), "../two/it.h");
+    }
+
+    #[test]
+    fn by_a_header_that_comes() {
+        changes("late-header-comes", &json!({}), "headers/it.h", None, "../two/it.h");
+    }
+
+    #[test]
+    fn by_a_link_to_headers() {
+        changes("late-link", &json!({"cc_flags": ["-I", "@/now"]}), "now", Some("one"), "two");
+    }
+
+    #[test]
+    fn by_headers_that_come() {
+        changes("late-headers", &json!({"cc_flags": ["-I", "@/gone"]}), "gone", None, "two");
+    }
+
+    #[test]
+    fn by_an_earlier_c_compiler() {
+        changes("late-cc", &json!({"cc": "cc"}), "early/cc", None, "../other");
+    }
+
+    #[test]
+    fn by_an_assembler_that_comes() {
+        changes("late-as", &json!({"cc_flags": ["-B@/tools"]}), "tools/as", None, "../other");
+    }
 }

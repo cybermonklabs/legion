@@ -4,14 +4,20 @@
 //! compile (its `-###` output) with the shared libraries each loads, the headers in each directory that it searches outside
 //! the toolchain, and the macros that it predefines. A link's identity holds the driver, every program that it runs for
 //! the link with `collect2`'s linkers, and the files that the link reads outside the toolchain. The toolchain's own files
-//! are in its digest. Each is found once for each process.
+//! are in its digest. Each is found once for a run, and once more before what a step made is recorded.
+//!
+//! A change that comes and is undone between two of these times is not seen, where the step ran in between: then what another
+//! C compiler made is kept. Only a program or a shared library is seen then, by its stamp ([`replaced`]). To close this, each
+//! step would have to say what it read. Lake does not see such a change either.
 //!
 //! Where a program or a file can not be told, there is no identity: the step runs each time and says why.
 
 use super::Tools;
+use crate::digests::Digests;
 use crate::project::hex;
 use crate::toolchain::{Stamp, stamp_of};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read as _;
 use std::os::unix::process::CommandExt as _;
@@ -19,18 +25,52 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 type Res<T> = std::result::Result<T, String>;
 
-/// What this process found, by what it was asked.
-static MEMO: LazyLock<Mutex<HashMap<String, Res<String>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// What was found of the tools, each thing once.
+#[derive(Default)]
+struct Found {
+    /// By what was asked.
+    memo: Mutex<HashMap<String, Res<String>>>,
+    /// The questions of other modules, each with how its answer is found.
+    asked: Mutex<HashMap<String, Find>>,
+    /// Whether the file at a real path is machine code, read once for each path ([`is_machine_code`]).
+    is_code: Mutex<HashMap<PathBuf, bool>>,
+    /// The stamp of each program and shared library whose bytes an identity holds, as it was before they were read.
+    stamps: Mutex<Vec<(PathBuf, Option<Stamp>)>>,
+}
 
-/// Whether the file at a real path is machine code, read once for each path in this process ([`is_machine_code`]).
-static IS_CODE: LazyLock<Mutex<HashMap<PathBuf, bool>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Finds an answer with the tools of a project and its toolchain.
+type Find = Arc<dyn Fn(&Tools, &Path) -> Res<String> + Send + Sync>;
+
+/// What this run goes by.
+static NOW: LazyLock<Arc<Found>> = LazyLock::new(Arc::default);
+
+thread_local! {
+    /// Where the answer goes that this thread finds.
+    static HERE: RefCell<Arc<Found>> = RefCell::default();
+}
+
+fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
+    it.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn here() -> Arc<Found> {
+    HERE.with_borrow(Arc::clone)
+}
 
 /// How often the bytes at the start of a tool were read, for a test that holds it against the number of steps.
 static LOOKS: AtomicU64 = AtomicU64::new(0);
+
+/// How often [`is_another`] was asked, for the same test.
+static AGAIN: AtomicU64 = AtomicU64::new(0);
+
+/// How often this process found all once more before it recorded what steps made ([`AGAIN`]).
+pub(super) fn found_again() -> u64 {
+    AGAIN.load(Relaxed)
+}
 
 /// How many tools this process read the start of ([`LOOKS`]). It is the number of files, not of the steps that ask.
 pub(super) fn looks() -> u64 {
@@ -38,31 +78,50 @@ pub(super) fn looks() -> u64 {
 }
 
 fn memo(key: String, find: impl FnOnce() -> Res<String>) -> Res<String> {
-    if let Some(known) = MEMO.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+    if let Some(known) = locked(&here().memo).get(&key) {
         return known.clone();
     }
     let found = find();
-    MEMO.lock().unwrap_or_else(PoisonError::into_inner).insert(key, found.clone());
-    found
+    locked(&here().memo).entry(key).or_insert(found).clone()
 }
 
-/// The stamp of each program and shared library whose bytes an identity holds, as it was before they were read.
-type Stamps = Vec<(PathBuf, Option<Stamp>)>;
+/// The answer to a question of another module, by which this run goes.
+fn asked(
+    key: String,
+    tools: &Tools,
+    sysroot: &Path,
+    find: impl Fn(&Tools, &Path) -> Res<String> + Send + Sync + 'static,
+) -> Res<String> {
+    let find = locked(&NOW.asked).entry(key.clone()).or_insert_with(|| Arc::new(find)).clone();
+    HERE.set(NOW.clone());
+    memo(key, || find(tools, sysroot))
+}
 
-static STAMPS: LazyLock<Mutex<Stamps>> = LazyLock::new(|| Mutex::new(Vec::new()));
+/// Whether the tools are others than this run goes by. All is found once more from nothing. No list of what was looked at
+/// serves for that: a C compiler does not say what it looked for and did not find, and that can have come.
+pub(super) fn is_another(tools: &Tools, sysroot: &Path) -> bool {
+    AGAIN.fetch_add(1, Relaxed);
+    HERE.set(Arc::default());
+    let asked = locked(&NOW.asked).clone();
+    asked.into_iter().any(|(key, find)| {
+        let was = locked(&NOW.memo).get(&key).cloned();
+        was != Some(memo(key, || find(tools, sysroot)))
+    })
+}
 
 fn stamp(file: &Path) {
-    let mut stamps = STAMPS.lock().unwrap_or_else(PoisonError::into_inner);
+    let here = here();
+    let mut stamps = locked(&here.stamps);
     if !stamps.iter().any(|(known, _)| known == file) {
         stamps.push((file.to_path_buf(), stamp_of(file)));
     }
 }
 
 /// A program or shared library of a C compiler or a linker that is not as it was when this process read its bytes for an
-/// identity. Each identity is found once for each process, so an output that a tool made after that is not of the tool
-/// that its identity says.
+/// identity. An output that a tool made after that is not of the tool that its identity says, also where the tool is there
+/// again as it was, which [`is_another`] does not see.
 pub(super) fn replaced() -> Option<PathBuf> {
-    let stamps = STAMPS.lock().unwrap_or_else(PoisonError::into_inner);
+    let stamps = locked(&NOW.stamps);
     stamps.iter().find(|(file, then)| stamp_of(file) != *then).map(|(file, _)| file.clone())
 }
 
@@ -131,22 +190,14 @@ fn text(output: &Output) -> String {
     format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
-/// The SHA-256 of a file's bytes, read once for each real path.
+/// The SHA-256 of each file, read once for as long as the file has the same stamp, however often all is found.
+static BYTES: LazyLock<Digests> = LazyLock::new(Digests::default);
+
+/// The SHA-256 of a file's bytes, by its real path.
 fn file_hash(file: &Path) -> Res<String> {
     let file = real(file);
     memo(format!("file {}", file.display()), || {
-        let mut from =
-            std::fs::File::open(&file).map_err(|error| format!("failed to read '{}': {error}", file.display()))?;
-        let (mut hash, mut chunk) = (Sha256::new(), vec![0u8; 1 << 20]);
-        loop {
-            let read =
-                from.read(&mut chunk).map_err(|error| format!("failed to read '{}': {error}", file.display()))?;
-            if read == 0 {
-                break;
-            }
-            hash.update(&chunk[..read]);
-        }
-        Ok(hex(&hash.finalize()))
+        BYTES.of(&file).map_err(|error| format!("failed to read '{}': {error}", file.display()))
     })
 }
 
@@ -479,9 +530,28 @@ fn search_dirs(report: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
 }
 
 /// The directories in which the C compiler with `args` searches for headers, in their order, and those that it skips
-/// because they are not there, once for each process.
-pub(super) fn search_list(tools: &Tools, args: &[String], cwd: &Path) -> Res<(Vec<PathBuf>, Vec<PathBuf>)> {
-    let text = memo(format!("search {}\n{}", cwd.display(), args.join("\n")), || {
+/// because they are not there.
+pub(super) fn search_list(
+    tools: &Tools,
+    args: &[String],
+    sysroot: &Path,
+    cwd: &Path,
+) -> Res<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let (args, cwd) = (args.to_vec(), cwd.to_path_buf());
+    let key = format!("list {}\n{}", cwd.display(), args.join("\n"));
+    let text = asked(key, tools, sysroot, move |tools, _| search(tools, &args, &cwd))?;
+    Ok((searched(&text, '+'), searched(&text, '-')))
+}
+
+/// The directories with this mark in what [`search`] gives.
+fn searched(text: &str, mark: char) -> Vec<PathBuf> {
+    text.lines().filter_map(|line| line.strip_prefix(mark)).map(PathBuf::from).collect()
+}
+
+/// What [`search_list`] says: a line for each directory, with `+` before one that is searched and `-` before one that is not
+/// there.
+fn search(tools: &Tools, args: &[String], cwd: &Path) -> Res<String> {
+    memo(format!("search {}\n{}", cwd.display(), args.join("\n")), || {
         let mut probe = args.to_vec();
         probe.extend(["-E", "-v", "-x", "c", "-"].map(str::to_owned));
         let (dirs, gone) = search_dirs(&text(&run(tools, &probe, None, cwd)?));
@@ -491,15 +561,13 @@ pub(super) fn search_list(tools: &Tools, args: &[String], cwd: &Path) -> Res<(Ve
         let lines =
             |dirs: Vec<PathBuf>, mark: char| dirs.into_iter().map(move |dir| format!("{mark}{}", dir.display()));
         Ok(lines(dirs, '+').chain(lines(gone, '-')).collect::<Vec<_>>().join("\n"))
-    })?;
-    let of = |mark: char| text.lines().filter_map(|line| line.strip_prefix(mark)).map(PathBuf::from).collect();
-    Ok((of('+'), of('-')))
+    })
 }
 
 /// Each directory that the compiler searches for headers outside the toolchain and the project, with every file in it
 /// (`searchDirsHash`).
 fn search_dirs_hash(tools: &Tools, args: &[String], sysroot: &Path, cwd: &Path) -> Res<String> {
-    let (dirs, _) = search_list(tools, args, cwd)?;
+    let dirs = searched(&search(tools, args, cwd)?, '+');
     let mut text = String::new();
     for dir in dirs.iter().filter(|dir| is_hashed(dir, sysroot, cwd)) {
         text.push_str(&format!("{}\t{}\n", dir.display(), tree_hash(dir)?));
@@ -588,7 +656,10 @@ fn link_inputs_hash(argv: &[String], sysroot: &Path, input: &Path, cwd: &Path) -
     for file in files.iter().filter(|file| outside(file)) {
         text.push_str(&format!("{}\t{}\n", file.display(), link_input_hash(file)?));
     }
-    for dir in dirs.iter().filter(|dir| outside(dir) && dir.is_dir()) {
+    for dir in dirs.iter().filter(|dir| outside(dir)) {
+        if !dir.is_dir() {
+            continue;
+        }
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .map(|entries| entries.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
             .unwrap_or_default();
@@ -642,7 +713,10 @@ fn driver_file(tools: &Tools) -> Res<PathBuf> {
 /// The identity of the C compiler for a compile of C with `args`, all but its input and output files
 /// (`computeCompilerHash` and `computeMacrosHash`).
 pub(super) fn compiler(tools: &Tools, args: &[String], sysroot: &Path, cwd: &Path) -> Res<Identity> {
-    let found = memo(format!("compiler {}\n{}", cwd.display(), args.join("\n")), || {
+    let key = format!("compiler {}\n{}", cwd.display(), args.join("\n"));
+    let (args, cwd) = (args.to_vec(), cwd.to_path_buf());
+    let found = asked(key, tools, sysroot, move |tools, sysroot| {
+        let (args, cwd) = (&args[..], &*cwd);
         let mut text = driver_hash(tools, cwd)?;
         let mut found = vec![driver_file(tools)?];
         let mut probe = args.to_vec();
@@ -661,7 +735,10 @@ pub(super) fn compiler(tools: &Tools, args: &[String], sysroot: &Path, cwd: &Pat
 /// The identity of what the driver runs to link with `opts`, all of the link's arguments but its inputs and output
 /// (`computeLinkerHash`).
 pub(super) fn linker(tools: &Tools, opts: &[String], sysroot: &Path, cwd: &Path) -> Res<Identity> {
-    let found = memo(format!("linker {}\n{}", cwd.display(), opts.join("\n")), || {
+    let key = format!("linker {}\n{}", cwd.display(), opts.join("\n"));
+    let (opts, cwd) = (opts.to_vec(), cwd.to_path_buf());
+    let found = asked(key, tools, sysroot, move |tools, sysroot| {
+        let (opts, cwd) = (&opts[..], &*cwd);
         let input = probe_dir()?.join("input.o");
         if !input.exists() {
             std::fs::write(&input, b"").map_err(|error| format!("failed to make '{}': {error}", input.display()))?;
@@ -690,12 +767,13 @@ pub(super) fn linker(tools: &Tools, opts: &[String], sysroot: &Path, cwd: &Path)
 /// Whether the file starts as machine code does: ELF, Mach-O (of one architecture or of several) or PE
 /// (`isMachineCodeProgram`). A file that can not be read is not.
 ///
-/// The bytes at the start are read once for each real path in this process, and the file is stamped before they are read.
+/// The bytes at the start are read once for each real path ([`Found`]), and the file is stamped before they are read.
 /// A tool that is written anew while the build runs is then one that [`replaced`] names, and the engine keeps no record of
 /// a step that ended after that, so the answer that is held here can not keep a stale one.
 fn is_machine_code(file: &Path) -> bool {
     let path = real(file);
-    let mut held = IS_CODE.lock().unwrap_or_else(PoisonError::into_inner);
+    let here = here();
+    let mut held = locked(&here.is_code);
     if let Some(known) = held.get(&path) {
         return *known;
     }
@@ -715,14 +793,23 @@ fn is_machine_code(file: &Path) -> bool {
 /// them is no machine code and is not the toolchain's own, a script. The programs that a script runs and the files that it
 /// reads are in its text alone, and nothing here reads that text as the shell does. The output of such a step is made in
 /// each build.
-pub(super) fn script(found: &[PathBuf], sysroot: &Path) -> Option<String> {
-    let script = found.iter().find(|tool| !is_machine_code(tool) && !is_under(tool, sysroot))?;
-    Some(format!("'{}' is a script outside the toolchain, and nobody can tell what it runs or reads", script.display()))
+pub(super) fn script(found: &[PathBuf], tools: &Tools, sysroot: &Path) -> Option<String> {
+    let (key, found) = (format!("script {found:?}"), found.to_vec());
+    let is_none = asked(key, tools, sysroot, move |_, sysroot| {
+        match found.iter().find(|tool| !is_machine_code(tool) && !is_under(tool, sysroot)) {
+            None => Ok(String::new()),
+            Some(script) => Err(format!(
+                "'{}' is a script outside the toolchain, and nobody can tell what it runs or reads",
+                script.display()
+            )),
+        }
+    });
+    is_none.err()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{replaced, script};
+    use super::{Tools, replaced, script};
     use std::fs;
     use std::path::PathBuf;
 
@@ -740,12 +827,28 @@ mod tests {
     #[test]
     fn a_tool_that_a_script_takes_the_place_of_is_named() {
         let dir = dir("replaced");
+        let tools = Tools {
+            cc: "cc".to_owned(),
+            cc_flags: Vec::new(),
+            link_flags: Vec::new(),
+            include_dir: PathBuf::new(),
+            lean_lib_dir: PathBuf::new(),
+            env: Vec::new(),
+        };
         let tool = dir.join("cc");
         fs::write(&tool, b"\x7fELFand more").unwrap();
-        assert_eq!(script(std::slice::from_ref(&tool), &dir.join("elsewhere")), None, "machine code is no script");
+        assert_eq!(
+            script(std::slice::from_ref(&tool), &tools, &dir.join("elsewhere")),
+            None,
+            "machine code is no script"
+        );
         assert!(!replaced().is_some_and(|file| file == tool), "nothing changed yet");
         fs::write(&tool, b"#!/bin/sh\nexec cc \"$@\"\n").unwrap();
-        assert_eq!(script(std::slice::from_ref(&tool), &dir.join("elsewhere")), None, "the answer of this run stays");
+        assert_eq!(
+            script(std::slice::from_ref(&tool), &tools, &dir.join("elsewhere")),
+            None,
+            "the answer of this run stays"
+        );
         assert_eq!(replaced(), Some(tool.canonicalize().unwrap()), "the tool that changed is not named");
         let _ = fs::remove_dir_all(&dir);
     }

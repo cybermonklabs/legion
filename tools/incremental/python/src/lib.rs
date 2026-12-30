@@ -590,6 +590,7 @@ fn whole(
             accepted: asked.accepted,
             stamps: store.stamps()?,
             unmarked: false,
+            ..Watch::default()
         }))
     } else {
         Some(Starter::Plain(Plain {
