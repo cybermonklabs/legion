@@ -538,6 +538,16 @@
       "503 ROSTER_UNAVAILABLE",
       "503 install_unverified"
     ],
+    "POST /v1/linux/ordinary/installs/{admission}/observations/{observation}/import": [
+      "400 invalid_import_receipt",
+      "401 PROOF_INVALID",
+      "403 MEMBERSHIP_HELD",
+      "403 install_unverified",
+      "503 DATABASE_UNAVAILABLE",
+      "503 HOLD_UNCHECKABLE",
+      "503 ROSTER_UNAVAILABLE",
+      "503 install_unverified"
+    ],
     "POST /v1/machine-logins/lookup": [
       "400 CODE_REQUIRED",
       "400 INVALID_LOOKUP",

@@ -8,6 +8,7 @@ go_library(
         "github_event_subscriptions.go",
         "grantlog.go",
         "ordinary_grade_budget.go",
+        "ordinary_grade_imports.go",
         "ordinary_grade_installs.go",
         "ordinary_grade_observations.go",
         "person_signin.go",

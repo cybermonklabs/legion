@@ -68,10 +68,14 @@ func newOrdinaryGradeService(settings *config.OrdinaryGrades, st *store.Store, v
 	return api.NewOrdinaryGrades(st, api.OrdinaryGradeSources{
 		Writer: api.OrdinaryGradeWriter(settings.Writer), Installer: engine,
 		InstallationID: settings.GitHubInstallationID, DownloadHosts: settings.DownloadHosts,
-		AllowsRead: func(ctx context.Context, admission ordinarygrade.InstallAdmission) bool {
-			return admission.InstallClaim.Valid() && admission.InstallationID == settings.GitHubInstallationID &&
-				admission.ProtectedWorkflow == settings.ProtectedWorkflow && admission.ProtectedWorkflowRef == settings.ProtectedWorkflowRef &&
-				engine.InScope(ctx, admission.Actor, admission.Install.InstallRequest)
+		AllowsRead: func(ctx context.Context, admission ordinarygrade.InstallAdmission) (bool, error) {
+			req := admission.Install.InstallRequest
+			if !admission.InstallClaim.Valid() || admission.InstallationID != settings.GitHubInstallationID ||
+				admission.ProtectedWorkflow != settings.ProtectedWorkflow || admission.ProtectedWorkflowRef != settings.ProtectedWorkflowRef ||
+				!s.allowsInstall(admission.Actor, req) {
+				return false, nil
+			}
+			return s.currentProducer(ctx, admission.Actor, req)
 		},
 		ReadObservation: s.readObservation, ReadRuns: s.readRuns,
 		InstallationToken: s.installationToken, ReadRate: s.readRate,
@@ -95,10 +99,23 @@ type ordinaryGradeProducerScope struct {
 }
 
 func (s ordinaryGradeSources) allowsCurrentProducer(ctx context.Context, actor ordinarygrade.InstallActor, req ordinarygrade.InstallRequest) bool {
+	allowed, err := s.currentProducer(ctx, actor, req)
+	return err == nil && allowed
+}
+
+func (s ordinaryGradeSources) currentProducer(ctx context.Context, actor ordinarygrade.InstallActor, req ordinarygrade.InstallRequest) (bool, error) {
 	key := "scopes/v1/" + req.RunUUID + ".json"
 	scope, err := ordinaryGradeEvidence[ordinaryGradeProducerScope](ctx, s, key)
-	return err == nil && !scope.Excluded && time.Now().Before(scope.ExpiresAt) && scope.Identity == req.InstallIdentity &&
-		len(scope.Producers) <= 32 && slices.Contains(scope.Producers, actor)
+	if err != nil {
+		return false, err
+	}
+	if scope.Excluded {
+		return false, nil
+	}
+	if !time.Now().Before(scope.ExpiresAt) {
+		return false, ordinarygrade.ErrForwardUnknown
+	}
+	return scope.Identity == req.InstallIdentity && len(scope.Producers) <= 32 && slices.Contains(scope.Producers, actor), nil
 }
 
 func ordinaryGradeEvidence[T any](ctx context.Context, s ordinaryGradeSources, key string) (T, error) {
@@ -114,13 +131,15 @@ func ordinaryGradeEvidence[T any](ctx context.Context, s ordinaryGradeSources, k
 }
 
 type ordinaryGradeObservationEvidence struct {
-	AdmissionID       string                        `json:"admission_id"`
-	Install           ordinarygrade.AdmittedInstall `json:"install"`
-	Cutoff            time.Time                     `json:"cutoff"`
-	Inventory         []byte                        `json:"inventory"`
-	CallerBlobs       map[string]string             `json:"caller_blobs"`
-	PublicationBucket string                        `json:"publication_bucket"`
-	PublicationLayout string                        `json:"publication_layout"`
+	AdmissionID         string                        `json:"admission_id"`
+	Install             ordinarygrade.AdmittedInstall `json:"install"`
+	Cutoff              time.Time                     `json:"cutoff"`
+	Inventory           []byte                        `json:"inventory"`
+	CallerBlobs         map[string]string             `json:"caller_blobs"`
+	PublicationBucket   string                        `json:"publication_bucket"`
+	PublicationLayout   string                        `json:"publication_layout"`
+	PendingGrade        *ordinarygrade.PendingGrade   `json:"pending_grade,omitempty"`
+	PendingGradeChecked bool                          `json:"pending_grade_checked,omitempty"`
 }
 
 func (s ordinaryGradeSources) readObservation(ctx context.Context, admission ordinarygrade.InstallAdmission) (api.OrdinaryGradeObservationInput, bool, error) {
@@ -135,6 +154,8 @@ func (s ordinaryGradeSources) readObservation(ctx context.Context, admission ord
 	return api.OrdinaryGradeObservationInput{
 		Cutoff: evidence.Cutoff, Inventory: evidence.Inventory, CallerBlobs: evidence.CallerBlobs,
 		PublicationBucket: evidence.PublicationBucket, PublicationLayout: evidence.PublicationLayout,
+		PendingGrade:        evidence.PendingGrade,
+		PendingGradeChecked: evidence.PendingGradeChecked,
 	}, true, nil
 }
 

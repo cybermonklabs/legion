@@ -12,6 +12,7 @@ go_library(
         "forward_runs.go",
         "install.go",
         "install_evidence.go",
+        "ordinary_grade_pending.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/ordinarygrade",
     visibility = ["//packages/envoy:__subpackages__"],

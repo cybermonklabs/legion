@@ -102,7 +102,10 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var excluded, crossedToken atomic.Bool
+	var excluded, expiredScope, crossedToken atomic.Bool
+	var disclosePending, futurePending, checkedEmpty atomic.Bool
+	expectedPending := ordinarygrade.PendingGrade{RunID: 302, JobID: 932, ProducerAttempt: 3,
+		Push: after, CompletedAt: now.Add(-2 * time.Second)}
 	encodeKey := base64.RawURLEncoding.EncodeToString
 	callerKey := fmt.Sprintf("/storage/v1/b/example-evidence/o/callers/v1/42/cmVmcy9oZWFkcy9zYW1wbGU/%s/%s.json",
 		after, encodeKey([]byte(".github/workflows/caller.yml")))
@@ -156,8 +159,12 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 			}
 			switch r.URL.Path {
 			case "/storage/v1/b/example-evidence/o/scopes/v1/" + run + ".json":
+				expires := now.Add(5 * time.Minute)
+				if expiredScope.Load() {
+					expires = now.Add(-time.Second)
+				}
 				answer = map[string]any{"identity": install.InstallIdentity, "producers": []ordinarygrade.InstallActor{actor},
-					"expires_at": now.Add(5 * time.Minute), "excluded": excluded.Load()}
+					"expires_at": expires, "excluded": excluded.Load()}
 			case "/storage/v1/b/example-evidence/o/maker-runs/v1/100/101/102.json":
 				answer = ordinarygrade.InstallMakerRun{
 					RunID: 102, RepositoryID: 100, WorkflowID: 101, Attempt: 1, RequestID: makerRequest, Operation: "make",
@@ -176,8 +183,19 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 					Ref: "refs/heads/sample", Revision: after, ExperimentID: "sample", Start: before, Pins: install.InstallPins,
 					ProtectedWorkflow: work, ProtectedWorkflowRef: tag}
 			case "/storage/v1/b/example-evidence/o/observations/v1/" + admission.AdmissionID + ".json":
-				answer = map[string]any{"admission_id": admission.AdmissionID, "install": admission.Install, "cutoff": now.Add(-time.Second),
+				observation := map[string]any{"admission_id": admission.AdmissionID, "install": admission.Install, "cutoff": now.Add(-time.Second),
 					"inventory": []byte("p1\n"), "caller_blobs": map[string]string{after: caller}}
+				if disclosePending.Load() {
+					pending := expectedPending
+					if futurePending.Load() {
+						pending.CompletedAt = now.Add(time.Second)
+					}
+					observation["pending_grade"] = pending
+				}
+				if checkedEmpty.Load() {
+					observation["pending_grade_checked"] = true
+				}
+				answer = observation
 			default:
 				return nil, fmt.Errorf("unexpected storage provider object %q", r.URL.Path)
 			}
@@ -242,11 +260,13 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 		t.Fatalf("roster with a token for a different numeric repository = %d %s", status, body)
 	}
 	crossedToken.Store(false)
+	disclosePending.Store(true)
 	status, body := pods.Signed(writer, http.MethodGet, installs, nil)
 	var roster api.OrdinaryGradeRoster
 	if err := json.Unmarshal(body, &roster); status != http.StatusOK || err != nil || len(roster.Rows) != 1 ||
 		roster.Rows[0].AdmissionID != admission.AdmissionID || roster.Rows[0].ReadID == "" ||
-		string(roster.Rows[0].Inventory.Bytes) != "p1\n" || roster.Remaining != 6000 || roster.WriterRemaining != 2000 {
+		string(roster.Rows[0].Inventory.Bytes) != "p1\n" || roster.Remaining != 6000 || roster.WriterRemaining != 2000 ||
+		roster.PendingEvidenceUnavailable || roster.Rows[0].PendingGrade == nil || *roster.Rows[0].PendingGrade != expectedPending {
 		t.Fatalf("configured roster = %d %s (%v)", status, body, err)
 	}
 	var count int
@@ -254,7 +274,31 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 		roster.Rows[0].ReadID, admission.AdmissionID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("persisted observation count = %d, %v", count, err)
 	}
+	futurePending.Store(true)
+	if status, body := pods.Signed(writer, http.MethodGet, installs, nil); status != http.StatusServiceUnavailable {
+		t.Fatalf("completion after the authenticated observation cutoff = %d %s", status, body)
+	}
+	futurePending.Store(false)
+	disclosePending.Store(false)
+	for _, checked := range []bool{false, true} {
+		checkedEmpty.Store(checked)
+		status, body := pods.Signed(writer, http.MethodGet, installs, nil)
+		var roster api.OrdinaryGradeRoster
+		if err := json.Unmarshal(body, &roster); err != nil || status != http.StatusOK || len(roster.Rows) != 1 ||
+			roster.Rows[0].PendingGrade != nil || roster.PendingEvidenceUnavailable == checked {
+			t.Fatalf("pending coverage with checked=%v = %d %s (%v)", checked, status, body, err)
+		}
+	}
+	expiredScope.Store(true)
+	stale, err := grades.Reads.Installs(ctx)
+	if err != nil || !stale.PendingEvidenceUnavailable || len(stale.Rows) != 0 {
+		t.Fatalf("expired scope = %+v, %v", stale, err)
+	}
 	excluded.Store(true)
+	retired, err := grades.Reads.Installs(ctx)
+	if err != nil || retired.PendingEvidenceUnavailable || len(retired.Rows) != 0 {
+		t.Fatalf("excluded expired scope = %+v, %v", retired, err)
+	}
 	status, body = pods.Signed(writer, http.MethodGet, installs, nil)
 	if code, _ := brokerRefusal(body); status != http.StatusServiceUnavailable || code != "population_unknown" {
 		t.Fatalf("roster after scope exclusion = %d %s, want 503 population_unknown", status, body)

@@ -130,14 +130,15 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 				return clearance, generation, nil
 			}),
 		},
-		AllowsRead: func(_ context.Context, a ordinarygrade.InstallAdmission) bool {
-			return a.AdmissionID == admission.AdmissionID
+		AllowsRead: func(_ context.Context, a ordinarygrade.InstallAdmission) (bool, error) {
+			return a.AdmissionID == admission.AdmissionID, nil
 		},
 		ReadObservation: func(_ context.Context, a ordinarygrade.InstallAdmission) (OrdinaryGradeObservationInput, bool, error) {
 			if a != admission {
 				t.Fatalf("observation input fetched for %v", a.AdmissionID)
 			}
-			return OrdinaryGradeObservationInput{Cutoff: cutoff, Inventory: []byte("p1\n"), CallerBlobs: map[string]string{head: caller}}, true, nil
+			return OrdinaryGradeObservationInput{Cutoff: cutoff, Inventory: []byte("p1\n"), CallerBlobs: map[string]string{head: caller},
+				PublicationBucket: "example-copies", PublicationLayout: "ordinary-v1"}, true, nil
 		},
 		ReadRuns: func(_ context.Context, a ordinarygrade.InstallAdmission, start, end time.Time, target string, limit int) ([]ordinarygrade.ForwardRunHint, bool, error) {
 			hintReads++
@@ -216,6 +217,8 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 				AdmissionID       string `json:"admission_id"`
 				ReadID            string `json:"read_id"`
 				ActivationCleared *bool  `json:"activation_cleared"`
+				PublicationBucket string `json:"publication_bucket"`
+				PublicationLayout string `json:"publication_layout"`
 			} `json:"rows"`
 			Remaining       int `json:"remaining"`
 			WriterRemaining int `json:"writer_remaining"`
@@ -224,6 +227,9 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 		if err := json.Unmarshal(body, &roster); err != nil || len(roster.Rows) != 1 || roster.Rows[0].AdmissionID != admission.AdmissionID ||
 			roster.Rows[0].ReadID == "" || roster.Remaining != remaining || roster.WriterRemaining != writerRemaining {
 			t.Fatalf("roster = %s, decode error %v", body, err)
+		}
+		if row := roster.Rows[0]; row.PublicationBucket != "example-copies" || row.PublicationLayout != "ordinary-v1" {
+			t.Fatalf("roster does not contain the scoped publication pair: %s", body)
 		}
 		if roster.Rows[0].ActivationCleared != nil {
 			t.Fatalf("unexpected activation clearance on roster %s", body)
@@ -379,7 +385,9 @@ func TestOrdinaryGradeRunsFindsSupersededHeadInSavedObservations(t *testing.T) {
 		store: st,
 		sources: OrdinaryGradeSources{
 			InstallationID: claim.InstallationID,
-			AllowsRead:     func(_ context.Context, got ordinarygrade.InstallAdmission) bool { return got == admission },
+			AllowsRead: func(_ context.Context, got ordinarygrade.InstallAdmission) (bool, error) {
+				return got == admission, nil
+			},
 			ReadRuns: func(_ context.Context, _ ordinarygrade.InstallAdmission, start, end time.Time, target string, limit int) ([]ordinarygrade.ForwardRunHint, bool, error) {
 				if !start.Equal(secondBoundaryAt) || !end.Equal(cutoff) || target != "104" || limit != 33 {
 					t.Fatalf("unexpected feed scope %v..%v, target %s, limit %d", start, end, target, limit)
@@ -407,19 +415,23 @@ func TestOrdinaryGradeRunsFindsSupersededHeadInSavedObservations(t *testing.T) {
 	}
 	ticket := func(previous string, position int64) string {
 		t.Helper()
-		newRow, err := service.createRow(ctx, admission, OrdinaryGradeObservationInput{
+		newRow, err := ordinaryGradeRow(admission, OrdinaryGradeObservationInput{
 			Cutoff: cutoff, Inventory: []byte("p1\n"), CallerBlobs: map[string]string{oldHead: claim.Install.CallerBlob},
-		})
+		}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readID, err := service.createTicket(ctx, ordinaryGradeRosterCandidate{scope: service.ticketScope(admission, newRow), row: newRow})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if previous != "" {
-			closed, err := service.ResumeOrdinaryGradeObservation(ctx, admission.AdmissionID, newRow.ReadID, previous)
+			closed, err := service.ResumeOrdinaryGradeObservation(ctx, admission.AdmissionID, readID, previous)
 			if err != nil || closed.Position != position {
 				t.Fatalf("resume = %+v, %v, want position %d", closed, err, position)
 			}
 		}
-		return newRow.ReadID
+		return readID
 	}
 	forward := func(ticket, target string) {
 		t.Helper()

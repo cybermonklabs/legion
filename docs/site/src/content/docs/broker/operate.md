@@ -2406,6 +2406,22 @@ The JSON records use the field names of the broker's typed evidence structures.
 | `observations/v1/<admission ID>.json` | `admission_id`, the exact admitted `install`, `cutoff`, base64 `inventory`, and `caller_blobs` keyed by revision. A retained-publication observation also supplies `publication_bucket` and `publication_layout`. |
 | `runs/v1/<admission ID>/<base64url start>/<base64url end>.json` | `admission_id`, `start`, `end`, `hints`, and an optional `missing_activity_id` for exact GitHub discovery. |
 
+The authenticated roster returns `publication_bucket` and `publication_layout` when the observation configures a retained result.
+Grant the writer `storage.objects.get` on the exact result prefixes.
+The writer can use a retained copy after the live archive expires when its journal already records the copy's verified generation and digest.
+
+For scheduled imports, include the most recent eligible completed grading job in `pending_grade`.
+It carries the numeric `run_id`, `job_id`, and `producer_attempt`, the `push` commit, and the `completed_at` timestamp in UTC.
+Use a push whose verified caller blob matches the admission and a completion time between the admitted push and the observation cutoff.
+Set `pending_grade_checked` to `true` when the trusted source checked the observation and found no pending job.
+The broker selects the oldest pending jobs that fit the roster limits and reports the oldest deferred job when a limit excludes it.
+The roster flags unreadable or expired scope and invalid observation evidence, including invalid retained-copy settings.
+It keeps the other verified admissions eligible.
+Set `excluded` in a scope to retire its admission without an unavailable-evidence signal.
+The writer acknowledges the exact producer after it commits the journal decision and tracking publication, with activation where required.
+An acknowledgement removes that job from the import queue.
+The admission stays eligible for ordinary observations of newer activity.
+
 For the run object key, encode each timestamp in UTC using Go's `time.RFC3339Nano` format before applying `base64url`.
 Use the `Z` suffix and omit trailing zeros in a fractional second.
 Omit the fractional part when it is zero.
@@ -2413,7 +2429,10 @@ Omit the fractional part when it is zero.
 Use `clearance/v1/<run UUID>/<operation ID>.json` in the clearance bucket for `InstallClearance`.
 The installer and the read workload have separate authenticated identities.
 The broker verifies dedicated launches, pod migrations and owner migrations through these records.
-An empty or excluded population produces `503 population_unknown`.
+If the broker finds no verified scheduled installation, it returns `503 population_unknown`.
+A verified empty import queue can still return observation tickets.
+If the broker cannot establish a forwarding budget, it reports any known pending job without an observation ticket.
+If there is no known pending job to report, it returns `503 install_unverified`.
 
 ## Approval sign-in
 

@@ -588,6 +588,8 @@ func routes() []apiRoute {
 		// Read the current migration clearance for the exact admission and observation. The
 		// expiry is null when no clearance is active. Requires the configured writer.
 		{http.MethodGet, ordinaryObservationRoute + "/activation", sessionAuth((*server).ordinaryGradeActivation)},
+		// Record the configured writer's durable import receipt for this observation.
+		{http.MethodPost, ordinaryObservationRoute + "/import", sessionAuth((*server).acknowledgeOrdinaryGradeImport)},
 		// Read the GitHub resource permitted by the named admission and observation. Requires the
 		// configured writer. A validated response is 200 with JSON, plain text or a ZIP archive
 		// according to the resource. A verified deleted ref or missing artifact can return an

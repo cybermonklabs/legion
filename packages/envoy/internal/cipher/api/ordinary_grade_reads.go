@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,7 +25,8 @@ const (
 )
 
 // OrdinaryGradeSources supplies verified inputs to the authenticated broker. AllowsRead
-// applies current scope and exclusions before a source is read. ReadObservation returns
+// applies current scope and exclusions before a source is read. It returns an
+// error if scope evidence cannot be read. ReadObservation returns
 // the authorized cutoff, release inventory and independently verified caller blobs for
 // one admitted run, or false when that run has no scheduled observation. ReadRuns reads
 // the approved independent feed for the exact admission and interval up to the given
@@ -37,7 +39,7 @@ type OrdinaryGradeSources struct {
 	Installer         *ordinarygrade.InstallEngine
 	InstallationID    int64
 	DownloadHosts     []string
-	AllowsRead        func(context.Context, ordinarygrade.InstallAdmission) bool
+	AllowsRead        func(context.Context, ordinarygrade.InstallAdmission) (bool, error)
 	ReadObservation   func(context.Context, ordinarygrade.InstallAdmission) (OrdinaryGradeObservationInput, bool, error)
 	ReadRuns          func(ctx context.Context, admission ordinarygrade.InstallAdmission, start, end time.Time, targetActivityID string, limit int) (hints []ordinarygrade.ForwardRunHint, needsDiscovery bool, err error)
 	InstallationToken func(ctx context.Context, installationID, repositoryID int64) (string, error)
@@ -51,6 +53,8 @@ type OrdinaryGradeObservationInput struct {
 	Cutoff                               time.Time
 	Inventory                            []byte
 	CallerBlobs                          map[string]string
+	PendingGrade                         *ordinarygrade.PendingGrade
+	PendingGradeChecked                  bool
 	PublicationBucket, PublicationLayout string
 }
 
@@ -76,7 +80,7 @@ func newOrdinaryGrades(st *store.Store, sources OrdinaryGradeSources, transport 
 	sources.Installer = installer
 	sources.DownloadHosts = slices.Clone(sources.DownloadHosts)
 	reads := &ordinaryGradeReadService{store: st, sources: sources, transport: transport}
-	return &OrdinaryGrades{Installer: installer, Reads: reads, Continuations: reads, Activations: reads, Writer: writer}
+	return &OrdinaryGrades{Installer: installer, Reads: reads, Continuations: reads, Activations: reads, Imports: reads, Writer: writer}
 }
 
 type ordinaryGradeReadService struct {
@@ -85,8 +89,16 @@ type ordinaryGradeReadService struct {
 	transport http.RoundTripper
 }
 
+func (s *ordinaryGradeReadService) readScope(ctx context.Context, admission ordinarygrade.InstallAdmission) (bool, error) {
+	if admission.InstallationID != s.sources.InstallationID {
+		return false, nil
+	}
+	return s.sources.AllowsRead(ctx, admission)
+}
+
 func (s *ordinaryGradeReadService) allowed(ctx context.Context, admission ordinarygrade.InstallAdmission) bool {
-	return admission.InstallationID == s.sources.InstallationID && s.sources.AllowsRead(ctx, admission)
+	allowed, err := s.readScope(ctx, admission)
+	return err == nil && allowed
 }
 
 func (s *ordinaryGradeReadService) readBudget(ctx context.Context, repositoryID int64) (int, int, error) {
@@ -109,91 +121,219 @@ func (s *ordinaryGradeReadService) readBudget(ctx context.Context, repositoryID 
 	return s.store.ReadOrdinaryGradeBudget(ctx, installationID)
 }
 
+type ordinaryGradeRank struct {
+	completed time.Time
+	runUUID   string
+}
+
+func compareOrdinaryGradeRank(a, b ordinaryGradeRank) int {
+	if a.completed.IsZero() != b.completed.IsZero() {
+		if a.completed.IsZero() {
+			return 1
+		}
+		return -1
+	}
+	if order := a.completed.Compare(b.completed); order != 0 {
+		return order
+	}
+	return cmp.Compare(a.runUUID, b.runUUID)
+}
+
+type ordinaryGradeRosterCandidate struct {
+	rank      ordinaryGradeRank
+	row       OrdinaryGradeRow
+	scope     ordinarygrade.ForwardScope
+	wireBytes int
+}
+
 func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeRoster, error) {
 	var roster OrdinaryGradeRoster
-	var size int
+	var selected []ordinaryGradeRosterCandidate
+	var excluded *ordinaryGradeRank
+	var budgetErr error
+	var budgetRead bool
+	var size, headerSize int
+	checkedAt := time.Now()
 	for after := ""; ; {
 		admissions, err := s.store.ListOrdinaryGradeInstalls(ctx, after, ordinaryGradeRosterLimit)
 		if err != nil {
 			return OrdinaryGradeRoster{}, err
 		}
 		for _, admission := range admissions {
-			if !s.allowed(ctx, admission) {
+			allowed, err := s.readScope(ctx, admission)
+			if err != nil {
+				roster.PendingEvidenceUnavailable = true
+				continue
+			}
+			if !allowed {
 				continue
 			}
 			input, scheduled, err := s.sources.ReadObservation(ctx, admission)
-			if err != nil {
-				return OrdinaryGradeRoster{}, err
-			}
-			if !scheduled {
+			if err != nil || !scheduled {
+				roster.PendingEvidenceUnavailable = true
 				continue
 			}
-			if len(roster.Rows) == 0 {
-				roster.Remaining, roster.WriterRemaining, err = s.readBudget(ctx, admission.Install.RepositoryID)
+			row, err := ordinaryGradeRow(admission, input, checkedAt)
+			if err != nil {
+				roster.PendingEvidenceUnavailable = true
+				continue
+			}
+			scope := s.ticketScope(admission, row)
+			if err := store.CheckOrdinaryGradeObservationScope(scope); err != nil {
+				roster.PendingEvidenceUnavailable = true
+				continue
+			}
+			if row.PendingGrade == nil && !input.PendingGradeChecked {
+				roster.PendingEvidenceUnavailable = true
+			}
+			if roster.Rows == nil {
+				roster.Rows = []OrdinaryGradeRow{}
+			}
+			rank := ordinaryGradeRank{runUUID: admission.Install.RunUUID}
+			if row.PendingGrade != nil {
+				acknowledged, err := s.store.OrdinaryGradeImportAcknowledged(ctx, admission.AdmissionID, *row.PendingGrade)
 				if err != nil {
 					return OrdinaryGradeRoster{}, err
+				}
+				if acknowledged {
+					// Keep reading activity for this admission after its import settles.
+					row.PendingGrade = nil
+				} else {
+					rank.completed = row.PendingGrade.CompletedAt
+				}
+			}
+			if excluded != nil && compareOrdinaryGradeRank(rank, *excluded) >= 0 {
+				continue
+			}
+			if !budgetRead {
+				roster.Remaining, roster.WriterRemaining, budgetErr = s.readBudget(ctx, admission.Install.RepositoryID)
+				if budgetErr != nil {
+					roster.Remaining, roster.WriterRemaining = 0, 0
 				}
 				overhead, err := json.Marshal(roster)
 				if err != nil {
 					return OrdinaryGradeRoster{}, err
 				}
-				size = len(overhead) + 1
+				headerSize = len(overhead)
+				size, budgetRead = headerSize, true
 			}
-			if len(roster.Rows) == ordinaryGradeRosterLimit {
-				return OrdinaryGradeRoster{}, ordinarygrade.ErrForwardUnknown
-			}
-			row, err := s.createRow(ctx, admission, input)
-			if err != nil {
-				return OrdinaryGradeRoster{}, err
+			if budgetErr == nil {
+				row.ReadID = "00000000-0000-0000-0000-000000000000"
 			}
 			wire, err := json.Marshal(row)
 			if err != nil {
 				return OrdinaryGradeRoster{}, err
 			}
-			size += len(wire) + 1
-			if size > ordinaryGradeRosterBytes {
-				return OrdinaryGradeRoster{}, ordinarygrade.ErrForwardUnknown
+			position, _ := slices.BinarySearchFunc(selected, rank, func(candidate ordinaryGradeRosterCandidate, rank ordinaryGradeRank) int {
+				return compareOrdinaryGradeRank(candidate.rank, rank)
+			})
+			candidate := ordinaryGradeRosterCandidate{rank: rank, scope: scope, row: row, wireBytes: len(wire) + 1}
+			selected = slices.Insert(selected, position, candidate)
+			size += candidate.wireBytes
+			for len(selected) > ordinaryGradeRosterLimit || size > ordinaryGradeRosterBytes {
+				youngest := selected[len(selected)-1]
+				size -= youngest.wireBytes
+				selected = slices.Delete(selected, len(selected)-1, len(selected))
+				evicted := youngest.rank
+				excluded = &evicted
+				roster.OldestDeferred = nil
+				if youngest.row.PendingGrade != nil {
+					roster.OldestDeferred = &OrdinaryGradeDeferred{RunUUID: evicted.runUUID, PendingGrade: *youngest.row.PendingGrade}
+				}
+				header, err := json.Marshal(roster)
+				if err != nil {
+					return OrdinaryGradeRoster{}, err
+				}
+				size += len(header) - headerSize
+				headerSize = len(header)
 			}
-			roster.Rows = append(roster.Rows, row)
 		}
 		if len(admissions) < ordinaryGradeRosterLimit {
-			return roster, nil
+			break
 		}
 		after = admissions[len(admissions)-1].Install.RunUUID
 	}
+	if budgetErr != nil && (len(selected) == 0 || selected[0].row.PendingGrade == nil) {
+		return OrdinaryGradeRoster{}, budgetErr
+	}
+	for _, candidate := range selected {
+		row := candidate.row
+		if budgetErr == nil {
+			id, err := s.createTicket(ctx, candidate)
+			if errors.Is(err, ordinarygrade.ErrForwardDenied) {
+				roster.PendingEvidenceUnavailable = true
+				continue
+			}
+			if err != nil {
+				return OrdinaryGradeRoster{}, err
+			}
+			row.ReadID = id
+		}
+		roster.Rows = append(roster.Rows, row)
+	}
+	return roster, nil
 }
 
-func (s *ordinaryGradeReadService) createRow(ctx context.Context, admission ordinarygrade.InstallAdmission, input OrdinaryGradeObservationInput) (OrdinaryGradeRow, error) {
-	install := admission.Install
-	now := time.Now()
-	cutoff := input.Cutoff.UTC()
-	if cutoff.After(now) || len(input.Inventory) == 0 || len(input.Inventory) > ordinaryGradeInventoryLimit ||
+func ordinaryGradeRow(admission ordinarygrade.InstallAdmission, input OrdinaryGradeObservationInput, now time.Time) (OrdinaryGradeRow, error) {
+	install, cutoff := admission.Install, input.Cutoff.UTC()
+	if cutoff.IsZero() || cutoff.Before(install.Push.At()) || cutoff.After(now) ||
+		len(input.Inventory) == 0 || len(input.Inventory) > ordinaryGradeInventoryLimit ||
 		input.CallerBlobs[install.Push.After] != install.CallerBlob {
 		return OrdinaryGradeRow{}, ordinarygrade.ErrForwardUnknown
 	}
-	callerBlobs := maps.Clone(input.CallerBlobs)
-	obs, err := s.store.CreateOrdinaryGradeObservation(ctx, ordinarygrade.ForwardScope{
+	var pending *ordinarygrade.PendingGrade
+	if input.PendingGrade != nil {
+		copy := *input.PendingGrade
+		if !copy.ValidAt(install.Push.At(), cutoff) || input.CallerBlobs[copy.Push] != install.CallerBlob {
+			return OrdinaryGradeRow{}, ordinarygrade.ErrForwardUnknown
+		}
+		copy.CompletedAt = copy.CompletedAt.UTC()
+		pending = &copy
+	}
+	return OrdinaryGradeRow{AdmissionID: admission.AdmissionID, Cutoff: cutoff,
+		Install: OrdinaryGradeObservedInstall{AdmittedInstall: install,
+			CallerWorkflow: admission.ProtectedWorkflow + "@" + strings.TrimPrefix(admission.ProtectedWorkflowRef, "refs/tags/"),
+			Push:           OrdinaryGradeObservedPush{InstallPush: install.Push, ActivityType: admission.EventType}},
+		Inventory:   OrdinaryGradeInventory{Bytes: bytes.Clone(input.Inventory)},
+		CallerBlobs: maps.Clone(input.CallerBlobs), PendingGrade: pending,
+		PublicationBucket: input.PublicationBucket, PublicationLayout: input.PublicationLayout,
+	}, nil
+}
+
+func (s *ordinaryGradeReadService) ticketScope(admission ordinarygrade.InstallAdmission, row OrdinaryGradeRow) ordinarygrade.ForwardScope {
+	install := admission.Install
+	return ordinarygrade.ForwardScope{
 		AdmissionID: admission.AdmissionID, ExperimentID: install.ExperimentID,
 		Repository: install.Repository, RepositoryID: install.RepositoryID, Ref: install.Ref,
 		WorkflowID: install.WorkflowID, CallerPath: install.CallerPath, CallerBlob: install.CallerBlob,
 		ProtectedWorkflow: admission.ProtectedWorkflow, ProtectedWorkflowRef: admission.ProtectedWorkflowRef,
-		WorkflowSHA: install.WorkflowSHA, Cutoff: cutoff,
+		WorkflowSHA: install.WorkflowSHA, Cutoff: row.Cutoff,
 		Boundary: ordinarygrade.ForwardPush{ID: strconv.FormatInt(install.Push.EventID, 10), Before: install.Push.Before,
 			After: install.Push.After, Type: admission.EventType, At: install.Push.At()},
-		BoundaryPosition: 1, VerifiedCallerRevisions: callerBlobs,
+		BoundaryPosition: 1, VerifiedCallerRevisions: row.CallerBlobs,
 		GradingImages: []string{install.GradingImage}, DownloadHosts: s.sources.DownloadHosts,
-		CopyBucket: input.PublicationBucket, CopyLayout: input.PublicationLayout,
-	}, now.Add(ordinaryGradeTicketLifetime))
-	if err != nil {
-		return OrdinaryGradeRow{}, err
+		CopyBucket: row.PublicationBucket, CopyLayout: row.PublicationLayout,
 	}
-	return OrdinaryGradeRow{
-		AdmissionID: admission.AdmissionID, ReadID: obs.Scope.ObservationID, Cutoff: cutoff,
-		Install: OrdinaryGradeObservedInstall{AdmittedInstall: install,
-			CallerWorkflow: admission.ProtectedWorkflow + "@" + strings.TrimPrefix(admission.ProtectedWorkflowRef, "refs/tags/"),
-			Push:           OrdinaryGradeObservedPush{InstallPush: install.Push, ActivityType: admission.EventType}},
-		Inventory: OrdinaryGradeInventory{Bytes: bytes.Clone(input.Inventory)}, CallerBlobs: callerBlobs,
-	}, nil
+}
+
+func (s *ordinaryGradeReadService) createTicket(ctx context.Context, candidate ordinaryGradeRosterCandidate) (string, error) {
+	obs, err := s.store.CreateScheduledOrdinaryGradeObservation(ctx, candidate.scope,
+		time.Now().Add(ordinaryGradeTicketLifetime), candidate.row.PendingGrade)
+	if err != nil {
+		return "", err
+	}
+	return obs.Scope.ObservationID, nil
+}
+
+func (s *ordinaryGradeReadService) AcknowledgeImport(ctx context.Context, admission, observation string, receipt ordinarygrade.GradeImportReceipt) error {
+	current, found, err := s.store.GetOrdinaryGradeInstall(ctx, admission)
+	if err != nil {
+		return err
+	}
+	if !found || !s.allowed(ctx, current) {
+		return ordinarygrade.ErrForwardDenied
+	}
+	return s.store.AcknowledgeOrdinaryGradeImport(ctx, admission, observation, receipt)
 }
 
 func (s *ordinaryGradeReadService) ResumeOrdinaryGradeObservation(ctx context.Context, admission, observation, previous string) (ordinarygrade.ForwardContinuation, error) {

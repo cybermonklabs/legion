@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -25,6 +27,7 @@ type OrdinaryGrades struct {
 	Reads         OrdinaryGradeReads
 	Continuations OrdinaryGradeContinuations
 	Activations   OrdinaryGradeActivations
+	Imports       OrdinaryGradeImports
 	Writer        OrdinaryGradeWriter
 }
 
@@ -46,6 +49,10 @@ type OrdinaryGradeContinuations interface {
 
 type OrdinaryGradeActivations interface {
 	ActivationWindow(ctx context.Context, admission, observation string) (time.Time, string, error)
+}
+
+type OrdinaryGradeImports interface {
+	AcknowledgeImport(ctx context.Context, admission, observation string, receipt ordinarygrade.GradeImportReceipt) error
 }
 
 type ordinaryGradeAdmissionResponse = ordinarygrade.InstallAdmission
@@ -117,6 +124,13 @@ type OrdinaryGradeRow struct {
 	Inventory OrdinaryGradeInventory `json:"inventory"`
 	// The verified caller blobs keyed by revision.
 	CallerBlobs map[string]string `json:"caller_blobs"`
+	// PendingGrade describes a producer queued for import, independent of result verification.
+	PendingGrade *ordinarygrade.PendingGrade `json:"pending_grade,omitempty"`
+
+	// Optional bucket for the protected publication's retained result objects.
+	PublicationBucket string `json:"publication_bucket,omitempty"`
+	// Optional object layout used by that protected publication.
+	PublicationLayout string `json:"publication_layout,omitempty"`
 }
 
 type OrdinaryGradeObservedInstall struct {
@@ -142,10 +156,22 @@ type OrdinaryGradeInventory struct {
 type OrdinaryGradeRoster struct {
 	// The scheduled observations that have verified current installations.
 	Rows []OrdinaryGradeRow `json:"rows"`
+	// The oldest known pending producer omitted by the roster limits.
+	OldestDeferred *OrdinaryGradeDeferred `json:"oldest_deferred,omitempty"`
+	// At least one admission lacked readable scope or verified scheduled observation evidence.
+	PendingEvidenceUnavailable bool `json:"pending_evidence_unavailable"`
 	// The current conservative GitHub request allowance for the installation.
 	Remaining int `json:"remaining"`
 	// The forwards the writer can still reserve under its hourly limit.
 	WriterRemaining int `json:"writer_remaining"`
+}
+
+// OrdinaryGradeDeferred describes a pending producer without granting a read ticket.
+type OrdinaryGradeDeferred struct {
+	// The tracking run UUID for the deferred job.
+	RunUUID string `json:"run_uuid"`
+	// The oldest pending job deferred by the roster limits.
+	PendingGrade ordinarygrade.PendingGrade `json:"pending_grade"`
 }
 
 func ordinaryGradeUnavailable(w http.ResponseWriter) {
@@ -189,12 +215,48 @@ func (s *server) ordinaryGradeReader(w http.ResponseWriter, r *http.Request, who
 		ordinaryGradeUnavailable(w)
 		return nil, false
 	}
-	if who.Kind != "pod" || who.Person != "" || who.Service != deps.Writer.Service ||
-		who.Issuer != deps.Writer.Issuer || who.Subject != deps.Writer.Subject {
+	if !ordinaryGradeWriterMatches(deps.Writer, who) {
 		writeError(w, http.StatusForbidden, "install_unverified", "this session cannot read ordinary grade evidence")
 		return nil, false
 	}
 	return deps.Reads, true
+}
+
+func ordinaryGradeWriterMatches(writer OrdinaryGradeWriter, who requests.SessionPrincipal) bool {
+	return writer.Service != "" && writer.Issuer != "" && writer.Subject != "" &&
+		who.Kind == "pod" && who.Person == "" && who.Service == writer.Service &&
+		who.Issuer == writer.Issuer && who.Subject == writer.Subject
+}
+
+func (s *server) acknowledgeOrdinaryGradeImport(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) {
+	w.Header().Set("Cache-Control", "no-store")
+	deps := s.deps.OrdinaryGrades
+	if deps == nil || deps.Imports == nil || deps.Writer.Service == "" || deps.Writer.Issuer == "" || deps.Writer.Subject == "" {
+		ordinaryGradeUnavailable(w)
+		return
+	}
+	if !ordinaryGradeWriterMatches(deps.Writer, who) {
+		writeError(w, http.StatusForbidden, "install_unverified", "this session cannot acknowledge ordinary grade imports")
+		return
+	}
+	admission, observation := r.PathValue("admission"), r.PathValue("observation")
+	if r.URL.RawQuery != "" || !ordinaryGradeHandle.MatchString(admission) || !ordinaryGradeHandle.MatchString(observation) {
+		writeError(w, http.StatusBadRequest, "invalid_import_receipt", "ordinary grade import requires an admission and observation")
+		return
+	}
+	const maximum = 2048
+	var receipt ordinarygrade.GradeImportReceipt
+	body, err := io.ReadAll(io.LimitReader(r.Body, maximum+1))
+	if err != nil || len(body) > maximum || jsonv2.Unmarshal(body, &receipt, jsonv2.RejectUnknownMembers(true)) != nil ||
+		!receipt.ValidJournalReference() {
+		writeError(w, http.StatusBadRequest, "invalid_import_receipt", "ordinary grade import receipt is invalid")
+		return
+	}
+	if err := deps.Imports.AcknowledgeImport(r.Context(), admission, observation, receipt); err != nil {
+		ordinaryGradeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) ordinaryGradeInstalls(w http.ResponseWriter, r *http.Request, who requests.SessionPrincipal) {
@@ -212,7 +274,7 @@ func (s *server) ordinaryGradeInstalls(w http.ResponseWriter, r *http.Request, w
 		ordinaryGradeError(w, err)
 		return
 	}
-	if len(roster.Rows) == 0 {
+	if roster.Rows == nil {
 		writeError(w, http.StatusServiceUnavailable, "population_unknown", "no verified ordinary installation is available")
 		return
 	}

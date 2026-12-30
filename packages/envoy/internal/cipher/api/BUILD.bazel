@@ -157,6 +157,7 @@ go_test(
         "one_json_value_test.go",
         "ordinary_grade_reads_test.go",
         "ordinary_grade_resume_test.go",
+        "ordinary_grade_schedule_caps_test.go",
         "ordinary_grade_transport_test.go",
         "other_issuer_test.go",
         "pane_sessions_test.go",

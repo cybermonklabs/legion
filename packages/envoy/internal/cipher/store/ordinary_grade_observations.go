@@ -39,19 +39,50 @@ type OrdinaryGradeObservationReservation struct {
 // CreateOrdinaryGradeObservation assigns an ID to a trusted scope for an admitted install.
 // The scope must omit ObservationID. The database bounds forwarding by the supplied ticket deadline and 15 minutes.
 func (s *Store) CreateOrdinaryGradeObservation(ctx context.Context, scope ordinarygrade.ForwardScope, ticketExpiresAt time.Time) (OrdinaryGradeObservation, error) {
+	return s.CreateScheduledOrdinaryGradeObservation(ctx, scope, ticketExpiresAt, nil)
+}
+
+// CheckOrdinaryGradeObservationScope validates a scope before it can take a roster slot.
+func CheckOrdinaryGradeObservationScope(scope ordinarygrade.ForwardScope) error {
+	if scope.ObservationID != "" || scope.BoundaryPosition != 1 {
+		return ordinarygrade.ErrForwardDenied
+	}
+	scope.ObservationID = uuid.Nil.String()
+	_, _, err := prepareOrdinaryGradeObservation(scope)
+	return err
+}
+
+func prepareOrdinaryGradeObservation(scope ordinarygrade.ForwardScope) ([]byte, *ordinarygrade.Forward, error) {
+	data, err := encodeOrdinaryGradeObservationScope(scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	forward, err := ordinarygrade.NewForward(scope)
+	return data, forward, err
+}
+
+// CreateScheduledOrdinaryGradeObservation also binds the ticket to its source's pending producer.
+func (s *Store) CreateScheduledOrdinaryGradeObservation(ctx context.Context, scope ordinarygrade.ForwardScope, ticketExpiresAt time.Time, pending *ordinarygrade.PendingGrade) (OrdinaryGradeObservation, error) {
 	if scope.ObservationID != "" || scope.BoundaryPosition != 1 || ticketExpiresAt.IsZero() {
 		return OrdinaryGradeObservation{}, ordinarygrade.ErrForwardDenied
+	}
+	var pendingJSON []byte
+	if pending != nil {
+		if !pending.ValidAt(scope.Boundary.At, scope.Cutoff) {
+			return OrdinaryGradeObservation{}, ordinarygrade.ErrForwardDenied
+		}
+		var err error
+		pendingJSON, err = json.Marshal(pending)
+		if err != nil {
+			return OrdinaryGradeObservation{}, err
+		}
 	}
 	id, err := uuid.NewRandom()
 	if err != nil {
 		return OrdinaryGradeObservation{}, err
 	}
 	scope.ObservationID = id.String()
-	data, err := encodeOrdinaryGradeObservationScope(scope)
-	if err != nil {
-		return OrdinaryGradeObservation{}, err
-	}
-	f, err := ordinarygrade.NewForward(scope)
+	data, f, err := prepareOrdinaryGradeObservation(scope)
 	if err != nil {
 		return OrdinaryGradeObservation{}, err
 	}
@@ -61,10 +92,10 @@ func (s *Store) CreateOrdinaryGradeObservation(ctx context.Context, scope ordina
 			return ordinarygrade.ErrForwardDenied
 		}
 		obs, err = scanOrdinaryGradeObservation(tx.QueryRow(ctx, `with db as (select clock_timestamp() as checked_at)
-			insert into ordinary_grade_observations (observation_id, admission_id, scope, envelope, expires_at)
-			select $1, $2, $3, $4, least($5::timestamptz, checked_at + interval '15 minutes')
+			insert into ordinary_grade_observations (observation_id, admission_id, scope, envelope, expires_at, pending_grade)
+			select $1, $2, $3, $4, least($5::timestamptz, checked_at + interval '15 minutes'), $6
 			from db where $5 > checked_at
-			returning scope, envelope, expires_at`, scope.ObservationID, scope.AdmissionID, data, f.InitialEnvelope(), ticketExpiresAt))
+			returning scope, envelope, expires_at`, scope.ObservationID, scope.AdmissionID, data, f.InitialEnvelope(), ticketExpiresAt, pendingJSON))
 		return err
 	})
 	if err != nil {

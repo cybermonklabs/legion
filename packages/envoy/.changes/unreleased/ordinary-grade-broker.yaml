@@ -2,6 +2,8 @@ kind: Added
 body: |-
   The broker provides authenticated, scoped GitHub reads for ordinary Linux grading.
   These reads use durable observation tickets and installation-wide request limits.
+  The roster schedules older completed grading jobs first and removes each job after the writer acknowledges its publication.
+  The roster also provides the scoped settings for retained grade results when configured.
   Set `BROKER_ORDINARY_GRADE_CONFIG_FILE` to enable admission and reads.
   Both are unavailable by default.
 time: 2026-12-30T08:18:47Z
