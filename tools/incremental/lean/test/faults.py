@@ -231,6 +231,43 @@ FAULTS = {
         "the files of a module that left the project stay where Lean finds them",
         [("main.rs", "    engine.clear_gone(&gone)?;\n", '    if !leanplug::fault("gone") {\n        engine.clear_gone(&gone)?;\n    }\n')],
     ),
+    "early": (
+        "a unit goes out as soon as what it needs is settled, though a unit that makes what it reads is not decided",
+        [
+            (
+                "engine/plan.rs",
+                "            let reads = reads.get(&self.all[no].unit.unit).into_iter().flatten();\n",
+                '            let reads = reads.get(&self.all[no].unit.unit).into_iter().flatten().filter(|_| !crate::fault("early"));\n',
+            )
+        ],
+    ),
+    "guessed-project": (
+        "a run that began with another project than the one that Lake loads goes on",
+        [("plug.rs", "if self.0.project.said() != project.said() {", 'if self.0.project.said() != project.said() && !crate::fault("guessed-project") {')],
+    ),
+    "guessed-sources": (
+        "a run that began with other sources or other imports goes on",
+        [("plug.rs", "if !self.0.graph.is_same(graph) {", 'if !self.0.graph.is_same(graph) && !crate::fault("guessed-sources") {')],
+    ),
+    "guessed-toolchain": (
+        "a run goes on where a file of the toolchain was written while Lake loaded the project",
+        [("plug.rs", "self.0.project.toolchain_files.found_another() {", 'self.0.project.toolchain_files.found_another().filter(|_| !crate::fault("guessed-toolchain")) {')],
+    ),
+    "guessed-tools": (
+        "a run goes on where a file that says what the C compiler is was written while Lake loaded the project",
+        [("plug.rs", "if let Some(path) = native::found_another() {", 'if let Some(path) = native::found_another().filter(|_| !crate::fault("guessed-tools")) {')],
+    ),
+    "guessed-has": (
+        "a run goes on where the source of a module came that Lake does not name",
+        [("plug.rs", "(project.has(module) != *has).then(", '(project.has(module) != *has && !crate::fault("guessed-has")).then(')],
+    ),
+    "guessed-looks": (
+        "a run goes on whatever was written while Lake loaded the project",
+        [
+            ("plug.rs", '&& !crate::fault("guessed-sources") {', '&& !crate::fault("guessed-sources") && !crate::fault("guessed-looks") {'),
+            ("engine/engine.rs", "self.world.found_another(true, |_, _| false) {", 'self.world.found_another(true, |_, _| false).filter(|_| !crate::fault("guessed-looks")) {'),
+        ],
+    ),
 }
 
 # The kinds of keys of which each can be deaf: it says that nothing changed under the keys of one kind. The numbers are those
@@ -269,6 +306,9 @@ ARMS        other => panic!("there is no kind {other}"),
 
 OF_SURROUNDINGS = {"rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "leftover", "unread", "settled"}
 
+# What is compared before anything that stays is done, and the order of the decisions. `gate.py` shows that a test finds each.
+OF_GATE = {name for name in FAULTS if name.startswith("guessed-")} | {"early"}
+
 
 def names():
     """Each fault, and what it does."""
@@ -278,8 +318,8 @@ def names():
 def controls(command):
     """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control. No edit touches the
     toolchain, starts a program or changes an access right: with those two faults of the toolchain `toolchain.py` has to fail,
-    and with those in `OF_SURROUNDINGS` the cases of `surroundings.py` that name them."""
-    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_SURROUNDINGS] if command else []
+    and with those in `OF_SURROUNDINGS` the cases of `surroundings.py` that name them. Those in `OF_GATE` are for `gate.py`."""
+    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_SURROUNDINGS | OF_GATE] if command else []
 
 
 def plant(root):
@@ -302,6 +342,16 @@ def plant(root):
             files[name].write_text(text)
 
 
+def copied(work):
+    """A copy of these sources below this directory with all faults planted, and where its programs go."""
+    copy = work / "incremental"
+    shutil.rmtree(copy, ignore_errors=True)
+    # the crate needs the engine and what that is built from
+    shutil.copytree(CRATE.parent, copy, ignore=shutil.ignore_patterns("target", ".lake", ".codegraph", "test"))
+    plant(copy)
+    return copy, work / "target"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--list", action="store_true")
@@ -315,12 +365,7 @@ def main():
     if not options.work or not options.out:
         parser.error("--work and --out are needed")
     work, out = pathlib.Path(options.work).resolve(), pathlib.Path(options.out).resolve()
-    copy = work / "incremental"
-    shutil.rmtree(copy, ignore_errors=True)
-    # the crate needs the engine and what that is built from
-    shutil.copytree(CRATE.parent, copy, ignore=shutil.ignore_patterns("target", ".lake", ".codegraph", "test"))
-    plant(copy)
-    target = work / "target"
+    copy, target = copied(work)
     subprocess.run(["cargo", "build", "--release", f"-j{options.jobs}"], cwd=copy / "lean", env=os.environ | {"CARGO_TARGET_DIR": str(target)}, check=True)
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy2(target / "release/leanplug", out / "leanplug-faulty.new")
