@@ -41,6 +41,13 @@ go_test(
     deps = [
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/launcher",
-        "//packages/envoy/testexec",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/testexec",
+        ],
+        "//conditions:default": [],
+    }),
 )
