@@ -1,6 +1,8 @@
 -- Keep first readiness and earlier unread evidence after proposal rows expire.
 -- Read the old proposals and stagings before pruning can run. Triggers maintain the
--- same records for both server builds while a release rolls.
+-- same records for both server builds while a release rolls. The columns that this file
+-- fills and reads come from 20261230030246 and 20261230030247, each alone under a short
+-- lock_timeout, so this file stops the reads of no table.
 create table merge_bot_first_readiness (
     repo text not null,
     -- GitHub pull request numbers are GraphQL Ints.
@@ -84,15 +86,8 @@ cross join lateral (
 insert into merge_bot_first_readiness
 select * from merge_bot_first_readiness_history(null,null);
 
-alter table merge_bot_judgements add column first_group_at timestamptz;
-grant select (first_group_at) on public.merge_bot_judgements to dispatch_reader;
 update merge_bot_judgements j set first_group_at=g.pass_at
 from pg_temp.merge_bot_first_group_times g where j.repo=g.repo;
-
--- The constant default changes the catalog alone.
--- squawk-ignore adding-field-with-default
-alter table pull_request_heads add column merge_bot_readiness_history_incomplete boolean not null default false;
-grant select (merge_bot_readiness_history_incomplete) on public.pull_request_heads to dispatch_reader;
 
 create function merge_bot_record_first_readiness(source_repo text, source_group uuid, source_staging uuid, seen_at timestamptz, members jsonb, left_out jsonb)
 returns void language sql as $$
