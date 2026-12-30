@@ -205,7 +205,12 @@ export async function sendApiCall(
           .catch((error: unknown) => {
             throw searchNotRun(error);
           })
-      : await client.sendRoute(method, path, optionalString(args, "body")));
+      : await client.sendRoute(
+          method,
+          path,
+          optionalString(args, "body"),
+          optionalString(args, "idempotency_key")
+        ));
   const warnings = cuts.map((cut) => cut.line());
   const details = { path, ...defined("method", method) };
   const warned = warnings.length === 0 ? {} : { warnings };

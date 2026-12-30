@@ -14,7 +14,12 @@ import {
   SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
-import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
+import {
+  IDEMPOTENCY_KEY_MAX,
+  IDEMPOTENCY_KEY_PATTERN,
+  SPEC_CHECK_OBSERVED_MAX,
+  SPEC_CHECK_RESULT_BOUND_MS,
+} from "./dispatch-api-limits";
 import { askFollowerWrites, issueFieldWrites } from "./dispatch-route-tools/writes-fields";
 import {
   ARTIFACT_ATTRIBUTE_SPELLING_RULE,
@@ -1195,8 +1200,9 @@ const API_PATH_RULE =
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
 const API_OWNER_RULE = "expect_owner goes only with a GET.";
+const API_KEY_RULE = "idempotency_key goes only with a POST under /api/v1.";
 
-const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE} ${API_OWNER_RULE}`;
+const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE} ${API_OWNER_RULE} ${API_KEY_RULE}`;
 
 function apiPathProblem(value: unknown): string | undefined {
   const { path, method } = value as { readonly path?: unknown; readonly method?: unknown };
@@ -1230,12 +1236,20 @@ function apiPathProblem(value: unknown): string | undefined {
 function apiCallProblem(value: unknown): string | undefined {
   const pathProblem = apiPathProblem(value);
   if (pathProblem !== undefined) return pathProblem;
-  const { method, body, expect_owner } = value as {
+  const { path, method, body, expect_owner, idempotency_key } = value as {
+    readonly path?: unknown;
     readonly method?: unknown;
     readonly body?: unknown;
     readonly expect_owner?: unknown;
+    readonly idempotency_key?: unknown;
   };
   if (expect_owner !== undefined && method !== undefined) return API_OWNER_RULE;
+  if (idempotency_key !== undefined) {
+    if (method !== "POST" || typeof path !== "string" || !API_ROUTE_PATTERN.test(path))
+      return API_KEY_RULE;
+    if (typeof idempotency_key !== "string" || !IDEMPOTENCY_KEY_PATTERN.test(idempotency_key))
+      return `idempotency_key needs 1 to ${IDEMPOTENCY_KEY_MAX} letters, digits, dots, underscores, colons or hyphens.`;
+  }
   return body !== undefined && method === undefined ? API_BODY_RULE : undefined;
 }
 
@@ -3492,8 +3506,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Also reads /auth/whoami, /api/v2/events/<id>, and /api/v2/asks/<uuid>/my-answers. " +
       "POST /api/v2/session-moves reserves a session move and takes no query. " +
       "For writes with a named command, use that command. " +
-      "For an issue comment POST with an Idempotency-Key, use dispatch proxy. " +
-      "This command sends no Idempotency-Key and follows no redirects. " +
+      "A POST under /api/v1 can send a caller-supplied Idempotency-Key. " +
+      "Use the same key, method, path and body when retrying an uncertain write. This command follows no redirects. " +
       "\n\nA complete HTTP 2xx response exits 0 unless the body echoes a credential. " +
       "Dispatch JSON prints indented. A host configuration warning can precede JSON on standard output. " +
       "Other bodies and attachments print byte for byte. For raw bytes, CLI warnings go to standard error. " +
@@ -3520,6 +3534,10 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       method: z
         .enum(DISPATCH_API_METHODS)
         .describe("Omit for GET. Use POST, PUT, PATCH or DELETE for a write.")
+        .optional(),
+      idempotency_key: z
+        .string()
+        .describe("For a POST under /api/v1, send this existing Idempotency-Key on every attempt.")
         .optional(),
       expect_owner: z
         .string({ min: 1 })
