@@ -1106,10 +1106,12 @@ read one GitHub repository through the broker. The reader uses the token project
 
 Use an `envoyImage` that supports broker-backed GitHub reads, including for deployments that
 only serve results. Set all three reader inputs with `agentSecretsUrl` and `agentSecretsAudience`.
-Leave the primary App private-key inputs unset. Use HTTPS, or HTTP on a loopback host, and a token
-audience without whitespace or control characters. The component validates the inputs before
-rendering resources. The broker checks the account binding and profile policy when Dispatch
-requests credentials.
+Leave the primary App private-key inputs unset.
+Use HTTPS, or use HTTP on a loopback host.
+Omit the port for the scheme's default, or specify a port from 1 to 65535.
+Use a token audience without whitespace or control characters.
+The component validates the inputs before rendering resources. The broker checks the account
+binding and profile policy when Dispatch requests credentials.
 
 For a merge window, list only that repository in `mergeWindowRepos`.
 Set `mergeWindowContentsBrokerProfile` to a different direct profile with the same `installations`
@@ -1120,8 +1122,9 @@ Use a Dispatch image that also supports broker-backed fetches for the merge wind
 Keep `mergeBotModes` off and leave `mergeWindowCIGateRepos` unset. Leave
 `mergeWindowContentsBrokerProfile` unset when the reader has no merge window.
 
-Set `verdictAppId` to the listener's verdict App ID. Dispatch uses it to exclude that App's
-`legion-verdict` run from continuous integration (CI) evidence, including in results-only deployments.
+Set `verdictAppId` to the listener's verdict App ID. The component sets `DISPATCH_VERDICT_APP_ID`
+on the serving Deployments. Dispatch uses it to exclude that App's `legion-verdict` run from
+continuous integration (CI) evidence, including in results-only deployments.
 
 ### GitHub Apps
 
@@ -1158,7 +1161,7 @@ Each entry of `mergeGroupCancels` is `<owner>/<repo>/<workflow file>`, such as `
 The component renders the list in `DISPATCH_MERGE_GROUP_CANCELS`, in order, as given and separated by commas.
 The cancel runs under a GitHub App of its own, never the App above: `DISPATCH_CANCEL_APP_CLIENT_ID` and `DISPATCH_CANCEL_APP_ID` are plain env vars, and `DISPATCH_CANCEL_APP_PEM_B64` is a `secretKeyRef` to the key `cancelAppPrivateKeySecretKey` of the existing Kubernetes Secret `cancelAppPrivateKeySecretName` in the component's namespace, which holds that App's PEM private key or the base64 of that PEM.
 As with the App's key, the component never creates that Secret, the Deployment does not wait on it, and the key never enters Pulumi config, an output or the state: the component holds the Secret's name and key alone.
-The cancel App's three variables follow the App's three (and `DISPATCH_VERDICT_APP_ID` when given) on the app's `envoy-dispatch` container alone, after the list when it is given, and render only when the cancel App's inputs are set; unset, the app's pod template is unchanged.
+The component renders the three cancel App variables when it has the cancel App's inputs.
 The four cancel App inputs are set all four or none, and a list needs them.
 The cancel App renders without a list too, and Dispatch builds no cancel from it, so unsetting `mergeGroupCancels` alone turns the cancel off.
 The component holds the list, whether the cancel App is set and its ID to the rules Dispatch's boot reads them by: the boot trims each value, counts a blank one as unset and takes a repeated entry once.

@@ -229,6 +229,55 @@ func TestDispatchGitHubReaderRendersALoopbackBrokerURL(t *testing.T) {
 	require.Equal(t, brokerURL, appEnv(t, m)["DISPATCH_AGENT_SECRETS_URL"])
 }
 
+func TestDispatchGitHubReaderBrokerURLPorts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, brokerURL string
+		refused         bool
+	}{
+		{"omitted", dispatchBrokerURL, false},
+		{"default", dispatchBrokerURL + ":443", false},
+		{"highest", dispatchBrokerURL + ":65535", false},
+		{"loopback", "http://127.0.0.1:8765", false},
+		{"IPv6 loopback", "http://[::1]:65535", false},
+		{"zero", dispatchBrokerURL + ":0", true},
+		{"above range", dispatchBrokerURL + ":65536", true},
+		{"IPv6 above range", "http://[::1]:65536", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inputs := dispatchGitHubReaderInputs()
+			inputs["agentSecretsUrl"] = property.New(tc.brokerURL)
+			m, _, err := constructDispatch(t, inputs, true)
+			if tc.refused {
+				require.ErrorContains(t, err, "agentSecretsUrl")
+				require.ErrorContains(t, err, "port")
+				require.NotContains(t, err.Error(), tc.brokerURL)
+				require.Empty(t, m.Registrations())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.brokerURL, appEnv(t, m)["DISPATCH_AGENT_SECRETS_URL"])
+		})
+	}
+}
+
+func TestDispatchLegacyVerdictAppKeepsTheMigrationEnvironment(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	setConstructApp(inputs)
+	inputs["migrateStep"] = property.New(true)
+	inputs["verdictAppId"] = property.New("4242")
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	job := renderedPodTemplate(m.One(t, dispatchMigrateJobType))
+	for _, env := range []map[string]any{appEnv(t, m), containerEnv(t, podContainer(t, job, "envoy-dispatch"))} {
+		require.Equal(t, "4242", env["DISPATCH_VERDICT_APP_ID"])
+		require.Equal(t, "123456", env["DISPATCH_APP_ID"])
+		require.Equal(t, "example-app-client-id", env["DISPATCH_APP_CLIENT_ID"])
+		require.Contains(t, env, "DISPATCH_APP_PEM_B64")
+	}
+}
+
 func TestDispatchGitHubReaderTakesTheVerdictAppWithAMergeWindow(t *testing.T) {
 	t.Parallel()
 	t.Run("merge window", func(t *testing.T) {
