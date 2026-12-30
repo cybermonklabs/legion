@@ -766,7 +766,7 @@ var copyRules = map[string]copyTableRule{
 	"dashboard_assets": {
 		Table:        copyRuleGlobal,
 		IDCols:       []string{"path"},
-		MetaTextCols: []string{"content", "sha256"},
+		MetaTextCols: []string{"sha256"},
 		Why: "the files of the server's own web build, which the web app's routes serve; dashboard/dashboard.go alone writes them, each with the SHA-256 of its bytes, " +
 			"so the id rule replaces no word in them, and draws no made-up word that they hold",
 	},
