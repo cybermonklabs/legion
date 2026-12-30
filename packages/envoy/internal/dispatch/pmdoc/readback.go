@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
 type skip struct {
@@ -24,11 +25,11 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
+	manifest *compiledManifest
 }
 
 func ReadBack(doc *Node) (*Node, error) {
-	written, err := readBackWritten(doc, maxSpanCells)
-	return written.Tree, err
+	return readBack(doc, maxSpanCells, nil)
 }
 
 func RenderingOf(stored string) (rendering string, read bool, err error) {
@@ -76,40 +77,48 @@ const rendererBeforeImageLinks = 12
 
 // MayHold reports whether stored, a text a build of renderer stamp wrote, can read as the
 // document that this build writes as rendering, so that a caller reads stored again only where it
-// can. Renderer 12 writes a document as this build does but for two things: the links of its
-// images, which reading its text again does not bring back, and the line feeds of titles, which
-// some of its builds write as they are. The texts of an older renderer differ in other ways, and
-// of those it always answers true.
+// can. Renderer 12 writes a document as this build does but for three things: the links of its
+// images, and an address or a last line break that a person typed, none of which reading its text
+// again brings back, and the line feeds of titles, which some of its builds write as they are.
+// The texts of an older renderer differ in other ways, and of those it always answers true.
 func MayHold(stamp *int, stored, rendering string) bool {
 	return stamp == nil || *stamp != rendererBeforeImageLinks || strings.Contains(rendering, "&#10;") || SameRendering(stored, rendering)
 }
 
-func readBack(doc *Node, spanCells int) (*Node, error) {
-	written, err := readBackWritten(doc, spanCells)
-	return written.Tree, err
-}
-
-func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
+func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
 	r, err := render(doc, spanCells)
 	if err != nil {
-		return WrittenReadBack{}, err
+		return nil, err
 	}
-	return readStored(doc, r.b.String())
+	read, err := readKept(doc, r.b.String(), kept)
+	return read.Tree, err
+}
+
+func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
+	if kept != nil && kept.Tree != nil && kept.manifest == active.Load() && kept.Markdown == markdown {
+		return *kept, nil
+	}
+	read, err := readStored(doc, markdown)
+	if err == nil && kept != nil {
+		*kept = read
+	}
+	return read, err
 }
 
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
 	countReadBack(len(markdown))
+	manifest := active.Load()
 	back, err := ParseRendering(markdown)
-	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
+	return WrittenReadBack{Markdown: markdown, Tree: back, manifest: manifest}, renderedNesting(doc, err)
 }
 
 func NewMisread(before, after *Node) (string, error) {
-	found, err := newMisread(before, after, maxSpanCells)
+	found, err := newMisread(before, after, maxSpanCells, nil)
 	return found.reason, err
 }
 
-func newMisread(before, after *Node, spanCells int) (misread, error) {
-	backAfter, err := readBack(after, spanCells)
+func newMisread(before, after *Node, spanCells int, kept *WrittenReadBack) (misread, error) {
+	backAfter, err := readBack(after, spanCells, kept)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
@@ -117,7 +126,7 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
 	if err == nil && readDifference(written, backAfter, skip{}) == "" {
 		return misread{}, nil
 	}
-	backBefore, beforeErr := readBack(before, spanCells)
+	backBefore, beforeErr := readBack(before, spanCells, nil)
 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
 		return misread{}, beforeErr
 	}
@@ -156,7 +165,7 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String())
+	reading, refused, err := storedMisread(doc, r.b.String(), nil)
 	return reading.read, reading.misread(), refused, err
 }
 
@@ -167,8 +176,8 @@ func RefuseMisreadDocument(doc *Node) error {
 	return refuseMisread(misread, refused, err)
 }
 
-func RefuseMisreadWrite(before, after *Node) error {
-	misread, err := newMisread(before, after, 0)
+func RefuseMisreadWrite(before, after *Node, kept *WrittenReadBack) error {
+	misread, err := newMisread(before, after, 0, kept)
 	return refuseMisread(misread, nil, err)
 }
 
@@ -285,13 +294,13 @@ func differingSpan(wanted, read string) string {
 	return fmt.Sprintf("%q as %q", string(w[prefix:len(w)-suffix]), string(r[prefix:len(r)-suffix]))
 }
 
-func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
+func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *WrittenReadBack) *Node {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	for index := first; index <= last; index++ {
 		out.Children[index] = cloneNode(doc.Children[index])
 	}
 	if halves {
-		kept := make([]*Node, 0, len(out.Children))
+		children := make([]*Node, 0, len(out.Children))
 		written := writtenChildren(out)
 		dropped := 0
 		for index, child := range out.Children {
@@ -303,12 +312,15 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 				dropped++
 				continue
 			}
-			kept = append(kept, child)
+			children = append(children, child)
 		}
-		out.Children = kept
+		out.Children = children
 		last -= dropped
 	}
-	back, err := ReadBack(out)
+	if !slices.ContainsFunc(out.Children[first:last+1], holdsList) {
+		return out
+	}
+	back, err := readBack(out, maxSpanCells, kept)
 	if err != nil {
 		return out
 	}
@@ -319,15 +331,26 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		}
 		return true
 	})
-	stale, known := staleSpreads(before)
+	staleBefore := sync.OnceValues(func() (map[string]bool, bool) { return staleSpreads(before) })
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
 		id := node.ID()
-		if previous, ok := held[id]; ok && previous.Equal(node) && (!known || stale[id]) {
-			return
+		if previous, ok := held[id]; ok && previous.Equal(node) {
+			if stale, known := staleBefore(); !known || stale[id] {
+				return
+			}
 		}
 		setListSpread(node, listSpread(read))
 	})
 	return out
+}
+
+func holdsList(block *Node) bool {
+	found := false
+	Walk(block, func(node *Node) bool {
+		found = isList(node) || node.Type == "list_item"
+		return !found
+	})
+	return found
 }
 
 func staleSpreads(before *Node) (map[string]bool, bool) {
