@@ -1,4 +1,3 @@
-import { kindTakesCompact, wordsWidth } from "@legion/design/compositions";
 import {
   createContext,
   type MouseEvent,
@@ -21,6 +20,7 @@ import {
   HeadKindPlace,
   HeadRefusalPlace,
 } from "./head-parts";
+import { widestKind } from "./kind-fit";
 import { ItemStepButtons } from "./phone-controls";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
@@ -192,89 +192,43 @@ function ListToggle({ hidden, onToggle }: { hidden: boolean; onToggle: () => voi
   );
 }
 
-function useKindInWords(
-  frame: RefObject<HTMLDivElement | null>,
-  { issue, kind }: DrawnHead["head"],
-  wide: boolean
-): boolean {
-  const [inWords, setInWords] = useState(true);
-  const title = issue?.issue?.title;
-  const named = title ?? issue?.document?.name ?? issue?.session?.name;
-  const kindName = kind?.kind;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each value here that the effect does not read is a trigger: a commit that changes it rewords or moves a part of the head's first line, and the effect reads the parts' widths
+function HeadSteps({ drawn, nav }: { drawn: DrawnHead; nav: PaneItemNav }): ReactNode {
+  const place = useRef<HTMLSpanElement>(null);
+  const [width, setWidth] = useState<number>();
+  const kindName = drawn.head.kind?.kind;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the kind is the trigger: a commit that draws another kind redraws its mark, and the effect reads the words' room from the mark as that commit left it
   useLayoutEffect(() => {
-    const head = frame.current;
-    const place = head?.querySelector("[data-ask-head-issue]");
-    const mark = head?.querySelector("[data-ask-kind]");
-    const glyph = mark?.querySelector("[data-ask-glyph]");
-    const word = mark?.querySelector("[data-ask-kind-word]");
-    if (!head || !place || !mark || !glyph || !word) return;
-    const measure = () => {
-      if (head.clientWidth === 0) return;
-      const placeWidth = place.getBoundingClientRect().width;
-      const titleBox = place.querySelector("[data-card-issue-title]");
-      const link = place.querySelector("a") ?? place;
-      const wordRange = document.createRange();
-      wordRange.selectNodeContents(word);
-      setInWords(
-        !kindTakesCompact({
-          controls: 0,
-          headGap: 0,
-          key: titleBox === null ? 0 : placeWidth - titleBox.getBoundingClientRect().width,
-          kind:
-            glyph.getBoundingClientRect().width +
-            (Number.parseFloat(getComputedStyle(mark).columnGap) || 0) +
-            wordRange.getBoundingClientRect().width,
-          outer: head.clientWidth,
-          sameLine: false,
-          showIssue: true,
-          title:
-            titleBox === null || title === undefined
-              ? wordsWidth(link, link.textContent ?? "")
-              : wordsWidth(titleBox, title),
-          width: placeWidth + mark.getBoundingClientRect().width,
-        })
-      );
-    };
+    const kind = place.current?.querySelector("[data-ask-kind]");
+    const word = kind?.querySelector("[data-ask-kind-word]");
+    if (kind == null || word == null) return;
+    const measure = () => setWidth(widestKind(kind, word));
     measure();
+    const head = place.current?.closest("[data-pane-head-line]");
     const observer =
-      typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    observer?.observe(place);
+      head == null || typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(measure);
+    if (head != null) observer?.observe(head);
     document.fonts?.addEventListener("loadingdone", measure);
     return () => {
       observer?.disconnect();
       document.fonts?.removeEventListener("loadingdone", measure);
     };
-  }, [frame, kindName, named, title, wide]);
-  return inWords;
-}
-
-function HeadSteps({
-  drawn,
-  kindInWords,
-  nav,
-}: {
-  drawn: DrawnHead;
-  kindInWords: boolean;
-  nav: PaneItemNav;
-}): ReactNode {
-  const { kind } = drawn.head;
-  const fitted: DrawnHead =
-    kind === undefined
-      ? drawn
-      : {
-          ...drawn,
-          compactKind: !kindInWords,
-          head: { ...drawn.head, kind: { ...kind, compactInTightHead: "ask" } },
-        };
+  }, [kindName]);
   return (
-    <span
-      className="-col-start-2 row-start-1 flex shrink-0 items-center gap-1 justify-self-end"
-      data-pane-head-steps=""
-    >
-      <HeadKindPlace drawn={fitted} />
-      <ItemStepButtons className={dsGhostControl} next={nav.next} previous={nav.previous} />
-      <ListToggle hidden={nav.listHidden} onToggle={nav.toggleList} />
+    <span className="-col-start-2 row-start-1 flex shrink-0 items-center gap-2 justify-self-end">
+      <span className="flex shrink-0 items-center gap-1" data-pane-head-steps="">
+        <ItemStepButtons className={dsGhostControl} next={nav.next} previous={nav.previous} />
+        <ListToggle hidden={nav.listHidden} onToggle={nav.toggleList} />
+      </span>
+      <span
+        className="flex shrink-0 justify-end"
+        data-pane-head-kind-place=""
+        ref={place}
+        style={drawn.compactKind || width === undefined ? undefined : { width }}
+      >
+        <HeadKindPlace drawn={drawn} inPane />
+      </span>
     </span>
   );
 }
@@ -295,7 +249,6 @@ export function PaneItemHead({
   const line = useRef<HTMLDivElement>(null);
   const [holdsControls, setHoldsControls] = useState(false);
   const oneLine = holdsControls && drawn.head.issue === undefined;
-  const kindInWords = useKindInWords(frame, drawn.head, holdsControls);
   useLayoutEffect(() => {
     const element = line.current;
     if (element === null) return;
@@ -335,7 +288,7 @@ export function PaneItemHead({
           {nav === null ? (
             <HeadKindPlace drawn={drawn} inPane />
           ) : (
-            <HeadSteps drawn={drawn} kindInWords={kindInWords} nav={nav} />
+            <HeadSteps drawn={drawn} nav={nav} />
           )}
           <HeadRefusalPlace drawn={drawn} />
         </div>

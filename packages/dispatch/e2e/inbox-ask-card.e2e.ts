@@ -152,7 +152,7 @@ async function seedApproval({
 }
 
 // SLOW(>=2s): one question seeded, its card read at 1440 with the sidebar shown, then hidden.
-test("the card head names the issue first, then priority, urgency, status and actions, with the kind, Previous, Next and the list button at its top right, and keeps its controls on their own line when the card is wide", async ({
+test("the card head names the issue first, then priority, urgency, status and actions, with Previous, Next, the list button and last the kind at its top right, and keeps its controls on their own line when the card is wide", async ({
   page,
 }) => {
   const { id } = await seedQuestion();
@@ -211,16 +211,17 @@ test("the card head names the issue first, then priority, urgency, status and ac
     return box;
   };
   const issue = part("issue");
-  const list = part("list");
+  const kind = part("kind");
   expect(
-    Math.abs(narrow.head.right - padRight - list.right),
-    "the list button at the right edge"
+    Math.abs(narrow.head.right - padRight - kind.right),
+    "the kind at the right edge"
   ).toBeLessThanOrEqual(1);
   const rightEnd = [
-    ["the kind", part("kind")],
+    ["the issue", issue],
     ["Previous", part("previous")],
     ["Next", part("next")],
-    ["the list button", list],
+    ["the list button", part("list")],
+    ["the kind", kind],
   ] as const;
   for (let at = 1; at < rightEnd.length; at++) {
     const [beforeName, before] = rightEnd[at - 1] ?? rightEnd[0];
@@ -252,8 +253,9 @@ test("the card head names the issue first, then priority, urgency, status and ac
   const wide = await measure();
   const under = await boxOf(second, "the head's second line");
   expect([wide.head.height, under.height], "the two lines' heights").toEqual([44, 36]);
+  const onFirstLine = new Set(["issue", "kind", "list", "next", "previous"]);
   for (const [name, box] of Object.entries(wide.boxes)) {
-    const of = name === "issue" || name === "kind" ? wide.head : under;
+    const of = onFirstLine.has(name) ? wide.head : under;
     expect(box.top, `${name} on its line`).toBeGreaterThanOrEqual(of.top);
     expect(box.bottom, `${name} on its line`).toBeLessThanOrEqual(of.bottom);
   }

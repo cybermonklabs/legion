@@ -1,7 +1,7 @@
 import { kindTakesCompact, wordsWidth } from "@legion/design/compositions";
 import { type RefObject, useLayoutEffect, useState } from "react";
 
-import type { HeadPlaces } from "./head-parts";
+import { type HeadPlaces, KIND_WORDS } from "./head-parts";
 
 function wide(element: Element | null | undefined): number {
   return element?.getBoundingClientRect().width ?? 0;
@@ -23,10 +23,47 @@ function partsWidth(line: Element): number {
   );
 }
 
+export function widestKind(kind: Element, word: Element): number {
+  const words = Object.values(KIND_WORDS).map((one) => wordsWidth(word, one) ?? 0);
+  return wide(kind.querySelector("[data-ask-glyph]")) + columnGap(kind) + Math.max(...words);
+}
+
+const KEY_ROOM = "INFRA-0000\u00a0";
+
+function stepsTakeCompact(
+  band: HTMLElement,
+  steps: Element,
+  kind: Element,
+  word: Element
+): boolean {
+  const style = getComputedStyle(band);
+  const key =
+    band.querySelector("[data-ask-issue-key]") ??
+    band.querySelector("[data-ask-head-issue] a") ??
+    word;
+  return kindTakesCompact({
+    controls: wide(steps),
+    headGap: columnGap(band),
+    key:
+      (wordsWidth(key, KEY_ROOM) ?? 0) +
+      (Number.parseFloat(getComputedStyle(key).paddingRight) || 0),
+    kind: widestKind(kind, word),
+    outer: band.clientWidth,
+    sameLine: true,
+    showIssue: true,
+    width:
+      band.clientWidth -
+      (Number.parseFloat(style.paddingLeft) || 0) -
+      (Number.parseFloat(style.paddingRight) || 0),
+  });
+}
+
 function takesCompact(band: HTMLElement, controls: HTMLElement, title?: string): boolean {
   const kind = band.querySelector("[data-ask-kind]");
   const word = kind?.querySelector("[data-ask-kind-word]");
   if (kind == null || word == null) return false;
+  const steps = band.querySelector("[data-pane-head-steps]");
+  if (steps !== null) return stepsTakeCompact(band, steps, kind, word);
   const style = getComputedStyle(band);
   const words = document.createRange();
   words.selectNodeContents(word);

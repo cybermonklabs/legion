@@ -139,7 +139,7 @@ export interface DrawnHead {
   readonly refusalHost: HTMLSpanElement | null;
 }
 
-const KIND_WORDS: Record<InboxThreadType, string> = {
+export const KIND_WORDS: Record<InboxThreadType, string> = {
   agent: "Agent message",
   approval: "Approval request",
   comment: "Comment",
