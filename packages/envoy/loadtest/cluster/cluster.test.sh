@@ -4720,6 +4720,8 @@ scale_at=$(grep -n -m1 -- 'scale deployment listener --replicas 1' "$fake/kubect
 probe_at=$(grep -n -m1 -- 'printf "Authorization: Bearer' "$fake/kubectl.log" | cut -d: -f1)
 dispatch_at=$(grep -n -m1 -- 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
 [ -n "$rollout_at" ] && [ -n "$scale_at" ] && ((rollout_at < scale_at)) || fail "up did not wait for the issuer's rollout before it scaled the listener"
+awk -v at="$scale_at" '$1 < at && / -private-projects( |$)/ { found = 1 } END { exit !found }' "$fake/fixturebuckets-runs" ||
+  fail "up did not make the bucket of the private projects before it scaled the listener, which refuses calls until Dispatch's list is in it: $(cat "$fake/fixturebuckets-runs" 2>/dev/null)"
 dl_scale_at=$(awk '/scale deployment dispatch-listener --replicas 1/ { print NR; exit }' "$fake/kubectl.log")
 dl_ready_at=$(awk '/rollout status deployment\/dispatch-listener / { print NR; exit }' "$fake/kubectl.log")
 { [ -n "$dl_scale_at" ] && [ -n "$dl_ready_at" ] && ((scale_at < dl_scale_at && dl_scale_at < dl_ready_at && dl_ready_at < dispatch_at)); } ||
