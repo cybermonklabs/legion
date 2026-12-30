@@ -27,8 +27,6 @@ type GoingRouteMutationFieldsForTest struct {
 	Session   string
 }
 
-var IncludedPageDefaultForTest = includedPageDefault
-
 func NewGoingRouteMutationForTest(f GoingRouteMutationFieldsForTest) *GoingRouteMutation {
 	return &GoingRouteMutation{following: f.Following, Item: f.Item, Keep: f.Keep, session: f.Session}
 }

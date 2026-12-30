@@ -175,6 +175,7 @@ bun_test_parts(
         "tests/progressive-build-fixture.ts",
         "tests/table-actions.ts",
         "tests/two-editors.ts",
+        "tests/window-resize-observer.ts",
     ],
     parts = [
         [
@@ -293,22 +294,9 @@ bun_script_test(
     tools = ["node"],
 )
 
-# What //scripts:check_biome_design reads of this package. Its wrapper hashes every file under
-# packages/dispatch/web/src and packages/proof-editor/src (scripts/check-biome-design.sh:53-70)
-# and passes the paths that differ from the change base to Biome. biome.design.jsonc:7-12 leaves
-# out `**/*.{test,spec,e2e}.{ts,tsx,js,jsx,mjs,cjs}` and
-# `**/{__tests__,__fixtures__,fixtures,tests}/**`, so a file the exclusions below drop can carry
-# no finding. A change to a unit test no longer selects the check.
 filegroup(
     name = "design_lint_sources",
-    srcs = glob(
-        ["src/**"],
-        exclude = [
-            "src/**/__tests__/**",
-            "src/**/*.test.ts",
-            "src/**/*.test.tsx",
-        ],
-    ),
+    srcs = glob(["src/**"]),
     visibility = ["//scripts:__pkg__"],
 )
 

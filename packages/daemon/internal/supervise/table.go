@@ -979,7 +979,8 @@ func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
 }
 
 func observe(m *Machine, ctx context.Context, ev Event) error {
-	return m.judge(ctx, ev.(RuntimeObservation).Observation, func(ctx context.Context) error {
+	observation := ev.(RuntimeObservation).Observation
+	alive := func(ctx context.Context) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
 			return err
 		}
@@ -988,7 +989,11 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 			return m.askRestoredTurn(ctx, ev)
 		}
 		return m.sendPending(ctx)
-	}, TimerProbe, m.deps.Timeouts.Probe)
+	}
+	if observation.Kind == runtime.Alive && m.claim.UncertainStreak > 0 && m.claim.Locator != nil {
+		return m.probeProcess(ctx, *m.claim.Locator, alive, TimerProbe, m.deps.Timeouts.Probe)
+	}
+	return m.judge(ctx, observation, alive, TimerProbe, m.deps.Timeouts.Probe)
 }
 
 func helloed(m *Machine, ctx context.Context, ev Event) error {
@@ -1539,7 +1544,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	if m.resultPending() {
 		return nil
 	}
-	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil {
+	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil || m.agentRun() {
 		m.report(m.current(), StateIdle)
 	}
 	return m.afterTurn(ctx)
