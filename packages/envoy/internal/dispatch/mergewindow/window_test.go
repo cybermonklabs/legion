@@ -2393,6 +2393,7 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 		other    string
 		free     bool // #1 is free; else Not judged on #2's fact (own)
 		heldBy   int  // #1 is held by this pull request
+		bare     bool // #1's title names #2's fact without "whether #2 holds it": no read makes #2 a holder
 	}{
 		{name: "its reviews unread, ci-ok failed at its head", holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadReviews), failed},
 			own: "Not judged: the reviews of #2", free: true},
@@ -2431,7 +2432,7 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 			own:    "Not judged: the rule require_last_push_approval of #2's base", free: true},
 		{name: "control: its base turns on require_last_push_approval, ci-ok passed at its head",
 			holder: []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) { p.ReviewRules.LastPushApproval = true }},
-			own:    "Not judged: the rule require_last_push_approval of #2's base"},
+			own:    "Not judged: the rule require_last_push_approval of #2's base", bare: true},
 		{name: "with strict head checks, its code owners unread, ci-ok passed but not successful at its head", snapshot: strict,
 			lower:  []func(*mergewindow.PullRequest){func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }},
 			holder: []func(*mergewindow.PullRequest){unread(mergewindow.UnreadCodeOwners)},
@@ -2498,7 +2499,11 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 				}
 				return
 			}
-			requireKind(t, verdicts, 1, mergewindow.NotJudged, strings.Replace(row.own, "Not judged: ", "Not judged: whether #2 holds it; ", 1))
+			title := strings.Replace(row.own, "Not judged: ", "Not judged: whether #2 holds it; ", 1)
+			if row.bare {
+				title = row.own
+			}
+			requireKind(t, verdicts, 1, mergewindow.NotJudged, title)
 		})
 	}
 }
