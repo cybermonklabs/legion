@@ -41,11 +41,11 @@ type failedRead struct {
 }
 
 type personFlight struct {
-	done         chan struct{}
-	startedAt    time.Time
-	answer       cachedPerson
-	err          error
-	observedHold cachedPerson
+	done           chan struct{}
+	startedAt      time.Time
+	answer         cachedPerson
+	err            error
+	observedAnswer cachedPerson
 }
 
 type cachedOnlyKey struct{}
@@ -199,6 +199,10 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 	if cacheOnly && (budget == nil || !budget.startOnCacheMiss || ctx.Err() != nil) {
 		var until time.Time
 		if flight := c.flights[person]; flight != nil && budget != nil {
+			if answer := flight.observedAnswer; answer.held != nil {
+				c.mu.Unlock()
+				return answer, nil
+			}
 			until = budget.deadline(c.now().Sub(flight.startedAt))
 		}
 		c.mu.Unlock()
@@ -218,7 +222,7 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 		}
 		age := c.now().Sub(flight.startedAt)
 		if age >= limit {
-			if answer := flight.observedHold; answer.pendingHoldSave {
+			if answer := flight.observedAnswer; answer.held != nil {
 				c.mu.Unlock()
 				return answer, nil
 			}
@@ -228,7 +232,7 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 		until = budget.deadline(age)
 	}
 	if cacheOnly {
-		if answer := flight.observedHold; answer.pendingHoldSave {
+		if answer := flight.observedAnswer; answer.held != nil {
 			c.mu.Unlock()
 			return answer, nil
 		}
@@ -255,9 +259,9 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 		default:
 		}
 		c.mu.Lock()
-		observed := flight.observedHold
+		observed := flight.observedAnswer
 		c.mu.Unlock()
-		if observed.pendingHoldSave {
+		if observed.held != nil {
 			return observed, nil
 		}
 		err := fmt.Errorf("projectaccess: ask dispatch about %s: %w", person, ctx.Err())
@@ -291,10 +295,11 @@ func (c *Client) personAnswerNow(ctx context.Context, person string, keep func(c
 func (c *Client) askPerson(ctx context.Context, person string, flight *personFlight) {
 	answer, err := c.readPerson(ctx, person, c.now())
 	if err == nil {
-		if answer.held != nil && *answer.held && !answer.asOf.IsZero() && !answer.kindAsOf.IsZero() {
+		if answer.held != nil && !answer.asOf.IsZero() && !answer.kindAsOf.IsZero() {
+			// Let callers use Dispatch's answer while the keeper writes it.
 			c.mu.Lock()
-			flight.observedHold = answer
-			flight.observedHold.pendingHoldSave = true
+			flight.observedAnswer = answer
+			flight.observedAnswer.pendingHoldSave = *answer.held
 			c.mu.Unlock()
 		}
 		c.keepPerson(ctx, person, answer)
