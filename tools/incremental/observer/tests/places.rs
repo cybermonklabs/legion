@@ -18,7 +18,9 @@ fn run(words: &[&str], way: Way, errors: bool) -> (String, Seen, PathBuf) {
     run_with(words, way, errors, "/usr/bin:/bin", |_| ())
 }
 
-/// As [`run`], with this `PATH`, where `{d}` is the directory too, and what `setup` puts into the directory first.
+/// As [`run`], with this `PATH`, where `{d}` is the directory too, and what `setup` puts into the directory first. In each run
+/// the record asks where the root is where it names who learned that, and only there: a client lets the question go for programs
+/// that it knows, so a way to learn it that names nobody would let a result hold elsewhere that does not.
 fn run_with(words: &[&str], way: Way, errors: bool, path: &str, setup: impl Fn(&Path)) -> (String, Seen, PathBuf) {
     static NUMBER: AtomicUsize = AtomicUsize::new(0);
     let place =
@@ -38,13 +40,14 @@ fn run_with(words: &[&str], way: Way, errors: bool, path: &str, setup: impl Fn(&
     from.read_to_string(&mut text).expect("what it says");
     assert_eq!(watched.wait().expect("it ends"), 0, "{words:?}");
     let seen = watched.whole(&[]);
+    assert_eq!(asks_the_place(&seen), !seen.knows_root.is_empty(), "{way:?}: {words:?}: {:?}", seen.knows_root);
     (text, seen, place)
 }
 
 /// Whether the record asks where the root is.
 fn asks_the_place(seen: &Seen) -> bool {
     let facts = seen.asked.iter().chain(seen.shared.iter().flat_map(|(_, facts)| facts));
-    facts.into_iter().any(|(ask, _)| matches!(ask, Ask::Place(name) if name.is_empty()))
+    facts.into_iter().any(|(ask, _)| matches!(ask, Ask::Place(name) | Ask::Told(_, name) if name.is_empty()))
 }
 
 fn real(program: &str) -> String {
@@ -114,6 +117,16 @@ fn a_program_that_learns_where_the_root_is_in_another_way_is_named_too() {
             (starts("WHERE={d}/x", "./s"), plain, vec!["/usr/bin/env", "/bin/true"]),
             (starts("WHERE=/other", "./s"), plain, vec![]),
             (vec![ODD, "becomes", "execve-bad", "/bin/true"], plain, vec![ODD, "/bin/true"]),
+            (vec![ODD, "mapped", ".", "/proc/self/maps", "f"], plain, vec![ODD]),
+            (vec![ODD, "mapped", ".", "/proc/self/maps"], plain, vec![]),
+            (vec!["/bin/readlink", "/proc/self/cwd"], plain, vec!["/bin/readlink"]),
+            (vec!["/bin/readlink", "/proc/self/exe"], plain, vec![]),
+            // Each that gets the variable, and not only the first.
+            (
+                vec!["/usr/bin/env", "WHERE={d}/x", "/usr/bin/nice", "/bin/true"],
+                plain,
+                vec!["/usr/bin/env", "/usr/bin/nice", "/bin/true"],
+            ),
         ] {
             let (_, seen, _) = run_with(&words, way, false, path, script);
             let knows: BTreeSet<String> = knows.into_iter().map(real).collect();
