@@ -25,7 +25,7 @@ What Envoy keeps:
     After the hour, a refusal records the listener's reason on the failed attempt.
 
   - A kept copy that names no sender session and that Dispatch does not answer for can end without notice.
-    This can happen at its hour, on a delivery-mode refusal, or at a terminal key conflict.
+    This can happen at its hour, on a delivery-mode refusal, at a terminal key conflict, or when the copy that Envoy forwards to a holder is too large for the server.
     The walk logs at ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
     Only the hour-end drop also increments `envoy_role_kept_expired_total`.
 
@@ -62,4 +62,4 @@ What the daemon's own messages do:
 - a merge-queue removal message, which tells a merger that GitHub took its pull request out of the merge queue at the head the record holds and that the daemon's read found no merge or could not be made, and a merge forward's message wait in their rows until the session of the role's current launch holds the role (`deliverHeld`, `internal/daemon/merge_queue_removal.go`), and end undelivered once the role's claim has failed to start.
   The merge-queue removal message also ends once the issue has left `merging` at that head, and a merge forward's message once the merge forward no longer stands at the row's head;
 
-- the daemon's informational role message (`outbox.roleMessage`: a head's `CI settled` message, a design gate's move, an approved round stuck on its merge state) finishes undelivered when no live session holds the role, since it reports a moment that has passed by the time anyone claims the role; one that a project's pause held for a role a pause stopped waits for that role instead ([Pausing a project](pausing-a-project.md#pausing-a-project)).
+- the daemon's informational role message (`outbox.roleMessage`: a design gate's move or an approved round stuck on its merge state) finishes undelivered when no live session holds the role, since it reports a moment that has passed by the time anyone claims the role; one that a project's pause held for a role a pause stopped waits for that role instead ([Pausing a project](pausing-a-project.md#pausing-a-project)).

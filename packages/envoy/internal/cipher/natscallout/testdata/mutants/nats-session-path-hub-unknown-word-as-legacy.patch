@@ -9,10 +9,10 @@
  	"context"
  	"errors"
 -	"fmt"
+ 	"strings"
  	"time"
  
- 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-@@ -60,7 +59,7 @@
+@@ -86,7 +85,7 @@
  	}
  	switch {
  	case !admission.Path.Known():

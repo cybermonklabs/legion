@@ -571,7 +571,7 @@ func TestAMissingWakeConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			logs := &lockedBuffer{}
 			spec := consumerSpec(logs)
 			spec.Scoped = scoped
-			wake := WakeConsumerName(spec.Project)
+			wake := wakeConsumerName(spec.Project)
 
 			stop := startConsume(t, js, spec, pool, factMarks())
 			first := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-1"))
@@ -674,7 +674,44 @@ func laneNamed(t *testing.T, consumers *Consumers, name string) intakeLane {
 	return intakeLane{}
 }
 
-func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *testing.T) {
+// The two calls share one NATS connection, whose locks order most of their passes, so the race
+// detector sees a race between them only in some of many passes.
+func TestACheckOfTheDispatchPositionMayRunBesideAChangeOfTheRankProjects(t *testing.T) {
+	t.Parallel()
+	const changes = 200
+	ctx := testwait.Context(t)
+	js, _ := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.HandoffIssue = func(_ context.Context, _ IssueHint, done func(error)) bool {
+		done(nil)
+		return true
+	}
+	var checks atomic.Int64
+	spec.DispatchGap = func() { checks.Add(1) }
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	var changed atomic.Bool
+	var group errgroup.Group
+	group.Go(func() error {
+		defer changed.Store(true)
+		for i := range changes {
+			if err := consumers.SetRankProjects(ctx, [][]string{{"ACME"}, nil}[i%2]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	for !changed.Load() {
+		consumers.checkTaskDispatchPosition(ctx)
+	}
+	if err := group.Wait(); err != nil {
+		t.Fatalf("SetRankProjects beside the check: %v", err)
+	}
+	if checks.Load() == 0 {
+		t.Fatalf("no check ran beside %d changes of the rank projects", changes)
+	}
+}
+
+func TestAReadOfTheStreamsInfoBesideALagReadLeavesBothAnswersRight(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	pool := migratedPool(t)
@@ -682,7 +719,7 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	spec.Clock = clocktest.New(time.Now())
-	dispatch, wake := dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project)
+	dispatch, wake := dispatchConsumerName(spec.Project), wakeConsumerName(spec.Project)
 	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable: wake, FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
 	}); err != nil {
@@ -765,7 +802,7 @@ func TestAMissingConsumerWithNoStoredPositionStartsAtTheNextMessage(t *testing.T
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 
 	stop := startConsume(t, js, spec, pool, factMarks())
 	ignored := publish(t, js, legionWakeSubject, envelopeJSON(t, "ignored-wake", "envoy", `{"kind":"unrecognized-wake","at":1}`))
@@ -805,7 +842,7 @@ func TestAStoredPositionOlderThanTheStreamWarnsOfEventsThatMayHaveBeenMissed(t *
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	if _, err := pool.Exec(context.Background(), `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 9000, $2)`,
 		wake, time.Now().Add(-100*time.Hour)); err != nil {
 		t.Fatalf("store the old position: %v", err)

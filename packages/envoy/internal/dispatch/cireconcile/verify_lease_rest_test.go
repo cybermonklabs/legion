@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
@@ -279,7 +279,7 @@ type slowThenFailedStop struct {
 }
 
 func (w slowThenFailedStop) RetireVerify(context.Context, contracts.CIVerifyRequest) (retirementOutcome, uint64, error) {
-	return cistore.RetirementRefused, 0, w.slow.fail()
+	return cirecord.RetirementRefused, 0, w.slow.fail()
 }
 
 type leasedPass struct {
@@ -376,7 +376,23 @@ func TestAVerifyPassKeepsItsCadenceWhereItAnsweredMoreThanFailedOrNothingFailed(
 	t.Parallel()
 	for _, pass := range []leasedPass{
 		{name: "one read hangs beside one answer and one held answer", hung: 1, answered: 1, held: 1},
-		{name: "the request an earlier answer left is deleted", stamped: 1},
+		{name: "the request an earlier answer left is deleted", stamped: 1, arrange: func(t *testing.T, s *verifySim) {
+			r := s.processes[0]
+			opened := r.Open
+			r.Open = func() (Writer, error) {
+				writer, err := opened()
+				if err != nil {
+					return nil, err
+				}
+				return &proofWriter{Writer: writer, deleteRequest: func(ctx context.Context, request contracts.CIVerifyRequest) error {
+					if reads := s.h.github.sincePath(0, runsOf(head(stampedHeads))); len(reads) != 0 {
+						t.Errorf("deleting the answered request repeated its check-run GET: %+v", reads)
+					}
+					s.clock.Advance(time.Second)
+					return writer.DoneVerifying(ctx, request)
+				}}, nil
+			}
+		}},
 		{name: "GitHub's rate limit stops the only read", answered: 1, arrange: func(_ *testing.T, s *verifySim) {
 			s.h.github.rateLimitNext(runsOf(head(answeredHeads)))
 		}},

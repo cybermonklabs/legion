@@ -1,8 +1,15 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "quintrun",
     srcs = ["quintrun.go"],
     importpath = "github.com/sjawhar/envoy/modelreplay/quintrun",
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "quintrun_test",
+    size = "small",
+    srcs = ["quintrun_test.go"],
+    embed = [":quintrun"],
 )

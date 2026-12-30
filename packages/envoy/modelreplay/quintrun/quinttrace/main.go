@@ -55,9 +55,8 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	output, err := quintrun.Run(ctx, *quint, quintrun.Environment(os.Environ(), *home), root, opts, *out)
-	if err != nil {
-		return fmt.Errorf("%s: %w\n%s", quintrun.Record(opts), err, output)
+	if _, err := quintrun.RunTo(ctx, os.Stderr, *quint, quintrun.Environment(os.Environ(), *home), root, opts, *out); err != nil {
+		return fmt.Errorf("%s: %w", quintrun.Record(opts), err)
 	}
 	return os.WriteFile(*record, []byte(quintrun.Record(opts)+"\n"), 0o644)
 }

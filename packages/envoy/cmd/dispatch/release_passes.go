@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -31,7 +32,7 @@ type releasePassEnv struct {
 	Build                string
 	HoldDecisionsStep    bool
 	DecisionStep         *docs.DecisionStep
-	ParentStatusDeps     api.Deps
+	ParentStatusDeps     core.Deps
 	ProjectOwnerFallback string
 	Events               *events.Broker
 	WebDistDir           string
@@ -43,6 +44,7 @@ const (
 	issueLastEventReleasePass = iota
 	versionCountsReleasePass
 	personAnswersReleasePass
+	workflowStepOrderReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -87,6 +89,12 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled person_answers for the answers and replies stored before this release", "rows", filled)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonAnswersFill, env.Build)
+		},
+	},
+	workflowStepOrderReleasePass: {
+		Name: readiness.PassWorkflowStepOrderFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return env.Database.FillWorkflowStepOrder(ctx)
 		},
 	},
 	decisionsReleasePass: {

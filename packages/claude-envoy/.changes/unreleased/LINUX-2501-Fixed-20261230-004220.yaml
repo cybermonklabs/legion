@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The live view of a Claude Code session, after a reload and in "Load earlier turns", no longer
+  stops at a row whose parent the transcript does not hold. Before, it hid every row above that
+  row. Now it goes on from the row closest before that row in time, at most 5 seconds before
+  it, as Claude Code does when it resumes the session. It does the same at a row whose parent it
+  has already taken. Claude Code 2.1.311 can write the first answer after a resume above the
+  prompt that it answers, and the view did not show that answer. Now the view starts from the
+  newest row that follows from the last row of the transcript, as Claude Code does, and shows
+  the answer once.
+time: 2026-12-30T00:42:20Z
+custom:
+    Issue: LINUX-2501
