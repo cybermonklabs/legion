@@ -15,7 +15,7 @@ import {
 } from "./api";
 import { selectEditorText } from "./editor";
 import { barAction } from "./filters";
-import { tabTo } from "./focus";
+import { describeFocus, tabTo } from "./focus";
 import { inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
@@ -729,6 +729,33 @@ async function expectCopiedLink(page: Page, link: Locator, expected: string): Pr
 // link focused before then leaves the page and the focus falls to the page's body. The bare key
 // turns into a link with the last of those reads, the other issue's summary: three drawn
 // references mean the body is drawn for good.
+// PROBE (planted fault, never for merge): hold the matching reads, then report what the pause did.
+async function holdReads(page: Page, pattern: string): Promise<{ served: () => number }> {
+  let served = 0;
+  await page.route(pattern, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    served = Date.now();
+    await route.continue();
+  });
+  return { served: () => served };
+}
+
+async function pauseAfterReach(
+  page: Page,
+  link: Locator,
+  held: { served: () => number },
+  step: string
+): Promise<void> {
+  const reachedAt = Date.now();
+  const reached = await link.elementHandle();
+  await page.waitForTimeout(6_000);
+  const served = held.served();
+  const line = `PROBE ${step}: held read let go ${served === 0 ? "never" : `${served - reachedAt} ms after the reach`}; reached link still in the page: ${await reached?.evaluate((node) => node.isConnected)}; focus on ${await describeFocus(page)}`;
+  console.log(line);
+  test.info().annotations.push({ description: line, type: "probe" });
+  expect(served, `PROBE ${step}: the held read was let go`).toBeGreaterThan(0);
+}
+
 async function expectReferencesDrawn(body: Locator, reference: string): Promise<void> {
   await expect(body.locator(`a[data-dispatch-ref="${reference}"]`)).toHaveCount(3);
 }
@@ -804,6 +831,7 @@ test("k-link-copy: y on a focused link copies its address on the Conversation ta
   }
 
   await page.setViewportSize({ width: 1024, height: 768 });
+  const sheetHeld = await holdReads(page, "**/api/v1/reference-reads**");
   await page.goto(`/issues/${seed.hostKey}/spec`);
   await page.getByRole("button", { name: /Open review panel/ }).click();
   const sheet = page.getByTestId("margin-sheet");
@@ -813,8 +841,8 @@ test("k-link-copy: y on a focused link copies its address on the Conversation ta
   // The sheet is a dialog that places its own focus on its first frame (`useDialog`), which can
   // come after a focus given at once; Tab reaches the link the way a reader does.
   await expect(sheetLink).toBeVisible();
-  await expectReferencesDrawn(sheetItem, seed.reference);
   await tabTo(page, sheetLink, "the external link in the margin's sheet", 64);
+  await pauseAfterReach(page, sheetLink, sheetHeld, "margin sheet");
   await expectCopiedLink(page, sheetLink, AWAY);
 });
 
