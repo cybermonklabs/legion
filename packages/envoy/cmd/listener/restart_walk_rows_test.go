@@ -56,10 +56,10 @@ var walkRows = []walkRow{
 		theOtherReplaces, theBindingIsLost, theBindingReturns, theLoopLists, "a registration finds the consumer, and fails", theFirstStart, thePassLooks, thePassStarts, theOtherReplaces, thePassKeeps, thePassLooks, thePassStarts,
 	}},
 	{name: "a registration finds none and fails before the relay starts on an older list", modes: []walkMode{walkFixed, walkFresh}, events: []string{
-		theBindingIsLost, theBindingReturns, theLoopLists, theConsumerVanishes, "a registration fails before its create", theFirstStart, thePassLooks, theOtherMakes, thePassKeeps, thePassLooks, thePassStarts,
+		theBindingIsLost, theBindingReturns, theLoopLists, theConsumerVanishes, "a registration fails before its create", theFirstStart, thePassStarts, "a pass finds none", thePassLooks, theOtherMakes, thePassKeeps, thePassLooks, thePassStarts,
 	}},
 	{name: "the same after another holder of the binding", modes: []walkMode{walkFixed, walkFresh}, events: []string{
-		theBindingIsLost, "the binding returns after another holder", theLoopLists, theConsumerVanishes, "a registration fails before its create", theFirstStart, thePassLooks, theOtherMakes, thePassKeeps, thePassLooks, thePassStarts,
+		theBindingIsLost, "the binding returns after another holder", theLoopLists, theConsumerVanishes, "a registration fails before its create", theFirstStart, thePassStarts, "a pass finds none", thePassLooks, theOtherMakes, thePassKeeps, thePassLooks, thePassStarts,
 	}},
 	{name: "the session moves away and back between the restart's create and its look", modes: []walkMode{walkFixed, walkFresh}, events: []string{
 		thePassReplaces + "answered, its stream unconfirmed", "the session moves away", thePassLooks, theChangeIsHeard, "another process of the machine brings the session back", theChangeIsHeard, thePassKeeps, thePassLooks, thePassStarts,

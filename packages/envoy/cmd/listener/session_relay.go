@@ -1763,7 +1763,8 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			if known {
 				m.looked(ctx, run, start, nil)
 			}
-			start, publish = m.restarted(run, run.listedAt, start, filter)
+			run.restarted(run.listedAt, start, filter)
+			start, publish = m.recordRelayStart(run, start)
 		}
 		unlock()
 		if err == nil && kept {
@@ -1843,15 +1844,21 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		cancelSettle()
 	}
 	var publish func()
+	var refused bool
 	if err == nil && settleLost == nil && !holds {
+		run.restarted(at, start, filter)
 		reading, cancelRead := clock.WithShownTimeout(m.clk(), locked, storeRequestWaitOr(relayFactReadMost))
 		start, err = m.cfg.client.OnItsStream(reading, start)
 		cancelRead()
-		if err == nil {
-			start, publish = m.restarted(run, at, start, filter)
+		if refused = err != nil; !refused {
+			start, publish = m.recordRelayStart(run, start)
 		}
 	}
 	unlock()
+	if refused && ctx.Err() == nil {
+		m.stopLost(run)
+		run.dropWake()
+	}
 	switch {
 	case err == nil && (settleLost != nil || holds):
 		if settleLost != nil {
@@ -1913,10 +1920,18 @@ func (m *sessionRelays) settleTime(ctx, restart context.Context, ends time.Time,
 	return clock.WithShownTimeout(m.clk(), ctx, least)
 }
 
-func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (started bus.SessionConsumerStart, publish func()) {
-	run.restartedAt.Store(at)
-	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
-	return m.recordRelayStart(run, start)
+func (r *relayRun) restarted(at uint64, start bus.SessionConsumerStart, filter []string) {
+	r.restartedAt.Store(at)
+	r.consumerName, r.consumerCreated, r.filter, r.requestLeft, r.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
+}
+
+func (m *sessionRelays) stopLost(run *relayRun) {
+	if run.lost == nil {
+		return
+	}
+	m.forget(run, relayForgetPullEnd)
+	run.lost.Stop()
+	run.lost = nil
 }
 
 func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, rebuildRead, error) {
@@ -2620,11 +2635,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	recordCtx, cancelRecord := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	m.recordLastFloor(recordCtx, sessionID, start)
 	cancelRecord()
-	if run.lost != nil {
-		m.forget(run, relayForgetPullEnd)
-		run.lost.Stop()
-		run.lost = nil
-	}
+	m.stopLost(run)
 	endedByPull := false
 	defer func() {
 		now := m.clk().Now()

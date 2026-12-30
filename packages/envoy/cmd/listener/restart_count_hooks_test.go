@@ -848,6 +848,96 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 	}
 }
 
+// A start that is refused ends what made its restart replace the consumer, as a start that is taken does.
+// So the next restart keeps the consumer that the refused one made, where another listener's session
+// works on a message of it or has a request waiting, and a message that this session confirmed does not
+// come again. A registration heard during the refused restart does not end the wait before the next one.
+// Here the create gets no answer, so the start of the adopted consumer names no stream. Control: a
+// refused start that leaves the run as it was has the next restart make the consumer again.
+func TestARefusedStartEndsWhatMadeItsRestartReplaceTheConsumer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		works bool
+		plant func(t *testing.T, r *restartRig)
+	}{
+		{name: "a message outside the filter", works: true, plant: func(t *testing.T, r *restartRig) {
+			r.leavesMessage(t)
+			r.run.unfollowed = true
+		}},
+		{name: "a pull that ended", plant: func(t *testing.T, r *restartRig) {
+			r.run.lost = r.pullNow(t)
+			t.Cleanup(r.run.lost.Stop)
+			r.leavesRequest(t)
+		}},
+		{name: "a request that an earlier run left", plant: func(t *testing.T, r *restartRig) {
+			r.run.requestLeft = r.fake.Now().Add(r.deps.consumers.consumers.PullExpires())
+			r.leavesRequest(t)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, consumernames.ModeFresh)
+			row.plant(t, r)
+			before := r.info(t)
+			r.createThen(t, before.Config, before.AckFloor.Stream+1, before.Config.FilterSubjects, func() error {
+				r.run.resume <- r.deps.consumers.mark()
+				return answerLost()
+			})
+			refused, made := r.restart(t), r.info(t)
+			if refused.pull != nil || refused.outcome != relayRetry || made.Name == before.Name {
+				t.Fatalf("the plant did not take: the restart = %+v and left the consumer %s after %s, want a retry and a new consumer", refused, made.Name, before.Name)
+			}
+			if len(r.run.resume) != 0 {
+				t.Error("the registration heard during the refused restart would end the wait before the next one")
+			}
+			elsewhere, err := r.otherProcess(t, consumernames.ModeFresh).Pull(testwait.Context(t), landedCreateSession, made.Name)
+			if err != nil {
+				t.Fatalf("pull on another listener's behalf: %v", err)
+			}
+			t.Cleanup(elsewhere.Stop)
+			storeAs(t, r.relayRig, landedCreateSession, "worked-on-")
+			_, confirmed := storeAs(t, r.relayRig, landedCreateSession, "confirmed-")
+			unconfirmed := 0
+			for taken := uint64(0); taken != confirmed; {
+				msg, err := elsewhere.Next(testwait.Context(t))
+				if err != nil {
+					t.Fatalf("take the messages up to %d on another listener's behalf: %v", confirmed, err)
+				}
+				if taken = msg.StreamSeq; row.works && taken != confirmed {
+					unconfirmed++
+				} else if err := msg.Ack(); err != nil {
+					t.Fatalf("confirm message %d on another listener's behalf: %v", taken, err)
+				}
+			}
+			if row.works {
+				elsewhere.Stop()
+			}
+			testwait.Until(t, "the other listener's session to have confirmed its messages", func() (string, bool) {
+				info := r.info(t)
+				return fmt.Sprintf("%d messages, %d requests", info.NumAckPending, info.NumWaiting), info.NumAckPending == unconfirmed && info.NumWaiting > 0 != row.works
+			})
+			next := r.restart(t)
+			if now := r.info(t); next.pull == nil || next.start.Created || now.Name != made.Name {
+				t.Fatalf("the next restart = %+v and left the consumer %s, want a pull on the one that the refused restart made, %s", next, now.Name, made.Name)
+			}
+			if !row.works {
+				return
+			}
+			_, last := storeAs(t, r.relayRig, landedCreateSession, "last-")
+			for came := uint64(0); came != last; {
+				msg, err := next.pull.Next(testwait.Context(t))
+				if err != nil {
+					t.Fatalf("take the messages up to %d: %v", last, err)
+				}
+				if came = msg.StreamSeq; came == confirmed {
+					t.Errorf("message %d came again, which the other listener's session had confirmed", came)
+				}
+			}
+		})
+	}
+}
+
 // A session whose consumer is gone and whose creates the server refuses has none until a create is
 // taken, however the consumer went, and it enters the gauge once. Control: a relay that counts only
 // a restart which answers that it found none leaves the gauge at 0.
