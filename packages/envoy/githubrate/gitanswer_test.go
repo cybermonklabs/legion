@@ -73,6 +73,33 @@ func TestGitsHostRefusesForARateOnlyOnItsRateEvidence(t *testing.T) {
 	}
 }
 
+// TestAGitAnswerWithNoBodyIsClassedByItsHeaders: a 403 of github.com with no body, as a HEAD of
+// git's ref advertisement gets, is read whole: classed by its headers alone, with no class where
+// they name no limit, and no gap.
+func TestAGitAnswerWithNoBodyIsClassedByItsHeaders(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		header http.Header
+		body   io.ReadCloser
+		class  string
+	}{
+		{"no request remaining", http.Header{"X-Ratelimit-Remaining": {"0"}}, http.NoBody, "primary"},
+		{"Retry-After and a nil body", http.Header{"Retry-After": {"60"}}, nil, "secondary"},
+		{"no rate header", http.Header{}, http.NoBody, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			passed, reading := ReadGitAnswer(http.StatusForbidden, row.header, row.body)
+			if passed != row.body {
+				t.Fatalf("the body passed on as %#v; want %#v, untouched", passed, row.body)
+			}
+			if class, gap := reading.Class(); class != row.class || gap {
+				t.Errorf("Class() = %q, gap %t; want %q, gap false", class, gap, row.class)
+			}
+		})
+	}
+}
+
 // TestAGitAnswerNotYetReadIsClassedByItsHeadersAsAGap: before its body has been read to its end or
 // closed, a 403 of github.com is classed by its headers alone, with no class where they name no
 // limit, and named a gap; once read, by its body too.

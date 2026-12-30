@@ -5,10 +5,10 @@ body: |-
   refused for a rate limit or abuse detection counts as a refusal. The class is `primary` for
   `X-RateLimit-Remaining: 0`, else `secondary` for a `Retry-After`, else the limit a documented
   rate message of the body names, in GitHub's JSON or as a line of its text. A 403 for a
-  permission, and one whose answer names no limit, names no class. A call to github.com also names
-  the rate headers its answer carried, and `inspection_gap` where its 403's body was not read
-  whole. A 429 of github.com still names `class="git_transport"`, every body reaches the command
-  unchanged, and no request is added.
+  permission, and one whose answer names no limit, names no class. A call to github.com answered
+  with any status but 429 also names the rate headers its answer carried, and `inspection_gap`
+  where its 403's body was not read whole. A 429 of github.com still names
+  `class="git_transport"` alone, every body reaches the command unchanged, and no request is added.
 time: 2026-12-30T18:21:25Z
 custom:
   Issue: INFRA-3663
