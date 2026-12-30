@@ -532,6 +532,20 @@ sh_test rule //pkg/nested:unit
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
 
+    def test_required_selection_without_known_failures(self):
+        selector, count = re.subn(r"(?m)^(KNOWN_FAILURES = \{\n)(?:    '//.*',\n)*(?=^})",
+                                  r'\1', SCRIPT.read_text())
+        self.assertEqual(1, count)
+        self.write('.github/scripts/ci-required.py', selector)
+        self.base = self.commit()
+        self.write('scripts/new')
+        head = self.commit()
+        rows = 'source file //scripts:BUILD\nsh_test rule //scripts:unit\n'
+        self.comparison(rows)
+        result = self.select(head, rows)
+        self.assertEqual(['//scripts:unit'], result.stdout.splitlines())
+        self.assertNotIn('Omitted from required check', result.stderr)
+
     def test_package_build_file_selects_gazelle(self):
         gazelle_labels = ['//:gazelle_test', '//:renamed_gazelle_check']
         self.write('gazelle', '\n'.join(json.dumps({

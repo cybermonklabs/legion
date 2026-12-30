@@ -307,6 +307,8 @@ The three share one module, which pins their dependency versions, and one image;
   Lock attempts use at most eight connections; at most six may retry, leaving two places for first attempts, whose 10 ms wait doubles to a two-second bound on retries.
   Catch-up reads use the rooms pool, so a settlement holding a shared connection cannot form a cycle with a catch-up holding the room lock.
   It takes the connection before the room's catch-up mutex, because a settlement uses that mutex with its transaction open and must not wait for another read to reach a connection.
+  The room of a retired document closes as soon as it loads, unless a settlement loads it: the settlement needs that room to store what the document still owes.
+  A settlement that finds its document retired or deleted closes the room when it ends with no retry to come.
 
 - A document has at most one owner, the process that may compact, prune or rebuild its stored history: the `doc_room_state` row names it beside a fence, which rises each time a process takes the document.
   Each of those writes checks the owner and the fence in its own transaction, so a process that has lost the document replaces nothing.
