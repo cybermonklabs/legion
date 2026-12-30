@@ -61,6 +61,7 @@ type ExpiryAccessFacts struct {
 	Referenced       []string           `json:"referenced,omitempty"`
 	ReferencesUnread string             `json:"references_unread,omitempty"`
 	OriginFamily     string             `json:"origin_family,omitempty"`
+	PrivateRecord    bool               `json:"private_record,omitempty"`
 	Asks             *ExpiryAsks        `json:"asks,omitempty"`
 }
 
@@ -77,7 +78,7 @@ type ExpiryAsks struct {
 }
 
 func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
-	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread &&
+	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread && f.PrivateRecord == other.PrivateRecord &&
 		slices.Equal(f.EdgeRules, other.EdgeRules) &&
 		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread &&
 		f.OriginFamily == other.OriginFamily &&

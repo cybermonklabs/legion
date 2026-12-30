@@ -33,6 +33,14 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	return m.privateCheckedWithholds(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, frame)
 }
 
+func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+	frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		return frameDrops(refusal)
+	}
+	return m.edgeCheckedWithholds(sessionID, msg, frame)
+}
+
 func storedScope(reader, subject string, data []byte) copyScope {
 	return copyScopeOf(reader, subject, subject, data)
 }

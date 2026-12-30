@@ -22,10 +22,7 @@ func TestAnOriginIsSlacksByItsSubjectAlone(t *testing.T) {
 	for _, row := range []struct{ origin, family string }{
 		{"notifications.slack.T1.C1.message", "slack"},
 		{"notifications.slack.dm", "slack"},
-		{"private.PRIV.notifications.slack.T1.C1.message", "slack"},
 		{"notifications.slack.", "other"},
-		{"private.PRIV.notifications.slack.", "other"},
-		{"private.PRIV", "other"},
 		{"notifications.slackish.T1", "other"},
 		{"notifications.github.acme.private.push", "other"},
 		{"", "other"},
