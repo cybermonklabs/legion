@@ -4,8 +4,17 @@
     "code": {
       "type": "string"
     },
+    "detail": {
+      "type": "string"
+    },
     "error": {
       "type": "string"
+    },
+    "invocation_steps": {
+      "items": {
+        "$ref": "#/components/schemas/InvocationStep"
+      },
+      "type": "array"
     },
     "lost_ops": {
       "items": {
@@ -22,17 +31,24 @@
         "null"
       ]
     },
-    "steps": {
-      "items": {
-        "$ref": "#/components/schemas/InvocationStep"
-      },
-      "type": "array"
+    "status": {
+      "type": "integer"
     },
     "suggestion": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
       "type": "string"
     }
   },
   "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
     "code",
     "error",
     "participants"

@@ -37,7 +37,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -48,9 +48,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -98,14 +98,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -124,14 +124,40 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDError"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "410": {
+        "description": "Gone",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ArtifactDeletedBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -167,6 +193,7 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
@@ -236,7 +263,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -247,9 +274,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -269,6 +296,11 @@
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/WriteEmptyResponse"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -297,14 +329,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -323,14 +355,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -459,7 +491,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -470,9 +502,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -493,6 +525,11 @@
             "schema": {
               "$ref": "#/components/schemas/ArtifactV2"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -508,14 +545,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -534,14 +571,40 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "410": {
+        "description": "Gone",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ArtifactDeletedBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -567,6 +630,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DECISIONS_ARE_NODES": 409,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
       "EPOCH_INPUT": 400,

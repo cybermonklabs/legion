@@ -1,9 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
-    "candidates": {
+    "changed": {
       "items": {
-        "$ref": "#/components/schemas/TargetCandidate"
+        "$ref": "#/components/schemas/StatusChangeEntry"
       },
       "type": [
         "array",
@@ -13,20 +13,36 @@
     "code": {
       "type": "string"
     },
+    "detail": {
+      "type": "string"
+    },
     "error": {
       "type": "string"
     },
-    "steps": {
+    "invocation_steps": {
       "items": {
         "$ref": "#/components/schemas/InvocationStep"
       },
       "type": "array"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
     }
   },
   "required": [
-    "candidates",
+    "type",
+    "title",
+    "status",
+    "detail",
     "code",
-    "error"
+    "error",
+    "changed"
   ],
   "type": "object"
 }

@@ -7,8 +7,17 @@
     "current": {
       "$ref": "#/components/schemas/EditPreconditionCurrent"
     },
+    "detail": {
+      "type": "string"
+    },
     "error": {
       "type": "string"
+    },
+    "invocation_steps": {
+      "items": {
+        "$ref": "#/components/schemas/InvocationStep"
+      },
+      "type": "array"
     },
     "mismatches": {
       "items": {
@@ -19,11 +28,14 @@
         "null"
       ]
     },
-    "steps": {
-      "items": {
-        "$ref": "#/components/schemas/InvocationStep"
-      },
-      "type": "array"
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
     },
     "unguarded_blocks": {
       "items": {
@@ -33,6 +45,10 @@
     }
   },
   "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
     "code",
     "current",
     "error",

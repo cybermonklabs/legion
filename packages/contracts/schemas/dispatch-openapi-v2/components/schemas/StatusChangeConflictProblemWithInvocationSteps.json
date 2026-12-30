@@ -13,8 +13,17 @@
     "code": {
       "type": "string"
     },
+    "detail": {
+      "type": "string"
+    },
     "error": {
       "type": "string"
+    },
+    "invocation_steps": {
+      "items": {
+        "$ref": "#/components/schemas/InvocationStep"
+      },
+      "type": "array"
     },
     "issues": {
       "items": {
@@ -25,14 +34,21 @@
         "null"
       ]
     },
-    "steps": {
-      "items": {
-        "$ref": "#/components/schemas/InvocationStep"
-      },
-      "type": "array"
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
     }
   },
   "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
     "code",
     "error",
     "issues",
