@@ -128,7 +128,7 @@ func TestThePlannerReadsTheTickedIssuesAndTheSelectedTextAsThePerson(t *testing.
 	}
 
 	path := w.ask(t, goingRunInput{Words: "close these", Line: "do", Context: &goingContextInput{Project: commandWitnessProject,
-		Issues: []string{first, vault.Key, second}, Block: shownBlock}})
+		Issues: []string{first, vault.Key, second}, Block: shownBlock, Selection: "The ferry leaves at noon."}})
 	w.reaches(t, path, "waiting")
 	var planned []string
 	for _, row := range w.readPlan(t, path).Rows {
@@ -151,7 +151,7 @@ func TestThePlannerReadsTheTickedIssuesAndTheSelectedTextAsThePerson(t *testing.
 	}
 
 	hidden := w.ask(t, goingRunInput{Words: "close these", Line: "do", Context: &goingContextInput{Project: commandWitnessProject,
-		Issues: []string{first}, Block: vaultBlock}})
+		Issues: []string{first}, Block: vaultBlock, Selection: "The vault opens at dawn."}})
 	w.reaches(t, hidden, "waiting")
 	if told := events(hidden); strings.Contains(told, "Read the selected text") || strings.Contains(heard.all(), "vault opens") {
 		t.Errorf("the planner read a block of %s, which alice cannot read:\n%s\n%s", vault.Key, told, heard.all())
@@ -178,24 +178,25 @@ func TestThePlannerKeepsTheSelectedTextOnlyWhereThePersonMayReadBlocksThatHoldIt
 		}
 		return refs
 	}
-	shown := createSpecIssue(t, w.alice, commandWitnessProject, "The ferry leaves at noon.\n\nIt returns at [dusk](https://example.com/dusk).\n")
+	shown := createSpecIssue(t, w.alice, commandWitnessProject, "Past the pier, the ferry leaves at noon.\n\nIt returns at [dusk](https://example.com/dusk). Gulls follow it.\n")
 	createTestIssue(t, w.alice, "VAULT", "Vault work")
 	vault := createSpecIssue(t, w.alice, "VAULT", "The vault opens at dawn.\n")
 	ferry, hidden := refsOf(shown, "ferry leaves", "returns"), refsOf(vault, "vault opens")[0]
 	seedExec(t, w.db, "make VAULT bob's private project", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, commandWitnessBob)
 	requireCommandStatus(t, "control: alice cannot read "+vault.Key, dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+vault.Key, nil, ""), http.StatusNotFound)
 	script := startChangePlanner(t, w.server, &scriptedDecisions{}, "")
+	unselected := []string{"pier", "Gulls", "vault opens", "example.com"}
 	for name, tc := range map[string]struct {
 		blocks    []string
 		block     string
 		selection string
 		kept      string
-		read      []string
 	}{
-		"two blocks that hold the text":   {blocks: ferry, selection: "leaves at noon.\n\nIt returns at dusk", kept: "leaves at noon.\n\nIt returns at dusk", read: ferry},
-		"a text the blocks do not hold":   {blocks: ferry, selection: "leaves at midnight", read: ferry},
-		"a block the person may not read": {blocks: []string{ferry[1], hidden}, selection: "It returns at dusk. The vault opens", read: ferry[1:]},
-		"block alone, from an older page": {block: ferry[0], read: ferry[:1]},
+		"two blocks that hold the text":   {blocks: ferry, selection: "leaves at noon.\n\nIt returns at dusk", kept: "leaves at noon.\n\nIt returns at dusk"},
+		"a text the blocks do not hold":   {blocks: ferry, selection: "leaves at midnight"},
+		"the letters of the text alone":   {blocks: ferry, selection: "leaves-at-noon"},
+		"a block the person may not read": {blocks: []string{ferry[1], hidden}, selection: "It returns at dusk. Gulls follow it.\n\nThe vault opens"},
+		"block alone, from an older page": {block: ferry[0]},
 	} {
 		heard := &shownStates{}
 		script.Store(&scriptedDecisions{yes: []string{"op:status", "selected"}, picks: map[string]string{"status:" + first: "done"}, shown: heard})
@@ -208,41 +209,50 @@ func TestThePlannerKeepsTheSelectedTextOnlyWhereThePersonMayReadBlocksThatHoldIt
 		if len(states) == 0 {
 			t.Fatalf("%s: the planner asked the model nothing", name)
 		}
-		shown := false
 		for _, state := range states {
 			var given struct {
-				Text   *string `json:"selected_text"`
-				Blocks *[]struct {
-					Ref  string `json:"ref"`
-					Text string `json:"text"`
-				} `json:"selected_blocks"`
+				Text *string `json:"selected_text"`
 			}
 			if err := json.Unmarshal([]byte(state), &given); err != nil {
 				t.Fatal(err)
 			}
-			var read []string
-			if given.Blocks != nil {
-				shown = true
-				for _, block := range *given.Blocks {
-					read = append(read, block.Ref)
-				}
-			}
 			switch {
 			case tc.kept == "" && given.Text != nil:
 				t.Errorf("%s: the planner was shown the selected text %q, want none", name, *given.Text)
-			case tc.kept != "" && given.Blocks != nil && (given.Text == nil || *given.Text != tc.kept):
+			case tc.kept != "" && (given.Text == nil || *given.Text != tc.kept):
 				t.Errorf("%s: the planner was shown %s, want the selected text %q", name, state, tc.kept)
-			case given.Blocks != nil && !slices.Equal(read, tc.read):
-				t.Errorf("%s: the planner was shown the blocks %q, want %q", name, read, tc.read)
-			case strings.Contains(state, "vault opens"):
-				t.Errorf("%s: the planner was shown %s, which tells of %s that alice cannot read", name, state, vault.Key)
 			default:
+				for _, word := range unselected {
+					if strings.Contains(state, word) {
+						t.Errorf("%s: the planner was shown %q, which the person did not select:\n%s", name, word, state)
+					}
+				}
 				continue
 			}
 			break
 		}
-		if !shown {
-			t.Errorf("%s: no judgment showed the selected blocks:\n%s", name, strings.Join(states, "\n"))
+	}
+}
+
+func TestASelectionIsKeptOnlyWhereItsBlocksShowTheSameWords(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		selected, held string
+		kept           bool
+	}{
+		{"leaves at noon", "The ferry leaves at noon.", true},
+		{"leaves  at\n\tnoon", "The ferry leaves at\nnoon.", true},
+		{"It returns at dusk. Gulls", "It returns at [dusk](https://example.com/dusk). Gulls follow it.", true},
+		{"a bold word", "It is a **bold** word.", true},
+		{"leaves-at-noon", "The ferry leaves at noon.", false},
+		{"Leaves at noon", "The ferry leaves at noon.", false},
+		{"can not sail", "The ferry cannot sail.", false},
+		{"$1000", "The budget is $10.00.", false},
+		{"dusk(https", "It returns at [dusk](https://example.com/dusk).", false},
+		{" ", "The ferry leaves at noon.", false},
+	} {
+		if kept := selectionHeld(tc.selected, []string{tc.held}); kept != tc.kept {
+			t.Errorf("selectionHeld(%q, %q) = %t, want %t", tc.selected, tc.held, kept, tc.kept)
 		}
 	}
 }

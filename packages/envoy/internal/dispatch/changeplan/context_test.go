@@ -109,12 +109,8 @@ func TestTheSubIssuesOfTheTickedIssuesAreTheirs(t *testing.T) {
 	}
 }
 
-func TestTheSelectedTextAndItsBlocksReachEveryModel(t *testing.T) {
+func TestTheSelectedTextAloneReachesEveryModel(t *testing.T) {
 	t.Parallel()
-	blocks := []Block{
-		{Ref: "dispatch://DEMO-24/spec#b-c3", Text: "The export runs nightly at 02:00."},
-		{Ref: "dispatch://DEMO-24/spec#b-c4", Text: "It takes about an hour."},
-	}
 	const selection = "nightly at 02:00. It takes"
 	for name, tc := range map[string]struct {
 		words   string
@@ -132,23 +128,21 @@ func TestTheSelectedTextAndItsBlocksReachEveryModel(t *testing.T) {
 		var wrote string
 		source := everyState{scripted: scripted{issues: board(demo("DEMO-24", nil)), yes: tc.yes, choices: tc.choices,
 			titles: tc.written, wrote: &wrote}, states: &states, asked: &asked}
-		got := planned(t, source, Request{Words: tc.words, Issue: "DEMO-24", Project: "DEMO", Blocks: blocks, Selection: selection})
+		got := planned(t, source, Request{Words: tc.words, Issue: "DEMO-24", Project: "DEMO", Selection: selection})
 		if len(got) != 1 || !strings.HasPrefix(got[0], "{") {
 			t.Fatalf("%s: planned %q, want one change", name, got)
 		}
-		type selected struct {
-			Text   string  `json:"selected_text"`
-			Blocks []Block `json:"selected_blocks"`
-		}
-		var input selected
-		if err := json.Unmarshal([]byte(wrote), &input); err != nil || input.Text != selection || !slices.Equal(input.Blocks, blocks) {
-			t.Errorf("%s: the writing model read %s, want the selected text %q and its blocks %+v", name, wrote, selection, blocks)
-		}
-		for _, state := range states {
-			var shown selected
-			if err := json.Unmarshal([]byte(state), &shown); err != nil || shown.Text != selection || !slices.Equal(shown.Blocks, blocks) {
-				t.Errorf("%s: a judgment read %s, want the selected text %q and its blocks %+v", name, state, selection, blocks)
-				break
+		for _, input := range append([]string{wrote}, states...) {
+			var shown map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(input), &shown); err != nil {
+				t.Fatal(err)
+			}
+			var text string
+			if err := json.Unmarshal(shown["selected_text"], &text); err != nil || text != selection {
+				t.Errorf("%s: a model read %s, want the selected text %q", name, input, selection)
+			}
+			if _, sent := shown["selected_blocks"]; sent {
+				t.Errorf("%s: a model read %s, which gives blocks as selected", name, input)
 			}
 		}
 	}
