@@ -27,10 +27,6 @@ func IsRequestRole(role string) bool { return slices.Contains(requestRoles, role
 // LimitedReaderRole identifies the read login without granting it additional privileges.
 const LimitedReaderRole = "dispatch_row_limited"
 
-// EveryProjectTarget is a reserved target, which no project's key can be (projects_key_check): a row with it is for a
-// reader who sees every project.
-const EveryProjectTarget = "*"
-
 // ErrNoViewer refuses request SQL without a viewer or an explicit system-work context.
 var ErrNoViewer = errors.New("store: a statement on the request pool needs its request's viewer (store.WithViewer), or the mark of the server's own work (store.WithSystemWork)")
 
@@ -64,6 +60,9 @@ func Prepare(viewer Viewer) (*PreparedViewer, error) {
 	for _, key := range viewer.Sees {
 		if strings.Contains(key, ",") {
 			return nil, fmt.Errorf("store: the viewer names the project key %q, and a setting that joins keys with commas cannot carry it", key)
+		}
+		if slices.Contains(reservedTargets, key) {
+			return nil, fmt.Errorf("store: the viewer names the project key %q, which marks a row that no project places", key)
 		}
 	}
 	prepared.args = make([]any, settingCount)
