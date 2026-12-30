@@ -580,10 +580,9 @@ func armReport(read []graphEdgesArm) []string {
 
 func readGraphEdgesArms(t *testing.T, database *store.Store) []graphEdgesArm {
 	t.Helper()
-	var definition string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+	definition, err := store.GraphEdgesArmsForTest(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
 	}
 	var arms []graphEdgesArm
 	for index, text := range strings.Split(strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";"), "\nUNION ALL\n") {

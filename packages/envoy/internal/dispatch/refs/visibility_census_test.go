@@ -120,10 +120,9 @@ func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the kinds graph_nodes and graph_edges hold: %v", err)
 	}
-	var definition string
-	if err := database.Pool.QueryRow(ctx,
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+	definition, err := store.GraphEdgesArmsForTest(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
 	}
 	matches := viewNodeKind.FindAllStringSubmatch(definition, -1)
 	if len(matches) == 0 {

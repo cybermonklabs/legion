@@ -12,6 +12,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// onePost leaves a post of a request its message alone, since a post is either a comment or a message.
+func onePost(table string) map[string]string {
+	if table == "going_request_posts" {
+		return map[string]string{"comment_id": "null"}
+	}
+	return nil
+}
+
 func relationshipSeed(t *testing.T, database *Store, names []string) {
 	t.Helper()
 	ctx := t.Context()
@@ -67,7 +75,7 @@ func relationshipSeed(t *testing.T, database *Store, names []string) {
 			if pending[table.name] == nil {
 				continue
 			}
-			if err := seedContentTable(t, ctx, conn, table, func(string) map[string]string { return nil }); err != nil {
+			if err := seedContentTable(t, ctx, conn, table, onePost); err != nil {
 				failures[table.name] = err
 			} else {
 				delete(pending, table.name)

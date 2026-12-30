@@ -43,6 +43,12 @@ func storeHeadsBesideLinkReads(t *testing.T, tx pgx.Tx, heads ...besideHead) {
 		ownerExec(t, tx, `insert into pull_request_link_reads (repo, number, generation, due_at) values (lower($1), $2::integer, $2::integer, now())`, head.repo, head.number)
 	}
 	ownerExec(t, tx, `select settle_pull_request_item_claim_marks(repo, number) from (select distinct repo, number from pull_request_item_claim_marks) marked`)
+	for _, head := range heads {
+		if !head.wordsUnread {
+			ownerExec(t, tx, wordsReadSQL, head.repo, head.number, head.issue)
+			ownerExec(t, tx, `select refresh_pull_request_item_claims(lower($1), $2)`, head.repo, head.number)
+		}
+	}
 }
 
 func seedLinkReads(t *testing.T, tx pgx.Tx) {

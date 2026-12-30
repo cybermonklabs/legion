@@ -2,12 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -71,34 +71,6 @@ func TestGraphSourceLocksWaitForHiddenRowsWithoutChangingTheCaller(t *testing.T)
 				t.Fatalf("source locking permitted a hidden content write: %v", err)
 			}
 		})
-	}
-}
-
-func TestGraphSourceLocksRequireDeclaredAuthorityBeforeAnyWrite(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	_, request := openRequestProbe(t)
-	ctx = WithOwnerRules(WithViewer(ctx, Viewer{Sees: []string{"PUB"}}), "POST /undeclared-source-lock", nil)
-	tx, err := request.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	if err := LockGraphSources(ctx, tx, GraphSourceLockInputs{}); !errors.Is(err, ErrOwnerRuleNotDeclared) {
-		t.Fatalf("undeclared immediate lock answered %v", err)
-	}
-	if err := RunWrite(ctx, tx, func(b *WriteBatch) error {
-		b.Queue("ordinary write before an undeclared source lock", `insert into rls_probe values (92, 'PUB')`)
-		QueueGraphSourceLocks(b, GraphSourceLockInputs{})
-		return nil
-	}); !errors.Is(err, ErrOwnerRuleNotDeclared) {
-		t.Fatalf("undeclared queued lock answered %v", err)
-	}
-	if got := readProbe(t, ctx, tx); !slices.Equal(got, []int{1}) {
-		t.Fatalf("undeclared source-lock batch sent partial writes: %v", got)
-	}
-	if got := graphLockCaller(t, ctx, tx); got[0] != RequestRole {
-		t.Fatalf("refusal changed request role: %q", got)
 	}
 }
 

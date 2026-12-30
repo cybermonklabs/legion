@@ -39,7 +39,8 @@ func TestAnOutsiderReadsNoNodeOfAHiddenItem(t *testing.T) {
 				changeRow(t, database, item.insert)
 				read := `select id from graph_nodes where kind = '` + item.kind + `' and id = '` + item.id + `'`
 				var leaked []string
-				if !passes {
+				// The address of a document names its project, so its node needs nothing from the insert.
+				if !passes && item.kind != "artifact" {
 					leaked = []string{item.id}
 				}
 				requireRepositoryRows(t, database, openOutsider, "after "+item.name, "", read, leaked...)

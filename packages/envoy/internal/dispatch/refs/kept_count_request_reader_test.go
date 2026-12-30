@@ -298,7 +298,7 @@ func TestKeptCountRequestReaderSurvivesLiveActivation(t *testing.T) {
 	prefix := fstest.MapFS{}
 	for _, entry := range entries {
 		version, _, _ := strings.Cut(entry.Name(), "_")
-		if entry.IsDir() || version >= "20261225224901" {
+		if entry.IsDir() || version >= "20261229081004" {
 			continue
 		}
 		name := "migrations/" + entry.Name()
@@ -308,7 +308,7 @@ func TestKeptCountRequestReaderSurvivesLiveActivation(t *testing.T) {
 		}
 		prefix[name] = &fstest.MapFile{Data: data}
 	}
-	database := storetest.OpenFrom(t, "this tree's runner before 20261225224901 (kept request counts)", func(databaseURL string) error {
+	database := storetest.OpenFrom(t, "this tree's runner before 20261229081004 (kept request counts)", func(databaseURL string) error {
 		prior, err := store.Open(context.Background(), databaseURL)
 		if err != nil {
 			return err

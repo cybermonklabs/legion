@@ -42,12 +42,12 @@ var keptCountFunctions = []string{
 var keptCountCoreCalled = []string{"block_pointer_targets(text, text)", "block_ref_listed(text[], text)", "user_threads_login(text)"}
 
 var keptCountSchemaHelperCalled = []string{
-	"dispatch_block_type_pointer_targets(text, text)",
-	"dispatch_block_type_pointer_targets_direct(text, text)",
-	"dispatch_viewer_block_type_pointer_targets(text, text)",
+	"dispatch_block_type_pointer_targets(text[], text)",
+	"dispatch_block_type_pointer_targets_direct(text[], text)",
+	"dispatch_viewer_block_type_pointer_targets(text[], text)",
 }
 
-var keptCountCalled = slices.Concat(keptCountCoreCalled, keptCountSchemaHelperCalled)
+var keptCountCalled = slices.Sorted(slices.Values(slices.Concat(keptCountCoreCalled, keptCountSchemaHelperCalled, []string{"dispatch_viewer_open()"})))
 
 var keptCountStorage = func() string {
 	relations := make([]string, len(keptCountedRelations))

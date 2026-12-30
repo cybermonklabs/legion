@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -11,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// projectRule is one text of the policies that compare a row with the reader's projects, the policies that hold it, the
-// columns that it names, and those of them that no table of these policies leaves null.
+// projectRule is one text of the policies that ask for the reader's projects or repositories, the policies that hold it,
+// the columns that it names, and those of them that no table of these policies leaves null.
 type projectRule struct {
 	installed string
 	policies  []string
@@ -27,15 +28,26 @@ func (r projectRule) table() string {
 	return name
 }
 
-// projectRulesOf reads every installed rule of the request role that compares a row with the reader's projects, and
-// writes each beside itself with the plain comparison: one array, and no word of what is public.
-func projectRulesOf(t *testing.T, database *Store) []projectRule {
+// admitsRowsFor is whether the rule can admit a row for viewer. The shared catalogue's rule is for limited members alone,
+// and a rule that names no project is for full members alone.
+func (r projectRule) admitsRowsFor(viewer Viewer) bool {
+	switch {
+	case strings.Contains(r.installed, "dispatch_shared_catalogue("):
+		return !viewer.Open && viewer.Person != ""
+	case !strings.Contains(r.installed, "dispatch_viewer_projects("):
+		return viewer.Open
+	}
+	return true
+}
+
+// installedRules reads every installed rule of the request role that asks one of functions, a regular expression.
+func installedRules(t *testing.T, database *Store, functions string) []projectRule {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select installed, array_agg(tablename || ' ' || policyname order by tablename, policyname)
 		from (select tablename::text, policyname::text, rule as installed from pg_policies cross join lateral (values (qual), (with_check)) held(rule)
-			where schemaname = 'public' and roles = array['dispatch_app']::name[] and rule ~ 'dispatch_viewer_projects'
+			where schemaname = 'public' and roles = array['dispatch_app']::name[] and rule ~ $1
 			group by tablename, policyname, rule) held
-		group by installed order by min(tablename)`)
+		group by installed order by min(tablename)`, functions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +59,42 @@ func projectRulesOf(t *testing.T, database *Store) []projectRule {
 		t.Fatal(err)
 	}
 	if len(rules) == 0 {
-		t.Fatal("no policy compares a row with the reader's projects")
+		t.Fatalf("no policy asks %s", functions)
 	}
+	for index := range rules {
+		rule := &rules[index]
+		table, name, _ := strings.Cut(rule.policies[0], " ")
+		named, err := database.Pool.Query(t.Context(), `select a.attname::text, format_type(a.atttypid, null) from pg_policy p
+			join pg_depend d on d.classid = 'pg_policy'::regclass and d.objid = p.oid and d.refclassid = 'pg_class'::regclass and d.refobjid = p.polrelid
+			join pg_attribute a on a.attrelid = p.polrelid and a.attnum = d.refobjsubid and a.attnum > 0
+			where p.polrelid = ('public.' || $1::text)::regclass and p.polname::text = $2::text
+			group by a.attnum, a.attname, a.atttypid order by a.attnum`, table, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rule.columns, err = pgx.CollectRows(named, pgx.RowToStructByPos[RowSecurityColumn]); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.Pool.QueryRow(t.Context(), `select array(select a.attname::text from unnest($1::text[]) policy
+			join pg_attribute a on a.attrelid = ('public.' || split_part(policy, ' ', 1))::regclass and a.attnotnull
+			group by a.attname having count(*) = cardinality($1))`, rule.policies).Scan(&rule.required); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rules
+}
+
+// linkReadsPolicy compares no column of its row with the reader's projects. It reads the head of the row's pull request, so
+// the policy of the heads decides.
+const linkReadsPolicy = "pull_request_link_reads " + RowSecurityPolicyName
+
+// projectRulesOf reads every installed rule of the request role that compares a row with the reader's projects, and
+// writes each beside itself with the plain comparison: one array, and no word of what is public.
+func projectRulesOf(t *testing.T, database *Store) []projectRule {
+	t.Helper()
+	rules := slices.DeleteFunc(installedRules(t, database, "dispatch_viewer_projects"), func(rule projectRule) bool {
+		return slices.Equal(rule.policies, []string{linkReadsPolicy})
+	})
 	for index := range rules {
 		rule := &rules[index]
 		table, name, _ := strings.Cut(rule.policies[0], " ")
@@ -60,41 +106,32 @@ func projectRulesOf(t *testing.T, database *Store) []projectRule {
 		if at < 0 {
 			t.Fatalf("the registry holds no policy %s of %s", name, table)
 		}
-		rule.columns, rule.plain = metadata.Columns, plainRule(t, metadata.Policies[at].Using, metadata.Columns)
-		var protection []string
-		for _, column := range metadata.Columns {
-			protection = append(protection, column.Name)
+		viewer := requestRowViewer
+		if name == SharedCatalogueTargetPolicyName {
+			viewer = sharedCatalogueViewer
 		}
-		others, err := database.Pool.Query(t.Context(), `select a.attname::text, format_type(a.atttypid, null) from pg_policy p
-			join pg_depend d on d.classid = 'pg_policy'::regclass and d.objid = p.oid and d.refclassid = 'pg_class'::regclass and d.refobjid = p.polrelid
-			join pg_attribute a on a.attrelid = p.polrelid and a.attnum = d.refobjsubid and a.attnum > 0
-			where p.polrelid = ('public.' || $1::text)::regclass and p.polname::text = $2::text and a.attname::text <> all($3::text[])
-			group by a.attnum, a.attname, a.atttypid order by a.attnum`, table, name, protection)
-		if err != nil {
-			t.Fatal(err)
-		}
-		named, err := pgx.CollectRows(others, pgx.RowToStructByPos[RowSecurityColumn])
-		if err != nil {
-			t.Fatal(err)
-		}
-		rule.columns = slices.Concat(rule.columns, named)
-		if err := database.Pool.QueryRow(t.Context(), `select array(select a.attname::text from unnest($1::text[]) policy
-			join pg_attribute a on a.attrelid = ('public.' || split_part(policy, ' ', 1))::regclass and a.attnotnull
-			group by a.attname having count(*) = cardinality($1))`, rule.policies).Scan(&rule.required); err != nil {
-			t.Fatal(err)
-		}
+		rule.plain = plainRule(t, metadata.Policies[at].Using, metadata.Columns, viewer)
 	}
 	return rules
 }
 
-func plainRule(t *testing.T, rule string, columns []RowSecurityColumn) string {
+func ruleOf(t *testing.T, rules []projectRule, policy string) projectRule {
+	t.Helper()
+	at := slices.IndexFunc(rules, func(rule projectRule) bool { return slices.Contains(rule.policies, policy) })
+	if at < 0 {
+		t.Fatalf("no rule is the policy %s", policy)
+	}
+	return rules[at]
+}
+
+func plainRule(t *testing.T, rule string, columns []RowSecurityColumn, viewer RowSecurityViewer) string {
 	t.Helper()
 	const list = "(select public.dispatch_viewer_projects())::text[]"
-	plain := strings.ReplaceAll(rule, requestRowViewer.AllPublic+" or project_key in (select unnest("+requestRowViewer.Projects+"))", "project_key = any("+list+")")
+	plain := strings.ReplaceAll(rule, viewer.AllPublic+" or project_key in (select unnest("+viewer.Projects+"))", "project_key = any("+list+")")
 	for _, column := range columns {
 		name := pgx.Identifier{column.Name}.Sanitize()
-		plain = strings.ReplaceAll(plain, requestRowViewer.seesProject(name), name+" = any("+list+")")
-		plain = strings.ReplaceAll(plain, requestRowViewer.seesProjects(name), name+" <@ "+list)
+		plain = strings.ReplaceAll(plain, viewer.seesProject(name), name+" = any("+list+")")
+		plain = strings.ReplaceAll(plain, viewer.seesProjects(name), name+" <@ "+list)
 	}
 	// A row with unfinished keys is judged alike in both forms.
 	compared := strings.ReplaceAll(plain, ReadsUnfinished("public.dispatch_viewer_open()", "public.dispatch_viewer_projects()"), "")
@@ -108,11 +145,16 @@ func namesAProject(column RowSecurityColumn) bool {
 	return column.Type == "text" && (strings.HasSuffix(column.Name, "project_key") || slices.Contains([]string{"key", "project", "subject_project"}, column.Name))
 }
 
-// formRun is a run of project SEEN, which the rule of a post reads.
-const formRun = "0a000000-0000-4000-8000-000000000001"
+const (
+	// formRun is a run of project SEEN, which the rule of a post reads.
+	formRun = "0a000000-0000-4000-8000-000000000001"
+	// severalProjects is a refusal whose words name both projects.
+	severalProjects = "org/several, the repository GitHub names run 1 by, is the default repository of the projects SEEN, OTHER: name one"
+)
 
 // protectionValues are the values of one column that a rule names, as SQL literals. SEEN and OTHER are projects, and GONE
-// and the two markers are names that no project has.
+// and the two markers are names that no project has. OTHER alone names the repository org/closed, and both projects name
+// org/named. The shared catalogue holds the kind of lens "shared". A column that is not listed fails the test.
 func protectionValues(t *testing.T, column RowSecurityColumn) []string {
 	t.Helper()
 	switch {
@@ -134,6 +176,20 @@ func protectionValues(t *testing.T, column RowSecurityColumn) []string {
 		return []string{"'item'", "'step'"}
 	case column.Name == "request_id":
 		return []string{"'" + formRun + "'", "'0a000000-0000-4000-8000-0000000000ff'"}
+	case column.Name == "to_kind":
+		return []string{"'lens_kind'", "'issue'"}
+	case column.Name == "to_id":
+		return []string{"'shared'", "'unshared'"}
+	case column.Name == "repo":
+		return []string{"null", "'org/closed'", "'org/named'", "'org/open'"}
+	case column.Name == "number":
+		return []string{"'1'"}
+	case column.Name == "type":
+		return []string{"'deploy.written'", "'issue.updated'"}
+	case column.Name == "payload":
+		return []string{`'{"repo": "org/closed"}'`, `'{"repo": "org/named"}'`}
+	case column.Name == "reason":
+		return []string{"null", "'other words'", "'" + severalProjects + "'"}
 	}
 	t.Fatalf("no values for the protection column %s %s", column.Name, column.Type)
 	return nil
@@ -236,8 +292,16 @@ func asFormReader(t *testing.T, database *Store, reader formReader, read func(tx
 func openPolicyFormStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
-	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('SEEN', 'Seen', 'alice@example.com'), ('OTHER', 'Other', 'alice@example.com')`)
+	changeRow(t, database, `insert into projects (key, name, default_assignee, default_repo) values
+		('SEEN', 'Seen', 'alice@example.com', 'org/named'), ('OTHER', 'Other', 'alice@example.com', 'org/closed')`)
+	changeRow(t, database, `insert into spec_sources (project_key, repo, branch, created_by) values ('OTHER', 'org/named', 'main', '{"kind":"user","id":"writer"}')`)
 	changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at) values ($1, '{"kind":"user","id":"writer"}', 'SEEN', 'words', now())`, formRun)
+	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('lens_kind', 'shared', 'lens_kind', 'project', 'live', now(), '{"kind":"system","id":"lens-catalogue"}', 0)`)
+	changeRow(t, database, `set session_replication_role = replica;
+		insert into pull_request_heads (repo, number, head_sha, head_ref, state, target_project_keys, target_owner_required, target_parties, source_rule_required, words_unread)
+			values ('org/open', 1, 'head', 'work', 'open', '{SEEN}', false, '{}', false, false);
+		reset session_replication_role`)
 	return database
 }
 
@@ -265,10 +329,17 @@ func TestEveryPolicyAdmitsTheRowsOfThePlainComparison(t *testing.T) {
 					if reading.Gained+reading.Lost+reading.UnknownLost != 0 || !reader.everythingPublic && reading.UnknownGained != 0 {
 						t.Errorf("%v: beside the plain comparison %+v, such as %s", rule.policies, reading, stringOf(reading.Example))
 					}
-					if reader.everythingPublic && reading.UnknownGained == 0 {
+					if reader.settings == nil {
+						continue
+					}
+					admits := rule.admitsRowsFor(*reader.settings)
+					if reader.everythingPublic && admits && reading.UnknownGained == 0 {
 						t.Errorf("%v admits no row with an unknown project, so the rule was not reached: %+v", rule.policies, reading)
 					}
-					if reader.settings != nil && len(reader.settings.Sees) != 0 && (reading.Admitted == 0 || reading.Admitted == reading.Rows) {
+					if !admits && reading.Admitted != 0 {
+						t.Errorf("%v admits %d rows for a reader whom it is not for", rule.policies, reading.Admitted)
+					}
+					if admits && len(reader.settings.Sees) != 0 && (reading.Admitted == 0 || reading.Admitted == reading.Rows) {
 						t.Errorf("%v: the plain comparison admits %d of %d rows, so the rows tell nothing", rule.policies, reading.Admitted, reading.Rows)
 					}
 				}
@@ -294,8 +365,9 @@ func TestThePlainComparisonFindsAWrongForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule := metadata.Policies[0].Using
-	plain := plainRule(t, rule, metadata.Columns)
-	rows, known := protectedRows(t, projectRule{columns: metadata.Columns})
+	events := ruleOf(t, projectRulesOf(t, database), "events "+RowSecurityPolicyName)
+	plain := events.plain
+	rows, known := protectedRows(t, events)
 	readers := map[string]formReader{}
 	for _, reader := range formReaders() {
 		readers[reader.name] = reader
@@ -326,94 +398,151 @@ func TestThePlainComparisonFindsAWrongForm(t *testing.T) {
 	}
 }
 
-// countedReader makes each function that a rule asks about its reader count its own calls in a sequence. They answer the
-// readers of formReaders as the functions that they replace.
-const countedReader = `
-	create sequence public.asked_projects;
-	create sequence public.asked_open;
-	create sequence public.asked_private;
-	create or replace function public.dispatch_viewer_projects() returns text[] language plpgsql stable security definer as $$
-	begin
-		perform nextval('public.asked_projects');
-		return string_to_array(current_setting('dispatch.viewer_sees', true), ',');
-	end $$;
-	create or replace function public.dispatch_viewer_open() returns boolean language plpgsql stable security definer as $$
-	begin
-		perform nextval('public.asked_open');
-		return coalesce(current_setting('dispatch.viewer_open', true) = 'true', false);
-	end $$;
-	create or replace function public.dispatch_privacy_active() returns boolean language plpgsql stable security definer as $$
-	begin
-		perform nextval('public.asked_private');
-		return exists (select from public.projects where visibility = 'private');
-	end $$`
+// askedFunctions are the functions that a rule may ask. A rule that asks another one fails
+// TestEveryPolicyAsksForItsReaderOnceAStatement, which would not count its calls.
+var askedFunctions = []string{
+	"dispatch_privacy_active", "dispatch_projects_cover_all", "dispatch_search_sees_every_project", "dispatch_shared_catalogue",
+	viewerClosedRepositories, viewerHiddenNamedRepositories, "dispatch_viewer_open", "dispatch_viewer_parties",
+	"dispatch_viewer_person", "dispatch_viewer_projects", "dispatch_viewer_session",
+}
 
-// TestEveryPolicyAsksForItsReaderOnceAStatement counts what each rule asks while it judges thousands of rows: at most
-// once for each place in its text and in the functions that it calls. The rule of a post reads the post's run, so it asks
-// what the rule of the runs asks too.
-func TestEveryPolicyAsksForItsReaderOnceAStatement(t *testing.T) {
-	t.Parallel()
-	database := openPolicyFormStore(t)
-	const bare = `"project_key" = any(public.dispatch_viewer_projects())`
-	rules := append(projectRulesOf(t, database), projectRule{installed: bare, policies: []string{"control"}, columns: []RowSecurityColumn{{"project_key", "text"}}})
-	runs := ""
-	for _, rule := range rules {
-		if slices.Contains(rule.policies, "going_requests dispatch_row_security") {
-			runs = rule.installed
-		}
-	}
-	asking := map[string]string{}
-	var name, body string
-	functions, err := database.Pool.Query(t.Context(), `select proname::text, prosrc from pg_proc where pronamespace = 'public'::regnamespace
-		and prosrc ~ 'dispatch_(viewer_projects|viewer_open|privacy_active)\(' and prorettype <> 'trigger'::regtype`)
+var askedCall = regexp.MustCompile(`\b(dispatch_\w+)\(`)
+
+// askedByFew is whether a rule that names the function asks it for a reader. Every other function serves every reader.
+var askedByFew = map[string]func(Viewer) bool{
+	"dispatch_shared_catalogue":   func(reader Viewer) bool { return !reader.Open },
+	viewerClosedRepositories:      func(reader Viewer) bool { return reader.Open },
+	viewerHiddenNamedRepositories: func(reader Viewer) bool { return reader.Open },
+}
+
+// countAsked renders the change by which each of askedFunctions counts its calls in a sequence and then answers as
+// before, and reads the body of each. The function keeps its identity, so the calls of an installed policy count too.
+func countAsked(t *testing.T, database *Store) (change string, bodies map[string]string) {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select proname::text, prosrc,
+			replace(pg_get_functiondef(oid), 'public.' || proname || '(', 'public.uncounted_' || proname || '('),
+			format('create sequence public.asked_%1$s;
+				create or replace function public.%1$s(%2$s) returns %3$s language plpgsql stable security definer as $asked$
+				begin
+					perform nextval(''public.asked_%1$s'');
+					return public.uncounted_%1$s(%4$s);
+				end $asked$', proname, pg_get_function_arguments(oid), prorettype::regtype, array_to_string(proargnames, ', '))
+		from pg_proc where pronamespace = 'public'::regnamespace and proname::text = any($1) order by proname`, askedFunctions)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pgx.ForEachRow(functions, []any{&name, &body}, func() error {
-		asking[name] = body
+	bodies = map[string]string{}
+	var statements []string
+	var name, body, original, counting string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &body, &original, &counting}, func() error {
+		bodies[name] = body
+		statements = append(statements, original, counting)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if len(bodies) != len(askedFunctions) {
+		t.Fatalf("the database holds %d of the functions %v", len(bodies), askedFunctions)
+	}
+	return strings.Join(statements, ";\n"), bodies
+}
+
+// placesOf is how many places ask function in text and in the functions that text calls.
+func placesOf(text, function string, bodies map[string]string) int {
+	places := strings.Count(text, function+"(")
+	for name, body := range bodies {
+		if called := strings.Count(text, name+"("); called != 0 {
+			places += called * placesOf(body, function, bodies)
+		}
+	}
+	return places
+}
+
+// TestEveryPolicyAsksForItsReaderOnceAStatement counts what each rule asks while it judges thousands of rows: at most
+// once for each place in its text and in the functions that it calls. The rule of a post reads the post's run, and that of
+// linkReadsPolicy a head, so each asks what the rule of the other table asks too.
+func TestEveryPolicyAsksForItsReaderOnceAStatement(t *testing.T) {
+	t.Parallel()
+	database := openPolicyFormStore(t)
+	type judgedRule struct {
+		projectRule
+		rows  string
+		least int
+		// bare is the function that a control asks for each row.
+		bare string
+	}
+	installed := installedRules(t, database, "dispatch_viewer_projects|"+viewerClosedRepositories)
+	through := map[string]string{
+		"going_request_posts":     ruleOf(t, installed, "going_requests "+RowSecurityPolicyName).installed,
+		"pull_request_link_reads": ruleOf(t, installed, "pull_request_heads "+RowSecurityPolicyName).installed,
+	}
+	var rules []judgedRule
+	for _, rule := range installed {
+		for _, call := range askedCall.FindAllStringSubmatch(rule.installed, -1) {
+			if !slices.Contains(askedFunctions, call[1]) {
+				t.Errorf("%v asks %s, whose calls nothing counts", rule.policies, call[1])
+			}
+		}
+		rows, _ := protectedRows(t, rule)
+		rules = append(rules, judgedRule{projectRule: rule, rows: rows, least: 3000})
+	}
+	const projects = "dispatch_viewer_projects"
+	rules = append(rules, judgedRule{least: 100, bare: projects, rows: "select 'SEEN'::text as project_key", projectRule: projectRule{
+		installed: `"project_key" = any(public.` + projects + `())`, policies: []string{"control"},
+	}})
+	for _, control := range []struct{ policy, bare, row string }{
+		{"block_refs " + SharedCatalogueTargetPolicyName, "dispatch_shared_catalogue", `{"to_kind": "lens_kind", "to_id": "shared", "project_key": "SEEN",
+			"target_project_keys": ["SEEN"], "copied_owner_required": false, "copied_parties": []}`},
+		{"deploys " + RowSecurityPolicyName, viewerClosedRepositories, `{"repo": "org/open", "target_project_keys": ["SEEN"], "target_owner_required": false,
+			"target_parties": [], "source_rule_required": true, "words_unread": true}`},
+		{"events " + RowSecurityPolicyName, viewerHiddenNamedRepositories, `{"type": "deploy.written", "payload": {"repo": "org/open"}, "subject_project": "SEEN",
+			"target_project_keys": ["SEEN"], "target_owner_required": false, "target_parties": [], "source_rule_required": true, "words_unread": true}`},
+	} {
+		rule := ruleOf(t, installed, control.policy)
+		bare := strings.ReplaceAll(rule.installed, "( SELECT "+control.bare+"() AS "+control.bare+")", control.bare+"()")
+		if bare == rule.installed {
+			t.Fatalf("%s asks %s in no subquery:\n%s", control.policy, control.bare, rule.installed)
+		}
+		rule.installed, rule.policies = bare, []string{control.policy + " with a bare " + control.bare}
+		rules = append(rules, judgedRule{projectRule: rule, least: 100, bare: control.bare,
+			rows: "select one.* from jsonb_populate_record(null::public." + rule.table() + ", '" + control.row + "') one"})
+	}
+	counted, bodies := countAsked(t, database)
 	for _, reader := range formReaders() {
 		if reader.name != "a full member with everything public" && reader.name != "a full member outside a private project" && reader.name != "a limited member outside a private project" {
 			continue
 		}
-		reader.changes = append(slices.Clone(reader.changes), countedReader)
+		reader.changes = append(slices.Clone(reader.changes), counted)
 		t.Run(reader.name, func(t *testing.T) {
 			for _, rule := range rules {
 				asFormReader(t, database, reader, func(tx pgx.Tx) {
-					places := rule.installed
-					if rule.table() == "going_request_posts" {
-						places += runs
-					}
-					for name, body := range asking {
-						places += strings.Repeat(body, strings.Count(rule.installed, name+"("))
-					}
-					rows, _ := protectedRows(t, rule)
+					places := rule.installed + through[rule.table()]
 					var judged, admitted int
-					if err := tx.QueryRow(t.Context(), `with kinds as materialized (`+rows+`), held as materialized (
-							select kinds.* from kinds cross join generate_series(1, 3000 / (select count(*)::integer from kinds) + 1))
-						select count(*), count(*) filter (where `+rule.installed+`) from held as `+rule.table()).Scan(&judged, &admitted); err != nil {
+					if err := tx.QueryRow(t.Context(), fmt.Sprintf(`with kinds as materialized (%s), held as materialized (
+							select kinds.* from kinds cross join generate_series(1, %d / (select count(*)::integer from kinds) + 1))
+						select count(*), count(*) filter (where %s) from held as %s`, rule.rows, rule.least, rule.installed, rule.table())).Scan(&judged, &admitted); err != nil {
 						t.Fatalf("%v: %v", rule.policies, err)
 					}
 					if _, err := tx.Exec(t.Context(), "reset role"); err != nil {
 						t.Fatal(err)
 					}
-					asked := map[string]int{"dispatch_viewer_projects": 0, "dispatch_viewer_open": 0, "dispatch_privacy_active": 0}
+					asked := map[string]int{}
 					again := false
-					for function, sequence := range map[string]string{
-						"dispatch_viewer_projects": "asked_projects", "dispatch_viewer_open": "asked_open", "dispatch_privacy_active": "asked_private",
-					} {
+					for _, function := range askedFunctions {
 						var calls int
-						if err := tx.QueryRow(t.Context(), `select case when is_called then last_value else 0 end from public.`+sequence).Scan(&calls); err != nil {
+						if err := tx.QueryRow(t.Context(), `select case when is_called then last_value else 0 end from public.asked_`+function).Scan(&calls); err != nil {
 							t.Fatal(err)
 						}
 						asked[function] = calls
-						again = again || calls > strings.Count(places, function+"(")
+						again = again || calls > placesOf(places, function, bodies)
+						if few := askedByFew[function]; few != nil && few(*reader.settings) && calls == 0 && strings.Contains(rule.installed, function+"(") {
+							t.Errorf("%v never asks %s, so its calls were not counted", rule.policies, function)
+						}
 					}
-					if again != (rule.installed == bare) || judged < 3000 || admitted == 0 {
-						t.Errorf("%v judges %d rows, admits %d and asks %v", rule.policies, judged, admitted, asked)
+					few := askedByFew[rule.bare]
+					asksAgain := rule.bare != "" && (few == nil || few(*reader.settings))
+					if again != asksAgain || judged < rule.least || (admitted != 0) != rule.admitsRowsFor(*reader.settings) && rule.bare == "" {
+						t.Errorf("%v judges %d rows, admits %d and asks %v, want again: %t", rule.policies, judged, admitted, asked, asksAgain)
 					}
 				})
 			}
@@ -447,9 +576,9 @@ func TestNoPolicyReadsItsOwnRowInASubquery(t *testing.T) {
 		return readNames(t, database.Pool, `select c.relname || ' ' || p.polname from pg_policy p join pg_class c on c.oid = p.polrelid
 			where c.relnamespace = 'public'::regnamespace and concat(p.polqual::text, p.polwithcheck::text) ~ ':varlevelsup [1-9]' order by 1`)
 	}
-	// A post asks for its run, and the insert of an opened hit for the search that the hit names. Neither table has a
-	// partition.
-	unpartitioned := []string{"going_request_posts dispatch_row_security", "search_opened_hits dispatch_search_opened_hits_insert"}
+	// A post asks for its run, a link read for the head of its pull request, and the insert of an opened hit for the search
+	// that the hit names. No such table has a partition.
+	unpartitioned := []string{"going_request_posts dispatch_row_security", linkReadsPolicy, "search_opened_hits dispatch_search_opened_hits_insert"}
 	if got := read(); !slices.Equal(got, unpartitioned) {
 		t.Errorf("policies that name a column of their own table in a subquery: %v, want %v", got, unpartitioned)
 	}

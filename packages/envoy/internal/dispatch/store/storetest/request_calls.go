@@ -561,7 +561,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_block_type_pointer_targets": {
 		Rows:  []string{catalogueSharedNodes, catalogueSharedTuples},
-		Calls: ownerCalls(`select public.dispatch_block_type_pointer_targets('cat-supertag', 'points')`),
+		Calls: ownerCalls(`select public.dispatch_block_type_pointer_targets(array['cat-supertag'], 'points')`),
 	},
 	"dispatch_ci_head_generation": {
 		Rows:  []string{`insert into public.ci_head_evidence (repo, head_sha, generation) values ('acme/catalogue', 'cat-head', 1), ('id:1', 'cat-head', 1)`},

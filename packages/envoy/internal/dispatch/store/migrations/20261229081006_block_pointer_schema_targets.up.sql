@@ -1,6 +1,6 @@
 set local lock_timeout = '500ms';
 
-create or replace function public.dispatch_block_type_pointer_targets_direct(p_block_type text, p_attribute_name text)
+create or replace function public.dispatch_block_type_pointer_targets_direct(p_block_types text[], p_attribute_name text)
 returns text[]
 language sql stable parallel safe
 as $$
@@ -10,7 +10,7 @@ as $$
   join public.graph_nodes attribute on attribute.kind = held.from_kind and attribute.id = held.from_id
                                    and attribute.state <> 'gone'
   where held.kind = 'attribute_of' and held.to_kind = 'supertag'
-    and held.to_id = $1 and held.from_kind = 'attribute' and held.asserted
+    and held.to_id = any($1) and held.from_kind = 'attribute' and held.asserted
     and attribute.attributes->>'name' = $2
     and not exists (select 1 from public.graph_tuples later
                     where later.from_kind = held.from_kind and later.from_id = held.from_id
@@ -19,9 +19,9 @@ as $$
   order by held.seq desc
   limit 1
 $$;
-grant execute on function public.dispatch_block_type_pointer_targets_direct(text, text) to public;
+grant execute on function public.dispatch_block_type_pointer_targets_direct(text[], text) to public;
 
-create or replace function public.dispatch_block_type_pointer_targets(p_block_type text, p_attribute_name text)
+create or replace function public.dispatch_block_type_pointer_targets(p_block_types text[], p_attribute_name text)
 returns text[]
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
@@ -32,7 +32,7 @@ as $$
   join public.graph_tuples held on held.kind = 'attribute_of' and held.to_kind = 'supertag'
                                and held.to_id = supertag.id and held.from_kind = 'attribute' and held.asserted
   join public.graph_nodes attribute on attribute.kind = held.from_kind and attribute.id = held.from_id
-  where supertag.kind = 'supertag' and supertag.id = $1
+  where supertag.kind = 'supertag' and supertag.id = any($1)
     and supertag.state <> 'gone' and supertag.owner = 'deployment' and supertag.subject_project is null
     and supertag.project_key is null and supertag.parties is null and supertag.subject_parties = '{}'
     and supertag.visibility <> 'author'
@@ -54,24 +54,24 @@ as $$
   order by held.seq desc
   limit 1
 $$;
-revoke all on function public.dispatch_block_type_pointer_targets(text, text) from public, dispatch_row_limited;
-grant execute on function public.dispatch_block_type_pointer_targets(text, text) to dispatch_app;
+revoke all on function public.dispatch_block_type_pointer_targets(text[], text) from public, dispatch_row_limited;
+grant execute on function public.dispatch_block_type_pointer_targets(text[], text) to dispatch_app;
 do $reader_grant$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    revoke all on function public.dispatch_block_type_pointer_targets(text, text) from dispatch_reader;
+    revoke all on function public.dispatch_block_type_pointer_targets(text[], text) from dispatch_reader;
   end if;
 end
 $reader_grant$;
 
-create or replace function public.dispatch_viewer_block_type_pointer_targets(p_block_type text, p_attribute_name text)
+create or replace function public.dispatch_viewer_block_type_pointer_targets(p_block_types text[], p_attribute_name text)
 returns text[]
 language sql stable parallel safe security invoker
 set search_path = pg_catalog, public, pg_temp
 as $$
   select public.dispatch_block_type_pointer_targets($1, $2)
 $$;
-grant execute on function public.dispatch_viewer_block_type_pointer_targets(text, text) to public;
+grant execute on function public.dispatch_viewer_block_type_pointer_targets(text[], text) to public;
 
 create or replace function public.block_pointer_targets(from_node text, attribute_name text)
 returns text[]
@@ -79,12 +79,10 @@ language sql stable
 as $$
   select case
     when current_user = 'dispatch_app' and not public.dispatch_viewer_open()
-      then public.dispatch_viewer_block_type_pointer_targets(source.type, $2)
-    else public.dispatch_block_type_pointer_targets_direct(source.type, $2)
+      then public.dispatch_viewer_block_type_pointer_targets(source.types, $2)
+    else public.dispatch_block_type_pointer_targets_direct(source.types, $2)
   end
-  from public.document_blocks source
-  where source.node_id = $1
-  limit 1
+  from (select array_agg(distinct block.type) as types from public.document_blocks block where block.node_id = $1) source
 $$;
 
 do $kept_reader$
@@ -92,7 +90,7 @@ declare
   old_epoch constant text := $$select concat_ws(' ', 'epoch', epochs.epoch) from backlink_count_epochs epochs$$;
   new_epoch constant text := $$select concat_ws(' ', 'epoch', epochs.epoch, (
 			select string_agg(concat_ws(' ', 'definition', p.proname, p.oid, p.xmin, md5(pg_get_functiondef(p.oid))), ',' order by p.proname, p.oid)
-			from unnest(array['dispatch_block_type_pointer_targets(text, text)', 'dispatch_block_type_pointer_targets_direct(text, text)', 'dispatch_viewer_block_type_pointer_targets(text, text)']) as kept(signature)
+			from unnest(array['dispatch_block_type_pointer_targets(text[], text)', 'dispatch_block_type_pointer_targets_direct(text[], text)', 'dispatch_viewer_block_type_pointer_targets(text[], text)']) as kept(signature)
 			join pg_proc p on p.oid = to_regprocedure(kept.signature)
 		)) from backlink_count_epochs epochs$$;
   definition constant text := pg_get_functiondef('public.dispatch_kept_ask_counts_v1(text[], text, jsonb)'::regprocedure);

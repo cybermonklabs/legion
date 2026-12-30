@@ -15,6 +15,7 @@ import (
 // respelled gives each kind of link old spellings of its repository, and a link that is no GitHub address.
 const respelled = `
 	update pull_request_heads set repo = upper(repo) || '.git' where number % 3 = 0;
+	update pull_request_closes set repo = upper(repo) || '.git' where number % 3 = 0;
 	update delivery_pull_requests set repo = initcap(repo) where number % 3 = 1;
 	update check_results set commit_repo = initcap(commit_repo) || '.git' where commit_repo is not null;
 	update issues set repo = initcap(repo) || '.GIT' where repo is not null;

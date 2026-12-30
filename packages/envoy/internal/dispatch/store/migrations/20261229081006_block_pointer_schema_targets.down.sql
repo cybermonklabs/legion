@@ -25,7 +25,7 @@ declare
   old_epoch constant text := $$select concat_ws(' ', 'epoch', epochs.epoch) from backlink_count_epochs epochs$$;
   new_epoch constant text := $$select concat_ws(' ', 'epoch', epochs.epoch, (
 			select string_agg(concat_ws(' ', 'definition', p.proname, p.oid, p.xmin, md5(pg_get_functiondef(p.oid))), ',' order by p.proname, p.oid)
-			from unnest(array['dispatch_block_type_pointer_targets(text, text)', 'dispatch_block_type_pointer_targets_direct(text, text)', 'dispatch_viewer_block_type_pointer_targets(text, text)']) as kept(signature)
+			from unnest(array['dispatch_block_type_pointer_targets(text[], text)', 'dispatch_block_type_pointer_targets_direct(text[], text)', 'dispatch_viewer_block_type_pointer_targets(text[], text)']) as kept(signature)
 			join pg_proc p on p.oid = to_regprocedure(kept.signature)
 		)) from backlink_count_epochs epochs$$;
   definition constant text := pg_get_functiondef('public.dispatch_kept_ask_counts_v1(text[], text, jsonb)'::regprocedure);
@@ -39,8 +39,8 @@ $kept_reader$;
 alter function public.dispatch_kept_ask_counts_v1(text[], text, jsonb)
   set search_path = pg_catalog, public, pg_temp;
 
-drop function public.dispatch_viewer_block_type_pointer_targets(text, text);
-drop function public.dispatch_block_type_pointer_targets(text, text);
-drop function public.dispatch_block_type_pointer_targets_direct(text, text);
+drop function public.dispatch_viewer_block_type_pointer_targets(text[], text);
+drop function public.dispatch_block_type_pointer_targets(text[], text);
+drop function public.dispatch_block_type_pointer_targets_direct(text[], text);
 
 insert into public.backlink_pending (kind, key) values ('everything', '');

@@ -20,8 +20,10 @@ var relationshipPolicies = tableStage{
 	AboutOther: "A request reads a row of these tables where it may read what the row is about, and none of the server's own records.",
 }
 
-// serverOnlyRelations are the server's records of deliveries and references that no request uses.
+// serverOnlyRelations are the server's records of deliveries and references that no request uses. Its triggers write the
+// kept counts of references as the owner, and dispatch_kept_ask_counts_v1 reads them so.
 var serverOnlyRelations = []string{
+	"backlink_count_epochs", "backlink_counts", "backlink_marks", "backlink_pending",
 	"merge_bot_judgements", "merge_bot_marks", "merge_bot_outcome_claims", "merge_bot_staging_claims", "merge_bot_tree_claims",
 	"merge_window_passes", "pull_request_texts",
 }

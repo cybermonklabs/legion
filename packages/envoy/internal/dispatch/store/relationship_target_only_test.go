@@ -140,6 +140,8 @@ func TestATupleOfASessionWithNoNodeFollowsTheSession(t *testing.T) {
 	}
 }
 
+// TestAFactsChangeIsHeldToItsIssueAndItsRecordedProject: the change of the pull request also holds every project, since a
+// delivery proves nothing about the commits that it does not name.
 func TestAFactsChangeIsHeldToItsIssueAndItsRecordedProject(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -187,7 +189,7 @@ func TestAFactsChangeIsHeldToItsIssueAndItsRecordedProject(t *testing.T) {
 		`issue_filings FILER HOME-1 ["FILER", "HOME"] from [null, null, null]`,
 		`issue_filings FILER HOME-1 ["FILER", "HOME"] from [null, null, null]`,
 		`issue_filings HOME HOME-1 ["HOME"] from [null, null, null]`,
-		`pull_request acme/widgets 7 ["HOME"] from [null, null, null]`,
+		`pull_request acme/widgets 7 ["*", "HOME"] from [null, null, null]`,
 	}; !slices.Equal(held, want) {
 		t.Errorf("the logged changes hold\n%q\nwant\n%q", held, want)
 	}
