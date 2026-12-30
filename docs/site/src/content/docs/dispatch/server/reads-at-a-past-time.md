@@ -45,6 +45,7 @@ A client must require `Dispatch-As-Of` when it asks for a cut, because a build w
 
 The meaning statement must leave time for the keyword fallback: giving meaning the whole search bound produced `503 SEARCH_TIMEOUT` on production, while the keyword statement alone took 2.9 s.
 The present-time fallback's one-second allowance cannot cover that measured keyword read.
+The reads that complete a page at a cut have at least `searchAfterPageBound` of their own, so that a fallback page found at the end of the bound is still answered.
 The keyword fill sets `idle_in_transaction_session_timeout` so PostgreSQL frees the cursor-row lock if a batch stalls inside its transaction.
 
 Dispatch disables PostgreSQL JIT compilation: compiling a meaning search at a cut took 7.5 s of an 8.3 s read.
@@ -77,7 +78,7 @@ The pick can hold a row too many, which the statement's own test of the row at t
 With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
 `GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
-The text of a document picks the asks whose block stands in it now, and every ask of its issue, since an ask block can move to another document of its issue (`asof.BlockAskCandidates`).
+The text of a document picks the asks whose block stands in it now, and every ask of its issue, since an ask block can move to another document of its issue (`asof.AsksOfDocuments`).
 A block with no ask of its own can be a copy, and the read that looks for its source picks the asks of the issue's documents, or of the project's documents where the text is on no issue.
 The state of a delivery attempt is `sent` once a reply answered it at the cut, and else comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
 So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
@@ -98,5 +99,4 @@ A common word took 2.9 s and 2.6 s, and no past-time first run in that cached-co
 Outside the page cache, first runs took up to 15.1 s; the present commonest-word search took 16.6 s there, against 4.8 s in the page cache.
 A query of excluded words alone, matching nearly every post at the newest event, took 19 s warm.
 Those keyword measurements exclude document text, which the event-log copy does not hold.
-Synthetic random-vector timings are not a measure of production's meaning search, because random vectors give HNSW a different graph.
 

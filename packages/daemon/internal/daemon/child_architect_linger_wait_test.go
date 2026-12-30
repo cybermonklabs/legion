@@ -21,6 +21,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
+// This test fails on main and is kept failing on purpose.
+// It fails at "the lingering tree's child got an architect claim". Its helpers parkTheRoot and
+// reopenTheRoot send root status moves with no actor and no StatusChanged mark, so the rig does not
+// deliver them through the task issue queue, and the daemon applies neither: the root stays
+// in_progress at its first revision, is never parked, and the child's architect starts at once.
+// Making them a person's moves is no repair: a person's backlog of the root is a stop that reaches
+// the child, and the child then stays held after the root's reopen until its own todo, as
+// TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTodo checks. The test
+// needs a park that lets the tree linger with no stop of the child. It also expects the child at
+// planning after the reopen, but since dispatch://INFRA-3570 admission leaves a first-phase child in
+// the admitted phase. dispatch://INFRA-10356 and INFRA-9179 hold the details.
+// In one run with both helpers made a person's moves (scratch ref 493aaf00), the child read done
+// after the root's reopen.
 func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a reopen inside the linger", func(t *testing.T) {
@@ -37,7 +50,8 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 		rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
-		rig.apply("root-parked", rootMoved(rig, doorRoot, "root", "U", "backlog", 3))
+		rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
+			Title: "root", Rank: "U"})
 		root := readIssue(t, rig.pool, doorRoot)
 		if root == nil || !root.Lingers() {
 			t.Fatalf("the parked root = %+v, want its tree lingering", root)
@@ -80,7 +94,8 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		holdSlot(t, rig.pool, others...)
 
 		called := len(rig.rt.Calls())
-		rig.apply("root-todo", rootMoved(rig, doorRoot, "root", "U", "todo", 4))
+		rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
+			Title: "root", Rank: "U"})
 		if root := readIssue(t, rig.pool, doorRoot); root.Lingers() || root.Status != "todo" || root.Phase != phase.Admitted {
 			t.Fatalf("the root after its todo under a full cap = %s at %s lingering until %v, want it re-admitted and waiting in the line at admitted in todo",
 				root.Status, root.Phase, root.LingerUntil)
@@ -97,7 +112,8 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 			t.Fatalf("the child's architect was launched %+v while its root waits for a slot, want no launch", launches)
 		}
 
-		rig.apply("other-parked", rootMoved(rig, others[0], others[0], "W", "backlog", 2))
+		rig.apply("other-parked", intake.DispatchIssue{Key: others[0], ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", HandedOver: true,
+			Title: others[0], Rank: "W"})
 		if root := readIssue(t, rig.pool, doorRoot); root.Status != "in_progress" {
 			t.Fatalf("the root after a slot came free stands %s at %s, want it promoted in_progress", root.Status, root.Phase)
 		}
@@ -161,19 +177,10 @@ func parkTheRootBeforeTheChildsRowsRun(rig *childArchitectRig) {
 	parkTheRoot(rig)
 }
 
-// rootMoved is the event of a root's move to status as the issue worker applies it: with the move
-// the event shows and, as the root has begun work, the read of its event log since its record,
-// which found no verified close.
-func rootMoved(rig *childArchitectRig, key, title, rank, status string, seq int64) intake.DispatchIssue {
-	rig.t.Helper()
-	return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status, StatusChanged: true,
-		HandedOver: true, Title: title, Rank: rank,
-		TaskRootHistory: &intake.TaskRootHistoryRead{After: readIssue(rig.t, rig.pool, key).LastDispatchSeq, Through: seq}}
-}
-
 func parkTheRoot(rig *childArchitectRig) {
 	rig.t.Helper()
-	rig.apply("root-parked", rootMoved(rig, doorRoot, "root", "U", "backlog", 3))
+	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
+		Title: "root", Rank: "U"})
 	rig.drain()
 	if _, found := rig.sup.Machine(mustClaimToken(rig.t, doorChild, claim.RoleArchitect)); found {
 		rig.t.Fatal("the lingering tree's child got an architect claim, want its start waiting with no claim created")
@@ -185,9 +192,10 @@ func parkTheRoot(rig *childArchitectRig) {
 
 func reopenTheRoot(rig *childArchitectRig) {
 	rig.t.Helper()
-	rig.apply("root-todo", rootMoved(rig, doorRoot, "root", "U", "todo", 4))
-	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Tree != doorRoot {
-		rig.t.Fatalf("the child after the root's reopen = %s in the tree of %s, want admitted in the tree of %s", got.Phase, got.Tree, doorRoot)
+	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
+		Title: "root", Rank: "U"})
+	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Planning || got.Tree != doorRoot {
+		rig.t.Fatalf("the child after the root's reopen = %s in the tree of %s, want planning in the tree of %s", got.Phase, got.Tree, doorRoot)
 	}
 }
 

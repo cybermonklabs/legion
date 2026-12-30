@@ -28,7 +28,7 @@ func opening(generation uint64, owner string) KeeperFence {
 
 func acquire(t *testing.T, conn *Conn, fence KeeperFence, files KeeperFiles) KeeperState {
 	t.Helper()
-	opening, err := AcquireKeeper(context.Background(), conn, fence, files, nil)
+	opening, err := AcquireKeeper(context.Background(), conn, fence, files, nil, nil)
 	if err != nil {
 		t.Fatalf("acquire generation %d: %v", fence.Generation, err)
 	}
@@ -60,7 +60,7 @@ func TestKeeperAcquisitionFencesEveryOldWritableRowBeforeRestore(t *testing.T) {
 		wantMoved(t, "an old binary's first write of "+path, Replace(ctx, conn, path, Absent, []byte(`{"count":2}`), time.Now()))
 	}
 	for _, other := range []KeeperFence{opening(1, "lower"), opening(2, "another opener")} {
-		if _, err := AcquireKeeper(ctx, conn, other, keeperFiles, nil); !errors.Is(err, ErrStaleKeeper) {
+		if _, err := AcquireKeeper(ctx, conn, other, keeperFiles, nil, nil); !errors.Is(err, ErrStaleKeeper) {
 			t.Errorf("acquire by generation %d of %s = %v, want ErrStaleKeeper", other.Generation, other.Owner, err)
 		}
 	}
@@ -73,13 +73,142 @@ func TestKeeperAcquisitionFencesEveryOldWritableRowBeforeRestore(t *testing.T) {
 	if _, _, err := ReadKeeper(ctx, conn, owner, claudeTranscript); !errors.Is(err, ErrStaleKeeper) {
 		t.Errorf("the old keeper's read = %v, want ErrStaleKeeper", err)
 	}
-	if _, err := WriteKeeper(ctx, conn, owner, claudeTranscript, 9, []byte(first), time.Now(), false); !errors.Is(err, ErrStaleKeeper) {
+	if _, err := WriteKeeper(ctx, conn, owner, claudeTranscript, 9, Absent, []byte(first), time.Now(), false); !errors.Is(err, ErrStaleKeeper) {
 		t.Errorf("the old keeper's write = %v, want ErrStaleKeeper", err)
 	}
 	moved := keeperFiles
 	moved.Transcript = "/elsewhere/projects/p/session.jsonl"
-	if _, err := AcquireKeeper(ctx, conn, opening(4, "opening-c"), moved, nil); !errors.Is(err, ErrKeeperFiles) {
+	if _, err := AcquireKeeper(ctx, conn, opening(4, "opening-c"), moved, nil, nil); !errors.Is(err, ErrKeeperFiles) {
 		t.Errorf("acquire naming another transcript = %v, want ErrKeeperFiles", err)
+	}
+}
+
+func TestKeeperOwnsSourcesAndKeepsItsIncompleteWitness(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, _ := connectWithTables(t)
+	files := keeperFiles
+	files.Sources = "/claude/projects/p/session.envoy-sources.ndjson"
+	const source = "{\"session\":\"source\",\"complete\":true,\"sources\":[]}\n"
+	if err := Replace(ctx, conn, files.Sources, Absent, []byte(source), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	old := opening(1, "first")
+	acquire(t, conn, old, files)
+	row, _, err := ReadKeeper(ctx, conn, old, files.Sources)
+	if err != nil || strings.Trim(string(row), "\n") != strings.TrimSuffix(source, "\n") {
+		t.Fatalf("the owned source list = %q, %v; want its original JSON entry", row, err)
+	}
+	before := int64(len(row))
+	wantMoved(t, "an unfenced source append", Append(ctx, conn, files.Sources, int64(len(source)), []byte(source), time.Now()))
+	mark := "{\"session\":\"session\",\"complete\":false,\"sources\":[]}\n"
+	saved, err := WriteKeeper(ctx, conn, old, files.Sources, before, Absent, []byte(mark), time.Now(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteKeeper(ctx, conn, old, files.Sources, saved, Absent, []byte(source), time.Now(), false); err == nil {
+		t.Fatal("a complete source rewrite erased the durable incomplete witness")
+	}
+	acquire(t, conn, opening(2, "second"), files)
+	if _, err := WriteKeeper(ctx, conn, old, files.Sources, saved, Absent, []byte(source), time.Now(), true); !errors.Is(err, ErrStaleKeeper) {
+		t.Fatalf("the displaced source writer = %v, want ErrStaleKeeper", err)
+	}
+	row, _, err = Read(ctx, conn, files.Sources)
+	if err != nil || !bytes.Contains(row, []byte(mark)) {
+		t.Fatalf("the incomplete witness after takeover = %q, %v", row, err)
+	}
+}
+
+func TestKeeperSourcesUpgradeAndRollbackNeverRestoreCompleteness(t *testing.T) {
+	t.Parallel()
+	for _, rollback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rollback %t", rollback), func(t *testing.T) {
+			ctx := context.Background()
+			conn, _ := connectWithTables(t)
+			files := keeperFiles
+			files.Sources = "/claude/projects/p/session.envoy-sources.ndjson"
+			const source = "{\"session\":\"source\",\"complete\":true,\"sources\":[]}\n"
+			if err := Replace(ctx, conn, files.Sources, Absent, []byte(source), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			initial := keeperFiles
+			if rollback {
+				initial = files
+			}
+			first := opening(1, "first")
+			saved := acquire(t, conn, first, initial).TranscriptBytes
+			sources := int64(Absent)
+			if initial.Sources != "" {
+				row, _, err := ReadKeeper(ctx, conn, first, files.Sources)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sources = int64(len(row))
+			}
+			saved, err := WriteKeeper(ctx, conn, first, files.Transcript, saved, sources, []byte("{\"n\":1}\n"), time.Now(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rollback {
+				if err := Append(ctx, conn, files.Transcript, saved, []byte("{\"old\":2}\n"), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for generation := uint64(2); generation <= 3; generation++ {
+				acquire(t, conn, opening(generation, fmt.Sprint(generation)), files)
+				row, _, err := Read(ctx, conn, files.Sources)
+				if err != nil || !bytes.Contains(row, []byte(`"complete":false`)) {
+					t.Fatalf("generation %d forgot that the stored list did not cover the transcript: %q, %v", generation, row, err)
+				}
+			}
+		})
+	}
+}
+
+func TestKeeperBindsSourcesBeforeTheTranscriptInOneTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, _ := connectWithTables(t)
+	files := keeperFiles
+	files.Transcript = ""
+	fence := opening(1, "first")
+	acquire(t, conn, fence, files)
+	source := KeeperSourcesPath(claudeTranscript)
+	if err := BindKeeperTranscript(ctx, conn, fence, claudeTranscript); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{source, claudeTranscript} {
+		row, ok, err := ReadKeeper(ctx, conn, fence, path)
+		if err != nil || !ok || string(row) != "\n" {
+			t.Fatalf("bound file %s = %q, %t, %v; want its reserved row", path, row, ok, err)
+		}
+		wantMoved(t, "an unfenced first write of "+path, Replace(ctx, conn, path, Absent, []byte("{}\n"), time.Now()))
+	}
+}
+
+func TestKeeperTakeoverKeepsKnownSourcesBeforeACutOrInvalidEntry(t *testing.T) {
+	t.Parallel()
+	const known = "{\"session\":\"first\",\"complete\":true,\"sources\":[\"known-source\"]}\n"
+	for _, ending := range []string{"{\"session\":", "not-json\n"} {
+		t.Run(fmt.Sprintf("%q", ending), func(t *testing.T) {
+			ctx := context.Background()
+			conn, _ := connectWithTables(t)
+			files := keeperFiles
+			files.Sources = "/claude/projects/p/session.envoy-sources.ndjson"
+			if err := Replace(ctx, conn, files.Sources, Absent, []byte(known), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := Append(ctx, conn, files.Sources, int64(len(known)), []byte(ending), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			for generation := uint64(1); generation <= 2; generation++ {
+				acquire(t, conn, opening(generation, fmt.Sprint(generation)), files)
+				row, _, err := Read(ctx, conn, files.Sources)
+				if err != nil || !bytes.HasPrefix(row, []byte(known)) || !bytes.Contains(row, []byte(`"complete":false`)) {
+					t.Fatalf("generation %d lost known sources before the broken entry: %q, %v", generation, row, err)
+				}
+			}
+		})
 	}
 }
 
@@ -91,7 +220,7 @@ func TestKeeperEveryWriteLeavesTheRowLonger(t *testing.T) {
 	acquire(t, conn, fence, keeperFiles)
 	saved := int64(len("{}"))
 	for _, body := range []string{`{"count":2}`, `{"count":3}`, `{}`} {
-		length, err := WriteKeeper(ctx, conn, fence, claudeRecord, saved, []byte(body), time.Now(), false)
+		length, err := WriteKeeper(ctx, conn, fence, claudeRecord, saved, Absent, []byte(body), time.Now(), false)
 		if err != nil || length <= saved {
 			t.Fatalf("the write of %s over %d bytes = %d, %v; want a longer row", body, saved, length, err)
 		}
@@ -113,7 +242,7 @@ func TestKeeperChecksItsOwnerInTheTransactionOfTheWrite(t *testing.T) {
 	saved := acquire(t, conn, fence, keeperFiles).TranscriptBytes
 	for _, appended := range []bool{true, false} {
 		trace.take()
-		length, err := WriteKeeper(context.Background(), conn, fence, claudeTranscript, saved, []byte("{\"n\":1}\n"), time.Now(), appended)
+		length, err := WriteKeeper(context.Background(), conn, fence, claudeTranscript, saved, Absent, []byte("{\"n\":1}\n"), time.Now(), appended)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +274,7 @@ func TestKeeperTakesASessionWhoseKeeperVanishedInsideASave(t *testing.T) {
 	trace.mu.Unlock()
 	ended := make(chan error, 1)
 	go func() {
-		_, err := WriteKeeper(context.Background(), vanishing, fence, claudeTranscript, saved, []byte("{\"n\":1}\n"), time.Now(), true)
+		_, err := WriteKeeper(context.Background(), vanishing, fence, claudeTranscript, saved, Absent, []byte("{\"n\":1}\n"), time.Now(), true)
 		ended <- err
 	}()
 	<-inside
@@ -157,7 +286,7 @@ func TestKeeperTakesASessionWhoseKeeperVanishedInsideASave(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = next.Close(context.Background()) })
-	if _, err := AcquireKeeper(ctx, next, opening(2, "next"), keeperFiles, nil); err != nil {
+	if _, err := AcquireKeeper(ctx, next, opening(2, "next"), keeperFiles, nil, nil); err != nil {
 		t.Errorf("the next start waited for a keeper that vanished with the row locked: %v", err)
 	}
 	close(back)
@@ -171,7 +300,7 @@ func TestKeeperKeepsAnUnfencedWriteUntilItsCheckpointIsAcknowledged(t *testing.T
 	ctx := context.Background()
 	conn, _ := connectWithTables(t)
 	acquire(t, conn, opening(1, "new"), keeperFiles)
-	saved, err := WriteKeeper(ctx, conn, opening(1, "new"), claudeTranscript, 1, []byte("{\"n\":1}\n"), time.Now(), false)
+	saved, err := WriteKeeper(ctx, conn, opening(1, "new"), claudeTranscript, 1, Absent, []byte("{\"n\":1}\n"), time.Now(), false)
 	if err != nil || saved != 8 {
 		t.Fatalf("the first transcript write = %d, %v; want 8 bytes", saved, err)
 	}
@@ -273,7 +402,7 @@ func TestKeeperClaimOutlastsTheIdleLimitOnASlowConnection(t *testing.T) {
 			return nil, time.Time{}
 		}
 		return added, time.Now()
-	})
+	}, nil)
 	took := time.Since(began)
 	if err != nil {
 		t.Fatalf("the claim of %d bytes ended after %s: %v", len(added), took, err)
@@ -313,7 +442,7 @@ func TestKeeperClaimThatIsCutInTheMiddle(t *testing.T) {
 			}
 			calls++
 			return added, time.Now()
-		})
+		}, nil)
 		content, _, readErr := Read(ctx, plain, claudeTranscript)
 		if readErr != nil {
 			t.Fatal(readErr)
@@ -343,7 +472,7 @@ func TestKeeperClaimSendsItsLinesInParts(t *testing.T) {
 			return nil, time.Time{}
 		}
 		return added, time.Now()
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,13 +526,13 @@ func TestKeeperReadsAByteRangeAcrossPartsAndRefusesAGap(t *testing.T) {
 	fence := opening(1, "opening")
 	saved := acquire(t, conn, fence, keeperFiles).TranscriptBytes
 	line := strings.Repeat("a", partBytes) + "—界\n"
-	if _, err := WriteKeeper(ctx, conn, fence, claudeTranscript, saved, []byte(line), time.Now(), true); err != nil {
+	if _, err := WriteKeeper(ctx, conn, fence, claudeTranscript, saved, Absent, []byte(line), time.Now(), true); err != nil {
 		t.Fatal(err)
 	}
 	whole := "{\"é\":1}\n\n" + line
 	for _, r := range []KeeperRange{{Start: 0, End: 9}, {Start: 3, End: 12}, {Start: 10 + partBytes, End: int64(len(whole))}} {
 		r.Path = claudeTranscript
-		got, err := ReadKeeperRanges(ctx, conn, fence, []KeeperRange{r})
+		got, err := ReadKeeperRanges(ctx, conn, fence, Absent, []KeeperRange{r})
 		if err != nil || len(got) != 1 || string(got[0]) != whole[r.Start:r.End] {
 			t.Errorf("bytes %d to %d = %.40q, %v; want %.40q", r.Start, r.End, got, err, whole[r.Start:r.End])
 		}
@@ -416,18 +545,18 @@ func TestKeeperReadsAByteRangeAcrossPartsAndRefusesAGap(t *testing.T) {
 		"a range from below 0":   {Path: claudeTranscript, Start: -1, End: 1},
 		"a range that runs back": {Path: claudeTranscript, Start: 5, End: 2},
 	} {
-		if got, err := ReadKeeperRanges(ctx, conn, fence, []KeeperRange{r}); err == nil {
+		if got, err := ReadKeeperRanges(ctx, conn, fence, Absent, []KeeperRange{r}); err == nil {
 			t.Errorf("%s = %q, want it refused", name, got)
 		}
 	}
 	past := []KeeperRange{{Path: claudeTranscript, Start: 0, End: 9}, {Path: keeperRecords, Start: 0, End: 9}}
-	if got, err := ReadKeeperRanges(ctx, conn, fence, past); err == nil {
+	if got, err := ReadKeeperRanges(ctx, conn, fence, Absent, past); err == nil {
 		t.Errorf("a range past the shorter of two rows = %q, want it refused", got)
 	}
 	if _, err := fixture.Exec(ctx, "DELETE FROM omp_session_files_parts WHERE path = $1 AND start_offset = 9", claudeTranscript); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ReadKeeperRanges(ctx, conn, fence, []KeeperRange{{Path: claudeTranscript, Start: 0, End: 12}}); err == nil {
+	if got, err := ReadKeeperRanges(ctx, conn, fence, Absent, []KeeperRange{{Path: claudeTranscript, Start: 0, End: 12}}); err == nil {
 		t.Errorf("a range over a missing part = %q, want it refused", got)
 	}
 }
@@ -445,7 +574,7 @@ func TestKeeperReadsManyRangesInAsManyQueriesAsOneAndChecksEachByItself(t *testi
 	var ranges []KeeperRange
 	for i := range 128 {
 		line := fmt.Sprintf("{\"é\":%d}\n", i)
-		length, err := WriteKeeper(ctx, conn, fence, claudeTranscript, saved, []byte(line), time.Now(), true)
+		length, err := WriteKeeper(ctx, conn, fence, claudeTranscript, saved, Absent, []byte(line), time.Now(), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -455,7 +584,7 @@ func TestKeeperReadsManyRangesInAsManyQueriesAsOneAndChecksEachByItself(t *testi
 	slices.Reverse(ranges)
 	for _, rows := range []int{1, 32, 128} {
 		trace.take()
-		got, err := ReadKeeperRanges(ctx, conn, fence, ranges[:rows])
+		got, err := ReadKeeperRanges(ctx, conn, fence, Absent, ranges[:rows])
 		if err != nil {
 			t.Fatalf("read %d ranges: %v", rows, err)
 		}
@@ -472,7 +601,7 @@ func TestKeeperReadsManyRangesInAsManyQueriesAsOneAndChecksEachByItself(t *testi
 	}
 
 	across := []KeeperRange{{Path: claudeTranscript, Start: 1, End: saved}, ranges[64], {Path: claudeTranscript, Start: ranges[64].Start + 2, End: saved - 2}}
-	got, err := ReadKeeperRanges(ctx, conn, fence, across)
+	got, err := ReadKeeperRanges(ctx, conn, fence, Absent, across)
 	if err != nil {
 		t.Fatalf("read ranges that cover each other: %v", err)
 	}
@@ -490,10 +619,10 @@ func TestKeeperReadsManyRangesInAsManyQueriesAsOneAndChecksEachByItself(t *testi
 		if _, err := fixture.Exec(ctx, damage.sql, claudeTranscript, ranges[64].Start); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := ReadKeeperRanges(ctx, conn, fence, ranges[:128]); err == nil {
+		if got, err := ReadKeeperRanges(ctx, conn, fence, Absent, ranges[:128]); err == nil {
 			t.Errorf("128 ranges over %s = %q, want them refused", damage.name, got)
 		}
-		if _, err := ReadKeeperRanges(ctx, conn, fence, beside); err != nil {
+		if _, err := ReadKeeperRanges(ctx, conn, fence, Absent, beside); err != nil {
 			t.Errorf("the ranges beside %s: %v, want them read", damage.name, err)
 		}
 	}
@@ -531,7 +660,7 @@ func TestKeeperWritesHoldTheReferencesOfTheBlobsThatTheyName(t *testing.T) {
 		{"a whole write", second, false},
 	} {
 		var err error
-		if saved, err = WriteKeeper(ctx, conn, owner, claudeTranscript, saved, []byte(imageLine(write.blob)), time.Now(), write.appended); err != nil {
+		if saved, err = WriteKeeper(ctx, conn, owner, claudeTranscript, saved, Absent, []byte(imageLine(write.blob)), time.Now(), write.appended); err != nil {
 			t.Fatal(err)
 		}
 		if refs := refsOf(t, fixture, claudeTranscript); !slices.Equal(refs, []string{write.blob}) {
@@ -572,5 +701,83 @@ func TestKeeperOldBinaryCannotSaveBetweenRestoreReads(t *testing.T) {
 		if err := Append(ctx, conn, claudeTranscript, int64(len(transcript)), []byte("{\"old\":2}\n"), time.Now()); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestKeeperTranscriptWritesAndReceiptsRequireTheConfirmedSourceLength(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, _ := connectWithTables(t)
+	files := keeperFiles
+	files.Sources = KeeperSourcesPath(files.Transcript)
+	fence := opening(1, "source-fence")
+	opened, err := AcquireKeeper(ctx, conn, fence, files, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript := opened.TranscriptBytes
+	sources := int64(len(opened.Rows[files.Sources].Content))
+	line := []byte("{\"session\":\"source\",\"complete\":true,\"sources\":[]}\n")
+	next, err := WriteKeeper(ctx, conn, fence, files.Sources, sources, sources, line, time.Now(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, appended := range []bool{true, false} {
+		if _, err := WriteKeeper(ctx, conn, fence, files.Transcript, transcript, sources, []byte("{\"n\":1}\n"), time.Now(), appended); err == nil {
+			t.Fatal("a transcript write took an unconfirmed source-row length")
+		}
+	}
+	if row, _, err := Read(ctx, conn, files.Transcript); err != nil || string(row) != "\n" {
+		t.Fatalf("a refused source fence changed the transcript: %q, %v", row, err)
+	}
+	transcript, err = WriteKeeper(ctx, conn, fence, files.Transcript, transcript, next, []byte("{\"n\":1}\n"), time.Now(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranges := []KeeperRange{{Path: files.Transcript, End: transcript}}
+	if _, err := ReadKeeperRanges(ctx, conn, fence, sources, ranges); err == nil {
+		t.Fatal("a receipt took an unconfirmed source-row length")
+	}
+	if _, err := ReadKeeperRanges(ctx, conn, fence, next, ranges); err != nil {
+		t.Fatalf("the confirmed source-row length refused its transcript: %v", err)
+	}
+	if err := Replace(ctx, conn, files.Sources, next, []byte("\n"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteKeeper(ctx, conn, fence, files.Transcript, transcript, next, []byte("{\"n\":2}\n"), time.Now(), true); err == nil {
+		t.Fatal("a restored shorter source row allowed a transcript write")
+	}
+}
+
+func TestKeeperSourceRepairDropsOnlyTheInvalidTailAndKeepsItsLossEntrySeparate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, _ := connectWithTables(t)
+	files := keeperFiles
+	files.Sources = KeeperSourcesPath(files.Transcript)
+	fence := opening(1, "source-repair")
+	opened, err := AcquireKeeper(ctx, conn, fence, files, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const known = "{\"session\":\"known\",\"complete\":true,\"sources\":[\"source\"]}\n"
+	saved, err := WriteKeeper(ctx, conn, fence, files.Sources, int64(len(opened.Rows[files.Sources].Content)), Absent, []byte(known), time.Now(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Append(ctx, conn, files.Sources, saved, []byte("{\"cut\":"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	saved += int64(len("{\"cut\":"))
+	repaired := append([]byte(known), KeeperIncompleteSources(fence.Session)...)
+	if _, err := WriteKeeper(ctx, conn, fence, files.Sources, saved, Absent, repaired, time.Now(), false); err != nil {
+		t.Fatal(err)
+	}
+	row, _, err := Read(ctx, conn, files.Sources)
+	if err != nil || !bytes.HasPrefix(row, repaired) {
+		t.Fatalf("the repaired list lost its known prefix or glued the loss entry to a cut line: %q, %v", row, err)
+	}
+	if _, valid := KeeperSourceLines(row); !valid {
+		t.Fatalf("the repaired list still holds an invalid source entry: %q", row)
 	}
 }

@@ -51,6 +51,7 @@ go_library(
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/githubrate",
+        "//packages/envoy/procchildren",
         "@com_github_google_uuid//:uuid",
     ],
 )
@@ -129,6 +130,7 @@ go_test(
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     tools = [
+        "claude",
         "omp",
         "tmux",
     ],  # keep
@@ -157,6 +159,7 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testfifo",

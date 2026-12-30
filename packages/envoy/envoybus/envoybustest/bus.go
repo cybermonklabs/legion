@@ -29,6 +29,8 @@ type (
 	KeyValue                = bus.KeyValue
 	CIConsumerState         = bus.CIConsumerState
 	NotificationStreamState = bus.NotificationStreamState
+	SequenceBinding         = bus.SequenceBinding
+	SequenceTarget          = bus.SequenceTarget
 )
 
 // The bus's durables, buckets, keys, prefixes and settings.
@@ -50,6 +52,8 @@ const (
 	ConnLockWait                  = bus.ConnLockWait
 	RequestTimeout                = bus.RequestTimeout
 )
+
+const SequenceUnknown = bus.SequenceUnknown
 
 // The bus's errors, each the same value as internal/bus's.
 var (
@@ -84,14 +88,6 @@ func ConnectCIPurgeOperator(urls []string, token string, inboxPrefix string) (*b
 
 func Dial(name string, urls []string, environment func(string) (string, bool), options ...bus.DialOption) (*nats.Conn, error) {
 	return bus.Dial(name, urls, environment, options...)
-}
-
-func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
-	return bus.HoldFirstConnectForTest(gate)
-}
-
-func AfterSeverResetForTest(reset func()) (restore func()) {
-	return bus.AfterSeverResetForTest(reset)
 }
 
 func WithName(name string) ConnectOption {

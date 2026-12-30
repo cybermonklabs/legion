@@ -69,9 +69,10 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller is who presents a token, as the broker's answer names them. StoredPath, PathProblem and
-// PathInstall are the answer's members of the same names (oauthwire.Introspection), "" from a
-// verifier that does not ask for them and from a broker built before them.
+// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace,
+// PathProblem, PathInstall and ListDiffers are the answer's members of the same names
+// (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
+// built before them.
 type Caller struct {
 	Session       string
 	Person        string
@@ -92,18 +93,20 @@ type Caller struct {
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
 	// answers ErrStandingLapsed (Exhausted).
-	NotHeldUntil  time.Time
-	ApproveOnly   bool
-	Delegated     bool
-	ActingSession string
-	DeploysOnly   bool
-	Approve       bool
-	Cut           time.Time
-	LegionStatus  bool
-	IssueCreate   bool
-	StoredPath    string
-	PathProblem   string
-	PathInstall   string
+	NotHeldUntil    time.Time
+	ApproveOnly     bool
+	Delegated       bool
+	ActingSession   string
+	DeploysOnly     bool
+	Approve         bool
+	Cut             time.Time
+	LegionStatus    bool
+	IssueCreate     bool
+	StoredPath      string
+	StoredPathPlace *int64
+	PathProblem     string
+	PathInstall     string
+	ListDiffers     string
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for

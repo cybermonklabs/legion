@@ -37,6 +37,7 @@ import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
+import { loadPanelParts } from "./components/panel-parts-store";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -339,17 +340,21 @@ function SignInPage(): ReactNode {
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
         Sign in to review your team&apos;s open decisions.
       </p>
-      <a
-        className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-        href={addressPath("/auth/start", query)}
-        onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          writesOf(queryClient).leavingToSignIn();
-        }}
-      >
-        Sign in with Google
-      </a>
-      <KeptWrites />
+      <KeptWrites>
+        {(describedBy) => (
+          <a
+            aria-describedby={describedBy}
+            className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
+            href={addressPath("/auth/start", query)}
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              writesOf(queryClient).leavingToSignIn();
+            }}
+          >
+            Sign in with Google
+          </a>
+        )}
+      </KeptWrites>
     </ShellMessagePage>
   );
 }
@@ -721,6 +726,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (!routeAt(pathname)?.markdown) return;
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
+  useEffect(() => {
+    setTimeout(() => void loadPanelParts().catch(() => undefined), 0);
+  }, []);
   const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);
   useEffect(() => {
@@ -769,8 +777,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const [createOpen, setCreateOpen] = useState(false);
   const unknownRoute = unknownToShell(
     location.pathname,
-    issuePageChoice === "outline",
-    location.search
+    location.search,
+    issuePageChoice === "outline"
   );
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [

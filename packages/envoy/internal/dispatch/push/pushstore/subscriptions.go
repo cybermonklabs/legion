@@ -95,7 +95,7 @@ func Put(ctx context.Context, q store.Queryer, s Subscription, canonicalOrigin s
 		}
 		return nil
 	})
-	return subscriptionDBError("store the push subscription", err)
+	return subscriptionDBError(ctx, "store the push subscription", err)
 }
 
 func seedWaits(ctx context.Context, tx pgx.Tx, login string, waitingIDs ReadWaitingIDs) error {
@@ -122,7 +122,7 @@ func seedWaits(ctx context.Context, tx pgx.Tx, login string, waitingIDs ReadWait
 func Delete(ctx context.Context, q store.Queryer, login, endpoint string) (bool, error) {
 	var removed bool
 	err := q.QueryRow(ctx, `delete from push_subscriptions where login = $1 and endpoint = $2 returning true`, login, endpoint).Scan(&removed)
-	return scanDeleted(removed, err)
+	return scanDeleted(ctx, removed, err)
 }
 
 // DeleteByID compares the digest only with the caller's subscriptions, whose number is bounded.
@@ -134,15 +134,15 @@ func DeleteByID(ctx context.Context, q store.Queryer, login string, digest []byt
 		where login = $1 and sha256(convert_to(endpoint, 'UTF8')) = $2
 		returning true
 	`, login, digest).Scan(&removed)
-	return scanDeleted(removed, err)
+	return scanDeleted(ctx, removed, err)
 }
 
-func scanDeleted(removed bool, err error) (bool, error) {
+func scanDeleted(ctx context.Context, removed bool, err error) (bool, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
-		return false, subscriptionDBError("remove the caller's push subscription", err)
+		return false, subscriptionDBError(ctx, "remove the caller's push subscription", err)
 	}
 	return removed, nil
 }
@@ -150,29 +150,34 @@ func scanDeleted(removed bool, err error) (bool, error) {
 func Logins(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct login from push_subscriptions order by login`)
 	if err != nil {
-		return nil, subscriptionDBError("read push subscribers", err)
+		return nil, subscriptionDBError(ctx, "read push subscribers", err)
 	}
 	logins, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, subscriptionDBError("read push subscribers", err)
+		return nil, subscriptionDBError(ctx, "read push subscribers", err)
 	}
 	return logins, nil
 }
 
-func DeleteForLogin(ctx context.Context, q store.Queryer, login string) error {
-	rows, err := q.Query(ctx, `delete from push_subscriptions where login = $1`, login)
+// DeleteOfEndedSessions deletes the login's subscriptions that a session of an earlier generation
+// stored, and keeps those of a sign-in made since the sessions ended.
+func DeleteOfEndedSessions(ctx context.Context, q store.Queryer, login string) error {
+	rows, err := q.Query(ctx, `
+		delete from push_subscriptions s using user_sessions u
+		where s.login = $1 and u.login = s.login and s.session_generation < u.generation
+	`, login)
 	if err == nil {
 		rows.Close()
 		err = rows.Err()
 	}
-	return subscriptionDBError("remove push subscriptions", err)
+	return subscriptionDBError(ctx, "remove push subscriptions", err)
 }
 
-func subscriptionDBError(operation string, err error) error {
+func subscriptionDBError(ctx context.Context, operation string, err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, context.Canceled):
+	case store.ClientLeft(ctx, err):
 		return fmt.Errorf("%s: %w", operation, context.Canceled)
 	case errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("%s: %w", operation, context.DeadlineExceeded)

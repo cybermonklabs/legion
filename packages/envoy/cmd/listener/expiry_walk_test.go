@@ -68,6 +68,7 @@ func (c *aheadClock) WithDeadlineCause(ctx context.Context, at time.Time, cause 
 
 type expiryRig struct {
 	*relayRig
+	elsewhere *sessionRelays
 	ahead     *aheadClock
 	sessionID string
 	resume    uint64
@@ -95,6 +96,14 @@ func expiryRelay(t *testing.T, options ...bus.ConnectOption) *relayRig {
 		append([]bus.ConnectOption{bus.WithKeepInterval(backgroundReadsHeld)}, options...)...)
 }
 
+// activeElsewhere is an active listener on another machine. It leads the walk while the rig's own listener stands by, and
+// it relays and reconciles none of the rig's sessions.
+func activeElsewhere(standby *sessionRelays) *sessionRelays {
+	elsewhere := &sessionRelays{machineID: "expiry-elsewhere", sessions: standby.sessions, logger: standby.logger}
+	elsewhere.setOwned(true)
+	return elsewhere
+}
+
 func expiryRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessionsOption) *expiryRig {
 	t.Helper()
 	rig := unwalkedExpiryRigOn(t, relay, options...)
@@ -104,7 +113,7 @@ func expiryRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessions
 
 func unwalkedExpiryRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessionsOption) *expiryRig {
 	t.Helper()
-	rig := &expiryRig{relayRig: relay, send: func(t *testing.T, body string) *httptest.ResponseRecorder {
+	rig := &expiryRig{relayRig: relay, elsewhere: activeElsewhere(relay.relays), send: func(t *testing.T, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		recorder := httptest.NewRecorder()
 		relay.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
@@ -142,18 +151,59 @@ func (r *expiryRig) setClock(now time.Time) {
 	}
 }
 
-func (r *expiryRig) walkAt(ctx context.Context, now time.Time) error {
-	r.setClock(now)
-	return r.relays.walkExpiry(ctx, now)
+// leader is the active listener whose walk moves the place now.
+func (r *expiryRig) leader() *sessionRelays {
+	leader := r.relays
+	if !leader.owned.Load() {
+		leader = r.elsewhere
+		leader.cfg, leader.clock = r.relays.cfg, r.relays.clock
+	}
+	r.deps.consumers.outcomes.follow(leader)
+	return leader
 }
 
+// led lets either listener lead the next walk with no wait for the end of the place's lease. It also gives both the
+// stream's last sequence, which a listener in production notes in a cycle of its own: a second cycle here would add its
+// reads to those that a test counts or holds.
+func (r *expiryRig) led(leader *sessionRelays) {
+	for _, relays := range []*sessionRelays{r.relays, r.elsewhere} {
+		relays.expiry.revision = leader.expiry.revision
+		relays.expiry.maxAge.Store(leader.expiry.maxAge.Load())
+		relays.expiry.marks.Store(leader.expiry.marks.Load())
+	}
+}
+
+func (r *expiryRig) walkAt(ctx context.Context, now time.Time) error {
+	r.setClock(now)
+	leader := r.leader()
+	defer r.led(leader)
+	return leader.walkExpiry(ctx, now)
+}
+
+func (r *expiryRig) movePlace(ctx context.Context, now time.Time) (session.ExpiryWalk, error) {
+	leader := r.leader()
+	defer r.led(leader)
+	return leader.moveExpiryPlace(ctx, leader.newExpiryCycle(now))
+}
+
+// pass is one cycle of the active listener's stream pass, and then of the rig's own where that one stands by.
 func (r *expiryRig) pass(t *testing.T, ahead time.Duration) {
+	t.Helper()
+	leader := r.leader()
+	r.observe(t, leader, ahead)
+	r.led(leader)
+	if leader != r.relays {
+		r.observe(t, r.relays, ahead)
+	}
+}
+
+func (r *expiryRig) observe(t *testing.T, relays *sessionRelays, ahead time.Duration) {
 	t.Helper()
 	fake := clocktest.New(time.Now().Add(ahead))
 	r.setClock(fake.Now())
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	done := startPresenceObserver(ctx, r.relays, streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client},
+	done := startPresenceObserver(ctx, relays, streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client},
 		fake, presenceInterval, logging.New("test"))
 	due := fake.Now().Add(presenceInterval)
 	fake.AwaitArmedAt(t, "the listener's stream pass", due)
@@ -214,6 +264,17 @@ func (r *expiryRig) attach(t *testing.T, answer func(relayedFrame) []string) *se
 	standIn := startSessionStandIn(t, r.url, r.sessionID, answer)
 	r.relays.setOwned(true)
 	return standIn
+}
+
+// runSessions makes the rig's listener active, with a client for each session that takes its mail and finishes none.
+func (r *expiryRig) runSessions(t *testing.T, sessionIDs ...string) []*sessionStandIn {
+	t.Helper()
+	standIns := make([]*sessionStandIn, len(sessionIDs))
+	for i, sessionID := range sessionIDs {
+		standIns[i] = startSessionStandIn(t, r.url, sessionID, answerReceived)
+	}
+	r.relays.setOwned(true)
+	return standIns
 }
 
 func (r *expiryRig) finish(t *testing.T, standIn *sessionStandIn) uint64 {
@@ -286,10 +347,15 @@ func (r *expiryRig) join(t *testing.T, sessionID string, topics ...string) {
 // the record is not its write. The caller has a frame of that relay, which comes after the judgement began.
 func (r *expiryRig) awaitStartJudged(t *testing.T) {
 	t.Helper()
-	testwait.Eventually(t, "the judgement beside the relay's start to end", func() bool {
+	r.awaitStartsJudged(t, 1)
+}
+
+func (r *expiryRig) awaitStartsJudged(t *testing.T, sessions int) {
+	t.Helper()
+	testwait.Eventually(t, "the judgement beside each relay's start to end", func() bool {
 		r.relays.runs.mu.Lock()
 		defer r.relays.runs.mu.Unlock()
-		return r.relays.runs.n == 1
+		return r.relays.runs.n == sessions
 	})
 }
 
@@ -393,7 +459,7 @@ func (r *expiryRig) readPlace(t *testing.T) session.ExpiryWalk {
 	return walk
 }
 
-func (r *expiryRig) readExpiry(t *testing.T, sessionID string) session.KnownExpiry {
+func (r *expiryRig) readExpiry(t testing.TB, sessionID string) session.KnownExpiry {
 	t.Helper()
 	record, found, err := r.deps.known.Read(testwait.Context(t), sessionID)
 	if err != nil || !found || record.Expiry == nil {
@@ -1157,6 +1223,8 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 	first := owner.store(t, owner.inbox())
 	requireWalk("the owner's walk", owner, 0)
 	requirePlace("after the owner's walk", first, 0)
+	follower.runSessions(t, expirySession, other)[0].receive(t, 1)
+	follower.awaitStartsJudged(t, 2)
 
 	second := owner.store(t, owner.inbox())
 	owner.ageOut(t, first)
@@ -1258,6 +1326,8 @@ func TestAWalkThatStopsEarlyStillReconcilesTheSessionsItRuns(t *testing.T) {
 			rig.join(t, other)
 			rig.join(t, expirySession)
 			lost := rig.store(t, rig.inbox())
+			rig.runSessions(t, expirySession, other)[0].receive(t, 1)
+			rig.awaitStartsJudged(t, 2)
 			rig.pass(t, walkedAge)
 			rig.ageOut(t, lost)
 			rig.store(t, contracts.LegacyAgentSubject(other))
@@ -1289,6 +1359,10 @@ func TestASessionThatCannotBeReconciledHoldsBackNoOther(t *testing.T) {
 		rig.join(t, sessionID)
 		lost[sessionID] = rig.store(t, rig.inbox())
 	}
+	for _, standIn := range rig.runSessions(t, sessions...) {
+		standIn.receive(t, 1)
+	}
+	rig.awaitStartsJudged(t, len(sessions))
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost[sessions[2]])
 	refused := ""
