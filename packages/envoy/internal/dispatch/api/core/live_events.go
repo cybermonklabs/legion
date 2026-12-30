@@ -3,8 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,11 +24,7 @@ func EncodeLiveEvent(event model.Event) ([]byte, error) {
 	}
 	event.Payload = payload
 	if event.Type == model.NodeChangedEventType {
-		page, err := nodeChangedOnPage(event.Payload)
-		if err != nil {
-			return nil, err
-		}
-		event.Payload = page
+		event.Payload = nodeChangedOnPage(event)
 	}
 	reader := texttrees.Built(context.Background(), true)
 	events := []model.Event{event}
@@ -42,16 +37,17 @@ func EncodeLiveEvent(event model.Event) ([]byte, error) {
 	return json.Marshal(event)
 }
 
-func nodeChangedOnPage(payload any) (model.NodeChangedPagePayload, error) {
-	changed, held := payload.(model.NodeChangedEventPayload)
-	if !held {
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return model.NodeChangedPagePayload{}, fmt.Errorf("encode a node.changed payload: %w", err)
-		}
-		if err := json.Unmarshal(encoded, &changed); err != nil {
-			return model.NodeChangedPagePayload{}, fmt.Errorf("decode a node.changed payload: %w", err)
-		}
+func nodeChangedOnPage(event model.Event) model.NodeChangedPagePayload {
+	var changed model.NodeChangedEventPayload
+	var err error
+	if stored, raw := event.Payload.(json.RawMessage); raw {
+		event.Payload, err = model.DecodeEventPayload(event.Type, stored)
 	}
-	return changed.Page(), nil
+	if err == nil {
+		changed, err = model.NodeChanged.Payload(event)
+	}
+	if err != nil {
+		slog.Warn("dispatch: a page's node.changed names no node", "event_id", event.ID, "event_type", event.Type, "error", err)
+	}
+	return changed.Page()
 }
