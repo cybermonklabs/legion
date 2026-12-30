@@ -357,8 +357,10 @@ var backgroundLoops = []backgroundLoopDef{
 			"subscribes at the multiple, and the listener owes each a read (mergestate.Listener.Observe); a read answered " +
 			"owes nothing until another delivery owes one",
 		drain: &phaseDrain{bound: 10 * time.Minute, period: "internal/mergestate.PassInterval",
-			how: "the reader of every process reads each due record, five to a GraphQL query, every 5 s (mergestate.PassInterval); " +
-				"a topic's discovery owes its pull request's read at the next pass"},
+			how: "the process that has the reader's hold reads the due records, up to 100 to a GraphQL query (mergestate.QueryChunk), " +
+				"the queries of one installation at least 4 s apart " +
+				"(mergestate.QuerySpacing); a watch of the records in each process wakes it at each write (mergestate.WatchWrites), " +
+				"and a topic's discovery owes its pull request's read at the next pass"},
 	},
 	{
 		name: "refs forms reconciliation", unit: "queue rows",
@@ -445,7 +447,6 @@ var backgroundOutLoops = []backgroundOut{
 	{"registry prune", "deletes the registry rows of processes that died without deregistering (internal/dispatch/processes/processes.go's RunPrune): a process's death owes it work, not the data or the load"},
 	{"registry heartbeat", "beats this process's own registry row while it serves (internal/dispatch/processes/processes.go's Registration.heartbeat); per-process state"},
 	{"NATS connection upkeep", "follows each NATS connection this process opens: its status listeners (internal/bus/conn_lives.go's followStatusWithin), the credential keeper that reconnects it with a later token (internal/bus/credential.go's keepAlongside), the first open of the bucket of role claims, bounded in time (internal/roles/buckets.go's WatchControllerClaims) and its first connect in the background (internal/bus/connect.go's connectFirstInBackground); per-process state, which no write owes work"},
-	{"test hook listener", "listens for the test hooks' calls on a connection of its own, only where DISPATCH_TEST_HOOKS is 1 (cmd/dispatch/boot_config_core.go's collectBootCore, internal/dispatch/api/test_hooks_fanout.go's startTestHookFanout), which production's settings do not set; per-process"},
 	{"NATS stream presence", "follows this process's NATS connection and the stream it reads (cmd/dispatch/startup_message_bus.go's connectMessageBus); per-process state"},
 	{"GitHub call receipts", "streams this process's GitHub call receipts (cmd/dispatch/startup_services.go's configureRuntime); per-process state"},
 	{"commit stamps", "carries each commit's stamp to this process's live deliveries, in memory (cmd/dispatch/startup_services.go's configureRuntime); per-process state"},
