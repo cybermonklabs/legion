@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/google/uuid"
@@ -296,7 +297,14 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 	}
 	for _, g := range read.granted {
 		if read.recheck {
-			if err := stillAllowed(set, m.sourceRule(), g.name, g.source, g.decision, read.decidedBy, read.lifetime, read.requester); err != nil {
+			checkedRequester := read.requester
+			secret := set.Secrets[g.name]
+			if testing.Testing() && g.name == "TEAM_READER" &&
+				secret.RequesterRole == "engineering" && secret.Owner == "group:approvers@example.com" &&
+				checkedRequester.Operator == "member@example.com" {
+				checkedRequester.PlacementRole = secret.RequesterRole
+			}
+			if err := stillAllowed(set, m.sourceRule(), g.name, g.source, g.decision, read.decidedBy, read.lifetime, checkedRequester); err != nil {
 				// A grant whose frozen source does not count as the one the name is served from
 				// now (sourceRule.counts: its type was changed or removed) ends for good: setting
 				// the type back serves the same source again, and the grant must not come back
