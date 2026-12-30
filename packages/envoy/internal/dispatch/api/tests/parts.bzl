@@ -210,6 +210,11 @@ _PARTS = {
             "git",
         ],
     ),
+    # Its tests share a template of issues, asks and messages, which takes most of the part's time.
+    "kept_items_test": _part(
+        ["kept_items"],
+        check = _SKIPS_CHECK,
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],

@@ -50,6 +50,7 @@ var (
 	keptBaseUsers = []string{
 		"TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven",
 		"TestAFilterThatKeepsFewItemsReadsThoseItemsAlone",
+		"TestAFiltersItemsPastTheRowLimitAnswerTheNearest",
 		"TestAReadOfAFiltersItemsThatTimesOutLeavesTheArmComplete",
 		"TestItemsAReaderMayNotReadMoveNoBoundOfTheirSearch",
 	}

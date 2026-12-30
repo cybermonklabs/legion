@@ -5,7 +5,7 @@ body: |-
   first and ranks exactly their vectors, where before it walked the project's graph and, when few
   items passed, read every vector of the project. The list stops at the number of vectors with
   which such a walk costs as much, and past it the search walks as before. The search record holds
-  one more `filtered_pass` step, for these lists.
+  one more `filtered_pass` step, for the list that ended worst or took the longest.
 time: 2026-12-30T03:40:13Z
 custom:
   Issue: INFRA-7302
