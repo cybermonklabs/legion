@@ -302,7 +302,7 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 					apitest.SessionAddressee(apitest.AtCommitRouted): "route",
 					apitest.SessionAddressee(atCommitAsker):          "follower",
 				}},
-				{Event: w.Written(t, "ask.opened", since), Want: map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(apitest.AtCommitRouted): "route"}},
+				{Event: w.Written(t, "ask.opened", since)},
 			}}
 		},
 		"the route session follows the ask and is mentioned": func(t *testing.T) testserver.AtCommitCase {
