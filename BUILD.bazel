@@ -889,7 +889,6 @@ _PACK_CONTENT_DATA = [
 
 _PACK_CONTENT_TOOLS = [
     "bun",
-    "bun_checkout",
     "git",
     "jq",
     "tar",

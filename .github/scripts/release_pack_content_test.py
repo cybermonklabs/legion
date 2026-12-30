@@ -1,7 +1,6 @@
 import atexit
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -118,23 +117,6 @@ for _ga, _fa in _GROUPS.items():
             assert _fa & _fb == set(), f"groups {_ga} and {_gb} overlap: {_fa & _fb}"
 
 
-def _stage_node_modules(source_nm, dest_nm, bun_cache=None):
-    """Re-create a node_modules directory with private symlinks."""
-    dest_nm.mkdir(parents=True, exist_ok=True)
-    for entry in source_nm.iterdir():
-        name = entry.name
-        dest = dest_nm / name
-        if name == ".bun" and bun_cache is not None:
-            dest.symlink_to(bun_cache)
-        elif entry.is_symlink():
-            dest.symlink_to(os.readlink(entry))
-        elif entry.is_dir():
-            dest.mkdir(exist_ok=True)
-            for child in entry.iterdir():
-                if child.is_symlink():
-                    (dest / child.name).symlink_to(os.readlink(child))
-
-
 def _stage_working_copy(tmpdir_path):
     """Create a private working copy of the checkout."""
     work = Path(tmpdir_path) / "work"
@@ -194,15 +176,6 @@ def _stage_working_copy(tmpdir_path):
                     dep_target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(dep_src, dep_target)
 
-    bun_cache = (CHECKOUT / "node_modules" / ".bun").resolve()
-    _stage_node_modules(
-        CHECKOUT / "node_modules", work / "node_modules", bun_cache)
-
-    for d in _STAGE_DIRS:
-        nested = CHECKOUT / d / "node_modules"
-        if nested.is_dir():
-            _stage_node_modules(nested, work / d / "node_modules")
-
     return work
 
 
@@ -234,10 +207,7 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
         check=True, capture_output=True)
 
     # Install from the lockfile so workspace symlinks point inside the
-    # isolated tree.  Symlinking the staged tree's node_modules back
-    # causes bun build to see workspace packages from two distinct
-    # realpaths and duplicate their code in every bundle, changing the
-    # hash (release-pack-decision.sh:112-116).
+    # isolated tree (release-pack-decision.sh:127-131).
     subprocess.run(
         ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
         check=True, capture_output=True, cwd=str(isolated), timeout=180)
@@ -477,6 +447,23 @@ class PackContentControlTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         _ensure_stage(stage_families=set())
+        work = _stage["work"]
+        tmpdir = _stage["tmpdir"].name
+        cls._installed = Path(tmpdir) / "control-installed"
+        if cls._installed.exists():
+            shutil.rmtree(cls._installed)
+        cls._installed.mkdir()
+        subprocess.run(
+            ["bash", "-o", "pipefail", "-c",
+             "tar -cf - --hard-dereference"
+             " --exclude=.git --exclude=node_modules"
+             ' -C "$1" . | tar -xf - -C "$2"',
+             "_", str(work), str(cls._installed)],
+            check=True, capture_output=True)
+        subprocess.run(
+            ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
+            check=True, capture_output=True,
+            cwd=str(cls._installed), timeout=180)
 
     def test_control_a_path_triggers_would_release_test_file(self):
         """Control (a): with path triggers (the old approach), the test-file
@@ -517,8 +504,8 @@ class PackContentControlTest(unittest.TestCase):
     def test_bun_negative_control_resolves_outside(self):
         """Negative control: planting an outside target in the copied
         tsconfig alias makes bun resolve to the checkout."""
-        work = _stage["work"]
-        pkg_dir = work / "packages" / "pi-envoy"
+        installed = self._installed
+        pkg_dir = installed / "packages" / "pi-envoy"
         tsconfig = pkg_dir / "tsconfig.json"
         saved = tsconfig.read_text()
         cfg = json.loads(saved)
@@ -529,7 +516,7 @@ class PackContentControlTest(unittest.TestCase):
         try:
             resolved = self._bun_resolve(pkg_dir)
             self.assertFalse(
-                resolved.is_relative_to(work),
+                resolved.is_relative_to(installed),
                 f"negative control: should resolve outside copy, got {resolved}")
             self.assertTrue(
                 resolved.is_relative_to(CHECKOUT),
@@ -538,13 +525,13 @@ class PackContentControlTest(unittest.TestCase):
             tsconfig.write_text(saved)
 
     def test_bun_positive_resolves_inside_copy(self):
-        """Bun resolves a workspace import to the private copy."""
-        work = _stage["work"]
-        pkg_dir = work / "packages" / "pi-envoy"
+        """Bun resolves a workspace import to the installed baseline."""
+        installed = self._installed
+        pkg_dir = installed / "packages" / "pi-envoy"
         resolved = self._bun_resolve(pkg_dir)
         self.assertTrue(
-            resolved.is_relative_to(work),
-            f"workspace resolved to {resolved}, expected inside {work}")
+            resolved.is_relative_to(installed),
+            f"workspace resolved to {resolved}, expected inside {installed}")
         self.assertFalse(
             resolved.is_relative_to(CHECKOUT),
             f"workspace resolved to checkout path {resolved}")
@@ -567,18 +554,17 @@ class PackContentControlTest(unittest.TestCase):
                              f"checkout {mutation['file']} has a mutation marker")
 
     def test_workspace_links_resolve_inside_copy(self):
-        """Node modules is private; workspace directories are real copies."""
-        work = _stage["work"]
-        nm = work / "node_modules"
+        """Installed baseline has private node_modules; workspace
+        directories are real copies in the working tree."""
+        installed = self._installed
+        nm = installed / "node_modules"
+        self.assertTrue(nm.is_dir(),
+                        "installed baseline should have node_modules")
         self.assertFalse(nm.is_symlink(),
-                         "root node_modules should be a real directory, not a symlink")
-        bun_cache = nm / ".bun"
-        self.assertTrue(bun_cache.is_symlink(),
-                        ".bun should be a symlink to the checkout's cache")
-        self.assertEqual(
-            str(bun_cache.resolve()),
-            str((CHECKOUT / "node_modules" / ".bun").resolve()),
-            ".bun should point to the checkout's dependency cache")
+                         "node_modules should be a real directory, not a symlink")
+        work = _stage["work"]
+        self.assertFalse((work / "node_modules").exists(),
+                         "working copy should not have node_modules")
         pkg = json.loads((work / "package.json").read_text())
         for ws in pkg.get("workspaces", []):
             ws_pkg = work / ws / "package.json"
