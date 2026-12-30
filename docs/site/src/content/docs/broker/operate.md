@@ -4255,10 +4255,10 @@ A `429` from `github.com`, the host git fetches and pushes over, names `class` `
 Any other call to `github.com` names the rate headers its answer carried, and a `403` there names
 `class` only where its answer names a rate limit: `primary` for `X-RateLimit-Remaining: 0`, else
 `secondary` for a `Retry-After`, else the limit a documented rate message of its body names, in
-GitHub's JSON or as a line of its text. A `403` from `github.com` for a permission, or one whose
-answer names no limit, names no `class`. Its line names `inspection_gap` `true` where the body the
-rule needed, read up to 64 KiB, was not read whole. A call to any other host names no `class`. An
-owner lookup's line (`owner_lookup`)
+GitHub's JSON or as a line of its text. A `403` there whose body is a documented permission
+message, or whose answer names no limit, names no `class`. Its line names `inspection_gap` `true`
+where the body the rule needed, read up to 64 KiB, was not read whole. A call to any other host
+names no `class`. An owner lookup's line (`owner_lookup`)
 names the caller of the call it was sent for, the route `/repositories/{id}`, the rate headers
 GitHub answered the lookup with, and its `class` and `inspection_gap`. Like every text field of
 the line, `route` is cut to its first 256 bytes.

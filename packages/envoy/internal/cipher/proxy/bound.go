@@ -943,8 +943,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// and the class of a rate-limit refusal, which neither a 403's status nor a 200's tells. A
 		// 429 of git's own transport names a class of its own, since it names no budget of the API's.
 		// Any other call to github.com names the rate headers its answer carried, and a class only
-		// for a 403 whose answer names a rate limit (githubrate.ReadGitAnswer): its 403 of a
-		// permission names none.
+		// for a 403 whose answer names a rate limit (githubrate.ReadGitAnswer): none for one whose
+		// body is a documented permission message.
 		switch {
 		case info.host == s.gitHubAPIHost:
 			result.rate.class, result.rate.gap = result.refusal.Class()

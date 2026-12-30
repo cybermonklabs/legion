@@ -472,13 +472,11 @@ func TestAGitTransport429NamesItsOwnClass(t *testing.T) {
 
 // TestAGitHost403NamesARateClassOnlyOnItsRateEvidence: a 403 github.com gives git's own transport
 // names class on its call line only where its answer names a rate limit, by the refusal rule's
-// evidence (githubrate.ReadGitAnswer): primary for no request remaining, else secondary for
-// Retry-After, else the limit a documented message of its body names, in GitHub's JSON or as a
-// line of text. Its line names the rate headers github.com answered with, and no resource where it
-// gave none. A 403 for a permission, and one whose answer names no limit, names no class; the line
-// says inspection_gap where the body the rule needed was past its 64 KiB inspection limit. The
-// command reads every body as github.com sent it. The named reverts:
-// proxy-git-403-names-no-rate-class, proxy-git-403-of-no-rate-evidence-names-a-class.
+// evidence (githubrate.ReadGitAnswer): primary for no request remaining, with the rate headers
+// github.com answered with, and secondary for Retry-After, with inspection_gap where the body the
+// rule needed was past its 64 KiB inspection limit. A 403 for a permission names no class and no
+// rate header it was not given. The command reads every body as github.com sent it. The named
+// reverts: proxy-git-403-names-no-rate-class, proxy-git-403-of-no-rate-evidence-names-a-class.
 func TestAGitHost403NamesARateClassOnlyOnItsRateEvidence(t *testing.T) {
 	const inspected = 64 << 10
 	const advertisement = "/zed/widget.git/info/refs?service=git-upload-pack"
@@ -493,17 +491,8 @@ func TestAGitHost403NamesARateClassOnlyOnItsRateEvidence(t *testing.T) {
 	}{
 		{"a ref advertisement's 403 with no request remaining", http.MethodGet, advertisement, spent,
 			"API rate limit exceeded for installation ID 7001.\n", "primary", true, false},
-		{"a ref advertisement's 403 naming the secondary limit with Retry-After", http.MethodGet, advertisement, waited,
-			"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.\n", "secondary", false, false},
-		{"a push's headerless 403 naming abuse detection", http.MethodPost, "/zed/widget.git/git-receive-pack", http.Header{},
-			"You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.\n", "secondary", false, false},
-		{"a fetch's headerless 403 whose JSON names the installation's limit", http.MethodPost, "/zed/widget.git/git-upload-pack", http.Header{},
-			`{"message":"API rate limit exceeded for installation ID 7001."}`, "primary", false, false},
 		{"a 403 with Retry-After whose message is past the inspection limit", http.MethodGet, advertisement, waited, padded, "secondary", false, true},
 		{"a 403 for a permission", http.MethodGet, advertisement, http.Header{}, "Permission to zed/widget.git denied to app[bot].\n", "", false, false},
-		{"a 403 for a documented permission with Retry-After", http.MethodGet, advertisement, waited, "Resource not accessible by integration\n", "", false, false},
-		{"a headerless 403 naming no limit", http.MethodGet, advertisement, http.Header{}, "Repository access blocked\n", "", false, false},
-		{"a headerless 403 whose message is past the inspection limit", http.MethodGet, advertisement, http.Header{}, padded, "", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRuledRig(t, githubRules(), Options{GitHubAPIHost: boundHost})

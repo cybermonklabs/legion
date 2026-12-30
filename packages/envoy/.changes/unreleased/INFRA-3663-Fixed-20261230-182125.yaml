@@ -1,14 +1,9 @@
 kind: Fixed
 body: |-
-  The airlock's call line `airlock proxy: a call to a bound host` names `class` for a 403 that
-  github.com, the host git fetches and pushes over, gives for a rate limit, so a git fetch or push
-  refused for a rate limit or abuse detection counts as a refusal. The class is `primary` for
-  `X-RateLimit-Remaining: 0`, else `secondary` for a `Retry-After`, else the limit a documented
-  rate message of the body names, in GitHub's JSON or as a line of its text. A 403 for a
-  permission, and one whose answer names no limit, names no class. A call to github.com answered
-  with any status but 429 also names the rate headers its answer carried, and `inspection_gap`
-  where its 403's body was not read whole. A 429 of github.com still names
-  `class="git_transport"` alone, every body reaches the command unchanged, and no request is added.
+  A call to github.com, the host git uses, names the rate headers on the airlock's call line, and a
+  403 there names `class` only where its rate headers or a documented rate message name a limit,
+  with `inspection_gap` where its body was not read whole. A 403 whose body is a documented
+  permission message, or that names no limit, names none; a 429 still names `git_transport` alone.
 time: 2026-12-30T18:21:25Z
 custom:
   Issue: INFRA-3663

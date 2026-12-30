@@ -6,10 +6,10 @@
 
 --- a/packages/envoy/githubrate/gitanswer.go
 +++ b/packages/envoy/githubrate/gitanswer.go
-@@ -53,10 +53,8 @@
- 	if status != http.StatusForbidden {
- 		return NoLimit
- 	}
+@@ -30,10 +30,8 @@
+ }
+ 
+ func gitKind(status int, header http.Header, body ruleBody) LimitKind {
 -	if kind := ruleKind(status, header, body); kind != UnclassifiedLimit {
 -		return kind
 -	}

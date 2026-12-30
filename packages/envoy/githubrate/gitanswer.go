@@ -24,35 +24,12 @@ import (
 // and its reading names neither.
 func ReadGitAnswer(status int, header http.Header, body io.ReadCloser) (io.ReadCloser, *AnswerReading) {
 	reading := &AnswerReading{status: status, header: header, git: true}
-	if status != http.StatusForbidden {
-		reading.finish(quotaBodyResult{NoLimit, true})
-		return body, reading
-	}
-	if body == nil || body == http.NoBody {
-		reading.finish(quotaBodyResult{gitKind(status, header, ruleBody{read: true}), true})
-		return body, reading
-	}
-	unread := quotaBodyResult{gitKind(status, header, ruleBody{}), false}
-	compressed, supported := quotaBodyEncoding(header)
-	if !supported {
-		reading.finish(unread)
-		return body, reading
-	}
 	response := &http.Response{StatusCode: status, Header: header, Body: body}
-	observeQuotaBody(response, func(reader io.Reader) quotaBodyResult {
-		text, whole := peekRuleBody(reader, compressed)
-		if !whole {
-			return unread
-		}
-		return quotaBodyResult{gitKind(status, header, parseGitBody(text)), true}
-	}, reading.finish)
+	readRefusal(response, false, true, reading.finish)
 	return response.Body, reading
 }
 
 func gitKind(status int, header http.Header, body ruleBody) LimitKind {
-	if status != http.StatusForbidden {
-		return NoLimit
-	}
 	if kind := ruleKind(status, header, body); kind != UnclassifiedLimit {
 		return kind
 	}

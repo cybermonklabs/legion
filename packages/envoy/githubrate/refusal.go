@@ -118,30 +118,22 @@ func parseRuleBody(body []byte) ruleBody {
 	return read
 }
 
-func peekRuleBody(reader io.Reader, compressed bool) ([]byte, bool) {
+func decodeRuleBody(reader io.Reader, compressed bool, parse func([]byte) ruleBody) (ruleBody, bool) {
 	wire := &io.LimitedReader{R: reader, N: limitPeek + 1}
 	reader = wire
 	if compressed {
 		gz, err := gzip.NewReader(wire)
 		if err != nil {
-			return nil, false
+			return ruleBody{}, false
 		}
 		defer gz.Close()
 		reader = gz
 	}
 	body, err := io.ReadAll(io.LimitReader(reader, limitPeek+1))
 	if err != nil || wire.N == 0 || len(body) > limitPeek {
-		return nil, false
-	}
-	return body, true
-}
-
-func decodeRuleBody(reader io.Reader, compressed bool) (ruleBody, bool) {
-	body, whole := peekRuleBody(reader, compressed)
-	if !whole {
 		return ruleBody{}, false
 	}
-	return parseRuleBody(body), true
+	return parse(body), true
 }
 
 func readGraphQLRule(reader io.Reader, compressed bool) (ruleBody, bool) {
@@ -160,18 +152,22 @@ func readGraphQLRule(reader io.Reader, compressed bool) (ruleBody, bool) {
 	return read, true
 }
 
-func readRefusal(response *http.Response, graphQL bool, finish func(quotaBodyResult)) {
+func readRefusal(response *http.Response, graphQL, git bool, finish func(quotaBodyResult)) {
 	status, header := response.StatusCode, response.Header
+	kind, parseBody := ruleKind, parseRuleBody
+	if git {
+		kind, parseBody = gitKind, parseGitBody
+	}
 	query := status == http.StatusOK && graphQL
-	if !isRefusalStatus(status) && !query {
+	if (!isRefusalStatus(status) && !query) || (git && status != http.StatusForbidden) {
 		finish(quotaBodyResult{NoLimit, true})
 		return
 	}
 	if response.Body == nil || response.Body == http.NoBody {
-		finish(quotaBodyResult{ruleKind(status, header, ruleBody{read: true}), true})
+		finish(quotaBodyResult{kind(status, header, ruleBody{read: true}), true})
 		return
 	}
-	unread := quotaBodyResult{ruleKind(status, header, ruleBody{}), false}
+	unread := quotaBodyResult{kind(status, header, ruleBody{}), false}
 	compressed, supported := quotaBodyEncoding(header)
 	if !supported {
 		finish(unread)
@@ -183,9 +179,9 @@ func readRefusal(response *http.Response, graphQL bool, finish func(quotaBodyRes
 		if query {
 			read, inspected = readGraphQLRule(reader, compressed)
 		} else {
-			read, inspected = decodeRuleBody(reader, compressed)
+			read, inspected = decodeRuleBody(reader, compressed, parseBody)
 		}
-		return quotaBodyResult{ruleKind(status, header, read), inspected}
+		return quotaBodyResult{kind(status, header, read), inspected}
 	}
 	if buffered, ok := response.Body.(quotaBodySnapshotter); ok {
 		body, complete := buffered.QuotaBodySnapshot()
@@ -226,7 +222,7 @@ type AnswerReading struct {
 func ReadAnswer(status int, header http.Header, body io.ReadCloser, graphQL bool) (io.ReadCloser, *AnswerReading) {
 	reading := &AnswerReading{status: status, header: header}
 	response := &http.Response{StatusCode: status, Header: header, Body: body}
-	readRefusal(response, graphQL, reading.finish)
+	readRefusal(response, graphQL, false, reading.finish)
 	return response.Body, reading
 }
 
