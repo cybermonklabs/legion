@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { Buffer } from "node:buffer";
 import { experimentScopeOf } from "../../../shared/contract";
 import { labelExperimentId } from "../../../shared/experiment-label";
+import { floorMillis, utcNanos } from "../../../shared/experiment-window";
 import { type SurfacePreparation, surfacePreparation } from "../../model";
 import { type Bindings, iso, keptRead, type SurfaceSource, surfaceSource } from "../../selection";
 import type { Experiment, MergeKind } from "./contract";
@@ -911,7 +912,10 @@ export function readMerges(
 
   const byDay = new Map<number, MergeKind[]>();
   for (const pull of pulls) {
-    const day = Math.floor(Date.parse(pull.mergedAt) / dayMs) * dayMs;
+    const ns = utcNanos(pull.mergedAt);
+    if (typeof ns === "string")
+      throw new TypeError(`The merge time ${JSON.stringify(pull.mergedAt)} is not a time: ${ns}`);
+    const day = Math.floor(Number(floorMillis(ns)) / dayMs) * dayMs;
     byDay.set(day, [...(byDay.get(day) ?? []), pull.kind]);
   }
   return {
