@@ -39,6 +39,20 @@ test.each([
   },
   { name: "option label", currentTitle: title, label: sensitive, lateHold: false },
   { name: "mandatory hold", currentTitle: title, label: "Keep the existing queue", lateHold: true },
+  {
+    name: "mandatory hold with an empty quote",
+    currentTitle: title,
+    label: "Keep the existing queue",
+    lateHold: true,
+    holdQuote: "",
+  },
+  {
+    name: "mandatory hold with an unsupported quote",
+    currentTitle: title,
+    label: "Keep the existing queue",
+    lateHold: true,
+    holdQuote: "This sentence never appeared in the argument.",
+  },
 ])(
   "a real judge saves a sealed verdict before handling $name",
   async (fixture) => {
@@ -122,6 +136,7 @@ for await (const line of console) {
       fixture.lateHold
         ? {
             ...hold,
+            evidence: [{ link: item, quote: fixture.holdQuote ?? sensitive }],
             new_fact: "The proposed step creates an external account.",
             new_fact_span: sensitive,
           }
@@ -199,7 +214,16 @@ try {
           verdict: "hold",
           verifierLaunched: false,
         });
-        expect(final).toMatchObject(hold);
+        expect(final).toMatchObject(
+          fixture.holdQuote === undefined
+            ? hold
+            : {
+                verdict: "hold",
+                hold_reason: hold.hold_reason,
+                evidence: [],
+                reason: "No hold quotation could be confirmed in the late argument",
+              }
+        );
       } else {
         expect(final).toMatchObject(answer);
         if (fixture.name !== "ordinary question") {

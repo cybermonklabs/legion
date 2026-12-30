@@ -92,6 +92,20 @@ export function parseVerdict(
   }
 }
 
+export function parseLateVerdict(
+  value: unknown,
+  alwaysAsk: readonly string[],
+  late: { argument: string; item: string }
+): JudgeVerdict {
+  const raw = asObject(value);
+  if (raw?.verdict !== "hold") return parseVerdict(value, alwaysAsk);
+  const evidence = (Array.isArray(raw.evidence) ? raw.evidence : []).flatMap((point: unknown) => {
+    const quote = stringField(point, "quote");
+    return quote.trim() && late.argument.includes(quote) ? [{ link: late.item, quote }] : [];
+  });
+  return parseVerdict({ ...raw, evidence }, alwaysAsk);
+}
+
 export async function readFirstJudgement(
   logPath: string,
   prompt: () => Promise<unknown>,

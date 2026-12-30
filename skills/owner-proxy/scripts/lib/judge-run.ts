@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { effectiveMode } from "./config.ts";
 import { newEntry } from "./entry.ts";
 import { stringField } from "./json.ts";
-import { prepareJudgeInputs, readJudgeArgument } from "./judge-files.ts";
+import { prepareJudgeInputs, readJudgeArgument, requireSavedQuestionFacts } from "./judge-files.ts";
 import {
   FIRST_PROMPT,
   type JudgeModelSession,
@@ -78,11 +78,12 @@ async function runJudge(session: string) {
       await cancel();
       return;
     }
+    let initialReads = stringField(first, "initial_reads");
+    if (first && work.kind === "questions") requireSavedQuestionFacts(initialReads, work.arrived);
     const inputs =
       timeout() > 0 && work.packetDir
         ? await prepareJudgeInputs(directory, job, config, records)
         : undefined;
-    let initialReads = stringField(first, "initial_reads");
     const remaining = timeout();
     const activeModel =
       inputs && remaining > 0
@@ -151,7 +152,8 @@ async function runJudge(session: string) {
               `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: work.item })}`
             ),
           before,
-          config.always_ask
+          config.always_ask,
+          { argument, item: work.item }
         );
       },
       verifyNewFact: async (proposal) => {
@@ -188,6 +190,12 @@ async function runJudge(session: string) {
         sample: sampleDraw < config.sample,
         model: config.model,
         cost: (activeModel?.cost() ?? 0) + verificationCost,
+        reason:
+          verdict.verdict === "hold" &&
+          result.verdict_before.verdict !== "hold" &&
+          verdict.evidence.length === 0
+            ? "No hold quotation could be confirmed in the late argument"
+            : undefined,
         new_fact_link: result.new_fact ? work.item : undefined,
       }),
       latestRecords

@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
+import { asObject, field } from "./json.ts";
 import { writeJudgeInstructions } from "./judge-instructions.ts";
 import {
   DISPATCH_QUESTION_SUBJECT,
@@ -40,6 +41,34 @@ interface FactsFile {
 interface ArgumentFile {
   argument: string;
   entries: (WithheldField & { text: string })[];
+}
+
+function validateQuestionFacts(facts: unknown, arrived: string, cut: unknown): void {
+  const packet = asObject(facts);
+  if (packet?.subject !== DISPATCH_QUESTION_SUBJECT)
+    throw new Error("The question facts packet contains an unsealed subject");
+  if ("options" in packet || "multiple" in packet)
+    throw new Error("The question facts packet contains withheld options");
+  if (typeof cut !== "string" || !(Date.parse(cut) < Date.parse(arrived)))
+    throw new Error("The question facts packet does not use the decision evidence cutoff");
+}
+
+export function requireSavedQuestionFacts(reads: string, arrived: string): void {
+  try {
+    const factsReads = reads
+      .trimEnd()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as unknown)
+      .filter((record) => field(record, "name") === "owner_proxy_facts");
+    if (factsReads.length === 0) throw new Error("No facts read");
+    for (const record of factsReads) {
+      const facts = field(record, "value");
+      validateQuestionFacts(facts, arrived, field(facts, "as_of"));
+    }
+  } catch {
+    throw new Error("The saved first verdict did not use sealed question facts");
+  }
 }
 
 export async function prepareJudgePacket(
@@ -104,12 +133,7 @@ export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
     throw new Error("The facts packet does not bind to the current work item and revision");
   }
   if (packet.item.kind === "questions") {
-    if (packet.facts.subject !== DISPATCH_QUESTION_SUBJECT)
-      throw new Error("The question facts packet contains an unsealed subject");
-    if ("options" in packet.facts || "multiple" in packet.facts)
-      throw new Error("The question facts packet contains withheld options");
-    if (packet.item.evidence_at !== decisionEvidenceCut(packet.item))
-      throw new Error("The question facts packet does not use the decision evidence cutoff");
+    validateQuestionFacts(packet.facts, job.work.arrived, packet.item.evidence_at);
   }
   return packet;
 }
