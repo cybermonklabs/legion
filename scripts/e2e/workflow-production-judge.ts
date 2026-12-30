@@ -24,6 +24,7 @@ import {
   type Task,
   textList,
   timestamp,
+  workflowPulls,
 } from "./workflow-production-capture";
 import { changeSubsetAttempt, subsetBindings } from "./workflow-production-subset";
 
@@ -559,8 +560,7 @@ function views(capture: Capture, snapshot: "transition" | "end" = "transition"):
   requireEvidence(
     capture.run.operation === "subset"
       ? childState.tree === adopted
-      : childState.tree === enclosing ||
-          (snapshot === "transition" && closeWaitsOnChild(capture, snapshot, enclosing, adopted)),
+      : childState.tree === enclosing,
     `${snapshot}/state.json: ${adopted} is not in its expected tree`
   );
   sameTasks(issueTasks(capture, "end", adopted), childState, `${snapshot}/state.json: ${adopted}`);
@@ -716,22 +716,41 @@ function noGitHubReader(capture: Capture): string {
     capture.run.operation === "take-in"
       ? ["third-reader-named"]
       : ["rule-13-numbered", "third-reader-named"];
-  const checks = adoptedChecks(capture);
   const branch = `legion/${adopted}`;
-  const merges = capture
+  const github = capture
     .read<Pull[]>("end/pulls.json", "array")
     .filter(
       (pull) =>
         pull.merged &&
         pull.base === "main" &&
-        isText(pull.merge_commit_sha) &&
-        isText(pull.head_sha) &&
         (pull.head === branch || pull.head?.startsWith(`${branch}.`))
     );
-  requireEvidence(merges.length > 0, `no pull request from ${branch} merged into main`);
-  const pull = merges.find((merge) =>
-    checkIds.every((id) =>
-      checks.some(
+  const recorded = workflowPulls(capture, "end", adopted).filter(
+    (pull) => pull.state === "merged" && isText(pull.merge)
+  );
+  requireEvidence(
+    recorded.length > 0,
+    `Dispatch's workflow read of ${adopted} records no merged pull request`
+  );
+  for (const merge of github) {
+    requireEvidence(
+      recorded.some((entry) => entry.number === merge.number),
+      `GitHub merged #${merge.number} from ${merge.head} into main, and Dispatch's workflow read of ${adopted} does not record it as merged`
+    );
+  }
+  const merges = recorded.map((entry) => {
+    const pull = github.find((candidate) => candidate.number === entry.number);
+    requireEvidence(
+      pull && pull.head_sha === entry.head && pull.merge_commit_sha === entry.merge,
+      `Dispatch records #${entry.number} of ${adopted} merged at ${entry.merge} from head ${entry.head}, and GitHub merged no such pull request from ${branch} into main`
+    );
+    return { pull, at: timestamp(pull.merged_at, `merge of #${pull.number}`) };
+  });
+  const { pull } = merges.reduce((newest, merge) => (merge.at > newest.at ? merge : newest));
+  const checks = adoptedChecks(capture);
+  const unpassed = checkIds.filter(
+    (id) =>
+      !checks.some(
         (check) =>
           check.block_id === id &&
           check.results.some(
@@ -739,14 +758,13 @@ function noGitHubReader(capture: Capture): string {
               result.issue_key === adopted &&
               result.role === "tester" &&
               result.verdict === "pass" &&
-              result.commit_sha === merge.head_sha
+              result.commit_sha === pull.head_sha
           )
       )
-    )
   );
   requireEvidence(
-    pull,
-    `${adopted} has no tester pass of each of ${checkIds.join(", ")} at a head that merged (${merges.map((merge) => merge.head_sha).join(", ")})`
+    unpassed.length === 0,
+    `${adopted} has no tester pass of ${unpassed.join(", ")} at ${pull.head_sha}, the head of #${pull.number}, the newest merge Dispatch records`
   );
   const unread = new Set(
     checksRead(capture, "end", adopted)
@@ -773,7 +791,7 @@ function noGitHubReader(capture: Capture): string {
     closeWaitsOnChild(capture, "end", enclosing, adopted),
     `Dispatch's close read of ${enclosing} does not wait on its open child ${adopted}`
   );
-  return `${adopted} merged as #${pull.number} at ${pull.merge_commit_sha} with ${checkIds.length} tester pass(es) at its head; Dispatch compares ${checkIds.join(", ")} with nothing for no_github_reader, holds them pending in the close read of ${adopted}, and holds ${enclosing} open on its child, so neither issue can close here`;
+  return `${adopted} merged as #${pull.number} at ${pull.merge_commit_sha}, the newest merge Dispatch records, with ${checkIds.length} tester pass(es) at its head; Dispatch compares ${checkIds.join(", ")} with nothing for no_github_reader, holds them pending in the close read of ${adopted}, and holds ${enclosing} open on its child, so neither issue can close here`;
 }
 
 function observedRefusal(check: () => unknown, expected: string): string {

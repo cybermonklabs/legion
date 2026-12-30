@@ -61,7 +61,9 @@ The deployment's instructions give each agent the fixture, and each spec gives i
 
 Each run records the operation's receipt on the adopted issue in Dispatch (`taken-in`, `taken-over` or `claimed`) and captures `transition`.
 For a subset, Dispatch records a reservation rather than updating the issue, so the driver waits for that reservation before releasing the shared implementer's handoff.
-It captures `end` when the adopted issue has merged, the tester has recorded passes, the daemon holds it in `verifying`, and Dispatch's close read (`GET /api/v2/issues/{key}/close`) holds a check pending that Dispatch's checks (`GET /api/v2/issues/{key}/checks`) say it compared with nothing for `no_github_reader`.
+It captures `end` when the daemon holds the adopted issue in `verifying` and Dispatch shows the state the judge needs: its workflow read (`GET /api/v2/issues/{key}/workflow`) records a merged pull request of the adopted issue, the tester has recorded a pass of each fixture check at that pull request's head, its checks (`GET /api/v2/issues/{key}/checks`) compare each of those checks with nothing for `no_github_reader` with an `unknown` pass, and its close read (`GET /api/v2/issues/{key}/close`) holds each of them under `CLOSE_CHECK_PENDING`.
+If Dispatch's close read of the adopted issue answers `closed` first, the run fails at once and prints that answer.
+If the 7200 s wait runs out, the run captures `timeout` before it fails, so the evidence holds Dispatch's last answers.
 Scratch Dispatch holds no GitHub reader, neither an App key nor a broker-backed reader, to compare those results against the merge, so a passing rehearsal does not say the issue reached `done`.
 The daemon serves no close wait of its own: Dispatch verifies the close, so the run reads why the issue stays open from Dispatch alone.
 
@@ -80,7 +82,7 @@ An operational verdict from this driver does not prove that rule on the pinned r
 
 ## The captures and the judge
 
-Each capture (`capture/<label>/`) holds the project's issues, the daemon's state, the operator's claims list, the sessions of each issue's architect, the operations' tool calls from the run's transcripts, and, for each issue the person filed, its Dispatch issue, events, step records, check results, attestations and role holders, Dispatch's checks (`checks.json`) and its close read (`close.json`); `end` adds the run's pull requests with their commits.
+Each capture (`capture/<label>/`) holds the project's issues, the daemon's state, the operator's claims list, the sessions of each issue's architect, the operations' tool calls from the run's transcripts, and, for each issue the person filed, its Dispatch issue, events, step records, check results, attestations and role holders, Dispatch's checks (`checks.json`), its close read (`close.json`) and its workflow read (`workflow.json`); `end` adds the run's pull requests with their commits.
 For a subset, `subset-receipts.json` holds the reservations from Dispatch's store.
 `end/subset-agent-bindings.json` holds the daemon's claimed plan step assignments.
 The judge derives each assignment's claim token using the daemon's published token format and compares it to Dispatch's independent step record.
@@ -98,7 +100,16 @@ Each applicable control must fail at its named check before the unmodified captu
 | `new-attempt` | `executes-once` (take-in), `attempts-retained` (takeover), `who-ran-it` (subset) | adds a duplicate passing step, cancels the retained step and appends a new passing attempt, or gives a claimed step to the source's own agent |
 | `unrelated-pass` | `no-github-reader` (rehearsal), `verified` (full staging capture) | moves the adopted issue's tester passes, or its standing passes in staging, onto an unrelated issue |
 
-The rehearsal's last check, `no-github-reader`, needs a pull request from the adopted issue's branch merged into `main` whose head holds a tester pass of each fixture check, Dispatch's checks comparing each of those checks with nothing for `no_github_reader` with an `unknown` pass, the adopted issue's close read holding them under `CLOSE_CHECK_PENDING`, and the enclosing issue's close read naming the adopted issue under `CLOSE_CHILD_OPEN`.
+The rehearsal's last check, `no-github-reader`, needs all of these:
+
+- Dispatch's workflow read records the adopted issue's merges.
+  GitHub shows each recorded merge with the same number, head and merge commit, from the adopted issue's branch into `main`, and Dispatch records every merge GitHub shows from that branch.
+- The newest of those merges has a tester pass of each fixture check at its head.
+- Dispatch's checks compare each of those checks with nothing for `no_github_reader`, with an `unknown` pass.
+- The adopted issue's close read holds them under `CLOSE_CHECK_PENDING`.
+- The enclosing issue's close read names the adopted issue under `CLOSE_CHILD_OPEN`.
+
+`views` needs the daemon's state at its snapshot to hold the adopted issue in the enclosing issue's tree, or in its own tree for a subset.
 
 The full judge, without `--rehearsal`, checks each operation's standing passes at its own merge and the enclosing issue's close after them.
 

@@ -96,6 +96,14 @@ export type Pull = {
   base: string;
   commits?: string[];
   merge_commit_sha?: string;
+  merged_at?: string | null;
+};
+export type WorkflowPull = {
+  repository: string;
+  number: number;
+  head: string;
+  merge?: string;
+  state: string;
 };
 
 type CaptureReader = {
@@ -238,7 +246,11 @@ export function closeRead(capture: Capture, snapshot: Snapshot, key: string): Cl
 
 export function checksRead(capture: Capture, snapshot: Snapshot, key: string): CheckRead[] {
   const name = `${snapshot}/${key}/checks.json`;
-  const { issue: owner, items, total } = capture.read<{
+  const {
+    issue: owner,
+    items,
+    total,
+  } = capture.read<{
     issue: string;
     items: CheckRead[];
     total: number;
@@ -251,6 +263,25 @@ export function checksRead(capture: Capture, snapshot: Snapshot, key: string): C
     `${name} is no whole checks read of ${key}`
   );
   return items;
+}
+
+export function workflowPulls(capture: Capture, snapshot: Snapshot, key: string): WorkflowPull[] {
+  const name = `${snapshot}/${key}/workflow.json`;
+  const { issue: owner, pull_requests: pulls } = capture.read<{
+    issue?: string;
+    pull_requests?: WorkflowPull[] | null;
+  }>(name);
+  requireEvidence(
+    (owner === undefined || owner === key) &&
+      (pulls === undefined ||
+        pulls === null ||
+        (Array.isArray(pulls) &&
+          pulls.every(
+            (pull) => Number.isInteger(pull?.number) && isText(pull.head) && isText(pull.state)
+          ))),
+    `${name} is no workflow read of ${key}`
+  );
+  return pulls ?? [];
 }
 
 export function timestamp(value: string | null | undefined, where: string): bigint {

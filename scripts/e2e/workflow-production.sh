@@ -436,6 +436,7 @@ capture() {
     read_to "$dir/$key/results.json" dispatch_get "issues/$key/results"
     read_to "$dir/$key/checks.json" issue_checks_read "$key"
     read_to "$dir/$key/close.json" issue_close_read "$key"
+    read_to "$dir/$key/workflow.json" dispatch_get_v2 "issues/$key/workflow"
     read_to "$dir/$key/attestations.json" dispatch_get "issues/$key/attestations"
     read_to "$dir/$key/role-holders.json" dispatch_get "issues/$key/role-holders"
     session_file="$dir/$key/architect-sessions.txt"
@@ -540,17 +541,42 @@ release_taken_in() {
     fail "the person could not release $issue_adopted"
   note "released by the person: the architect's own release under tmux waits for the per-pane identity PR"
 }
+close_stop_checks() {
+  if [ "$operation" = take-in ]; then
+    printf '%s\n' '["third-reader-named"]'
+  else
+    printf '%s\n' '["rule-13-numbered", "third-reader-named"]'
+  fi
+}
+close_stop_closed=
 close_read_unavailable() {
-  local checks
+  local close checks workflow
+  close=$(issue_close_read "$issue_adopted") || { rest; return; }
+  if jq -e '.state == "closed"' <<<"$close" >/dev/null; then
+    close_stop_closed=$close
+    return 0
+  fi
   record "$issue_adopted" | jq -e '.phase == "verifying"' >/dev/null || { rest; return; }
   checks=$(issue_checks_read "$issue_adopted") || { rest; return; }
-  issue_close_read "$issue_adopted" | jq -e --argjson checks "$checks" '
-    [$checks.items[] | select(.compared_nothing == "no_github_reader") | .block_id] as $unread
-    | .state == "open" and any(.blockers[]; .rule == "CLOSE_CHECK_PENDING" and any(.keys[]; IN($unread[])))' >/dev/null || rest
+  workflow=$(dispatch_get_v2 "issues/$issue_adopted/workflow") || { rest; return; }
+  jq -e --arg issue "$issue_adopted" --argjson ids "$(close_stop_checks)" --argjson checks "$checks" --argjson workflow "$workflow" '
+    [$workflow.pull_requests[]? | select(.state == "merged" and (.merge // "") != "") | .head] as $heads
+    | ((first(.blockers[] | select(.rule == "CLOSE_CHECK_PENDING")) // {keys: []}) | .keys) as $pending
+    | .state == "open" and ($heads | length) > 0
+      and all($ids[]; . as $id
+        | IN($pending[]; $id)
+          and any($checks.items[]; .block_id == $id and .issue_key == $issue
+            and .compared_nothing == "no_github_reader" and .pass_stands.answer == "unknown"
+            and any(.results[]?; .issue_key == $issue and .role == "tester" and .verdict == "pass" and IN($heads[]; .commit_sha))))' <<<"$close" >/dev/null || rest
 }
+close_stop_timed_out() { capture timeout || true; }
 await_close_stop() {
-  until_true 7200 "$issue_adopted to reach merge verification and Dispatch's close read to hold a check it compared with nothing for no_github_reader" close_read_unavailable
-  note "stop: Dispatch's close read of $issue_adopted holds CLOSE_CHECK_PENDING on a check it compared with nothing (no_github_reader); staging verifies the recorded merge and the issue close"
+  timeout_hook=close_stop_timed_out
+  until_true 7200 "$issue_adopted to reach merge verification, a tester pass of each of $(close_stop_checks | jq -r 'join(", ")') at a head Dispatch records as merged, and Dispatch's close read to hold each pending, compared with nothing for no_github_reader" close_read_unavailable
+  timeout_hook=
+  [ -z "$close_stop_closed" ] ||
+    fail "Dispatch's close read of $issue_adopted answers closed, and with no GitHub reader the run expects it open: $(jq -c . <<<"$close_stop_closed")"
+  note "stop: Dispatch's close read of $issue_adopted holds $(close_stop_checks | jq -r 'join(", ")') pending, each with a tester pass at a head Dispatch records as merged and compared with nothing (no_github_reader); staging verifies the recorded merge and the issue close"
 }
 judged() {
   local control want out status
