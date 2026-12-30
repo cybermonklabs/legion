@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { artifactQueryOptions } from "../../api/queries";
 import type { Ask, AskApprovalDocument } from "../../api/types";
 import { pageMutedText } from "../../theme/shell-classes";
-import { approvalDocuments } from "../doc/form-refusals";
+import { approvalDocuments } from "../doc/approval-documents";
 import { documentItemPath } from "../refs/routes";
 import { useNearScreen } from "../shell/useQueriesOnScreen";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";

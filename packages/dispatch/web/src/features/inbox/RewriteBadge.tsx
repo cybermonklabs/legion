@@ -5,7 +5,7 @@ import type { TextRewrite } from "../../api/types";
 import { armAcceptedPress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PanelPopover } from "../../components/PanelPopover";
-import { StripMeasure } from "../../components/strip-text";
+import { StripMeasure } from "../../components/strip-measure";
 import { useTooltips, withoutEllipsis } from "../../components/tooltips";
 import {
   badgeBlockingHoverBg,

@@ -16,7 +16,7 @@ import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { floatLayer } from "../../components/float-layer";
 import { LabelsInline } from "../../components/list/labels";
-import { PriorityBadge } from "../../components/list/priority";
+import { PriorityBadge } from "../../components/list/priority-badge";
 import { StatusPill } from "../../components/list/status";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../theme/classes";

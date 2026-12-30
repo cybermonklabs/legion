@@ -17,7 +17,7 @@ import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../a
 import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
-import { StripMeasure } from "../../components/strip-text";
+import { StripMeasure } from "../../components/strip-measure";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";

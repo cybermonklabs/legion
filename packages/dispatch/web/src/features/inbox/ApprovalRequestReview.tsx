@@ -8,7 +8,7 @@ import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
-import { StripMeasure } from "../../components/strip-text";
+import { StripMeasure } from "../../components/strip-measure";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -20,8 +20,8 @@ import {
 import { sharedDraftKey } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
 import { approvalLabel } from "../doc/ApprovalChip";
+import { approvalDocuments } from "../doc/approval-documents";
 import {
-  approvalDocuments,
   type FormRefusalPress,
   pressOfKeptRetry,
   pressOn,

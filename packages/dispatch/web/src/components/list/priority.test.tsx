@@ -29,13 +29,8 @@ import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../../features/writes/keyed-write";
 import { badgeLow } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
-import {
-  PriorityBadge,
-  PriorityControl,
-  PriorityEditor,
-  PriorityTag,
-  type PriorityUrgentMark,
-} from "./priority";
+import { PriorityControl, PriorityEditor, PriorityTag, type PriorityUrgentMark } from "./priority";
+import { PriorityBadge } from "./priority-badge";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

@@ -2,7 +2,7 @@ import { Tab, TabList, Tabs } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { AskApprovalDocument, Version } from "../../api/types";
-import { StripMeasure } from "../../components/strip-text";
+import { StripMeasure } from "../../components/strip-measure";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { borderDefault } from "../../theme/shell-classes";
