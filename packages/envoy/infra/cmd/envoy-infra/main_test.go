@@ -125,7 +125,7 @@ func TestHelpNamesVersion(t *testing.T) {
 		"       envoy-infra roles generation show --object gs://<bucket>/<name>\n",
 		"usage: envoy-infra fanout marks end --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner> <session>...\n",
 		"usage: envoy-infra fanout marks complete --owner-is-gone --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner>\n",
-		"usage: envoy-infra waiting-items-metrics --monitor <http URL> --account <account> --listen <address>\n",
+		"usage: envoy-infra waiting-items-metrics --monitor <http URL> --account <account> --listen <address>",
 		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> --configmap <name> <census flags>",
 		"       envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> <census flags>",
 	} {
