@@ -6,10 +6,15 @@ test("a lost equal base brings its current recorded gap in changed", async () =>
   const first = await program.signIn();
   const lost = { ...first, write: "f".repeat(32) };
   const answer = await program.list({ start: false, base: lost });
-  expect(answer).toMatchObject({
-    status: "changed",
-    gap: { gap_id: expect.stringMatching(/^[a-f0-9]{32}$/), open_start: true },
-  });
+  expect(answer).toEqual(
+    expect.objectContaining({
+      status: "changed",
+      gap: expect.objectContaining({
+        gap_id: expect.stringMatching(/^[a-f0-9]{32}$/),
+        open_start: true,
+      }),
+    })
+  );
   if (!("gap" in answer) || answer.gap === undefined)
     throw new Error("changed omitted the lost-base gap");
   expect(service.gaps(SESSION)).toEqual([answer.gap]);
@@ -53,15 +58,17 @@ test("a full record exposes its gaps while the next identity cannot be recorded"
     retry_after_ms: 1_000,
     gaps_full: true,
   });
-  expect(await program.page()).toMatchObject({
-    gaps_full: true,
-    gaps: full,
-    through: new Map(),
-    copies: [],
-    given_again: [],
-    more: false,
-    retry_after_ms: 1_000,
-  });
+  expect(await program.page()).toEqual(
+    expect.objectContaining({
+      gaps_full: true,
+      gaps: full,
+      through: new Map(),
+      copies: [],
+      given_again: [],
+      more: false,
+      retry_after_ms: 1_000,
+    })
+  );
   await program.receipt({ gaps: full });
   expect(service.gaps(SESSION)).toHaveLength(1);
   expect((await program.page()).gaps_full).toBeUndefined();
@@ -70,12 +77,14 @@ test("a full record exposes its gaps while the next identity cannot be recorded"
 test("a full record returns its gap-only page even without a list", async () => {
   const { service, program } = bench();
   for (let n = 0; n < 32; n += 1) service.noteGap(SESSION, { kind: "went_back" });
-  expect(await program.page()).toMatchObject({
-    gaps_full: true,
-    gaps: service.gaps(SESSION),
-    copies: [],
-    through: new Map(),
-  });
+  expect(await program.page()).toEqual(
+    expect.objectContaining({
+      gaps_full: true,
+      gaps: service.gaps(SESSION),
+      copies: [],
+      through: new Map(),
+    })
+  );
 });
 
 test("a base that a log of a new identity still holds is no loss while the records alone have the newer list", async () => {
