@@ -496,8 +496,6 @@ type MissedCIForTest = missedCI
 
 var NameTreeKindsForTest = nameTreeKinds
 
-var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
-
 func NewCheckStateOpenPullForTest(f CheckStateOpenPullFieldsForTest) *checkStateOpenPull {
 	return &checkStateOpenPull{number: f.Number, repo: f.Repo, rowRepo: f.RowRepo}
 }
