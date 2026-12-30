@@ -9,11 +9,12 @@ import {
   type ConversationNode,
   type ConversationPage,
   conversationTreeKey,
-  NODE_CHANGED,
+  hasChecksOf,
   type NodeOperation,
   type NodeOperationResult,
   type NodeOperationsAnswer,
   nodeAddress,
+  nodeChangedOf,
   type StateOperation,
   sendNodeOperations,
 } from "./conversation-wire";
@@ -27,7 +28,6 @@ import {
 } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
-export const REQUIREMENT_HAS_CHECKS = "REQUIREMENT_HAS_CHECKS";
 export const NODE_OPERATION_INPUT = "NODE_OPERATION_INPUT";
 
 const UNDO_OP: Partial<Record<UndoStep["kind"], StateOperation>> = {
@@ -243,10 +243,10 @@ export function useNodeActs({
       if (press.act === "text" && press.session !== undefined && refusedText !== undefined) {
         onTextRefused?.(press.session, refusedText);
       }
-      if (code === NODE_CHANGED) {
-        const current = error instanceof ApiError ? error.body.current_revision : undefined;
+      const changed = nodeChangedOf(error);
+      if (changed !== undefined) {
         if (press.session !== undefined) {
-          press.session.revision = typeof current === "string" ? current : undefined;
+          press.session.revision = changed.current_revision;
           press.session.refused = press.ops.find((op) => op.op === "text")?.text;
         }
         note(
@@ -257,7 +257,7 @@ export function useNodeActs({
               ? TREE_WORDS.notes.textChanged
               : TREE_WORDS.notes.changed
         );
-      } else if (code === REQUIREMENT_HAS_CHECKS) {
+      } else if (hasChecksOf(error) !== undefined) {
         note(acted, TREE_WORDS.notes.hasChecks);
       } else if (press.act === "move" && code === NODE_OPERATION_INPUT) {
         note(acted, TREE_WORDS.notes.replyStays);
