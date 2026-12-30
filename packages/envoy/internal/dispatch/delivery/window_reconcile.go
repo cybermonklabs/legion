@@ -180,8 +180,11 @@ type windowPassCost struct {
 	readinessSubjects, readinessCandidates int
 	readinessRuleReads                     int
 	readinessRuleTime                      time.Duration
-	// approvalCarryUnread is why the pass asks the conflict worker no more carry questions.
-	approvalCarryUnread string
+	// approvalCarrySpent is the time the pass's carry questions to the conflict worker took, out
+	// of approvalCarryPassBudget, and approvalCarryUnread is why the pass asks the worker no more
+	// carry questions for a repository, keyed by its full name (askApprovalCarry).
+	approvalCarrySpent  time.Duration
+	approvalCarryUnread map[string]string
 }
 
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {

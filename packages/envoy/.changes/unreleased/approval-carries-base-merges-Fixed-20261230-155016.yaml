@@ -6,14 +6,21 @@ body: |-
   dispatch://INFRA-3570, no longer give: they post a comment. The read now asks the conflict
   worker about each approval at an earlier commit, and counts it at the head, toward
   `head_approvals` and `all_approvals_current`, where the worker answers that the head adds only
-  merges of the base (`base_merges_only`), a merge that resolved a conflict included. An approval
-  before a commit of the pull request's own still does not count. Where the base's rules want an
-  approval after the last push, the read asks nothing. A question the token source or the worker
-  fails counts nothing, the reconcile's unread log names it as `github_readiness_approval_carry`,
-  and the pass asks no more; decided answers are kept in memory. The merge window's ranking reads
-  the same answer (`conflicts.ForwardMergeAnswer.CarriesApproval`). Without the conflict worker
-  or a contents token source, the carry is off and the startup log says so. To roll back, revert
-  this change: readiness again counts approvals at the head alone.
+  merges of the base (`base_merges_only`). A merge of the base that also carries other edits, a
+  resolved conflict or any other hand edit in the merge commit, keeps the approval too, so such an
+  edit can reach readiness YES with no reviewer reading it: INFRA-4843 R41 and the INFRA-3570
+  owner-proxy answer of 2026-12-19 accept that cost. A commit of the pull request's own after the
+  approval still keeps that approval from counting. Where the base's rules want an approval after
+  the last push, the read asks nothing. An answer with no `conflict_merges` list, from a worker
+  older than cybermonklabs/legion#7549, counts nothing, as R41 says. A question that the token
+  source or the worker fails, or that the worker answers late, counts nothing, the reconcile's
+  unread log names it as `github_readiness_approval_carry`, and the pass asks no more for that
+  repository. One pass spends at most one minute on these questions, and each question at most
+  45 seconds; a pull request the pass does not ask about counts the approvals at its head alone,
+  and the unread log says why. Decided answers are kept in memory. The merge window's ranking
+  reads the same answer (`conflicts.ForwardMergeAnswer.CarriesApproval`). Without the conflict
+  worker or a contents token source, the carry is off and the startup log says so. To roll back,
+  revert this change: readiness again counts approvals at the head alone.
 time: 2026-12-30T15:50:16Z
 custom:
     Issue: approval-carries-base-merges

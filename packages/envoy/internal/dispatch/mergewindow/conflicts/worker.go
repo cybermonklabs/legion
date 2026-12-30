@@ -154,14 +154,16 @@ func (a ForwardMergeAnswer) DecidesBaseMergesOnly() bool {
 }
 
 // CarriesApproval answers whether an approval of the pair's From commit stands at its To commit:
-// To adds only merges of the base to From, a merge that resolved a conflict included (the rulings
-// recorded at dispatch://INFRA-4843 on 2026-12-10 and dispatch://INFRA-3570 on 2026-12-19). A
-// worker that predates base_merges_only decides by forward_merge_only alone, and only its yes.
-// decided is false for an answer that holds an error, or a no from such a worker: the caller then
-// knows nothing either way.
+// To adds only merges of the base to From, a merge that resolved a conflict or adds other edits
+// included (the rulings recorded at dispatch://INFRA-4843 on 2026-12-10, R41, and
+// dispatch://INFRA-3570 on 2026-12-19). A worker that predates base_merges_only decides by
+// forward_merge_only alone, and only its yes. decided is false for an answer that holds an error,
+// for one with no conflict_merges list, which comes from a worker older than
+// cybermonklabs/legion#7549 and R41 reads as unread (as api/gate_results.go does), and for a no
+// from a worker that predates base_merges_only: the caller then knows nothing either way.
 func (a ForwardMergeAnswer) CarriesApproval() (carries, decided bool) {
 	switch {
-	case a.Error != "":
+	case a.Error != "" || a.ConflictMerges == nil:
 		return false, false
 	case a.BaseMergesOnly:
 		return true, true

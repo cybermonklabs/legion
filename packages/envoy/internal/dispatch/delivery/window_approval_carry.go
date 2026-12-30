@@ -3,7 +3,9 @@ package delivery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -67,7 +69,8 @@ func (r *WindowReconcile) WithApprovalCarry(worker ForwardMergeReader, tokens Co
 // head (currentHeadApprovals). It carries none where the reconcile has no carry, where GitHub's
 // review decision is not APPROVED, where the base's rules were not read or want an approval after
 // the last push, or where no approval is at an earlier commit. A question the worker or the token
-// source fails carries nothing, and the reconcile's unread log says why.
+// source fails, or that the pass does not ask (askApprovalCarry), carries nothing, and the
+// reconcile's unread log says why.
 func (r *WindowReconcile) carriedApprovals(ctx context.Context, repo windowRepo, p windowGitHubPull,
 	o *mergewindow.GitHubReadiness, cost *windowPassCost) func(commit string) bool {
 	c := r.carry
@@ -77,7 +80,7 @@ func (r *WindowReconcile) carriedApprovals(ctx context.Context, repo windowRepo,
 	}
 	var earlier []string
 	for _, review := range p.Reviews.Nodes {
-		if review.State == "APPROVED" && review.Commit.OID != "" && review.Commit.OID != p.Head &&
+		if review.opinion() && review.State == "APPROVED" && review.Commit.OID != "" && review.Commit.OID != p.Head &&
 			!slices.Contains(earlier, review.Commit.OID) {
 			earlier = append(earlier, review.Commit.OID)
 		}
@@ -103,28 +106,44 @@ func (r *WindowReconcile) carriedApprovals(ctx context.Context, repo windowRepo,
 }
 
 // askApprovalCarry asks the conflict worker pairs against base and writes each decided answer to
-// carried and to the memo. After a failure of the token source or of the worker itself, the pass
-// asks no more.
+// carried and to the memo. The pass asks no more for repo once the token source or the worker
+// fails, or the worker answers a pair late or not by the question's deadline, and asks nothing
+// more at all once its approvalCarryPassBudget is spent. Each pull request not asked counts the
+// approvals at its head alone, and the unread log names why.
 func (r *WindowReconcile) askApprovalCarry(ctx context.Context, repo windowRepo, number int, base string,
 	pairs []conflicts.ForwardMergePair, carried map[string]bool, cost *windowPassCost) {
 	c := r.carry
-	if cost.approvalCarryUnread != "" {
-		cost.leftUnread(repo.full, number, cost.approvalCarryUnread, approvalCarryFact)
+	if cause := cost.approvalCarryUnread[repo.full]; cause != "" {
+		cost.leftUnread(repo.full, number, cause, approvalCarryFact)
+		return
+	}
+	left := approvalCarryPassBudget - cost.approvalCarrySpent
+	if left <= conflicts.DeadlineMargin {
+		cost.stopApprovalCarry(repo.full, number, fmt.Sprintf("the pass spent its %s for questions to the conflict worker", approvalCarryPassBudget))
 		return
 	}
 	token, err := c.contentsToken(ctx, repo, r.clock.Now())
 	if err != nil {
-		cost.approvalCarryUnread = "the conflict worker's contents token: " + err.Error()
-		cost.leftUnread(repo.full, number, cost.approvalCarryUnread, approvalCarryFact)
+		cost.stopApprovalCarry(repo.full, number, "the conflict worker's contents token: "+err.Error())
 		return
 	}
-	askCtx, cancel := r.clock.WithTimeout(ctx, approvalCarryReadTimeout)
+	asked := r.clock.Now()
+	askCtx, cancel := r.clock.WithTimeout(ctx, min(approvalCarryReadTimeout, left))
 	defer cancel()
 	res, err := c.worker.ForwardMerges(askCtx, conflicts.ForwardMergeRequest{Repo: repo.full, FetchToken: token, Base: base, Pairs: pairs})
-	if err != nil {
-		cost.approvalCarryUnread = "the conflict worker's forward-merge answer: " + err.Error()
-		cost.leftUnread(repo.full, number, cost.approvalCarryUnread, approvalCarryFact)
+	cost.approvalCarrySpent += r.clock.Now().Sub(asked)
+	late := slices.IndexFunc(res.Answers, func(answer conflicts.ForwardMergeAnswer) bool {
+		return strings.HasPrefix(answer.Error, conflicts.LateAnswerPrefix)
+	})
+	switch {
+	case err != nil:
+		cost.stopApprovalCarry(repo.full, number, "the conflict worker's forward-merge answer: "+err.Error())
+	case late >= 0:
+		cost.stopApprovalCarry(repo.full, number, "the conflict worker answered late: "+res.Answers[late].Error)
+	case askCtx.Err() != nil:
+		cost.stopApprovalCarry(repo.full, number, "the conflict worker's forward-merge answer: "+askCtx.Err().Error())
 	}
+	stopped := cost.approvalCarryUnread[repo.full] != ""
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i, answer := range res.Answers {
@@ -133,7 +152,7 @@ func (r *WindowReconcile) askApprovalCarry(ctx context.Context, repo windowRepo,
 		}
 		carries, decided := answer.CarriesApproval()
 		if !decided {
-			if answer.Error != "" && err == nil {
+			if answer.Error != "" && !stopped {
 				cost.leftUnread(repo.full, number, answer.Error, approvalCarryFact)
 			}
 			continue
@@ -144,6 +163,17 @@ func (r *WindowReconcile) askApprovalCarry(ctx context.Context, repo windowRepo,
 		}
 		c.answers[approvalCarryKey{repo.full, base, answer.Pair.From, answer.Pair.To}] = carries
 	}
+}
+
+// stopApprovalCarry has the pass ask the conflict worker no more carry questions for repo, and
+// leaves the carry of repo's pull request number unread, for cause.
+func (c *windowPassCost) stopApprovalCarry(repo string, number int, cause string) {
+	cause = "the pass asks no more carry questions for " + repo + ": " + cause
+	if c.approvalCarryUnread == nil {
+		c.approvalCarryUnread = make(map[string]string)
+	}
+	c.approvalCarryUnread[repo] = cause
+	c.leftUnread(repo, number, cause, approvalCarryFact)
 }
 
 // contentsToken returns the repository's contents token, minting a new one where the kept one
