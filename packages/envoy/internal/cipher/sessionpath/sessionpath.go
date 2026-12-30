@@ -189,21 +189,25 @@ const (
 	RefusedTryAgain    = "try_again"
 )
 
-// The words of a ChangeRequest's From that name no path: no stored path, and, after a restore, any.
+// The words of a ChangeRequest's From that name no path: no stored path, and any, which is for the time
+// after a restore and for a new id of the stored path.
 const (
 	FromNone = "none"
 	FromAny  = "any"
 )
 
-// ChangeRequest is one request to change a session's path. Place counts only with FromAny. Empty is a
-// request that names its transfer or its place and gives it no value, which no ChangeRequest without
-// it can say. By is the caller's account, and Operator is false for the move tool's own kind.
+// ChangeRequest is one request to change a session's path. After is the id of the stored path as the
+// caller read it (State.Link), and a request that names another one than the stored is late. A request
+// from a Path must name it. With FromAny it asks for a new id of the path To and for nothing else.
+// Place counts only with FromAny. Empty is a request that names its transfer, its place or its after
+// and gives it no value, which no ChangeRequest without it can say. By is the caller's account, and
+// Operator is false for the move tool's own kind.
 type ChangeRequest struct {
-	Session, Transfer, From, To string
-	Place                       int64
-	Empty                       bool
-	By                          string
-	Operator                    bool
+	Session, Transfer, From, To, After string
+	Place                              int64
+	Empty                              bool
+	By                                 string
+	Operator                           bool
 }
 
 // LoginLasts is the longest life of a session's login at the hub, from the hub's request on.
@@ -240,17 +244,21 @@ type Change struct {
 
 // Changed is the answer to a ChangeRequest: the session's path now, as State has it, the change
 // that the request made or repeats, and whether, by the database's clock, no login from before that
-// change can still live.
+// change can still live. Link is the path's new id where the request asked for one, and "" for every
+// other: the answer to a repeat shows its Change's own Link and never the one that is stored now, else
+// a run that was given up would learn it.
 type Changed struct {
 	Path          string
+	Link          string
 	Change        *Change
 	FromPathEnded bool
 }
 
 // ChangeRefused is a refused ChangeRequest with the session's state as it stands: its newest change
-// and its path now. RefusedInvalid, RefusedNotOperator and RefusedTryAgain tell no state, and Why says
-// what makes a request invalid. Before is a request whose Transfer was refused before, by this Code:
-// only another Transfer can succeed.
+// and its path now. RefusedInvalid, RefusedNotOperator and RefusedTryAgain tell no state. Why says what
+// makes a request invalid, and for RefusedOtherPath whether the path differs or its id. Before is a
+// request whose Transfer was refused before, by this Code: only another Transfer can succeed, and Why is
+// "".
 type ChangeRefused struct {
 	Code, Why string
 	Before    bool
@@ -272,10 +280,11 @@ const (
 )
 
 // State is a session's stored path, StoredNone without one and StoredUnknown for a word that this
-// release does not know, what its program can run, nil where it has not said so and every path for an
-// actor, and each of its changes in the order of their places.
+// release does not know, the id of that path, "" without one, what its program can run, nil where it
+// has not said so and every path for an actor, and each of its changes in the order of their places.
 type State struct {
 	Path     string
+	Link     string
 	Programs []Path
 	Changes  []RecordedChange
 }

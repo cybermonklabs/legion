@@ -262,12 +262,13 @@ func (s Store) noteRequest(ctx context.Context, r TokenRequest, programs []Path)
 }
 
 func (s Store) updateNote() string {
-	return `update ` + s.table("session_paths") + ` set
+	return `with p as (select path, used_at from ` + s.table("session_paths") + ` where session = $1 and link = $2 for update)
+		update ` + s.table("session_paths") + ` kept set
 			holder = case when holder is null or holder like 'service:%' and $3 like 'person:%' then nullif($3, '') else holder end,
 			programs = coalesce($4, programs),
 			actor = actor or $5,
-			used_at = case when $6 and used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else used_at end
-		where session = $1 and link = $2`
+			used_at = case when $6 and kept.used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else kept.used_at end
+		from p where session = $1 and link = $2 and ` + counts
 }
 
 func (s Store) note(ctx context.Context, session string, stored storedPath, holder string, programs []Path, actor, used bool) (bool, error) {
@@ -316,6 +317,10 @@ func (s Store) PrepareAdmit(ctx context.Context, conn *pgx.Conn) error {
 // It reads the path in one statement of its own, with a shared lock: the read waits for each change
 // that has its time and is not committed, and no login keeps a lock that the next change waits for.
 // Postgres logs that lock, which need not outlive a crash, so the statement does not wait for the disk.
+//
+// The write that notes the login locks the row before it judges the row's age. A write that judged the
+// age and then waited for a change's lock would keep a path that lapsed meanwhile, since Postgres asks
+// again only where the row was changed, and the change has answered that the session has no path.
 func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Refused, error) {
 	if rules.Offer == Restoring {
 		return Admission{}, &Refused{Code: RefusedTryAgain}, nil
