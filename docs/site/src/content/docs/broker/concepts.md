@@ -109,6 +109,7 @@ It ends each user of the role service and of the read service at most 600 second
 The auth service works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
 A service login draws its length anew, evenly between 70 and 100 percent of the smaller of its maximum and the rest of its token, so copies that sign in together need not end together.
 With less than two minutes left it gets all that is left, without a draw, and the auth service logs a warning that the token needs renewal.
+A request in which the hub names no time keeps a reserve of two minutes, so a token with no more than that left is refused there.
 `operator` and `topology`, sessions and ClickHouse get no draw.
 Every wait for an old login to end still counts from its maximum.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.

@@ -3,7 +3,7 @@
 # must fail: TestAServiceKeeperLogsInAgainBeforeTheHubEndsItsShortestDrawnLogin
 --- a/packages/envoy/natscred/service.go
 +++ b/packages/envoy/natscred/service.go
-@@ -220,7 +220,7 @@
+@@ -224,7 +224,7 @@
  }
  
  func (c *serviceCredential) loginEnd(loggedIn, expiry time.Time) time.Time {

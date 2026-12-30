@@ -4,8 +4,8 @@
 # must fail: TestTheShortestLoginIsSevenTenthsOfTheRestFromTwoMinutes/2_minutes
 --- a/packages/envoy/natscred/service.go
 +++ b/packages/envoy/natscred/service.go
-@@ -99,7 +99,7 @@
- 	if left < 2*time.Minute {
+@@ -103,7 +103,7 @@
+ 	if left < ShortestDrawnToken {
  		return left
  	}
 -	return left * 7 / 10
