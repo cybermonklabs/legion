@@ -474,3 +474,25 @@ test("a damaged list of owed frames refuses the append instead of forgetting wha
     expect(createRecordProjection(BINDING).prepare([position(damaged)]).kind).toBe("unavailable");
   expect(createRecordProjection(BINDING).prepare([position({ owed: [owed] })]).kind).toBe("found");
 });
+
+test("a record that also names what the agent asked for reads as one without the names", () => {
+  const record = (id: string, payload: unknown) =>
+    JSON.stringify({
+      format: 1,
+      required: true,
+      ...BINDING,
+      recordedAt: T0,
+      id,
+      kind: "follow-change",
+      payload,
+    });
+  const topics = ["notifications.team.deploys", "notifications.team.deploys.>"];
+  const asked = topics.slice(1);
+  const rows = [
+    record("first", { operation: "change", added: { topics, asked }, removed: {} }),
+    record("name", { operation: "change", added: { asked: topics.slice(0, 1) }, removed: {} }),
+  ];
+  expect(savedFollows(found(projectRecords(BINDING, rows))).state).toEqual({ topics });
+  const whole = record("whole", { operation: "replace", topics, asked });
+  expect(savedFollows(found(projectRecords(BINDING, [whole]))).state).toEqual({ topics });
+});
