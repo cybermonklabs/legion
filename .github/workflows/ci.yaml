@@ -390,8 +390,8 @@ jobs:
         timeout-minutes: 6
         run: |
           set -euo pipefail
-          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-            echo 'Main cache checks the test inventory on pushes to main.'
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]] && ! python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" inventory; then
+            echo 'The first required job checks the test inventory.'
             exit 0
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"

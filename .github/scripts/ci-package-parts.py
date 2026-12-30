@@ -138,6 +138,10 @@ def main():
         if parts:
             print(json.dumps(parts, separators=(',', ':')))
         return
+    if command == 'inventory':
+        first = (json.loads(os.environ.get('LEGION_PACKAGE_PARTS') or '[]') or [''])[0]
+        mode, part = os.environ.get('LEGION_PACKAGE_TESTS'), os.environ.get('LEGION_PACKAGE_PART', '')
+        sys.exit(mode != 'required' or part != first)
     selected = Path(os.environ['RUNNER_TEMP']) / 'affected-targets.txt'
     labels = selected.read_text().splitlines()
     planned = planned_parts(os.environ['LEGION_BASE_SHA'], os.environ['TESTED_SHA'])
@@ -154,7 +158,7 @@ def main():
     elif command == 'check':
         check(parts, selected.parent / 'package-results')
     else:
-        sys.exit('Expected plan, take or check.')
+        sys.exit('Expected plan, inventory, take or check.')
 
 
 if __name__ == '__main__':

@@ -22,6 +22,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - For some large selections, `prepare-packages` divides that work among `package-part` jobs.
   The required `ci` job checks their results against its own selection of the same merge.
+  The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
   To repeat a split run, rerun all jobs.
   Results from an earlier attempt cannot complete a later one.
 
