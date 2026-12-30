@@ -28,6 +28,18 @@ import {
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
+  type AgentStreamToolCallView,
+  type AgentStreamToolKind,
+  type AgentStreamToolResultView,
+  type AgentStreamToolStatus,
+  readAgentStreamToolCallView,
+  readAgentStreamToolEnd,
+  readAgentStreamToolKind,
+  readAgentStreamToolResultView,
+  readAgentStreamToolStatus,
+  readAgentStreamToolTime,
+} from "@legion/contracts/agent-stream-tools";
+import {
   comparableLines,
   PICTURE_PLACEHOLDER,
   pictureSyntax,
@@ -463,10 +475,44 @@ export function mergeHistory(
 
 type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
 
+export interface ToolFields {
+  readonly kind?: AgentStreamToolKind;
+  readonly kindSent: boolean;
+  readonly status: AgentStreamToolStatus;
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  readonly call?: AgentStreamToolCallView;
+  readonly result?: AgentStreamToolResultView;
+}
+
 export type ToolThreadPart = Extract<ThreadPart, { type: "tool-call" }> & {
   readonly title?: string;
   readonly images?: AgentImagesData;
+  readonly tool?: ToolFields;
 };
+
+type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-call" }>;
+
+function toolFields(part: ToolCallPart, result: AgentStreamToolResult | undefined): ToolFields {
+  const kind = readAgentStreamToolKind(part.kind);
+  const ended =
+    result === undefined
+      ? undefined
+      : (readAgentStreamToolEnd(result.status) ?? (result.isError ? "failed" : "completed"));
+  const call = readAgentStreamToolCallView(part.view);
+  const shown = result === undefined ? undefined : readAgentStreamToolResultView(result.view);
+  const startedAt = readAgentStreamToolTime(part.startedAt);
+  const endedAt = result === undefined ? undefined : readAgentStreamToolTime(result.endedAt);
+  return {
+    ...(kind === undefined ? {} : { kind }),
+    kindSent: part.kind !== undefined,
+    status: ended ?? readAgentStreamToolStatus(part.status) ?? "in_progress",
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(endedAt === undefined ? {} : { endedAt }),
+    ...(call?.kind === kind ? { call } : {}),
+    ...(shown?.kind === kind ? { result: shown } : {}),
+  };
+}
 
 export interface StreamPosition {
   readonly at: number;
@@ -661,6 +707,7 @@ function threadParts(
           : withoutPlaceholderLines(result.output, placeholdersOf(resultImages)),
       toolCallId: part.toolCallId,
       toolName: part.toolName,
+      tool: toolFields(part, result),
       type: "tool-call",
       ...(part.title === undefined ? {} : { title: part.title }),
       ...(resultImages === undefined ? {} : { images: resultImages }),

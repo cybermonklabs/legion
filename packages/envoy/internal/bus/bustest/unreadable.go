@@ -36,17 +36,19 @@ type StoredRead struct {
 }
 
 // UnreadableReads stands between a client and its NATS server and, for the reads a test names,
-// makes the notification stream's leader answer a stored-message read "no message found" while its
+// makes the leader of one stream answer a stored-message read "no message found" while its
 // index still lists the subject: the answer of a leader that cannot open the storage block that
 // holds the message. It sends each such read on as one the server itself finds nothing for, a
 // read past every sequence, after every time, or of a subject the stream holds nothing on, so the
 // answer is the server's own. Every other request passes unchanged.
 type UnreadableReads struct {
-	relay  *testnats.UnansweredRelay
-	mu     sync.Mutex
-	faults map[unreadableRead]int
-	reads  []StoredRead
-	before func(StoredRead)
+	relay     *testnats.UnansweredRelay
+	neverHeld string
+	mu        sync.Mutex
+	faults    map[unreadableRead]int
+	where     func(StoredRead) bool
+	reads     []StoredRead
+	before    func(StoredRead)
 }
 
 type unreadableRead struct {
@@ -57,15 +59,29 @@ type unreadableRead struct {
 
 const (
 	pastEverySequence = uint64(1) << 62
-	unreadableSubject = "ses_bustest_unreadable"
+	neverHeldSession  = "ses_bustest_unreadable"
+	neverHeldKey      = "bustest.never.held"
 )
 
 var afterEveryTime = time.Date(2200, time.January, 1, 0, 0, 0, 0, time.UTC)
 
+// StartUnreadableReads starts the relay before target for the reads of the notification stream.
 func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
 	t.Helper()
-	u := &UnreadableReads{faults: map[unreadableRead]int{}}
-	u.relay = testnats.StartPublishRewriteRelayOn(t, target, "$JS.API.STREAM.MSG.GET."+bus.Stream, u.rewrite)
+	return startUnreadable(t, target, bus.Stream, contracts.LegacyAgentSubject(neverHeldSession))
+}
+
+// StartUnreadableKeys starts the relay before target for the reads of a KV bucket, whose subjects are
+// those of testnats.KVSubject.
+func StartUnreadableKeys(t testing.TB, target, bucket string) *UnreadableReads {
+	t.Helper()
+	return startUnreadable(t, target, "KV_"+bucket, testnats.KVSubject(bucket, neverHeldKey))
+}
+
+func startUnreadable(t testing.TB, target, stream, neverHeld string) *UnreadableReads {
+	t.Helper()
+	u := &UnreadableReads{neverHeld: neverHeld, faults: map[unreadableRead]int{}}
+	u.relay = testnats.StartPublishRewriteRelayOn(t, target, "$JS.API.STREAM.MSG.GET."+stream, u.rewrite)
 	return u
 }
 
@@ -85,10 +101,19 @@ func (u *UnreadableReads) FailAt(seq uint64, reads int) {
 	u.faults[unreadableRead{kind: SequenceRead, seq: seq}] = reads
 }
 
+// FailWhere makes each read that where chooses answer "no message found" until Heal, beside those that
+// Fail names.
+func (u *UnreadableReads) FailWhere(where func(StoredRead) bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.where = where
+}
+
 func (u *UnreadableReads) Heal() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	clear(u.faults)
+	u.where = nil
 }
 
 func (u *UnreadableReads) Before(hook func(StoredRead)) {
@@ -149,6 +174,9 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 			}
 		}
 	}
+	if u.where != nil && u.where(read) {
+		read.Unread = true
+	}
 	u.reads = append(u.reads, read)
 	before := u.before
 	u.mu.Unlock()
@@ -160,7 +188,7 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	}
 	switch read.Kind {
 	case LastRead:
-		request.LastFor = contracts.LegacyAgentSubject(unreadableSubject)
+		request.LastFor = u.neverHeld
 	case SinceRead:
 		request.StartTime = &afterEveryTime
 	default:
