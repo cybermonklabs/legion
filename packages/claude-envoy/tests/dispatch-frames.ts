@@ -7,16 +7,20 @@ export function personSendFrame(send: {
   readonly eventId: string
   readonly messageId: string
   readonly body: string
+  readonly isCut?: boolean
+  readonly mode?: "steer" | "aside" | "btw"
   readonly attempt?: number
+  readonly issuedAt?: number
 }): string {
   const topic = legacyAgentSubject(send.session)
+  const mode = send.mode ?? "steer"
   return JSON.stringify({
     event_id: send.eventId,
     source: "dispatch",
     source_event_id: `src-${send.eventId}`,
     topic,
-    dedupe_key: `agent.${send.session}.${send.messageId}:steer`,
-    issued_at: 1_760_000_000_000,
+    dedupe_key: `agent.${send.session}.${send.messageId}:${mode}`,
+    issued_at: send.issuedAt ?? 1_760_000_000_000,
     payload_summary: send.body.split("\n")[0],
     payload: JSON.stringify({
       event: {
@@ -25,6 +29,7 @@ export function personSendFrame(send: {
         payload: {
           author: { id: "alice", kind: "user" },
           body: send.body,
+          ...(send.isCut === true && { body_truncated: true }),
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
           id: send.messageId,
@@ -34,7 +39,7 @@ export function personSendFrame(send: {
         },
         type: "message.created",
       },
-      delivery: { attempt: send.attempt ?? 1, mode: "steer" },
+      delivery: { attempt: send.attempt ?? 1, mode },
     }),
     trace_id: `trace-${send.eventId}`,
   })
@@ -51,11 +56,14 @@ export function personPostFrame(post: {
   readonly eventId: string
   readonly postId: string
   readonly body: string
+  readonly isCut?: boolean
   readonly mode?: "steer" | "aside" | "btw"
   readonly attempt?: number
   readonly target?: string
   readonly owner?: CommentOwner
   readonly broadcastId?: string
+  readonly editedAt?: string
+  readonly dedupeKey?: string
 }): string {
   const mode = post.mode ?? "steer"
   const target = post.target ?? `session:${post.session}`
@@ -71,7 +79,7 @@ export function personPostFrame(post: {
     source: "dispatch",
     source_event_id: `src-${post.eventId}`,
     topic: legacyAgentSubject(post.session),
-    dedupe_key: `agent.${post.session}.${post.postId}:${mode}`,
+    dedupe_key: post.dedupeKey ?? `agent.${post.session}.${post.postId}:${mode}`,
     issued_at: 1_760_000_000_000,
     payload_summary: post.body.split("\n")[0],
     payload: JSON.stringify({
@@ -92,11 +100,12 @@ export function personPostFrame(post: {
           broadcast_id: post.broadcastId ?? null,
           author,
           body: post.body,
+          ...(post.isCut === true && { body_truncated: true }),
           reply_to: null,
           answers: null,
           ask_id: null,
           created_at: createdAt,
-          edited_at: null,
+          edited_at: post.editedAt ?? null,
           deleted_at: null,
           deleted_by: null,
           mentions: [{ target, delivery: mode, session_id: post.session }],

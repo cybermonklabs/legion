@@ -1,0 +1,377 @@
+import {
+  type ConsumerDeliverySnapshot,
+  gapNoticeText,
+  type KeyedGapNotice,
+} from "../consumer-delivery";
+import type { DispatchDelivery } from "../delivery";
+import type { LedgerState } from "../delivery-ledger";
+import { messageFor } from "../errors";
+import { deliveryTarget } from "./frame-identity";
+import { digestOfWords, type HandledIdentity } from "./identity";
+import {
+  createDeliveryCoordinator,
+  createStoreHold,
+  type DeliveryRequest,
+} from "./record-delivery";
+import {
+  type Binding,
+  type CompletionPayload,
+  type ConfirmedHostRecords,
+  type ConfirmedOutcome,
+  type DeliveryWork,
+  type DispatchAnswer,
+  type DurableEffect,
+  type HostRead,
+  type HostRecordKind,
+  type HostRecordPayloads,
+  hostRecord,
+  type ImportedOutcome,
+  type RecordView,
+  type RowReference,
+  type Unavailable,
+} from "./records";
+import type { RecordsOutage } from "./records-outage";
+import { followChange, relayPosition, savedFollows } from "./saved-follows";
+
+const STORE_RETRY_MS = 250;
+const ROW_WAIT_FIRST_MS = 25;
+const ROW_WAIT_MS = 1_000;
+const OUTAGE_LINE_MS = 60_000;
+const FIRST_ENTRY = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const;
+
+type RuntimeDelivery = Omit<DeliveryRequest<ConfirmedOutcome>, "binding">;
+
+const gapIdOf = ({ stream_id, sequence }: KeyedGapNotice["key"]): string =>
+  JSON.stringify([stream_id, sequence]);
+
+export const gapEvent = (key: KeyedGapNotice["key"]): string => `gap:${gapIdOf(key)}`;
+
+export const noticeIdentity = (
+  sessionId: string,
+  eventId: string,
+  content: string
+): HandledIdentity => ({
+  sessionId,
+  source: "envoy",
+  sessionMail: true,
+  sender: "envoy",
+  wordsDigest: digestOfWords(content),
+  eventId,
+});
+
+class RecordsClosedError extends Error {
+  override readonly name = "AbortError";
+
+  constructor() {
+    super("the session no longer writes the journal of these records");
+  }
+}
+
+export interface RecordJournal {
+  readonly binding: Binding;
+  readonly store: ConfirmedHostRecords;
+  readonly place: string;
+  readonly tellsSaves: boolean;
+  isOpen(): boolean;
+  open(): Promise<HostRead<RecordView>>;
+  effectOf(row: RowReference): Promise<HostRead<DurableEffect>>;
+  writeEntry(customType: string, data: object): void;
+  savedEntry(customType: string, data: object): Promise<HostRead<unknown>>;
+  took(identity: HandledIdentity): void;
+  mayOwnLine(identity: HandledIdentity): Promise<HostRead<boolean>>;
+  branchMoved(): void;
+}
+
+export interface RecordRuntime {
+  readonly binding: Binding;
+  readonly tellsSaves: boolean;
+  open(): Promise<HostRead<RecordView>>;
+  waits(answered: Promise<void>): void;
+  begin(): Promise<void>;
+  view(): Promise<RecordView>;
+  save<Kind extends HostRecordKind>(kind: Kind, payload: HostRecordPayloads[Kind]): Promise<void>;
+  saveEntry(customType: string, data: object): Promise<void>;
+  complete(identity: HandledIdentity, outcome: ConfirmedOutcome): Promise<void>;
+  answering(): boolean;
+  silentMs(since: number): number;
+  untilAnswering(): Promise<void>;
+  deliver(request: RuntimeDelivery): DeliveryWork<ConfirmedOutcome | ImportedOutcome>;
+  takeBack(work: DeliveryWork<unknown>): boolean;
+  shown(identity: HandledIdentity): Promise<ConfirmedOutcome | undefined>;
+  written(identity: HandledIdentity): Promise<ConfirmedOutcome>;
+  took(identity: HandledIdentity): void;
+  mayOwnLine(identity: HandledIdentity): Promise<boolean>;
+  answered(delivery: DispatchDelivery): DispatchAnswer;
+  gap(
+    notice: KeyedGapNotice,
+    show: (identity: HandledIdentity, content: string) => Promise<ConfirmedOutcome>
+  ): Promise<void>;
+  saveFollows(state: LedgerState): Promise<void>;
+  savePosition(position: ConsumerDeliverySnapshot): void;
+  confirmLateRows(): Promise<void>;
+  branchMoved(): void;
+  close(): void;
+}
+
+export interface RecordRuntimeOptions {
+  readonly journal: RecordJournal;
+  readonly log: (message: string, detail: Readonly<Record<string, unknown>>) => void;
+  readonly outage: RecordsOutage;
+}
+
+export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntime {
+  const { journal, log } = options;
+  const { binding, place, store } = journal;
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  let outage: { readonly reason: string; readonly at: number } | undefined;
+
+  const untilClosed = <T>(work: Promise<T>): Promise<T> => {
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    const stop = (): void => reject(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+    return promise;
+  };
+  const pause = async (ms: number): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const timer = setTimeout(resolve, ms);
+    try {
+      await untilClosed(promise);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const waitOut = async (reason: string): Promise<void> => {
+    if (!journal.isOpen()) throw new RecordsClosedError();
+    const now = Date.now();
+    if (outage?.reason !== reason || now - outage.at >= OUTAGE_LINE_MS) {
+      outage = { reason, at: now };
+      log("envoy: deliveries wait for this session's records", {
+        error: reason,
+        sessionID: binding.sessionId,
+      });
+    }
+    await pause(STORE_RETRY_MS);
+  };
+  const silentPeriods: { readonly from: number; readonly until: number }[] = [];
+  let silentFrom: number | undefined;
+  const silentMs = (since: number): number =>
+    silentPeriods.reduce(
+      (total, { from, until }) => total + Math.max(0, until - Math.max(since, from)),
+      0
+    ) + (silentFrom === undefined ? 0 : Math.max(0, Date.now() - Math.max(since, silentFrom)));
+  const hold = createStoreHold({
+    awaitRetry: waitOut,
+    refused: (answer, askedAt) => {
+      silentFrom = Math.min(silentFrom ?? askedAt, askedAt);
+      for (
+        let previous = silentPeriods.at(-1);
+        previous !== undefined && previous.until >= silentFrom;
+        previous = silentPeriods.at(-1)
+      ) {
+        silentFrom = Math.min(silentFrom, previous.from);
+        silentPeriods.pop();
+      }
+      options.outage.refused(answer, place, silentFrom);
+    },
+    answered: () => {
+      if (silentFrom !== undefined) silentPeriods.push({ from: silentFrom, until: Date.now() });
+      silentFrom = undefined;
+      options.outage.answered();
+    },
+  });
+  const opening = createStoreHold({
+    awaitRetry: (reason) => Promise.reject(new Error(reason)),
+    refused: (answer, askedAt) => options.outage.openRefused(answer, place, askedAt),
+  });
+  const settled = <Answer extends { readonly kind: string }>(
+    ask: () => Promise<Answer | Unavailable>
+  ): Promise<Answer> => untilClosed(ask()) as Promise<Answer>;
+
+  const view = async (): Promise<RecordView> => {
+    const read = await settled(() => store.read(binding));
+    if (read.kind !== "found") throw new Error("the journal lists no entries");
+    return read.value;
+  };
+  const untilAnswering = async (): Promise<void> => {
+    while (hold.waiting()) await settled(() => store.read(binding));
+  };
+  const save: RecordRuntime["save"] = async (kind, payload) => {
+    const record = hostRecord<HostRecordKind>(binding, kind, payload, Date.now());
+    await settled<{ readonly kind: string }>(() => store.append(binding, [record]));
+  };
+  const complete = (identity: HandledIdentity, outcome: ConfirmedOutcome): Promise<void> =>
+    save("completion", { identity, confirmation: store.capability, outcome } as CompletionPayload);
+
+  const shown = async (identity: HandledIdentity): Promise<ConfirmedOutcome | undefined> => {
+    for (;;) {
+      const row = await settled(() => store.findRow(binding, identity));
+      if (row.kind !== "found") return undefined;
+      const listed = await settled(() => journal.effectOf(row.value));
+      if (listed.kind === "found") {
+        return { kind: "conversation", shown: true, effect: listed.value };
+      }
+      await pause(STORE_RETRY_MS);
+    }
+  };
+
+  const awaitRow = async (identity: HandledIdentity): Promise<ConfirmedOutcome> => {
+    for (let wait = ROW_WAIT_FIRST_MS; ; wait = Math.min(wait * 2, ROW_WAIT_MS)) {
+      const row = await shown(identity);
+      if (row !== undefined) return row;
+      await pause(wait);
+    }
+  };
+
+  let begun: Promise<void> | undefined;
+  const begin = (): Promise<void> => {
+    begun ??= (async () => {
+      if ((await view()).initialization !== undefined) return;
+      await save("initialization", FIRST_ENTRY);
+    })().catch((error: unknown) => {
+      begun = undefined;
+      throw error;
+    });
+    return begun;
+  };
+
+  const readFromFirstEntry = async (address: Binding): Promise<HostRead<RecordView>> => {
+    const read = await store.read(address);
+    return read.kind !== "found" || read.value.initialization !== undefined
+      ? read
+      : { kind: "found", value: { ...read.value, initialization: FIRST_ENTRY } };
+  };
+  const coordinator = createDeliveryCoordinator({
+    records: { ...store, read: readFromFirstEntry },
+    awaitRetry: waitOut,
+    hold,
+  });
+
+  let stateWrites: Promise<void> = Promise.resolve();
+  const inOrder = (write: () => Promise<void>): Promise<void> => {
+    const run = stateWrites.then(write);
+    stateWrites = run.catch(() => undefined);
+    return run;
+  };
+  let position: ConsumerDeliverySnapshot | undefined;
+  let savedTimes = "";
+  let follows: LedgerState | undefined;
+
+  return {
+    binding,
+    tellsSaves: journal.tellsSaves,
+    async open() {
+      try {
+        const opened = await opening.ask(() => journal.open(), (work) => untilClosed(work));
+        options.outage.answered();
+        return opened;
+      } catch (error) {
+        return { kind: "unavailable", reason: messageFor(error) };
+      }
+    },
+    waits: options.outage.waits,
+    begin,
+    view,
+    save,
+    complete,
+    answering: () => !hold.waiting(),
+    silentMs,
+    untilAnswering,
+    deliver(request) {
+      const closing =
+        request.signal === undefined ? signal : AbortSignal.any([signal, request.signal]);
+      return coordinator.deliver({ ...request, binding, signal: closing });
+    },
+    takeBack: (work) => coordinator.takeBack(work),
+    shown,
+    async saveEntry(customType, data) {
+      let isWritten = false;
+      await settled(async () => {
+        if (!journal.isOpen()) throw new RecordsClosedError();
+        try {
+          if (!isWritten) journal.writeEntry(customType, data);
+          isWritten = true;
+        } catch (error) {
+          return { kind: "unavailable" as const, reason: messageFor(error) };
+        }
+        return await journal.savedEntry(customType, data);
+      });
+    },
+    written: awaitRow,
+    took: journal.took,
+    async mayOwnLine(identity) {
+      const read = await settled(() => journal.mayOwnLine(identity));
+      return read.kind === "found" && read.value;
+    },
+    answered: (delivery) => ({
+      kind: "dispatch-answer",
+      resource: delivery.resource,
+      id: delivery.id,
+      attempt: delivery.attempt,
+      target: deliveryTarget(binding.sessionId, delivery),
+      mode: delivery.mode,
+      confirmedAt: Date.now(),
+    }),
+    async gap(notice, show) {
+      const gapId = gapIdOf(notice.key);
+      if ((await view()).gaps.has(gapId)) return;
+      const content = gapNoticeText(notice);
+      const eventId = gapEvent(notice.key);
+      const identity = noticeIdentity(binding.sessionId, eventId, content);
+      const outcome = await coordinator.deliver({
+        binding,
+        identity,
+        signal,
+        effect: () => ({
+          admitted: Promise.resolve(),
+          effect: show(identity, content),
+        }),
+      }).effect;
+      if (outcome.kind !== "conversation" || !("effect" in outcome)) {
+        throw new Error("the gap's notice has no saved row");
+      }
+      await save("gap", { gapId, effect: outcome.effect, detail: notice.message });
+    },
+    saveFollows: (state) =>
+      inOrder(async () => {
+        const change = followChange(follows ?? savedFollows(await view()).state, state);
+        if (change !== undefined) await save("follow-change", change);
+        follows = state;
+      }),
+    savePosition(next) {
+      position = next;
+      inOrder(async () => {
+        const newest = position;
+        if (newest === undefined) return;
+        position = undefined;
+        const { resume, ...times } = newest;
+        const serialized = JSON.stringify(times);
+        const { consumer, sequence, ...rest } = relayPosition(newest);
+        const unchanged = resume !== undefined && serialized === savedTimes;
+        await save("relay-position", { consumer, sequence, ...(unchanged ? {} : rest) });
+        savedTimes = serialized;
+      }).catch((error: unknown) => {
+        if (signal.aborted) return;
+        log("envoy: the relay position was not saved", {
+          error: messageFor(error),
+          sessionID: binding.sessionId,
+        });
+      });
+    },
+    async confirmLateRows() {
+      for (const saved of (await view()).completions) {
+        if (saved.outcome.kind !== "stop-not-known" || saved.displayEffect !== undefined) continue;
+        const late = await shown(saved.identity);
+        if (late?.kind !== "conversation" || !("effect" in late)) continue;
+        await save("display-confirmed", { completionId: saved.id, effect: late.effect });
+      }
+    },
+    branchMoved: journal.branchMoved,
+    close() {
+      options.outage.close();
+      lifetime.abort(new RecordsClosedError());
+    },
+  };
+}
