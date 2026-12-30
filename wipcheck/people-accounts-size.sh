@@ -51,9 +51,66 @@ func TestSize(t *testing.T) {
 	}
 	_, err = a.Render(header)
 	fmt.Println("RENDER", err)
+	size := func(name string, change func(*core.Authorization)) {
+		for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepSession} {
+			g := defaultRenderInput(t)
+			g.Layout = step
+			if step != natslayout.StepNone {
+				g.EdgeMachines = []string{"example-edge"}
+			}
+			render := func() int {
+				if step == natslayout.StepNone {
+					text, err := g.Render(header)
+					require.NoError(t, err)
+					return len(text)
+				}
+				in, err := natslayout.TopologyInputs(g.EdgeMachines)
+				require.NoError(t, err)
+				l, err := natslayout.Declared(step, in)
+				require.NoError(t, err)
+				text, err := core.UnverifiedRender(g, header, l)
+				require.NoError(t, err)
+				return len(text)
+			}
+			before := render()
+			change(&g)
+			after := render()
+			fmt.Printf("GROWTH %s, step %q: %d to %d, %d bytes more\n", name, step, before, after, after-before)
+		}
+	}
+	user := func(name, nkey string, p core.Permissions) core.User {
+		return core.User{Name: name, NKey: nkey, Publish: &p.Publish, Subscribe: &p.Subscribe, HasSeed: true}
+	}
+	size("one more project, its daemon signs in at the login service", func(*core.Authorization) {})
+	size("one more project, its daemon is a user of the file", func(g *core.Authorization) {
+		g.Users = append(g.Users, user("example-daemon-2", "UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW", core.DaemonPermissions()))
+	})
+	size("one more edge machine, its listener signs in at the login service", func(g *core.Authorization) {
+		if g.Layout != natslayout.StepNone {
+			g.EdgeMachines = append(g.EdgeMachines, "example-edge-2")
+		}
+	})
+	size("one more edge machine, its listener is a user of the file", func(g *core.Authorization) {
+		if g.Layout != natslayout.StepNone {
+			g.EdgeMachines = append(g.EdgeMachines, "example-edge-2")
+		}
+		edge, err := core.EdgePermissions("example-edge-2", []string{"PRIV"})
+		require.NoError(t, err)
+		g.Users = append(g.Users, user("example-edge-2", "UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW", edge))
+	})
 }
 G
-go test -tags testhooks -count=1 -run TestSize ./infra/core; status=$?
+go test -tags testhooks -count=1 -v -run TestSize ./infra/core; status=$?
 diff <(cat /tmp/flat.conf) infra/core/testdata/default-render-main.golden > /tmp/flat.diff; echo "flat against main's golden: $(grep -c '^[<>]' /tmp/flat.diff) lines differ"
+python3 - <<'P'
+import difflib,re
+a=open('infra/core/testdata/default-render-main.golden').read().split('\n'); b=open('/tmp/flat.conf').read().split('\n')
+for l in difflib.unified_diff(a,b,'golden','flat',lineterm='',n=0):
+    print('DIFF', l[:120])
+for x,y in zip(a,b):
+    if x!=y:
+        w=re.findall(r'"[^"]*"',x); v=re.findall(r'"[^"]*"',y)
+        print('LINE', x[:60].strip(), '| only golden', [s for s in w if s not in v][:12], '| only flat', [s for s in v if s not in w][:12])
+P
 echo "BEGIN FILE"; cat /tmp/session.conf; echo "END FILE"
 exit $status

@@ -413,7 +413,11 @@ func TestAChangeOfTheTablesKeepsNoSessionOut(t *testing.T) {
 			r.brokers, r.binary = nil, before
 			r.start(t, r.settings)
 			for i := range 4 {
-				r.session(t, fmt.Sprintf("ses_%s_%d", name, i)).requireAdmittedOn(t, "native")
+				p := r.session(t, fmt.Sprintf("ses_%s_%d", name, i))
+				if _, path, problem := p.token(t, r.brokers[0]); path != "native" || problem != "" {
+					t.Fatalf("the release before answers %s the path %q and the problem %q on the changed tables:\n%s", p.name, path, problem, r.brokers[0].Log())
+				}
+				p.requireAdmittedOn(t, "native")
 			}
 		}
 	})

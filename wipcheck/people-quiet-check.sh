@@ -5,7 +5,7 @@ export GOMAXPROCS=8
 tested=$1; shift
 printf 'QUIET_HEAD %s\n' "$(git rev-parse HEAD)"
 drop=' INFO | WARN |^=== |: > (POST|GET|CONNECT|PUT) |^ *(< |nats |[0-9]+ )'
-bad=0; git cat-file -e 05735efc380e0f49bba233080a6a4621d60c2c3f 2>/dev/null || git fetch -q --depth=1 origin 05735efc380e0f49bba233080a6a4621d60c2c3f; printf "QUIET_BASE %d\n" $?
+bad=0; git cat-file -e f6c7bb2859f81f891d4209bfe5842c6e2fa7d580 2>/dev/null || git fetch -q --depth=1 origin f6c7bb2859f81f891d4209bfe5842c6e2fa7d580; printf "QUIET_BASE %d\n" $?
 report() { printf 'QUIET_%s_EXIT %d\n' "$1" "$2"; [ "$2" = 0 ] || bad=1; }
 if [ -z "${QUIET_NO_VET:-}" ]; then
   go -C packages/envoy vet ./... 2>&1 | grep -v '^#'; report VET_none "${PIPESTATUS[0]}"

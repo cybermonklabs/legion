@@ -18,6 +18,7 @@ vet) mapfile -t P < <(importers); printf 'REVA_IMPORTERS %d: %s\n' "${#P[@]}" "$
   go -C packages/envoy vet "${P[@]}"; report VET_none $?
   go -C packages/envoy vet -tags testhooks "${P[@]}"; report VET_testhooks $? ;;
 test) go -C packages/envoy test -tags testhooks -count=1 -p 3 -timeout 20m $(printf './%s ' "${own[@]:0:7}") 2>&1 | shown | cut -c1-600; report TEST "${PIPESTATUS[0]}" ;;
+race) CGO_ENABLED=1 go -C packages/envoy test -race -tags testhooks -count=1 -timeout 20m ./internal/login/people/... ./internal/cipher/closer/... 2>&1 | shown | cut -c1-600; report RACE "${PIPESTATUS[0]}" ;;
 importers) mapfile -t P < <(importers | grep -vx "$M/internal/dispatch/api" | grep -vxF "$(printf '%s\n' "${own[@]/#/$M/}")"); go -C packages/envoy test -tags testhooks -count=1 -p 3 -timeout 25m "${P[@]}" 2>&1 | grep -E "^(ok|FAIL|panic|---)|^ +--- FAIL|_test\.go:[0-9]+: " | grep -vE "> (POST|PUT|GET|DELETE) |< [0-9]{3}" | cut -c1-400 | tail -n 150; report IMPORTERS "${PIPESTATUS[0]}" ;;
 live) go -C packages/envoy test -tags testhooks -count=1 -timeout 25m -v -run "${REVA_LIVE:?}" ./cmd/cipherd 2>&1 | grep -E '^(---|===.*FAIL|FAIL|ok|panic)|^\s+(---|[a-z_]+_test\.go:[0-9]+: )' | grep -vE '> (POST|PUT|GET|DELETE) |< [0-9]{3}' | cut -c1-500; report LIVE "${PIPESTATUS[0]}" ;;
 faults) bash wipcheck/people-f4cuts-why.sh ${REVA_FAULTS:?}; report FAULTS $? ;;
