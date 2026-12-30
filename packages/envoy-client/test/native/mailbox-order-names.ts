@@ -1,46 +1,59 @@
-import type { Duty } from "./mailbox-order-statements";
+export type Named = "none" | "perhaps" | "left" | "new";
 
-/** Which mailbox is the present one, by all that names one. No restore brings an old name back, so one that was left stays old. */
+interface Name {
+  at: number;
+  again: number;
+  readonly isNew: boolean;
+  isOwed: boolean;
+}
+
 export class MailboxNames {
-  #heard = 0;
-  #other?: string;
-  #otherAt = 0;
-  #duty: Duty = "must not";
+  heard = 0;
+  readonly #open = new Map<string, Name>();
   readonly #left = new Set<string>();
+  readonly #disproved = new Set<string>();
 
-  get heard(): number {
-    return this.#heard;
+  get named(): Named {
+    const owed = [...this.#open.values()].filter(({ isOwed }) => isOwed);
+    if (owed.some(({ isNew }) => isNew)) return "new";
+    if (owed.length > 0) return "left";
+    return this.#open.size > 0 ? "perhaps" : "none";
   }
 
-  get duty(): Duty {
-    return this.#duty;
+  follows(from: string | undefined, to: string | undefined): void {
+    if (from !== undefined) this.#left.add(from);
+    if (to !== undefined) this.#open.delete(to);
   }
 
-  leaves(store: string | undefined): void {
-    if (store !== undefined) this.#left.add(store);
-  }
-
-  names(store: string, own: string | undefined): void {
-    if (store === own) {
-      if (this.#duty === "must") this.#duty = "may";
-      return;
+  names(store: string, own: string | undefined, isWord: boolean): boolean {
+    if (store === own) return false;
+    this.heard += 1;
+    const isLeft = this.#left.has(store);
+    const isOwed = isWord && own !== undefined && (isLeft || !this.#disproved.has(store));
+    const open = this.#open.get(store);
+    if (open !== undefined && (open.isOwed || !isOwed)) {
+      open.again = this.heard;
+      if (isOwed) open.at = this.heard;
+      return false;
     }
-    this.#heard += 1;
-    if (this.#left.has(store)) {
-      if (this.#duty === "must not") this.#duty = "may";
-      return;
-    }
-    if (this.#other !== store) this.#otherAt = this.#heard;
-    this.#other = store;
-    this.#duty = "must";
+    const isNew = isOwed && !isLeft;
+    this.#open.set(store, { at: this.heard, again: this.heard, isNew, isOwed });
+    return isNew;
+  }
+
+  isDoubtful(store: string, heard: number): boolean {
+    return [...this.#open].some(
+      ([name, { again, isOwed }]) => again > heard && (name === store || !isOwed)
+    );
   }
 
   settles(heard: number, own: string): void {
-    if (heard === this.#heard) {
-      this.#duty = "must not";
-      if (this.#other !== undefined && this.#other !== own) this.#left.add(this.#other);
-    } else if (this.#duty === "must" && (heard >= this.#otherAt || own === this.#other)) {
-      this.#duty = "may";
+    for (const [store, name] of this.#open) {
+      const isLater = store !== own && name.again > heard;
+      if (isLater && name.at <= heard) name.isOwed = false;
+      if (isLater) continue;
+      this.#open.delete(store);
+      if (name.isNew && store !== own) this.#disproved.add(store);
     }
   }
 }
