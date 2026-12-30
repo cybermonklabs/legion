@@ -54,30 +54,53 @@ function configFor(linux: Mode, vlx: Mode | null, owner: Mode) {
 function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow") {
   const config = configFor(linux, vlx, owner);
   const at = new Date(Date.parse(config.changed_at) - 1_000).toISOString();
-  const measured = newEntry({
-    type: "round",
-    kind: "code_owner_reviews",
-    at,
-    state: "met",
-    owner_answers: config.shadow_minimum_answers.code_owner_reviews,
-    session: "fixture",
-    actor: "fixture",
+  const actor = { session: "fixture", actor: "fixture" };
+  const start = newEntry({ ...actor, type: "start", kind: "proxy", at: requested });
+  const measurements = [undefined, ...Object.keys(config.projects)].flatMap((project) => {
+    const report = `dispatch://WORK/artifact/${project?.toLowerCase() ?? "owner"}-report`;
+    const round = newEntry({
+      ...actor,
+      type: "round",
+      kind: "code_owner_reviews",
+      project,
+      at,
+      state: "met",
+      measurement: "shadow",
+      report,
+      owner_answers: config.shadow_minimum_answers.code_owner_reviews,
+    });
+    return [
+      round,
+      newEntry({
+        ...actor,
+        type: "shadow_report",
+        kind: "code_owner_reviews",
+        project,
+        at,
+        answered_at: at,
+        round_id: round.id,
+        report,
+      }),
+    ];
   });
-  const ready = newEntry({
-    type: "shadow_report",
-    kind: "code_owner_reviews",
-    at,
-    answered_at: at,
-    round_id: measured.id,
-    session: "fixture",
-    actor: "fixture",
-  });
-  const authority = [measured, ready];
+  const authority = [
+    start,
+    ...measurements,
+    newEntry({
+      ...actor,
+      type: "grant_status",
+      kind: "proxy",
+      at: config.changed_at,
+      start_id: start.id,
+      config_at: config.changed_at,
+      write_holds: {},
+    }),
+  ];
   const mode = (project?: string) =>
     effectiveMode(config, authority, "code_owner_reviews", project);
   const scope = () => sourceScopeForMode(config, mode);
   const calls: string[] = [];
-  const records: WakeEntry[] = [];
+  const records: WakeEntry[] = [start];
   const read: GitHubRead = async (_config, _repo, path) => {
     calls.push(path);
     if (path.startsWith("/search/issues?")) {
@@ -126,6 +149,7 @@ function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow
         {
           kind: "code_owner_reviews",
           mode,
+          fullFromWaiting: source.fullFromWaiting,
           waiting: () => source.readWaiting(scope()),
           full: () => source.readFull(scope()),
           readGitHubEvent: (received) => source.readGitHubEvent(scope(), received),
@@ -229,7 +253,7 @@ test("a project mode hold lowers the repository mode and invalidates previously 
 
 test("an unmet project round limits the repository despite the owner's measured round", async () => {
   const trial = fixture("decide", "decide", "decide");
-  trial.recordAuthority({ type: "round", project: "VLX", state: "unmet" });
+  trial.recordAuthority({ type: "round", project: "VLX", state: "unmet", measurement: "shadow" });
   expect(trial.mode()).toBe("decide");
   expect(trial.mode("VLX")).toBe("shadow");
   const event = await trial.execute(delivery);

@@ -29,7 +29,7 @@ const preview =
   "diff --git a/deploy.txt b/deploy.txt\n--- a/deploy.txt\n+++ b/deploy.txt\n@@ -1 +1 @@\n-before\n+after\n";
 
 test("conditional shadow deployment verdicts free all four slots for a fifth run", async () => {
-  const records: WakeEntry[] = [];
+  const records: WakeEntry[] = [{ type: "start", kind: "proxy", id: "start", at: time(-60_000) }];
   const source = async () => ({ ok: true as const, count: waits.length, items: waits });
   const wake = (offset: number) =>
     runWake({

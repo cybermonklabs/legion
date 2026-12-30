@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -72,10 +72,11 @@ test("a read times out while an acknowledged descendant still holds its output o
     12_000
   );
   try {
-    const bin = join(dir, "hanging-reader");
+    const bin = join(dir, "dispatch");
     writeFileSync(
       bin,
       `#!/bin/sh
+shift
 "$1" -e "$2" &
 printf 'partial output\\n'
 wait
@@ -91,7 +92,7 @@ wait
       });
       await closed.promise;
     `;
-    const capture = captureCommand([bin, process.execPath, holder], { timeoutMs: 3_000 });
+    const capture = captureCommand([bin, "api", process.execPath, holder], { timeoutMs: 3_000 });
     const [result] = await Promise.race([
       Promise.all([capture, connected.promise]),
       stalled.promise,
@@ -104,13 +105,16 @@ wait
 }, 15_000);
 
 test("a command that is not installed is a failed read, never a crash", async () => {
-  const result = await captureCommand([join(dir, "no-such-command")], { timeoutMs: 5_000 });
+  const result = await captureCommand([join(dir, "missing", "dispatch"), "api"], {
+    timeoutMs: 5_000,
+  });
   expect(result).toMatchObject({ code: 127, timedOut: false });
   expect(result.stderr).toContain("could not start");
 });
 
 function dispatchThat(name: string, out: string, err: string, code: number): string {
-  const bin = join(dir, name);
+  mkdirSync(join(dir, name));
+  const bin = join(dir, name, "dispatch");
   writeFileSync(
     bin,
     `#!/bin/sh\ncat > "${bin}.stdin"\nprintf '%s\\n' "$*" > "${bin}.args"\nprintf '${out}'\nprintf '${err}' >&2\nexit ${code}\n`

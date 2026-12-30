@@ -236,7 +236,15 @@ async function reviewDeadlineCase(closeLast: boolean) {
   let elapsed = 0;
   const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
   const notices: string[] = [];
-  const findings: ProxyEntry[] = [];
+  const findings: ProxyEntry[] = [
+    newEntry({
+      type: "start",
+      kind: "proxy",
+      at: requested,
+      session: "review-resume",
+      actor: "agent:review-resume",
+    }),
+  ];
 
   async function wake(now: string, numbers: number[], verifiedByDeadline: number, closed?: number) {
     elapsed = 0;

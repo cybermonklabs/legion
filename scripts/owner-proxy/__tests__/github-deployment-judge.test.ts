@@ -53,8 +53,9 @@ test("a genuine unreadable decision history verdict survives an otherwise approv
     cannot_judge_reason: "Decision search could not be read: HTTP 503",
     evidence: [{ link: item, quote: "Owner decision history is unreadable" }],
   };
-  expect(verdictFor("code_owner_reviews", facts, refusal, [])).toEqual(refusal);
-  expect(verdictFor("deployments", facts, refusal, [])).toEqual(refusal);
+  const unreadable = { ...facts, cannotRead: refusal.cannot_judge_reason };
+  expect(verdictFor("code_owner_reviews", unreadable, refusal, [])).toEqual(refusal);
+  expect(verdictFor("deployments", unreadable, refusal, [])).toEqual(refusal);
   const signal = {
     verdict: "cannot_judge",
     cannot_judge_reason: "apply deployment rule",
@@ -98,7 +99,9 @@ test("a deployment judge refusal retains the exact newer run already read by the
     cannot_judge_reason: "Decision search could not be read: HTTP 503",
     evidence: [{ link: item, quote: "Owner decision history is unreadable" }],
   };
-  expect(verdictFor("deployments", facts, refusal, [])).toMatchObject({
+  expect(
+    verdictFor("deployments", { ...facts, cannotRead: refusal.cannot_judge_reason }, refusal, [])
+  ).toMatchObject({
     ...refusal,
     supersession: [replacement],
   });

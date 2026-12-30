@@ -1,7 +1,7 @@
 import { field } from "../../lib/json.ts";
-import { FIRST_PROMPT, parseVerdict } from "../../lib/judge-model.ts";
 import type { JudgeFacts } from "../../lib/judge-packet.ts";
 import { type JudgeVerdict, REVISION_PROMPT } from "../../lib/judge-stages.ts";
+import { FIRST_PROMPT, parseVerdict, routeDeploymentRule } from "../../lib/judge-verdict.ts";
 import { applyDeploymentRule, retainSupersession } from "../deployments/judge-rule.ts";
 import type { DeploymentFacts } from "../deployments/rule.ts";
 
@@ -64,19 +64,18 @@ export function verdictFor(
   if (cannotRead && (!github || field(raw, "verdict") !== "hold")) {
     const refusal: JudgeVerdict =
       field(raw, "verdict") === "cannot_judge" && field(raw, "cannot_judge_reason") === cannotRead
-        ? parseVerdict(raw, alwaysAsk)
+        ? parseVerdict(raw, alwaysAsk, { unreadableFact: cannotRead })
         : { verdict: "cannot_judge", cannot_judge_reason: cannotRead, evidence: [] };
     return retainSupersession(deploymentFacts, refusal);
   }
-  const verdict = parseVerdict(raw, alwaysAsk);
   if (kind === "deployments") {
-    if (verdict.verdict === "act" && verdict.action !== "approve")
-      throw new Error("The deployment rule determines the action");
-    if (
-      verdict.verdict === "act" ||
-      (verdict.verdict === "cannot_judge" && verdict.cannot_judge_reason === DEPLOYMENT_RULE_SIGNAL)
-    )
-      return applyDeploymentRule(deploymentFacts);
+    const fixed = routeDeploymentRule(raw, () => applyDeploymentRule(deploymentFacts));
+    if (fixed) return fixed;
+  }
+  const verdict = parseVerdict(raw, alwaysAsk);
+  if (kind === "deployments" && verdict.verdict === "act") {
+    if (verdict.action !== "approve") throw new Error("The deployment rule determines the action");
+    return applyDeploymentRule(deploymentFacts);
   }
   if (
     kind === "code_owner_reviews" &&
