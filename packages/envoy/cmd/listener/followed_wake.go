@@ -292,7 +292,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
 		}
 		project := cfg.followedWakes.project(now, sessionID, read)
-		if project.session.unread && !asked && !canRetry {
+		if project.session.unread && !asked && !canRetry && message.metadata.NumDelivered == 0 {
 			project = read()
 		}
 		entryUnread := project.session.unread
