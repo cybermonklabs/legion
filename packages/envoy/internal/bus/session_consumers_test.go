@@ -1082,7 +1082,7 @@ func TestARestartKeepsNoConsumerThatDeliveredPastTheStreamsEnd(t *testing.T) {
 	info.Delivered.Stream = held + 100
 	consumers.pastEndWait = time.Millisecond
 
-	start, cause, past, err := consumers.keepAtFloor(ctx, session, info.Name, info, SessionConsumerFilters(SessionOwnSubjects(session), filters), consumers.joinStreamRead())
+	start, cause, past, err := consumers.keepAtFloor(ctx, session, info.Name, info, SessionConsumerFilters(SessionOwnSubjects(session), filters), consumers.joinStreamRead(), restartOptions{})
 	if err != nil || cause != recreatePastStreamEnd || past != nil {
 		t.Fatalf("keepAtFloor of a consumer that delivered through %d of a stream that ends at %d, its floor at %d = %+v, %q, %+v, %v; want it made again for %q, and its start after the floor not judged past the end",
 			info.Delivered.Stream, held, held-1, start, cause, past, err, recreatePastStreamEnd)

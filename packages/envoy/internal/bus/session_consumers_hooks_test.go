@@ -117,7 +117,7 @@ func TestARestartLeavesNoShortAckWaitUnderAnotherRelaysPull(t *testing.T) {
 		waiting := consumerInfo(t, consumers, session).NumWaiting
 		return waiting > 0, fmt.Sprintf("NumWaiting %d", waiting)
 	})
-	if _, cause, past, err := consumers.keepAtFloor(ctx, session, created.Name, checked, SessionConsumerFilters(SessionOwnSubjects(session), filters), consumers.joinStreamRead()); err != nil || cause != recreateWaitingRequest || past != nil {
+	if _, cause, past, err := consumers.keepAtFloor(ctx, session, created.Name, checked, SessionConsumerFilters(SessionOwnSubjects(session), filters), consumers.joinStreamRead(), restartOptions{}); err != nil || cause != recreateWaitingRequest || past != nil {
 		t.Fatalf("keepAtFloor, whose check read no waiting request before another relay's pull came = %q, %+v, %v; want the consumer made again for %q", cause, past, err, recreateWaitingRequest)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)

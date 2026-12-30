@@ -443,9 +443,9 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.published(ctx, sel, result, filters)
 		}
 		name, info := sel.Record.Current, sel.Info
-		cause := s.recreateBeforeKeep(info, filters, drops)
+		cause := s.recreateBeforeKeep(info, filters, drops, restartOptions{})
 		if cause == "" {
-			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
+			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream, restartOptions{})
 			if err != nil || why == "" {
 				start.Name = name
 				return start, err

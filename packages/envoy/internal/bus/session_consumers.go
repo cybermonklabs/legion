@@ -279,6 +279,27 @@ func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHand
 	return err
 }
 
+// SubscribeCopies subscribes copies, a channel the subscription shares with others, to subject on
+// the connection the pulls send on now (Pull), and has the server confirm it. nats.go drops a
+// message that finds copies full. The subscription stays with that connection: one the client
+// replaces is closed with it, and IsValid then reads false.
+func (s *SessionConsumers) SubscribeCopies(subject string, copies chan *nats.Msg) (*nats.Subscription, error) {
+	conn := s.client.Connection()
+	sub, err := conn.ChanSubscribe(subject, copies)
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.FlushTimeout(flushWait); err != nil {
+		_ = sub.Unsubscribe()
+		return nil, fmt.Errorf("bus: the server did not confirm the subscription to %s: %w", subject, err)
+	}
+	return sub, nil
+}
+
+// FixedNames says whether the session consumers have fixed names (SessionConsumerName): a relay
+// knows a fixed name before its restart reads the consumer.
+func (s *SessionConsumers) FixedNames() bool { return s.fresh == nil }
+
 // ReadDelivered returns once every message the server had delivered to the connection when it was
 // called has been read and handed to its subscription's handler, and that handler has returned:
 // a reply to a relay frame that reached the connection while its process was not scheduled is
@@ -346,6 +367,7 @@ type SessionConsumerStart struct {
 	Redeliver      bool
 	FirstSeq       uint64
 	Requeued       int
+	HeldThrough    uint64
 	LastSeq        uint64
 	PriorDelivered uint64
 	PriorCreated   time.Time
@@ -458,22 +480,51 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // past the stream's end, where the server answers an update that the consumer is gone, and where a
 // message awaits an acknowledgement while a pull request waits, which would take what is put back,
 // or while the filter changes.
-func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
+func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string, options ...RestartOption) (SessionConsumerStart, error) {
+	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing, options)
 }
 
 // RestartAtFloorDroppingRequests is RestartAtFloor for a relay whose own pull ended: it also creates
 // the consumer again where only a pull request waits on it.
-func (s *SessionConsumers) RestartAtFloorDroppingRequests(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, dropRequests)
+func (s *SessionConsumers) RestartAtFloorDroppingRequests(ctx context.Context, sessionID string, subjects []string, options ...RestartOption) (SessionConsumerStart, error) {
+	return s.restartAtFloor(ctx, sessionID, subjects, dropRequests, options)
 }
 
 // RestartAtFloorDroppingUnfollowed is RestartAtFloorDroppingRequests for a relay that found an
 // unconfirmed message outside the session's filter: it also creates the consumer again where any
 // message awaits an acknowledgement. The server does not filter the messages it puts back, so a
 // kept consumer would deliver that one again at each restart, all the others with it.
-func (s *SessionConsumers) RestartAtFloorDroppingUnfollowed(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, dropUnfollowed)
+func (s *SessionConsumers) RestartAtFloorDroppingUnfollowed(ctx context.Context, sessionID string, subjects []string, options ...RestartOption) (SessionConsumerStart, error) {
+	return s.restartAtFloor(ctx, sessionID, subjects, dropUnfollowed, options)
+}
+
+// RestartOption changes what a relay restart of a fixed name does (RestartAtFloor); a restart of a
+// fresh name takes none.
+type RestartOption func(*restartOptions)
+
+type restartOptions struct {
+	held func(ctx context.Context, from, through uint64) bool
+}
+
+func restartOptionsOf(options []RestartOption) restartOptions {
+	var opts restartOptions
+	for _, option := range options {
+		option(&opts)
+	}
+	return opts
+}
+
+// RestartAdopting is for a caller whose deferred pull (PullDeferred) receives every delivery of each
+// pull request that waits on the consumer, as they all name its inbox (PullInbox). The restart keeps
+// the consumer with those requests, where it would make it again for them, and it puts back no
+// message that awaits an acknowledgement where each is one that held says the caller holds a copy
+// of. held answers whether the caller holds a copy of the delivery of each consumer sequence above
+// from and no greater than through, the consumer's ack floor and last delivery, and the start's
+// HeldThrough is then through: the caller seeds its pull with those copies (SessionPull.Seed) and
+// begins it (SessionPull.Begin). Otherwise the restart puts them back by a short AckWait, which the
+// waiting requests deliver to the pull too.
+func RestartAdopting(held func(ctx context.Context, from, through uint64) bool) RestartOption {
+	return func(opts *restartOptions) { opts.held = held }
 }
 
 type restartDrops uint8
@@ -493,8 +544,8 @@ const (
 	recreateConsumerGone   recreateCause = "consumer_gone"
 )
 
-func (s *SessionConsumers) recreateBeforeKeep(info *jetstream.ConsumerInfo, filters []string, drops restartDrops) recreateCause {
-	if info.NumWaiting > 0 && (drops >= dropRequests || info.NumAckPending > 0) {
+func (s *SessionConsumers) recreateBeforeKeep(info *jetstream.ConsumerInfo, filters []string, drops restartDrops, opts restartOptions) recreateCause {
+	if info.NumWaiting > 0 && opts.held == nil && (drops >= dropRequests || info.NumAckPending > 0) {
 		return recreateWaitingRequest
 	}
 	next, _ := s.updated(info.Config, filters)
@@ -619,18 +670,19 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	return restored, nil
 }
 
-func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
+func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops, options []RestartOption) (SessionConsumerStart, error) {
 	if s.fresh != nil {
 		return s.freshRestartAtFloor(ctx, sessionID, subjects, drops)
 	}
-	start, err := s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
+	opts := restartOptionsOf(options)
+	start, err := s.restartFixedAtFloor(ctx, sessionID, subjects, drops, opts)
 	if errors.Is(err, errResumeRecordMoved) {
-		return s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
+		return s.restartFixedAtFloor(ctx, sessionID, subjects, drops, opts)
 	}
 	return start, err
 }
 
-func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
+func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops, opts restartOptions) (SessionConsumerStart, error) {
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -641,13 +693,13 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	var cause recreateCause
 	pastEnd := s.isPendingPastEnd(name)
 	if err == nil {
-		cause = s.recreateBeforeKeep(info, filters, drops)
+		cause = s.recreateBeforeKeep(info, filters, drops, opts)
 		if cause == "" && pastEnd {
 			cause = recreatePastStreamEnd
 		}
 		if cause == "" {
 			var start SessionConsumerStart
-			if start, cause, judged, err = s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || cause == "" {
+			if start, cause, judged, err = s.keepAtFloor(ctx, sessionID, name, info, filters, stream, opts); err != nil || cause == "" {
 				return start, err
 			}
 		}
@@ -707,7 +759,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	return start, nil
 }
 
-func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
+func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead, opts restartOptions) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
 	state, err := stream.wait(ctx)
 	if err != nil {
 		return SessionConsumerStart{}, "", nil, err
@@ -727,7 +779,11 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		return keepFailed(err)
 	}
 	redeliver, position := info.NumAckPending > 0, sessionPositionOf(state.id, info)
-	if redeliver {
+	var heldThrough uint64
+	if redeliver && opts.held != nil && info.Delivered.Consumer >= info.AckFloor.Consumer &&
+		info.Delivered.Consumer-info.AckFloor.Consumer == uint64(info.NumAckPending) && opts.held(ctx, info.AckFloor.Consumer, info.Delivered.Consumer) {
+		heldThrough = info.Delivered.Consumer
+	} else if redeliver {
 		config, _ := s.updated(info.Config, filters)
 		requeued, err := s.requeueUnacked(ctx, name, config)
 		if err != nil {
@@ -735,13 +791,16 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		}
 		position = sessionPositionOf(state.id, requeued)
 		info.Delivered, info.NumAckPending, info.NumWaiting = requeued.Delivered, requeued.NumAckPending, requeued.NumWaiting
-		if info.NumWaiting > 0 {
+		if info.NumWaiting > 0 && opts.held == nil {
 			return SessionConsumerStart{}, recreateWaitingRequest, nil, nil
 		}
 	}
 	s.setPendingStart(name, 0)
 	s.takeBackRestartRecord(ctx, sessionID, name, 0)
-	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending}.withPrior(info)
+	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending, HeldThrough: heldThrough}.withPrior(info)
+	if heldThrough != 0 {
+		start.Requeued = 0
+	}
 	start.Position = position
 	return start, "", nil, nil
 }

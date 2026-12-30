@@ -85,6 +85,11 @@ type leaseStatus struct {
 	Ready          bool
 	Failing        time.Duration
 	FailingReason  string
+	// RelayInbox and RelayInboxSince are the held record's relay inbox and the time from which
+	// every holder pulled on it, or, for a pod that does not hold the lease, those of the last
+	// record it read whose holder pulled on it, "" before any.
+	RelayInbox      string
+	RelayInboxSince time.Time
 }
 
 type leaseSighting struct {
@@ -151,41 +156,49 @@ type lease struct {
 	absentLost       bool
 	absentSince      time.Time
 
-	mu             sync.Mutex
-	kv             bus.KeyValue
-	held           bool
-	validUntil     time.Time
-	term           uint64
-	how            leaseAcquisition
-	settle         bool
-	ready          bool
-	record         leaseRecord
-	seen           leaseSighting
-	bindingKnown   bool
-	knownRev       uint64
-	bucketCreated  time.Time
-	lastRead       time.Time
-	claim          *leaseClaim
-	forsaken       string
-	released       leaseRecord
-	releasedRev    uint64
-	drained        bool
-	drainedUnbound bool
-	deliverSubject string
-	giveUpTerm     uint64
-	receiveUp      func() bool
-	reopen         func(context.Context) (bus.KeyValue, error)
-	disconnect     func()
-	reopening      bool
-	runCtx         context.Context
-	stop           context.CancelFunc
-	done           chan struct{}
+	mu              sync.Mutex
+	kv              bus.KeyValue
+	held            bool
+	validUntil      time.Time
+	term            uint64
+	how             leaseAcquisition
+	settle          bool
+	ready           bool
+	record          leaseRecord
+	seen            leaseSighting
+	bindingKnown    bool
+	knownRev        uint64
+	bucketCreated   time.Time
+	lastRead        time.Time
+	claim           *leaseClaim
+	forsaken        string
+	released        leaseRecord
+	releasedRev     uint64
+	drained         bool
+	drainedUnbound  bool
+	deliverSubject  string
+	relayInbox      string
+	relayInboxSince time.Time
+	giveUpTerm      uint64
+	receiveUp       func() bool
+	reopen          func(context.Context) (bus.KeyValue, error)
+	disconnect      func()
+	reopening       bool
+	runCtx          context.Context
+	stop            context.CancelFunc
+	done            chan struct{}
 }
 
 func newLeaseID() string {
 	var id [8]byte
 	_, _ = rand.Read(id[:])
 	return hex.EncodeToString(id[:])
+}
+
+func newRelayInbox() string {
+	var token [16]byte
+	_, _ = rand.Read(token[:])
+	return hex.EncodeToString(token[:])
 }
 
 func newLease(kv bus.KeyValue, machineID, instance string, cfg leaseConfig, now func() time.Time, logger *logging.Logger, reopen func(context.Context) (bus.KeyValue, error)) *lease {
@@ -271,6 +284,11 @@ func (l *lease) Status() leaseStatus {
 	status.Failing, status.FailingReason = l.failure.status(now)
 	if !l.record.Released && now.Sub(l.seen.at) < l.cfg.ttl {
 		status.ActiveInstance = l.record.Holder
+	}
+	if l.held && l.claim != nil {
+		status.RelayInbox, status.RelayInboxSince = l.claim.record.RelayInbox, l.claim.record.RelayInboxSince
+	} else {
+		status.RelayInbox, status.RelayInboxSince = l.relayInbox, l.relayInboxSince
 	}
 	return status
 }
@@ -907,7 +925,14 @@ func (l *lease) sightLocked(record leaseRecord, rev uint64, at time.Time) (moved
 	l.ready = l.ready || same && !record.Released && record.Boot != l.boot
 	l.record, l.seen, l.lostOnce = record, leaseSighting{id: id, rev: rev, at: at}, false
 	l.bindingKnown = record.bound()
+	l.noteRelayInboxLocked(record)
 	return true, false
+}
+
+func (l *lease) noteRelayInboxLocked(record leaseRecord) {
+	if record.RelayInbox != "" && record.RelayInboxBoot == record.Boot {
+		l.relayInbox, l.relayInboxSince = record.RelayInbox, record.RelayInboxSince
+	}
 }
 
 func (l *lease) poll(down bool, lasted time.Duration) time.Duration {
@@ -1108,6 +1133,10 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	record.StaleBinding = record.bound()
 	record.Unsettled = record.Unsettled || record.StaleBinding || how == leaseTakenExpired
 	record.Subscribed, record.Released, record.AcquiredAt = false, false, time.Time{}
+	if how != leaseTakenExpired || record.RelayInbox == "" || record.RelayInboxBoot != record.Boot {
+		record.RelayInbox, record.RelayInboxSince = newRelayInbox(), l.now()
+	}
+	record.RelayInboxBoot = l.boot
 	record.Holder, record.Boot, record.AcquisitionID = l.instance, l.boot, newLeaseID()
 	l.mu.Lock()
 	record.DeliverSubject = l.deliverSubject
@@ -1183,6 +1212,7 @@ func (l *lease) hold(claim *leaseClaim, rev uint64, start time.Time) bool {
 	l.how, l.settle = claim.how, claim.record.Unsettled
 	record, resumed, term, settle := claim.record, claim.resumed, l.term, l.settle
 	l.record, l.seen = record, leaseSighting{id: record.id(), rev: rev, at: now}
+	l.noteRelayInboxLocked(record)
 	l.mu.Unlock()
 	l.watched, l.lostOnce = leaseSighting{}, false
 	l.recovered()

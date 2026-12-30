@@ -19,6 +19,12 @@ type leaseFields struct {
 	Released       bool      `json:"released"`
 	StaleBinding   bool      `json:"stale_binding"`
 	Unsettled      bool      `json:"unsettled"`
+	// RelayInbox is the token of the inbox the relays of each holder of the lineage pull on
+	// (relayCapture); RelayInboxBoot is the boot of the last holder that pulled on it, and
+	// RelayInboxSince the time from which every holder did.
+	RelayInbox      string    `json:"relay_inbox,omitempty"`
+	RelayInboxBoot  string    `json:"relay_inbox_boot,omitempty"`
+	RelayInboxSince time.Time `json:"relay_inbox_since,omitzero"`
 }
 
 var leaseRecordKeys = store.JSONKeys(reflect.TypeFor[leaseFields]())
