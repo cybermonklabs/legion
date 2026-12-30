@@ -230,7 +230,8 @@ The worker tries it again, every 30 seconds while it settles none.
 
 Some documents cannot be repaired from what they store, and no later try changes that:
 
-- The live document does not decode or is outside the schema, and its latest version is not indexed as a text without blocks.
+- The live document does not decode or is outside the schema, and its latest version is not indexed as a text without blocks; or it has no stored state, and its index is behind.
+  The repair asks for no index of such a document: ordinary indexing would give it no blocks, and its windows would go.
 
 - The stored text of the latest version does not parse, or a block of its index is not found in it.
 

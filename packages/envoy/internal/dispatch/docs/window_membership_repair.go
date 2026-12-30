@@ -178,6 +178,9 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		return false, cause
 	}
 	if !source.owner.Retired && !source.current() {
+		if !source.readable {
+			return refuse(errors.Join(refusedLoad, source.readErr))
+		}
 		if err := oweDocumentIndex(ctx, tx, id, s.markingRule); err != nil {
 			return false, err
 		}
