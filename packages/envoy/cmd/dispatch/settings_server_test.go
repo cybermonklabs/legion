@@ -118,9 +118,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("set but empty: err = %v, want a refusal naming DISPATCH_SERVER_URL", err)
 		}
 	},
-	"DISPATCH_SERVED_ORIGINS":             servedOriginsReachTheirReaders,
-	"DISPATCH_FORMER_ORIGINS":             formerOriginsReachTheirReaders,
-	"DISPATCH_CONVERSATION_FRAME_ORIGINS": conversationFrameOriginsReachTheRouter,
+	"DISPATCH_SERVED_ORIGINS": func(t *testing.T) {
+		t.Parallel()
+		servedOriginsReachTheirReaders(t)
+	},
+	"DISPATCH_FORMER_ORIGINS": func(t *testing.T) {
+		t.Parallel()
+		formerOriginsReachTheirReaders(t)
+	},
+	"DISPATCH_CONVERSATION_FRAME_ORIGINS": func(t *testing.T) {
+		t.Parallel()
+		conversationFrameOriginsReachTheRouter(t)
+	},
 	"DISPATCH_TRUSTED_PROXY_RANGES": func(t *testing.T) {
 		boot := resolveWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": " 192.0.2.0/24 , 2001:db8:100::/48 "})
 		const want = "[192.0.2.0/24 2001:db8:100::/48]"

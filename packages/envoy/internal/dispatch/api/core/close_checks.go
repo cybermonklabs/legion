@@ -237,7 +237,7 @@ type CloseCheckRead struct {
 }
 
 type closeCheckComparisons struct {
-	deploys    map[string]currentDeploysAnswer
+	deploys    closeDeployReads
 	commits    map[[3]string]comparedBranchCommit
 	defaults   map[string]defaultBranchAnswer
 	containing map[[2]string][]workflowstore.ContainingMerge
@@ -281,7 +281,7 @@ func (s *Server) ReadProjectedCloseChecks(
 		read.Refusal = err
 		return read, nil
 	}
-	read.comparisons = closeCheckComparisonsOf(reader)
+	read.comparisons = closeCheckComparisonsOf(reader, results.Checks)
 	read.Refusal = closeChecksRefusal(key, results)
 	return read, nil
 }
@@ -342,11 +342,13 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 	return recheck, read.Refusal
 }
 
-func closeCheckComparisonsOf(reader *ComparisonReader) closeCheckComparisons {
+func closeCheckComparisonsOf(reader *ComparisonReader, checks []displaymodel.CheckBlock) closeCheckComparisons {
 	if reader == nil {
 		return closeCheckComparisons{}
 	}
-	read := closeCheckComparisons{deploys: reader.deploys, commits: reader.commits, containing: reader.containingMerges}
+	read := closeCheckComparisons{
+		deploys: checkedDeployReads(checks, reader.deploys), commits: reader.commits, containing: reader.containingMerges,
+	}
 	if !reader.readOnly {
 		read.defaults = reader.defaults
 	}
@@ -354,6 +356,9 @@ func closeCheckComparisonsOf(reader *ComparisonReader) closeCheckComparisons {
 }
 
 func (s *Server) confirmCloseCheckComparisons(ctx context.Context, q Queryer, read closeCheckComparisons) error {
+	if err := read.deploys.confirm(ctx, q); err != nil {
+		return err
+	}
 	for key, before := range read.containing {
 		now, err := childContainingMerges(ctx, q, key[0], key[1])
 		if err != nil {
@@ -362,18 +367,6 @@ func (s *Server) confirmCloseCheckComparisons(ctx context.Context, q Queryer, re
 		if !slices.EqualFunc(before, now, func(a, b workflowstore.ContainingMerge) bool {
 			return a.Pull == b.Pull && a.Head == b.Head && a.Finalized == b.Finalized && slices.Equal(a.Inputs, b.Inputs)
 		}) {
-			return ErrStaleCloseChecks
-		}
-	}
-	for repo, before := range read.deploys {
-		if before.err != nil {
-			continue
-		}
-		current, err := delivery.CurrentDeploys(ctx, q, repo)
-		if err != nil {
-			return err
-		}
-		if !slices.EqualFunc(before.deploys, current, func(a, b displaymodel.Deploy) bool { return a.ID == b.ID }) {
 			return ErrStaleCloseChecks
 		}
 	}
