@@ -142,6 +142,8 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 					if !reuse || !found {
 						tree = rig.ManagedTree(t, write.shape)
 						if reuse {
+							apitest.RequireTaken(t, "remove the reused root's Legion label", rig.AsPerson(t, http.MethodPatch,
+								"/api/v2/issues/"+tree.Root, map[string]any{"labels": []string{}}), http.StatusOK)
 							refusedTrees[write.shape] = tree
 						}
 					}
