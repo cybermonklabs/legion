@@ -552,13 +552,7 @@ export class RoleJudge {
         this.fail("the host hears silent for a role that its rights do not reach");
       }
     }
-    if (
-      notice.kind === "silent" ||
-      notice.kind === "answers" ||
-      notice.kind === "newer" ||
-      notice.kind === "unreadable"
-    )
-      return;
+    if (notice.kind === "silent" || notice.kind === "answers" || notice.kind === "newer") return;
     const { kind } = notice;
     const holder = kind === "lost" ? notice.holder : undefined;
     if (!this.isWish) this.fail(`the host hears ${kind} after its release`);

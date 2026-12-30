@@ -42,42 +42,54 @@ for (const when of ["open", "waiting"] as const) {
   });
 }
 
-test("R10: an unreadable copy is told again only after its hold was lost", async () => {
-  const bench = await heldWithOpen("m1");
+test("R10: an unreadable copy comes again only after its hold was lost, and the host's record answers it", async () => {
+  const bench = await held();
   bench.service.plan("refuse", { request: "lost" });
   bench.service.store("broken", { body: "{" });
   await bench.run(1);
-  expect(bench.hears()).toEqual(["reviewer unreadable"]);
+  expect(bench.hears()).toEqual(["unreadable 1"]);
   bench.service.give("reviewer", OTHER_SESSION);
   await bench.run(2 * MINUTE);
   expect(bench.hears()).toEqual([`reviewer lost to ${OTHER_SESSION}`]);
   bench.service.role("reviewer").hold = undefined;
   bench.program.mail.want(REVIEWER);
   await bench.run(1);
-  expect(bench.hears()).toEqual(["reviewer held", "reviewer unreadable"]);
+  expect(bench.hears()).toEqual(["reviewer held", "unreadable 1"]);
+  expect(bench.service.reasons).toEqual([{ kind: "unreadable" }]);
 });
 
-test("R10: a stale page after a completed refusal does not repeat the unreadable notice", async () => {
+test("R10: an unreadable copy whose word is open when the connection breaks is refused after the word, and comes once", async () => {
+  const bench = await heldWithOpen("m1");
+  bench.service.store("broken", { body: "{" });
+  await bench.run(1);
+  bench.program.break();
+  await bench.run(1);
+  bench.program.comeBack();
+  await bench.run(1);
+  expect(bench.asked("refuse")).toEqual([]);
+  bench.answer("unreadable 2", "handled");
+  await bench.run(6);
+  expect(bench.hears()).toEqual(["unreadable 2"]);
+  expect(bench.service.reasons).toEqual([{ kind: "unreadable" }]);
+});
+
+test("R10: an unreadable copy in a stale page after its refusal is answered from the host's record", async () => {
   const bench = await held();
   bench.service.store("broken", { body: "{" });
   const copy = bench.service.role("reviewer").mail[0]?.copy;
-  expect(copy).toBeDefined();
   if (copy === undefined) throw new Error("the broken copy was not stored");
   await bench.run(1);
-  expect(bench.hears()).toEqual(["reviewer unreadable"]);
-  bench.service.plan("catchup", {
-    answer: {
-      raw: encodeRoleCatchupAnswer({
-        result: "page",
-        next: copy.seq,
-        more: false,
-        gap_at: null,
-        copies: [copy],
-      }),
-    },
-  });
+  const page = {
+    result: "page",
+    next: copy.seq,
+    more: false,
+    gap_at: null,
+    copies: [copy],
+  } as const;
+  bench.service.plan("catchup", { answer: { raw: encodeRoleCatchupAnswer(page) } });
   bench.service.push("reviewer");
   await bench.run(1);
-  expect(bench.hears()).toEqual([]);
+  expect(bench.hears()).toEqual(["unreadable 1", "unreadable 1"]);
   expect(bench.asked("refuse")).toHaveLength(2);
+  expect(bench.service.reasons).toEqual([{ kind: "unreadable" }]);
 });
