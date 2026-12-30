@@ -345,6 +345,7 @@ test("insert menu: a row over a phone's Review bar takes the touch @phone @phone
     window.scrollBy(0, button.getBoundingClientRect().top - top);
   }, bar.y - 250);
   await insertButton(page).tap();
+  await expect(insertMenu(page)).toBeVisible();
   const rows = await insertMenu(page)
     .getByRole("menuitem")
     .evaluateAll((items) =>
@@ -361,10 +362,14 @@ test("insert menu: a row over a phone's Review bar takes the touch @phone @phone
   await expect(documentEditor(page).locator(made.block)).toHaveCount(1);
 });
 
-test("insert menu: the review that opens closes the menu @phone @phone-only", async ({ page }) => {
+test("insert menu: a touch beside its rows keeps it, and the review that opens closes it @phone @phone-only", async ({
+  page,
+}) => {
   await openDocument(page, await spec.seed(paragraphs));
   await emptyLineAfter(page, before);
   await insertButton(page).tap();
+  await expect(insertMenu(page)).toBeVisible();
+  await insertMenu(page).tap({ position: { x: 2, y: 20 } });
   await expect(insertMenu(page)).toBeVisible();
   const review = page.getByTestId("margin-sheet").getByRole("button").first();
   await review.tap();

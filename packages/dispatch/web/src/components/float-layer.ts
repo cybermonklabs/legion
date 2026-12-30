@@ -13,7 +13,7 @@ const ON_PAGE = {
   define: "z-50",
   // biome-ignore lint/plugin: on the page the preview stays where main draws it, over the Define panel
   preview: "z-[60]",
-  // biome-ignore lint/plugin: on the page the bar stays where main draws it, beside the editor's own bar
+  // biome-ignore lint/plugin: on the page the bar stays where main draws it, under every open menu
   selection: "z-[190]",
 };
 

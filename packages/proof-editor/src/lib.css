@@ -101,7 +101,7 @@
 .milkdown .editor.ProseMirror > p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
   float: left;
-  color: var(--color-empty-state);
+  color: var(--color-ink-muted);
   pointer-events: none;
   height: 0;
   font-style: italic;
@@ -158,34 +158,8 @@
   outline: 1px solid Highlight;
 }
 
-span[data-proof="suggestion"][data-kind="insert"] {
-  background-color: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
-  border-bottom: 2px solid var(--color-page-passed);
-}
-
-span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
-  text-decoration: line-through;
-  color: var(--color-ink-muted-strong);
-}
-
-span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]):not(
-  :has(.mark-delete)
-) {
-  background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
-}
-
 /* Default Theme Typography */
-.milkdown h1 {
-  margin-bottom: calc(var(--spacing) * 2);
-  font-weight: var(--heading-weight);
-  text-align: var(--heading-align);
-}
-.milkdown h2 {
-  margin-bottom: calc(var(--spacing) * 2);
-  font-weight: var(--heading-weight);
-  text-align: var(--heading-align);
-}
-.milkdown h3 {
+.milkdown :is(h1, h2, h3) {
   margin-bottom: calc(var(--spacing) * 2);
   font-weight: var(--heading-weight);
   text-align: var(--heading-align);
@@ -311,7 +285,7 @@ span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]):no
 }
 .milkdown hr {
   border: none;
-  border-top: 1px solid var(--color-border-choice);
+  border-top: 1px solid var(--color-prose-hr);
   margin: calc(var(--spacing) * 8) 0;
 }
 
@@ -332,6 +306,8 @@ span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]):no
   padding: 4px 8px;
   background: var(--color-selection-bar);
   color: var(--color-selection-bar-ink);
+  /* biome-ignore lint/plugin: the theme has no variable for a full round. */
+  border-radius: 9999px;
   border: 1px solid var(--color-selection-bar-tint);
   box-shadow: 0 6px 18px var(--color-contents-shadow);
   font-size: 12px;

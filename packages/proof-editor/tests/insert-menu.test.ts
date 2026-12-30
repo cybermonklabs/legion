@@ -216,6 +216,12 @@ test("the menu closes when something outside the editor takes the focus, and not
     const outside = document.body.appendChild(document.createElement("button"));
     try {
       control(view, "Insert")?.click();
+      for (const pressed of [menu(view), items(view)[0]]) {
+        for (const type of ["pointerdown", "mousedown"]) {
+          const down = new window.MouseEvent(type, { bubbles: true, cancelable: true });
+          expect(pressed?.dispatchEvent(down)).toBe(false);
+        }
+      }
       items(view)[2]?.focus();
       expect(document.activeElement).toBe(items(view)[2] ?? null);
       expect(labels(view)).toEqual(INSERT_ITEMS);

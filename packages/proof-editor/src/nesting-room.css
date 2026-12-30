@@ -29,19 +29,12 @@
  * The slots a host renders its own cards into are `not-prose`, as Typography marks them, and keep
  * their own layout.
  */
-.milkdown .editor :is(li, blockquote) {
-  --proof-level-room: var(--proof-nesting-room, 20ch);
-}
-
 .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
-  /* biome-ignore lint/plugin: the step back is the indent of the list in `lib.css`. */
-  margin-left: clamp(-1.5em, calc((100% - var(--proof-level-room)) * 1000), 0px);
+  /* biome-ignore lint/plugin: the step back is the indent of the list in `lib.css`, and the room is measured from the text. */
+  margin-left: clamp(-1.5em, calc((100% - var(--proof-nesting-room, 20ch)) * 1000), 0px);
 }
 
 .milkdown .editor blockquote:not(:where(.not-prose, .not-prose *)) {
-  margin-left: clamp(
-    calc(-4px - 16px),
-    calc((100% - 4px - 16px - var(--proof-level-room)) * 1000),
-    0px
-  );
+  /* biome-ignore lint/plugin: the step back is the bar and the padding of the quote in `lib.css`, and the room is measured from the text. */
+  margin-left: clamp(-20px, calc((100% - 20px - var(--proof-nesting-room, 20ch)) * 1000), 0px);
 }

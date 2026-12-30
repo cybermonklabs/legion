@@ -85,6 +85,7 @@
     "--color-mark-comment-active-line": ["oklch(82.8% .189 84.429)", "oklch(82.8% .189 84.429)"],
     "--color-mark-compose-line": ["oklch(76.9% .188 70.08)", "oklch(76.9% .188 70.08)"],
     "--color-mark-delete": ["oklch(63.7% .237 25.331)", "oklch(63.7% .237 25.331)"],
+    "--color-mark-delete-ink": ["oklch(55.4% .046 257.417)", "oklch(55.4% .046 257.417)"],
     "--color-mark-insert": ["oklch(72.3% .219 149.579)", "oklch(72.3% .219 149.579)"],
     "--color-menu-shadow": ["#1c19172e", "#1c19172e"],
     "--color-merged": ["#57534e", "#cad5e2"],
