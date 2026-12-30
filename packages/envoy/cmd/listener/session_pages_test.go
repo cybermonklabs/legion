@@ -150,6 +150,43 @@ func TestAPagedSessionListAnswersEachSessionOnceWhileSessionsRegisterAndLeave(t 
 	if totals := pageTotals(pages); !slices.Equal(totals, []int{6, 6, 6}) {
 		t.Errorf("the pages carry the totals %v, want 6 on each, the six sessions of the first page's snapshot", totals)
 	}
+
+	t.Run("laggingReplicaProbe", probeLaggingSessionReplica)
+}
+
+func probeLaggingSessionReplica(t *testing.T) {
+	d, now := stalledSessionsRig(t)
+	replica := stalledSessionsReplica(t, d.client, now)
+	for _, id := range []string{"a", "c", "d"} {
+		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id})
+	}
+	awaitSessionCopy(t, replica, "a", "c", "d")
+	warm, lagging := sessionListServer(t, d), sessionListServer(t, replica)
+	replica.sessions.Disconnected()
+	register(t, d, "b", session.SessionEntry{MachineID: "test-machine", Title: "worker b"})
+
+	const list = "/v1/sessions"
+	warmBefore, laggingBefore := readSessionPage(t, warm, list), readSessionPage(t, lagging, list)
+	if !slices.Equal(warmBefore.ids, []string{"a", "b", "c", "d"}) || !slices.Equal(laggingBefore.ids, []string{"a", "c", "d"}) {
+		t.Fatalf("control must serve different ready copies before the walk: current=%v lagging=%v", warmBefore.ids, laggingBefore.ids)
+	}
+	first := readSessionPage(t, warm, list+"?limit=1")
+	if !slices.Equal(first.ids, []string{"a"}) || first.total != 4 || first.next == "" {
+		t.Fatalf("first page = %+v, want a, total 4 and a next link", first)
+	}
+	second := readSessionPage(t, lagging, first.next)
+	if second.next == "" {
+		t.Fatalf("second page = %+v, want a next link", second)
+	}
+	pages := append([]sessionPage{first, second}, readSessionPages(t, warm, second.next)...)
+	warmAfter := readSessionPage(t, warm, list)
+	if !slices.Equal(warmAfter.ids, warmBefore.ids) {
+		t.Fatalf("control: stable session membership changed: before %v after %v", warmBefore.ids, warmAfter.ids)
+	}
+	want := [][]string{{"a"}, {"b"}, {"c"}, {"d"}}
+	if got := pageIDs(pages); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("current, lagging, then current replicas list %v with totals %v, want %v for sessions registered throughout the walk", got, pageTotals(pages), want)
+	}
 }
 
 func TestAFilteredSessionPageLeadsPastTheSessionsItsSelectorsLeaveOut(t *testing.T) {
