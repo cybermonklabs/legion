@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -84,14 +83,7 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 	}
 }
 
-func (s *server) readMyAgentRows(
-	ctx context.Context, tx pgx.Tx, query string, args []any, counted bool,
-) ([]displaymodel.MyReplyRow, int, error) {
-	rows, err := tx.Query(ctx, query, args...)
-	if err != nil {
-		return nil, 0, fmt.Errorf("list my agent threads: %w", err)
-	}
-	defer rows.Close()
+func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.MyReplyRow, int, error) {
 	read := []displaymodel.MyReplyRow{}
 	total := 0
 	for rows.Next() {
@@ -99,7 +91,7 @@ func (s *server) readMyAgentRows(
 		if counted {
 			extra = append(extra, &total)
 		}
-		row, err := scanMyAgentRow(rows, s.deps.Origins, extra...)
+		row, err := scanMyAgentRow(rows, s.Deps.Origins, extra...)
 		if err != nil {
 			return nil, 0, err
 		}

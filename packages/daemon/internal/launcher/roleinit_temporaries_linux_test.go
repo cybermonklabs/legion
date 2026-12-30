@@ -27,6 +27,11 @@ func runWithLinuxScratch() error {
 	if !filepath.IsAbs(tmp) {
 		return fmt.Errorf("launcher scratch needs an absolute TEST_TMPDIR, got %q", tmp)
 	}
+	var fs unix.Statfs_t
+	if err := unix.Statfs(tmp, &fs); err != nil {
+		return fmt.Errorf("read the filesystem of TEST_TMPDIR %s: %w", tmp, err)
+	}
+	fmt.Fprintf(os.Stderr, "launcher scratch: TEST_TMPDIR %s is on a filesystem of type %#x\n", tmp, fs.Type)
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -44,15 +49,10 @@ func runWithLinuxScratch() error {
 		if info, err := os.Stat(mount); err != nil || !info.IsDir() {
 			continue
 		}
-		scratch, err := os.MkdirTemp(tmp, "launcher-scratch-")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(scratch)
 		uid, gid := os.Getuid(), os.Getgid()
 		cmd := exec.Command(exe, os.Args[1:]...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-		cmd.Env = append(os.Environ(), launcherScratchRoot+"="+scratch, launcherScratchMount+"="+mount)
+		cmd.Env = append(os.Environ(), launcherScratchMount+"="+mount)
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			Cloneflags:  unix.CLONE_NEWUSER | unix.CLONE_NEWNS,
 			UidMappings: []syscall.SysProcIDMap{{ContainerID: uid, HostID: uid, Size: 1}},
@@ -76,8 +76,8 @@ func execWithLauncherScratch() error {
 		return err
 	}
 	mount := os.Getenv(launcherScratchMount)
-	if err := unix.Mount(os.Getenv(launcherScratchRoot), mount, "", unix.MS_BIND, ""); err != nil {
-		return fmt.Errorf("bind scratch at %s: %w", mount, err)
+	if err := mountTmpfs(mount, "mode=0700"); err != nil {
+		return fmt.Errorf("mount a memory filesystem at %s: %w", mount, err)
 	}
 	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
 		return err

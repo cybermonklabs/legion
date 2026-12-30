@@ -294,6 +294,9 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	if err != nil {
 		return sandbox.Options{}, err
 	}
+	if sandboxed.Virtual != nil {
+		sandboxed.Virtual.MetadataDenialLabel, _ = lookup(sandbox.MetadataDenialLabelVariable)
+	}
 	var volumeTrim *shimwire.LauncherVolumeTrim
 	if t := k.VolumeTrim; t.Enabled {
 		volumeTrim = &shimwire.LauncherVolumeTrim{
@@ -308,38 +311,37 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Sandbox:    sandboxed,
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
-		Dispatch:                credential,
-		ListenerBroker:          cfg.ListenerPresentsBrokerToken(),
-		NATSURLs:                cfg.NatsURLs,
-		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
-		Tools:                   workerImageTools,
-		Pod:                     sandbox.Pod(k.Pod),
-		RoleConfigFiles:         cfg.RoleConfigFiles,
-		ProviderKeys:            providerSecretKeys(cfg.ProviderKeys),
-		LaunchSecrets:           launchSecretNames(cfg, lookup),
-		ProvidersSecrets:        providersSecrets(cfg, lookup),
-		SessionStore:            k.SessionStore,
-		CaptureSessionEvidence:  k.CaptureSessionEvidence,
-		Setup:                   k.Setup,
-		Plugins:                 plugins,
-		TestPostgres:            k.TestPostgres,
-		TestPostgresDisk:        testPostgresDisk,
-		MemoryGuard:             launcherMemoryGuard(k.MemoryGuard.IssuePods),
-		IssuePodsActPercentSet:  k.MemoryGuard.IssuePodsActPercentSet,
-		ControllerMemoryGuard:   launcherMemoryGuard(k.MemoryGuard.ControllerPod),
-		LeakCheckSetting:        cfg.LeakCheck,
-		PrepushRepositories:     cfg.PrepushRepositories,
-		Contracts:               sandboxContracts(),
-		BootTimeout:             cfg.WorkerBootTimeout,
-		RegistrationIntervals:   cfg.WorkerBootRegistrationDeadlineIntervals,
-		BusyBackoff:             busyBackoffFirst,
-		TerminationGrace:        cfg.WorkerStopTimeout,
-		ProbeInterval:           cfg.ProbeInterval,
-		SlowCommandTimeout:      cfg.SlowCommandTimeout,
-		AgentSecrets:            agentSecrets,
-		RepositoryCache:         cache,
-		VolumeTrim:              volumeTrim,
-		Log:                     log,
+		Dispatch:               credential,
+		ListenerBroker:         cfg.ListenerPresentsBrokerToken(),
+		NATSURLs:               cfg.NatsURLs,
+		Tools:                  workerImageTools,
+		Pod:                    sandbox.Pod(k.Pod),
+		RoleConfigFiles:        cfg.RoleConfigFiles,
+		ProviderKeys:           providerSecretKeys(cfg.ProviderKeys),
+		LaunchSecrets:          launchSecretNames(cfg, lookup),
+		ProvidersSecrets:       providersSecrets(cfg, lookup),
+		SessionStore:           k.SessionStore,
+		CaptureSessionEvidence: k.CaptureSessionEvidence,
+		Setup:                  k.Setup,
+		Plugins:                plugins,
+		TestPostgres:           k.TestPostgres,
+		TestPostgresDisk:       testPostgresDisk,
+		MemoryGuard:            launcherMemoryGuard(k.MemoryGuard.IssuePods),
+		IssuePodsActPercentSet: k.MemoryGuard.IssuePodsActPercentSet,
+		ControllerMemoryGuard:  launcherMemoryGuard(k.MemoryGuard.ControllerPod),
+		LeakCheckSetting:       cfg.LeakCheck,
+		PrepushRepositories:    cfg.PrepushRepositories,
+		Contracts:              sandboxContracts(),
+		BootTimeout:            cfg.WorkerBootTimeout,
+		RegistrationIntervals:  cfg.WorkerBootRegistrationDeadlineIntervals,
+		BusyBackoff:            busyBackoffFirst,
+		TerminationGrace:       cfg.WorkerStopTimeout,
+		ProbeInterval:          cfg.ProbeInterval,
+		SlowCommandTimeout:     cfg.SlowCommandTimeout,
+		AgentSecrets:           agentSecrets,
+		RepositoryCache:        cache,
+		VolumeTrim:             volumeTrim,
+		Log:                    log,
 	}
 	opts.RetireProjectRulesConfigMap, _ = lookup("LEGION_RETIRE_PROJECT_RULES_CONFIGMAP")
 	if value, ok := lookup("LEGION_RETIRE_PROJECT_RULES_APPLY"); ok {
@@ -375,6 +377,9 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 		settled.MicroVM = &sandbox.MicroVM{
 			ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, RuntimeClass: m.RuntimeClass, DefaultMemory: m.DefaultMemory,
 			KeepVolume: m.KeepVolume,
+		}
+		if work := m.BlockWork; work != nil {
+			settled.MicroVM.BlockWork = &sandbox.BlockWork{Image: work.Image, WorkerImage: work.WorkerImage, Issues: work.Issues}
 		}
 		if endpoint := m.Metadata; endpoint != nil {
 			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{
@@ -421,7 +426,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 	if k == nil || k.AgentSecrets == nil {
 		return nil, nil, nil
 	}
-	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: secretsBrokerClient(), TokenFile: k.AgentSecrets.TokenFile, Log: log}
+	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: secretsBrokerClient(), TokenFile: k.AgentSecrets.TokenFile, Service: k.AgentSecrets.LauncherService, Log: log}
 	go func() { _ = client.Start(context.Background()) }()
 	return brokerEnroller{client: client}, newRegistrar(*k.AgentSecrets, client), client
 }
@@ -517,6 +522,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 				return nil, err
 			}
 			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, opts.Log)
+			opts.GitHubRepositoryCredential = appauth.GitHubRepositoryCredential(apps, serving)
 			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)

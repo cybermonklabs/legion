@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
@@ -21,8 +22,15 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 		if len(sandboxes) == 0 {
 			return nil
 		}
+		retained := 0
 		for _, object := range sandboxes {
-			err := r.deleteSandbox(ctx, object)
+			kept, err := r.cleanupTreeSandbox(ctx, tree, object)
+			if err == nil {
+				if kept {
+					retained++
+				}
+				continue
+			}
 			if fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
 				select {
 				case <-ctx.Done():
@@ -31,11 +39,47 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 				}
 				break
 			}
-			if err != nil {
-				return err
-			}
+			return err
+		}
+		if retained == len(sandboxes) {
+			return nil
 		}
 	}
+}
+
+func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *unstructured.Unstructured) (bool, error) {
+	if !storedOwnsScopedVolume(object) {
+		return false, r.deleteSandbox(ctx, object)
+	}
+	release, err := r.lockPod(ctx, object.GetName())
+	if err != nil {
+		return false, err
+	}
+	defer release()
+
+	s, err := decodeSandbox(object)
+	if err != nil {
+		return false, err
+	}
+	issue, provisioned := provisionedIssue(s.Spec.PodTemplate.Spec)
+	if !provisioned {
+		issue = s.Labels[labelIssue]
+	}
+	home, err := r.store.IssueSandboxHome(ctx, r.project, issue)
+	if err != nil {
+		return false, err
+	}
+	if kept, err := r.liveOtherSandboxHome(ctx, tree, home); err != nil || kept {
+		return kept, err
+	}
+	return false, r.deleteSandbox(ctx, object)
+}
+
+func (r *Runtime) liveOtherSandboxHome(ctx context.Context, tree, home string) (bool, error) {
+	if home == "" || home == tree {
+		return false, nil
+	}
+	return r.store.TreeLive(ctx, r.project, home)
 }
 
 func (r *Runtime) treeSandboxes(ctx context.Context, tree string) ([]*unstructured.Unstructured, error) {
@@ -79,7 +123,7 @@ func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstru
 	}
 	r.forgetLauncherCredentials(s)
 	r.noteTaken(name, sandboxTaken{uid: uid})
-	return r.awaitSandboxDeleted(ctx, name)
+	return r.awaitSandboxDeleted(ctx, name, uid)
 }
 
 type sandboxTaken struct {
@@ -127,36 +171,49 @@ func recordsRelease(u *unstructured.Unstructured, uid types.UID) bool {
 	return record != "" && record == string(uid)
 }
 
-func (r *Runtime) deleteStoredSandbox(ctx context.Context, name string) error {
+func (r *Runtime) deleteStoredSandbox(ctx context.Context, s *sandbox, authorize func(context.Context) (bool, error)) (bool, error) {
+	name := s.Name
+	for {
+		object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
+			return true, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read sandbox %s: %w", name, err)
+		}
+		if object.GetUID() != s.UID || object.GetGeneration() != s.Generation {
+			return false, runtime.ErrSandboxChanged
+		}
+		if authorize != nil {
+			act, err := authorize(ctx)
+			if err != nil || !act {
+				return false, err
+			}
+		}
+		if err := r.deleteSandbox(ctx, object); !fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
+			return err == nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(recheckInterval):
+		}
+	}
+}
+
+func (r *Runtime) awaitSandboxDeleted(ctx context.Context, name string, uid types.UID) error {
+	deadline := time.NewTimer(r.bootTimeout)
+	defer deadline.Stop()
 	for {
 		object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
 		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("read sandbox %s: %w", name, err)
-		}
-		if err := r.deleteSandbox(ctx, object); !fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(recheckInterval):
-		}
-	}
-}
-
-func (r *Runtime) awaitSandboxDeleted(ctx context.Context, name string) error {
-	deadline := time.NewTimer(r.bootTimeout)
-	defer deadline.Stop()
-	for {
-		_, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
-			return nil
-		}
-		if err != nil {
 			return fmt.Errorf("confirm Sandbox %s deletion: %w", name, err)
+		}
+		if object.GetUID() != uid {
+			return nil
 		}
 		select {
 		case <-ctx.Done():

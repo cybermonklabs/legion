@@ -1,0 +1,476 @@
+import { describe, expect, test } from "bun:test";
+import {
+  attemptKey,
+  decideDelivery,
+  type HandledIdentity,
+  type WordsKey,
+  wordsKey,
+} from "./identity";
+import {
+  createRecordProjection,
+  decodeHostRecord,
+  encodeRecords,
+  type PersonRowAttribution,
+  projectRecords,
+  receiptCoversRow,
+  sameRow,
+} from "./records";
+import {
+  ANSWER,
+  BINDING,
+  completion,
+  EFFECT,
+  found,
+  HOUR,
+  PERSON,
+  RECEIPT,
+  ROW,
+  T0,
+} from "./records-test-fixtures";
+import { savedFollows } from "./saved-follows";
+
+describe("append only record projection", () => {
+  test("retains 20001 completions and identities older than 72 hours without count eviction", () => {
+    const records = Array.from({ length: 20_001 }, (_, index) =>
+      completion(
+        {
+          sessionId: BINDING.sessionId,
+          source: "dispatch",
+          eventId: `event-${index}`,
+        },
+        { kind: "conversation", shown: true, effect: EFFECT },
+        `completion-${index}`
+      )
+    );
+    const view = found(projectRecords(BINDING, records));
+    expect(view.completions).toHaveLength(20_001);
+    for (const eventId of ["event-0", "event-10000", "event-20000"]) {
+      expect(
+        decideDelivery(
+          view,
+          { sessionId: BINDING.sessionId, source: "dispatch", eventId },
+          undefined,
+          T0 + 1000 * HOUR
+        ).kind
+      ).toBe("handled");
+    }
+  });
+
+  test("preserves optional unknown raw records and optional fields byte for byte", () => {
+    const unknown =
+      ' { "format":9,"required":false,"sessionId":"recipient-a","journalId":"journal-a","id":"future-a","recordedAt":1,"kind":"future-kind","payload":{"future":true} }\n';
+    const known = `${JSON.stringify({ ...completion(PERSON, { kind: "passed-over", shown: false, reason: "late" }), future: { words: "kept" } })}\n`;
+    const view = found(projectRecords(BINDING, [unknown, known]));
+    expect(encodeRecords(view)).toBe(unknown + known);
+    expect(view.records[0]?.record).toBeUndefined();
+    expect(view.completions).toHaveLength(1);
+    expect(
+      decideDelivery(
+        view,
+        { sessionId: BINDING.sessionId, source: "dispatch", eventId: "future-a" },
+        undefined,
+        T0
+      ).kind
+    ).toBe("unseen");
+  });
+
+  test.each([
+    ["an outcome", "completion", { outcome: { kind: "future", shown: false } }],
+    [
+      "a mode",
+      "completion",
+      { identity: { ...PERSON, person: { ...PERSON.person, mode: "future" } } },
+    ],
+    ["a follow operation", "follow-change", { operation: "future" }],
+  ] as const)(
+    "a later build that adds %s gives that record the next format, since this one stops at it in its own",
+    (_, kind, added) => {
+      const known = completion(PERSON, { kind: "passed-over", shown: false, reason: "late" });
+      const later = {
+        ...known,
+        id: "later",
+        required: false,
+        kind,
+        payload: { ...known.payload, ...added },
+      };
+      expect(projectRecords(BINDING, [JSON.stringify(later), known]).kind).toBe("unavailable");
+      const next = JSON.stringify({ ...later, format: 2 });
+      const view = found(projectRecords(BINDING, [next, known]));
+      expect(view.completions).toHaveLength(1);
+      expect(encodeRecords(view)).toStartWith(next);
+    }
+  );
+
+  test("blocks mandatory unsupported records complete corruption and inconsistent outcomes", () => {
+    const base = completion(PERSON, { kind: "passed-over", shown: false, reason: "late" });
+    for (const value of [
+      { ...base, format: 2 },
+      { ...base, kind: "future-required" },
+      {
+        ...base,
+        payload: {
+          identity: PERSON,
+          confirmation: "confirmed",
+          outcome: { kind: "conversation", shown: false, effect: EFFECT },
+        },
+      },
+      {
+        ...base,
+        payload: {
+          identity: PERSON,
+          confirmation: "confirmed",
+          outcome: { kind: "withdrawn", shown: true, reason: "no" },
+        },
+      },
+      { ...base, journalId: "another-journal" },
+      "{complete invalid json}\n",
+    ])
+      expect(
+        projectRecords(BINDING, [
+          JSON.stringify(value) === undefined
+            ? ""
+            : typeof value === "string"
+              ? value
+              : JSON.stringify(value),
+        ]).kind
+      ).toBe("unavailable");
+    expect(decodeHostRecord({ ...base, required: false, payload: { malformed: true } }).kind).toBe(
+      "unavailable"
+    );
+  });
+
+  test("binds byte receipts to exact bytes and rejects rewritten or wrong owner references", () => {
+    const row = {
+      ...ROW,
+      location: {
+        kind: "bytes",
+        fileId: "/canonical/transcript.jsonl",
+        startByte: 4,
+        endByteExclusive: 32,
+        digest: "a".repeat(64),
+      },
+    } as const;
+    const receipt = { ...RECEIPT, frontier: { ...row.location } };
+    expect(receiptCoversRow(receipt, row)).toBe(true);
+    expect(
+      receiptCoversRow({ ...receipt, frontier: { ...row.location, digest: "b".repeat(64) } }, row)
+    ).toBe(false);
+    expect(receiptCoversRow({ ...receipt, frontier: { ...row.location, startByte: 0 } }, row)).toBe(
+      false
+    );
+    expect(
+      receiptCoversRow({ ...receipt, frontier: { ...row.location, endByteExclusive: 64 } }, row)
+    ).toBe(false);
+    expect(sameRow(row, { ...row, journal: { ...row.journal, incarnation: "rewritten" } })).toBe(
+      false
+    );
+    const malformed = {
+      ...completion(PERSON, { kind: "conversation", shown: true, effect: EFFECT }),
+      payload: {
+        identity: PERSON,
+        confirmation: "confirmed",
+        outcome: {
+          kind: "conversation",
+          shown: true,
+          effect: {
+            ...EFFECT,
+            receipt: { ...RECEIPT, fence: { kind: "keeper", generation: "keeper-7" } },
+          },
+        },
+      },
+    };
+    expect(decodeHostRecord(malformed).kind).toBe("unavailable");
+  });
+
+  test("updates display without changing stop outcome and starts the window at late confirmation", () => {
+    const stop = completion(PERSON, { kind: "stop-not-known", shown: false, answer: ANSWER });
+    const before = found(projectRecords(BINDING, [stop]));
+    const next = { ...PERSON, eventId: "later-attempt", person: { ...PERSON.person, attempt: 2 } };
+    expect(decideDelivery(before, next, undefined, T0 + HOUR).kind).toBe("unseen");
+    const view = found(
+      projectRecords(BINDING, [
+        stop,
+        {
+          format: 1,
+          required: true,
+          ...BINDING,
+          id: "late-display",
+          recordedAt: T0 + 100 * HOUR,
+          kind: "display-confirmed",
+          payload: { completionId: stop.id, effect: { ...EFFECT, confirmedAt: T0 + 100 * HOUR } },
+        },
+      ])
+    );
+    expect(view.completions[0]?.outcome).toEqual({
+      kind: "stop-not-known",
+      shown: false,
+      answer: ANSWER,
+    });
+    expect(view.completions[0]?.shown).toBe(true);
+    expect(decideDelivery(view, next, undefined, T0 + 171 * HOUR).kind).toBe("handled");
+    expect(decideDelivery(view, next, undefined, T0 + 173 * HOUR).kind).toBe("unseen");
+  });
+
+  test("keeps attribution and acceptance nonterminal and folds follows gaps positions and batched comment metadata", () => {
+    const view = found(
+      projectRecords(BINDING, [
+        {
+          format: 1,
+          required: true,
+          ...BINDING,
+          id: "accept",
+          recordedAt: T0,
+          kind: "acceptance-attempt",
+          payload: { identity: PERSON, acceptedAt: T0 },
+        },
+        {
+          format: 1,
+          required: true,
+          ...BINDING,
+          id: "attribute",
+          recordedAt: T0,
+          kind: "person-row",
+          payload: { identity: PERSON, attribution: ROW.person },
+        },
+        {
+          format: 1,
+          required: true,
+          ...BINDING,
+          id: "follow",
+          recordedAt: T0,
+          kind: "follow-change",
+          payload: { operation: "replace", topics: ["X", "R"] },
+        },
+        {
+          format: 1,
+          required: true,
+          ...BINDING,
+          id: "unfollow",
+          recordedAt: T0,
+          kind: "follow-change",
+          payload: { operation: "change", added: {}, removed: { topics: ["X"] } },
+        },
+        {
+          format: 1,
+          required: true,
+          ...BINDING,
+          id: "position-2",
+          recordedAt: T0,
+          kind: "relay-position",
+          payload: { consumer: "mail", sequence: 2 },
+        },
+        {
+          format: 1,
+          required: true,
+          ...BINDING,
+          id: "position-1",
+          recordedAt: T0,
+          kind: "relay-position",
+          payload: { consumer: "mail", sequence: 1 },
+        },
+        {
+          format: 1,
+          required: true,
+          ...BINDING,
+          id: "gap",
+          recordedAt: T0,
+          kind: "gap",
+          payload: { gapId: "loss-a", effect: EFFECT, detail: "one loss" },
+        },
+      ])
+    );
+    expect(decideDelivery(view, PERSON, undefined, T0).kind).toBe("unseen");
+    expect(view.personRows.size).toBe(0);
+    const texts: readonly [HandledIdentity, PersonRowAttribution | undefined][] = [
+      [{ ...PERSON, person: { ...PERSON.person, mode: "steer" } }, ROW.person],
+      [{ ...PERSON, person: { ...PERSON.person, edited_at: "2026-12-27T12:01:00Z" } }, undefined],
+    ];
+    for (const [copy, attribution] of texts) {
+      expect(view.personAttributions.get(wordsKey(copy) as WordsKey)).toEqual(attribution);
+      expect(view.attempts.has(attemptKey(copy) ?? "")).toBe(true);
+    }
+    expect(savedFollows(view).state).toEqual({ topics: ["R"] });
+    expect(view.relayPositions.get("mail")).toBe(2);
+    expect(view.gaps.size).toBe(1);
+  });
+
+  test("a Stop saved on an attempt is read with it, and a field of a later build stays in the attempt", () => {
+    const attempt = (id: string, added: object) => ({
+      format: 1,
+      required: true,
+      ...BINDING,
+      id,
+      recordedAt: T0,
+      kind: "acceptance-attempt",
+      payload: { identity: PERSON, acceptedAt: T0, ...added },
+    });
+    const saved = [
+      attempt("asked", {}),
+      attempt("stopped", { stoppedAt: T0 + 1 }),
+      attempt("asked-again", { future: "kept" }),
+    ].map((record) => `${JSON.stringify(record)}\n`);
+    const view = found(projectRecords(BINDING, saved));
+    const payload = view.attempts.get(attemptKey(PERSON) ?? "")?.payload;
+    expect(payload).toEqual({ identity: PERSON, acceptedAt: T0, stoppedAt: T0 + 1 });
+    expect(encodeRecords(view)).toBe(saved.join(""));
+  });
+
+  test("tells what became of a text by the copy that showed after one that was passed over", () => {
+    const late = { kind: "passed-over", shown: false, reason: "a late side question" } as const;
+    const sent: HandledIdentity = { ...PERSON, person: { ...PERSON.person, mode: "steer" } };
+    const view = found(
+      projectRecords(BINDING, [
+        completion(PERSON, late, "late"),
+        completion(PERSON, late, "late-again"),
+        completion(sent, { kind: "conversation", shown: true, effect: EFFECT }, "shown"),
+      ])
+    );
+    expect(view.completionByAttempt.get(wordsKey(PERSON) as WordsKey)?.id).toBe("shown");
+  });
+});
+
+test("prepares append batches without mutating decisions and commits only after storage accepts", () => {
+  const projection = createRecordProjection(BINDING);
+  const record = completion(PERSON, { kind: "conversation", shown: true, effect: EFFECT });
+  const prepared = found(projection.prepare([record]));
+  expect(found(projection.read()).completions).toHaveLength(0);
+  expect(decideDelivery(found(projection.read()), PERSON, undefined, T0).kind).toBe("unseen");
+  expect(found(prepared.commit()).completions).toHaveLength(1);
+  expect(decideDelivery(found(projection.read()), PERSON, undefined, T0).kind).toBe("handled");
+  const invalid = projection.prepare([
+    {
+      ...record,
+      payload: {
+        identity: PERSON,
+        confirmation: "confirmed",
+        outcome: { kind: "failed", shown: false, reason: "different same id" },
+      },
+    },
+  ]);
+  expect(invalid.kind).toBe("unavailable");
+  expect(found(projection.read()).completions).toHaveLength(1);
+});
+
+test("rejects invalid cross record batches without exposing earlier records", () => {
+  const projection = createRecordProjection(BINDING);
+  const record = completion(PERSON, { kind: "conversation", shown: true, effect: EFFECT });
+  const invalid = projection.prepare([
+    record,
+    {
+      format: 1,
+      required: true,
+      ...BINDING,
+      id: "orphan-display",
+      recordedAt: T0,
+      kind: "display-confirmed",
+      payload: { completionId: "missing-completion", effect: EFFECT },
+    },
+  ]);
+  expect(invalid.kind).toBe("unavailable");
+  expect(found(projection.read()).completions).toHaveLength(0);
+  const valid = found(
+    projection.prepare([
+      record,
+      {
+        format: 1,
+        required: true,
+        ...BINDING,
+        id: "display",
+        recordedAt: T0,
+        kind: "display-confirmed",
+        payload: { completionId: record.id, effect: EFFECT },
+      },
+    ])
+  );
+  expect(found(valid.commit()).completions).toHaveLength(1);
+});
+
+test("an invalid follow record refuses the whole append before changing owed topics", () => {
+  for (const invalid of [-1, "yesterday", null]) {
+    for (const [kind, payload] of [
+      [
+        "follow-change",
+        { operation: "replace", topics: ["new-topic"], since: { "new-topic": invalid } },
+      ],
+      [
+        "follow-change",
+        { operation: "replace", topics: ["new-topic"], ended: { "new-topic": invalid } },
+      ],
+      ["follow-change", { operation: "change", added: { topics: invalid }, removed: {} }],
+      ["follow-change", { operation: "change", added: {}, removed: { topics: invalid } }],
+      ["relay-position", { consumer: "mail", sequence: 9, follows: { "old-topic": invalid } }],
+      ["relay-position", { consumer: "mail", sequence: 9, ended: { "old-topic": invalid } }],
+    ] as const) {
+      const projection = createRecordProjection(BINDING);
+      const base = { format: 1, required: true, ...BINDING, recordedAt: T0 };
+      found(
+        projection.append([
+          JSON.stringify({
+            ...base,
+            id: "old-follow",
+            kind: "follow-change",
+            payload: { operation: "replace", topics: ["old-topic"] },
+          }),
+        ])
+      );
+      const batch = projection.prepare([
+        JSON.stringify({
+          ...base,
+          id: "new-follow",
+          kind: "follow-change",
+          payload: { operation: "change", added: { topics: ["new-topic"] }, removed: {} },
+        }),
+        JSON.stringify({ ...base, id: "invalid", kind, payload }),
+      ]);
+      expect(batch.kind).toBe("unavailable");
+      expect(savedFollows(found(projection.read())).state?.topics).toEqual(["old-topic"]);
+    }
+  }
+});
+
+test("a topic that was left keeps its follow time until a position says when that ended", () => {
+  const record = (id: string, kind: string, payload: unknown) =>
+    JSON.stringify({ format: 1, required: true, ...BINDING, recordedAt: T0, id, kind, payload });
+  const position = (times: object) => ({ consumer: "mail", sequence: 1, ...times });
+  const killedBeforeTheEnd = [
+    record("follow", "follow-change", { operation: "replace", topics: ["role"] }),
+    record("position", "relay-position", position({ follows: { role: T0 - HOUR } })),
+    record("left", "follow-change", {
+      operation: "change",
+      added: {},
+      removed: { topics: ["role"] },
+    }),
+  ];
+  const left = savedFollows(found(projectRecords(BINDING, killedBeforeTheEnd)));
+  expect(left.state).toEqual({ topics: [] });
+  expect(left.position?.follows).toEqual({ role: T0 - HOUR });
+
+  const drained = record("drained", "relay-position", position({ follows: {} }));
+  const later = savedFollows(found(projectRecords(BINDING, [...killedBeforeTheEnd, drained])));
+  expect(later.position?.follows).toEqual({});
+});
+
+test("a damaged list of owed frames refuses the append instead of forgetting what a topic is owed", () => {
+  const base = { format: 1, required: true, ...BINDING, recordedAt: T0 };
+  const owed = { seq: 5, subject: "notifications.team.deploys", stored_at: "2026-12-27T00:00:00Z" };
+  const position = (drain: unknown) =>
+    JSON.stringify({
+      ...base,
+      id: "position",
+      kind: "relay-position",
+      payload: {
+        consumer: "mail",
+        sequence: 4,
+        ended: { "notifications.team.deploys": T0 },
+        drain,
+      },
+    });
+  for (const damaged of [
+    { owed: [{ ...owed, seq: "5" }] },
+    { owed: [{ ...owed, subject: "" }] },
+    { owed: [{ seq: 5, subject: owed.subject }] },
+    {},
+  ])
+    expect(createRecordProjection(BINDING).prepare([position(damaged)]).kind).toBe("unavailable");
+  expect(createRecordProjection(BINDING).prepare([position({ owed: [owed] })]).kind).toBe("found");
+});

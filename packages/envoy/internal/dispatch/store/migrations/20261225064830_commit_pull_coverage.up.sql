@@ -1,7 +1,6 @@
 -- 20261225064830_commit_pull_coverage.up.sql
 --
--- The third of the seven migrations that store the facts the results reads rest on
--- (20261225064828 says which): which commits' pull requests Dispatch has learned. It adds:
+-- Stores which commits' pull requests Dispatch has learned. It adds:
 --
 --   commit_pull_coverage one row per commit of a repository: a read of GitHub's pull requests of
 --                        the commit, or a commit that a stored pull request head names, with the

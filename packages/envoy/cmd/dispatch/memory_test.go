@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package main
 
@@ -74,25 +74,13 @@ func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 
 func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID string, count int) {
 	t.Helper()
-	versioned := docs.NewPgVersioned(memory.database)
-	loaded, err := versioned.Load(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("load compacted source for extra updates: %v", err)
-	}
-	document := crdt.New()
-	if err := crdt.ApplyUpdateV1(document, loaded.Update, nil); err != nil {
-		t.Fatalf("decode compacted source for extra updates: %v", err)
-	}
-	meta := document.GetMap("cold-read-memory")
-	for index := range count {
-		before := document.StateVector()
+	memory.appendUpdates(t, artifactID, count, func(document *crdt.Doc, index int) error {
+		meta := document.GetMap("cold-read-memory")
 		document.Transact(func(txn *crdt.Transaction) {
 			meta.Set(txn, fmt.Sprintf("update-%d", index), "x")
 		})
-		if _, err := versioned.AppendUpdate(context.Background(), artifactID, crdt.EncodeStateAsUpdateV1(document, before)); err != nil {
-			t.Fatalf("append cold-read memory update %d: %v", index, err)
-		}
-	}
+		return nil
+	})
 	if _, err := memory.database.Pool.Exec(context.Background(), `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("clear synthetic updates' settlement marker: %v", err)
 	}
@@ -104,10 +92,7 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 	shape := admittedShape{name: `\)\_`, markdown: heaviestAdmittedNamed(t, `\)\_`)}
 	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 	appendColdReadMemoryUpdates(t, memory, artifactID, 4)
-	var updates int
-	if err := memory.database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
-		t.Fatalf("count multi-update history: %v", err)
-	}
+	updates, _ := memory.storedLog(t, artifactID)
 	if updates < 2 {
 		t.Fatalf("multi-update history has %d row, want at least 2", updates)
 	}
@@ -175,22 +160,23 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
 	reader := memory.start(t)
 	memory.env = nil
-	var listening []string
+	var address string
+	var listening bool
 	testwait.Eventually(t, "the reader's line naming its profiler's address, or its exit", func() bool {
-		listening = pprofListening.FindStringSubmatch(reader.output.String())
+		address, listening = pprofListeningAddress(reader.output.String())
 		select {
 		case <-reader.exited:
 			return true
 		default:
-			return listening != nil
+			return listening
 		}
 	})
-	if listening == nil {
+	if !listening {
 		t.Fatalf("the reader logged no line naming its profiler's address:\n%s", reader.outputTail())
 	}
 	cache := func() docs.ReadCacheFigures {
 		t.Helper()
-		response, err := http.Get("http://" + listening[1] + "/debug/vars")
+		response, err := http.Get("http://" + address + "/debug/vars")
 		if err != nil {
 			t.Fatalf("GET /debug/vars on the reader's profiler: %v", err)
 		}
@@ -484,10 +470,9 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 		name, method, path string
 		body               map[string]any
 		refuses            bool
-		rollWindow         bool
 	}{
-		{"PATCH /api/v1/asks/{id}", http.MethodPatch, "", map[string]any{"options": []map[string]string{{"label": "A", "description": prose}}}, true, false},
-		{"POST /api/v1/asks/{id}/answer", http.MethodPost, "/answer", map[string]any{"text": prose, "expected_edited_at": nil}, false, true},
+		{"PATCH /api/v1/asks/{id}", http.MethodPatch, "", map[string]any{"options": []map[string]string{{"label": "A", "description": prose}}}, true},
+		{"POST /api/v1/asks/{id}/answer", http.MethodPost, "/answer", map[string]any{"text": prose, "expected_edited_at": nil}, false},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
@@ -497,9 +482,6 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 				t.Fatalf("encode the write: %v", err)
 			}
 			server := memory.start(t)
-			if route.rollWindow {
-				registerOtherBuild(t, context.Background(), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
-			}
 			issue := server.createIssue(t, "Ask growth by "+route.name, spec.String())
 			refused := false
 			for index, askID := range server.blockAsks(t, issue.Key, asks) {
@@ -588,7 +570,7 @@ func TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	requireMemoryLinux(t)
 	run := memorySnapshotRunKey(t)
 	writes := memorySnapshotFromSeed(t, "writes "+run, writeReturnedAnswers)
-	coldPeaks(t, "returned answers", run, writes, true)
+	coldPeaks(t, "returned answers", run, writes)
 }
 
 func writeReturnedAnswers(t *testing.T, memory *memoryHarness) createdIssue {
@@ -610,8 +592,6 @@ func writeReturnedAnswers(t *testing.T, memory *memoryHarness) createdIssue {
 		t.Fatalf("encode the answer past the bound: %v", err)
 	}
 	server := memory.start(t)
-	other := registerOtherBuild(t, context.Background(), memory.database.Pool.Config().ConnString(), earlierBuildStamp, "")
-	defer other.stop()
 	issue := server.createIssue(t, "Returned answers", spec.String())
 	askIDs := server.blockAsks(t, issue.Key, asks)
 	refusal := server.send(t, http.MethodPost, "/api/v1/asks/"+askIDs[0]+"/answer", "application/json", bytes.NewReader(tooLong), http.Header{"X-Dispatch-User": {"alice"}})
@@ -736,7 +716,7 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 				}
 				return issue
 			})
-			coldPeaks(t, shape.name, run, writes, false)
+			coldPeaks(t, shape.name, run, writes)
 		})
 	}
 }
@@ -748,7 +728,8 @@ const (
 	fullMarginOther              fullMarginPart = "other"
 	fullMarginLast               fullMarginPart = "last"
 	fullMarginDelimiters         fullMarginPart = "delimiters"
-	fullMarginTablesAndLinks     fullMarginPart = "tables and links"
+	fullMarginFourColumnTable    fullMarginPart = "four-column table"
+	fullMarginAutolinks          fullMarginPart = "autolinks"
 	fullMarginBreaksAndFootnotes fullMarginPart = "breaks and footnotes"
 )
 
@@ -761,8 +742,10 @@ func fullMarginPartOf(name string) fullMarginPart {
 		return fullMarginOther
 	case "a_b*":
 		return fullMarginDelimiters
-	case "a four-column table", "autolinks":
-		return fullMarginTablesAndLinks
+	case "a four-column table":
+		return fullMarginFourColumnTable
+	case "autolinks":
+		return fullMarginAutolinks
 	case "hard breaks of a backslash", "footnote references":
 		return fullMarginBreaksAndFootnotes
 	case "empty quotes":
@@ -792,9 +775,14 @@ func TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	requireFullMarginMemoryBound(t, fullMarginDelimiters, 1)
 }
 
-func TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+func TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginTablesAndLinks, 2)
+	requireFullMarginMemoryBound(t, fullMarginFourColumnTable, 1)
+}
+
+func TestAutolinksWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginAutolinks, 1)
 }
 
 func TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
@@ -908,7 +896,7 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 					return err
 				},
 			}
-			coldReadSchedule(t, group, name, shape.name+" "+run, &margin.built, textDB, artifactID, false, fullMargin)
+			coldReadSchedule(t, group, name, shape.name+" "+run, &margin.built, textDB, artifactID, fullMargin)
 
 			alone, full := noMargin.peak, fullMargin.peak
 			recordColdLiveEdit(t, shape.name+" with no margin", noMarginAnswer, alone)
@@ -960,7 +948,7 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	stored := func() (versions, updates []string) {
 		t.Helper()
 		if err := memory.database.Pool.QueryRow(ctx, `select
-			array(select markdown from artifact_versions where artifact_id = $1 order by number),
+			array(select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1 order by number),
 			array(select version::text || ':' || md5(update) from doc_updates where artifact_id = $1 order by version)
 		`, artifactID).Scan(&versions, &updates); err != nil {
 			t.Fatalf("read the document's saved versions and update fingerprints: %v", err)

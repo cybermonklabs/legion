@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -115,10 +116,13 @@ type DefaultBranchFact struct {
 // it. repo is compared without case.
 func StoredDefaultBranch(ctx context.Context, q store.Queryer, repo string) (DefaultBranchFact, bool, error) {
 	var branch, refused, reason, failure, failedBy *string
-	var observed time.Time
+	var observed *time.Time
 	err := q.QueryRow(ctx, `
-		select branch, refused_cause, unread_reason, failure, failed_by, observed_at
-		from repository_default_branches where repo = lower($1)
+		select b.default_branch, o.refused_cause, o.unread_reason, o.failure, o.failed_by, o.observed_at
+		from (values (lower($1))) r(repo)
+		left join repository_default_branches b using (repo)
+		left join repository_default_branch_outcomes o on o.repo = r.repo and b.repo is null
+		where b.repo is not null or o.repo is not null
 	`, repo).Scan(&branch, &refused, &reason, &failure, &failedBy, &observed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DefaultBranchFact{}, false, nil
@@ -126,26 +130,19 @@ func StoredDefaultBranch(ctx context.Context, q store.Queryer, repo string) (Def
 	if err != nil {
 		return DefaultBranchFact{}, false, fmt.Errorf("read the stored default branch of %s: %w", repo, err)
 	}
-	return DefaultBranchFact{Branch: valueOf(branch), RefusedCause: valueOf(refused), Unread: unreadOf(reason, failedBy, failure, &observed)}, true, nil
+	return DefaultBranchFact{Branch: valueOf(branch), RefusedCause: valueOf(refused), Unread: unreadOf(reason, failedBy, failure, observed)}, true, nil
 }
 
-// RecordDefaultBranch stores branch as repo's default branch, observed at observedAt by source
-// (pull_request, push, repository_read or result_write). It replaces a refusal or an unread row
-// whatever their time, and a branch observed no later than observedAt; a later branch stays.
-func RecordDefaultBranch(ctx context.Context, db refs.Execer, repo, branch string, observedAt time.Time, source string) error {
+// RecordDefaultBranch stores a successful observation of a repository's default branch.
+func RecordDefaultBranch(ctx context.Context, pool *store.Pool, repo, branch string, observedAt time.Time, source string) error {
+	return recordObservedDefaultBranch(ctx, pool, nil, repo, branch, observedAt, source)
+}
+
+func recordObservedDefaultBranch(ctx context.Context, pool *store.Pool, broker *events.Broker, repo, branch string, observedAt time.Time, source string) error {
 	if branch == "" {
-		return fmt.Errorf("record the default branch of %s: no branch was named", repo)
+		return fmt.Errorf("record the default branch of %s from %s: no branch was named", repo, source)
 	}
-	if _, err := db.Exec(ctx, `
-		insert into repository_default_branches (repo, branch, observed_at, source)
-		values (lower($1), $2, $3, $4)
-		on conflict (repo) do update set branch = excluded.branch, refused_cause = null, unread_reason = null,
-			failure = null, failed_by = null, observed_at = excluded.observed_at, source = excluded.source
-		where repository_default_branches.branch is null or repository_default_branches.observed_at <= excluded.observed_at
-	`, repo, branch, observedAt, source); err != nil {
-		return fmt.Errorf("record the default branch of %s: %w", repo, err)
-	}
-	return nil
+	return recordRepositoryBranch(ctx, pool, broker, repo, branch, observedAt)
 }
 
 // RecordRepositoryRefused stores GitHub's refusal to let the App read repo (a 403 or 404 that is
@@ -153,11 +150,10 @@ func RecordDefaultBranch(ctx context.Context, db refs.Execer, repo, branch strin
 // refusal, never a stored branch: GitHub answers 404 for a commit a readable repository lacks too.
 func RecordRepositoryRefused(ctx context.Context, db refs.Execer, repo, cause, source string) error {
 	if _, err := db.Exec(ctx, `
-		insert into repository_default_branches (repo, refused_cause, observed_at, source)
-		values (lower($1), $2, now(), $3)
-		on conflict (repo) do update set refused_cause = excluded.refused_cause, unread_reason = null,
-			failure = null, failed_by = null, observed_at = excluded.observed_at, source = excluded.source
-		where repository_default_branches.branch is null
+		insert into repository_default_branch_outcomes (repo, outcome, refused_cause, observed_at, source)
+		values (lower($1), 'refused', $2, now(), $3)
+		on conflict (repo) do update set outcome = excluded.outcome, refused_cause = excluded.refused_cause,
+			unread_reason = null, failure = null, failed_by = null, observed_at = excluded.observed_at, source = excluded.source
 	`, repo, cmp.Or(cause, "GitHub refused the App's read of the repository"), source); err != nil {
 		return fmt.Errorf("record that GitHub refused the reads of %s: %w", repo, err)
 	}
@@ -222,31 +218,31 @@ func (f OnBranchFact) String() string {
 	return "none"
 }
 
-// StoredOnBranch is what the store holds about branch's history in repo holding sha: the row of
-// branch_commit_reads, and where it holds none, a yes of branch_commits, which the release before
-// writes. A no of branch_commits counts as no row, since it carries no tip. The EarlierRead names
-// the writer's read of an unread row, and is zero beside every other answer. repo is compared
-// without case.
+// StoredOnBranch reports whether branch in repo holds sha. A yes in branch_commit_reads stands.
+// A yes in branch_commits also stands when branch_commit_reads has no row or its read_at is no
+// later than the yes's checked_at. A no in branch_commits carries no tip and is ignored. The
+// EarlierRead names the writer's read only when the answer is unread. Repo is compared without
+// case.
 func StoredOnBranch(ctx context.Context, q store.Queryer, repo, branch, sha string) (OnBranchFact, EarlierRead, error) {
 	var (
-		read                                        bool
-		onBranch, legacy                            *bool
+		read, legacyYes                             bool
+		onBranch                                    *bool
 		comparedTip, tip, reason, failure, failedBy *string
 		readAt                                      *time.Time
 	)
 	err := q.QueryRow(ctx, `
 		select r.repo is not null, r.on_branch, r.compared_tip, r.unread_reason, r.failure, r.failed_by, r.read_at,
-			t.tip, c.on_branch
+			t.tip, coalesce(c.on_branch and (r.read_at is null or c.checked_at >= r.read_at), false)
 		from (select lower($1) as repo, $2::text as branch, $3::text as sha) asked
 		left join branch_commit_reads r on r.repo = asked.repo and r.branch = asked.branch and r.sha = asked.sha
 		left join branch_tips t on t.repo = asked.repo and t.branch = asked.branch
 		left join branch_commits c on c.repo = asked.repo and c.branch = asked.branch and c.sha = asked.sha
-	`, repo, branch, sha).Scan(&read, &onBranch, &comparedTip, &reason, &failure, &failedBy, &readAt, &tip, &legacy)
+	`, repo, branch, sha).Scan(&read, &onBranch, &comparedTip, &reason, &failure, &failedBy, &readAt, &tip, &legacyYes)
 	if err != nil {
 		return OnBranchNone, EarlierRead{}, fmt.Errorf("read whether %s of %s holds %s: %w", branch, repo, sha, err)
 	}
 	switch {
-	case !read && legacy != nil && *legacy:
+	case legacyYes:
 		return OnBranchYes, EarlierRead{}, nil
 	case !read:
 		return OnBranchNone, EarlierRead{}, nil
@@ -333,19 +329,28 @@ func RecordCommitPullCoverage(ctx context.Context, db refs.Execer, repo, sha, so
 	return nil
 }
 
-// ReadCommitOnBranchAt asks GitHub whether tip, branch's tip in repo, holds sha (the compare of tip
-// with sha, as ReadCommitHolds compares a commit with a merge), and stores the answer at tip
-// (RecordCommitOnBranch). sha equal to tip is a yes with no read. A read that fails stores nothing
-// and answers its error; a store that fails answers GitHub's answer with the store's error.
+// ReadCommitOnBranchAt compares sha with the branch tip and stores both the branch observation
+// and the immutable answer for the two commits. Equality proves membership without a comparison.
 func ReadCommitOnBranchAt(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo, branch, tip, sha string, now time.Time) (bool, error) {
-	onBranch := sha == tip
-	if !onBranch {
-		var err error
-		if onBranch, err = askHolds(ctx, client, repo, tip, sha); err != nil {
-			return false, err
-		}
+	if sha == tip {
+		return true, RecordCommitOnBranch(ctx, pool, repo, branch, sha, true, tip, now)
 	}
-	return onBranch, RecordCommitOnBranch(ctx, pool, repo, branch, sha, onBranch, tip, now)
+	onBranch, err := askHolds(ctx, client, repo, tip, sha)
+	if err != nil {
+		return false, err
+	}
+	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
+	if err != nil {
+		return onBranch, fmt.Errorf("record the branch comparison for %s@%s: %w", repo, tip, err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := writeCommitHolds(ctx, tx, repo, tip, sha, onBranch, now); err != nil {
+		return onBranch, err
+	}
+	if err := RecordCommitOnBranch(ctx, tx, repo, branch, sha, onBranch, tip, now); err != nil {
+		return onBranch, err
+	}
+	return onBranch, tx.Commit(ctx)
 }
 
 // StoreUnread stores fact unread in its home, as failedBy, the id of the writer's read, left it:
@@ -373,11 +378,11 @@ func storeUnansweredFact(ctx context.Context, db refs.Execer, fact MissingFact, 
 	switch fact.Kind {
 	case FactDefaultBranch:
 		statement = `
-			insert into repository_default_branches (repo, unread_reason, failure, failed_by, observed_at, source)
-			values (lower($1), $2, $3, nullif($4, ''), now(), 'repository_read')
+			insert into repository_default_branch_outcomes (repo, outcome, unread_reason, failure, failed_by, observed_at, source)
+			values (lower($1), 'unread', $2, $3, nullif($4, ''), now(), 'repository_read')
 			on conflict (repo) do update set unread_reason = excluded.unread_reason, failure = excluded.failure,
 				failed_by = excluded.failed_by, observed_at = excluded.observed_at, source = excluded.source
-			where repository_default_branches.unread_reason is not null`
+			where repository_default_branch_outcomes.outcome = 'unread'`
 		args = append(args, string(reason), failure, failedBy)
 	case FactCommitPulls:
 		statement = `
@@ -436,7 +441,7 @@ func ListUnreadResultsFacts(ctx context.Context, q store.Queryer, limit int) ([]
 		select kind, repo, sha, merge, branch, tip, number from (
 			select 'default_branch' as kind, repo, '' as sha, '' as merge, '' as branch, '' as tip, 0 as number,
 				observed_at as failed_at
-			from repository_default_branches where unread_reason is not null
+			from repository_default_branch_outcomes where outcome = 'unread'
 			union all
 			select 'commit_pulls', repo, sha, '', '', '', 0, failed_at
 			from commit_pull_coverage where unread_reason in ('read_failed', 'read_bound')
@@ -533,14 +538,14 @@ func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 	case FactDefaultBranch:
 		var answer githubapp.RepositoryAnswer
 		if answer, err = readRepository(ctx, r.GitHub, fact.Repo); err == nil {
-			return RecordDefaultBranch(ctx, r.Pool, fact.Repo, answer.DefaultBranch, now, "repository_read")
+			return recordObservedDefaultBranch(ctx, r.Pool, r.Events, fact.Repo, answer.DefaultBranch, now, "repository_read")
 		}
 	case FactCommitPulls:
 		if _, _, err = r.Attributor.ReadThroughCommitPulls(ctx, r.Pool, r.GitHub, r.Events, fact.Repo, fact.Commit, now); err == nil {
 			return RecordCommitPullCoverage(ctx, r.Pool, fact.Repo, fact.Commit, "read", now)
 		}
 	case FactPullRequest:
-		if _, err = r.Attributor.RefreshPullRequestHead(ctx, r.Pool, r.GitHub, r.Events, nil, fact.Repo, fact.Number, now); err == nil {
+		if _, err = r.Attributor.RefreshPullRequestHeadFact(ctx, r.Pool, r.GitHub, r.Events, nil, fact.Repo, fact.Number, now); err == nil {
 			return clearMergeUnread(ctx, r.Pool, fact.Repo, fact.Number)
 		}
 	case FactOnBranch:
@@ -569,7 +574,7 @@ func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 	}
 	if RepositoryUnreadable(err) && !pairFailure(err) {
 		if stored := RecordRepositoryRefused(ctx, r.Pool, fact.Repo, causeText(err), "repository_read"); stored != nil {
-			return errors.Join(fmt.Errorf("%w: %s: %w", ErrFactRefused, fact, err), stored)
+			return errors.Join(fmt.Errorf("read %s: %w", fact, err), stored)
 		}
 	}
 	return fmt.Errorf("%w: %s: %w", ErrFactRefused, fact, err)

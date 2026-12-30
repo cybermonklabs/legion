@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A fold, a recount or a fill waits for the coverage counts' lock past the role's default
+// A fold or a recount waits for the coverage counts' lock past the role's default
 // statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait):
 // the one ahead holds the lock through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault). In production the counts transaction sets its

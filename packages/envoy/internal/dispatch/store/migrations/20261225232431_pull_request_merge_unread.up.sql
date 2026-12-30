@@ -1,7 +1,6 @@
 -- 20261225232431_pull_request_merge_unread.up.sql
 --
--- The home of a merged pull request's merge state that a writer of the facts the results reads
--- rest on could not read (20261225064828 names the other homes). It adds:
+-- Stores a merged pull request's merge state when a results fact writer could not read it. It adds:
 --
 --   pull_request_merge_unread
 --                        one row per pull request whose merge state a writer could not read: the

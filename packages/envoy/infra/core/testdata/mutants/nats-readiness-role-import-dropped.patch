@@ -1,0 +1,14 @@
+# nats-readiness-role-import-dropped: ROLE imports no readiness get.
+# package: ./infra/core/
+# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/first-hold/role
+# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/role
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -353,7 +353,6 @@
+ 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
+ 
+ 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+-	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
+ 
+ 	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {

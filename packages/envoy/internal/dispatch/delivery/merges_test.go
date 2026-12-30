@@ -252,9 +252,12 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 	client := fake.newTestClient()
 	now := time.Now()
 	for number, refused := range map[int]bool{31: false, 32: true} {
-		if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", number, now); refused != errors.Is(err, ErrPullRequestNotFound) || !refused && err != nil {
+		if _, err := NewAttributor().RefreshPullRequestHeadFact(ctx, pool, client, nil, nil, "acme/widgets", number, now); refused != errors.Is(err, ErrPullRequestNotFound) || !refused && err != nil {
 			t.Fatalf("refresh #%d answered %v; want GitHub's 404 returned for #32 alone", number, err)
 		}
+	}
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 32, now); err != nil {
+		t.Fatalf("the legacy refresh of #32, whose refusal was stamped: %v", err)
 	}
 
 	if got := readMerge(t, ctx, pool, "acme/widgets", 31); got.mergeCommitSHA != mergeOfFive || !sameTime(got.mergedAt, mergedAt) {

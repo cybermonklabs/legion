@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -650,10 +651,15 @@ def _insert(url, token, table, data, size, compression):
                 raise SourceError('Passage writer did not confirm the insert'
                                   + (f' (ClickHouse error {code})' if code else ''))
     except HTTPError as exc:
-        _, code = _raised(exc.headers, exc.read(4096))
+        with exc:
+            try:
+                body = exc.read(4096)
+            except (HTTPException, OSError):
+                body = b''
+            _, code = _raised(exc.headers, body)
         raise SourceError(f'Passage writer refused the insert (HTTP {exc.code}'
                           + (f', ClickHouse error {code})' if code else ')')) from None
-    except (URLError, TimeoutError, ValueError):
+    except (HTTPException, ConnectionError, URLError, TimeoutError, ValueError):
         raise SourceError('Passage writer did not confirm the insert') from None
 
 

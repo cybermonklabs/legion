@@ -32,4 +32,23 @@ bun_script_test(
     install = False,
 )
 
+bun_script_test(
+    name = "check_package_regression",
+    size = "small",
+    command = [
+        "bun",
+        "test",
+        "packages/test-fixtures/sleep-rule/check-package-regression.test.ts",
+    ],
+    data = [
+        "check-package.ts",
+        "check-package-regression.test.ts",
+        "list.ts",
+        "no-test-sleep.grit",
+        "plugin.json",
+    ],
+    directory = "",
+    tools = ["node"],
+)
+
 all_files()

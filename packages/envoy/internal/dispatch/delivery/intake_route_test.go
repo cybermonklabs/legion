@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -12,11 +13,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
@@ -319,11 +322,11 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 	var info *natsgo.ConsumerInfo
 	var lastSeq uint64
 	waitFor(t, func() bool {
-		stream, err := natsClient.JS().StreamInfo(bus.Stream)
+		stream, err := natsClient.JS().StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil {
 			t.Fatalf("read stream info: %v", err)
 		}
-		info, err = natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err = natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			t.Fatalf("read consumer info: %v", err)
 		}
@@ -427,6 +430,83 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	}
 }
 
+func TestReviewIntakeRecordsTheSameDeliveryOnlyForAnEnrolledRepository(t *testing.T) {
+	t.Parallel()
+	const repo, number, reviewID, author = "acme/widgets", 7, 1099511627777, "alice"
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	const delivery = "review-intake-same-head"
+	envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
+		Event: "pull_request_review", Delivery: delivery, EventID: delivery, TraceID: delivery,
+		Body: windowReviewBody(number, reviewID, author, "approved", head, head, "2026-09-03T12:03:00Z"),
+	})
+	for _, arm := range []struct {
+		name         string
+		repositories []string
+		want         int
+	}{
+		{name: "omitted"},
+		{name: "enrolled", repositories: []string{repo}, want: 1},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: repo, Number: number, HeadSHA: head, HeadRef: "branch-7", BaseRef: "main", State: "open",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			client := intakeTestClient(t)
+			intake := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t),
+				events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			intake.windowRepos = arm.repositories
+			startIntake(t, intake)
+			awaitBoundDurable(t, client)
+
+			ack, err := client.PublishAckWithin(testwait.Context(t), envelope)
+			if err != nil || ack.Sequence == 0 || ack.Duplicate {
+				t.Fatalf("the fresh stream did not store the review: %+v, %v", ack, err)
+			}
+			stored, err := client.JS().GetMsg(bus.Stream, ack.Sequence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var observed contracts.Envelope
+			if err := json.Unmarshal(stored.Data, &observed); err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]string
+			if err := json.Unmarshal([]byte(observed.Payload), &fields); err != nil {
+				t.Fatal(err)
+			}
+			if stored.Subject != "notifications.github.acme.widgets.pr.7.review" ||
+				observed.SourceEventID != delivery || observed.Payload != envelope.Payload ||
+				fields["repo"] != repo || fields["number"] != strconv.Itoa(number) ||
+				fields["review_id"] != strconv.FormatInt(reviewID, 10) ||
+				fields["commit_id"] != head || fields["head_sha"] != head {
+				t.Fatalf("stream sequence %d stored a different review: %s %+v", ack.Sequence, stored.Subject, fields)
+			}
+
+			awaitAcknowledged(t, client)
+			var total, exact int
+			if err := pool.QueryRow(ctx, `
+				select count(*), count(*) filter (
+					where repo = $1 and number = $2 and reviewer = $3
+						and review_id = $4 and commit_sha = $5 and state = 'APPROVED'
+				)
+				from pull_request_reviews`,
+				repo, number, author, reviewID, head).Scan(&total, &exact); err != nil {
+				t.Fatal(err)
+			}
+			if total != arm.want || exact != arm.want {
+				t.Fatalf("%s after acknowledging stream sequence %d: %d total receipts, %d exact, want %d each",
+					delivery, ack.Sequence, total, exact, arm.want)
+			}
+			t.Logf("%s on %s#%d review %d at %s: published sequence %d, exact receipts %d",
+				delivery, repo, number, reviewID, head, ack.Sequence, exact)
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 	t.Parallel()
@@ -512,35 +592,24 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAMalformedWindowEventIsParkedAsAGapOfItsRepository(t *testing.T) {
+func TestAMalformedWindowEventReturnsItsSourceWithoutParking(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	logs := captureIntakeLogs(t)
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	envelope := &contracts.Envelope{SourceEventID: "delivery-no-review-id", Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`}
 	for range 2 {
-		if handled, err := in.route(ctx, nil, envelope); err != nil || handled {
-			t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and no error", handled, err)
+		if handled, err := in.route(ctx, nil, envelope); !errors.Is(err, errWindowMalformed) || handled {
+			t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and malformed", handled, err)
 		}
 	}
 	var gaps int
 	if err := pool.QueryRow(ctx, `select count(*) from merge_window_event_gaps where repo = 'acme/widgets'`).Scan(&gaps); err != nil {
 		t.Fatal(err)
 	}
-	if gaps != 1 {
-		t.Fatalf("%d gaps of acme/widgets after the malformed review came twice, want one", gaps)
+	if gaps != 0 {
+		t.Fatalf("%d gaps of acme/widgets after routing the malformed review twice, want none", gaps)
 	}
-	if effects := appliedEffects(t, ctx, pool, "delivery-no-review-id"); effects[effectMergeWindow] != 1 {
-		t.Fatalf("the malformed review's delivery claimed %v, want the window's effect once", effects)
-	}
-	var logged []map[string]any
-	for _, record := range logs() {
-		if record["msg"] == "dispatch delivery: parked a merge window event; the repair pass reads what it names" {
-			logged = append(logged, record)
-		}
-	}
-	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["repo"] != "acme/widgets" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
-		t.Fatalf("the intake logged %v of the park, want one error naming acme/widgets and the missing review id", logged)
+	if effects := appliedEffects(t, ctx, pool, "delivery-no-review-id"); effects[effectMergeWindow] != 0 {
+		t.Fatalf("the malformed review's delivery claimed %v, want no window effect", effects)
 	}
 }

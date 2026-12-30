@@ -10,8 +10,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -21,16 +22,31 @@ import (
 
 const linkedPullRequestReads = 10
 
+type resultCommitLookup struct {
+	asksGitHub bool
+	linked     *string
+	heads      []delivery.AttributedHead
+}
+
+func (s *server) lookUpResultCommit(ctx context.Context, q store.Queryer, issueKey string, repo *string, sha string) (resultCommitLookup, error) {
+	if repo == nil {
+		return resultCommitLookup{}, nil
+	}
+	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{}, nil, nil)
+	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
+		return resultCommitLookup{linked: headRepositoryOther(heads[at], *repo)}, nil
+	}
+	return resultCommitLookup{asksGitHub: true, heads: heads}, err
+}
+
 // refuseUnknownCommit resolves a result's repository before its transaction opens.
 func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issueKey string, repo *string, sha string) (*string, error) {
-	if repo == nil {
-		return nil, nil
+	lookup, headsErr := s.lookUpResultCommit(ctx, q, issueKey, repo, sha)
+	if !lookup.asksGitHub {
+		return lookup.linked, nil
 	}
-	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{}, nil, nil)
-	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
-		return headRepositoryOther(heads[at], *repo), nil
-	}
-	held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), *repo, sha)
+	heads := lookup.heads
+	held, err := delivery.RepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), *repo, sha)
 	if err == nil && held {
 		return nil, nil
 	}
@@ -49,7 +65,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	asked := []string{*repo}
 	for _, other := range otherHeadRepositories(heads, *repo) {
 		asked = append(asked, other)
-		held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), other, sha)
+		held, err := delivery.RepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), other, sha)
 		switch {
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether the repository of a pull request of the issue holds a recorded result's commit",
@@ -64,7 +80,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 			checked = append(checked, other)
 		}
 	}
-	links, err := s.linkedRepositories(ctx, q, issueKey)
+	links, err := s.LinkedRepositories(ctx, q, issueKey)
 	if err != nil {
 		return nil, err
 	}
@@ -72,21 +88,21 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	var failedRepo string
 	reads := linkedReads{left: linkedPullRequestReads}
 	for _, link := range links {
-		if slices.ContainsFunc(asked, func(name string) bool { return strings.EqualFold(name, link.repo) }) {
+		if slices.ContainsFunc(asked, func(name string) bool { return strings.EqualFold(name, link.Repo) }) {
 			continue
 		}
 		counts, held, err := s.linkedRepositoryHolds(ctx, link, sha, &reads)
 		switch {
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether a linked repository holds a recorded result's commit",
-				"issue", issueKey, "repo", link.repo, "commit", sha, "error", err)
+				"issue", issueKey, "repo", link.Repo, "commit", sha, "error", err)
 			if failed == nil {
-				failed, failedRepo = err, link.repo
+				failed, failedRepo = err, link.Repo
 			}
 		case held:
-			return &link.repo, nil
+			return &link.Repo, nil
 		case counts:
-			checked = append(checked, link.repo)
+			checked = append(checked, link.Repo)
 		}
 	}
 	switch {
@@ -95,7 +111,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	case unread:
 		return nil, nil
 	}
-	return nil, errorf(apicode.ResultCommitUnknown,
+	return nil, core.Errorf(apicode.ResultCommitUnknown,
 		"%s no commit %s: record the result once the commit is pushed, or link the issue to an open or merged pull request of the repository that holds it%s%s%s",
 		repositoriesHold(checked), sha, reads.couldNotRead(), reads.setAside(), reads.leftUnread())
 }
@@ -125,7 +141,7 @@ func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []strin
 }
 
 func linkedReadRefusal(repo, sha string, err error) error {
-	reason := gitHubReason(err)
+	reason := githubapp.Reason(err)
 	limited, rateLimited := githubapp.AsRateLimit(err)
 	again := "record the result again"
 	retryAfter := 0
@@ -137,8 +153,8 @@ func linkedReadRefusal(repo, sha string, err error) error {
 	if errors.Is(err, delivery.ErrTokenMint) {
 		failed = fmt.Sprintf("Dispatch could not obtain a GitHub installation token for %s, a repository the issue links a pull request in, so GitHub could not be read for whether it holds commit %s", repo, sha)
 	}
-	refusal := errorf(apicode.GitHubUnreadable, "%s: %s. Nothing was recorded: %s", failed, reason, again)
-	refusal.retryAfter = retryAfter
+	refusal := core.Errorf(apicode.GitHubUnreadable, "%s: %s. Nothing was recorded: %s", failed, reason, again)
+	refusal.RetryAfter = retryAfter
 	return refusal
 }
 
@@ -146,14 +162,7 @@ func repositoriesHold(repos []string) string {
 	if len(repos) == 1 {
 		return repos[0] + " holds"
 	}
-	return joinAnd(repos) + " hold"
-}
-
-func joinAnd(items []string) string {
-	if len(items) == 1 {
-		return items[0]
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+	return core.JoinAnd(repos) + " hold"
 }
 
 type linkedReads struct {
@@ -164,20 +173,20 @@ type linkedReads struct {
 	misnamed      []string
 }
 
-func (r *linkedReads) cannotRead(link linkedRepository) {
-	r.unreadRepos = append(r.unreadRepos, link.repo)
-	for _, number := range link.numbers {
-		r.unreadPulls = append(r.unreadPulls, unreadPull(link.repo, number))
+func (r *linkedReads) cannotRead(link core.LinkedRepository) {
+	r.unreadRepos = append(r.unreadRepos, link.Repo)
+	for _, number := range link.Numbers {
+		r.unreadPulls = append(r.unreadPulls, unreadPull(link.Repo, number))
 	}
 }
 
-func (r *linkedReads) cannotReadCommit(link linkedRepository, number int) {
-	r.unreadRepos = append(r.unreadRepos, link.repo)
-	r.unreadCommits = append(r.unreadCommits, unreadPull(link.repo, number))
+func (r *linkedReads) cannotReadCommit(link core.LinkedRepository, number int) {
+	r.unreadRepos = append(r.unreadRepos, link.Repo)
+	r.unreadCommits = append(r.unreadCommits, unreadPull(link.Repo, number))
 }
 
-func (r *linkedReads) misnamedRepository(link linkedRepository) {
-	r.misnamed = append(r.misnamed, link.repo)
+func (r *linkedReads) misnamedRepository(link core.LinkedRepository) {
+	r.misnamed = append(r.misnamed, link.Repo)
 }
 
 func unreadPull(repo string, number int) string {
@@ -194,20 +203,20 @@ func (r linkedReads) couldNotRead() string {
 		if more := len(pulls) - linkedPullRequestReads; more > 0 {
 			pulls = append(pulls[:linkedPullRequestReads:linkedPullRequestReads], fmt.Sprintf("%d more", more))
 		}
-		parts = append(parts, noun+joinAnd(pulls))
+		parts = append(parts, noun+core.JoinAnd(pulls))
 	}
 	switch len(r.unreadCommits) {
 	case 0:
 	case 1:
 		parts = append(parts, "the commit in the repository of the linked pull request "+r.unreadCommits[0])
 	default:
-		parts = append(parts, "the commit in the repositories of the linked pull requests "+joinAnd(r.unreadCommits))
+		parts = append(parts, "the commit in the repositories of the linked pull requests "+core.JoinAnd(r.unreadCommits))
 	}
 	if len(parts) == 0 {
 		return ""
 	}
 	return fmt.Sprintf("; Dispatch could not read %s: grant Dispatch's GitHub App %s, or link a readable pull request",
-		strings.Join(parts, ", and "), joinAnd(r.unreadRepos))
+		strings.Join(parts, ", and "), core.JoinAnd(r.unreadRepos))
 }
 
 func (r linkedReads) leftUnread() string {
@@ -229,46 +238,24 @@ func (r linkedReads) setAside() string {
 			r.misnamed[0])
 	}
 	return fmt.Sprintf("; Dispatch set aside the links to pull requests of %s, which GitHub's naming rule refuses as repositories' names",
-		joinAnd(r.misnamed))
+		core.JoinAnd(r.misnamed))
 }
 
-type linkedRepository struct {
-	repo    string
-	numbers []int
-}
-
-func (s *server) linkedRepositories(ctx context.Context, q store.Queryer, issueKey string) ([]linkedRepository, error) {
-	pulls, err := s.deps.Attributor.LinkedPullRequests(ctx, q, issueKey)
-	if err != nil {
-		return nil, err
-	}
-	var linked []linkedRepository
-	for _, pull := range pulls {
-		at := slices.IndexFunc(linked, func(l linkedRepository) bool { return strings.EqualFold(l.repo, pull.Repo) })
-		if at < 0 {
-			linked = append(linked, linkedRepository{repo: pull.Repo})
-			at = len(linked) - 1
-		}
-		linked[at].numbers = append(linked[at].numbers, pull.Number)
-	}
-	return linked, nil
-}
-
-func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepository, sha string, reads *linkedReads) (counts, held bool, err error) {
-	for index, number := range link.numbers {
+func (s *server) linkedRepositoryHolds(ctx context.Context, link core.LinkedRepository, sha string, reads *linkedReads) (counts, held bool, err error) {
+	for index, number := range link.Numbers {
 		if reads.left == 0 {
-			reads.unread += len(link.numbers) - index
+			reads.unread += len(link.Numbers) - index
 			return false, false, err
 		}
 		reads.left--
-		open, readErr := delivery.PullRequestOpenOrMerged(ctx, s.deps.resultsGitHub(), link.repo, number)
+		open, readErr := delivery.PullRequestOpenOrMerged(ctx, s.Deps.ResultsGitHubForAPI(), link.Repo, number)
 		switch {
 		case errors.Is(readErr, refs.ErrNotGitHubRepo):
 			reads.misnamedRepository(link)
 			return false, false, nil
 		case delivery.RepositoryUnreadable(readErr):
 			reads.cannotRead(link)
-			s.recordRepositoryRefusal(ctx, link.repo, readErr)
+			s.recordRepositoryRefusal(ctx, link.Repo, readErr)
 			return false, false, nil
 		case errors.Is(readErr, delivery.ErrPullRequestNotFound):
 		case readErr != nil:
@@ -276,7 +263,7 @@ func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepositor
 				err = readErr
 			}
 		case open:
-			held, err = delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), link.repo, sha)
+			held, err = delivery.RepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), link.Repo, sha)
 			if delivery.RepositoryUnreadable(err) {
 				reads.cannotReadCommit(link, number)
 				return false, false, nil
@@ -285,152 +272,4 @@ func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepositor
 		}
 	}
 	return false, false, err
-}
-
-type commitRepository struct {
-	linked string
-	named  string
-	read   delivery.RepositoryRead
-}
-
-func (c *comparisonReader) commitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string) commitRepository {
-	named := c.rowRepository(ctx, issueKey, commitRepo)
-	owner := commitRepository{linked: c.spelledOnce(named), named: named}
-	if owner.linked != "" {
-		_, owner.read = c.defaultBranchIn(ctx, owner.linked)
-	}
-	return owner
-}
-
-func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey string, commitRepo *string) string {
-	return c.spelledOnce(c.rowRepository(ctx, issueKey, commitRepo))
-}
-
-func (c *comparisonReader) rowRepository(ctx context.Context, issueKey string, commitRepo *string) string {
-	if commitRepo == nil {
-		return ""
-	}
-	linked := *commitRepo
-	own, answered := c.repositoryOf(ctx, issueKey)
-	if !answered || own == nil {
-		return linked
-	}
-	if strings.EqualFold(linked, *own) {
-		return ""
-	}
-	if heads, err := c.attributedHeads(ctx, issueKey); err == nil && parentReadThroughOwn(heads, *own, linked) {
-		return ""
-	}
-	return linked
-}
-
-func parentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) bool {
-	held := false
-	for _, head := range heads {
-		switch {
-		case head.LinkedRepo != "" && strings.EqualFold(head.LinkedRepo, repo):
-			return false
-		case head.PullRepo != "" && strings.EqualFold(head.PullRepo, repo) && strings.EqualFold(head.Repo, own):
-			held = true
-		}
-	}
-	return held
-}
-
-func (c *comparisonReader) spelledOnce(repo string) string {
-	if repo == "" {
-		return ""
-	}
-	key := strings.ToLower(repo)
-	if spelled, met := c.spellings[key]; met {
-		return spelled
-	}
-	c.spellings[key] = repo
-	return repo
-}
-
-func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
-	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
-	if compared, held := c.linkedBases[key]; held {
-		c.met(compared.causes...)
-		return compared
-	}
-	var compared comparison
-	causes := c.capture(func() { compared = c.readLinkedBranchBases(ctx, check, repo) })
-	compared = compared.withReasonOf(causes)
-	compared.causes = causes
-	c.linkedBases[key] = compared
-	return compared
-}
-
-func (c *comparisonReader) readLinkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
-	walked := c.spelledOnce(repo)
-	if check.When == checkWhenAfterMerge {
-		compared := c.repositoryBranchBases(ctx, check, walked, true)
-		for index := range compared.bases {
-			compared.bases[index].Repo = repo
-		}
-		return compared
-	}
-	ownRepo, answered := c.repositoryOf(ctx, check.IssueKey)
-	if !answered || ownRepo == nil {
-		return noBases(model.ReasonReadFailed)
-	}
-	own := c.mergesIn(ctx, check.IssueKey, *ownRepo, false)
-	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
-	if !own.read || len(own.pulls) == 0 && !linked.read || c.mergedNotKnown(own, linked.repos) {
-		compared := noBases(model.ReasonReadFailed)
-		compared.mergeUnread = c.discoveryReason(check.IssueKey, strings.ToLower(repo))
-		return compared
-	}
-	merged := len(own.pulls) > 0 || len(linked.repos) > 0
-	missed := ""
-	if !merged {
-		missed = c.discoveryReason(check.IssueKey, "")
-	}
-	compared := c.branchesIn(ctx, check, walked, true, merged)
-	for index := range compared.bases {
-		compared.bases[index].Repo = repo
-	}
-	if len(compared.bases) == 0 && compared.reason == "" {
-		compared = noBases(model.ReasonRepositoryUnreadable)
-		if _, read := c.defaultBranchIn(ctx, walked); read == delivery.RepositoryReadFailed {
-			compared = noBases(model.ReasonReadFailed)
-		}
-	}
-	if missed != "" {
-		compared.mergeUnread = missed
-	}
-	return compared
-}
-
-type linkedMergesAnswer struct {
-	repos  []string
-	read   bool
-	causes []readCause
-}
-
-func (c *comparisonReader) linkedMergeCandidates(ctx context.Context, issueKey string) linkedMergesAnswer {
-	if answer, held := c.linkedMerges[issueKey]; held {
-		c.met(answer.causes...)
-		return answer
-	}
-	var answer linkedMergesAnswer
-	answer.causes = c.capture(func() {
-		links, err := c.server.linkedRepositories(c.server.resultsReadOn(ctx, dependencyLinkedRepositories), c.server.deps.Store.Pool, issueKey)
-		answer.read = err == nil
-		if err != nil {
-			c.log.Warn("dispatch: read linked repositories for merged work", "issue", issueKey, "error", err)
-			c.met(readCause{key: causeKey{dependency: dependencyLinkedRepositories, issue: issueKey}, err: err})
-		}
-		for _, link := range links {
-			set := c.mergesIn(ctx, issueKey, link.repo, true)
-			answer.read = answer.read && set.read
-			if len(set.pulls) > 0 {
-				answer.repos = append(answer.repos, link.repo)
-			}
-		}
-	})
-	c.linkedMerges[issueKey] = answer
-	return answer
 }

@@ -1,6 +1,5 @@
 ["TestABrowserEditIsAnsweredOnlyOnceItIsStored"]	300
 ["TestACalloutInsideAnAskAppliesOnBothProcesses"]	300
-["TestAConfigurationWarningIsLoggedOnceAcrossTheProcesses"]	300
 ["TestADeliveryAKilledProcessLeftPendingIsSentByTheOther"]	300
 ["TestADispatchServerChangesNoSettingOfAProvisionedStream"]	300
 ["TestADocumentWriteOnOneProcessReachesTheOpenEditorOnTheOther"]	300

@@ -100,13 +100,22 @@ func TestAPullRequestStoredUnderTwoSpellingsRecordsOneMove(t *testing.T) {
 			m.copyDeliveryRow(tc.number, "Acme/Gadgets")
 			before := m.moves()
 
-			elsewhere := "GDGT-649"
-			m.reparentOwn(&elsewhere)
+			if !tc.headed {
+				elsewhere := "GDGT-649"
+				m.reparentOwn(&elsewhere)
+				m.pass()
+				if got := m.spelledIssue(tc.number, "acme/gadgets"); got != m.issues.own || !sameCounts(m.moves(), before) {
+					t.Fatalf("after the reparent, with no head row to hold a GitHub id, the pull request is credited to %q with %v events, want %s and %v",
+						got, m.moves(), m.issues.own, before)
+				}
+				m.reparentOwn(nil)
+			}
+			m.defaultRepository(nil)
 			m.pass()
 			m.pass()
 			for _, spelling := range []string{"acme/gadgets", "Acme/Gadgets"} {
 				if got := m.spelledIssue(tc.number, spelling); got != "" {
-					t.Errorf("after the reparent %s#%d is credited to %q, want nobody", spelling, tc.number, got)
+					t.Errorf("after the project's loss of its repository %s#%d is credited to %q, want nobody", spelling, tc.number, got)
 				}
 			}
 			want := map[string]int{m.issues.own: before[m.issues.own] + 1}
@@ -116,7 +125,7 @@ func TestAPullRequestStoredUnderTwoSpellingsRecordsOneMove(t *testing.T) {
 				}
 			}
 			if got := m.moves(); !sameCounts(got, want) {
-				t.Fatalf("after the reparent and two passes the issues carry %v attribution events, want %v: one move", got, want)
+				t.Fatalf("after the project's loss of its repository and two passes the issues carry %v attribution events, want %v: one move", got, want)
 			}
 			found := attributionEvents(t, m.ctx, m.pool, m.issues.own)
 			move := found[len(found)-1].Payload
@@ -206,7 +215,7 @@ func TestAnIncompleteFirstHeadWriteKeepsTheSourceThatNamedTheIssue(t *testing.T)
 		moved  bool
 		source attributionSource
 	}{
-		{"a row the walk credited", 2321, true, sourceGitHubIssueLink},
+		{"a row the walk credited", 2321, true, sourceNone}, // ruling (a): name-only credit removed
 		{"control: a row a release before credited", 2322, false, sourceNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -232,11 +241,41 @@ func TestAnIncompleteFirstHeadWriteKeepsTheSourceThatNamedTheIssue(t *testing.T)
 				t.Fatalf("write the first head row, incomplete: %v", err)
 			}
 			head := readHead(t, m.ctx, m.pool, "acme/gadgets", tc.number)
-			if creditedTo(head.IssueKey) != m.issues.own || head.AttributionSource != string(tc.source) {
-				t.Fatalf("the first head row holds %q from %q, want %s from %q", creditedTo(head.IssueKey), head.AttributionSource, m.issues.own, tc.source)
+			want := m.issues.own
+			if tc.moved {
+				want = "" // ruling (a): name-only credit removed
+			}
+			if creditedTo(head.IssueKey) != want || head.AttributionSource != string(tc.source) { // ruling (a): name-only credit removed
+				t.Fatalf("the first head row holds %q from %q, want %q from %q", creditedTo(head.IssueKey), head.AttributionSource, want, tc.source) // ruling (a): name-only credit removed
 			}
 			if got := m.moves(); !sameCounts(got, before) {
 				t.Fatalf("the first head row appended moves: the issues carry %v, carried %v", got, before)
+			}
+			if !tc.moved {
+				return
+			}
+			// ruling (a): name-only credit removed. The walk credited the row by its link alone: neither
+			// row held a GitHub id while GDGT recorded one, so the stored pass held nothing. Once the
+			// head row carries the recorded ids, the same pass credits the issue by the link.
+			var heldID, recordedID int64
+			if err := m.pool.QueryRow(m.ctx, `select coalesce((select pull_repository_id from pull_request_heads where repo = 'acme/gadgets' and number = $1), 0),
+				coalesce((select repository_id from project_repository_ids where project = 'GDGT' and repo = 'acme/gadgets'), 0)`,
+				tc.number).Scan(&heldID, &recordedID); err != nil || heldID != 0 || recordedID <= 0 { // ruling (a): name-only credit removed
+				t.Fatalf("#%d's head row holds GitHub repository id %d, GDGT recorded %d, %v; want no id on the row and one recorded", tc.number, heldID, recordedID, err) // ruling (a): name-only credit removed
+			}
+			later := merged.Add(time.Second)
+			if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, PullRequestHead{
+				Repo: "acme/gadgets", Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: "topic", BaseRef: "main",
+				State: "merged", URL: firstSourceURL(tc.number), EventAt: &later, MergedAt: &later,
+				MergeCommitSHA:   fmt.Sprintf("%040x", 0xb000+tc.number),
+				PullRepositoryID: recordedID, PullRequestID: testPullRequestID("acme/gadgets", tc.number),
+			}); err != nil {
+				t.Fatalf("write the head row with the recorded ids: %v", err)
+			}
+			m.stored()
+			if head := readHead(t, m.ctx, m.pool, "acme/gadgets", tc.number); creditedTo(head.IssueKey) != m.issues.own ||
+				head.AttributionSource != string(sourceGitHubIssueLink) { // ruling (a): name-only credit removed
+				t.Fatalf("with the recorded ids the head row holds %q from %q, want %s from %q", creditedTo(head.IssueKey), head.AttributionSource, m.issues.own, sourceGitHubIssueLink) // ruling (a): name-only credit removed
 			}
 		})
 	}
@@ -250,19 +289,15 @@ func TestAProjectsDefaultRepositoryMovesAMergedPullRequestWithItsEvents(t *testi
 		title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"},
 	})
 	m.credited(number, "the merge", m.issues.own)
-	defaultRepository := func(repo string) {
-		t.Helper()
-		if _, err := m.pool.Exec(m.ctx, `update projects set default_repo = $1 where key = 'GDGT'`, repo); err != nil {
-			t.Fatalf("set GDGT's default repository to %s: %v", repo, err)
-		}
-	}
-	defaultRepository("acme/elsewhere")
+	seedProjectRepositoryID(t, m.ctx, m.pool, "GDGT", "acme/elsewhere", testRepositoryID("acme/elsewhere"))
+	gadgets, elsewhere := "acme/gadgets", "acme/elsewhere"
+	m.defaultRepository(&elsewhere)
 	m.pass()
 	m.credited(number, "the default repository moved", "")
 	m.moved("the default repository moved", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 2})
 	m.pass()
 	m.moved("a pass that changes nothing", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 2})
-	defaultRepository("acme/gadgets")
+	m.defaultRepository(&gadgets)
 	m.pass()
 	m.credited(number, "the default repository back", m.issues.own)
 	m.moved("the default repository back", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 3})
@@ -307,12 +342,12 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 		t.Fatalf("mark #%d's inputs stale under %s: %v", number, renamed, err)
 	}
 	edited := time.Now()
-	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, PullRequestHead{
+	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, withTestHeadIDs(PullRequestHead{
 		Repo: renamed, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
 		State: "merged", IssueKey: &m.issues.own, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
 		AttributionReason: `the body's trailer "Dispatch: ` + m.issues.own + `"`, URL: firstSourceURL(number),
-		EventAt: &edited, CheckedAt: &edited,
-	}); err != nil {
+		EventAt: &edited, CheckedAt: &edited, MergeCommitSHA: firstSourceMerge(number),
+	})); err != nil {
 		t.Fatalf("write the edit's head row: %v", err)
 	}
 	head := func(step string) {
@@ -343,10 +378,10 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 		t.Fatalf("mark #%d's inputs stale under %s again: %v", number, renamed, err)
 	}
 	reedited := time.Now()
-	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, PullRequestHead{
+	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, withTestHeadIDs(PullRequestHead{
 		Repo: renamed, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
-		State: "merged", URL: firstSourceURL(number), EventAt: &reedited,
-	}); err != nil {
+		State: "merged", URL: firstSourceURL(number), EventAt: &reedited, MergeCommitSHA: firstSourceMerge(number),
+	})); err != nil {
 		t.Fatalf("write the second edit's head row, incomplete: %v", err)
 	}
 	m.pass()
@@ -418,7 +453,7 @@ func TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing(t *testing
 	}
 	written := time.Now()
 	if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, other, number, firstSourceHead(number), pull.branch, "main",
-		"merged", &written, nil, AttributionRuleVersion, nil, string(sourceNone)); err != nil {
+		"merged", &written, nil, AttributionRuleVersion, nil, string(sourceNone), AttributionRuleVersion); err != nil {
 		t.Fatalf("store the second head row: %v", err)
 	}
 	close(pause.release)
@@ -632,7 +667,7 @@ func TestDroppingALegacyDuplicateHeadRowRecordsTheMove(t *testing.T) {
 			m.merge(tc.number, pull)
 			stored := time.Now().Add(-time.Hour)
 			if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", tc.number, firstSourceHead(tc.number), pull.branch, "main",
-				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
+				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody), AttributionRuleVersion); err != nil {
 				t.Fatalf("store the legacy head row: %v", err)
 			}
 			var survivor string
@@ -712,7 +747,7 @@ func TestADropBesideAnotherOwnerLockerDoesNotDeadlock(t *testing.T) {
 			m.merge(tc.number, pull)
 			stored := time.Now().Add(-time.Hour)
 			if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", tc.number, firstSourceHead(tc.number), pull.branch, "main",
-				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
+				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody), AttributionRuleVersion); err != nil {
 				t.Fatalf("store the legacy head row: %v", err)
 			}
 			var survivor string

@@ -27,7 +27,7 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/port-range.sh
 . "$root/scripts/e2e/lib/port-range.sh"
 
-baseline=${RESULTS_MANY_HEADS_BASELINE:-87434baede0a3a710905dbc369e2248b3bfe5cb0}
+baseline=${RESULTS_MANY_HEADS_BASELINE:-b2a95425baaf97444351e667fd70279b98288477}
 serial=f6e969538d9747d457ad3cf40e39593b7e7e07c6
 prior=${RESULTS_MANY_HEADS_PRIOR:-8e79a10179f1c7ecc5bdb72e02010c3f33810ec3}
 before=${RESULTS_MANY_HEADS_BEFORE:-414408504cf30abd606e70c350baac1ca2f548f0}
@@ -94,7 +94,7 @@ stop_stack() {
   stack_dir=''
 }
 
-admin_sql() { psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
+admin_sql() { psql_env database_url -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 
 cleanup() {
   local rc=$1
@@ -430,10 +430,12 @@ start_server() {
     DISPATCH_PORT="$dispatch_port"
     DISPATCH_SERVER_URL="$dispatch_url"
     DISPATCH_TEST_HOOKS=1
+    DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=720h
     DISPATCH_WEB_DIST="$dir/web-dist"
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
     ENVOY_URL="http://127.0.0.1:$stack_envoy_port"
     NATS_URLS="$stack_nats_url"
+    ENVOY_MACHINE_ID=dispatch-local
   )
   if [ -n "$dispatch_kept" ]; then
     setting_flags "${settings[@]}" "$@"
@@ -478,7 +480,8 @@ driver() {
   RESULTS_MANY_HEADS_AGENT_TOKEN=$agent_token \
     RESULTS_MANY_HEADS_DISPATCH_BIN=$head_bin \
     RESULTS_MANY_HEADS_APP_KEY=$app_pem \
-    RESULTS_MANY_HEADS_DATABASE_URL=$driver_db \
+    RESULTS_MANY_HEADS_DATABASE_URL=$database_url \
+    RESULTS_MANY_HEADS_DATABASE=$driver_db \
     RESULTS_MANY_HEADS_WEBHOOK_SECRET=$webhook_secret \
     RESULTS_MANY_HEADS_WORK=$work \
     RESULTS_MANY_HEADS_EVIDENCE=$evidence_root \
@@ -491,7 +494,7 @@ admin_sql "drop database if exists $seed_db with (force)" || fail "could not dro
 admin_sql "create database $seed_db" || fail "could not create the seed database $seed_db"
 seed_created=1
 start_stack "$evidence_root/seed" "$base_bin" "$seed_url"
-driver_db=$seed_url
+driver_db=$seed_db
 status=0
 driver seed "$evidence_root/seed/stack.json" || status=$?
 stop_stack
@@ -505,7 +508,7 @@ if [ -n "$need_stored_seed" ]; then
   admin_sql "create database $stored_db" || fail "could not create the stored seed database"
   stored_created=1
   start_stack "$evidence_root/seed-stored" "$head_bin" "$stored_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h
-  driver_db=$stored_url
+  driver_db=$stored_db
   driver seed-stored "$evidence_root/seed-stored/stack.json" || fail "the stored seed stopped"
   stop_stack
   timed seed-stored "$stored_started"
@@ -519,7 +522,7 @@ if [ -n "$need_prior_seed" ]; then
   admin_sql "create database $prior_db" || fail "could not create a database for the prior build's own migrations"
   prior_created=1
   start_stack "$evidence_root/seed-prior" "$prior_bin" "$prior_url"
-  driver_db=$prior_url
+  driver_db=$prior_db
   status=0
   driver seed-prior "$evidence_root/seed-prior/stack.json" || status=$?
   stop_stack
@@ -534,7 +537,7 @@ if [ -n "$need_before" ]; then
   admin_sql "create database $before_db" || fail "could not create a database for the before build's own migrations"
   before_created=1
   start_stack "$evidence_root/seed-before" "$before_bin" "$before_url"
-  driver_db=$before_url
+  driver_db=$before_db
   driver seed-before "$evidence_root/seed-before/stack.json" || fail "the before build's seed stopped"
   stop_stack
   timed seed-before "$before_started"
@@ -548,16 +551,16 @@ if [ -n "$need_read_seed" ]; then
   admin_sql "create database $read_db template $seed_db" || fail "could not copy the seeded database for the head's cold read"
   read_created=1
   start_stack "$evidence_root/seed-read" "$head_bin" "$read_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h
-  driver_db=$read_url
+  driver_db=$read_db
   status=0
   driver seed-read "$evidence_root/seed-read/stack.json" || status=$?
   stop_stack
   [ "$status" -eq 0 ] || fail "the head's cold read stopped with status $status; see $evidence_root/seed-read/logs"
   pg_hold_ms=$(jq -r .hold_ms "$work/calibration.json") || fail "could not read the delay proxy's hold from $work/calibration.json"
   [[ "$pg_hold_ms" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "calibration.json names the hold '$pg_hold_ms'"
-  pg_upstream_host=$(psql "$database_url" -X -Atq -v ON_ERROR_STOP=1 -c 'select host(inet_server_addr())') ||
+  pg_upstream_host=$(psql_env database_url -X -Atq -v ON_ERROR_STOP=1 -c 'select host(inet_server_addr())') ||
     fail "could not read the address of the PostgreSQL server DATABASE_URL names"
-  pg_upstream_port=$(psql "$database_url" -X -Atq -v ON_ERROR_STOP=1 -c 'select inet_server_port()') ||
+  pg_upstream_port=$(psql_env database_url -X -Atq -v ON_ERROR_STOP=1 -c 'select inet_server_port()') ||
     fail "could not read the port of the PostgreSQL server DATABASE_URL names"
   [ -n "$pg_upstream_host" ] && [[ "$pg_upstream_port" =~ ^[1-9][0-9]*$ ]] ||
     fail "the PostgreSQL server DATABASE_URL names accepted this run on no TCP address and port"
@@ -570,7 +573,7 @@ if [ -n "$need_read_seed" ]; then
   pass
 fi
 
-driver_db=$cell_url
+driver_db=$cell_db
 for line in "${cells[@]}"; do
   read -r id server template db <<<"$line"
   check=$id

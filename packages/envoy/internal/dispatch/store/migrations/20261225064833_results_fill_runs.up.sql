@@ -1,7 +1,6 @@
 -- 20261225064833_results_fill_runs.up.sql
 --
--- The sixth of the seven migrations that store the facts the results reads rest on
--- (20261225064828 says which): the cursor of the one-time history fill. It adds:
+-- Stores the cursor of the one-time results history fill. It adds:
 --
 --   results_fill_runs    one row: the phase the fill is in (phase, 1 to 3), the issue it is
 --                        settling (issue_key), and when the run started and finished, so a rerun

@@ -87,7 +87,7 @@ func TestTheClosureAnswersTheLensACitedDocumentMovedTo(t *testing.T) {
 
 	closureOf := func(key string) []Member {
 		t.Helper()
-		references, err := Closure(ctx, database.Pool, model.Actor{}, key, text.Origins{})
+		references, err := Closure(ctx, database.Pool, model.ServerReader, key, text.Origins{})
 		if err != nil {
 			t.Fatalf("read the references of %s: %v", key, err)
 		}

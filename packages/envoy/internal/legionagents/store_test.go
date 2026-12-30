@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -20,11 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 type clock struct {
 	mu  sync.Mutex
@@ -49,17 +51,18 @@ type registry struct {
 	clock *clock
 }
 
-func openRegistry(t *testing.T) *registry {
+func openRegistry(t *testing.T, options ...legionagents.Option) *registry {
 	t.Helper()
-	return openRegistryAt(t, testnats.URL(t))
+	return openRegistryAt(t, testnats.URL(t), options...)
 }
 
-func openRegistryAt(t *testing.T, uri string) *registry {
+func openRegistryAt(t *testing.T, uri string, options ...legionagents.Option) *registry {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	c := &clock{now: time.Date(2026, 10, 26, 4, 0, 0, 0, time.UTC)}
-	store, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1), legionagents.WithClock(c.Now))
+	defaults := []legionagents.Option{legionagents.WithReplicas(1), legionagents.WithClock(c.Now)}
+	store, err := legionagents.Open(t.Context(), conn, append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -531,6 +534,78 @@ func TestListingsFilterByIssueAndRoleToken(t *testing.T) {
 	other, err := r.store.ByIssue(ctx(t), "INFRA-4480")
 	if err != nil || !slices.Equal(sessionIDs(other), []string{"ses-other-issue"}) {
 		t.Fatalf("by issue INFRA-4480 = %v, %v", sessionIDs(other), err)
+	}
+}
+
+func TestListingWarnsWhichRegistryRowItIgnored(t *testing.T) {
+	var logs logtest.Buffer
+	r := openRegistry(t, legionagents.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+	const issue = "SAMPLE-17"
+	const session = "ses-actual"
+	const key = "issue.SAMPLE-17.ses-other"
+	entry := agent("sample", issue, "tester", session, r.clock.Now().Format(time.RFC3339))
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.raw.Put(key, raw); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := r.store.ByIssue(ctx(t), issue)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("list returned %d entries, error %v; want the mismatched row skipped", len(got), err)
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+		if len(line) == 0 {
+			continue
+		}
+		var warning struct {
+			Level     string `json:"level"`
+			Key       string `json:"key"`
+			SessionID string `json:"session_id"`
+			Issue     string `json:"issue"`
+		}
+		if err := json.Unmarshal([]byte(line), &warning); err != nil {
+			t.Fatal("registry emitted an invalid JSON log record")
+		}
+		if warning.Level == "WARN" && warning.Key == key && warning.SessionID == session && warning.Issue == issue {
+			return
+		}
+	}
+	t.Fatal("no warning identified the skipped registry row by key, session ID and issue")
+}
+
+// TestARoleListPassesOverAnEntryOfAnotherIssue: whoever may read a role's agents is decided by the role
+// token, so an entry stored under it that is of another issue is no agent of that role. It took over from
+// none of the role's agents, and none took over from it.
+func TestARoleListPassesOverAnEntryOfAnotherIssue(t *testing.T) {
+	r := openRegistry(t)
+	started := func(after time.Duration) string { return r.clock.Now().Add(after).Format(time.RFC3339) }
+	first, last := agent("sample", "SAMPLE-17", "tester", "ses-first", started(0)), agent("sample", "SAMPLE-17", "tester", "ses-last", started(2*time.Hour))
+	for _, own := range []legionagents.Entry{first, last} {
+		if _, err := r.store.Put(ctx(t), own); err != nil {
+			t.Fatalf("store the role's agent %s: %v", own.SessionID, err)
+		}
+	}
+	other := agent("sample", "OTHER-3", "tester", "ses-other", started(time.Hour))
+	other.RoleToken = first.RoleToken
+	raw, err := json.Marshal(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.raw.Put("role."+first.RoleToken+"."+other.SessionID, raw); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := r.store.ByRoleToken(ctx(t), first.RoleToken)
+	if err != nil || !slices.Equal(sessionIDs(listed), []string{last.SessionID, first.SessionID}) {
+		t.Errorf("ByRoleToken = %v (%v), want the role's own agents alone", sessionIDs(listed), err)
+	}
+	if replaced, err := r.store.WithReplacement(ctx(t), first); err != nil || replaced.ReplacedBy == nil || *replaced.ReplacedBy != last.SessionID {
+		t.Errorf("WithReplacement of the role's first agent = %+v (%v), want %s", replaced, err, last.SessionID)
+	}
+	if replaced, err := r.store.WithReplacement(ctx(t), other); err != nil || replaced.ReplacedBy != nil || replaced.SessionID != other.SessionID {
+		t.Errorf("WithReplacement of the other issue's agent = %+v (%v), want it with no replacement", replaced, err)
 	}
 }
 

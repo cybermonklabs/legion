@@ -7,7 +7,7 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/results_commit_pulls?sslmode=disable \
-         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] [DEV_SIGNIN_LOGIN=alice] \
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] [DEV_SIGNIN_LOGIN=alice] \
          [RESULTS_COMMIT_PULLS_EVIDENCE_DIR=$TMPDIR/results-commit-pulls] results-commit-pulls.sh
        (DATABASE_URL names an empty database on this machine, which the server migrates)
 USAGE
@@ -104,17 +104,25 @@ wait_value() {
 
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 
+pull_request_id() {
+  bun -e '
+    const { pullRequestIdOf } = await import(process.argv[1]);
+    console.log(pullRequestIdOf(Number(process.argv[2]), Number(process.argv[3])));
+  ' "$e2e_dir/fake-github-ids.ts" "$widgets_id" "$1"
+}
+
 pull_request_event() {
   jq -c --arg action "$1" --argjson number "$2" --arg sha "$3" --arg state "$4" --arg body "$5" \
-    --arg repo "$repo" --argjson id "$widgets_id" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    def here: .full_name = $repo | .name = ($repo | split("/") | .[1]) | .owner.login = ($repo | split("/") | .[0]);
-    .action = $action | .number = $number | .installation.id = 1 | .repository |= (here | .id = $id)
-    | .pull_request |= (.number = $number | .state = $state | .merged = false | .merged_at = null
+    --arg repo "$repo" --argjson id "$widgets_id" --argjson pull_id "$(pull_request_id "$2")" \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    def here: .id = $id | .full_name = $repo | .name = ($repo | split("/") | .[1]) | .owner.login = ($repo | split("/") | .[0]);
+    .action = $action | .number = $number | .installation.id = 1 | .repository |= here
+    | .pull_request |= (.id = $pull_id | .number = $number | .state = $state | .merged = false | .merged_at = null
         | .merge_commit_sha = null | .closed_at = (if $state == "closed" then $at else null end)
         | .title = "the stored commit pulls driver, pull request \($number)" | .body = $body
         | .updated_at = $at | .html_url = "https://github.com/\($repo)/pull/\($number)"
         | .head.sha = $sha | .head.ref = "topic-\($number)" | .head.repo |= here
-        | .base.ref = "main" | .base.repo |= (here | .id = $id))' "$fixture"
+        | .base.ref = "main" | .base.repo |= here)' "$fixture"
 }
 
 deliver() {
@@ -321,8 +329,8 @@ want_asks writer-asks-once 1 "${key_commits[@]}" "${fork_commits[@]}"
 want_covered "${key_commits[@]}" "${fork_commits[@]}"
 finish
 
-await_line setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
-  'msg="dispatch delivery: NATS consumer bound".* name=delivery-events( |$)'
+await_entry setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
+  '.message == "dispatch delivery: NATS consumer bound" and .name == "delivery-events"'
 deliver opened 97 "${sha[Y]}" open "Dispatch: $key"
 wait_value 30 "select ($(head_of 97)) || ' ' || (select (count(*) >= 1)::text from applied_deliveries where effect = 'pull_request_head')" \
   "open|${sha[Y]}|$key true" ||
@@ -355,6 +363,14 @@ want_no_pulls
 finish
 
 begin repeated-reads-use-stored-coverage
+aged="$(sql_value "with aged as (
+  update commit_pull_coverage set read_at = clock_timestamp() - interval '73 hours'
+  where read_at is not null and (
+    (repo = '$repo' and sha in ('${sha[N1]}', '${sha[G1]}', '${sha[P1]}'))
+    or (repo = '$fork_repo' and sha in ('${sha[F1]}', '${sha[F2]}'))
+  ) returning 1
+) select count(*) from aged")"
+[[ "$aged" == 5 ]] || miss coverage-age "aged $aged coverage rows, want 5"
 results a "$key"
 results b "$key"
 want_no_pulls

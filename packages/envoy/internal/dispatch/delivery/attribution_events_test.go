@@ -66,6 +66,7 @@ func attributedHeadRow(number int, issue *string, source attributionSource) Pull
 		AttributionSource: string(source), AttributionComplete: true, Title: "feat: the work",
 		AttributionReason: noAttributionReason,
 		URL:               "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
+		PullRepositoryID:  testRepositoryID("acme/widgets"), PullRequestID: testPullRequestID("acme/widgets", number),
 	}
 	if source == sourceBranch {
 		head.AttributionReason = "the head branch " + head.HeadRef
@@ -185,7 +186,7 @@ func TestAnAttributionMoveRecordsTheDecidingInput(t *testing.T) {
 			fake := newFakeGitHub(t)
 			pull := tc.pull
 			serveFirstSourcePull(t, fake, number, &pull)
-			if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), nil, "acme/gadgets", number, time.Now()); err != nil {
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), nil, "acme/gadgets", number, time.Now()); err != nil {
 				t.Fatalf("refresh the head: %v", err)
 			}
 			owners := []string{issues.bystander}

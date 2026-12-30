@@ -1,6 +1,7 @@
 """Millisecond graph-control fixtures; no Bazel process or real test runs."""
 
 import json
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from bazel_patterns import RuleGraph
+from casecap.go_census import go_request
 from casecap import stale
 from casecap.graph import (
     cap_inputs_changed,
@@ -21,6 +23,43 @@ A = "//a:test"
 B = "//b:test"
 OLD = '["TestOld"]'
 NEW = '["TestNew"]'
+
+
+INNER = "$(rootpath :test_inner)"
+
+
+def wrapped(*args, gotags=()):
+    """The graph of a test, A, that gives args to a wrapper of one Go test binary, INNER, whose
+    gotags a flattened query prints as given."""
+    inner = json.dumps({
+        "type": "RULE",
+        "rule": {
+            "name": "//a:test_inner",
+            "ruleClass": "go_test",
+            "ruleInput": ["//a:a_test.go"],
+            "attribute": [
+                {"name": "srcs", "stringListValue": ["//a:a_test.go"]},
+                {"name": "tags", "stringListValue": ["ci-inner", "manual"]},
+                {"name": "gotags", "stringListValue": list(gotags)},
+                {"name": "args", "stringListValue": []},
+            ],
+        },
+    })
+    outer = json.dumps({
+        "type": "RULE",
+        "rule": {
+            "name": A,
+            "ruleClass": "sh_test",
+            "ruleInput": ["//bazel/go:wrapper.sh", "//a:test_inner"],
+            "attribute": [
+                {"name": "srcs", "stringListValue": ["//bazel/go:wrapper.sh"]},
+                {"name": "data", "stringListValue": ["//a:test_inner"]},
+                {"name": "tags", "stringListValue": []},
+                {"name": "args", "stringListValue": list(args)},
+            ],
+        },
+    })
+    return RuleGraph([outer, inner])
 
 
 def row(label=A, case=OLD, limit=122, origin="-", runner="go"):
@@ -108,6 +147,19 @@ class CaseGraphTests(unittest.TestCase):
                     self.assertIn(want, "\n".join(errors))
                 else:
                     self.assertEqual(errors, [])
+
+    def test_only_one_of_four_cases_can_keep_the_removed_cases_cap(self):
+        origin = f'[{json.dumps(A)},"go",{OLD}]'
+        replacements = [
+            row(B, f'["TestMoved{index}"]', origin=origin) for index in range(4)
+        ]
+        for entries, count in ((replacements[:1], 0), (replacements, 3)):
+            with self.subTest(replacements=len(entries)):
+                problems = []
+                compare(rows(*entries), rows(row()), {B: 122}, problems)
+                self.assertEqual(len(problems), count, problems)
+                for problem in problems:
+                    self.assertIn("source already moved", problem)
 
     def test_removing_lower_ceiling_does_not_raise_runnable_case(self):
         errors = []
@@ -228,7 +280,7 @@ class CaseGraphTests(unittest.TestCase):
 
         def census(argv, *, input, **kwargs):
             return "".join(
-                json.dumps(runs[json.loads(line)["Label"]]) + "\n"
+                json.dumps({"Label": json.loads(line)["Label"], "Names": runs[json.loads(line)["Label"]]}) + "\n"
                 for line in input.splitlines()
             )
 
@@ -280,7 +332,7 @@ class CaseGraphTests(unittest.TestCase):
                 with (
                     self.subTest(names=names),
                     mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["a/a_test.go"]}),
-                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps(names) + "\n") * 2),
+                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps({"Label": A, "Names": names}) + "\n") * 2),
                 ):
                     problems, warnings = [], []
                     stale.check_go(
@@ -313,7 +365,7 @@ class CaseGraphTests(unittest.TestCase):
                 problems, warnings = [], []
                 with (
                     mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["b/b_test.go"]}),
-                    mock.patch.object(stale.subprocess, "check_output", return_value='["TestKept"]\n' * 2),
+                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps({"Label": A, "Names": ["TestKept"]}) + "\n") * 2),
                 ):
                     stale.check_go(
                         RuleGraph([test_rule(A)]), root, retained,
@@ -335,7 +387,7 @@ class CaseGraphTests(unittest.TestCase):
                 mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": [exported]}),
                 mock.patch.object(
                     stale.subprocess, "check_output",
-                    lambda argv, *, input, **kwargs: '["TestKept"]\n' * len(input.splitlines()),
+                    lambda argv, *, input, **kwargs: (json.dumps({"Label": A, "Names": ["TestKept"]}) + "\n") * len(input.splitlines()),
                 ),
             ):
                 stale.check_go(
@@ -389,6 +441,61 @@ class CaseGraphTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "comparison UNKNOWN"),
         ):
             trusted_rows("0" * 40, Path(temp))
+
+    def test_go_census_request_reads_quoted_selectors_and_reports_bad_quotes(self):
+        graph = wrapped(
+            INNER,
+            "-test.run", r"'^TestA$$/^a_rerun'\''s_STEP\.INFO$$'",
+            "-test.skip", r"'^TestB$$/^#note$$'",
+        )
+        req = go_request(graph, A, [A, "//a:test_inner"], "amd64")
+        self.assertEqual(req["Run"], r"^TestA$/^a_rerun's_STEP\.INFO$")
+        self.assertEqual(req["Skip"], r"^TestB$/^#note$")
+
+        bad_graph = wrapped(INNER, "-test.run", "'^TestA")
+        with self.assertRaisesRegex(ValueError, rf"{re.escape(A)}: Bazel cannot tokenize its args:"):
+            go_request(bad_graph, A, [A, "//a:test_inner"], "amd64")
+
+        problems, warnings = [], []
+        stale.check_go(
+            bad_graph, Path("."), rows(row()), {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+        )
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"{A}: Bazel cannot tokenize its args:", problems[0])
+
+    def test_go_census_request_reads_the_one_test_a_wrapper_names(self):
+        for args, run in (
+            (("--test", "TestA", INNER), "^TestA$"),
+            ((INNER, "-test.run", "^TestB$$"), "^TestB$"),
+            (("--test", "TestA", INNER, "-test.run", "^TestB$$"), "^TestB$"),
+            ((INNER, "--test", "TestC"), ""),
+            (("--test", "TestA", INNER, "--test", "TestC"), "^TestA$"),
+            ((INNER,), ""),
+        ):
+            with self.subTest(args=args):
+                req = go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
+                self.assertEqual(req["Run"], run)
+
+    def test_go_census_request_reads_the_ordinary_tests_of_a_fuzzing_target(self):
+        for args, run in (
+            ((INNER, "-test.fuzz=^FuzzA$$"), ""),
+            ((INNER, "-test.run", "^$$", "-test.fuzz", "^FuzzA$$"), "^$"),
+        ):
+            with self.subTest(args=args):
+                req = go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
+                self.assertIsNotNone(req)
+                self.assertEqual(req["Run"], run)
+
+    def test_go_census_request_reads_the_tags_of_the_build_outside_a_configuration(self):
+        for printed, built in (
+            (("smoke", "testhooks", "testhooks"), ["testhooks"]),
+            (("smoke", "testhooks"), ["smoke", "testhooks"]),
+            (("smoke",), ["smoke"]),
+        ):
+            with self.subTest(printed=printed):
+                req = go_request(wrapped(INNER, gotags=printed), A, [A, "//a:test_inner"], "amd64")
+                self.assertEqual(req["Tags"], built)
 
 
 if __name__ == "__main__":

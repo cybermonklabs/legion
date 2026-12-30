@@ -1,12 +1,14 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 const (
@@ -44,6 +46,10 @@ func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options 
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
+	if err := natsversion.ConnectedListenerRefusal(context.Background(), client.Connection()); err != nil {
+		client.Close()
+		return nil, err
+	}
 	subject := contracts.RoleTopicPrefix + ">"
 	before := client.Conn.LastError()
 	if _, err := client.subscribeCore(recoverableSubscription{
@@ -61,7 +67,7 @@ func openRoleLane(urls []string, queue string, handler nats.MsgHandler, options 
 		client.Close()
 		return nil, err
 	}
-	if after := client.Conn.LastError(); !sameError(after, before) {
+	if after := client.Conn.LastError(); !SameError(after, before) {
 		client.Close()
 		if refusal, ok := readSubscriptionRefusal(after); ok && refusal.subject == subject && refusal.queue == queue {
 			return nil, fmt.Errorf("%w in queue group %q: %w", errRoleLaneRefused, queue, after)

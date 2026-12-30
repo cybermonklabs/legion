@@ -12,7 +12,6 @@ import (
 )
 
 func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) error {
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	if read, ahead := ledger.takeMembersAhead(artifactID); ahead {
 		_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
@@ -59,7 +58,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 		write.lost, write.lostVerdict = nil, true
 		return
 	}
-	ctx, cancel := s.clock.WithTimeout(context.Background(), publishedLossTimeout)
+	ctx, cancel := s.clock.WithTimeout(context.Background(), max(publishedLossTimeout, s.roomQueries.answerWait()))
 	defer cancel()
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {
@@ -82,10 +81,13 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 
 func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, write *liveWrite, others bool) ([]int, error) {
 	room := write.artifactID
-	if live := s.residentRoomAt(room, write.deletes); live != nil {
+	if live := s.residentRoomForWrite(write); live != nil {
 		current := true
 		if others {
 			outcome, err := s.catchUpRoom(ctx, rooms, room, live)
+			if outcome == catchUpReplaced {
+				s.catchUps.request(room, catchUpAsked)
+			}
 			current = err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
 		}
 		if current {

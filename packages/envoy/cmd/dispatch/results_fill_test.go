@@ -403,7 +403,7 @@ func TestResultsFillLeavesAFailedReadUnreadWithItsCause(t *testing.T) {
 	}
 	var reason, failedBy, failure string
 	if err := rig.pool.QueryRow(rig.ctx, `
-		select unread_reason, failed_by, failure from repository_default_branches where repo = 'acme/widgets'
+		select unread_reason, failed_by, failure from repository_default_branch_outcomes where repo = 'acme/widgets'
 	`).Scan(&reason, &failedBy, &failure); err != nil {
 		t.Fatalf("read the unread default branch: %v", err)
 	}

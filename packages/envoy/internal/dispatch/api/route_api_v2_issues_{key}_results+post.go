@@ -5,19 +5,20 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/results", Auth: authAny, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/results", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Record one result of one check, a bearer naming its session in actor. " +
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
 			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK. " +
 			"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. " +
-			wholeCIJobAbsentText +
+			core.WholeCIJobAbsentText +
 			"For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
 			"role is optional and never stored: the stored role is the role the recording session " +
 			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +
@@ -46,7 +47,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. " +
 			"Before it records, Dispatch stores every fact the answer of the check's issue rests on, reading " +
 			"GitHub for each one its store lacks, with this result read as one the check already holds. It makes " +
-			"at most " + countInWords(delivery.WriterFactReads, "such read") + " and stores the facts past that bound as not read, which a " +
+			"at most " + core.CountInWords(delivery.WriterFactReads, "such read") + " and stores the facts past that bound as not read, which a " +
 			"later results read answers not_recorded for and the delivery reconcile reads again. The first read " +
 			"that fails is 502 GITHUB_UNREADABLE with Retry-After and records nothing: record the result again. " +
 			"The commit's own pull requests are left out of those reads, read once after the record instead, and " +
@@ -65,11 +66,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"has not listed the session. " +
 			"role_not_taken is the named role where it is not the role stored. " +
 			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
-		Handler:  s.recordIssueResultV2,
-		Resource: "results", Kind: kindCollection, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: checkResultRefusals(issueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
+		Handler:  (&server{Server: s}).recordIssueResultV2,
+		Resource: "results", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Refusals: checkResultRefusals(core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
 	}
 })

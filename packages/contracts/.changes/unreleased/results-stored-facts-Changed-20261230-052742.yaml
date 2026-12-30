@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Dispatch results and checks endpoints identify a missing stored fact as `not_recorded` and a fixed-commit comparison denied by the hourly share as `comparison_budget_spent`. With the CI record serving, a missing fixed-commit comparison is the only GitHub read either endpoint can start.
+time: 2026-12-30T05:27:42Z
+custom:
+    Issue: results-stored-facts

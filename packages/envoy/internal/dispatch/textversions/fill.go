@@ -392,6 +392,8 @@ const (
 // by the function the ask's column reads.
 const askBodySQL = `(e.payload->>'question') || ' ' || ask_search_suffix(e.payload->'options', e.payload->'answer')`
 
+const itemVectorSQL = `search_vector('', search_text(r.body))`
+
 // readEventsQuery reads one batch's events: those above the cursor ($1) and at or below the safe
 // horizon ($2), in id order, at most $3 of them, and of those the first whose bytes come to at
 // most $4, the first one whatever its size. Of an event of a type a rule reads ($5) it counts the
@@ -460,24 +462,6 @@ select s.id, s.type, s.issue_key, s.artifact_id::text,
  where s.n = 1 or s.running <= $4
  order by s.id`
 
-// batch writes one batch, up to safe, in one READ COMMITTED transaction: it locks the cursor row
-// (creating it at no event where none is); makes the checks a batch of the pass makes too
-// (checkHoldAndLog): under a hold, writes nothing where the hold is no longer this holder's
-// (duty.ErrHoldLost), and empties the three tables of a log reset under the cursor (empty); where
-// the cursor row holds a lower rules version than the fill's, writes a re-read batch in place of
-// this one (rereadBatch), and nothing above the cursor until the re-read raises it; reads the
-// events above the cursor up to safe within the batch's bounds on what that read counts
-// (readEventsQuery); decides their versions with the rules, which count what the versions read
-// and end the batch where its bytes reach the bound (decideVersions, batchBytes); bounds its
-// statements by the bytes the rules counted (statementTimeout) and writes the versions; moves the
-// cursor to the last event decided; computes the reach (store.ComputeTextVersionsReach) and
-// stores it where it is later than the one stored; and commits, keeping the keys of the issues
-// whose versions it wrote for the pass (keep). A batch that reads no event still stores the
-// reach, so a fill caught up keeps it current. An event whose payload the rules cannot read stops
-// the batch there: the events before it are written and answered, with the error that names it.
-// batchBoundsQuery sets lock_timeout and idle_in_transaction_session_timeout; the latter frees
-// the cursor lock if the holder freezes inside a transaction. statementTimeout starts at
-// batchStatementBase and adds batchStatementPerMB for each MiB counted for the write.
 func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	started := f.clock.Now()
 	ctx = poolguard.WithTransactionTracking(ctx)
@@ -601,7 +585,7 @@ func insertVersionsQuery(form versions.Form) string {
 	         when 'issue' then issue_search_vector(r.id, r.body,
 	           (select ` + form.TextOf("a") + ` from public.artifact_versions a
 	             where a.artifact_id = r.spec_artifact_id::uuid and a.number = r.spec_version))
-	         else search_vector('', search_text(r.body))
+	         else ` + itemVectorSQL + `
 	       end
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::integer[],
 	              $7::timestamptz[], $8::text[], $9::text[], $10::text[], $11::integer[])

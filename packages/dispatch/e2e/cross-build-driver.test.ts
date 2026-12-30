@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -7,6 +7,31 @@ import { fileURLToPath } from "node:url";
 import { runWithPrivateStack } from "./cross-build-driver";
 
 const protocol = fileURLToPath(new URL("./cross-build-channel.ts", import.meta.url));
+const driver = fileURLToPath(new URL("./cross-build-driver.ts", import.meta.url));
+
+test.each([
+  ["an earlier executable", { DISPATCH_E2E_BINARY_B: "/another/dispatch" }],
+  ["an earlier database archive", { DISPATCH_E2E_PREVIOUS_PG_TEMPLATE: "/another/pg.tar.gz" }],
+  ["an empty earlier database archive path", { DISPATCH_E2E_PREVIOUS_PG_TEMPLATE: "" }],
+] as const)("the web pair refuses %s before starting Playwright", async (_name, input) => {
+  const child = Bun.spawn([process.execPath, driver], {
+    env: Object.assign(
+      {
+        DISPATCH_E2E_SUPERVISED_STACK: "web",
+        DISPATCH_E2E_PROCESSES: "2",
+        DISPATCH_E2E_PG_CONNECTIONS: "12",
+        DISPATCH_E2E_WEB_DIST_B: "/earlier/web",
+      },
+      input
+    ),
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect(status).toBe(1);
+  expect(stderr).toContain("The web pair uses two current executables and no earlier database");
+});
+
 const client = `
   import { writeFileSync } from "node:fs";
   const { receivePrivateStack } = await import(process.argv[1]);
@@ -99,16 +124,22 @@ test("a failing stack interrupts and reaps the waiting browser command", async (
   const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
   const pidFile = join(temporary, "browser-pid");
   const waiting = `
-    require("node:fs").writeFileSync(process.argv[1], String(process.pid));
+    const fs = require("node:fs");
+    fs.writeFileSync(process.argv[1] + ".part", String(process.pid));
+    fs.renameSync(process.argv[1] + ".part", process.argv[1]);
     process.on("message", () => {});
     process.send("dispatch-cross-build-stack");
   `;
+  const readPid = async (): Promise<number> => {
+    const text = await readFile(pidFile, "utf8").catch(() => "");
+    return /^[1-9][0-9]*$/.test(text) ? Number(text) : 0;
+  };
   try {
     const status = await runWithPrivateStack(
       ["node", "-e", waiting, pidFile],
       async (signal) => {
         const limit = Date.now() + 3_000;
-        while (!(await stat(pidFile).catch(() => undefined))) {
+        while ((await readPid()) === 0) {
           if (Date.now() >= limit || signal.aborted) throw new Error("browser did not start first");
           await sleep(10);
         }
@@ -119,7 +150,7 @@ test("a failing stack interrupts and reaps the waiting browser command", async (
       }
     );
     expect(status).toBe(1);
-    const pid = Number(await Bun.file(pidFile).text());
+    const pid = await readPid();
     expect(pid).toBeGreaterThan(0);
     expect(() => process.kill(pid, 0)).toThrow();
   } finally {

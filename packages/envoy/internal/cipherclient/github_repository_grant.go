@@ -46,6 +46,12 @@ type GitHubInstallation struct {
 }
 
 func (s *AccountSession) GitHubRepositoryGrant(ctx context.Context, profile string, target GitHubRepositoryTarget) (GitHubInstallation, error) {
+	return s.GitHubRepositoryGrantWithAttemptPermit(ctx, profile, target, nil)
+}
+
+// GitHubRepositoryGrantWithAttemptPermit calls beforeAttempt, when provided, before each grant
+// request POST, including retries. An error from beforeAttempt prevents that POST.
+func (s *AccountSession) GitHubRepositoryGrantWithAttemptPermit(ctx context.Context, profile string, target GitHubRepositoryTarget, beforeAttempt func(context.Context) error) (GitHubInstallation, error) {
 	if profile == "" || len(target.locations) != 1 {
 		return GitHubInstallation{}, errors.New("a GitHub repository grant needs a profile and repository target")
 	}
@@ -53,7 +59,7 @@ func (s *AccountSession) GitHubRepositoryGrant(ctx context.Context, profile stri
 		return GitHubInstallation{}, fmt.Errorf("wait for the session, which another call holds: %w", err)
 	}
 	defer s.mu.Unlock()
-	answer, err := s.requestAndRelease(ctx, profile, target.locations)
+	answer, err := s.requestAndRelease(ctx, profile, target.locations, beforeAttempt)
 	if err != nil {
 		return GitHubInstallation{}, err
 	}

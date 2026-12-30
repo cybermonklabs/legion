@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
@@ -18,9 +18,9 @@ const repositoryTokenAcquisitionTimeout = 20 * time.Second
 
 // NewRepositoryReader holds one direct installation token for repository. Building the source
 // makes no broker call: result reads must be able to fail without holding up Dispatch's boot.
-// Each grant it asks the secrets broker for takes one permit of the caller's context first
-// (githubapp.TakeRESTRequestPermit), and a refused permit asks the broker nothing. The GitHub
-// sends the broker makes for the grant are the broker's own: the permit counts none of them.
+// Each POST requesting a grant takes one permit from the caller's context
+// (githubapp.TakeRESTRequestPermit). The first permit is taken before any broker call.
+// The permit accounts for the grant POST itself. The broker makes its own GitHub sends.
 func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken, service, profile string, target cipherclient.GitHubRepositoryTarget) (githubapp.RepositoryTokenSource, error) {
 	if profile == "" {
 		return nil, errors.New("a GitHub comparison reader needs a broker profile")
@@ -55,7 +55,14 @@ func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken,
 			if err := githubapp.TakeRESTRequestPermit(ctx); err != nil {
 				return "", 0, time.Time{}, err
 			}
-			granted, err := session.GitHubRepositoryGrant(ctx, profile, target)
+			firstAttempt := true
+			granted, err := session.GitHubRepositoryGrantWithAttemptPermit(ctx, profile, target, func(attemptCtx context.Context) error {
+				if firstAttempt {
+					firstAttempt = false
+					return nil
+				}
+				return githubapp.TakeRESTRequestPermit(attemptCtx)
+			})
 			if err != nil {
 				return "", 0, time.Time{}, fmt.Errorf("read a GitHub comparison token from the secrets broker: %w", err)
 			}

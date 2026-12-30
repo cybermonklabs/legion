@@ -75,6 +75,32 @@ type Refusal struct{ Reason string }
 
 func (r Refusal) Error() string { return r.Reason }
 
+type refusalContext struct {
+	prefix string
+	err    error
+}
+
+func (e *refusalContext) Error() string { return e.prefix + e.err.Error() }
+
+func (e *refusalContext) Unwrap() error { return e.err }
+
+// RefusalText is err's whole text and true where err is a Refusal wrapped only by this package's
+// own prefixes (refusalContext), each of which Dispatch writes itself, from a change's index and
+// tool or a read's kind and reference. For any other err, nil included, and for a Refusal under any
+// other wrapper, which can add upstream text, it is "" and false.
+func RefusalText(err error) (string, bool) {
+	for cause := err; ; {
+		switch causeError := cause.(type) {
+		case Refusal:
+			return err.Error(), true
+		case *refusalContext:
+			cause = causeError.err
+		default:
+			return "", false
+		}
+	}
+}
+
 var registeredWrites = func() map[string]goingtools.Tool {
 	writes := goingtools.Writes()
 	byName := make(map[string]goingtools.Tool, len(writes))
@@ -149,12 +175,12 @@ func refusal(format string, args ...any) error {
 }
 
 func changeError(index int, tool string, err error) error {
-	return fmt.Errorf("change %d (%s): %w", index, tool, err)
+	return &refusalContext{prefix: fmt.Sprintf("change %d (%s): ", index, tool), err: err}
 }
 
 type proposalInput struct {
 	tool string
-	args map[string]any
+	args arguments
 	need []int
 }
 

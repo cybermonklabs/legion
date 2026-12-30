@@ -337,7 +337,7 @@ func TestAFailedParentReadMarksOnlyTheRowItListed(t *testing.T) {
 			t.Fatalf("write (%s, %d) while its read is out: %v", parentRepo, write.number, err)
 		}
 	}
-	if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, parentRepo, stamped, now.Add(-time.Minute), nil); err != nil {
+	if err := MarkPullRequestHeadChecked(ctx, pool, parentRepo, stamped, 0, now.Add(-time.Minute)); err != nil {
 		t.Fatalf("stamp (%s, %d) read while the step's read is out: %v", parentRepo, stamped, err)
 	}
 	letGo()

@@ -1,7 +1,6 @@
 -- 20261225064831_commit_holds_unread.up.sql
 --
--- The fourth of the seven migrations that store the facts the results reads rest on
--- (20261225064828 says which): the merge-hold pairs a writer could not read. It adds:
+-- Stores the merge-hold pairs a results fact writer could not read. It adds:
 --
 --   commit_holds_unread  one row per pair of a commit and a merge commit whose read a writer could
 --                        not make: the read's failure where it failed (read_failed), none where

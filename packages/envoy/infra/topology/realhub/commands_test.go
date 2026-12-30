@@ -25,12 +25,16 @@ var madeLines = []string{
 	"made stream ENVOY_MEASURE",
 	"made stream KV_legion_tasks",
 	"made stream KV_envoy_private_projects",
+	"made stream KV_envoy_privacy_answer",
 	"made stream ENVOY_CI_EVENTS",
 	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 	"made stream ENVOY_INTAKE_DELIVERIES",
 	"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
 	"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
 	"made stream OBJ_envoy_intake_bodies",
+	"made stream KV_envoy_merge_state",
+	"made stream KV_envoy_webhook_redelivery",
+	"made stream KV_envoy_presence",
 	"made stream ENVOY_CI_COPIES",
 	"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 	"made stream ENVOY_CI_RECEIPTS",
@@ -82,7 +86,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			admin := h.open(t, user("admin"))
 			var stream nats.StreamInfo
 			admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, nats.StreamConfig{
-				Name: bus.Stream, Subjects: bus.StreamSubjects(), Storage: nats.FileStorage, Replicas: 3,
+				Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3,
 			}, &stream)
 			stream.Config.MaxMsgs = 1
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
@@ -187,6 +191,11 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Zero(t, got.MaxAge, "age")
 		}},
+		{"KV_envoy_privacy_answer", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_privacy_answer.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age")
+		}},
 		{"ENVOY_CI_EVENTS", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"notifications.ci.>"}, got.Subjects, "subjects")
 			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
@@ -194,6 +203,26 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, 72*time.Hour, got.MaxAge, "age limit")
 			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
 			require.Equal(t, ciEventsBytes, got.MaxBytes, "byte limit declared at the head")
+		}},
+		{"KV_envoy_merge_state", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_merge_state.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age limit")
+			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_webhook_redelivery", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_webhook_redelivery.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
+			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_presence", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_presence.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, time.Hour, got.MaxAge, "age")
+			require.False(t, got.AllowRollup, "rollup headers")
+			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject delete marker")
+			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
 		{intakeStream, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy.intake.deliveries.github.>", "envoy.intake.deliveries.slack.>", "envoy.intake.deliveries.fence"}, got.Subjects)

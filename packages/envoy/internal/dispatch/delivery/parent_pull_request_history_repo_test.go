@@ -124,7 +124,7 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 	if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null where repo = $1 and number = 22416`, forkRepo); err != nil {
 		t.Fatalf("leave (%s, 22416) unread: %v", forkRepo, err)
 	}
-	if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, forkRepo, 22416, time.Now()); err != nil {
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, forkRepo, 22416, time.Now()); err != nil {
 		t.Fatalf("refresh (%s, 22416): %v", forkRepo, err)
 	}
 	mu.Lock()
@@ -178,7 +178,7 @@ func TestAnInstalledParentsFailedHistoryReadNamesTheParentInCommitMessageReads(t
 	attributor := NewAttributor().WithPageWaits(noPageWaits{})
 
 	var readThrough CommitMessageReads
-	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, &readThrough, HeadAnswers{}, forkRepo, sha, time.Now())
+	pulls, err := attributor.ReadCommitPullsWithAnswers(ctx, pool, client, &readThrough, HeadAnswers{}, forkRepo, sha, time.Now())
 	if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].Repo != forkRepo || pulls.Heads[0].HistoryRepository() != parentRepo || pulls.Heads[0].AttributionComplete {
 		t.Fatalf("read-through pulls=%+v err=%v; want one incomplete fork-keyed head", pulls, err)
 	}
@@ -187,7 +187,7 @@ func TestAnInstalledParentsFailedHistoryReadNamesTheParentInCommitMessageReads(t
 	if history.Repo != parentRepo || !errors.As(history.Err, &statusErr) || statusErr.Status != http.StatusBadGateway {
 		t.Fatalf("read-through history of %s#22418 at %s = (%q, %v); want (%q, 502)", forkRepo, sha, history.Repo, history.Err, parentRepo)
 	}
-	if _, err := StoreCommitPulls(ctx, pool, nil, pulls, nil); err != nil {
+	if _, err := StoreCommitPulls(ctx, pool, nil, pulls); err != nil {
 		t.Fatalf("store fork-keyed parent head: %v", err)
 	}
 	if row, stored := readParentRow(t, ctx, pool, forkRepo, 22418); !stored || row.headSHA != sha || row.complete {
@@ -198,7 +198,7 @@ func TestAnInstalledParentsFailedHistoryReadNamesTheParentInCommitMessageReads(t
 	}
 
 	var refresh CommitMessageReads
-	refreshed, err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, &refresh, forkRepo, 22418, time.Now())
+	refreshed, err := attributor.RefreshPullRequestHeadFact(ctx, pool, client, nil, &refresh, forkRepo, 22418, time.Now())
 	if err != nil {
 		t.Fatalf("refresh (%s, 22418): %v", forkRepo, err)
 	}
@@ -253,15 +253,15 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 			var read []string
 			parentPull := parentPullJSON(22417, "the work", "legion/"+issue, sha, "open")
 			if tc.renamed {
-				parentPull["head"].(map[string]any)["repo"] = map[string]any{"full_name": parentRepo}
+				parentPull["head"].(map[string]any)["repo"] = repositoryJSON(parentRepo, testRepositoryID(parentRepo))
 			}
 			if tc.parentRenamed {
-				parentPull["base"].(map[string]any)["repo"] = map[string]any{"full_name": "upstream/renamed"}
+				parentPull["base"].(map[string]any)["repo"] = repositoryJSON("upstream/renamed", testRepositoryID(parentRepo))
 				parentPull["html_url"] = "https://github.com/upstream/renamed/pull/22417"
 			}
 			forkPull := parentPullJSON(22417, "the work", "legion/"+issue, sha, "open")
 			forkPull["html_url"] = "https://github.com/" + forkRepo + "/pull/22417"
-			forkPull["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+			forkPull["id"], forkPull["base"].(map[string]any)["repo"] = testPullRequestID(forkRepo, 22417), repositoryJSON(forkRepo, testRepositoryID(forkRepo))
 			for repo, pull := range map[string]map[string]any{parentRepo: parentPull, forkRepo: forkPull} {
 				fake.handle("GET /repos/"+repo+"/pulls/22417", func(w http.ResponseWriter, _ *http.Request) {
 					mu.Lock()

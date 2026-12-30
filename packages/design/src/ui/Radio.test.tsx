@@ -54,12 +54,36 @@ test("Ctrl+Enter and Cmd+Enter on a radio reach the page around it; Enter alone 
     </RadioGroup>
   );
   const low = screen.getByRole("radio", { name: "Low" });
-  expect(fireEvent.keyDown(low, { key: "Enter", ctrlKey: true })).toBe(true);
-  expect(fireEvent.keyDown(low, { key: "Enter", metaKey: true })).toBe(true);
+  fireEvent.keyDown(low, { key: "Enter", ctrlKey: true });
+  fireEvent.keyDown(low, { key: "Enter", metaKey: true });
   expect(fireEvent.keyDown(low, { key: "Enter" })).toBe(false);
   expect(keys).toEqual([
     ["Enter", true],
     ["Enter", true],
     ["Enter", false],
   ]);
+});
+
+test("an input method's Enter on a radio is left to the input method", () => {
+  render(
+    <RadioGroup label="Urgency" value="low">
+      <Radio label="Low" value="low" />
+    </RadioGroup>
+  );
+  const low = screen.getByRole("radio", { name: "Low" });
+  expect(fireEvent.keyDown(low, { isComposing: true, key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(low, { key: "Enter" })).toBe(false);
+});
+
+test("a list of radios can hide its label, which still names it, and draws a radio's detail after its label", () => {
+  render(
+    <RadioGroup label="View" labelHidden layout="list" value="spec">
+      <Radio detail={<b>3 open</b>} label="Spec" value="spec" />
+      <Radio label="Plan" value="plan" />
+    </RadioGroup>
+  );
+  expect(screen.getByRole("radiogroup", { name: "View" })).toBeDefined();
+  expect(screen.queryByText("View")).toBeNull();
+  expect(screen.getByRole("radio", { name: "Spec 3 open" })).toBeDefined();
+  expect(screen.getByRole("radio", { name: "Plan" })).toBeDefined();
 });

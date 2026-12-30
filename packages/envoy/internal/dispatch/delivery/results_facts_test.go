@@ -146,27 +146,60 @@ func TestThePreviousReleasesBranchUpsertCannotChangeAStoredAnswer(t *testing.T) 
 		unread       = "2323232323232323232323232323232323232323"
 		oldYes       = "2424242424242424242424242424242424242424"
 		oldNo        = "2525252525252525252525252525252525252525"
+		newerNo      = "2626262626262626262626262626262626262626"
+		modernYes    = "2727272727272727272727272727272727272727"
 	)
 	at := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
 	mustRecordTip(t, ctx, pool, repo, branch, tip, at)
 	if err := RecordCommitOnBranch(ctx, pool, repo, branch, answered, false, tip, at); err != nil {
 		t.Fatalf("record a no at the tip: %v", err)
 	}
+	if err := RecordCommitOnBranch(ctx, pool, repo, branch, newerNo, false, tip, at.Add(2*time.Hour)); err != nil {
+		t.Fatalf("record a newer no at the tip: %v", err)
+	}
+	if err := RecordCommitOnBranch(ctx, pool, repo, branch, modernYes, true, tip, at); err != nil {
+		t.Fatalf("record a permanent yes: %v", err)
+	}
 	mustStoreUnread(t, ctx, pool, MissingFact{Kind: FactOnBranch, Repo: repo, Branch: branch, Commit: unread, Tip: tip},
 		UnreadReadFailed, "delivery-7", errors.New("GitHub answered 502 Bad Gateway"))
+	unreadAt := requireOnBranch(t, ctx, pool, repo, branch, unread, OnBranchUnread).At
 
 	for _, onBranch := range []bool{true, false} {
-		for _, sha := range []string{answered, unread} {
-			if _, err := pool.Exec(ctx, releaseBeforeBranchUpsert, repo, branch, sha, onBranch, at.Add(time.Hour)); err != nil {
-				t.Fatalf("run the release before's upsert of %.7s with on_branch %t: %v", sha, onBranch, err)
+		for _, row := range []struct {
+			sha       string
+			checkedAt time.Time
+		}{
+			{answered, at.Add(time.Hour)},
+			{newerNo, at.Add(time.Hour)},
+			{modernYes, at.Add(time.Hour)},
+			{unread, unreadAt.Add(-time.Second)},
+		} {
+			if _, err := pool.Exec(ctx, releaseBeforeBranchUpsert, repo, branch, row.sha, onBranch, row.checkedAt); err != nil {
+				t.Fatalf("run the release before's upsert of %.7s with on_branch %t: %v", row.sha, onBranch, err)
 			}
 		}
-		requireOnBranch(t, ctx, pool, repo, branch, answered, OnBranchNo)
+		want := OnBranchNo
+		if onBranch {
+			want = OnBranchYes
+		}
+		requireOnBranch(t, ctx, pool, repo, branch, answered, want)
+		requireOnBranch(t, ctx, pool, repo, branch, newerNo, OnBranchNo)
+		requireOnBranch(t, ctx, pool, repo, branch, modernYes, OnBranchYes)
 		read := requireOnBranch(t, ctx, pool, repo, branch, unread, OnBranchUnread)
 		if read.Reason != UnreadReadFailed || read.By != "delivery-7" || !strings.Contains(read.Cause, "502") {
 			t.Fatalf("the unread row after the release before wrote on_branch %t = %+v, want read_failed by delivery-7 with its 502", onBranch, read)
 		}
 	}
+	var stored bool
+	if err := pool.QueryRow(ctx, `
+		select on_branch from branch_commit_reads where repo = $1 and branch = $2 and sha = $3`,
+		repo, branch, answered).Scan(&stored); err != nil || stored {
+		t.Fatalf("the modern row's stored answer after both legacy writes = %t, %v; want the original no", stored, err)
+	}
+	if _, err := pool.Exec(ctx, releaseBeforeBranchUpsert, repo, branch, unread, true, unreadAt); err != nil {
+		t.Fatalf("record a legacy yes at the same time as the unread observation: %v", err)
+	}
+	requireOnBranch(t, ctx, pool, repo, branch, unread, OnBranchYes)
 
 	for sha, onBranch := range map[string]bool{oldYes: true, oldNo: false} {
 		if _, err := pool.Exec(ctx, releaseBeforeBranchUpsert, repo, branch, sha, onBranch, at); err != nil {
@@ -540,6 +573,32 @@ func TestResolveStoresARefusalAndNoUnreadRow(t *testing.T) {
 	}
 	if listed := listUnread(t, ctx, pool); len(listed) != 0 {
 		t.Fatalf("the unread results facts = %v, want none: a refusal is an answer", listed)
+	}
+}
+
+func TestResolveReportsARefusalWriteFailure(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `alter table repository_default_branch_outcomes
+		add constraint refuse_test_outcome check (outcome <> 'refused')`); err != nil {
+		t.Fatalf("block the refusal write: %v", err)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		mustEncode(t, w, map[string]any{"message": "Not Found"})
+	})
+	reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+	fact := MissingFact{Kind: FactDefaultBranch, Repo: "acme/widgets"}
+	err := reads.Resolve(ctx, fact)
+	if failure, ok := errors.AsType[*pgconn.PgError](err); !ok || failure.ConstraintName != "refuse_test_outcome" {
+		t.Fatalf("resolve after the refusal write fails = %v, want the planted write failure", err)
+	}
+	if errors.Is(err, ErrFactRefused) {
+		t.Errorf("resolve reports a stored refusal after its write failed: %v", err)
+	}
+	if result, found, err := StoredDefaultBranch(ctx, pool, fact.Repo); found || err != nil {
+		t.Fatalf("default branch after the failed write = %+v, %t, %v; want no stored fact", result, found, err)
 	}
 }
 

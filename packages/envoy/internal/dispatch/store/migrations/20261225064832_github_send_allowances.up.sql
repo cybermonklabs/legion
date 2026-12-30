@@ -1,8 +1,6 @@
 -- 20261225064832_github_send_allowances.up.sql
 --
--- The fifth of the seven migrations that store the facts the results reads rest on
--- (20261225064828 says which): the shares of GitHub REST sends that every Dispatch process counts
--- against. It adds:
+-- Stores the shares of GitHub REST sends that every Dispatch process counts against. It adds:
 --
 --   github_send_allowances
 --                        one row per share (name): the instants of the sends it admitted in the

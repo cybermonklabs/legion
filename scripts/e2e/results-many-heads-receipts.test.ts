@@ -15,8 +15,8 @@ function declaredCases(): string[] {
   return [...(fields[0] ?? "").matchAll(/`([^`]+)`/g)].map((match) => match[1] ?? "").sort();
 }
 
-function cellIds(): string[] {
-  const run = Bun.spawnSync(["bun", driver, "cells"]);
+function cellIds(env: NodeJS.ProcessEnv): string[] {
+  const run = Bun.spawnSync(["bun", driver, "cells"], { env });
   expect(run.stderr.toString()).toBe("");
   expect(run.exitCode).toBe(0);
   return run.stdout
@@ -81,7 +81,18 @@ test("a run that judged every cell and cannot read what cell 8 holds still repor
     JSON.stringify({ clients: {}, cpus: 1, servers: {} })
   );
   writeFileSync(receipts, "");
-  const ids = cellIds();
+  const env = {
+    ...process.env,
+    LEGION_E2E_CASE_RECEIPTS: receipts,
+    RESULTS_MANY_HEADS_AGENT_TOKEN: "a-token",
+    RESULTS_MANY_HEADS_CELLS: "",
+    RESULTS_MANY_HEADS_DATABASE: "none",
+    RESULTS_MANY_HEADS_DATABASE_URL: "postgres://nobody@127.0.0.1:1/postgres?sslmode=disable",
+    RESULTS_MANY_HEADS_EVIDENCE: evidence,
+    RESULTS_MANY_HEADS_WEBHOOK_SECRET: "a-secret",
+    RESULTS_MANY_HEADS_WORK: work,
+  };
+  const ids = cellIds(env);
   expect(ids.length).toBeGreaterThan(0);
   for (const id of ids) {
     const cellDir = join(evidence, "cells", id);
@@ -90,17 +101,7 @@ test("a run that judged every cell and cannot read what cell 8 holds still repor
     writeFileSync(join(cellDir, "cell.json"), JSON.stringify(storedCell(id, reads)));
   }
 
-  const run = Bun.spawnSync(["bun", driver, "report"], {
-    env: {
-      ...process.env,
-      LEGION_E2E_CASE_RECEIPTS: receipts,
-      RESULTS_MANY_HEADS_AGENT_TOKEN: "a-token",
-      RESULTS_MANY_HEADS_DATABASE_URL: "postgres://nobody@127.0.0.1:1/none?sslmode=disable",
-      RESULTS_MANY_HEADS_EVIDENCE: evidence,
-      RESULTS_MANY_HEADS_WEBHOOK_SECRET: "a-secret",
-      RESULTS_MANY_HEADS_WORK: work,
-    },
-  });
+  const run = Bun.spawnSync(["bun", driver, "report"], { env });
 
   const stderr = run.stderr.toString();
   expect(stderr).toContain("c1-json");
@@ -117,16 +118,7 @@ test("a run that judged every cell and cannot read what cell 8 holds still repor
 
   writeFileSync(receipts, "");
   const partial = Bun.spawnSync(["bun", driver, "report"], {
-    env: {
-      ...process.env,
-      LEGION_E2E_CASE_RECEIPTS: receipts,
-      RESULTS_MANY_HEADS_AGENT_TOKEN: "a-token",
-      RESULTS_MANY_HEADS_CELLS: "c1-json",
-      RESULTS_MANY_HEADS_DATABASE_URL: "postgres://nobody@127.0.0.1:1/none?sslmode=disable",
-      RESULTS_MANY_HEADS_EVIDENCE: evidence,
-      RESULTS_MANY_HEADS_WEBHOOK_SECRET: "a-secret",
-      RESULTS_MANY_HEADS_WORK: work,
-    },
+    env: { ...env, RESULTS_MANY_HEADS_CELLS: "c1-json" },
   });
   expect(partial.stderr.toString()).toContain("ENOENT");
   expect(partial.exitCode).not.toBe(0);

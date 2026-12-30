@@ -25,7 +25,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	var err error
 	if code {
 		replacement = codeReplacement(acceptedCode(tree, with, at, match))
-	} else if replacement, err = inlineAware(with, edgesOf(at, match), opensDocument(tree, match.From), budget, tree); err != nil {
+	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), edgesOf(at, match), opensDocument(tree, match.From), nil, budget, tree); err != nil {
 		return nil, err
 	}
 	inline := code || isInlineDocument(replacement)

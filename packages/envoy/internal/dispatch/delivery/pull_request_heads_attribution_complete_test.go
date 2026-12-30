@@ -79,7 +79,7 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	write("the refused complete write", complete(180, &other, sourceBranch, first))
 	expect("the complete write the event-time guard refused", 180, row{complete: false, issue: issue, source: string(sourceTitleBody)})
 
-	if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 180, time.Now(), nil); err != nil {
+	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, 0, time.Now()); err != nil {
 		t.Fatalf("stamp #180 checked: %v", err)
 	}
 	expect("the stamp of the incomplete row", 180, row{complete: false, checked: true, issue: issue, source: string(sourceTitleBody)})
@@ -90,7 +90,7 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	write("the refused incomplete write", incomplete(180, second))
 	expect("the incomplete write the event-time guard refused", 180, row{complete: true, issue: other, source: string(sourceBranch)})
 
-	if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 180, time.Now(), nil); err != nil {
+	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, 0, time.Now()); err != nil {
 		t.Fatalf("stamp #180 checked again: %v", err)
 	}
 	expect("the stamp of the complete row", 180, row{complete: true, checked: true, issue: other, source: string(sourceBranch)})
@@ -161,7 +161,7 @@ func TestAGitHubReadOfADeletedForksPullRequestIsComplete(t *testing.T) {
 	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, "acme/widgets", sha, time.Now()); err != nil {
 		t.Fatalf("read through the pull requests of %s: %v", sha, err)
 	}
-	if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 184, time.Now()); err != nil {
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/widgets", 184, time.Now()); err != nil {
 		t.Fatalf("refresh #184: %v", err)
 	}
 	for _, number := range []int{183, 184} {
@@ -280,7 +280,8 @@ func TestTheIncompleteReadStampFollowsTheStoredCompleteness(t *testing.T) {
 	}
 	stamp := func(why string, number, at int, by string, cause error) {
 		t.Helper()
-		if err := MarkPullRequestHeadChecked(WithReadID(ctx, by), silentLog, pool, "acme/widgets", number, minute(at), cause); err != nil {
+		if err := markHeadChecked(WithReadID(ctx, by), silentLog, pool, stampPullRequestHeadChecked,
+			"acme/widgets", number, minute(at), 0, new(AttributionRuleVersion), cause); err != nil {
 			t.Fatalf("%s: %v", why, err)
 		}
 	}
@@ -357,13 +358,13 @@ func TestARefusedReadNamesItselfOnTheIncompleteRowItStamps(t *testing.T) {
 		}
 		answers.Add(pulls)
 	}
-	laid, err := HeadStoredAt(ctx, pool, "acme/widgets", complete.HeadSHA, "", answers)
+	laid, err := StoredHeadsAt(ctx, pool, "acme/widgets", complete.HeadSHA, "", answers)
 	if err != nil || len(laid) != 2 {
 		t.Fatalf("the read-only read's stored heads at %s = %+v and %v, want #190 and #191", complete.HeadSHA, laid, err)
 	}
 
 	for _, number := range []int{190, 191} {
-		if _, err := NewAttributor().RefreshPullRequestHead(WithReadID(ctx, "the writer's read"), pool, client, nil, nil, "acme/widgets", number, now); !errors.Is(err, ErrPullRequestNotFound) {
+		if _, err := NewAttributor().RefreshPullRequestHeadFact(WithReadID(ctx, "the writer's read"), pool, client, nil, nil, "acme/widgets", number, now); !errors.Is(err, ErrPullRequestNotFound) {
 			t.Fatalf("the writer's refresh of #%d: %v, want GitHub's refusal", number, err)
 		}
 	}
@@ -468,7 +469,7 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 			if row.readOnly {
 				_, err = attributor.ReadPullRequestHead(read, pool, fake.newTestClient(), messages, "acme/widgets", 192, now, HeadAnswers{})
 			} else {
-				_, err = attributor.RefreshPullRequestHead(read, pool, fake.newTestClient(), nil, messages, "acme/widgets", 192, now)
+				_, err = attributor.RefreshPullRequestHeadFact(read, pool, fake.newTestClient(), nil, messages, "acme/widgets", 192, now)
 			}
 			named := !row.complete && !row.unnamed
 			wantLine(t, logtest.JSONLines(t, logged.String()), named, 192, "the request", "Not Found", "the request")
@@ -635,13 +636,13 @@ func TestAFailedHistoryReadNamesItselfOnTheRowItLeavesIncomplete(t *testing.T) {
 		logged := &logtest.Buffer{}
 		messages := &CommitMessageReads{Logger: slog.New(slog.NewJSONHandler(logged, nil))}
 		now := time.Now().UTC().Truncate(time.Microsecond)
-		pulls, err := NewAttributor().ReadCommitPulls(WithReadID(ctx, "the read-only read"), pool, fake.newTestClient(), messages, HeadAnswers{}, deliveryRepo, sha("e"), now)
+		pulls, err := NewAttributor().ReadCommitPullsWithAnswers(WithReadID(ctx, "the read-only read"), pool, fake.newTestClient(), messages, HeadAnswers{}, deliveryRepo, sha("e"), now)
 		if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].AttributionComplete {
 			t.Fatalf("the read answered %+v and %v, want #852 alone, its attribution incomplete", pulls.Heads, err)
 		}
 		var answers HeadAnswers
 		answers.Add(pulls)
-		laid, err := HeadStoredAt(ctx, pool, deliveryRepo, h.headSHA(), "", answers)
+		laid, err := StoredHeadsAt(ctx, pool, deliveryRepo, h.headSHA(), "", answers)
 		if err != nil || len(laid) != 1 {
 			t.Fatalf("the read's stored heads at #852's head = %+v and %v, want #852", laid, err)
 		}

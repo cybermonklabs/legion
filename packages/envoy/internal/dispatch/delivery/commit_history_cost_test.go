@@ -279,7 +279,7 @@ func TestStoredCommitKeysReachEveryReader(t *testing.T) {
 	mentioned := seedHeadIssue(t, ctx, pool, 812)
 	url := "https://github.com/" + deliveryRepo + "/pull/81"
 	facts := func(keys *commitKeys) attributionFacts {
-		return attributionFacts{Repo: deliveryRepo, URL: url, Title: "Tidy the build", HeadRef: "topic", commits: keys}
+		return withTestFactIDs(attributionFacts{Repo: deliveryRepo, URL: url, Title: "Tidy the build", HeadRef: "topic", commits: keys})
 	}
 	trailers := &commitKeys{trailers: []string{trailed}, mentions: []string{trailed, mentioned}}
 	inputs := attributionInputsFrom(facts(trailers))
@@ -295,7 +295,7 @@ func TestStoredCommitKeysReachEveryReader(t *testing.T) {
 		{"a commit trailer", trailers, trailed, "a Dispatch: trailer of a commit names " + trailed},
 		{"a commit mention", &commitKeys{trailers: []string{}, mentions: []string{mentioned}}, mentioned, mentioned + " mentioned in a commit message"},
 	} {
-		attributed, err := attributor.headAttribution(ctx, silentLog, pool, nil, facts(row.keys), deliveryRepo)
+		attributed, err := attributor.headAttribution(ctx, silentLog, pool, facts(row.keys), deliveryRepo)
 		if err != nil {
 			t.Fatalf("%s: attribute: %v", row.name, err)
 		}

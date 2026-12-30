@@ -9,23 +9,22 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const pullRequestIncompleteStampVersion = 20261226211207
+const pullRequestIncompleteStampVersion = 20261230052448
 
-// TestThePullRequestIncompleteStampMigration: after 20261226211207 and 20261226211209, this
+// TestThePullRequestIncompleteStampMigration: after 20261230052448 and 20261230052450, this
 // build's incomplete write stamps a row with its read and the release before's write, which names
 // no stamp, clears a stamp where it changes the completeness, the event time, the head or the
 // state, so no stamp stands beside an attribution another read wrote; an update of checked_at alone
 // keeps it. The flip of a complete row of an at-risk source with no marker writes the stamp of the
-// judgement it makes, with no id, on insert and on update, and caps the row's rule at 18, the
-// release before's own; so does the release before's upsert of the credit a row this build proved
-// holds, which names title and takes the marker. The trigger function still does all the
-// whole-read function of 20261226211205 did: an update of the release before that changes the
-// issue, the source, the completeness or the title clears the marker, and one that moves the head
-// or the base clears the marker, the three key columns and attribution_history_decided; a row this
-// build proved at rule 20 that such an update leaves complete with no marker reads incomplete at
-// rule 18. The down file of 20261226211209 restores 20261226211207's function, under which a write
+// judgement it makes, with no id, on insert and on update, and caps the row's rule at 20, the
+// release before's own. The release before's facts upsert names title, so 20261230052450 clears
+// an unchanged marker even if the title stays the same. Changing the issue, source or
+// completeness also clears an unchanged marker. Moving the head or base clears the marker,
+// the three key columns and attribution_history_decided.
+// When an old writer clears the marker from a complete row at rule 21, the row becomes incomplete
+// at rule 20. The down file of 20261230052450 restores 20261230052448's function, under which a write
 // that changes the issue takes the marker and stamps the judgement, and one that changes the title
-// or checked_at alone keeps it; 20261226211207's down file then restores 20261226211205's, under
+// or checked_at alone keeps it. The next down file restores the function from 20261230052446, under
 // which a write that changes the issue takes the marker, and one that changes the title or
 // checked_at alone keeps it.
 func TestThePullRequestIncompleteStampMigration(t *testing.T) {
@@ -83,7 +82,7 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 		insert into pull_request_heads as stored (repo, number, head_sha, head_ref, base_ref, state, issue_key,
 			attribution_source, title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
 			head_before_sha, attribution_complete, facts_at)
-		values ('acme/widgets', $1, $2, '', 'main', 'open', $3, $4, '', '', $5, null, 18, '', null, null, $6, null)
+		values ('acme/widgets', $1, $2, '', 'main', 'open', $3, $4, '', '', $5, null, 20, '', null, null, $6, null)
 		on conflict (repo, number) do update set
 			(head_sha, state, issue_key, event_at, checked_at, attribution_rule, attribution_complete) =
 			(excluded.head_sha, excluded.state,
@@ -95,7 +94,7 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 		insert into pull_request_heads as stored (repo, number, head_sha, base_ref, state, issue_key,
 			attribution_source, event_at, checked_at, attribution_rule, attribution_complete,
 			attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at)
-		values ('acme/widgets', $1, $2, 'main', 'open', null, 'none', $3, null, 20, false, $4, $5, $6)
+		values ('acme/widgets', $1, $2, 'main', 'open', null, 'none', $3, null, 21, false, $4, $5, $6)
 		on conflict (repo, number) do update set
 			(head_sha, event_at, checked_at, attribution_complete, attribution_whole_read_at,
 				attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at) =
@@ -106,7 +105,7 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 			attribution_source, event_at, checked_at, attribution_rule, attribution_complete,
 			attribution_whole_read_at, attribution_commit_trailer_keys, attribution_commit_keys,
 			attribution_commit_keys_head, attribution_history_decided)
-		values ('acme/widgets', $1, $2, $3, 'open', 'ACME-1', 'commit_message', $4, $4, 20, true, clock_timestamp(),
+		values ('acme/widgets', $1, $2, $3, 'open', 'ACME-1', 'commit_message', $4, $4, 21, true, clock_timestamp(),
 			'{ACME-1}', '{ACME-1}', $2, true)
 		on conflict (repo, number) do update set
 			(head_sha, base_ref, issue_key, attribution_source, event_at, checked_at, attribution_complete,
@@ -138,7 +137,7 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 		exec("this build's incomplete write", thisBuildsIncompleteWrite, 10, "h10", start, "read-a", "status 502", readAt)
 		stamped(t, 10, "this build's incomplete write", "read-a", "status 502", readAt)
 		exec("the release before stamps the row read", `
-			update pull_request_heads set checked_at = $2, attribution_rule = 18 where repo = 'acme/widgets' and number = $1`,
+			update pull_request_heads set checked_at = $2, attribution_rule = 20 where repo = 'acme/widgets' and number = $1`,
 			10, start.Add(2*time.Minute))
 		stamped(t, 10, "the release before's stamp of checked_at alone", "read-a", "status 502", readAt)
 		exec("the release before's incomplete write of a newer event", releaseBeforeUpsert, 10, "h10", nil, "none", start.Add(3*time.Minute), false)
@@ -177,17 +176,17 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 	t.Run("the flip of an unproven row writes the stamp of its judgement", func(t *testing.T) {
 		exec("the release before inserts a complete row of an at-risk source", releaseBeforeUpsert, 30, "h30", "ACME-1", "title_body", start, true)
 		got := read(30)
-		if got.complete || got.by != nil || text(got.cause) != "judged before the whole commit-history read" || got.at == nil || got.rule != 18 {
-			t.Errorf("#30 after the release before's complete insert = complete %v, rule %d, stamp %s, %s, %v; want incomplete at rule 18, "+
+		if got.complete || got.by != nil || text(got.cause) != "judged before the whole commit-history read" || got.at == nil || got.rule != 20 {
+			t.Errorf("#30 after the release before's complete insert = complete %v, rule %d, stamp %s, %s, %v; want incomplete at rule 20, "+
 				"stamped with no id, %q, at the write", got.complete, got.rule, text(got.by), text(got.cause), got.at,
 				"judged before the whole commit-history read")
 		}
 		exec("this build proves #31", thisBuildsProvingWrite, 31, "h31", "main", start)
 		exec("the release before writes another credit over it", releaseBeforeUpsert, 31, "h31", "ACME-2", "commit_message", start.Add(time.Minute), true)
 		got = read(31)
-		if got.complete || got.marked || got.by != nil || text(got.cause) != "judged before the whole commit-history read" || got.at == nil || got.rule != 18 {
+		if got.complete || got.marked || got.by != nil || text(got.cause) != "judged before the whole commit-history read" || got.at == nil || got.rule != 20 {
 			t.Errorf("#31 after the release before's complete update = complete %v, marked %v, rule %d, stamp %s, %s, %v; want incomplete "+
-				"with no marker at rule 18, stamped with no id, %q", got.complete, got.marked, got.rule, text(got.by), text(got.cause), got.at,
+				"with no marker at rule 20, stamped with no id, %q", got.complete, got.marked, got.rule, text(got.by), text(got.cause), got.at,
 				"judged before the whole commit-history read")
 		}
 		exec("the release before writes a branch credit", releaseBeforeUpsert, 32, "h32", "ACME-1", "branch", start, true)
@@ -197,9 +196,9 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 		exec("this build proves #33", thisBuildsProvingWrite, 33, "h33", "main", start)
 		exec("the release before writes the credit #33 holds", releaseBeforeUpsert, 33, "h33", "ACME-1", "commit_message", start.Add(time.Minute), true)
 		got = read(33)
-		if got.complete || got.marked || got.by != nil || text(got.cause) != "judged before the whole commit-history read" || got.at == nil || got.rule != 18 {
+		if got.complete || got.marked || got.by != nil || text(got.cause) != "judged before the whole commit-history read" || got.at == nil || got.rule != 20 {
 			t.Errorf("#33 after the release before's upsert of the credit it holds = complete %v, marked %v, rule %d, stamp %s, %s, %v; "+
-				"want incomplete with no marker at rule 18, stamped with no id, %q: the row holds no body the read behind that write met",
+				"want incomplete with no marker at rule 20, stamped with no id, %q: the row holds no body the read behind that write met",
 				got.complete, got.marked, got.rule, text(got.by), text(got.cause), got.at, "judged before the whole commit-history read")
 		}
 	})
@@ -245,8 +244,8 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 			if got.marked {
 				t.Errorf("#%d after the release before changed %s holds its marker, want it cleared", number, change.name)
 			}
-			if change.capped && (got.complete || got.rule != 18) {
-				t.Errorf("#%d after the release before changed %s = complete %v at rule %d, want incomplete at rule 18", number, change.name, got.complete, got.rule)
+			if change.capped && (got.complete || got.rule != 20) {
+				t.Errorf("#%d after the release before changed %s = complete %v at rule %d, want incomplete at rule 20", number, change.name, got.complete, got.rule)
 			}
 			if got := readKeys(number); !held(got, "k1") {
 				t.Errorf("#%d after the release before changed %s at the same head and base = %+v, want its keys kept", number, change.name, got)
@@ -262,8 +261,8 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 			number := change.number
 			exec("this build proves the row", thisBuildsProvingWrite, number, "k1", "main", start)
 			exec("the release before moves "+change.name, change.update, number)
-			if got := read(number); got.marked || got.complete || got.rule != 18 {
-				t.Errorf("#%d after the release before moved %s = %+v, want it unproven at rule 18", number, change.name, got)
+			if got := read(number); got.marked || got.complete || got.rule != 20 {
+				t.Errorf("#%d after the release before moved %s = %+v, want it unproven at rule 20", number, change.name, got)
 			}
 			if got := readKeys(number); !cleared(got) {
 				t.Errorf("#%d after the release before moved %s = %+v, want the three key columns and attribution_history_decided cleared",
@@ -304,17 +303,17 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 			exec("this build proves the row", `
 				insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
 					event_at, checked_at, attribution_rule, attribution_complete, attribution_whole_read_at)
-				values ('acme/widgets', $1, 'k1', 'main', 'open', 'ACME-1', 'commit_message', now(), now(), 20, true, clock_timestamp())`,
+				values ('acme/widgets', $1, 'k1', 'main', 'open', 'ACME-1', 'commit_message', now(), now(), 21, true, clock_timestamp())`,
 				number)
 		}
 
 		prove(60)
-		exec("the release before changes the issue after 20261226211209's down file", `
+		exec("the release before changes the issue after 20261230052450's down file", `
 			update pull_request_heads set issue_key = 'ACME-2' where repo = 'acme/widgets' and number = $1`, 60)
-		if got := read(60); got.complete || got.marked || got.rule != 18 || got.by != nil ||
+		if got := read(60); got.complete || got.marked || got.rule != 20 || got.by != nil ||
 			text(got.cause) != "judged before the whole commit-history read" || got.at == nil {
-			t.Errorf("#60 after 20261226211209's down file and an issue change = complete %v, marked %v, rule %d, stamp %s, %s, %v; "+
-				"want incomplete with no marker at rule 18 stamped %q",
+			t.Errorf("#60 after 20261230052450's down file and an issue change = complete %v, marked %v, rule %d, stamp %s, %s, %v; "+
+				"want incomplete with no marker at rule 20 stamped %q",
 				got.complete, got.marked, got.rule, text(got.by), text(got.cause), got.at, "judged before the whole commit-history read")
 		}
 		for _, kept := range []struct {
@@ -325,10 +324,10 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 			{62, "checked_at alone", `update pull_request_heads set checked_at = now() where repo = 'acme/widgets' and number = $1`},
 		} {
 			prove(kept.number)
-			exec("the release before changes "+kept.name+" after 20261226211209's down file", kept.write, kept.number)
-			if got := read(kept.number); !got.complete || !got.marked || got.rule != 20 || got.cause != nil {
-				t.Errorf("#%d after 20261226211209's down file and changing %s = complete %v, marked %v, rule %d, cause %s; "+
-					"want complete with its marker at rule 20 and no stamp",
+			exec("the release before changes "+kept.name+" after 20261230052450's down file", kept.write, kept.number)
+			if got := read(kept.number); !got.complete || !got.marked || got.rule != 21 || got.cause != nil {
+				t.Errorf("#%d after 20261230052450's down file and changing %s = complete %v, marked %v, rule %d, cause %s; "+
+					"want complete with its marker at rule 21 and no stamp",
 					kept.number, kept.name, got.complete, got.marked, got.rule, text(got.cause))
 			}
 		}
@@ -346,12 +345,12 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 			prove(change.number)
 			exec("the release before changes "+change.name, change.write, change.number)
 			complete, marked, rule := readProof(change.number)
-			if change.kept && (!complete || !marked || rule != 20) {
-				t.Errorf("#%d after the release before changed %s = complete %v, marked %v, rule %d; want it complete with its marker at rule 20",
+			if change.kept && (!complete || !marked || rule != 21) {
+				t.Errorf("#%d after the release before changed %s = complete %v, marked %v, rule %d; want it complete with its marker at rule 21",
 					change.number, change.name, complete, marked, rule)
 			}
-			if !change.kept && (complete || marked || rule != 18) {
-				t.Errorf("#%d after the release before changed %s = complete %v, marked %v, rule %d; want it incomplete with no marker at rule 18",
+			if !change.kept && (complete || marked || rule != 20) {
+				t.Errorf("#%d after the release before changed %s = complete %v, marked %v, rule %d; want it incomplete with no marker at rule 20",
 					change.number, change.name, complete, marked, rule)
 			}
 		}

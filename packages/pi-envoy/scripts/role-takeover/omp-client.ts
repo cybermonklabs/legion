@@ -1,7 +1,6 @@
 #!/usr/bin/env bun
 import { appendFileSync } from "node:fs";
 import type { PiApi } from "@legion/pi-shared/pi-types";
-import envoyExtension from "../../extensions/envoy";
 import { type BranchEntry, createStandInHost, type EventHandler } from "../../test/stand-in-host";
 
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
@@ -18,7 +17,11 @@ interface Command {
   readonly everyMs?: number;
 }
 
-const { ROLE_TAKEOVER_CWD, ROLE_TAKEOVER_CLIENT_LOG, ENVOY_HEARTBEAT_MS } = process.env;
+const { ROLE_TAKEOVER_CWD, ROLE_TAKEOVER_CLIENT_LOG, ROLE_TAKEOVER_PLUGIN, ENVOY_HEARTBEAT_MS } =
+  process.env;
+const { default: envoyExtension }: typeof import("../../extensions/envoy") = await import(
+  ROLE_TAKEOVER_PLUGIN ?? "../../extensions/envoy"
+);
 const cwd = ROLE_TAKEOVER_CWD ?? process.cwd();
 const heartbeatMs = Number(ENVOY_HEARTBEAT_MS);
 
@@ -26,13 +29,25 @@ let sessionID = "";
 let heartbeatPass: (() => void) | undefined;
 let ticking: Timer | undefined;
 const { entries, handlers, messages, pi, tools, userMessages } = createStandInHost();
-const notices: string[] = [];
+const journal: object[] = [];
+const appendEntry = pi.appendEntry;
+const entryHost: { appendEntry: typeof appendEntry } = pi;
+entryHost.appendEntry = (customType, data) => {
+  appendEntry(customType, data);
+  journal.push({
+    type: "custom",
+    id: `entry-${journal.length}`,
+    timestamp: new Date().toISOString(),
+    customType,
+    data,
+  });
+};
 
 const sessionManager = {
   getSessionId: () => sessionID,
   getSessionName: () => undefined,
-  getBranch: (): readonly unknown[] => entries,
-  getEntries: (): readonly unknown[] => entries,
+  getBranch: (): readonly unknown[] => journal,
+  getEntries: (): readonly unknown[] => journal,
   getSessionFile: () => undefined,
   ensureOnDisk: async (): Promise<void> => undefined,
 };
@@ -52,7 +67,9 @@ const context = {
   },
   ui: {
     notify: (message: string, level: string) => {
-      notices.push(`${level}: ${message}`);
+      if (ROLE_TAKEOVER_CLIENT_LOG !== undefined) {
+        appendFileSync(ROLE_TAKEOVER_CLIENT_LOG, `${level}: ${message}\n`);
+      }
     },
     onTerminalInput: () => () => undefined,
     getEditorText: () => "",
@@ -64,6 +81,12 @@ const host: { sendMessage: typeof recordCard } = pi;
 host.sendMessage = (message, options) => {
   recordCard(message, options);
   queueMicrotask(() => {
+    journal.push({
+      ...message,
+      type: "custom_message",
+      id: `entry-${journal.length}`,
+      timestamp: new Date().toISOString(),
+    });
     void handlers.get("message_end")?.(
       { message: { role: "custom", ...message, timestamp: Date.now() } },
       context
@@ -79,12 +102,16 @@ function setBranch(
 ): void {
   if (roles === undefined && branch === undefined) return;
   entries.length = 0;
+  journal.length = 0;
   if (branch !== undefined) {
     entries.push(...branch);
+    journal.push(...branch);
     return;
   }
   for (const role of roles ?? []) {
-    entries.push({ type: "custom", customType: ROLE_CLAIM_ENTRY, data: { role } });
+    const entry: BranchEntry = { type: "custom", customType: ROLE_CLAIM_ENTRY, data: { role } };
+    entries.push(entry);
+    journal.push(entry);
   }
 }
 
@@ -157,12 +184,6 @@ async function run(command: Command): Promise<Record<string, unknown>> {
 
 function answer(line: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(line)}\n`);
-}
-
-if (ROLE_TAKEOVER_CLIENT_LOG !== undefined) {
-  process.on("exit", () => {
-    appendFileSync(ROLE_TAKEOVER_CLIENT_LOG, `${notices.join("\n")}\n`);
-  });
 }
 
 answer({ ready: true, pid: process.pid });

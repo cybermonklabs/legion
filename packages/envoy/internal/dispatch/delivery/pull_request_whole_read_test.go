@@ -180,7 +180,7 @@ const (
 	releaseBeforeStamp = `
 	update pull_request_heads set checked_at = $3, attribution_rule = $4
 	where repo = $1 and number = $2`
-	releaseBeforeRule      = 18
+	releaseBeforeRule      = 20
 	releaseBeforeUnreadArm = `
 		select repo, number from pull_request_heads
 		where read_via is null
@@ -293,12 +293,12 @@ func writeHeadWithUpsert(t *testing.T, ctx context.Context, pool *store.Pool, up
 
 // TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted: each writer of an attribution, in the
 // release before's SQL form, which names no marker, leaves the row as follows. A complete row of
-// an at-risk source reads incomplete at the release before's own rule, 18, which this build's
+// an at-risk source reads incomplete at the release before's own rule, 20, which this build's
 // reconcile offers; one of a safe source stays complete; an upsert of the facts a proven row holds
 // takes its marker, since the row holds no body the read behind that write met, and keeps its keys;
 // a stamp alone, of the release before or of this build, a mark that leaves the row unread
 // (LeaveClosedHeadsUnread, LeaveLinkedHeadsUnread) or the time of a failed read keeps the marker;
-// the walk's move takes it away; a stamp at rule 18 is offered once more; an edit that moves the
+// the walk's move takes it away; a stamp at rule 20 is offered once more; an edit that moves the
 // issue key from the title to the body, which keeps the issue and the source title_body a cut list
 // gives, takes the head row's marker and leaves its delivery row unread; an edit of the body alone
 // that turns its trailer into a plain mention of the same issue, which keeps the title, the issue
@@ -371,7 +371,7 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 		}
 		exec("the release before stamps #919 read", releaseBeforeStamp, "acme/widgets", 919, start.Add(time.Minute), releaseBeforeRule)
 		kept("the release before's stamp", true)
-		if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 919, start.Add(2*time.Minute), nil); err != nil {
+		if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 919, 0, start.Add(2*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		kept("this build's stamp", true)
@@ -380,7 +380,11 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 			t.Fatalf("leave #919 unread on a push of its merge: %d rows, %v; want 1", left, err)
 		}
 		kept("a push of its merge left it unread", false)
-		if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 919, start.Add(3*time.Minute), nil); err != nil {
+		marks, err := unreadMarksMade(ctx, pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 919, marks, start.Add(3*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		if err := (&Attributor{}).LeaveLinkedHeadsUnread(ctx, pool, []string{"https://github.com/acme/widgets/pull/919"}); err != nil {
@@ -406,7 +410,7 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	})
 	t.Run("MarkPullRequestHeadChecked", func(t *testing.T) {
 		releaseBefore("the release before writes #916", historyWrite(916, &issue, sourceTitleBody, "h916", "main", start, nil, false))
-		if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 916, start.Add(time.Minute), nil); err != nil {
+		if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 916, 0, start.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		exec("the release before stamps #916", releaseBeforeStamp, "acme/widgets", 916, start.Add(2*time.Minute), releaseBeforeRule)
@@ -690,7 +694,7 @@ func TestAStoredForkHistoryDoesNotProveAnInstalledParent(t *testing.T) {
 		parentReads.Add(1)
 		mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: sha, Message: "fix: the popup\n\nDispatch: " + parentIssue}}))
 	})
-	read, err := NewAttributor().ReadCommitPulls(ctx, pool, fake.newTestClient(), &CommitMessageReads{}, HeadAnswers{}, forkRepo, sha, time.Now())
+	read, err := NewAttributor().ReadCommitPullsWithAnswers(ctx, pool, fake.newTestClient(), &CommitMessageReads{}, HeadAnswers{}, forkRepo, sha, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -793,7 +797,7 @@ func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 	}
 	refresh := func(t *testing.T, client *githubapp.Client, h *servedHistory, now time.Time) error {
 		t.Helper()
-		_, err := attributor().RefreshPullRequestHead(WithReadID(ctx, "the refresh"), pool, client, nil, nil, deliveryRepo, h.number, now)
+		err := attributor().RefreshPullRequestHead(WithReadID(ctx, "the refresh"), pool, client, nil, nil, deliveryRepo, h.number, now)
 		return err
 	}
 	judged := func(t *testing.T, h *servedHistory, credited string, source attributionSource) {
@@ -985,7 +989,7 @@ func TestAWriterRefreshStoresTheProofFromTheStoredKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the read-only read of %s's heads: %v", issue, err)
 	}
-	refreshed, err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, 988, now)
+	refreshed, err := attributor.RefreshPullRequestHeadFact(ctx, pool, client, nil, nil, deliveryRepo, 988, now)
 	if err != nil {
 		t.Fatalf("the writer's refresh of #988: %v", err)
 	}
@@ -1092,7 +1096,7 @@ func TestACutBodyOverAHistoryDecidedRowLeavesItIncomplete(t *testing.T) {
 	}
 	t.Run("control: GitHub's answer that names no head repository, a deleted fork's", func(t *testing.T) {
 		proven(t, 973)
-		if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, 973, time.Now()); err != nil {
+		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, 973, time.Now()); err != nil {
 			t.Fatalf("refresh #973: %v", err)
 		}
 		if got := readWholeReadRow(t, ctx, pool, 973); !got.complete || !got.marked || !got.checked || got.issue != "" || got.source != string(sourceNone) {
@@ -1126,7 +1130,8 @@ func TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain(t *testing.T) {
 			"kind": "pr", "action": "opened", "merged": "false", "repo": "acme/widgets", "number": strconv.Itoa(number),
 			"title": "The work", "body": "Dispatch: " + issue, "head_ref": "topic", "head_repo": "acme/widgets",
 			"head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "base_ref": "main",
-			"url": "https://github.com/acme/widgets/pull/" + strconv.Itoa(number), "updated_at": updated,
+			"base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"url":      "https://github.com/acme/widgets/pull/" + strconv.Itoa(number), "updated_at": updated,
 		}, number); err != nil {
 			t.Fatalf("record #%d's head: %v", number, err)
 		}
@@ -1140,12 +1145,12 @@ func TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain(t *testing.T) {
 	}
 }
 
-// TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261226211205 leaves unproven,
+// TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261230052446 leaves unproven,
 // an at-risk source and no marker, complete before it or not, a merged parent row read and stamped
 // before it among them, is listed by ListStalePullRequestHeads, by its unread arm or its rule arm,
 // over as many passes as RejudgedHeadsPerPass takes, and each pass's head refresh reads each listed
 // row. The rule arm offers the incomplete rows first; it offers no row of a safe source that rule
-// 16 or 18 judged, and no closed row. GitHub answers each pull request of acme/widgets not found,
+// 16, 18 or 20 judged, and no closed row. GitHub answers each pull request of acme/widgets not found,
 // so the refresh stamps it read; it answers the parent's pull request only to the fork's installation
 // token, and with its whole history, so the refresh proves the parent row and keeps its read_via.
 func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
@@ -1153,8 +1158,8 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	ctx := context.Background()
 	database := openBeforeTheWholeCommitList(t, ctx)
 	pool := database.Pool
+	seedProjectRepository(t, ctx, pool, "ACME", "Acme", forkRepo)
 	if _, err := pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank)
 			values ('ACME-1', 'ACME', 1, 'One', '{"kind":"user","id":"alice"}', 'U1');
 	`); err != nil {
@@ -1177,6 +1182,7 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 		{"merged", "commit_message", false, false, 14, 5, true},
 		{"open", "branch", true, true, 16, 5, false},
 		{"merged", "external_link", true, true, 18, 5, false},
+		{"merged", "external_link", true, true, releaseBeforeRule, 5, false},
 		{"closed", "title_body", true, true, 14, 5, false},
 	} {
 		for range rows.count {
@@ -1188,8 +1194,8 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 			}
 			if _, err := pool.Exec(ctx, `
 				insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
-					event_at, checked_at, attribution_rule, attribution_complete)
-				values ('acme/widgets', $1, $2, 'main', $3, 'ACME-1', $4, now(), $5, $6, $7)
+					event_at, checked_at, attribution_rule, attribution_complete, pull_repository_id, pull_request_id)
+				values ('acme/widgets', $1, $2, 'main', $3, 'ACME-1', $4, now(), $5, $6, $7, 31, $1::integer)
 			`, number, fmt.Sprintf("h%d", number), rows.state, rows.source, checked, rows.rule, rows.complete); err != nil {
 				t.Fatalf("seed #%d: %v", number, err)
 			}
@@ -1228,8 +1234,12 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `update pull_request_heads set read_inputs_digest = '' where attribution_source = 'branch' and attribution_rule = $1`, AttributionRuleVersion); err != nil {
-		t.Fatalf("retain the safe branch rows without a read-input backfill: %v", err)
+	if _, err := pool.Exec(ctx, `
+		update pull_request_heads set read_inputs_digest = '', base_sha_head = head_sha,
+			base_sha_ref = base_ref, base_sha_event_at = event_at
+		where attribution_source = 'branch' and attribution_rule = $1
+	`, AttributionRuleVersion); err != nil {
+		t.Fatalf("record the safe branch rows' prior input and base observation: %v", err)
 	}
 
 	fake := newFakeGitHub(t)
@@ -1241,7 +1251,7 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	reads := &parentReads{}
 	servePulls(t, fake, reads, map[string]map[string]any{fmt.Sprintf("%s#%d", parentRepo, parentNumber): merged})
 	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, parentNumber), func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: parentHead, Message: "fix: the popup"}}))
+		mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: parentHead, Message: "fix: the popup\n\nDispatch: ACME-1"}}))
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -1285,17 +1295,20 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	}
 	var parent struct {
 		readVia                   *string
+		issue, source             string
 		complete, marked, checked bool
 		rule                      int
 	}
 	if err := pool.QueryRow(ctx, `
-		select read_via, attribution_complete, attribution_whole_read_at is not null, checked_at is not null, attribution_rule
+		select read_via, coalesce(issue_key, ''), attribution_source,
+			attribution_complete, attribution_whole_read_at is not null, checked_at is not null, attribution_rule
 		from pull_request_heads where repo = $1 and number = $2
-	`, parentRepo, parentNumber).Scan(&parent.readVia, &parent.complete, &parent.marked, &parent.checked, &parent.rule); err != nil {
+	`, parentRepo, parentNumber).Scan(&parent.readVia, &parent.issue, &parent.source, &parent.complete, &parent.marked, &parent.checked, &parent.rule); err != nil {
 		t.Fatalf("read (%s, %d): %v", parentRepo, parentNumber, err)
 	}
-	if parent.readVia == nil || *parent.readVia != forkRepo || !parent.complete || !parent.marked || !parent.checked || parent.rule != AttributionRuleVersion {
-		t.Errorf("(%s, %d) after the passes = %+v, want it read via %s, complete with its marker, read at rule %d",
+	if parent.readVia == nil || *parent.readVia != forkRepo || parent.issue != "ACME-1" || parent.source != string(sourceCommitMessage) ||
+		!parent.complete || !parent.marked || !parent.checked || parent.rule != AttributionRuleVersion {
+		t.Errorf("(%s, %d) after the passes = %+v, want ACME-1 credited by the commit trailer, read via %s, complete with its marker, read at rule %d",
 			parentRepo, parentNumber, parent, forkRepo, AttributionRuleVersion)
 	}
 	for number := range unproven {
@@ -1319,7 +1332,7 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 // the trigger its own incomplete writes every pass, so its rule arm, its SQL frozen here
 // (releaseBeforeRuleArm) so a change to this build's query cannot hide that loop, offers no row
 // this build's whole-read trigger left unproven, and this build's ListStalePullRequestHeads offers
-// each. The control stores the same rows on a database whose trigger caps the rule at 16, below the
+// each. The control stores the same rows on a database whose trigger caps the rule at 18, below the
 // release before's rule: that release's rule arm then offers each row the trigger capped.
 func TestTheReleaseBeforesRuleArmOffersNoRowThisBuildsTriggerCapped(t *testing.T) {
 	t.Parallel()
@@ -1335,7 +1348,7 @@ func TestTheReleaseBeforesRuleArmOffersNoRowThisBuildsTriggerCapped(t *testing.T
 		}
 	}
 
-	const lowerCap = 16
+	const lowerCap = 18
 	lowered, ctx := deliveryTestPool(t)
 	capTheWholeReadRule(t, ctx, lowered, lowerCap)
 	offeredBefore = storeRowsTheWholeReadTriggerCaps(t, ctx, lowered)
@@ -1344,6 +1357,64 @@ func TestTheReleaseBeforesRuleArmOffersNoRowThisBuildsTriggerCapped(t *testing.T
 			t.Errorf("control: under a trigger that caps the rule at %d, #%d = %+v and the release before's rule arm offers it %v; "+
 				"want it at rule %d and offered", lowerCap, number, got, offeredBefore[number], lowerCap)
 		}
+	}
+}
+
+// TestTheCandidateProvesCheckedLegacyHeads covers the candidate's rule arm. A complete
+// GitHub answer proves each open or merged rule-20 head and ends its offer.
+func TestTheCandidateProvesCheckedLegacyHeads(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"open", "merged"} {
+		t.Run(state, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			const number = 73
+			issue := seedGadgetsIssue(t, ctx, pool, 48)
+			if _, err := pool.Exec(ctx, `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
+					attribution_source, checked_at, attribution_rule, attribution_complete, pull_repository_id, pull_request_id)
+				values ($1, $2, $3, 'topic', 'main', $4, $5, 'commit_message', now(), $6, false, $7, $8)
+			`, gadgetsRepo, number, firstSourceHead(number), state, issue, releaseBeforeRule,
+				testRepositoryID(gadgetsRepo), testPullRequestID(gadgetsRepo, number)); err != nil {
+				t.Fatalf("seed a checked rule-%d %s head: %v", releaseBeforeRule, state, err)
+			}
+			if !offeredIn(t, ctx, pool, gadgetsRepo, number) {
+				t.Fatalf("the candidate did not offer the checked rule-%d %s head", releaseBeforeRule, state)
+			}
+
+			pull := firstSourcePull{title: "Work", branch: "topic", commits: []string{"A real change\n\nDispatch: " + issue}, merged: state == "merged"}
+			answer := firstSourcePullJSON(number, pull)
+			answer["base"].(map[string]any)["sha"] = fmt.Sprintf("%040x", number)
+			var historyReads atomic.Int32
+			fake := newFakeGitHub(t)
+			path := fmt.Sprintf("GET /repos/%s/pulls/%d", gadgetsRepo, number)
+			fake.handle(path, func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, answer)
+			})
+			fake.handle(path+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+				historyReads.Add(1)
+				mustEncode(t, w, firstSourceCommitsJSON(number, pull))
+			})
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, gadgetsRepo, number, time.Now()); err != nil {
+				t.Fatalf("refresh the checked legacy head: %v", err)
+			}
+			var rule int
+			var complete, marked, checked bool
+			var credit, source string
+			if err := pool.QueryRow(ctx, `
+				select attribution_rule, attribution_complete, attribution_whole_read_at is not null,
+					checked_at is not null, coalesce(issue_key, ''), attribution_source
+				from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).
+				Scan(&rule, &complete, &marked, &checked, &credit, &source); err != nil {
+				t.Fatal(err)
+			}
+			if rule != AttributionRuleVersion || !complete || !marked || !checked || credit != issue || source != string(sourceCommitMessage) || historyReads.Load() != 1 {
+				t.Errorf("rule %d, complete %t, marked %t, checked %t, credit %q, source %q, history reads %d; want a checked rule-%d proof of %s from one commit-list read",
+					rule, complete, marked, checked, credit, source, historyReads.Load(), AttributionRuleVersion, issue)
+			}
+			if offeredIn(t, ctx, pool, gadgetsRepo, number) {
+				t.Error("the candidate offered the same head after proving its credit")
+			}
+		})
 	}
 }
 
@@ -1376,7 +1447,7 @@ func storeRowsTheWholeReadTriggerCaps(t *testing.T, ctx context.Context, pool *s
 	exec("take #936's marker with the trigger off", `alter table pull_request_heads disable trigger pull_request_heads_whole_read`)
 	exec("take #936's marker with the trigger off", `update pull_request_heads set attribution_whole_read_at = null where repo = 'acme/widgets' and number = 936`)
 	exec("take #936's marker with the trigger off", `alter table pull_request_heads enable trigger pull_request_heads_whole_read`)
-	if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 936, start.Add(2*time.Minute), nil); err != nil {
+	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 936, 0, start.Add(2*time.Minute)); err != nil {
 		t.Fatalf("this build stamps #936: %v", err)
 	}
 	write("this build credits #937 by its branch", historyWrite(937, &issue, sourceBranch, "h937", "main", start, nil, false))
@@ -1619,7 +1690,7 @@ func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswe
 			var answers HeadAnswers
 			answers.Add(pulls)
 			check("the read-only transient answer", answers, false, false)
-			if _, err := attributor.RefreshPullRequestHead(readCtx, pool, client, nil, nil, parentRepo, number, now); err != nil {
+			if err := attributor.RefreshPullRequestHead(readCtx, pool, client, nil, nil, parentRepo, number, now); err != nil {
 				t.Fatalf("write the parent's transient history: %v", err)
 			}
 			check("the stored transient answer", HeadAnswers{}, false, false)
@@ -1655,7 +1726,7 @@ func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswe
 			}
 			answers.Add(pulls)
 			check("the read-only later answer", answers, outcome != "whole history", outcome == "whole history")
-			_, err = attributor.RefreshPullRequestHead(readCtx, pool, client, nil, nil, parentRepo, number, next)
+			_, err = attributor.RefreshPullRequestHeadFact(readCtx, pool, client, nil, nil, parentRepo, number, next)
 			if outcome == "pull request refused" {
 				if !errors.Is(err, ErrPullRequestNotFound) {
 					t.Fatalf("the writer's refusal: %v", err)
@@ -1671,8 +1742,16 @@ func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswe
 				return
 			}
 			transientAt := next.Add(time.Minute)
+			listed, err := listDueParentPullRequests(ctx, pool, next, ParentPullRequestBatch)
+			if err != nil || len(listed) != 1 || listed[0].Repo != parentRepo || listed[0].Number != number {
+				t.Fatalf("list #%d for the later unanswered pull read: %+v, %v", number, listed, err)
+			}
+			marks, err := unreadMarksMade(ctx, pool)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := stampOpenParentChecked(WithReadID(ctx, "the parent's later unanswered pull read"), silentLog, pool,
-				PullRequestHead{Repo: parentRepo, Number: number, HeadSHA: headSHA}, transientAt, context.DeadlineExceeded); err != nil {
+				listed[0], marks, transientAt, context.DeadlineExceeded); err != nil {
 				t.Fatalf("stamp a transient pull-read failure after the refusal: %v", err)
 			}
 			check("the transient pull read after refusal", HeadAnswers{}, false, false)
@@ -1857,9 +1936,9 @@ func migrationBeforeWholeCommitList(t *testing.T) int {
 	return before
 }
 
-var wholeCommitListMigrations = []int{20261226211204, 20261226211205, 20261226211206}
+var wholeCommitListMigrations = []int{20261230052446, 20261230052447}
 
-var wholeReadMigrations = []int{20261226211204, 20261226211205, 20261226211206, 20261226211207, 20261226211208, 20261226211209, 20261227063658, 20261227063659}
+var wholeReadMigrations = []int{20261230052446, 20261230052447, 20261230052448, 20261230052449, 20261230052450}
 
 func openBeforeTheWholeCommitList(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()
@@ -2141,33 +2220,18 @@ func requireWholeCommitListApplied(t *testing.T, ctx context.Context, pool *stor
 	}
 }
 
-// TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark: the three migrations, and
-// their down files, finish beside three writers of the release before, which serve beside the
-// migrations in a roll and beside the down files after an image rollback, and so do the writers.
-// The head write holds the pull request's advisory lock and goes on to read commit_pull_reads
-// (endCommitPullReads); the walk of the stored pull requests (AttributePullRequests) and the
-// window's park (parkLinkReads, run here, its code the same in both releases) hold ACCESS SHARE
-// on pull_request_heads, read in their first statements, and wait for that advisory lock. The
-// schema change waits for commit_pull_reads behind a read the test holds until the writers stand
-// so. 20261226211204, and its down file, change commit_pull_reads alone in a transaction of their
-// own, so once the test's read ends the change commits before it waits for pull_request_heads,
-// and the head write reads on. Its read of pull_request_heads can queue behind 20261226211205's
-// wait for the walk's and the park's ACCESS SHARE: it conflicts with no granted lock, so
-// Postgres's deadlock check moves it ahead, and the head write commits, then the walk and the
-// park, then the change.
-//
-// Negative control: the three migrations as one, and their down files as one, commit_pull_reads
-// first. Once the test's read ends, the change holds ACCESS EXCLUSIVE on commit_pull_reads while
-// it waits for pull_request_heads: the head write waits for the change, the walk and the park for
-// the head write, and the first deadlock check that finds the cycle, 1 s (deadlock_timeout) into a
-// wait, short of the runner's 5 s lock_timeout, ends one of the four with 40P01; the runner does
-// not try a deadlocked migration again.
+// TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark exercises the two
+// migrations and their down files beside the previous release's writes. The fixture locks
+// commit_pull_reads, then holds the head write there after it claims the delivery and takes
+// the pull request's advisory lock. The walk and the window's park hold read locks on
+// pull_request_heads and wait for the advisory lock. The migration waits on its own table
+// before the fixture releases commit_pull_reads. Each writer and the migration must finish.
 func TestTheWholeCommitListMigrationsRunBesideAHeadWriteTheWalkAndThePark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openSingleDatabaseBeforeTheWholeCommitList(t, ctx)
 	last := wholeCommitListMigrations[len(wholeCommitListMigrations)-1]
-	requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the runner", func() error {
+	requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the runner", "pull_request_heads", func() error {
 		return database.MigrateThrough(ctx, last)
 	})
 	requireWholeCommitListApplied(t, ctx, database.Pool, true)
@@ -2181,37 +2245,33 @@ func TestTheWholeCommitListDownFilesRunBesideAHeadWriteTheWalkAndThePark(t *test
 	if err := database.MigrateThrough(ctx, last); err != nil {
 		t.Fatalf("migrate through %d: %v", last, err)
 	}
-	requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the down files", func() error {
+	requireBesideAHeadWriteTheWalkAndThePark(t, ctx, database.Pool, "the down files", "delivery_pull_requests", func() error {
 		return runWholeCommitListDownFiles(ctx, database.Pool, wholeCommitListMigrations, nil)
 	})
 	requireWholeCommitListApplied(t, ctx, database.Pool, false)
 }
 
-func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context, pool *store.Pool, what string, change func() error) {
+func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context, pool *store.Pool, what, table string, change func() error) {
 	t.Helper()
 	seedWholeCommitListRun(t, ctx, pool)
 	judgement := releaseBeforeJudgement(t)
 
 	gate, err := pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the test's read of commit_pull_reads: %v", err)
+		t.Fatalf("begin the test's transaction for commit_pull_reads: %v", err)
 	}
 	defer gate.Rollback(ctx)
-	var holds int
-	if err := gate.QueryRow(ctx, `select count(*) from commit_pull_reads`).Scan(&holds); err != nil {
-		t.Fatalf("the test's read of commit_pull_reads: %v", err)
+	if _, err := gate.Exec(ctx, `lock table commit_pull_reads in access exclusive mode`); err != nil {
+		t.Fatalf("hold commit_pull_reads while the older writer claims the head: %v", err)
 	}
-	changed := make(chan error, 1)
-	go func() { changed <- change() }()
-	awaitQueuedBehind(t, ctx, pool, what, "commit_pull_reads", "AccessExclusiveLock", int32(gate.Conn().PgConn().PID()), changed)
 
 	write, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the head write: %v", err)
 	}
-	if _, err := write.Exec(ctx, releaseBeforeClaimHead, "whole-commit-list-run", effectPullRequestHead); err != nil {
+	if claim, err := write.Exec(ctx, releaseBeforeClaimHead, "whole-commit-list-run", effectPullRequestHead); err != nil || claim.RowsAffected() != 1 {
 		write.Rollback(ctx)
-		t.Fatalf("the head write's claim of its delivery: %v", err)
+		t.Fatalf("the head write claimed %d deliveries: %v", claim.RowsAffected(), err)
 	}
 	if _, err := write.Exec(ctx, refs.PullRequestHeadLock, "acme/widgets", 1); err != nil {
 		write.Rollback(ctx)
@@ -2220,7 +2280,7 @@ func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context,
 	writePID := int32(write.Conn().PgConn().PID())
 	written := make(chan error, 1)
 	go func() { written <- finishReleaseBeforeHeadWrite(ctx, write) }()
-	awaitWaitingBehind(t, ctx, pool, "the head write's read of commit_pull_reads", writePID, 0, written)
+	awaitWaitingBehind(t, ctx, pool, "the head write's read of commit_pull_reads", writePID, int32(gate.Conn().PgConn().PID()), written)
 
 	walk, err := pool.Begin(ctx)
 	if err != nil {
@@ -2247,8 +2307,11 @@ func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context,
 	parkPID := int32(testwait.Receive(t, "the park's advisory lock to start", backend.pids))
 	awaitWaitingBehind(t, ctx, pool, "the park's advisory lock", parkPID, writePID, parked)
 
+	changed := make(chan error, 1)
+	go func() { changed <- change() }()
+	awaitQueuedBehind(t, ctx, pool, what, table, "AccessExclusiveLock", walkPID, changed)
 	if err := gate.Commit(ctx); err != nil {
-		t.Fatalf("end the test's read of commit_pull_reads: %v", err)
+		t.Fatalf("release the test's lock on commit_pull_reads: %v", err)
 	}
 	for _, step := range []struct {
 		what string
@@ -2271,18 +2334,18 @@ func requireBesideAHeadWriteTheWalkAndThePark(t *testing.T, ctx context.Context,
 	}
 }
 
-// TestTheWholeCommitListMigrationsRunBesideTheWalk: the three migrations, and their down files,
+// TestTheWholeCommitListMigrationsRunBesideTheWalk: the two migrations, and their down files,
 // finish beside the release before's walk of the stored pull requests, whose judgement reads
 // delivery_pull_requests and then pull_request_heads in one statement, and so does the walk. The
-// change holds pull_request_heads when the judgement starts. The runner's 20261226211205 then
+// change holds pull_request_heads when the judgement starts. The runner's 20261230052446 then
 // waits in its one-time update, whose flip of #2 owes ACME-1's check states, for check_states_owed,
 // which the test holds in SHARE mode until the judgement waits; the down files stop before their
 // first statement that locks delivery_pull_requests until the walk waits or ends, as an operator's
 // psql can stop between two statements. Neither change holds pull_request_heads while it waits for
-// delivery_pull_requests: 20261226211205 commits before 20261226211206 waits for the judgement's
+// delivery_pull_requests: 20261230052446 commits before 20261230052447 waits for the judgement's
 // ACCESS SHARE, and the down files reach delivery_pull_requests first, holding nothing.
 //
-// Negative control: the three as one, in both directions, which changes delivery_pull_requests
+// Negative control: the two as one, in both directions, which changes delivery_pull_requests
 // after pull_request_heads. The judgement then holds ACCESS SHARE on delivery_pull_requests while it
 // waits for pull_request_heads, which the change holds while it waits for delivery_pull_requests,
 // and Postgres ends one of the two with 40P01.

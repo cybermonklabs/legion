@@ -403,7 +403,7 @@ func (r *resultsFillRun) unreadCounts(ctx context.Context) (map[string]int, erro
 	prefix := fmt.Sprintf("%s:%s:%%", resultsFillLabel, r.started.UTC().Format(time.RFC3339))
 	rows, err := r.pool.Query(ctx, `
 		select kind, unread_reason, count(*) from (
-			select 'default_branch' as kind, unread_reason, failed_by from repository_default_branches where unread_reason is not null
+			select 'default_branch' as kind, unread_reason, failed_by from repository_default_branch_outcomes where outcome = 'unread'
 			union all
 			select 'commit_pulls', unread_reason, failed_by from commit_pull_coverage where unread_reason is not null
 			union all

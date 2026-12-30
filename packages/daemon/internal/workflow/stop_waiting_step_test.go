@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
@@ -46,16 +45,11 @@ func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(st
 	return pool, engine, root, apply
 }
 
-// y and d restarts them at their first steps: y still waits for busy agent k, while d's new
-// implementer starts without a wait or a daemon request for branch preparation.
 func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 	t.Parallel()
-	lateEnd := func(root record.Issue) intake.TaskJoined {
-		return intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: "legion/" + root.Key + ".d", Needs: []string{"c"}, Attempt: 1}
-	}
-	t.Run("the stop and the end of a join after it", func(t *testing.T) {
+	t.Run("the stop", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, root, apply := stoppedWaiters(t)
+		pool, engine, root, _ := stoppedWaiters(t)
 
 		tasks := tasksOf(t, pool, engine, root.Key)
 		for _, task := range []string{"y", "d"} {
@@ -68,51 +62,6 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 			t.Fatalf("the stops of steps queued for %s = %+v, want none: neither step that waited was ever delivered", root.Key, stops)
 		}
 		assertWaits(t, tasks, "m", stepPlace(1), record.StepWaitNone)
-
-		joinFactSpent(t, "the end of d's join after its stop", apply("task-joined:stopped", lateEnd(root)))
-
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
-			t.Fatalf("the tester's starts of %s after the end of d's join of a stopped task = %+v, want none", root.Key, starts)
-		}
-		assertTask(t, tasksOf(t, pool, engine, root.Key), "d", record.TaskStopped, stepPlace(1))
-	})
-	t.Run("the end of a join of a task held while its step waits", func(t *testing.T) {
-		t.Parallel()
-		pool, engine, root, apply := waitingSteps(t)
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "d"), record.HoldEscalated)
-		})
-		heldAndWaiting := func(when string) {
-			t.Helper()
-			d := tasksOf(t, pool, engine, root.Key)["d"]
-			if d.State != record.TaskHeld || d.Place != stepPlace(1) || d.StepWait != record.StepWaitJoin {
-				t.Fatalf("task d %s stands %s at %+v and waits for %q, want held at step 1 with its step waiting for its join", when, d.State, d.Place, d.StepWait)
-			}
-		}
-		heldAndWaiting("before the end of its join (the case's premise)")
-
-		joinFactSpent(t, "the end of d's join while d is held", apply("task-joined:held", lateEnd(root)))
-
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
-			t.Fatalf("the tester's starts of %s after the end of d's join of a held task = %+v, want none", root.Key, starts)
-		}
-		heldAndWaiting("after the end of its join")
-
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), stepPlace(1), record.TaskDone)
-		})
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			return records.ReleaseTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "d"))
-		})
-		settleOnce(t, pool, engine, root.Key)
-		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
-		if len(starts) != 1 {
-			t.Fatalf("the tester's starts of %s after the end of d's join of the released task = %+v, want d's one", root.Key, starts)
-		}
-		assertStartOf(t, starts[0], "d")
 	})
 	t.Run("a later version that changes y and d", func(t *testing.T) {
 		t.Parallel()

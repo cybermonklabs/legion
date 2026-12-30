@@ -1,0 +1,45 @@
+package api
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+type IssuesDepsInput struct {
+	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
+	// than one an issue may carry, or a session id that is no session id, refuses startup.
+	NewIssueLabel   string
+	NewIssueSession string
+	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
+	IssueCreateScope bool
+	// AllowOmittedArchitectSession is the compatibility phase of outside task takes.
+	AllowOmittedArchitectSession bool
+	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See Deps.OutageIssueProjects.
+	OutageIssueProjects []string
+	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND. See Deps.IssueStreamBound.
+	IssueStreamBound time.Duration
+	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS; see Deps.ParentStatusRule.
+	ParentStatusRule core.ParentStatusRule
+}
+
+func newIssuesDeps(input IssuesDepsInput) (core.IssuesDeps, error) {
+	newIssue, problem := newIssueSettingsFrom(input.NewIssueLabel, input.NewIssueSession)
+	switch problem {
+	case "label":
+		return core.IssuesDeps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_LABEL %q (at most %d characters)", newIssue.Label, contracts.IssueLabelMax)
+	case "session":
+		return core.IssuesDeps{}, fmt.Errorf("invalid DISPATCH_NEW_ISSUE_SESSION %q (expected a session id)", newIssue.Session)
+	}
+	return core.IssuesDeps{
+		NewIssueLabel:                newIssue.Label,
+		NewIssueSession:              newIssue.Session,
+		IssueCreateScope:             input.IssueCreateScope,
+		AllowOmittedArchitectSession: input.AllowOmittedArchitectSession,
+		OutageIssueProjects:          input.OutageIssueProjects,
+		IssueStreamBound:             input.IssueStreamBound,
+		ParentStatusRule:             input.ParentStatusRule,
+	}, nil
+}

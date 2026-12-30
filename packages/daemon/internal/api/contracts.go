@@ -188,7 +188,6 @@ func entryOrder(entries map[int]contractEntry, stamp string) ([]int, bool, error
 func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 	r.stateNarrowings = slices.Clone(frozenStateNarrowings)
 	r.valueStrips = frozenValueStrips()
-	r.standIns = slices.Clone(frozenStandIns)
 	r.answers = slices.Clone(frozenAnswers)
 	r.identityAnswers = make(map[AnswerID]bool, len(frozenIdentityAnswers))
 	for _, id := range frozenIdentityAnswers {
@@ -197,7 +196,6 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 	fields := enumeratedFields()
 	r.typedSettings = slices.Clone(frozenTypedSettings)
 	r.removedRoutes = maps.Clone(frozenRemovedRoutes)
-	r.acceptedByName = slices.Clone(frozenAcceptedByName)
 	for _, entry := range ordered {
 		r.stateNarrowings = append(r.stateNarrowings, entry.bands...)
 		r.valueStrips = append(r.valueStrips, entry.valueStrips...)

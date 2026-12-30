@@ -1,8 +1,8 @@
 -- 20261225064829_branch_tips_and_commit_reads.up.sql
+-- replaces: 20261225064829_branch_tips_and_commit_reads.up.sql sha256:5134d4888facc67f69435ab5401fc724c4d3b0aa20bab0442342aa65fc994693
+-- replaces: 20261225064829_branch_tips_and_commit_reads.up.sql sha256:bce024cf2e924e15e8bf16f0e2962b0731dd9f6a1cfb08883736c595bec61972
 --
--- The second of the seven migrations that store the facts the results reads rest on
--- (20261225064828 says which): the tip of each branch, and whether a branch's history holds a
--- commit. It adds:
+-- Stores the tip of each branch and whether a branch's history holds a commit. It adds:
 --
 --   branch_tips          the newest tip a push, a merge group or a read of GitHub named for a
 --                        branch (tip), with the time it was observed (observed_at), which only
@@ -19,8 +19,9 @@
 -- before this one keeps writing branch_commits during the roll with an upsert that sets only
 -- on_branch and checked_at, so it would replace an answer and leave this build's tip or unread
 -- reason on it. No earlier build reads or writes either table, so an answer and its evidence stay
--- together whatever that release writes; this build reads a branch_commits row only where
--- branch_commit_reads holds none, and then only its yes.
+-- together whatever that release writes. A yes in branch_commit_reads stands. A branch_commits
+-- yes supplies the answer when branch_commit_reads has no row or its read_at is no later than
+-- the yes's checked_at. A branch_commits no carries no tip and is ignored.
 --
 -- Both tables are new and start empty, so the statements take no lock on an existing relation.
 -- An image rollback leaves them in place, unread. The .down.sql drops them.

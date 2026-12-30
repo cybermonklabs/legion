@@ -7,7 +7,7 @@ sidebar:
 
 Dispatch records how work reaches production: every merge, deploy and failed run, kept from what
 GitHub reports. **Settings → Delivery timeline** names the deploy repository, its
-workflows, the job whose success is a production deploy, and whose merged pull requests count.
+workflows, its production jobs, and whose merged pull requests count.
 Dispatch has no page that shows this record. An old `/delivery` address opens the Inbox, and an old
 `/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline` address opens the project's **Issues** tab.
 
@@ -15,10 +15,19 @@ Dispatch has no page that shows this record. An old `/delivery` address opens th
 
 Dispatch records merges and deploy runs from GitHub webhook deliveries.
 The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) requests failed deliveries again while GitHub keeps them.
-If intake accepted a delivery but cannot store its facts, it saves the envelope for the five-minute reconcile to retry by pull request or run ID.
-A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once, without the intake's retries.
-The reconcile retries it until it has one of them, and stores it when the label is `non-task`.
-A saved delivery that still fails waits longer after each failure, up to an hour, and does not mark the reconcile failed.
+For a replayable merge, reopen or deploy-run delivery whose facts cannot be stored, intake normally retries a bounded number of times before saving the envelope for the five-minute reconcile to retry by pull request or run ID.
+A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
+If its head row or merged-head CI operation also fails, intake normally hands it back first, then saves it once only the label is missing or its retry budget is spent.
+A replayable delivery error that reports a GitHub rate limit is saved at once, unless a failed merge-window write still requires a handback.
+When merge-window handbacks reach their cap, intake first handles any joined replayable timeline, head-row or CI failure, using the live handling context even if the message deadline expired.
+If that work requires a handback, intake parks nothing; otherwise it attempts to park the window event.
+A failed save is retried until twice the intake retry cap, except a data or integrity error stops retries at once.
+If intake cannot save the envelope within those limits, it logs the retention failure.
+A failed window park below its retry cap can still require a handback; otherwise intake acknowledges the delivery without the facts it could not save.
+The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
+For failures other than GitHub rate limits, reconcile increases the delay between saved-delivery attempts, up to an hour.
+Rate-limited attempts wait twice the reconcile interval without increasing the failure count.
+A failed saved delivery does not mark the reconcile failed.
 Dispatch logs an error and stops retrying saved deliveries after 28 days.
 The reconcile does not search for merges or list deploy runs.
 With `DISPATCH_NATS_DISABLED=1`, Dispatch receives no deliveries, so it finds no new merges or deploy runs.
@@ -141,11 +150,14 @@ Dispatch answers a delivery view with:
   frame sent.
 
 An events subscription first receives `events_start` with the decimal id it starts after and
-`replay_complete`, then `event` frames with their id and event. A page that has no cursor adopts
-`events_start.since`, so the next subscription resumes without a gap. `replay_complete` is true
-when the subscription resumed from an id at or below the log's head: Dispatch replays every event
-after it, so the page refreshes only what those events change. It is false with no resume, and for
-a resume above the head (a log that was reset), whose replay cannot cover the gap: then the page
+`replay_complete`, then `event` frames with their id and event. A page that has no cursor or whose
+replay is incomplete adopts `events_start.since`, even when it is lower than its old cursor, so the
+next subscription resumes without a gap. `replay_complete` is true
+when the subscription resumed from 0 or from an event the log still holds, and the replay is
+within its bounds: Dispatch replays every event after it, so the page refreshes only what those
+events change. It is false with no resume, for a resume whose event the log does not hold (a log
+that was reset, or a database that was restored to before that event), and for a replay past its
+bounds, none of which can cover the gap: then the page
 refreshes everything it holds but the per-source question-map bindings, the
 `GET /api/v1/references/questions` read of an ask, a comment or a message, which says only which
 document a text no read named belongs to. The map of each shown document is refreshed, and so are
@@ -228,9 +240,8 @@ and one that is not a number are refused; and the usage error's text after
 
 The merge window posts a `merge-window` check at the head of each open pull request it judges.
 A merge that would add a conflict to a ready pull request of higher delivery rank must wait.
-For priority outside the queue, a pull request must not belong to an issue in Backlog.
-A standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
-See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews, trusted approval checks, and queue protection.
+For priority outside the queue, a pull request must not belong to an issue in Backlog and, where no approval check decides instead, a standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
+See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews and queue protection, and [`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK`](/legion/dispatch/reference/configuration/#dispatch_merge_window_approval_check) for trusted approval checks.
 The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in the [HTTP API reference](/legion/dispatch/reference/api/).
 
 An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation
@@ -275,7 +286,7 @@ once and stores its lending, whatever the repository's input.
 
 A configured queue cap orders pull requests only while the base branch requires `merge-window`.
 The pull requests ready for priority take places first: highest delivery rank, then highest own issue rank.
-At equal rank, the earlier [recorded readiness time](/legion/dispatch/server/merge-window/#the-merge-window-check-run) goes first, with an unknown time last.
+At equal rank, the earlier recorded readiness time goes first, but for a stack's layer, which waits for the layers below it, with an unknown time last.
 The lower pull request number breaks a tie.
 Other pull requests take places only after every pull request ready for priority has one.
 Verdicts post in `CompareRank`'s order: each head at the highest effective rank of its

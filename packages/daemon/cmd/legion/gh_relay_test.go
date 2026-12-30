@@ -72,7 +72,7 @@ func TestTheRelayTakesItsProxyAndRootsFromGhsEnvironment(t *testing.T) {
 		airlock.User = url.UserPassword(cipheraddr.AirlockProxyUser, "fixture-password")
 		child := ghChildEnviron([]string{"HTTPS_PROXY=" + airlock.String(), "https_proxy=" + airlock.String(),
 			"SSL_CERT_FILE=" + proxy.caFile, "SSL_CERT_DIR=" + filepath.Dir(proxy.caFile)}, map[string]string{"GH_CONFIG_DIR": routed})
-		transport, err := ghRelayTransport(child)
+		transport, roots, err := ghRelayTransport(child)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +96,7 @@ func TestTheRelayTakesItsProxyAndRootsFromGhsEnvironment(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := certificate.Verify(x509.VerifyOptions{Roots: transport.TLSClientConfig.RootCAs}); err == nil {
+		if _, err := certificate.Verify(x509.VerifyOptions{Roots: roots()}); err == nil {
 			t.Fatal("a real directory token kept the airlock's CA")
 		}
 	})
@@ -355,7 +355,7 @@ func TestTheRelayDirectoryIsRemovedWhenTheCallEnds(t *testing.T) {
 func TestTheRelayDoesNotReadTheCallersProxyWhenTheChildHasNone(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://caller-proxy.invalid:3128")
 	t.Setenv("https_proxy", "http://caller-proxy.invalid:3128")
-	transport, err := ghRelayTransport(nil)
+	transport, _, err := ghRelayTransport(nil)
 	if err != nil {
 		t.Fatal(err)
 	}

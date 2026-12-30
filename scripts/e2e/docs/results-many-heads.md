@@ -13,7 +13,6 @@ scripts/e2e/daemon-go-job.sh --ref <commit> --no-nats \
   --step 'script:scripts/e2e/results-many-heads.sh' \
   --step 'script:scripts/e2e/results-many-heads-history.sh' \
   --step 'script:scripts/e2e/verification-results.sh' \
-  --env RESULTS_MANY_HEADS_BASELINE=87434baede0a3a710905dbc369e2248b3bfe5cb0 \
   --out <evidence-directory>
 ```
 
@@ -32,8 +31,8 @@ The run downloads the released clients used by its selected cells from the npm r
 
 ## Inputs
 
-- `DATABASE_URL`: a loopback PostgreSQL URL whose role can create databases. Each cell reads a new copy of its seed database. The run drops its databases when it passes; a failed run names the databases it keeps.
-- `RESULTS_MANY_HEADS_BASELINE`: the older build for the oracle and the control that shows discovery still occurs in the GET. The default is `87434baede0a3a710905dbc369e2248b3bfe5cb0`. Cell 3 separately uses `f6e969538d9747d457ad3cf40e39593b7e7e07c6` for the serial-discovery timeout control; its artificial delay is 130 ms per commit-pulls request, not a production measurement.
+- `DATABASE_URL`: a PostgreSQL URL whose effective host is `127.0.0.1`, `localhost` or `::1` and whose role can create databases. The launcher checks the host through libpq and gives the driver the original URL and the selected database name separately. Each cell reads a new copy of its seed database. The run drops its databases when it passes; a failed run names the databases it keeps.
+- `RESULTS_MANY_HEADS_BASELINE`: the older build for the oracle and the control that shows discovery still occurs in the GET. The default is `b2a95425baaf97444351e667fd70279b98288477`. Cell 3 separately uses `f6e969538d9747d457ad3cf40e39593b7e7e07c6` for the serial-discovery timeout control. Its artificial delay is 130 ms per commit-pulls request.
 - `RESULTS_MANY_HEADS_PRIOR` and `RESULTS_MANY_HEADS_BEFORE`: optional revisions for the older history controls. The prior build treats the truncated list as complete, and the build before reads compare pages serially.
   Each older build seeds a blank database using its own migrations. The head migrates a copy of the prior seed forward, so the whole-history trigger cannot change the old writer's seed before the control reads it.
 - `RESULTS_MANY_HEADS_CELLS`: comma-separated cell names or prefixes ending in `*`. The driver includes the controls and oracle cells on which the selection depends.
@@ -43,6 +42,9 @@ The run downloads the released clients used by its selected cells from the npm r
 
 ## Writers and reads
 
+The test sets `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=720h` by default to keep background reads out of the request counts.
+Cells that exercise repair override this interval.
+
 The head's healthy seed records pull requests #404 and #2010 through normalized intake envelopes, not SQL.
 The fake holds their commit messages, whose trailers name the issue even though the title, body and branch do not.
 Omitting #404 would let `h-selectors` claim a pass over nine heads; the oracle and the planted omitted-head control reject that answer.
@@ -51,7 +53,7 @@ The head build orders open heads by their stored timestamps. Its GET does not re
 The ordering judge takes a snapshot of the stored timestamps before the read and orders the expected bases from those timestamps, breaking ties by pull request number, then repository.
 It compares that ordered expectation with the response without reordering the response.
 Discovery-fault cells remove only the facts their writer must attempt again, from the cell's private database copy.
-The unrecorded-pull cell instead leaves #404 only on GitHub, with a recorded result at its head.
+The unrecorded-pull candidate selects the CI record and leaves #404 only on GitHub, with a recorded result at its head.
 Both results routes must retain the check and result, answer `not_recorded`, name the repository and commit on the request's cause line, and make no GitHub call.
 The baseline must fail that assertion through an observed discovery send and a different standing or cause.
 The middle-merge cells plant their own issue and merged rows, with an earlier HTTP 502 history failure stored for each unproven row.
@@ -60,6 +62,8 @@ The results read identifies those stored writers on its own request's `log_id`; 
 The driver plants commit-pulls faults before a real result write, history faults before a normalized intake envelope, and merge or branch faults before intake settles a merge.
 The fake's counters separate the writer's attempts from the results GET.
 The writer checks retain the per-key fetch, retry, pagination and rate-gate assertions.
+An immediate 502 from commit-pulls takes three sends for one fetch.
+A request that never answers must reach the planted key and be cancelled within the writer's deadline. The stored failure names that deadline.
 The judge measures a fetch by its key: for example, repository and commit for a commit's pull requests, or repository and pull request number for the commit list. It counts each page and retry separately.
 The judge checks the GET's verdict and basis independently of the writer's requests. A commit-pulls request or history read during the GET fails the check.
 A failed writer read must have its cause on the GET's own request, with `earlier_log_id` joining the two when the writer stored a failure.
@@ -69,10 +73,12 @@ For baseline controls paired with the unproven-pull and repository hang cells, t
 The judge also checks that neither build sends a commit-pulls, pull-request or commit-list request for any of the six externally linked heads in a default main-issue read. It uses the combined capture when two reads overlap.
 
 For continuous integration (CI) results, the listener receives signed `check_run`, `workflow_run` and `check_suite` deliveries.
-The unread cells withhold the target head's CI evidence and run `envoy-dispatch ci-backfill` with a 500, a 429 or 502, or a request that never answers.
-The partial-evidence cell announces a suite with two runs and provides one.
-The check keeps its comparison bases and answers not known, with a cause naming the repository, commit and check run.
-The older build's GET that asks GitHub for CI is a negative control.
+The driver waits for the `dispatch-ci-copies` position before posting deliveries for the cells that use the CI record. It records the serving view before and after activation.
+The CI fault cells plant HTTP 500, 429, 502, and a request that never answers in separate runs of `envoy-dispatch ci-backfill` against the target's check-runs listing. The target has no stored CI after the failed backfill.
+The partial-evidence cell stores a completed suite that lists two runs, with only one run recorded.
+In each case, the results GET keeps its comparison bases, answers not known with the specific missing evidence for that repository, commit and check, and makes no GitHub calls.
+The healthy backfill then records the missing evidence for the same head, and a second GET returns a pass on the same bases without calling GitHub.
+The older build must reach the target's check-runs listing in its own GET.
 
 ### Case groups
 
@@ -85,7 +91,7 @@ The older build's GET that asks GitHub for CI is a negative control.
 | 7, 8 | Credential behavior stays the same, including a read-only token's refusal on a write route. The judge rejects a planted omitted head, false pass, named-commit answer used as the default, changed CI URL or stripped diagnostic, a middle-merge pass made definite, and the other corruptions printed by the report. |
 | 9a–9g, 9q | Whole history, page width, attribution, and the intake deadline are checked against the fake's writer counts and stored heads. The read keeps the expected basis or leaves the check not known for an unread history. An incomplete closed pull request changes no comparison. |
 | 9h–9o | A hold, a refused read, or a route that never answers leaves the expected check not known, with the cause attached to the request. Cold reads record their end-to-end time, database costs and GitHub sends. |
-| Unrecorded pull and cold long-history miss | A pull request nobody stored does not become a basis. A missing fixed-commit comparison is the only allowed GitHub read. The [cold case](./results-many-heads-history.md#cold-long-history-comparison-miss) checks exactly six misses and no warm send. |
+| Unrecorded pull and cold long-history miss | A pull request nobody stored does not become a basis. A missing fixed-commit comparison is the only allowed GitHub read. The [cold case](./results-many-heads-history.md#cold-long-history-comparison-miss) checks six cold misses and zero warm sends on each results route. |
 
 In 5a, 5b and 5c, a stored failure of discovery in the issue's own repository can make an in-scope result `unknown:read_failed` without changing a result in another repository.
 Repository scope matters when there is no known eligible merge: a `default_branch` check scoped to the issue's own repository is not affected by a linked repository's failed discovery, and a scoped `after_merge` check considers only its named repository.
@@ -107,7 +113,10 @@ The log controls remove either pull request's diagnostic, omit `k5` from #70's c
 
 When judging equality, the driver normalizes generated identifiers, timestamps and the recorded origin of the loopback GitHub fake.
 It treats URL query parameters in a different order as equal (for example, `?filter=all&page=1&per_page=100` and `?filter=all&per_page=100&page=1`), but retains their values and does not replace an unrecorded origin.
-It ignores a check's `repo` or a CI job link (`ci.url`) only where the comparison answer lacks that field. It keeps other fields, array order and comparison bases.
+It omits a check's `repo` or a check or subject's CI job link (`ci.url`) only where the oracle lacks the field and the candidate names the fixture's expected repository or run. Wrong values remain differences.
+For `--json` printed text, the same allowance applies only when both sides use two-space indentation and a trailing newline.
+Array order, comparison bases and all other fields remain part of equality. The repeated read in 5f compares against the first without omitting either field.
+Cell 8 plants incorrect check repositories, swapped run links, an extra subject, reindented JSON and a duplicate fetch in the baseline `c1-full` counts. The stored reader cannot supply a warm discovery fetch to duplicate.
 
 ## Evidence
 
@@ -116,8 +125,12 @@ It ignores a check's `repo` or a CI job link (`ci.url`) only where the compariso
 - `cells/<id>/cell.json`: client exit, time, answer completion, request log IDs, fake-GitHub counts, and verdict.
 - `cells/<id>/writer.github-requests.json` and `<read>.github-requests.json`: separate counters for the writer and the read.
 - `cells/<id>/writer.coverage.json`: stored commit-pulls answers and writer failure identifiers for result-writer cells.
+- `cells/<id>/ci-serving.json`: the CI serving view before and after activation.
+- `cells/<id>/ci-evidence-before-get.json`, `ci-evidence-after-get.json` and `ci-evidence-healthy.json`: the target's runs, suite and workflow around the unread GET and after the healthy backfill.
+- `cells/<id>/ci-backfill-healthy.github-requests.json` and `ci-healthy-read.json`: the successful backfill's request capture and the GET that reads its evidence.
 - `cells/<id>/comparison-miss.json`: the cold and warm comparison evidence.
 - `cells/<id>/middle-merge.json`: the middle-merge issue and the merged rows it planted, read back from the database.
+- `cells/<id>/diff.txt`, `base-difference-<n>.txt`, `oracle-difference-<n>.txt` and `first-read-difference-<n>.txt`: the full path-by-path or line-by-line differences for cells that compare answers. The request reader accepts both JSON and slog text.
 - `cells/<id>/exchanges/` and `logs/`: response bodies, request logs and failure details. The proxy redacts credential headers.
 - `timings.txt`, `summary.json` and `summary.md`: durations, case and control verdicts, and failures.
 

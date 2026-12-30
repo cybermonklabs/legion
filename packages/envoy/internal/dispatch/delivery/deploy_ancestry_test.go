@@ -8,11 +8,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -228,6 +232,61 @@ func TestAPullRequestOfEitherRepositoryIsDeployedWhenTheDeployedCommitContainsIt
 	}
 	if status := rig.statusOf(t, "acme/legion", 2); status != DeployedStatusDeployed {
 		t.Errorf("acme/legion#2 is %q, want deployed: a repository with deploys is tracked", status)
+	}
+}
+
+type deployHoldReadFault struct {
+	failed atomic.Int32
+}
+
+func (*deployHoldReadFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.HasPrefix(strings.TrimSpace(data.SQL), "select holds from commit_holds ") {
+		return ctx
+	}
+	failed, cancel := context.WithCancel(ctx)
+	cancel()
+	return failed
+}
+
+func (f *deployHoldReadFault) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Err() == context.Canceled && data.Err != nil {
+		f.failed.Add(1)
+	}
+}
+
+func TestDeployAttributionComparesAfterTheStoredPairReadFails(t *testing.T) {
+	t.Parallel()
+	rig := newAttributionRig(t)
+	const repo, number = "acme/widgets", 1
+	deploy, merge := commitNumbered(1), commitNumbered(101)
+	merged := time.Now().Add(-48 * time.Hour)
+	rig.merged(t, repo, number, merge, merged)
+	holder := rig.deployed(t, repo, "renderer", deploy, merged.Add(time.Hour))
+	rig.compares.answer(deploy, merge, answerBehind)
+	if err := StoreUnread(rig.ctx, rig.pool, MissingFact{Kind: FactHolds, Repo: repo, Commit: deploy, Merge: merge},
+		UnreadReadBound, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	fault := &deployHoldReadFault{}
+	rig.r.pool = storetest.Traced(t, rig.pool, fault, nil)
+
+	rig.pass(t)
+	if got := fault.failed.Load(); got != 1 {
+		t.Fatalf("the deploy attribution saw %d failed stored-pair reads, want one", got)
+	}
+	if calls, _ := rig.compares.calls(); calls != 1 {
+		t.Errorf("after the failed stored-pair read, deploy attribution sent %d comparisons, want one", calls)
+	}
+	if got := rig.deployOf(t, repo, number); got != holder {
+		t.Errorf("%s#%d was attributed to deploy %d, want %d", repo, number, got, holder)
+	}
+	if answer, held, err := StoredCommitHolds(rig.ctx, rig.pool, repo, deploy, merge); err != nil || !held || answer != Holds {
+		t.Errorf("stored comparison is %v, held = %t, error = %v, want Holds", answer, held, err)
+	}
+	var unread bool
+	if err := rig.pool.QueryRow(rig.ctx, `select exists (select from commit_holds_unread
+		where repo = $1 and commit_sha = $2 and merge_sha = $3)`, repo, deploy, merge).Scan(&unread); err != nil || unread {
+		t.Errorf("unread comparison remains = %t, error = %v, want false", unread, err)
 	}
 }
 

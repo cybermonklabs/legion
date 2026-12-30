@@ -10,16 +10,80 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
+// User is one user of a hub's authorization. Kind is how a hub component built its grant, "" for a
+// user no component built; a ClickHouse user's is KindClickHouse, whoever built it. Kind is never
+// rendered: the held render, the layout steps' refusal and the snapshot comparison read it.
 type User struct {
-	Name       string `json:"name"`
-	NKey       string `json:"nkey"`
-	Publish    *Rules `json:"publish"`
-	Subscribe  *Rules `json:"subscribe"`
-	HasSeed    bool   `json:"hasSeed"`
-	ClickHouse bool   `json:"clickHouse"`
-	Label      string `json:"-"`
+	Name       string   `json:"name"`
+	NKey       string   `json:"nkey"`
+	Publish    *Rules   `json:"publish"`
+	Subscribe  *Rules   `json:"subscribe"`
+	HasSeed    bool     `json:"hasSeed"`
+	ClickHouse bool     `json:"clickHouse"`
+	Label      string   `json:"-"`
+	Kind       UserKind `json:"-"`
+}
+
+// UserKind is how a hub builds a static user's grant: the schema input that selects one of its
+// builders, or a user the component adds itself. Each builder kind's value is that input's name.
+type UserKind string
+
+// The kinds of a hub's users: the six schema inputs of gcp:NatsHub's users, a host's set
+// (machineId), a listener's own user (listenerMachineId, the webhook listener's set with
+// githubWebhook), Dispatch's (dispatchMachineId), a daemon's (daemon), the event store's reader's
+// (clickHouse) and an explicit set (permissions); then the users a component adds itself, its own
+// listener's and the session user.
+const (
+	KindHost         UserKind = "machineId"
+	KindListenerHost UserKind = "listenerMachineId"
+	KindDispatch     UserKind = "dispatchMachineId"
+	KindDaemon       UserKind = "daemon"
+	KindClickHouse   UserKind = "clickHouse"
+	KindPermissions  UserKind = "permissions"
+	KindListener     UserKind = "listener"
+	KindSession      UserKind = "sessionUser"
+)
+
+// UserKindOfInput is the kind the schema input named input selects, and whether input is one of
+// the six that select a user's kind.
+func UserKindOfInput(input string) (UserKind, bool) {
+	switch kind := UserKind(input); kind {
+	case KindHost, KindListenerHost, KindDispatch, KindDaemon, KindClickHouse, KindPermissions:
+		return kind, true
+	}
+	return "", false
+}
+
+// KindGrant is the grant a hub builds for a user of kind on machine machineID, githubWebhook taking
+// the webhook listener's set for a listener's own user: the one map from a builder kind to its
+// grant, with the protected-family denies that a grant built on the listener grant takes where a
+// hub renders it (natsgrant.FamilyDeny). It is false for KindPermissions, whose grant is the user's
+// own rules, and for a kind no builder holds.
+func KindGrant(kind UserKind, machineID string, githubWebhook bool) (Permissions, bool) {
+	switch kind {
+	case KindHost:
+		return withFamilyDenies(HostPermissions(machineID), natsgrant.FamilyGrantHost), true
+	case KindListenerHost:
+		if githubWebhook {
+			return withFamilyDenies(WebhookListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
+		}
+		return withFamilyDenies(ListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
+	case KindDispatch:
+		return withFamilyDenies(DispatchPermissions(machineID), natsgrant.FamilyGrantListener), true
+	case KindDaemon:
+		return DaemonPermissions(), true
+	case KindClickHouse:
+		return ClickHousePermissions(), true
+	case KindListener:
+		return withFamilyDenies(ListenerPermissions(machineID), natsgrant.FamilyGrantListener), true
+	case KindSession:
+		return SessionPermissions(), true
+	}
+	return Permissions{}, false
 }
 
 func (u User) label(i int) string {
@@ -34,12 +98,32 @@ type Rules struct {
 	Deny  []string `json:"deny"`
 }
 
+// Authorization is a hub's users, its fallback user and its callout, as its auth.conf renders them.
+// Layout is the account layout step the render declares, natslayout.StepNone for the
+// single-account text, and EdgeMachines are the edge listeners' machine ids whose inbox prefixes
+// the step's delivery exports name, refused without Layout. Held renders the held render, which
+// gives each static writer with no stop path its held grant for a hold's length and writes
+// HeldRenderMarker, so its pod template carries HeldRenderAnnotation. StaticPublishDeny are publish
+// denies the render adds to every user's rules that lacks them, after the held render gives its
+// grants, so a held grant keeps them too (WithPublishDeny). No aws:Authorization input and no start
+// script sets Layout, EdgeMachines, Held or StaticPublishDeny.
+//
+// LoginLevel is the login level of the hub (natslevel), written in three places: the queue in the
+// login user's subscribe entry, the server's metadata and the last name of auth_users. nats-server
+// refuses a whole reload that changes auth_users, so a server takes a level only when it starts. Nil
+// writes none of the three, and 0 writes them: a hub that has had a level is lowered to 0. No
+// aws:Authorization input and no gcp:NatsHub input sets it.
 type Authorization struct {
-	Users              []User       `json:"users"`
-	NoAuthUser         string       `json:"noAuthUser"`
-	StaticUsersTCPOnly bool         `json:"-"`
-	Callout            *AuthCallout `json:"callout"`
-	PrivateProjects    bool         `json:"privateProjects"`
+	Users              []User          `json:"users"`
+	NoAuthUser         string          `json:"noAuthUser"`
+	StaticUsersTCPOnly bool            `json:"-"`
+	Callout            *AuthCallout    `json:"callout"`
+	PrivateProjects    bool            `json:"privateProjects"`
+	Layout             natslayout.Step `json:"-"`
+	EdgeMachines       []string        `json:"-"`
+	Held               bool            `json:"-"`
+	StaticPublishDeny  []string        `json:"-"`
+	LoginLevel         *int            `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -85,13 +169,18 @@ func (a Authorization) validated() (Authorization, error) {
 			}
 		}
 	}
+	for i, subject := range a.StaticPublishDeny {
+		if !isSubjectPattern(subject) {
+			return Authorization{}, InputErrorf("staticPublishDeny", "staticPublishDeny[%d] %q is no subject pattern; a publish deny is a plain subject", i, subject)
+		}
+	}
 	if err := a.validateFallback(); err != nil {
 		return Authorization{}, err
 	}
 	if err := a.validateCallout(); err != nil {
 		return Authorization{}, err
 	}
-	return a, nil
+	return a.withLoginLevel()
 }
 
 func (a Authorization) validateFallback() error {
@@ -167,7 +256,7 @@ func (u User) granted(label string) (User, error) {
 		}
 	}
 	grant := ClickHousePermissions()
-	u.Publish, u.Subscribe = &grant.Publish, &grant.Subscribe
+	u.Publish, u.Subscribe, u.Kind = &grant.Publish, &grant.Subscribe, KindClickHouse
 	return u, nil
 }
 
@@ -249,15 +338,88 @@ func isSubjectPattern(s string) bool {
 	return true
 }
 
+// ErrTopologyRows marks a refusal of the render that no input causes: a fault of the declaration's
+// inputs that topology's own rows give (natslayout.TopologyInputs), which only the code writes. A
+// caller that names the input of each refusal finds it with errors.Is, and names none for it.
+var ErrTopologyRows = errors.New("topology's own rows give the layout's declaration an input it refuses")
+
 func (a Authorization) Render(header []string) (string, error) {
+	return a.renderFrom(header, natslayout.TopologyInputs)
+}
+
+func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []string) (natslayout.Inputs, error)) (string, error) {
+	return a.renderUsing(header, inputs, Authorization.render, renderStep)
+}
+
+func (a Authorization) renderUsing(header []string, inputs func([]string) (natslayout.Inputs, error), flat func(Authorization, []string) string, layout func(Authorization, natslayout.Inputs) (string, error)) (string, error) {
 	granted, err := a.validated()
 	if err != nil {
 		return "", err
 	}
+	granted, err = granted.withHeldGrants()
+	if err != nil {
+		return "", err
+	}
+	granted = granted.withStaticPublishDeny()
 	if err := checkHeader(header); err != nil {
 		return "", err
 	}
-	return granted.render(header), nil
+	if granted.Layout == natslayout.StepNone {
+		if len(granted.EdgeMachines) > 0 {
+			return "", InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with no accountLayout: only a layout step's exports name them")
+		}
+		text := flat(granted, header)
+		if err := RenderedHubConfigRefusal(text, nil); err != nil {
+			return "", err
+		}
+		return text, nil
+	}
+	var refused *natslayout.EdgeMachineError
+	if errors.As(natslayout.CheckEdgeMachines(granted.EdgeMachines), &refused) {
+		input := fmt.Sprintf("accountLayoutEdgeMachines[%d]", refused.Index)
+		return "", InputErrorf(input, "%s: %w", input, refused)
+	}
+	in, err := inputs(granted.EdgeMachines)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)
+	}
+	text, err := layout(granted, in)
+	if err != nil {
+		return "", err
+	}
+	text = granted.headerText(header) + text
+	if err := RenderedHubConfigRefusal(text, nil); err != nil {
+		return "", err
+	}
+	return text, nil
+}
+
+func (a Authorization) withStaticPublishDeny() Authorization {
+	if len(a.StaticPublishDeny) == 0 {
+		return a
+	}
+	users := slices.Clone(a.Users)
+	for i := range users {
+		users[i].Publish = WithPublishDeny(users[i].Publish, a.StaticPublishDeny)
+	}
+	a.Users = users
+	return a
+}
+
+// WithPublishDeny is a copy of publish with each subject of deny that its deny list lacks added
+// after it, in deny's order; publish itself is left as it was. The hub judges a user's rules for
+// the protected subjects with the render's StaticPublishDeny added this way.
+func WithPublishDeny(publish *Rules, deny []string) *Rules {
+	rules := Rules{}
+	if publish != nil {
+		rules = Rules{Allow: publish.Allow, Deny: slices.Clone(publish.Deny)}
+	}
+	for _, subject := range deny {
+		if !slices.Contains(rules.Deny, subject) {
+			rules.Deny = append(rules.Deny, subject)
+		}
+	}
+	return &rules
 }
 
 func checkHeader(header []string) error {
@@ -274,10 +436,28 @@ func checkHeader(header []string) error {
 
 func (a Authorization) render(header []string) string {
 	var b strings.Builder
+	b.WriteString(a.headerText(header))
+	b.WriteString("authorization {\n  users: [\n")
+	a.writeUsers(&b, "    ")
+	block, tail, timeout := a.calloutParts()
+	b.WriteString("  ]\n" + block + timeout + "}\n")
+	a.writeFallback(&b)
+	b.WriteString(tail)
+	return b.String()
+}
+
+func (a Authorization) headerText(header []string) string {
+	var b strings.Builder
 	for _, line := range header {
 		b.WriteString("# " + line + "\n")
 	}
-	b.WriteString("authorization {\n  users: [\n")
+	if a.Held {
+		b.WriteString(HeldRenderMarker + "\n")
+	}
+	return b.String()
+}
+
+func (a Authorization) writeUsers(b *strings.Builder, indent string) {
 	for _, u := range a.Users {
 		if u.NKey == "" {
 			continue
@@ -289,18 +469,18 @@ func (a Authorization) render(header []string) string {
 		if a.StaticUsersTCPOnly {
 			user = append(user, Field{"allowed_connection_types", []string{"STANDARD"}})
 		}
-		b.WriteString("    # " + u.Name + "\n")
-		b.WriteString("    " + PyJSON(user, PyJSONOptions{SortKeys: true}) + "\n")
+		b.WriteString(indent + "# " + u.Name + "\n")
+		b.WriteString(indent + PyJSON(user, PyJSONOptions{SortKeys: true}) + "\n")
 	}
-	block, tail := a.calloutParts()
-	b.WriteString("  ]\n" + block + "}\n")
-	if a.NoAuthUser != "" {
-		fallback, _ := a.user(a.NoAuthUser)
-		b.WriteString("# " + a.NoAuthUser + ": a client presenting no credential becomes this user\n")
-		b.WriteString("no_auth_user: " + PyJSON(fallback.NKey, PyJSONOptions{EnsureASCII: true}) + "\n")
+}
+
+func (a Authorization) writeFallback(b *strings.Builder) {
+	if a.NoAuthUser == "" {
+		return
 	}
-	b.WriteString(tail)
-	return b.String()
+	fallback, _ := a.user(a.NoAuthUser)
+	b.WriteString("# " + a.NoAuthUser + ": a client presenting no credential becomes this user\n")
+	b.WriteString("no_auth_user: " + PyJSON(fallback.NKey, PyJSONOptions{EnsureASCII: true}) + "\n")
 }
 
 func (r *Rules) object() Object {
@@ -312,6 +492,10 @@ func (r *Rules) object() Object {
 }
 
 func (a Authorization) StartScript(configHeader, serverArgs []string, configPath string) (string, error) {
+	return a.startScriptUsing(configHeader, serverArgs, configPath, Authorization.render)
+}
+
+func (a Authorization) startScriptUsing(configHeader, serverArgs []string, configPath string, render func(Authorization, []string) string) (string, error) {
 	granted, err := a.validated()
 	if err != nil {
 		return "", InputErrorf("authorization", "authorization: %w", err)
@@ -334,9 +518,12 @@ func (a Authorization) StartScript(configHeader, serverArgs []string, configPath
 	if err := checkHeader(configHeader); err != nil {
 		return "", InputErrorf("configHeader", "configHeader: %w", err)
 	}
-	config := granted.render(configHeader)
+	config := render(granted, configHeader)
 	if a.PrivateProjects {
 		config += privateMonitorLines
+	}
+	if err := RenderedHubConfigRefusal(config, nil); err != nil {
+		return "", err
 	}
 	command := append([]string{"nats-server", "--config", configPath}, serverArgs...)
 	return "set -eu; printf '%s' " + ShellQuote(config) + " > " + ShellQuote(configPath) + "; exec " + ShellJoin(command), nil

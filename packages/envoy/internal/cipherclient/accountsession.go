@@ -113,6 +113,8 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	}, nil
 }
 
+// TrustedBrokerURL reports whether a credential may be sent to raw: https, or http to a loopback host.
+// It refuses http to a localhost not in lower case, which net/http sends to HTTP_PROXY.
 func TrustedBrokerURL(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
@@ -123,7 +125,7 @@ func TrustedBrokerURL(raw string) bool {
 		return true
 	case "http":
 		host := u.Hostname()
-		if strings.EqualFold(host, "localhost") {
+		if host == "localhost" {
 			return true
 		}
 		addr, err := netip.ParseAddr(host)
@@ -131,6 +133,22 @@ func TrustedBrokerURL(raw string) bool {
 	}
 	return false
 }
+
+// ProxiedLocalhost reports whether raw is plain http to a spelling of localhost that net/http sends to
+// HTTP_PROXY, such as LOCALHOST or "localhost.". A client that takes http to a broker on the network
+// refuses such an address, whose credential was meant for this machine.
+func ProxiedLocalhost(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	host := u.Hostname()
+	return host != "localhost" && strings.EqualFold(strings.TrimSuffix(host, "."), "localhost")
+}
+
+// ErrProxiedLocalhost says why an address that ProxiedLocalhost names is refused, for a caller that
+// names its setting.
+var ErrProxiedLocalhost = errors.New("is plain http to a spelling of localhost that Go sends to HTTP_PROXY, and this client's credential with it: write localhost, in lower case and with no dot at its end")
 
 func (s *AccountSession) AirlockGrant(ctx context.Context, name string) (AirlockRelease, error) {
 	if err := s.mu.LockContext(ctx); err != nil {
@@ -144,7 +162,7 @@ func (s *AccountSession) AirlockGrant(ctx context.Context, name string) (Airlock
 }
 
 func (s *AccountSession) airlockGrant(ctx context.Context, name string) (AirlockRelease, error) {
-	answer, err := s.requestAndRelease(ctx, name, nil)
+	answer, err := s.requestAndRelease(ctx, name, nil, nil)
 	if err != nil {
 		return AirlockRelease{}, err
 	}
@@ -161,17 +179,17 @@ func (s *AccountSession) airlockGrant(ctx context.Context, name string) (Airlock
 	return release, nil
 }
 
-func (s *AccountSession) requestAndRelease(ctx context.Context, name string, locations []string) (releaseAnswer, error) {
+func (s *AccountSession) requestAndRelease(ctx context.Context, name string, locations []string, beforeAttempt func(context.Context) error) (releaseAnswer, error) {
 	session, err := s.liveSession(ctx)
 	if err != nil {
 		return releaseAnswer{}, err
 	}
-	answer, err := s.request(ctx, session, name, locations)
+	answer, err := s.request(ctx, session, name, locations, beforeAttempt)
 	if notLive(err) {
 		if session, err = s.register(ctx); err != nil {
 			return releaseAnswer{}, err
 		}
-		answer, err = s.request(ctx, session, name, locations)
+		answer, err = s.request(ctx, session, name, locations, beforeAttempt)
 	}
 	if err != nil {
 		return releaseAnswer{}, err
@@ -352,7 +370,7 @@ type requestAnswer struct {
 	Detail    *string `json:"detail"`
 }
 
-func (s *AccountSession) request(ctx context.Context, session *accountSession, name string, locations []string) (requestAnswer, error) {
+func (s *AccountSession) request(ctx context.Context, session *accountSession, name string, locations []string, beforeAttempt func(context.Context) error) (requestAnswer, error) {
 	details := record.SecretDetails([]string{name}, locations)
 	raw, err := RetryPolicyStale(ctx, s.log, "request a grant", func(ctx context.Context) ([]byte, error) {
 		object, err := record.Sign(session.key, s.cfg.Broker.Raw(), details, s.cfg.Reason, "", nil, s.now())
@@ -362,6 +380,11 @@ func (s *AccountSession) request(ctx context.Context, session *accountSession, n
 		body, err := json.Marshal(map[string]string{"request": object})
 		if err != nil {
 			return nil, err
+		}
+		if beforeAttempt != nil {
+			if err := beforeAttempt(ctx); err != nil {
+				return nil, err
+			}
 		}
 		return s.sessionCall(ctx, session, http.MethodPost, "/v1/requests", body)
 	})

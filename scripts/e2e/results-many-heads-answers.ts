@@ -110,58 +110,98 @@ export function normalizeText(text: string, origins: readonly string[] = []): No
   return { ids: Object.fromEntries(ids), times: count.times, value };
 }
 
-export function withoutFieldsTheOracleLacks(
-  got: JsonValue,
-  want: JsonValue | undefined
+export interface KnownAdditions {
+  readonly ownRepository: (issueKey: string) => string | undefined;
+  readonly runLink: (repo: string, commit: string) => string | undefined;
+}
+
+function withoutRunLink(
+  ci: JsonValue,
+  other: JsonValue | undefined,
+  known: KnownAdditions
 ): JsonValue {
-  if (Array.isArray(got)) {
-    const oracle = Array.isArray(want) ? want : [];
-    return got.map((value, index) => withoutFieldsTheOracleLacks(value, oracle[index]));
+  if (!isObject(ci) || !("url" in ci) || (isObject(other) && "url" in other)) return ci;
+  const link = known.runLink(textOf(ci.repo), textOf(ci.commit));
+  if (link === undefined || ci.url !== link) return ci;
+  const { url: _url, ...rest } = ci;
+  return rest;
+}
+
+function withoutCheckAdditions(
+  check: JsonValue,
+  other: JsonValue | undefined,
+  known: KnownAdditions
+): JsonValue {
+  if (!isObject(check) || other === undefined) return check;
+  const wanted = objectOf(other);
+  let out: JsonObject = check;
+  if (
+    "repo" in check &&
+    !("repo" in wanted) &&
+    check.repo === known.ownRepository(textOf(check.issue_key))
+  ) {
+    const { repo: _repo, ...rest } = check;
+    out = rest;
   }
-  if (!isObject(got)) return got;
-  const oracle = objectOf(want);
-  const check = "when" in got && isObject(want);
-  const out: JsonObject = {};
-  for (const [key, value] of Object.entries(got)) {
-    const theirs = oracle[key];
-    if (key === "repo" && check && !("repo" in oracle)) continue;
-    if (key === "ci" && isObject(value) && isObject(theirs) && !("url" in theirs)) {
-      const { url: _url, ...rest } = value;
-      out[key] = withoutFieldsTheOracleLacks(rest, theirs);
-    } else {
-      out[key] = withoutFieldsTheOracleLacks(value, theirs);
-    }
+  const ci = check.ci;
+  if (ci !== undefined) out = { ...out, ci: withoutRunLink(ci, wanted.ci, known) };
+  const pass = check.pass_stands;
+  const subjects = isObject(pass) ? pass.subjects : undefined;
+  if (isObject(pass) && Array.isArray(subjects)) {
+    const wantSubjects = objectOf(wanted.pass_stands).subjects;
+    out = {
+      ...out,
+      pass_stands: {
+        ...pass,
+        subjects: subjects.map((subject, index) => {
+          const otherSubject = Array.isArray(wantSubjects) ? wantSubjects[index] : undefined;
+          const subjectCi = isObject(subject) ? subject.ci : undefined;
+          if (!isObject(subject) || subjectCi === undefined || otherSubject === undefined) {
+            return subject;
+          }
+          return { ...subject, ci: withoutRunLink(subjectCi, objectOf(otherSubject).ci, known) };
+        }),
+      },
+    };
   }
   return out;
 }
 
-export function printedWithoutFieldsTheOracleLacks(got: string, want: string): string {
-  const parsed = (text: string): JsonValue | undefined => {
-    try {
-      return JSON.parse(text) as JsonValue;
-    } catch {
-      return undefined;
-    }
-  };
-  const answer = parsed(got);
-  const oracle = parsed(want);
-  if (answer === undefined || oracle === undefined) return got;
-  const printed = JSON.stringify(answer, null, 2);
-  if (printed !== got.trimEnd()) return got;
-  return (
-    JSON.stringify(withoutFieldsTheOracleLacks(answer, oracle), null, 2) + got.slice(printed.length)
-  );
+export function withoutKnownAdditions(
+  got: JsonValue,
+  want: JsonValue,
+  known: KnownAdditions
+): JsonValue {
+  if (!isObject(got)) return got;
+  const wanted = objectOf(want);
+  let out: JsonObject = got;
+  for (const list of ["checks", "items"]) {
+    const checks = got[list];
+    const wantChecks = wanted[list];
+    if (!Array.isArray(checks)) continue;
+    out = {
+      ...out,
+      [list]: checks.map((check, index) =>
+        withoutCheckAdditions(
+          check,
+          Array.isArray(wantChecks) ? wantChecks[index] : undefined,
+          known
+        )
+      ),
+    };
+  }
+  return out;
 }
 
-export function jsonDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
+export function jsonDiff(got: JsonValue, want: JsonValue): string[] {
   const out: string[] = [];
-  const short = (value: JsonValue | undefined) =>
-    value === undefined ? "absent" : JSON.stringify(value).slice(0, 160);
+  const whole = (value: JsonValue | undefined) =>
+    value === undefined ? "absent" : JSON.stringify(value);
   const walk = (a: JsonValue | undefined, b: JsonValue | undefined, path: string) => {
-    if (out.length >= limit || JSON.stringify(a) === JSON.stringify(b)) return;
+    if (JSON.stringify(a) === JSON.stringify(b)) return;
     if (Array.isArray(a) && Array.isArray(b)) {
       if (a.length !== b.length) out.push(`${path}: ${a.length} items, want ${b.length}`);
-      for (let index = 0; index < Math.min(a.length, b.length); index++) {
+      for (let index = 0; index < Math.max(a.length, b.length); index++) {
         walk(a[index], b[index], `${path}[${index}]`);
       }
       return;
@@ -172,17 +212,29 @@ export function jsonDiff(got: JsonValue, want: JsonValue, limit = 20): string[] 
       }
       return;
     }
-    out.push(`${path}: ${short(a)}, want ${short(b)}`);
+    out.push(`${path}: ${whole(a)}, want ${whole(b)}`);
   };
   walk(got, want, "$");
   return out;
 }
 
-export function textDiff(got: string, want: string, limit = 10): string[] {
+export function diffSummary(diff: readonly string[], shown = 5): string {
+  const kinds = new Map<string, number>();
+  for (const line of diff) {
+    const kind = line.replace(/\[\d+\]/g, "[*]");
+    const key = kind.length > 200 ? `${kind.slice(0, 200)}…` : kind;
+    kinds.set(key, (kinds.get(key) ?? 0) + 1);
+  }
+  const listed = [...kinds].slice(0, shown).map(([kind, count]) => `${count}× ${kind}`);
+  const more = kinds.size > shown ? `; and ${kinds.size - shown} more kinds` : "";
+  return `${diff.length} difference${diff.length === 1 ? "" : "s"}: ${listed.join("; ")}${more}`;
+}
+
+export function textDiff(got: string, want: string): string[] {
   const a = got.split("\n");
   const b = want.split("\n");
   const out: string[] = [];
-  for (let line = 0; line < Math.max(a.length, b.length) && out.length < limit; line++) {
+  for (let line = 0; line < Math.max(a.length, b.length); line++) {
     if (a[line] !== b[line]) {
       out.push(
         `line ${line + 1}: ${JSON.stringify(a[line] ?? null)}, want ${JSON.stringify(b[line] ?? null)}`
@@ -212,7 +264,8 @@ export function fixedComparisonSendProblems(
   for (const send of sends) {
     const count = counts.get(send);
     if (count !== undefined) counts.set(send, count + 1);
-    else if (expected.length === 0 || !tokenPath.has(send)) problems.push(`unexpected send ${send}`);
+    else if (expected.length === 0 || !tokenPath.has(send))
+      problems.push(`unexpected send ${send}`);
   }
   for (const [path, count] of counts) {
     if (count !== 1) problems.push(`${path}: ${count} sends, want exactly one`);
@@ -262,11 +315,13 @@ export function writerOrderedOracle(
   heads: readonly StoredHeadTime[]
 ): JsonValue {
   const facts = new Map(heads.map((head) => [`${head.repo}#${head.number}@${head.commit}`, head]));
-  const learned = (head: StoredHeadTime) => Math.max(head.checked_us ?? -Infinity, head.event_us ?? -Infinity);
+  const learned = (head: StoredHeadTime) =>
+    Math.max(head.checked_us ?? -Infinity, head.event_us ?? -Infinity);
   const fromStore = (basis: JsonObject): StoredHeadTime => {
     const key = `${textOf(basis.repo) || own}#${textOf(basis.pull_request)}@${textOf(basis.commit)}`;
     const head = facts.get(key);
-    if (head === undefined) throw new Error(`the oracle names ${key}, but the seed holds no such head`);
+    if (head === undefined)
+      throw new Error(`the oracle names ${key}, but the seed holds no such head`);
     return head;
   };
   const compare = (a: JsonObject, b: JsonObject): number => {
@@ -280,9 +335,16 @@ export function writerOrderedOracle(
     if (Array.isArray(value)) {
       value.forEach(useWriterTime);
     } else if (isObject(value)) {
-      if (value.kind === "pull_request" && value.pull_request !== undefined && value.commit !== undefined) {
+      if (
+        value.kind === "pull_request" &&
+        value.pull_request !== undefined &&
+        value.commit !== undefined
+      ) {
         const fact = fromStore(value);
-        if (fact.event_us !== null && (fact.checked_us === null || fact.event_us > fact.checked_us)) {
+        if (
+          fact.event_us !== null &&
+          (fact.checked_us === null || fact.event_us > fact.checked_us)
+        ) {
           value.learned_at = { at: fact.event_at, kind: "updated_at" };
         } else if (fact.checked_us !== null) {
           value.learned_at = { at: fact.checked_at, kind: "read_at" };
@@ -302,7 +364,9 @@ export function writerOrderedOracle(
     check.compared_with = bases.sort(compare);
     const pass = objectOf(check.pass_stands);
     if (Array.isArray(pass.subjects)) {
-      pass.subjects = objectsOf(pass.subjects).sort((a, b) => compare(objectOf(a.basis), objectOf(b.basis)));
+      pass.subjects = objectsOf(pass.subjects).sort((a, b) =>
+        compare(objectOf(a.basis), objectOf(b.basis))
+      );
     }
     useWriterTime(check.compared_with);
     if (pass.subjects !== undefined) useWriterTime(pass.subjects);
@@ -967,9 +1031,13 @@ export function mapCauseErrors(line: LogFields, change: (error: string) => strin
   return changed;
 }
 
-export function plantedLegacySends(requests: JsonValue, route: string, key?: string | null): number {
-  return objectsOf(objectOf(requests).log).filter((send) =>
-    send.fault === true && send.route === route && (key == null || send.key === key)
+export function plantedLegacySends(
+  requests: JsonValue,
+  route: string,
+  key?: string | null
+): number {
+  return objectsOf(objectOf(requests).log).filter(
+    (send) => send.fault === true && send.route === route && (key == null || send.key === key)
   ).length;
 }
 
@@ -1208,9 +1276,11 @@ export function hungCauseProblems(
     if (named.length === 0) {
       problems.push(`no cause line of its request names ${hungCauseText(cause)}`);
     } else if (
-      !named.some((line) => cause.errors.some((text) =>
-        `${textOf(line.error)} ${textOf(line.earlier_error)}`.includes(text)
-      ))
+      !named.some((line) =>
+        cause.errors.some((text) =>
+          `${textOf(line.error)} ${textOf(line.earlier_error)}`.includes(text)
+        )
+      )
     ) {
       problems.push(
         `the cause line of ${hungCauseText(cause)} holds none of ${cause.errors.map((text) => `"${text}"`).join(", ")} in its error: ${textOf(named[0]?.error)}`
@@ -1342,14 +1412,25 @@ export function ciOfSubject(check: JsonObject, commit: string): JsonObject {
 }
 
 export function unreadCIProblems(
-  answer: JsonValue, checkId: string, repo: string, commit: string, run: string
+  answer: JsonValue,
+  checkId: string,
+  repo: string,
+  commit: string,
+  run: string,
+  missing: string
 ): string[] {
   const check = checkOf(answer, checkId);
   const ci = ciOfSubject(check, commit);
   const detail = textOf(ci.detail);
-  if (passOf(check).startsWith("unknown") && ci.state === "unread" &&
-      [repo, commit, run].every((part) => detail.includes(part))) return [];
-  return [`${checkId} stands ${passOf(check)}, target ${textOf(ci.state)}: ${detail}, want not known with the repository, commit and check run`];
+  if (
+    passOf(check).startsWith("unknown") &&
+    ci.state === "unread" &&
+    [repo, commit, run, missing].every((part) => detail.includes(part))
+  )
+    return [];
+  return [
+    `${checkId} stands ${passOf(check)}, target ${textOf(ci.state)}: ${detail}, want not known with ${repo}, ${commit}, ${run} and ${missing}`,
+  ];
 }
 
 export function oracleWithUnreadBranchResult(healthy: JsonValue, commit: string): JsonValue {
@@ -1358,7 +1439,12 @@ export function oracleWithUnreadBranchResult(healthy: JsonValue, commit: string)
   const results = objectsOf(check.results);
   const result = results[0];
   const id = textOf(result?.id);
-  if (check.when !== "default_branch" || results.length !== 1 || result?.commit_sha !== commit || !id) {
+  if (
+    check.when !== "default_branch" ||
+    results.length !== 1 ||
+    result?.commit_sha !== commit ||
+    !id
+  ) {
     throw new Error(`the healthy oracle must hold just the c-default result at ${commit}`);
   }
   result.commit_stands = { answer: "unknown", reason: "read_failed" };

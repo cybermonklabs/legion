@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -60,6 +61,9 @@ func launchSecretNames(cfg config.Config, lookup func(string) (string, bool)) []
 	for _, secret := range launchSecrets(cfg, lookup) {
 		names = append(names, secret.name)
 	}
+	if cfg.ModelKeyCommand != "" {
+		names = append(names, runtime.ClaudeModelKeyCommandSecret)
+	}
 	return names
 }
 
@@ -79,8 +83,10 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 	}
 	pod := sandbox.Pod(cfg.Runtime.Kubernetes.Pod)
 	roles := slices.Clone(claim.Roles)
+	microVM := cfg.Runtime.Kubernetes.Sandbox.MicroVM
+	blockWork := microVM != nil && microVM.BlockWork != nil
 	if err := sandbox.CheckPod(pod, roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools, names, providersSecrets(cfg, lookup),
-		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker)); err != nil {
+		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker), blockWork); err != nil {
 		return nil, err
 	}
 	return sandbox.PodVolumeWarnings(pod, roles), nil

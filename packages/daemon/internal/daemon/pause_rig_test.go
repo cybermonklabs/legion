@@ -292,6 +292,15 @@ func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	return "sandbox-" + strings.ToLower(issue), r.sandboxes[issue]
 }
 
+func (r *pauseRuntime) IssuePod(issue string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.sandboxes[issue] {
+		return "", true
+	}
+	return "pod-" + strings.ToLower(issue), true
+}
+
 func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
 	_ ...func(context.Context, runtime.ActRead) error) error {
 	act, err := authorize(ctx)
@@ -303,6 +312,12 @@ func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, author
 	r.deleted = append(r.deleted, issue)
 	r.sandboxes[issue] = false
 	return nil
+}
+
+func (r *pauseRuntime) deletedPods() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.deleted)
 }
 
 func (r *pauseRuntime) podReads() (deleted, read []string) {
@@ -563,6 +578,8 @@ func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 		}
 	}
 	r.rt.holdPod(root.Key)
+	pod, _ := r.rt.IssuePod(root.Key)
+	r.rt.ScriptIssuePod(root.Key, pod)
 }
 
 func (r *pauseDaemonRig) boot() {
@@ -704,10 +721,17 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 	return answer
 }
 
-func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
+func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration, broken func() string) {
 	r.t.Helper()
 	r.clock.advance(d)
 	r.awaitPodPass(trace, r.clock.Now())
+	var fault string
+	if testwait.Holds(2*pauseRigTick, testwait.Poll, func() bool {
+		fault = broken()
+		return fault != ""
+	}) {
+		r.t.Fatal(fault)
+	}
 }
 
 func (r *pauseDaemonRig) awaitPodPass(trace *rigTrace, at time.Time) {

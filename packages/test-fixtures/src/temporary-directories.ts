@@ -9,7 +9,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
 import { frameLocation } from "./timer-record";
 
@@ -32,7 +32,7 @@ export function temporaryDirectories(
   prefix: string,
   options: TemporaryDirectoriesOptions = {}
 ): TemporaryDirectoryMaker {
-  const root = options.root ?? tmpdir();
+  const root = resolve(options.root ?? tmpdir());
   const made: Made[] = [];
   const removed: Made[] = [];
   let rowsEnded = 0;
@@ -135,7 +135,7 @@ export function temporaryDirectory(
   prefix: string,
   options: TemporaryDirectoryOptions = {}
 ): string {
-  const root = options.root ?? tmpdir();
+  const root = resolve(options.root ?? tmpdir());
   const parent = options.real === true ? realpathSync(root) : root;
   const directory = join(
     parent,
@@ -161,20 +161,26 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
-  const removal = await onHookClock(() =>
-    spawnWithinAsync(
-      {
-        part: `the removal of ${directories.join(", ")}`,
-        boundMs: Number.POSITIVE_INFINITY,
-      },
-      [process.execPath, REMOVAL_SCRIPT, ...directories],
-      { cwd: import.meta.dir }
-    )
-  );
+  const part = `the removal of ${directories.join(", ")}`;
+  const run = (part: string, command: string[]) =>
+    spawnWithinAsync({ part, boundMs: Number.POSITIVE_INFINITY }, command, {
+      cwd: import.meta.dir,
+    });
+  const removal = await onHookClock(async () => {
+    const first = await run(`${part} by /bin/rm`, ["/bin/rm", "-rf", "--", ...directories]).catch(
+      notStarted
+    );
+    if (first?.exitCode === 0) return first;
+    return await run(part, [process.execPath, REMOVAL_SCRIPT, ...directories]);
+  });
   if (removal.exitCode !== 0) {
     const said = removal.stderr.trim();
-    throw new Error(
-      said === "" ? `the removal of ${directories.join(", ")} exited ${removal.exitCode}` : said
-    );
+    throw new Error(said === "" ? `${part} exited ${removal.exitCode}` : said);
   }
+}
+
+function notStarted(error: unknown): undefined {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "ENOENT" || code === "EACCES") return undefined;
+  throw error;
 }

@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	owedDeliveryBatch = 100
-	maxOwedBackoff    = time.Hour
+	owedDeliveryBatch          = 100
+	maxOwedBackoff             = time.Hour
+	owedResultsSettlementField = "_dispatch_results_settlement_owed"
 )
 
 type owedPayload struct {
@@ -38,6 +39,36 @@ func needsPullRequestReplay(raw string) bool {
 	payload, ok := readOwedPayload(raw)
 	return ok && payload.Kind == "pr" &&
 		(payload.Action == "reopened" || (payload.Action == "closed" && payload.Merged == "true"))
+}
+
+// payloadForOwedEnvelope keeps the flat fields older delivery replayers can read.
+// A parked pull request can no longer get its default branch from the GitHub body.
+func payloadForOwedEnvelope(envelope *contracts.Envelope, cause error) (string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(envelope.Payload), &fields); err != nil {
+		return envelope.Payload, nil
+	}
+	payload := flatPayload(fields)
+	if payload["kind"] != "pr" {
+		return envelope.Payload, nil
+	}
+	_, changed := fields[owedResultsSettlementField]
+	delete(fields, owedResultsSettlementField)
+	if errors.Is(cause, errMergeResultsNotSettled) {
+		fields[owedResultsSettlementField] = json.RawMessage("true")
+		changed = true
+	}
+	if payload[defaultBranchField] == "" {
+		if branch := withBodyDefaultBranch(envelope, payload)[defaultBranchField]; branch != "" {
+			fields[defaultBranchField], _ = json.Marshal(branch)
+			changed = true
+		}
+	}
+	if !changed {
+		return envelope.Payload, nil
+	}
+	saved, err := json.Marshal(fields)
+	return string(saved), err
 }
 
 func saveOwedEnvelope(ctx context.Context, pool *store.Pool, guid, subject, payload, lastError string, received time.Time) (bool, error) {
@@ -60,46 +91,56 @@ func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	return time.UnixMilli(envelope.IssuedAt)
 }
 
-func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) bool {
+const headRowHandBackLine = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
+
+func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) deliverEnd {
 	if ctx.Err() != nil {
-		return true
+		return deliverHandBack
 	}
 	handBack := "dispatch delivery: the timeline row was not stored; handing the envelope back"
+	refused := false
 	switch {
 	case errors.Is(cause, errMergedHeadCINotKept):
 		handBack = mergedHeadHandBackLine
 	case errors.Is(cause, ErrHeadNotStored):
-		handBack = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
+		handBack = headRowHandBackLine
+	case errors.Is(cause, errResultsFactsNotStored) && !errors.Is(cause, errTimelineNotStored):
+		handBack = "dispatch delivery: the results facts an event carries were not stored; handing the envelope back"
+	default:
+		refused = errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled) ||
+			errors.Is(cause, errUnclassifiedPullRequest)
 	}
 	_, limited := githubapp.AsRateLimit(cause)
-	refused := errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled) ||
-		errors.Is(cause, errUnclassifiedPullRequest)
 	if !limited && !refused && in.notStoredHandBack(msg, cause,
 		"dispatch delivery: the delivery could not be applied in the attempts allowed; retaining the envelope for reconcile",
-		handBack) {
-		return true
+		handBack) == deliverHandBack {
+		return deliverHandBack
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
 	defer cancel()
 	shown := githubapp.ShownErr(cause)
-	saved, err := saveOwedEnvelope(writeCtx, in.pool, envelope.SourceEventID, msg.Subject, envelope.Payload, shown.Error(), envelopeReceivedAt(envelope))
+	payload, err := payloadForOwedEnvelope(envelope, cause)
+	var saved bool
+	if err == nil {
+		saved, err = saveOwedEnvelope(writeCtx, in.pool, envelope.SourceEventID, msg.Subject, payload, shown.Error(), envelopeReceivedAt(envelope))
+	}
 	if err != nil {
 		delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 		state := store.ReadSQLState(err)
 		if state.DataException() || state.IntegrityConstraintViolation() || delivered >= 2*in.tuning.headWriteMaxDeliveries {
-			in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost",
+			in.tuning.log.Error("dispatch delivery: could not retain the owed envelope for reconcile",
 				"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err, "cause", shown)
-			return false
+			return deliverGiveUp
 		}
 		in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; handing it back",
 			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err)
-		return true
+		return deliverHandBack
 	}
 	if saved {
 		in.tuning.log.Info("dispatch delivery: saved an envelope for reconcile",
 			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "error", shown)
 	}
-	return false
+	return deliverAcknowledge
 }
 
 func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Time, log *slog.Logger) error {
@@ -161,9 +202,10 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 			break
 		}
 		readCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
-		err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, delivery.Payload, timeline)
+		err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, &delivery, timeline)
 		cancel()
-		retry := errors.Is(err, errTimelineNotStored) || errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)
+		retry := errors.Is(err, errTimelineNotStored) || errors.Is(err, ErrHeadNotStored) ||
+			errors.Is(err, errMergedHeadCINotKept) || errors.Is(err, errResultsFactsNotStored)
 		if err == nil && keepForTimeline {
 			continue
 		}
@@ -202,8 +244,8 @@ func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error
 		next := r.clock.Now().Add(wait)
 		shown := githubapp.ShownErr(failure.err)
 		if _, err := r.pool.Exec(ctx, `
-			update delivery_owed_envelopes set last_error = $2, next_attempt_at = $3, attempts = $4 where delivery_guid = $1`,
-			failure.delivery.GUID, shown.Error(), next, attempts); err != nil {
+			update delivery_owed_envelopes set last_error = $2, next_attempt_at = $3, attempts = $4, payload = $5 where delivery_guid = $1`,
+			failure.delivery.GUID, shown.Error(), next, attempts, string(failure.delivery.Payload)); err != nil {
 			return fmt.Errorf("retain owed delivery %s: %w", failure.delivery.GUID, err)
 		}
 		slog.Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", failure.delivery.GUID,
@@ -220,9 +262,9 @@ func (r *Reconcile) owedBackoff(attempts int64) time.Duration {
 	return min(wait, maxOwedBackoff)
 }
 
-func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, raw []byte, timeline bool) error {
+func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, delivery *owedDelivery, timeline bool) error {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	if err := json.Unmarshal(delivery.Payload, &fields); err != nil {
 		return err
 	}
 	payload := flatPayload(fields)
@@ -236,7 +278,23 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 		if !timeline {
 			applied = nil
 		}
-		if _, err := writer.apply(ctx, applied, payload); err != nil {
+		settlementOwed := (timeline || settings == nil) && string(fields[owedResultsSettlementField]) == "true"
+		if settlementOwed {
+			writer.settler = r.resultsSettler
+		}
+		_, settled, err := writer.apply(ctx, applied, payload)
+		if settlementOwed && r.resultsSettler == nil {
+			err = errors.Join(err, resultsFactsNotStored(errMergeResultsNotSettled))
+		}
+		if settled {
+			delete(fields, owedResultsSettlementField)
+			saved, encodeErr := json.Marshal(fields)
+			if encodeErr != nil {
+				return errors.Join(err, resultsFactsNotStored(encodeErr))
+			}
+			delivery.Payload = saved
+		}
+		if err != nil {
 			return err
 		}
 		if payload["action"] == "closed" && r.mergedHeadRecords == nil && (timeline || settings == nil) {

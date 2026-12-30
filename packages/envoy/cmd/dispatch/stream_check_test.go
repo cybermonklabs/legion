@@ -14,9 +14,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -76,8 +78,17 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			}
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
-			if p.Cmd.ProcessState.ExitCode() != 1 || !p.logged("level=ERROR", "dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream="+bus.Stream) {
-				t.Errorf("exit code %d, want exit 1 naming the missing stream:\n%s", p.Cmd.ProcessState.ExitCode(), out)
+			const want = "ENVOY_NOTIFICATIONS is missing: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"
+			naming := p.linesMatching(logLineStarting("").at("ERROR").where("naming "+bus.Stream, func(line dispatchlog.Line) bool {
+				return strings.Contains(line.Raw, bus.Stream)
+			}))
+			if p.Cmd.ProcessState.ExitCode() != 1 || len(naming) != 1 {
+				t.Errorf("exit code %d and %d ERROR lines naming %s, want exit 1 and one line, the refused start:\n%s", p.Cmd.ProcessState.ExitCode(), len(naming), bus.Stream, out)
+			}
+			for _, line := range naming {
+				if !logLine("dispatch: refusing the start", "stream", bus.Stream, "error", want).holds(line) {
+					t.Errorf("Dispatch logged the ERROR line\n%s\nwant only its refused start, with msg %q, stream %s and the error\n%s", line.Raw, "dispatch: refusing the start", bus.Stream, want)
+				}
 			}
 			for _, forbidden := range []string{"address already in use", "dispatch: listening", "dispatch: pprof listening"} {
 				if strings.Contains(out, forbidden) {
@@ -132,9 +143,13 @@ func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	held := hold.Hold()
-	checkDispatchStartsWithoutNATS(t, hold.URL())
+	p := checkDispatchStartsWithoutNATS(t, hold.URL())
 	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
 	hold.Release()
+	outbox := p.loggedLineAt(t, logLine("envoy nats reconnect attempt failed", "name", "dispatch-outbox"))
+	if checked := p.loggedLineAt(t, logLineStarting("dispatch: NATS did not answer at start")); outbox.After(checked) {
+		t.Fatalf("the outbox's first dial gave up %s after the start's stream check: the start waited for the two one after the other", outbox.Sub(checked))
+	}
 }
 
 func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
@@ -146,7 +161,7 @@ func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
 		t.Fatalf("/healthz with no NATS answer = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
 	}
 	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
-	if !p.logged("level=INFO", "dispatch: NATS did not answer at start; serving, and the stream is read once it answers") {
+	if !p.loggedLine(logLine("dispatch: NATS did not answer at start; serving, and the stream is read once it answers").at("INFO")) {
 		t.Fatalf("boot did not log the unanswered start check:\n%s", p.Output)
 	}
 	return p
@@ -202,17 +217,13 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.call(t, http.MethodPost, "/api/v1/priorities", `{"id":"stream-check","title":"Stream check"}`, http.StatusCreated)
-	answer := p.call(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", "", http.StatusBadGateway)
-	if !strings.Contains(string(answer), "ENVOY_UNSUBSCRIBE_FAILED") {
-		t.Fatalf("unsubscribe did not reach the listener's refusal: %s", answer)
-	}
+	p.call(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", "", http.StatusAccepted)
 	priority := waitForStreamCheckSettlement(t, database, "", "priority.updated")
 	if priority.attempts != 0 || priority.failure != nil {
 		t.Errorf("priority was not settled without a send: %+v", priority)
 	}
-	removal := readStreamCheckEvent(t, database, key, "subscription.remove_requested")
-	if !removal.pending || removal.published != nil || removal.attempts != 0 || removal.failure != nil {
-		t.Fatalf("durable unsubscribe did not stay outside the outbox scan: %+v", removal)
+	if request := readStreamCheckEvent(t, database, key, "subscription.remove_requested"); request.pending || request.published != nil {
+		t.Fatalf("the unsubscribe request does not wait in the outbox behind its issue's event: %+v", request)
 	}
 	if err := conn.FlushWithContext(readCtx); err != nil {
 		t.Fatal(err)
@@ -240,9 +251,7 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	waitForStreamHealthAndMetric(t, p, []string{}, 0)
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
 	wantBothIssueStreamCopies(t, js, key, issue.id)
-	if after := readStreamCheckEvent(t, database, key, "subscription.remove_requested"); after != removal {
-		t.Errorf("processing resumed but the pending unsubscribe changed: before %+v, after %+v", removal, after)
-	}
+	waitForStreamCheckSettlement(t, database, key, "subscription.remove_requested")
 }
 
 func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
@@ -258,6 +267,10 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	bustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
 	key, _ := p.createIssue(t)
 	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(bus.Stream))
+	testwait.Until(t, "the event that stays pending to show its age on /metrics", func() (float64, bool) {
+		age := metricSample(t, scrapeMetrics(t, p), outbox.OldestUnsentMetric)
+		return age, age > 0
+	})
 	info, err := js.StreamInfo(other)
 	if err != nil || info.State.Msgs != 0 {
 		t.Fatalf("read %s after the refused publish: %+v, %v; want no message stored", other, info, err)

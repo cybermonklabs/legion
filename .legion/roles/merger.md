@@ -6,56 +6,115 @@
 | A required CI job fails, a merge group fails, or the train reports a failed check | Follow “Diagnosis” in the merger prompt and the route’s instructions below. |
 | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
 
-- **For a pull request of cybermonklabs/legion whose trunk is `main`, read GitHub's rules for `main` before choosing the first matching route:** `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
+- **For a pull request of cybermonklabs/legion whose trunk is `main`, read the pull request and the effective rules on each wake.**
   Its trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`.
-  If the read fails or GitHub requires both `merge_queue` and `merge-bot`, tell the architect what the read showed.
-  Do not enqueue or merge in either case.
+  Read the rules with `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
+  If GitHub reports the pull request merged, follow “After GitHub confirms each merge” under “Working with Legion”.
+  If the rules read fails, tell the architect what the read showed and end the turn.
+  Do the same if `main` both requires `merge-bot` and requires `ci`.
+  Do the same if `main` both requires `merge-bot` and has a `merge_queue` rule.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
-- **While the Envoy role `_.infra-7964-train` is claimed and the rules do not require `merge-bot`, send accepted heads to the train.**
-  The train uses no GitHub merge queue: it stages each group on a `refs/train/check/*` ref.
-  The gate tests that exact commit, and the owner's proxy squash-merges each member on the passing receipt.
-  Do not enqueue or merge a member yourself.
-  When the rules do not require `merge-bot`, read the holder with `envoy_role_get` and `{"role":"_.infra-7964-train"}`.
-  An answer that names a holder last seen within the hour, live or unresponsive, means this case, and the answer `no holder for role infra-7964-train` with the reason `unclaimed` means the next case.
-  On a gone holder (last seen over an hour ago), or on any other failed read, take no queue step and tell the architect once, with the read.
-  When step 1 sends you to step 2, submit to the train instead of merging or enqueuing the head.
-  Once the issue's architect has accepted the pull request, recorded in Dispatch as the issue's checks require, send the holder this line alone with `envoy_send`, once for each head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
-  After the line, call the `legion` tool's `declare_wait` once, with a `waiting_on` that names the train and the head and a `wake_at` at which to read the issue's comments again, and end the turn.
+- **Choose the route before handling an open pull request, including one from a fork.**
+  If `main` requires `merge-bot`, select Dispatch’s merge bot without looking up or contacting the train.
+  Otherwise call `envoy_role_get` with `{"role":"_.infra-7964-train"}`.
+  Use that literal repository-wide role name for every pull request. The issue key never changes it.
+  A holder last seen within the hour, live or unresponsive, selects the train.
+  An `unclaimed` answer and a `merge_queue` rule select GitHub’s queue.
+  If the holder is gone or the role read fails, tell the architect once with the read and end the turn.
+
+- **After rollback, the train runs with its Envoy role unclaimed.**
+  If the claim is `unclaimed` and the rules hold neither `merge-bot` nor `merge_queue`, tell the architect once with the reads.
+  Send the notice immediately after the role lookup. End the turn before the fork instructions or any `legion` tool call.
+
+- **Read the open pull request’s head and source with `gh pr view -R cybermonklabs/legion <number> --json headRefOid,isCrossRepository`.**
+  Before declaring any timed wait below, read the current time with `date -u`.
+  Set `wake_at` to an RFC 3339 time in the next 24 hours.
+
+- **A pull request from a fork waits for a route when you selected the train or Dispatch’s merge bot.**
+  Read the issue’s comments for a merger note about this head.
+  Record the note once per head with `dispatch comment --issue <issue> --body 'Fork pull request #<number> at <full head> waits for a merge route.'`
+  After recording or finding that note, declare a timed wait naming the pull request, head and missing route.
+  End the turn without sending to the train, enqueuing or merging.
+
+- **If you selected the train, send it accepted heads.**
+  The train stages each group on a `refs/train/check/*` ref.
+  The gate tests that exact commit, and the owner’s proxy squash-merges each member on the passing receipt.
+  Submit the accepted head to the train in place of merging or enqueuing it yourself.
+  For the current head, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
+  If the acceptance is missing, ask the architect once to record it and wait as below.
+  Once accepted, record the ordinary `handoff_complete` with the pull request number and full head in the summary.
+  Continue on success or `HANDOFF_ALREADY_RECORDED`.
+  Send the holder this line alone with `envoy_send`, once per head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
+  If the handoff or send fails, tell the architect with the failure and end the turn.
+  Call `declare_wait` once with a `waiting_on` that names the train and head, then end the turn.
   The train posts the merge commit on the issue when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
   A train base merge whose first parent is the submitted head and whose message starts `Merge main into` needs no new acceptance or submission.
-  After you send a head, push nothing to it, not even a merge of `main` for step 1's conflict case, until the train or a comment names a conflict or a failed check of it: the train merges each member as its group's run tested it, and takes out of the group a member whose head you move.
-  Follow “merge the base forward” for a conflict and “read a failure's log” for a failed check.
-  Send the new head if you had to change it.
+  After submission, leave the head in place until the train or an issue comment identifies a conflict or failed check.
+  The train tests the head in its group and removes a member whose head moves.
+  For a named conflict, merge the conflicting base (`main` or the stack's lower layer) into the head and resolve it yourself.
+  For a named failed check, follow “Diagnosis” in the merger prompt.
+  If you move the head, submit it once the architect accepts the new head.
   Rerun none of the train's jobs.
   If the change did not cause the failure, tell the architect once with the train's evidence, then declare the wait above.
-  When GitHub reports the pull request merged, follow “report each merge”.
 
-- **While the rules hold a rule of type `merge_queue`, `main` takes squash merges through GitHub's merge queue.**
+- **If you selected GitHub’s queue, use its squash-merge route.**
   The pull request's title becomes the commit's subject.
   Enqueue an approved pull request at the back of the queue, whatever its labels: never with GitHub's jump option (`jump: true` on `enqueuePullRequest`), and ask no one to jump it.
-  GitHub refuses to enqueue a head whose required check has not passed, and step 3 says what to do then.
+  Wait for a pending required check before enqueuing.
+  If GitHub refuses to enqueue because a required check failed, follow “Diagnosis”.
   The queue removes an entry that no longer merges onto the entries ahead of it.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again.
 
-- **While the rules require the check `merge-bot` (a `required_status_checks` rule that names the context `merge-bot`), Dispatch's merge bot merges every pull request whose trunk is `main`: take no queue step and merge nothing into `main`.**
-  The bot tests ready pull requests in groups and merges each pull request of a passed group itself.
-  On each wake, once step 1 has read the pull request and it is not merged, read the head's required checks and reviews and the issue's comments (`dispatch read --ref dispatch://<issue>/comments`).
-  The bot takes no head whose required check other than `merge-bot` failed or whose required review is missing, and no head that left one of its stagings for its own cause; it writes each departure on the issue in a comment that starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
-  A failed required check other than `merge-bot` goes to step 6, and a missing required review goes to the reviewer, or to the architect where only a person can give it.
-  A departure of this head with `Reason: the failed test reads a file that this pull request changes`, with a `Reason:` that starts `its staging held only it`, or with the line `This unit is held until a new head.` goes to step 6, with the run that the comment names.
-  The run that a departure names is a staging run, the bot's: rerun none of its jobs.
-  Where step 6 shows that the change is not the cause, tell the architect once, with the comment, then declare the wait below.
-  At each end of that wait, read the comments again, and tell the architect again only if a comment names a different cause or a new head.
-  A departure of this head with `Reason: it conflicts with main` goes to step 4 once `git merge-tree` of the head onto `main`'s tip shows the conflict; if it shows none and no staging still holds the pull requests before it, tell the architect once, with the comment, and again only if a comment names a different cause or a new head.
-  A departure of this head with `Reason: this stacked pull request does not include its current lower layer` gets a merge of that layer, its base, into it, as step 4 says.
-  A departure with any other `Reason:` and without the line `This unit is held until a new head.`, such as `the staging work was cancelled 3 times`, needs nothing: the bot tests the same head again.
-  After each case above that did not move the work back, the cases that told the architect or the reviewer among them, and when no departure names this head, take step 1's cases with this in place of steps 2 and 3: call the `legion` tool's `declare_wait` once, with a `waiting_on` that names Dispatch's merge bot and the head and a `wake_at` at which to read the comments again, and end the turn.
-  When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
-  The wait ends with the merge, not with a run of the `merge-bot` check: the end of each declared wait, at its `wake_at` or sooner at news, is the wake that reads the comments again, and while the pull request is not merged, declare a new one.
+- **From cutover, Dispatch’s merge bot tests groups of ready heads and merges the members of each passing group.**
+  Leave every pull request on this route with the bot. Take no queue step and make no merge.
+  Use `handoff_complete` on this route only to report a merge GitHub confirms.
+  On each wake, read the current head’s checks and reviews and the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
+  For a failed required check other than `merge-bot`, follow “Diagnosis” and “Return”.
+  Dispatch judges the pull request’s own `ci` even though `main` no longer requires it.
+  A pass or a verified stop at the 20-minute `Build and test` limit satisfies that fact.
+  When optional `ci` shows a completed result other than success, use this checklist before handling staging departures or waiting.
 
-- **No route applies.** Tell the architect what the rules and train role showed.
-  Do not enqueue or merge.
+  1. Use the GitHub Actions check named `ci` and its run link to identify the workflow.
+     Find its newest run started by a pull-request event at the current head.
+     Read that run’s latest attempt and the job that publishes `ci`.
+     If that job passed or has yet to complete, continue with the review and staging checks below.
+  2. A completed job can qualify as a timeout only on attempt 1, with conclusion `failure`, and with `Build and test` as the only step whose conclusion is neither `success` nor `skipped`.
+     Otherwise go to step 5.
+  3. Read the annotations for that job’s check run.
+     Require a `failure` annotation whose exact message is `The action 'Build and test' has timed out after 20 minutes.`
+     If the complete annotation list lacks that message, go to step 5.
+  4. Read `event.json` and the build and test streams from the run’s `bazel-bep` artifact.
+     The artifact must belong to this run and head and be created after the attempt started.
+     The event must name this pull request, its base branch and the event’s base commit.
+     The records must name the `pull-request` comparison kind and record a base equal to the merge base of the event’s base commit and this head.
+     Read that merge base from GitHub’s comparison of those commits.
+     The final stream must end without a finished event.
+     Any preceding stream must have finished successfully.
+     No build action, target or test may show a failure or abort before the limit.
+     If all these conditions hold, continue with the review and staging checks below.
+     If a successful read shows required records are missing, mismatched or show an earlier failure, go to step 5.
+  5. Confirm the selected run and attempt are still current.
+     If either changed, use the latest result.
+     Post one `dispatch comment` for this head and attempt, giving the implementer the full head, run link, completed conclusion and the reason it cannot qualify as a timeout.
+     If the note already exists, keep it.
+     End the turn without a `legion` tool call.
+
+  If a GitHub request fails, declare the timed wait below and retry the read on the next wake.
+
+  Send a missing required review to the reviewer, or to the architect where only a person can give it.
+  A staging departure comment starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
+  Follow “Diagnosis” and “Return” for a departure of this head with `Reason: the failed test reads a file that this pull request changes`, a `Reason:` that starts `its staging held only it`, or the line `This unit is held until a new head.`
+  Read the staging run named in that comment. Leave its jobs as they ran.
+  If diagnosis shows that the change did not cause the failure, tell the architect once with the comment, then declare the wait below.
+  At each end of that wait, read the comments again, and tell the architect again only if a comment names a different cause or a new head.
+  For `Reason: it conflicts with main`, resolve the conflict once `git merge-tree` of the head onto `main`’s tip shows it.
+  If it shows none and no staging still holds the pull requests before it, tell the architect once with the comment.
+  For `Reason: this stacked pull request does not include its current lower layer`, merge that lower layer as the base.
+  A departure with any other `Reason:` and without the line `This unit is held until a new head.`, such as `the staging work was cancelled 3 times`, needs nothing: the bot tests the same head again.
+  If the work stays with the merger, call `declare_wait` once with `waiting_on` naming Dispatch’s merge bot and the head.
+  Set a `wake_at` to read the issue again and end the turn.
+  On each wake, read the issue comments again while the pull request is open.
 
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
   Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.

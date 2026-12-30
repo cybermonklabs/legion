@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -70,6 +72,7 @@ func counterOtherPrincipal(t *testing.T, r *termWeightRig, id string) {
 func runRegistrationCounterRows(t *testing.T) {
 	for _, path := range []string{"first full", "unchanged", "merged topics", "admission clears", "clear refused after chunks", "clear answer lost", "unchanged compare-and-swap loses", "unchanged fence fails last"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			r := newCounterTermRig(t, true)
 			const id = "ses_counter"
 			topics := []string{"notifications.team.counter"}
@@ -398,6 +401,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 		for _, state := range []string{"absent", "marker"} {
 			for _, old := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s %s old=%t", term, state, old), func(t *testing.T) {
+					t.Parallel()
 					r := newCounterTermRig(t, false)
 					const id = "ses_counter"
 					r.request(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "counter"))
@@ -449,6 +453,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 		}
 	}
 	t.Run("administrative delete retries a server-written replacement", func(t *testing.T) {
+		t.Parallel()
 		r := newCounterTermRig(t, false)
 		const id = "ses_counter"
 		r.request(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "counter", "notifications.team.counter"))
@@ -494,6 +499,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 func runEdgeCounterRows(t *testing.T) {
 	for _, kind := range []string{"renewal", "gap_mark_set", "gap_mark_clear", "gap_mark_set loses first compare-and-swap"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			r := newCounterTermRig(t, false)
 			const id = "ses_counter"
 			if err := r.harness.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"COUNTER"}}); err != nil {
@@ -528,7 +534,7 @@ func runEdgeCounterRows(t *testing.T) {
 			r.stamp.Advance(time.Minute)
 			switch kind {
 			case "renewal":
-				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, "test-machine")
+				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, "test-machine", nil)
 			case "gap_mark_clear":
 				relays.repositoryGapSent(testwait.Context(t), id, mark)
 			default:
@@ -576,6 +582,7 @@ func runReapCounterRows(t *testing.T) {
 		{name: "answer lost after commit", lost: true}, {name: "entry delete loses", deleteLoses: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := newCounterTermRig(t, false)
 			const id = "ses_counter"
 			if row.chunked {
@@ -643,6 +650,7 @@ func runReapCounterRows(t *testing.T) {
 func runCounterZeroRow(t *testing.T) {
 	for _, path := range []string{"unchanged heartbeat", "role claim", "clean stop", "edge renewal", "session reap", "consumer repair", "full registration"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			r := newCounterTermRig(t, path == "unchanged heartbeat")
 			const id = "ses_counter"
 			if path != "full registration" {
@@ -660,7 +668,7 @@ func runCounterZeroRow(t *testing.T) {
 				r.deps.consumers.awaitDeletes(testwait.Context(t))
 			case "edge renewal":
 				hold := &edgeTopicHold{sessionID: id, logger: logging.NewWithWriter("test", io.Discard), checkCounters: r.counters}
-				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, "test-machine")
+				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, "test-machine", nil)
 			case "session reap":
 				r.stamp.Advance(time.Minute)
 				if err := r.harness.sessions.Put(id, session.SessionEntry{MachineID: "test-machine"}); err != nil {

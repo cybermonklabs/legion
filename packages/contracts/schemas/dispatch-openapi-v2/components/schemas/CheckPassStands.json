@@ -30,6 +30,7 @@
         "deploy_not_merged",
         "no_result_from_deploy",
         "no_pull_request_on_branches",
+        "same_recorded_time",
         "not_recorded",
         "comparison_budget_spent"
       ],

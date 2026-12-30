@@ -69,6 +69,10 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
+// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace,
+// PathProblem, PathInstall and ListDiffers are the answer's members of the same names
+// (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
+// built before them.
 type Caller struct {
 	Session       string
 	Person        string
@@ -89,17 +93,25 @@ type Caller struct {
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
 	// answers ErrStandingLapsed (Exhausted).
-	NotHeldUntil  time.Time
-	ApproveOnly   bool
-	Delegated     bool
-	ActingSession string
-	DeploysOnly   bool
-	Approve       bool
-	Cut           time.Time
-	LegionStatus  bool
-	IssueCreate   bool
+	NotHeldUntil    time.Time
+	ApproveOnly     bool
+	Delegated       bool
+	ActingSession   string
+	DeploysOnly     bool
+	Approve         bool
+	Cut             time.Time
+	LegionStatus    bool
+	IssueCreate     bool
+	StoredPath      string
+	StoredPathPlace *int64
+	PathProblem     string
+	PathInstall     string
+	ListDiffers     string
 }
 
+// Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
+// the stored mail path of the token's session. It holds for the verifier's whole life, since the
+// verifier keeps and shares each answer by its token alone.
 type Options struct {
 	BrokerURL    string
 	Account      Account
@@ -118,6 +130,7 @@ type Options struct {
 	ServesApproveOnly bool
 	ServesDelegation  bool
 	ServesDeploys     bool
+	AsksStoredPath    bool
 }
 
 type Verifier struct {
@@ -137,7 +150,7 @@ type Verifier struct {
 	// as its introspection is sent plus its validity (introspect, known).
 	elapsed func() time.Duration
 	// began is Options.Now's reading as New ran, which turns a deadline back into an instant on
-	// that clock (KeptUntil, LiveKeptUntil) with no second reading that a moving clock could split.
+	// that clock (LiveKeptUntil) with no second reading that a moving clock could split.
 	began time.Time
 	arm   WaitArm
 
@@ -146,6 +159,7 @@ type Verifier struct {
 	servesApproveOnly bool
 	servesDelegation  bool
 	servesDeploys     bool
+	asksStoredPath    bool
 }
 
 type proofOrigin struct {
@@ -224,6 +238,7 @@ func New(options Options) (*Verifier, error) {
 		servesApproveOnly: options.ServesApproveOnly,
 		servesDelegation:  options.ServesDelegation,
 		servesDeploys:     options.ServesDeploys,
+		asksStoredPath:    options.AsksStoredPath,
 	}, nil
 }
 
@@ -309,24 +324,45 @@ func (v *Verifier) Recheck(ctx context.Context, r *http.Request, verified Verifi
 	return caller, v.began.Add(fresh.deadline), nil
 }
 
+// RecheckCurrent asks the broker about the token of an already authenticated request. It
+// checks the bound key without spending the same proof again or reading a cached answer.
+func (v *Verifier) RecheckCurrent(ctx context.Context, r *http.Request, keyThumbprint string) (Caller, error) {
+	token, ok := Presented(r)
+	if !ok {
+		return Caller{}, ErrNotPresented
+	}
+	if keyThumbprint == "" {
+		return Caller{}, ErrKeyMismatch
+	}
+	answer, sent, err := v.introspect(ctx, token)
+	if err != nil {
+		return Caller{}, err
+	}
+	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation, v.servesDeploys)
+	if err != nil {
+		return Caller{}, err
+	}
+	if answer.Thumbprint != keyThumbprint {
+		return Caller{}, ErrKeyMismatch
+	}
+	validFor, err := ValidFor(answer)
+	if err != nil {
+		return Caller{}, err
+	}
+	kept := timedAnswer{answer: answer, deadline: sent + validFor}
+	if err := kept.check(v.elapsed()); err != nil {
+		return Caller{}, err
+	}
+	caller.KeyThumbprint = answer.Thumbprint
+	return caller, nil
+}
+
 func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	_, kept, caller, err := v.live(ctx, r, false)
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
 	return caller, expiryOf(kept.answer), nil
-}
-
-func (v *Verifier) KeptUntil(r *http.Request) time.Time {
-	token, ok := Presented(r)
-	if !ok {
-		return time.Time{}
-	}
-	kept, _, ok := v.cached(sha256.Sum256([]byte(token)))
-	if !ok {
-		return time.Time{}
-	}
-	return v.began.Add(kept.deadline)
 }
 
 func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {

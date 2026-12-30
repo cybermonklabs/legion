@@ -1,3 +1,5 @@
+import { hashedId, pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
+
 export const project = "RMH";
 export const own = "acme/many-heads-own";
 const linkA = "acme/many-heads-linked-a";
@@ -9,6 +11,18 @@ export const installations: Readonly<Record<string, number>> = {
   [linkB]: 803,
   [own]: 801,
 };
+
+const repositoryIds: Readonly<Record<string, number>> = {
+  [linkA]: 802_001,
+  [linkB]: 803_001,
+  [own]: 801_001,
+};
+
+export function repositoryId(repository: string): number {
+  const id = repositoryIds[repository];
+  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
+  return id;
+}
 
 const ciRun = "proof";
 
@@ -412,6 +426,7 @@ export function githubSeedOf(
       commit_pulls: commitPulls,
       commits: [mainHead, ...withheld, ...(repo === own ? ownOffBranchCommits : [])],
       contents: "read",
+      database_id: repositoryId(repo),
       default_branch: "main",
       installation_id: installations[repo],
       pull_requests: "read",
@@ -477,6 +492,10 @@ export function ciRunsOf(pulls: readonly Pull[]): CIRun[] {
   );
 }
 
+export function checkRunLink(run: CIRun): string {
+  return `https://github.com/${run.repo}/runs/${run.id}`;
+}
+
 export function ciDeliveriesOf(
   run: CIRun,
   expectedRuns = 1
@@ -489,7 +508,7 @@ export function ciDeliveriesOf(
   const repository = {
     default_branch: "main",
     full_name: run.repo,
-    id: (installations[run.repo] ?? 0) * 1000,
+    id: repositoryId(run.repo),
     name,
     owner: { login: owner },
   };
@@ -510,7 +529,7 @@ export function ciDeliveriesOf(
           completed_at: run.completed_at,
           conclusion: "success",
           head_sha: run.head,
-          html_url: `https://github.com/${run.repo}/runs/${run.id}`,
+          html_url: checkRunLink(run),
           id: run.id,
           name: ciRun,
           output: { summary: null, title: null },
@@ -575,6 +594,7 @@ export function envelopeOf(pull: Pull): Record<string, string> {
   const payload: Record<string, string> = {
     action: pull.state === "open" ? "opened" : "closed",
     base_ref: "main",
+    base_sha: sha(`${pull.repo}-main-head`),
     body: pull.body,
     head_ref: pull.head_ref,
     default_branch: "main",
@@ -583,6 +603,8 @@ export function envelopeOf(pull: Pull): Record<string, string> {
     kind: "pr",
     merged: pull.state === "merged" ? "true" : "false",
     number: String(pull.number),
+    pull_repository_id: String(repositoryId(pull.repo)),
+    pull_request_id: String(pullRequestIdOf(repositoryId(pull.repo), pull.number)),
     repo: pull.repo,
     state: pull.state === "open" ? "open" : "closed",
     title: pull.title,
@@ -1144,6 +1166,7 @@ function historySeedOf(history: HistoryCase, phase: "record" | "read"): Record<s
 }
 
 export function historyEnvelopeOf(pull: HistoryPull): Record<string, string> {
+  const repoId = hashedId(historyRepo);
   const payload: Record<string, string> = {
     action: pull.state === "open" ? "opened" : "closed",
     base_ref: "main",
@@ -1155,6 +1178,8 @@ export function historyEnvelopeOf(pull: HistoryPull): Record<string, string> {
     kind: "pr",
     merged: pull.state === "merged" ? "true" : "false",
     number: String(pull.number),
+    pull_repository_id: String(repoId),
+    pull_request_id: String(pullRequestIdOf(repoId, pull.number)),
     repo: historyRepo,
     state: pull.state === "open" ? "open" : "closed",
     title: pull.title,
@@ -1199,22 +1224,35 @@ export function coldHistoryOf(history: HistoryCase) {
   });
   const [stored, ...missing] = companions.map((pull) => pull.head);
   if (stored === undefined) throw new Error("the cold history case has no stored comparison");
-  const seed = historySeedOf({
-    ...history,
-    pulls: [...history.pulls, ...companions],
-    commitPulls: {
-      ...history.commitPulls,
-      ...Object.fromEntries(companions.map((pull) => [pull.head, [pull.number]])),
+  const seed = historySeedOf(
+    {
+      ...history,
+      pulls: [...history.pulls, ...companions],
+      commitPulls: {
+        ...history.commitPulls,
+        ...Object.fromEntries(companions.map((pull) => [pull.head, [pull.number]])),
+      },
     },
-  }, "read");
+    "read"
+  );
   const branch = seed.branch_commits as Record<string, readonly string[]>;
   for (const { head } of companions) branch[head] = [merge, head];
   const checks = history.checks.merged31 ?? [];
   return {
     bases: {
-      ...Object.fromEntries(checks.map((check) => [
-        check, [{ commit: selected.head, kind: "pull_request", merged: true, pull_request: selected.number }],
-      ])),
+      ...Object.fromEntries(
+        checks.map((check) => [
+          check,
+          [
+            {
+              commit: selected.head,
+              kind: "pull_request",
+              merged: true,
+              pull_request: selected.number,
+            },
+          ],
+        ])
+      ),
       [coldHistoryCheck]: [{ branch: "main", kind: "branch", merge_commit: merge }],
     },
     companions,
@@ -1222,10 +1260,10 @@ export function coldHistoryOf(history: HistoryCase) {
     missing,
     seed,
     stored,
-    verification: historyVerificationOf(history.keys.merged31, [...checks, coldHistoryCheck]).replace(
-      `#${coldHistoryCheck} serves=`,
-      `#${coldHistoryCheck} when="after_merge" serves=`
-    ),
+    verification: historyVerificationOf(history.keys.merged31, [
+      ...checks,
+      coldHistoryCheck,
+    ]).replace(`#${coldHistoryCheck} serves=`, `#${coldHistoryCheck} when="after_merge" serves=`),
   };
 }
 

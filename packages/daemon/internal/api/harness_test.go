@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -210,11 +211,6 @@ func (s *testSupervisor) GrantClaim(ctx context.Context, issue, tree, session st
 	return s.store.GrantClaim(ctx, testProject, issue, tree, session)
 }
 
-func (s *testSupervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
-	s.noteRead("ReadClaim(%s)", token)
-	return s.store.ReadClaim(ctx, token)
-}
-
 func (s *testSupervisor) Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error) {
 	s.mu.Lock()
 	refused := s.stepErr
@@ -388,11 +384,13 @@ func (h *harness) requestUnsettled(method, target string, body any, header http.
 	case string:
 		reader = bytes.NewBufferString(body)
 	default:
-		encoded, err := json.Marshal(body)
-		if err != nil {
+		var encoded bytes.Buffer
+		encoder := json.NewEncoder(&encoded)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(body); err != nil {
 			h.t.Fatalf("encode the request body: %v", err)
 		}
-		reader = bytes.NewReader(encoded)
+		reader = &encoded
 	}
 	req := httptest.NewRequest(method, target, reader)
 	for name, values := range header {
@@ -405,7 +403,10 @@ func (h *harness) requestUnsettled(method, target string, body any, header http.
 
 func (h *harness) operator(method, target string, body any) *httptest.ResponseRecorder {
 	h.t.Helper()
-	return h.request(method, target, body, http.Header{"Authorization": {"Bearer " + testOperatorToken}})
+	return h.request(method, target, body, http.Header{
+		"Authorization":      {"Bearer " + testOperatorToken},
+		pluginContractHeader: {strconv.Itoa(DaemonAPIVersion())},
+	})
 }
 
 func (h *harness) treeCleanup(tree string) (started, confirmed bool) {

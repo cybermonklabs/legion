@@ -1,4 +1,4 @@
-//go:build !race
+//go:build !race && testhooks
 
 package delivery
 
@@ -99,8 +99,50 @@ func TestXidWindowDeliveredAttributionMove(t *testing.T) {
 	if applied, err := effectClaimed(withDeliveryID(ctx, delivery), traced, effectPullRequestHead); err != nil || !applied {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the delivery's head effect claimed = %v, %v; want true", applied, err)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(11,
-		"the delivery's claim, the row's advisory lock, "+
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(12,
+		"the delivery's claim, the row's advisory lock, the read finding no hold, "+
+			"the read of the row's stored spelling, the row's locked read of the issue it held, the row's upsert, "+
+			"the write of the row's commit keys, the attribution's claim, the lock of both issues' owners, "+
+			"one batch appending both issue.pull_request_attribution_changed events and unparking the owed link read, "+
+			"the write of the delivery row's issue, and the COMMIT"))
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
+func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
+	pool, ctx := deliveryTestPool(t)
+	tracer := xidwindowtest.NewXidTracer()
+	traced := storetest.Traced(t, pool, tracer, nil)
+	left := seedHeadIssue(t, ctx, traced, 78)
+	reached := seedHeadIssue(t, ctx, traced, 79)
+	broker := events.NewBroker()
+	if err := UpsertPullRequestHead(ctx, traced, broker, attributedHeadRow(178, &left, sourceTitleBody)); err != nil {
+		t.Fatalf("store the head attributed to %s: %v", left, err)
+	}
+	moved := xidHeadWithCommitKeys(attributedHeadRow(178, &reached, sourceBranch))
+	claimed := time.Now()
+	if err := RecordCommitPullAnswered(ctx, traced, moved.Repo, moved.HeadSHA, CommitPullHeldUntil(moved.HeadSHA, claimed), claimed, false); err != nil {
+		t.Fatalf("hold the head's commit: %v", err)
+	}
+
+	const delivery = "xid-window-delivery"
+	report := tracer.Measure(t, traced, func() {
+		if err := UpsertPullRequestHead(withDeliveryID(xidwindowtest.MarkXid(ctx), delivery), traced, broker, moved); err != nil {
+			t.Errorf("move the head to %s: %v", reached, err)
+		}
+	})
+	if recorded := attributionEvents(t, ctx, traced, reached); len(recorded) != 1 || recorded[0].Payload.From == nil || *recorded[0].Payload.From != left {
+		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %s carries %+v, want the one move the measured write recorded", reached, recorded)
+	}
+	if applied, err := effectClaimed(withDeliveryID(ctx, delivery), traced, effectPullRequestHead); err != nil || !applied {
+		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the delivery's head effect claimed = %v, %v; want true", applied, err)
+	}
+	if held, err := AnsweredCommitPulls(ctx, traced, []string{moved.HeadSHA}, claimed); err != nil || len(held) != 0 {
+		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the holds of the head's commit after the write = %v, %v; want none", held, err)
+	}
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(13,
+		"the delivery's claim, the row's advisory lock, the read of the commit's holds, their delete, "+
 			"the read of the row's stored spelling, the row's locked read of the issue it held, the row's upsert, "+
 			"the write of the row's commit keys, the attribution's claim, the lock of both issues' owners, "+
 			"one batch appending both issue.pull_request_attribution_changed events and unparking the owed link read, "+

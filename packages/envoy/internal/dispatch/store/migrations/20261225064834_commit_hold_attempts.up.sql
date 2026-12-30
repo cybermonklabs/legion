@@ -1,8 +1,6 @@
 -- 20261225064834_commit_hold_attempts.up.sql
 --
--- The last of the seven migrations that store the facts the results reads rest on
--- (20261225064828 says which): the outcome of each failed attempt at a results read's missing
--- merge-hold pair. It adds:
+-- Stores the outcome of each failed attempt to read a missing merge-hold pair. It adds:
 --
 --   commit_hold_attempts one row per failed attempt (attempt, its own id): the pair it read
 --                        (repo, commit_sha, merge_sha), how it failed (kind, cause) and when it

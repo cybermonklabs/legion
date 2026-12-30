@@ -2,14 +2,17 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,12 +42,12 @@ func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 	start := fakeIntakeClock().Now()
 	deadline := start.Add(time.Hour)
 	for _, row := range []struct {
-		name       string
-		options    []IntakeOption
-		hold, step time.Duration
+		name    string
+		options []IntakeOption
+		hold    time.Duration
 	}{
-		{name: "production's bounds", hold: intakeHoldRenew, step: takeOverCallTimeout},
-		{name: "a test process's deadline", options: []IntakeOption{WithTakeDeadline(clock.DeadlineAt(deadline, true))}, hold: time.Hour, step: time.Hour},
+		{name: "production's bounds", hold: intakeHoldRenew},
+		{name: "a test process's deadline", options: []IntakeOption{WithTakeDeadline(clock.DeadlineAt(deadline, true))}, hold: time.Hour},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -66,22 +69,49 @@ func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 				t.Fatal("the try whose read of the hold drew no answer took the hold")
 			}
 			requireErrorLogged(t, logs, "dispatch delivery: read the intake's hold")
-
-			holdClock = fakeIntakeClock()
-			durable.holdClock = holdClock
-			durable.beforeTakeOver = func(ctx context.Context) error {
-				<-ctx.Done()
-				return ctx.Err()
-			}
-			goesOn := make(chan bool, 1)
-			go func() { goesOn <- durable.runBeforeTakeOver(t.Context()) }()
-			holdClock.AwaitArmedAt(t, "the bound of the step before the take-over", start.Add(row.step))
-			holdClock.Set(start.Add(row.step))
-			if testwait.Receive(t, "the step before the take-over to end at its bound", goesOn) {
-				t.Fatal("the take-over went on after its step drew no answer")
-			}
-			requireErrorLogged(t, logs, "dispatch delivery: the step before the take-over failed; the next attempt takes the durable over")
 		})
+	}
+}
+
+func TestATakeOverStepThatStallsIsRetriedAfterItsCallDeadline(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	holdClock := fakeIntakeClock()
+	start := holdClock.Now()
+	hold, err := duty.TryHold(ctx, deliveryTestLeases(t, pool), "delivery-test-take-deadline", uuid.New(),
+		duty.HoldOptions{TTL: time.Minute, Renew: 30 * time.Second, Margin: time.Second, Clock: holdClock})
+	if err != nil || hold == nil {
+		t.Fatalf("take the hold for the takeover step: %v, %v", hold, err)
+	}
+	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+	durable := &heldDurable{name: "take-deadline", tuning: tuningFor(t), hold: hold, holdClock: holdClock}
+	finish, cancel := clock.WithShownTimeout(holdClock, ctx, takeOverFinishWithin)
+	defer cancel()
+
+	first, done := make(chan error, 1), make(chan error, 1)
+	go func() {
+		attempt := 0
+		done <- durable.retryHeld(finish, "create NATS consumer", func(call context.Context) error {
+			attempt++
+			if attempt > 1 {
+				return nil
+			}
+			<-call.Done()
+			first <- call.Err()
+			return call.Err()
+		})
+	}()
+	deadline := start.Add(takeOverCallTimeout)
+	holdClock.AwaitArmedAt(t, "the first create call's deadline", deadline)
+	holdClock.Set(deadline)
+	if err := testwait.Receive(t, "the first create call to stop", first); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the first create call ended with %v, want deadline exceeded", err)
+	}
+	retry := deadline.Add(takeOverFirstRetry)
+	holdClock.AwaitArmedAt(t, "the create's retry", retry)
+	holdClock.Set(retry)
+	if err := testwait.Receive(t, "the retried create to finish", done); err != nil {
+		t.Fatalf("retry the create under the same hold: %v", err)
 	}
 }
 

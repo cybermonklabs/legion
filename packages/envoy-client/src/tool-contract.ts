@@ -1,6 +1,6 @@
 import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
-  EnvelopeSchema,
+  ENVELOPE_URGENCIES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
   type SchemaApi,
@@ -9,8 +9,8 @@ import {
   SHORT_TOPIC_NAMESPACES,
   SLACK_POST_TEXT_MAX,
   type ToolArgumentsShape,
-  zodSchemaApi,
 } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import { STORED_TOPIC_KINDS } from "./stream-topics";
 import { formatZodIssues, ToolInputError } from "./tool-input-errors";
@@ -23,14 +23,14 @@ import {
   type SessionState,
   UNRESPONSIVE_RULE,
 } from "./transport";
+import { realZodSchemaApi } from "./zod-schema-api";
 
 const SESSION_STATE_GUIDE =
   `By default, a session is \`live\` for ${SESSION_LIVE_WINDOW_MS / 60_000} minutes after \`last_seen\`, its last registration. ` +
   "It is then `unresponsive` through one hour after `last_seen`. " +
   `It is \`gone\` after more than an hour or if it has no registration. ${UNRESPONSIVE_RULE}`;
 
-const DELIVERY_CONTRACT =
-  "Ignore repeated deliveries only when they share a known `id`. Use `at` for freshness, not to order deliveries across topics.";
+const DELIVERY_CONTRACT = "Use `at` for freshness, not to order deliveries across topics.";
 
 const PUBLISH_COUNTS =
   "`recipients` counts other subscribed sessions, including stopped sessions. " +
@@ -51,7 +51,9 @@ export const PUBLISHED_DELIVERY =
   "Use `envoy_send` to message a session directly. " +
   "Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
   "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake` and `notifications.legion.<project>.reports`. " +
-  "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.` and `notifications.envoy.takeover.` prefixes. " +
+  "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
+  "`notifications.envoy.brokerwake.`, `notifications.envoy.notice.` and `notifications.envoy.list.` prefixes. " +
+  "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
   `${storedDelivery(
     "Envoy stores messages on the other topics it captures",
     STORED_TOPIC_KINDS.filter((kind) => !PUBLISH_REFUSED_KINDS.includes(kind))
@@ -68,7 +70,7 @@ const TOPIC_GUIDE =
   "Use a literal first token. Patterns that reach private topics you cannot read may stay local without a warning. " +
   "A trailing `>` does not match the base. Envoy adds `<subject>` for a literal `<subject>.>`.\n" +
   "- Team: subscribe to `notifications.team.<name>.>` before the publish. " +
-  "Use `agent.<session_id>` only for your own inbox. To receive `notifications.role.<role>` messages, claim the role with `envoy_role_set`.\n" +
+  "Use `agent.<session_id>` only for your own inbox. Messages on `notifications.role.<role>` are routed to the role holder, set with `envoy_role_set`.\n" +
   "- GitHub: replace dots with `_` in owner, repository, branch, tag and workflow file names. " +
   "For example, use `github.acme.site_io` for `acme/site.io`.\n" +
   "- Pull request: subscribe to `github.<owner>.<repo>.pr.<n>.>`. " +
@@ -100,13 +102,6 @@ const TOPIC_GUIDE =
 
 export type { SchemaApi, ToolArgumentsShape } from "@legion/contracts";
 
-const URGENCY_VALUES = EnvelopeSchema.shape.urgency.unwrap().options as unknown as readonly [
-  "low",
-  "med",
-  "high",
-  "blocking",
-];
-
 const EXPECTS_REPLY_MEANINGS: Readonly<Record<`${ExpectsReply}`, string>> = {
   false: "no reply wanted",
   optional: "reply if useful, but nothing waits",
@@ -124,7 +119,7 @@ export function messageMetadataShape<Element extends SchemaNode<Element>>(
     in_reply_to: schema.string().optional(),
     supersedes: schema.string().optional(),
     urgency: schema
-      .enum(URGENCY_VALUES)
+      .enum(ENVELOPE_URGENCIES)
       .optional()
       .describe(
         "How soon the recipient should act: low, med, high or blocking. This does not change delivery order or speed."
@@ -137,14 +132,14 @@ export function messageMetadataShape<Element extends SchemaNode<Element>>(
   };
 }
 
-export const MessageMetadataSchema = z.object(
-  messageMetadataShape(zodSchemaApi(z)) as z.ZodRawShape
+export const MessageMetadataSchema = /* @__PURE__ */ lazySchema("MessageMetadataSchema", () =>
+  z.object(messageMetadataShape(realZodSchemaApi) as z.ZodRawShape)
 );
 
 export type MessageMetadataArguments = {
   readonly in_reply_to?: string;
   readonly supersedes?: string;
-  readonly urgency?: (typeof URGENCY_VALUES)[number];
+  readonly urgency?: (typeof ENVELOPE_URGENCIES)[number];
   readonly expects_reply?: ExpectsReply;
   readonly expires_at?: number;
 };
@@ -340,17 +335,22 @@ export const envoyToolSpecs = [
   {
     name: "slack_post",
     description:
-      "Post as the Legion Slack app. This tool and its bot token serve Legion's controller and worker pods. " +
-      "In other sessions, use the Slack tool and secret your deployment's instructions name. " +
-      "The tool requests the app's bot token from the secrets broker. The session never receives the token. " +
+      "Post to Slack as the bot whose token is the secrets broker secret that `SLACK_POST_SECRET_NAME` names. The session's deployment sets that variable. " +
+      "Where it is unset, empty or not an uppercase broker secret name, the tool posts nothing and asks the broker nothing; post with the Slack tool your deployment's instructions name. " +
+      "The tool requests the token from the secrets broker. The session never receives the token. " +
+      "The tool posts only in Slack channels and never sends a person a direct message. " +
+      "`channel` must be a channel ID that starts with `C`. A direct message (`D...`), person (`U...` or `W...`) or `G...` ID is refused before anything is sent. " +
+      "So is a conversation that Slack's `conversations.info` calls a direct message or a group direct message. " +
       "Slack returns the new message's `ts`. A Slack refusal includes its error code. " +
-      "If Slack returns `not_in_channel`, get the app added to the channel before you retry. " +
+      "If Slack returns `not_in_channel`, get that bot added to the channel before you retry. " +
       "If Envoy reports a credential refusal, nothing was posted. Read the reason and the broker's state, such as waiting for approval or denied. " +
       "Envoy makes one post attempt. If Slack does not answer, it may have posted the message. Check the channel or thread instead of retrying.",
     arguments: (schema) => ({
       channel: schema
         .string({ min: 1 })
-        .describe("Slack channel ID, such as `C0123ABCD`. Use `channel_id` from a mention."),
+        .describe(
+          "Slack channel ID that starts with `C`, such as `C0123ABCD`. Use `channel_id` from a mention. Never a direct message (`D...`), person (`U...`, `W...`) or `G...` ID."
+        ),
       thread_ts: schema
         .string({ min: 1 })
         .optional()
@@ -522,6 +522,21 @@ const envoyToolSchemas = new Map<EnvoyToolOperation, z.ZodType>();
 
 const SEND_IDEMPOTENCY_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+const EXPECTS_REPLY_SPELLINGS: ReadonlyMap<unknown, ExpectsReply> = new Map<unknown, ExpectsReply>([
+  ["false", false],
+  ["none", false],
+  [true, "required"],
+  ["true", "required"],
+]);
+
+export function withSpelledExpectsReply(parameters: unknown): unknown {
+  if (typeof parameters !== "object" || parameters === null || !("expects_reply" in parameters)) {
+    return parameters;
+  }
+  const value = EXPECTS_REPLY_SPELLINGS.get(parameters.expects_reply);
+  return value === undefined ? parameters : { ...parameters, expects_reply: value };
+}
+
 export function parseEnvoyToolArguments<Operation extends EnvoyToolOperation>(
   operation: Operation,
   parameters: Record<string, unknown>
@@ -530,10 +545,10 @@ export function parseEnvoyToolArguments<Operation extends EnvoyToolOperation>(
   if (spec === undefined) throw new Error(`missing Envoy tool specification for ${operation}`);
   let schema = envoyToolSchemas.get(operation);
   if (schema === undefined) {
-    schema = z.object(spec.arguments(zodSchemaApi(z)) as z.ZodRawShape).strict();
+    schema = z.object(spec.arguments(realZodSchemaApi) as z.ZodRawShape).strict();
     envoyToolSchemas.set(operation, schema);
   }
-  const parsed = schema.safeParse(parameters, { reportInput: true });
+  const parsed = schema.safeParse(withSpelledExpectsReply(parameters), { reportInput: true });
   if (!parsed.success) {
     throw new ToolInputError(spec.name, formatZodIssues(parsed.error.issues, schema, spec.name));
   }

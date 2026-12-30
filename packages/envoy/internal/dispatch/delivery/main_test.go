@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const deliveryTestParallelism = 4
@@ -25,7 +24,5 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(deliveryTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(mergewindowtest.Run(func() int {
-		return storetest.RunProcesses(0, 0, func(int) int { return testnats.Main(m) }, !set)
-	}))
+	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return mergewindowtest.Main(m) }, !set))
 }

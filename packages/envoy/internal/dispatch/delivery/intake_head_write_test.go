@@ -1,6 +1,8 @@
 package delivery
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -9,18 +11,22 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
@@ -63,6 +69,239 @@ func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
 	}
 }
 
+func TestAMergeWhoseResultsCensusFailsIsHandedBack(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 9102
+	issue := seedHeadIssue(t, ctx, pool, number)
+	conn, err := pgxpool.NewWithConfig(ctx, pool.Config())
+	if err != nil {
+		t.Fatalf("open the intake's database pool: %v", err)
+	}
+	intakePool := store.NewPool(conn, func(conn store.Conn) store.Conn {
+		return &failLandingCensusOnce{Conn: conn}
+	})
+	t.Cleanup(intakePool.Close)
+
+	logs := captureIntakeLogs(t)
+	ackWaitPastTheRun(t)
+	tuning := tuningFor(t)
+	tuning.headWriteRedeliverAfter = time.Second
+	settler := &recordingSettler{}
+	WithResultsSettler(settler)(tuning)
+	client := intakeTestClient(t)
+	startIntake(t, newIntake(tuning, client, intakePool, deliveryTestLeases(t, pool),
+		noGitHubRequests(t), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, client)
+	answers := durableAnswers(t, client)
+	fields := openedForKey(number, issue, factSHA(0xd42))
+	fields["action"], fields["merged"], fields["merge_commit_sha"] = "closed", "true", factSHA(0xd43)
+	publishPullRequestEnvelope(t, client, "acme", "widgets", number, fields)
+
+	first := testwait.Until(t, "the delivery durable's answer to the merge", func() (string, bool) {
+		if got := answers(); len(got) != 0 {
+			return got[0], true
+		}
+		return "", false
+	})
+	if head := readHead(t, ctx, pool, deliveryRepo, number); head.State != "merged" || head.IssueKey == nil || *head.IssueKey != issue {
+		t.Fatalf("the merge's head after the first delivery = %+v, want merged and credited to %s", head, issue)
+	}
+	if !slices.ContainsFunc(logs(), func(record map[string]any) bool {
+		err, _ := record["error"].(string)
+		return strings.Contains(err, "read the issues behind a landing") &&
+			strings.Contains(err, `relation "pull_request_heads" does not exist (SQLSTATE 42P01)`)
+	}) {
+		t.Fatal("the merge did not encounter the injected relation error during the results census")
+	}
+	if !strings.HasPrefix(first, "-NAK") {
+		t.Fatalf("the merge whose results census failed received %q, want a handback (-NAK)", first)
+	}
+
+	awaitAcknowledged(t, client)
+	if got := settler.issues(); !slices.Equal(got, []string{issue}) {
+		t.Fatalf("the merge's redelivery settled %v, want exactly [%s]", got, issue)
+	}
+}
+
+func TestAParkedMergeRemembersTheResultsCensusThatFailed(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	const number = 9105
+	issue := seedHeadIssue(t, ctx, pool, number)
+	conn, err := pgxpool.NewWithConfig(ctx, pool.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	intakePool := store.NewPool(conn, func(conn store.Conn) store.Conn {
+		return &failLandingCensusOnce{Conn: conn}
+	})
+	t.Cleanup(intakePool.Close)
+
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	var labeled atomic.Bool
+	var reads atomic.Int32
+	answerUnlabeledMergedPull(t, fake, number, &labeled, &reads)
+	ackWaitPastTheRun(t)
+	logs := captureIntakeLogs(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 1
+	settler := &recordingSettler{}
+	WithResultsSettler(settler)(tuning)
+	client := intakeTestClient(t)
+	startIntake(t, newIntake(tuning, client, intakePool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, client)
+	fields := openedForKey(number, issue, factSHA(0xd46))
+	fields["action"], fields["merged"], fields["merge_commit_sha"] = "closed", "true", factSHA(0xd47)
+	fields["author"] = "octocat"
+	publishPullRequestEnvelope(t, client, "acme", "widgets", number, fields)
+	awaitAcknowledged(t, client)
+	if len(settler.issues()) != 0 {
+		t.Fatal("the merge's Results census did not fail before settlement")
+	}
+	if !slices.ContainsFunc(logs(), func(record map[string]any) bool {
+		err, _ := record["error"].(string)
+		return strings.Contains(err, "read the issues behind a landing") &&
+			strings.Contains(err, `relation "pull_request_heads" does not exist (SQLSTATE 42P01)`)
+	}) {
+		t.Fatal("the merge did not encounter the injected relation error during the results census")
+	}
+	if head := readHead(t, ctx, pool, deliveryRepo, number); head.State != "merged" || head.IssueKey == nil || *head.IssueKey != issue {
+		t.Fatalf("the parked merge's head was %+v, want merged and credited to %s", head, issue)
+	}
+	var guid, payload string
+	if err := pool.QueryRow(ctx, `select delivery_guid, payload from delivery_owed_envelopes where kind = 'pr' and action = 'closed'`).Scan(&guid, &payload); err != nil {
+		t.Fatalf("read the parked merge: %v", err)
+	}
+	var debt struct {
+		ResultsSettlement bool `json:"_dispatch_results_settlement_owed"`
+	}
+	if err := json.Unmarshal([]byte(payload), &debt); err != nil || !debt.ResultsSettlement {
+		t.Fatalf("the parked merge did not retain its Results settlement debt: %s (%v)", payload, err)
+	}
+
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).
+		ReadMergedHeadCI(newMergedHeadRecords(client, tuning.mergedHeadClock)).SettleSavedResults(settler)
+	if _, err := reconcile.replayOwedDeliveries(ctx, &settings, time.Now(), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := settler.issues(); len(got) != 0 {
+		t.Fatalf("the head-only replay settled %v before the timeline replay, want none", got)
+	}
+	if _, err := reconcile.replayOwedDeliveries(ctx, &settings, time.Now(), true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := settler.issues(); !slices.Equal(got, []string{issue}) {
+		t.Fatalf("saved merge replay settled %v, want exactly [%s]", got, issue)
+	}
+	var stillOwed bool
+	if err := pool.QueryRow(ctx, `select (payload::jsonb ? '_dispatch_results_settlement_owed')
+		from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&stillOwed); err != nil || stillOwed {
+		t.Fatalf("after settlement while the timeline is still owed: settlement marker %t, err %v", stillOwed, err)
+	}
+
+	labeled.Store(true)
+	if _, err := pool.Exec(ctx, `update delivery_owed_envelopes set next_attempt_at = now() where delivery_guid = $1`, guid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconcile.replayOwedDeliveries(ctx, &settings, time.Now(), true, nil); err != nil {
+		t.Fatal(err)
+	}
+	var timelineStored bool
+	if err := pool.QueryRow(ctx, `select exists (select from delivery_pull_requests where repo = $1 and number = $2)`,
+		deliveryRepo, number).Scan(&timelineStored); err != nil || !timelineStored || owedCount(t, ctx, pool) != 0 {
+		t.Fatalf("the recovered timeline was stored = %t, err = %v, want stored and no saved row", timelineStored, err)
+	}
+	if got := settler.issues(); !slices.Equal(got, []string{issue}) {
+		t.Fatalf("replaying the remaining timeline work repeated settlement: %v, want [%s]", got, issue)
+	}
+}
+
+type failLandingCensusOnce struct {
+	store.Conn
+	failed atomic.Bool
+}
+
+func (c *failLandingCensusOnce) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if !strings.HasPrefix(strings.TrimSpace(sql), "with recursive behind (") || !c.failed.CompareAndSwap(false, true) {
+		return c.Conn.Query(ctx, sql, args...)
+	}
+	tx, err := c.Conn.BeginRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog`); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, sql, args...); err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("the results census unexpectedly succeeded with search_path set to pg_catalog")
+}
+
+func TestAPullRequestWhoseDefaultBranchWriteFailsIsHandedBack(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number, branch = 9103, "branch-owed"
+	issue := seedHeadIssue(t, ctx, pool, number)
+	if _, err := pool.Exec(ctx, `
+		alter table repository_default_branches add constraint refuse_test_branch
+		check (default_branch <> 'branch-owed')`); err != nil {
+		t.Fatalf("block the default branch write: %v", err)
+	}
+
+	logs := captureIntakeLogs(t)
+	ackWaitPastTheRun(t)
+	tuning := tuningFor(t)
+	tuning.headWriteRedeliverAfter = time.Second
+	client := intakeTestClient(t)
+	startIntake(t, newIntake(tuning, client, pool, deliveryTestLeases(t, pool),
+		noGitHubRequests(t), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, client)
+	answers := durableAnswers(t, client)
+	fields := openedForKey(number, issue, factSHA(0xd44))
+	fields[defaultBranchField] = branch
+	publishPullRequestEnvelope(t, client, "acme", "widgets", number, fields)
+
+	first := testwait.Until(t, "the delivery durable's answer to the pull request", func() (string, bool) {
+		if got := answers(); len(got) != 0 {
+			return got[0], true
+		}
+		return "", false
+	})
+	if head := readHead(t, ctx, pool, deliveryRepo, number); head.IssueKey == nil || *head.IssueKey != issue {
+		t.Fatalf("the first delivery stored head %+v, want credit for %s", head, issue)
+	}
+	var stored bool
+	if err := pool.QueryRow(ctx, `
+		select exists (select from repository_default_branches where repo = $1 and default_branch = $2)`,
+		deliveryRepo, branch).Scan(&stored); err != nil || stored {
+		t.Fatalf("the blocked default branch was present = %t, err = %v, want false", stored, err)
+	}
+	if !slices.ContainsFunc(logs(), func(record map[string]any) bool {
+		err, _ := record["error"].(string)
+		return strings.Contains(err, "refuse_test_branch")
+	}) {
+		t.Fatal("the pull request's default branch write did not hit the injected constraint")
+	}
+	if !strings.HasPrefix(first, "-NAK") {
+		t.Fatalf("the pull request whose default branch write failed received %q, want a handback (-NAK)", first)
+	}
+	if _, err := pool.Exec(ctx, `alter table repository_default_branches drop constraint refuse_test_branch`); err != nil {
+		t.Fatalf("allow the default branch write again: %v", err)
+	}
+	awaitAcknowledged(t, client)
+	var got string
+	if err := pool.QueryRow(ctx, `select default_branch from repository_default_branches where repo = $1`,
+		deliveryRepo).Scan(&got); err != nil || got != branch {
+		t.Fatalf("the branch after redelivery = %q, err = %v, want %q", got, err, branch)
+	}
+}
+
 const headWriteHoldNumber = 9104
 
 type headWriteProcess struct {
@@ -76,11 +315,11 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
 	leasePool := deliveryTestLeases(t, second.Pool)
-	client, err := bus.Connect([]string{natsURL}, bus.WithName(intakeConnectionName))
+	client, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithName(intakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	process := &headWriteProcess{leases: &cuttableLeases{pool: leasePool}}
 
 	held := make(chan struct{})
@@ -111,11 +350,11 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 	return process
 }
 
-func durableAnswers(t *testing.T, client *bus.Client) func() []string {
+func durableAnswers(t *testing.T, client *envoybustest.Client) func() []string {
 	t.Helper()
 	var mu sync.Mutex
 	var answers []string
-	sub, err := client.SubscribeCore("$JS.ACK."+bus.Stream+"."+bus.DispatchDeliveryDurable+".>",
+	sub, err := client.SubscribeCore("$JS.ACK."+testnatsstream.NotificationsStream+"."+consumernames.DispatchDeliveryDurable+".>",
 		func(msg *natsgo.Msg) {
 			mu.Lock()
 			answers = append(answers, string(msg.Data))
@@ -193,7 +432,7 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 	holder.release()
 
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound
 	}, func() string {
 		return "the holder has not let the durable go: " + consumerState(publisher)
@@ -249,7 +488,7 @@ func TestADeliveryWhoseHoldHasLapsedAnswersNothingOfItsOwn(t *testing.T) {
 	if hold == nil {
 		t.Fatal("the hold this row lapses is held by another process, though the test's database is its own")
 	}
-	delivery := &intakeDelivery{hold: hold, holdClock: held, subject: natsgo.NewInbox()}
+	delivery := &intakeDelivery{hold: hold, holdClock: held, handling: ctx, subject: natsgo.NewInbox()}
 	if !delivery.mayAnswer() {
 		t.Fatal("a delivery under a live hold, with nothing stopped, reports that it may not answer the durable itself")
 	}

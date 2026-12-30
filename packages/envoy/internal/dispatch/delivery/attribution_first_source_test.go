@@ -81,24 +81,36 @@ func firstSourceURL(number int) string {
 	return "https://github.com/acme/gadgets/pull/" + strconv.Itoa(number)
 }
 
+// firstSourcePullJSON is GitHub's answer for pull request number of acme/gadgets, with its ids: a
+// rename (baseRepo) keeps the repository's id, as GitHub keeps it. A merged answer names its merge
+// commit, as GitHub's does, so the head row a read writes keeps the ids (upsertHeadNewIdentity).
 func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 	updated := cmp.Or(pull.updated, firstSourceUpdated)
 	answer := map[string]any{
+		"id":     testPullRequestID("acme/gadgets", number),
 		"number": number, "title": pull.title, "body": pull.body, "html_url": firstSourceURL(number),
 		"user": map[string]any{"login": "octocat"}, "state": "open", "merged": pull.merged, "updated_at": updated,
 		"head": map[string]any{
 			"ref": pull.branch, "sha": firstSourceHead(number),
 			"repo": headRepositoryJSON(pull.headRepository()),
 		},
-		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": pull.baseRepository()}},
+		"base": map[string]any{"ref": "main", "repo": map[string]any{
+			"id": testRepositoryID("acme/gadgets"), "full_name": pull.baseRepository(),
+		}},
 	}
 	if len(pull.commits) > 0 {
 		answer["commits"] = len(pull.commits)
 	}
 	if pull.merged {
 		answer["state"], answer["merged_at"] = "closed", firstSourceUpdated
+		answer["merge_commit_sha"] = firstSourceMerge(number)
 	}
 	return answer
+}
+
+// firstSourceMerge is the merge commit of pull request number of acme/gadgets.
+func firstSourceMerge(number int) string {
+	return fmt.Sprintf("%040x", 0xfeed0000+number)
 }
 
 func headRepositoryJSON(repo string) any {
@@ -201,7 +213,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 
 	fake := newFakeGitHub(t)
 	commitReads := serveFirstSourcePull(t, fake, number, &pull)
-	if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", number, time.Now()); err != nil {
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", number, time.Now()); err != nil {
 		t.Fatalf("refresh #%d: %v", number, err)
 	}
 	head := readHead(t, ctx, pool, "acme/gadgets", number)
@@ -519,7 +531,7 @@ func TestACutEnvelopeBodyIsAttributedFromTheInputsTheListenerCarries(t *testing.
 				client := fake.newTestClient()
 				credited := ""
 				if tc.earlier != "" {
-					if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
+					if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", number, time.Now()); err != nil {
 						t.Fatalf("read #%d before its edit: %v", number, err)
 					}
 					credited = issues.bystander
@@ -614,9 +626,9 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 			NewReconcile(pool, fake.newTestClient(), broker, NewAttributor()).runOnce(ctx)
 
 			head := readHead(t, ctx, pool, "acme/gadgets", number)
-			if head.IssueKey != nil || head.AttributionSource != string(sourceNone) || head.attributionRule != AttributionRuleVersion {
+			if head.IssueKey != nil || head.AttributionSource != string(sourceNone) || head.attributionRule != attributionRuleUncredited {
 				t.Fatalf("the %s row after a pass = %s from %q under rule %d, want nobody from %q under rule %d",
-					state, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, sourceNone, AttributionRuleVersion)
+					state, creditedTo(head.IssueKey), head.AttributionSource, head.attributionRule, sourceNone, attributionRuleUncredited)
 			}
 			if headSetHolds(t, ctx, pool, issues.bystander, number) {
 				t.Fatalf("%s's head set still holds #4028 after the pass", issues.bystander)
@@ -736,7 +748,7 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 				reads = listed.Load
 			}
 			attributor := NewAttributor().WithMergeWindow([]string{"acme/gadgets"})
-			if _, err := attributor.RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), nil, "acme/gadgets", tc.number, time.Now()); err != nil {
+			if err := attributor.RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), nil, "acme/gadgets", tc.number, time.Now()); err != nil {
 				t.Fatalf("refresh #%d: %v", tc.number, err)
 			}
 			got := readHead(t, ctx, pool, "acme/gadgets", tc.number)
@@ -855,7 +867,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 				t.Fatalf("#%d under rule %d is not offered before any refresh, want it offered by the rule arm", number, AttributionRuleVersion-1)
 			}
 
-			if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, "acme/gadgets", number, time.Now()); err != nil {
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, "acme/gadgets", number, time.Now()); err != nil {
 				t.Fatalf("the refresh whose commit read GitHub failed to answer with %s: %v", tc.name, err)
 			}
 			if got := reads(); got < 1 {
@@ -876,7 +888,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			}
 
 			failing.Store(false)
-			if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, "acme/gadgets", number, time.Now()); err != nil {
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, "acme/gadgets", number, time.Now()); err != nil {
 				t.Fatalf("the refresh after GitHub answers: %v", err)
 			}
 			head := readHead(t, ctx, pool, "acme/gadgets", number)
@@ -965,7 +977,7 @@ func TestEveryCallerTakesTheIssueOfTheWholeHistory(t *testing.T) {
 			credited["the intake"], read["the intake"] = creditedTo(readHead(t, ctx, pool, "acme/gadgets", h.number).IssueKey), calls.compare.Load()
 
 			fake, h, calls = serve(row.number+3, false)
-			if _, err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", h.number, time.Now()); err != nil {
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", h.number, time.Now()); err != nil {
 				t.Fatalf("refresh #%d: %v", h.number, err)
 			}
 			credited["the refresh"], read["the refresh"] = creditedTo(readHead(t, ctx, pool, "acme/gadgets", h.number).IssueKey), calls.compare.Load()

@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -30,6 +33,15 @@ type MergedPullRequest struct {
 	AttributionRule int
 	Incomplete      EarlierRead
 	Proven          bool
+	MergedThrough   bool
+	joiner          struct {
+		repo            string
+		number          int
+		head            string
+		commit          string
+		mergedAt        *time.Time
+		attributionRule int
+	}
 }
 
 // MergeTime carries the fields used to order merged pull requests.
@@ -37,10 +49,26 @@ func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }
 
-const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule, ` +
-	`attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at`
+func (pull MergedPullRequest) LandedMerge() (MergedPullRequest, bool) {
+	if !pull.MergedThrough {
+		return pull, true
+	}
+	if pull.joiner.commit == "" {
+		return MergedPullRequest{}, false
+	}
+	return MergedPullRequest{
+		Repo: pull.joiner.repo, Number: pull.joiner.number, BaseRef: pull.BaseRef, HeadSHA: pull.joiner.head,
+		MergeCommitSHA: pull.joiner.commit, MergedAt: pull.joiner.mergedAt, AttributionRule: pull.joiner.attributionRule,
+		Proven: pull.Proven, Incomplete: pull.Incomplete,
+	}, true
+}
 
-var mergedRow = mergedColumns + `, ` + headProven("pull_request_heads")
+const mergedColumns = `h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha, h.merged_at, h.attribution_rule,
+	j.number is not null, coalesce(j.repo, ''), coalesce(j.number, 0), coalesce(j.head_sha, ''), coalesce(j.delivered_merge, ''),
+	j.merged_at as joiner_merged_at, coalesce(j.attribution_rule, 0),
+	h.attribution_incomplete_by, h.attribution_incomplete_cause, h.attribution_incomplete_at`
+
+var mergedRow = mergedColumns + `, ` + headProven("h")
 
 // NewestMergeFirst orders merged rows by merge time, latest first, with missing times last.
 // A higher pull request number breaks a time tie, then the repository breaks a number tie,
@@ -66,7 +94,9 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what,
 		var by, cause *string
 		var at *time.Time
 		if err := rows.Scan(&pull.Repo, &pull.Number, &pull.BaseRef, &pull.HeadSHA, &pull.MergeCommitSHA,
-			&pull.MergedAt, &pull.AttributionRule, &by, &cause, &at, &pull.Proven); err != nil {
+			&pull.MergedAt, &pull.AttributionRule, &pull.MergedThrough, &pull.joiner.repo, &pull.joiner.number,
+			&pull.joiner.head, &pull.joiner.commit, &pull.joiner.mergedAt, &pull.joiner.attributionRule,
+			&by, &cause, &at, &pull.Proven); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
 		pull.Incomplete = earlierReadOf(by, cause, at)
@@ -87,8 +117,9 @@ func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey
 }
 
 var mergeOfIssueQuery = `
-	select ` + mergedRow + ` from pull_request_heads
-	where issue_key = $1 and state = 'merged' and read_via is null
+	select ` + mergedRow + ` from pull_request_heads h
+	` + store.PullRequestMergeTargetJoin + `
+	where h.issue_key = $1 and h.state = 'merged' and h.read_via is null
 	order by ` + NewestMergeFirst
 
 var mergeOfIssueWriterRead = storedHeadsWith + mergeOfIssueQuery
@@ -115,15 +146,15 @@ var (
 // the newest one whose final head holds the merge it follows (api/results_merge.go). repo is
 // compared without case, as HeadStoredAt compares it, since a row an envelope wrote carries
 // GitHub's spelling; the branch is compared as it is, since a git branch name is case-sensitive.
-// The read is one lookup on pull_request_heads_merged_head_ref (migration 20261125125702).
 func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answers HeadAnswers) ([]MergedPullRequest, error) {
 	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests of %s from %s", repo, branch),
 		landingWriterRead, landingAnsweredRead, repo, branch)
 }
 
 var landingQuery = `
-	select ` + mergedRow + ` from pull_request_heads
-	where lower(repo) = lower($1) and head_ref = $2 and state = 'merged'
+	select ` + mergedRow + ` from pull_request_heads h
+	` + store.PullRequestMergeTargetJoin + `
+	where lower(h.repo) = lower($1) and h.head_ref = $2 and h.state = 'merged'
 	order by ` + NewestMergeFirst
 
 var landingWriterRead = storedHeadsWith + landingQuery
@@ -144,12 +175,40 @@ func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, numb
 }
 
 var mergedPullRequestOfQuery = `
-	select ` + mergedRow + ` from pull_request_heads
-	where lower(repo) = lower($1) and number = $2 and state = 'merged'`
+	select ` + mergedRow + ` from pull_request_heads h
+	` + store.PullRequestMergeTargetJoin + `
+	where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'merged'`
 
 var mergedPullRequestWriterRead = storedHeadsWith + mergedPullRequestOfQuery
 
 var mergedPullRequestAnsweredRead = "with recursive " + answeredHeadsRelation(3, "") + "\n" + mergedPullRequestOfQuery
+
+func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, pulls []MergedPullRequest) ([]MergedPullRequest, error) {
+	if len(pulls) < 2 {
+		return pulls, nil
+	}
+	commits := make([]string, 0, len(pulls))
+	for _, pull := range pulls {
+		if pull.MergeCommitSHA != "" {
+			commits = append(commits, pull.MergeCommitSHA)
+		}
+	}
+	if len(commits) < 2 {
+		return pulls, nil
+	}
+	var contained []string
+	if err := q.QueryRow(ctx, `
+		select array(
+			select distinct merge_sha from commit_holds
+			where repo = lower($1) and holds and commit_sha <> merge_sha
+				and commit_sha = any($2) and merge_sha = any($2)
+		)`, repo, commits).Scan(&contained); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(pulls, func(pull MergedPullRequest) bool {
+		return slices.Contains(contained, pull.MergeCommitSHA)
+	}), nil
+}
 
 // HoldAnswer is what Dispatch can say about one commit's history holding one merge commit.
 // HoldUnknown is that it cannot say now: the read failed, or the App cannot read the repository.
@@ -176,6 +235,35 @@ func (a HoldAnswer) String() string {
 	default:
 		return "unknown"
 	}
+}
+
+// CommitHolds uses a stored answer when available. Close can compare a missing pair
+// live. A read-only close leaves the comparison unstored.
+func (c *Branches) CommitHolds(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
+) HoldAnswer {
+	answer, found, err := StoredCommitHolds(ctx, pool, repoFull, commit, merge)
+	if found {
+		return answer
+	}
+	if err != nil {
+		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
+	}
+	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	var holds bool
+	if err == nil {
+		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
+	}
+	if err != nil {
+		if !cannotSeeRepository(err) {
+			slog.Warn("dispatch: ask whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
+		}
+		return HoldUnknown
+	}
+	if !readOnly {
+		storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
+	}
+	return holdAnswerOf(holds)
 }
 
 // StoredCommitHolds is the stored answer whether commit's history holds merge in repo
@@ -240,12 +328,27 @@ func pairFailure(err error) bool {
 	return errors.Is(err, githubapp.ErrCompareNotFound)
 }
 
+// RecordCommitHolds records a comparison already answered by the caller.
+func RecordCommitHolds(ctx context.Context, pool *store.Pool, repo, commit, merge string, holds bool, now time.Time) error {
+	return storeCommitHolds(ctx, pool, repo, commit, merge, holds, now)
+}
+
 func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) error {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("record whether %s@%s holds %s: %w", repoFull, commit, merge, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := writeCommitHolds(ctx, tx, repoFull, commit, merge, holds, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("record whether %s@%s holds %s: %w", repoFull, commit, merge, err)
+	}
+	return nil
+}
+
+func writeCommitHolds(ctx context.Context, tx pgx.Tx, repoFull, commit, merge string, holds bool, now time.Time) error {
 	if _, err := tx.Exec(ctx, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
 		values (lower($1), $2, $3, $4, $5)
@@ -256,9 +359,6 @@ func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, m
 	if _, err := tx.Exec(ctx, `
 		delete from commit_holds_unread where repo = lower($1) and commit_sha = $2 and merge_sha = $3
 	`, repoFull, commit, merge); err != nil {
-		return fmt.Errorf("record whether %s@%s holds %s: %w", repoFull, commit, merge, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("record whether %s@%s holds %s: %w", repoFull, commit, merge, err)
 	}
 	return nil

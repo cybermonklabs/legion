@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testgrpc"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -174,17 +175,11 @@ func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
 			if row.to != nil {
 				to = row.to(t)
 			} else {
-				lis, err := net.Listen("tcp", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
 				server := grpc.NewServer(grpc.UnaryInterceptor(func(context.Context, any, *grpc.UnaryServerInfo, grpc.UnaryHandler) (any, error) {
 					return nil, status.Error(codes.Unavailable, row.answers)
 				}))
 				secretmanagerpb.RegisterSecretManagerServiceServer(server, fake)
-				go func() { _ = server.Serve(lis) }()
-				t.Cleanup(server.Stop)
-				to = unreachedTarget{lis.Addr().String(), []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, []string{"10.0.0.1", "did not reach"}}
+				to = unreachedTarget{testgrpc.Serve(t, server), []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, []string{"10.0.0.1", "did not reach"}}
 			}
 			stores := newTestStores(t)
 			gcptest.UseDialTo(&stores.gcp, to.target, to.opts...)

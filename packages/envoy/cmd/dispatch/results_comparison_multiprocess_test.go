@@ -17,9 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -144,6 +147,8 @@ func missExactlyOneCompare(sends []githubtest.Request, path string) bool {
 
 func missPair(t *testing.T, env map[string]string, mode string) (*dispatchPair, func()) {
 	t.Helper()
+	pair := newPair(t)
+	missHoldDeliveryReconcile(t, pair.databaseURL(t))
 	var binary string
 	switch {
 	case mode != "":
@@ -154,14 +159,13 @@ func missPair(t *testing.T, env map[string]string, mode string) (*dispatchPair, 
 	case os.Getenv("ENVOY_TEST_BINARIES") == "":
 		binary = cmdtest.Build(t, "envoy-dispatch")
 	default:
-		pair := startPair(t, env)
+		pair.start(t, env)
 		missAwaitRateRead(t, pair)
 		return pair, func() {
 			pair.start(t, env)
 			missAwaitRateRead(t, pair)
 		}
 	}
-	pair := newPair(t)
 	restart := func() {
 		missStartPair(t, pair, env, binary)
 		missAwaitRateRead(t, pair)
@@ -170,10 +174,33 @@ func missPair(t *testing.T, env map[string]string, mode string) (*dispatchPair, 
 	return pair, restart
 }
 
+func missHoldDeliveryReconcile(t *testing.T, databaseURL string) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatalf("connect to hold the delivery reconcile lease: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := duty.LeaseCall()
+		defer cancel()
+		if err := conn.Close(ctx); err != nil {
+			t.Errorf("close the session holding the delivery reconcile lease: %v", err)
+		}
+	})
+	var held bool
+	if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`,
+		duty.LeaseNamespace, deliveryReconcileLeaseName).Scan(&held); err != nil || !held {
+		t.Fatalf("take the delivery reconcile lease: held %t, %v", held, err)
+	}
+}
+
 func missStartPair(t *testing.T, pair *dispatchPair, env map[string]string, binary string) {
 	t.Helper()
 	database := pair.databaseURL(t)
-	options := dispatchOptions{Binary: binary, NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env}
+	options := dispatchOptions{
+		Binary: binary, NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env,
+		ListedSettingsOnly: env[missMode] == "",
+	}
 	pair.a = startDispatchProcessWith(t, database, options)
 	pair.b = startDispatchProcessWith(t, database, options)
 	pair.a.waitHealthy(t)

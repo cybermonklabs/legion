@@ -1,12 +1,22 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"io"
+	"log"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func seedFinishResolve(t *testing.T, args ...string) (seedFinishFlags, error) {
@@ -78,5 +88,110 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 	_, err = seedFinishResolve(t, "-pg-file", pgFile, "-url", dispatchURL)
 	if err == nil || !strings.Contains(err.Error(), "-token-file is required with -url") {
 		t.Errorf("-url with no bearer file: refusal %v, want one naming -token-file", err)
+	}
+}
+
+func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
+	db := storetest.Open(t)
+	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1m"}); err != nil {
+		t.Fatalf("seed-finish waited for work that a migrated database does not owe: %v", err)
+	}
+	var recorder bool
+	if err := db.Pool.QueryRow(t.Context(), "select to_regclass('public.loadtest_event_commits') is not null").Scan(&recorder); err != nil || !recorder {
+		t.Errorf("seed-finish ended without its last step, the commit-time trigger (%v)", err)
+	}
+}
+
+func TestSeedFinishRunsWithoutTheRolesStatementTimeout(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	if _, err := db.Pool.Exec(t.Context(), `
+		create function refuse_a_bounded_delete() returns trigger language plpgsql as $$
+		begin
+			if current_setting('statement_timeout') <> '0' then
+				raise exception 'the delete runs under statement_timeout %', current_setting('statement_timeout');
+			end if;
+			return null;
+		end $$;
+		create trigger refuse_a_bounded_delete before delete on public.request_keys
+			for each statement execute function refuse_a_bounded_delete()`); err != nil {
+		t.Fatalf("make the delete of the seed's idempotency keys read its bound: %v", err)
+	}
+	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1m"}); err != nil {
+		t.Errorf("seed-finish kept the role's statement_timeout on the seed's idempotency keys: %v", err)
+	}
+}
+
+func TestSeedFinishTimeoutEndsAWaitOnABlockedCount(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	blocker, err := db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = blocker.Rollback(context.Background()) })
+	if _, err := blocker.Exec(t.Context(), "lock table public.events in access exclusive mode"); err != nil {
+		t.Fatalf("hold the table that seed-finish counts: %v", err)
+	}
+	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
+	ended := make(chan error, 1)
+	go func() { ended <- runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "200ms"}) }()
+	err = testwait.Receive(t, "seed-finish to end its wait on the blocked count", ended)
+	if err == nil || !strings.Contains(err.Error(), sqlUnpublishedEvents) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("seed-finish ended with %v, want the blocked count named and its deadline", err)
+	}
+}
+
+type sessionAnswering map[string][]any
+
+type scannedRow func(dest any) error
+
+func (r scannedRow) Scan(dest ...any) error { return r(dest[0]) }
+
+func (s sessionAnswering) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
+func (s sessionAnswering) QueryRow(ctx context.Context, query string, _ ...any) pgx.Row {
+	return scannedRow(func(dest any) error {
+		if len(s[query]) == 0 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		switch d := dest.(type) {
+		case *int64:
+			*d = s[query][0].(int64)
+		case *bool:
+			*d = s[query][0].(bool)
+		}
+		s[query] = s[query][1:]
+		return nil
+	})
+}
+
+func TestSeedFinishTimeoutEndsACountThatStopsAnswering(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		session sessionAnswering
+		want    string
+	}{
+		{"a later poll", sessionAnswering{sqlUnpublishedEvents: {int64(3)}}, "at the last answer, the outbox still holds 3 unpublished events"},
+		{"the count after the delete", sessionAnswering{
+			sqlUnpublishedEvents: {int64(0)}, sqlBlockIndexTables: {false}, sqlRequestKeysTable: {true},
+		}, sqlRequestKeysCount},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				fin := seedFinisher{timeout: 100 * time.Millisecond, poll: time.Millisecond, lg: log.New(io.Discard, "", 0)}
+				err := fin.finish(t.Context(), c.session)
+				if err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("seed-finish ended with %v, want %q named", err, c.want)
+				}
+			})
+		})
 	}
 }

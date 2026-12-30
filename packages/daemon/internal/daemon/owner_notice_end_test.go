@@ -40,7 +40,7 @@ func (s laterFinish) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) time.Time {
 	t.Helper()
 	var at *time.Time
-	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
+	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from retained_runs where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
 		key, starts).Scan(&at); err != nil {
 		t.Fatalf("read the end of the owner-step of %s run %d: %v", key, starts, err)
 	}
@@ -114,7 +114,7 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	return &endCase{ownerBase: base, sup: sup, key: key, architect: architect, clock: &heldClock{at: base.at}}
 }
 
-func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
+func (c *endCase) deliver(notice record.Notice, publisher notify.Roles) {
 	c.t.Helper()
 	enqueueOutbox(c.t, c.pool, c.records, mustOutboxRow(c.t, c.key, notice, c.at.Add(-time.Minute)))
 	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
@@ -127,7 +127,7 @@ func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 
 func (c *endCase) rehold() {
 	c.t.Helper()
-	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), row: 1, architect: c.architect}
+	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), key: record.OutboxKey(1), architect: c.architect}
 	if err := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now).reholdNotice(context.Background(), reported,
 		notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
 		c.t.Fatalf("re-hold the owner-step: %v", err)
@@ -140,7 +140,7 @@ func (c *endCase) rehold() {
 func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"})
-	endsAt := func(publisher outboxNotices) func(c *endCase) time.Time {
+	endsAt := func(publisher notify.Roles) func(c *endCase) time.Time {
 		return func(c *endCase) time.Time {
 			c.deliver(ownerStepOf("default", 1, 0), publisher)
 			return c.at

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -50,13 +51,17 @@ func (in *Intake) recordPushFacts(ctx context.Context, envelope *contracts.Envel
 	}
 	var failed error
 	if name := cmp.Or(payload[defaultBranchField], body.Repository.DefaultBranch); name != "" {
-		failed = RecordDefaultBranch(ctx, in.pool, repo, name, observed, "push")
+		failed = recordObservedDefaultBranch(ctx, in.pool, in.events, repo, name, observed, "push")
 	}
 	after := payload["after"]
 	if !commitid.Valid(after) || commitid.Zero(after) {
 		return resultsFactsNotStored(failed)
 	}
-	current, accepted, err := RecordBranchTip(ctx, in.pool, repo, branch, after, observed)
+	before := payload["before"]
+	if payload[contracts.GithubPushForcedField] != "false" || body.Forced {
+		before = ""
+	}
+	current, accepted, err := recordResultsPushTip(ctx, in.pool, repo, branch, before, after, observed)
 	if err != nil {
 		return resultsFactsNotStored(errors.Join(failed, err))
 	}
@@ -103,6 +108,57 @@ func (in *Intake) recordPushFacts(ctx context.Context, envelope *contracts.Envel
 		logWriterBound(in.tuning.log, in.tuning.resultsBound, unread, "delivery_id", delivery, "repo", repo, "branch", branch)
 	}
 	return resultsFactsNotStored(failed)
+}
+
+func recordResultsPushTip(ctx context.Context, pool *store.Pool, repo, branch, before, after string, observed time.Time) (string, bool, error) {
+	if !commitid.Valid(before) || commitid.Zero(before) || before == after {
+		return RecordBranchTip(ctx, pool, repo, branch, after, observed)
+	}
+	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
+	if err != nil {
+		return "", false, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	var previous string
+	err = tx.QueryRow(ctx, `select tip from branch_tips
+		where repo = lower($1) and branch = $2 for update`, repo, branch).Scan(&previous)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", false, fmt.Errorf("read the previous tip of %s on %s: %w", branch, repo, err)
+	}
+	current, accepted, err := RecordBranchTip(ctx, tx, repo, branch, after, observed)
+	if err != nil {
+		return "", false, err
+	}
+	if accepted && previous == before {
+		// Only current supersessions need proof propagated on every push. Copying the
+		// whole history would accumulate another immutable pair on every later tip.
+		if _, err := tx.Exec(ctx, `
+			with carried as (
+				insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+				select h.repo, $3, h.merge_sha, true, $4 from commit_holds h
+				where h.repo = lower($1) and h.commit_sha = $2 and h.holds and h.merge_sha <> $3
+				  and exists (
+				    select from check_result_supersessions s
+				    join check_results later on later.id = s.later_result_id
+				    join issues i on i.key = later.check_issue_key
+				    where later.commit_sha = h.merge_sha and s.later_context->>'branch' = $5
+				      and i.closed_at is null
+				      and not exists (select from check_result_retractions r where r.result_id = later.id)
+				  )
+				order by h.merge_sha
+				on conflict (repo, commit_sha, merge_sha) do nothing
+				returning repo, commit_sha, merge_sha
+			)
+			delete from commit_holds_unread u using carried c
+			where (u.repo, u.commit_sha, u.merge_sha) = (c.repo, c.commit_sha, c.merge_sha)
+		`, repo, before, after, observed, branch); err != nil {
+			return "", false, fmt.Errorf("carry the comparisons of %s at %s from %s to %s: %w", repo, branch, before, after, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", false, fmt.Errorf("record the push of %s to %s: %w", branch, repo, err)
+	}
+	return current, accepted, nil
 }
 
 func pushBodyOf(envelope *contracts.Envelope) (githubbody.PushEvent, bool) {
@@ -224,19 +280,21 @@ func withBodyDefaultBranch(envelope *contracts.Envelope, payload map[string]stri
 	return payload
 }
 
-func (w pullRequestWriter) recordDefaultBranch(ctx context.Context, payload map[string]string, repo string, number int) {
+func (w pullRequestWriter) recordDefaultBranch(ctx context.Context, payload map[string]string, repo string, number int) error {
 	name := payload[defaultBranchField]
 	if name == "" {
-		return
+		return nil
 	}
 	observed := receivedAt(ctx)
 	if at := envelopeEventTime(payload["updated_at"], observed); at != nil {
 		observed = *at
 	}
-	if err := RecordDefaultBranch(ctx, w.pool, repo, name, observed, "pull_request"); err != nil {
+	if err := recordObservedDefaultBranch(ctx, w.pool, w.events, repo, name, observed, "pull_request"); err != nil {
 		w.log.Warn("dispatch delivery: record a repository's default branch from a pull request event",
 			"repo", repo, "number", number, "error", err)
+		return resultsFactsNotStored(err)
 	}
+	return nil
 }
 
 // IssuesBehindALanding is every issue credited with a merged pull request of repo that leads to
@@ -255,13 +313,13 @@ func IssuesBehindALanding(ctx context.Context, q store.Queryer, repo, headRef st
 			select h.head_ref, h.issue_key, h.read_via, 1
 			from pull_request_heads h
 			where lower(h.repo) = lower($1) and h.base_ref = $2::text and h.state = 'merged'
-				and $2::text is distinct from (select branch from repository_default_branches where repo = lower($1))
+				and $2::text is distinct from (select default_branch from repository_default_branches where repo = lower($1))
 			union
 			select h.head_ref, h.issue_key, h.read_via, b.depth + 1
 			from behind b
 			join pull_request_heads h on lower(h.repo) = lower($1) and h.base_ref = b.head_ref and h.state = 'merged'
 			where b.depth < $3::int
-				and b.head_ref is distinct from (select branch from repository_default_branches where repo = lower($1))
+				and b.head_ref is distinct from (select default_branch from repository_default_branches where repo = lower($1))
 		)
 		select issue_key from behind
 		where issue_key is not null and read_via is null

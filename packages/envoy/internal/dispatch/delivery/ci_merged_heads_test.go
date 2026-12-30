@@ -13,10 +13,11 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,7 +60,7 @@ func keptRuns(t *testing.T, ctx context.Context, pool *store.Pool, sha string) m
 	return kept
 }
 
-func wantKept(t *testing.T, what string, kept map[string]keptRun, record cistore.State, number int, source string) {
+func wantKept(t *testing.T, what string, kept map[string]keptRun, record cirecord.State, number int, source string) {
 	t.Helper()
 	if len(kept) != len(record.Checks) {
 		t.Fatalf("%s: %d runs are kept, want the record's %d: %v", what, len(kept), len(record.Checks), kept)
@@ -77,7 +78,7 @@ func wantKept(t *testing.T, what string, kept map[string]keptRun, record cistore
 func (r *recordWatchRig) recordRun(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).Add(time.Duration(id) * time.Second).Format(time.RFC3339)
-	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+	if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
 		AppID: keptAppID, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
 		URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
 		Status: status, Conclusion: conclusion, ObservedAt: observed}); err != nil {
@@ -85,13 +86,13 @@ func (r *recordWatchRig) recordRun(owner, repo string, number int, sha, name str
 	}
 }
 
-func (r *recordWatchRig) settlerRecord(number int, sha string) cistore.State {
+func (r *recordWatchRig) settlerRecord(number int, sha string) cirecord.State {
 	r.t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := cistore.OpenReader(r.conn, js, cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
+	reader, err := cirecord.OpenReader(r.conn, js, cirecord.WithSettlerLookup(), cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
 	if err != nil {
 		r.t.Fatalf("open the settler's CI reader: %v", err)
 	}
@@ -108,11 +109,11 @@ func (r *recordWatchRig) expireRecord(owner, repo string, number int, sha string
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	stream, err := js.Stream(testnats.Context(r.t), "KV_"+bus.CIStateBucket)
+	stream, err := js.Stream(testnats.Context(r.t), "KV_"+cievidence.BucketName)
 	if err != nil {
 		r.t.Fatalf("bind the CI bucket's stream: %v", err)
 	}
-	subject := "$KV." + bus.CIStateBucket + "." + cistore.Key(owner, repo, strconv.Itoa(number), sha)
+	subject := "$KV." + cievidence.BucketName + "." + cirecord.Key(owner, repo, strconv.Itoa(number), sha)
 	if err := stream.Purge(testnats.Context(r.t), jetstream.WithPurgeSubject(subject)); err != nil {
 		r.t.Fatalf("expire the record of %s/%s#%d: %v", owner, repo, number, err)
 	}
@@ -131,13 +132,13 @@ func toolsPullRequest(number int) string {
 	return contracts.GithubResourceSubject("acme", "tools", "pr", strconv.Itoa(number))
 }
 
-func deliverClose(t *testing.T, client *bus.Client, number int, delivery, sha string, merged bool) {
+func deliverClose(t *testing.T, client *envoybustest.Client, number int, delivery, sha string, merged bool) {
 	t.Helper()
 	publishDelivery(t, client, toolsPullRequest(number), delivery, closeEnvelope(number, sha, merged))
 	awaitAcknowledged(t, client)
 }
 
-func settleChecks(t *testing.T, client *bus.Client, number int, sha string) {
+func settleChecks(t *testing.T, client *envoybustest.Client, number int, sha string) {
 	t.Helper()
 	publishGitHubEnvelope(t, client, contracts.GithubSubject("acme", "tools", fmt.Sprintf("pr.%d.checks", number)),
 		settlementPayload(marksRepo, number, sha))
@@ -211,13 +212,13 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 			if record["msg"] == mergedHeadHandBackLine {
 				t.Fatalf("the merge of #103 with no CI bucket was handed back: %v", record)
 			}
-			if record["level"] == "WARN" && record["msg"] == mergedHeadNoBucketLine && record["bucket"] == bus.CIStateBucket &&
+			if record["level"] == "WARN" && record["msg"] == mergedHeadNoBucketLine && record["bucket"] == cievidence.BucketName &&
 				record["repo"] == marksRepo && record["number"] == float64(103) && record["sha"] == head {
 				warned = true
 			}
 		}
 		if !warned {
-			t.Fatalf("no WARN %q names the bucket %s and acme/tools#103 at %.7s; the lines are %v", mergedHeadNoBucketLine, bus.CIStateBucket, head, logs())
+			t.Fatalf("no WARN %q names the bucket %s and acme/tools#103 at %.7s; the lines are %v", mergedHeadNoBucketLine, cievidence.BucketName, head, logs())
 		}
 	})
 	t.Run("no record, and an overflowed record", func(t *testing.T) {
@@ -262,7 +263,7 @@ type failingFirstRecords struct {
 	reads       atomic.Int64
 }
 
-func (f *failingFirstRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (f *failingFirstRecords) Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	if f.reads.Add(1) == 1 {
 		f.atFirst()
 		return f.first.Head(ctx, owner, repo, number, sha)
@@ -289,12 +290,12 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 		gitHubRequests.Add(1)
 		fake.mux.ServeHTTP(w, r)
 	}})
-	closed, err := bus.Connect([]string{r.url}, bus.WithName("dispatch-closed"))
+	closed, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName("dispatch-closed"))
 	if err != nil {
 		t.Fatalf("connect the client the row closes: %v", err)
 	}
 	closed.Close()
-	client, err := bus.ConnectOwningStream([]string{r.url}, bus.WithName(intakeConnectionName))
+	client, err := envoybustest.ConnectOwningStream([]string{r.url}, envoybustest.WithName(intakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the intake: %v", err)
 	}
@@ -302,13 +303,13 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 	intake := newIntake(tuningFor(t), client, r.pool, deliveryTestLeases(t, r.pool), gitHub,
 		events.NewBroker(), loadedSettingsCache(t, r.ctx, r.pool), NewAttributor())
 	var firstDeliveryRequests int64
-	records := &failingFirstRecords{first: cistore.NewClientReader(closed, cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))), then: intake.mergedHeadRecords,
+	records := &failingFirstRecords{first: cirecord.NewClientReader(closed, cirecord.WithSettlerLookup(), cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))), then: intake.mergedHeadRecords,
 		atFirst: func() { firstDeliveryRequests = gitHubRequests.Load() }}
 	intake.mergedHeadRecords = records
 	startIntake(t, intake)
 	awaitBoundDurable(t, client)
 
-	merge := closeEnvelope(105, head, true)
+	merge := withTestIDs(closeEnvelope(105, head, true), marksRepo, 105)
 	merge["head_repo"] = marksRepo
 	merge["title"] = "A change"
 	merge["body"] = "Follows ACME-1."
@@ -352,7 +353,7 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" add constraint reject_replay_test_write check (false) not valid"); err != nil {
 				t.Fatal(err)
 			}
-			client, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithName(intakeConnectionName))
+			client, err := envoybustest.ConnectOwningStream([]string{rig.url}, envoybustest.WithName(intakeConnectionName))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -415,6 +416,157 @@ func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
 	}
 }
 
+func TestAParkedMergeReplaysTheDefaultBranchFromItsGitHubBody(t *testing.T) {
+	t.Parallel()
+	rig := newRecordWatchRig(t, testnats.URL(t))
+	rig.openBucket()
+	const number, branch = 108, "owed-body-branch"
+	head := sha("e")
+	rig.recordRun("acme", "tools", number, head, "unit", 1303, "completed", "success")
+	if _, err := rig.pool.Exec(rig.ctx, `
+		alter table repository_default_branches add constraint reject_body_branch
+			check (default_branch <> 'owed-body-branch');
+		alter table pull_request_heads add constraint reject_body_merge_head check (false) not valid
+	`); err != nil {
+		t.Fatalf("block the branch and head writes: %v", err)
+	}
+	client, err := envoybustest.ConnectOwningStream([]string{rig.url}, envoybustest.WithName(intakeConnectionName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	fake := newFakeGitHub(t)
+	answerToolsMerge(t, fake, number)
+	github := fake.newTestClient()
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 1
+	startIntake(t, newIntake(tuning, client, rig.pool, deliveryTestLeases(t, rig.pool), github,
+		events.NewBroker(), loadedSettingsCache(t, rig.ctx, rig.pool), NewAttributor()))
+	awaitBoundDurable(t, client)
+
+	guid, topic := testID(t), toolsPullRequest(number)
+	merge := closeEnvelope(number, head, true)
+	merge["head_repo"] = "acme/fork"
+	raw, err := json.Marshal(merge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{
+		"action":"closed","number":%d,
+		"repository":{"full_name":"acme/tools","default_branch":%q},
+		"pull_request":{"number":%d,"state":"closed","merged":true,
+			"head":{"sha":%q,"ref":"topic","repo":{"full_name":"acme/fork"}},
+			"base":{"ref":"main","repo":{"full_name":"acme/tools"}}}
+	}`, number, branch, number, head)
+	if err := client.Publish(contracts.Envelope{
+		EventID: guid, Source: "github", SourceEventID: guid, Topic: topic, Payload: string(raw),
+		GithubEvent: "pull_request", GithubBody: body, TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatalf("publish the merge with its branch only in the GitHub body: %v", err)
+	}
+	awaitAcknowledged(t, client)
+
+	var lastError string
+	if err := rig.pool.QueryRow(rig.ctx, `select last_error from delivery_owed_envelopes where delivery_guid = $1`, guid).
+		Scan(&lastError); err != nil {
+		t.Fatalf("intake acknowledged without parking the merge: %v", err)
+	}
+	if !strings.Contains(lastError, "reject_body_branch") || !strings.Contains(lastError, "reject_body_merge_head") {
+		t.Fatalf("the parked merge did not hit both write constraints: %s", lastError)
+	}
+	if got, found, err := StoredDefaultBranch(rig.ctx, rig.pool, marksRepo); err != nil || found {
+		t.Fatalf("before replay the repository's branch fact = %+v, found %t, error %v; want no fact", got, found, err)
+	}
+	if _, err := rig.pool.Exec(rig.ctx, `
+		alter table repository_default_branches drop constraint reject_body_branch;
+		alter table pull_request_heads drop constraint reject_body_merge_head
+	`); err != nil {
+		t.Fatalf("allow the branch and head writes: %v", err)
+	}
+
+	NewReconcile(rig.pool, github, events.NewBroker(), NewAttributor()).
+		ReadMergedHeadCI(newMergedHeadRecords(client, tuning.mergedHeadClock)).runOnce(rig.ctx)
+	if state, got := headState(t, rig.ctx, rig.pool, number); state != "merged" || got != head {
+		t.Errorf("replayed head = %s at %s, want merged at %s", state, got, head)
+	}
+	wantNoneSaved(t, rig.ctx, rig.pool, "after replay")
+	if got, found, err := StoredDefaultBranch(rig.ctx, rig.pool, marksRepo); err != nil || !found || got.Branch != branch {
+		t.Errorf("after replay the repository's default branch = %q, found %t, error %v; want %q from the GitHub body", got.Branch, found, err, branch)
+	}
+}
+
+func TestAnOwedMergeRetainsItsDefaultBranchWriteAfterATimeline404(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	const number, branch = 109, "owed-flat-branch"
+	if _, err := pool.Exec(ctx, `
+		create sequence rejected_branch_writes;
+		alter table repository_default_branches add constraint reject_flat_branch
+			check (case when default_branch = 'owed-flat-branch'
+				then nextval('rejected_branch_writes') = 0 else true end)
+	`); err != nil {
+		t.Fatalf("block and count the branch writes: %v", err)
+	}
+	var timelineReads atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle(fmt.Sprintf("GET /repos/acme/tools/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+		timelineReads.Add(1)
+		http.Error(w, "pull request missing", http.StatusNotFound)
+	})
+	merge := closeEnvelope(number, sha("f"), true)
+	merge["head_repo"] = "acme/fork"
+	merge["default_branch"] = branch
+	raw, err := json.Marshal(merge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guid := testID(t)
+	oweEnvelope(t, ctx, pool, guid, toolsPullRequest(number), string(raw), "")
+	replay := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	var due time.Time
+	if err := pool.QueryRow(ctx, `select next_attempt_at from delivery_owed_envelopes where delivery_guid = $1`, guid).
+		Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := replay.replayOwedDeliveries(ctx, &settings, due, true, nil); err != nil {
+		t.Fatalf("replay while the branch write is blocked: %v", err)
+	}
+	var rejected int64
+	if err := pool.QueryRow(ctx, `select case when is_called then last_value else 0 end from rejected_branch_writes`).
+		Scan(&rejected); err != nil {
+		t.Fatal(err)
+	}
+	if reads := timelineReads.Load(); rejected != 1 || reads != 1 {
+		t.Fatalf("first replay hit the branch constraint %d times and the timeline 404 %d times, want one of each", rejected, reads)
+	}
+	if got, found, err := StoredDefaultBranch(ctx, pool, marksRepo); err != nil || found {
+		t.Fatalf("before recovery the repository's branch fact = %+v, found %t, error %v; want no fact", got, found, err)
+	}
+	var attempts int64
+	if err := pool.QueryRow(ctx, `select attempts, next_attempt_at from delivery_owed_envelopes where delivery_guid = $1`, guid).
+		Scan(&attempts, &due); err != nil {
+		t.Fatalf("replay did not retain the owed merge after the timeline 404 and the rejected branch write: %v", err)
+	}
+	if attempts != 1 {
+		t.Errorf("the retained merge has %d failed attempts, want one", attempts)
+	}
+
+	if _, err := pool.Exec(ctx, `alter table repository_default_branches drop constraint reject_flat_branch`); err != nil {
+		t.Fatalf("allow the branch write: %v", err)
+	}
+	if _, err := replay.replayOwedDeliveries(ctx, &settings, due, true, nil); err != nil {
+		t.Fatalf("replay after allowing the branch write: %v", err)
+	}
+	if reads := timelineReads.Load(); reads != 2 {
+		t.Errorf("timeline 404 responses after the second replay = %d, want two", reads)
+	}
+	if got, found, err := StoredDefaultBranch(ctx, pool, marksRepo); err != nil || !found || got.Branch != branch {
+		t.Errorf("after recovery the repository's default branch = %q, found %t, error %v; want %q", got.Branch, found, err, branch)
+	}
+	wantNoneSaved(t, ctx, pool, "after recovery with the timeline still returning 404")
+}
+
 // A saved merge whose head write, or whose final head's CI keep, fails on every replay still gets
 // its timeline row from one pass whose permission check passes, and keeps its saved row for the
 // write that failed. A pass whose permission check fails writes no timeline row and backs the
@@ -435,7 +587,7 @@ func TestASavedMergeGetsItsTimelineRowWhileItsHeadOrCIWriteFails(t *testing.T) {
 			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" add constraint reject_replay_test_write check (false) not valid"); err != nil {
 				t.Fatal(err)
 			}
-			client, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithName(intakeConnectionName))
+			client, err := envoybustest.ConnectOwningStream([]string{rig.url}, envoybustest.WithName(intakeConnectionName))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -543,7 +695,7 @@ func TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	head, other := sha("a"), sha("b")
-	record := cistore.State{Checks: map[string]cistore.Check{
+	record := cirecord.State{Checks: map[string]cirecord.Check{
 		"unit": {Name: "unit", CheckRunID: 9001, URL: "https://github.com/Acme/Widgets/runs/9001", Status: "completed",
 			Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z", AppID: keptAppID},
 		"lint": {Name: "lint", CheckRunID: 9002, URL: "https://github.com/Acme/Widgets/runs/9002", Status: "in_progress",
@@ -572,7 +724,7 @@ func TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling(t *testing.T) {
 
 	rerun := record.Checks["lint"]
 	rerun.Status, rerun.Conclusion, rerun.ObservedAt = "completed", "failure", "2026-12-01T09:05:00Z"
-	again := cistore.State{Checks: map[string]cistore.Check{"lint": rerun}}
+	again := cirecord.State{Checks: map[string]cirecord.Check{"lint": rerun}}
 	if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", 7, head, again, mergedHeadSourceSettlement); err != nil {
 		t.Fatalf("keep the ended lint run of #7 under the lowercase spelling: %v", err)
 	}
@@ -585,7 +737,7 @@ func TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling(t *testing.T) {
 	if err != nil || !held {
 		t.Fatalf("read the kept runs of acme/widgets at %.7s: held %t, %v", head, held, err)
 	}
-	want := map[string]cistore.Check{"unit": record.Checks["unit"], "lint": rerun}
+	want := map[string]cirecord.Check{"unit": record.Checks["unit"], "lint": rerun}
 	if len(read.Checks) != len(want) || read.Checks["unit"] != want["unit"] || read.Checks["lint"] != want["lint"] {
 		t.Fatalf("the kept runs of acme/widgets at %.7s read %v, want %v", head, read.Checks, want)
 	}
@@ -599,16 +751,16 @@ func TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling(t *testing.T) {
 func TestAKeptRunTakesTheAppIDItsRecordNamesInEitherOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	unnamed := cistore.Check{Name: "unit", CheckRunID: 9001, URL: "https://github.com/acme/widgets/runs/9001",
+	unnamed := cirecord.Check{Name: "unit", CheckRunID: 9001, URL: "https://github.com/acme/widgets/runs/9001",
 		Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}
 	named := unnamed
 	named.AppID = keptAppID
-	for index, order := range [][]cistore.Check{{unnamed, named}, {named, unnamed}} {
+	for index, order := range [][]cirecord.Check{{unnamed, named}, {named, unnamed}} {
 		number, head := 7+index, sha(strconv.Itoa(index+1))
 		storeMarksHead(t, ctx, pool, "acme/widgets", number, head, "merged", "")
 		for _, check := range order {
 			if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", number, head,
-				cistore.State{Checks: map[string]cistore.Check{"unit": check}}, "backfill"); err != nil {
+				cirecord.State{Checks: map[string]cirecord.Check{"unit": check}}, "backfill"); err != nil {
 				t.Fatalf("keep the runs of #%d: %v", number, err)
 			}
 		}

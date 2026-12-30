@@ -22,7 +22,7 @@ import (
 )
 
 var testPilot = exchange.ActorPilot{Account: "actor-pilot@example-project.iam.gserviceaccount.com", Subject: "123456", ActorUID: "actor-uid",
-	Registrar: daemonAccount, Owner: "theorem-session", Session: "pilot-session", Person: "ada@example.com", Project: "ACME"}
+	Registrar: daemonAccount, Owner: "example-session", Session: "pilot-session", Person: "ada@example.com", Project: "ACME"}
 
 type pilotRig struct {
 	*testServer

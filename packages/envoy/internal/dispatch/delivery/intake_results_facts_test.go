@@ -640,6 +640,48 @@ func (s *recordingSettler) issues() []string {
 	return issues
 }
 
+func TestAMergeWaitsForItsDefaultBranchBeforeSettlingResults(t *testing.T) {
+	t.Parallel()
+	settler := &recordingSettler{}
+	r := newFactsRig(t, settler, nil)
+	earlier := seedHeadIssue(t, r.ctx, r.pool, 151)
+	merge := seedHeadIssue(t, r.ctx, r.pool, 152)
+	r.storeMergedHead(earlier, 151, "legion/"+earlier, "main", factSHA(0xd51))
+	if err := RecordDefaultBranch(r.ctx, r.pool, factsRepo, "main", time.Time{}, "repository_read"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `
+		alter table repository_default_branches add constraint reject_trunk
+			check (default_branch <> 'trunk')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	fields := openedForKey(152, merge, factSHA(0xd52))
+	fields["action"], fields["merged"], fields["merge_commit_sha"] = "closed", "true", factSHA(0xd53)
+	fields["head_ref"], fields["base_ref"], fields["default_branch"] = "main", "trunk", "trunk"
+	payload, err := json.Marshal(withTestIDs(fields, factsRepo, 152))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope := contracts.Envelope{Source: "github", SourceEventID: testID(t), Payload: string(payload), IssuedAt: time.Now().UnixMilli()}
+	if _, err := r.intake.route(r.ctx, nil, &envelope); !errors.Is(err, errResultsFactsNotStored) || !strings.Contains(err.Error(), "reject_trunk") {
+		t.Fatalf("failed default branch write returned %v, want the Results storage error from reject_trunk", err)
+	}
+	if head := readHead(t, r.ctx, r.pool, factsRepo, 152); head.IssueKey == nil || *head.IssueKey != merge || head.State != "merged" {
+		t.Fatalf("the merge head was %+v, want its credited merged head independently of branch storage", head)
+	}
+	if got := settler.issues(); len(got) != 0 {
+		t.Fatalf("with the old default branch still stored, the merge settled %v, want none until the branch is stored", got)
+	}
+	if _, err := r.pool.Exec(r.ctx, `alter table repository_default_branches drop constraint reject_trunk`); err != nil {
+		t.Fatal(err)
+	}
+	r.route(envelope)
+	if got := settler.issues(); !slices.Equal(got, []string{merge, earlier}) {
+		t.Fatalf("after storing the new default branch, the merge settled %v, want [%s %s]", got, merge, earlier)
+	}
+}
+
 func TestAMergeEventSettlesItsIssueAndTheIssuesBehindIt(t *testing.T) {
 	t.Parallel()
 	t.Run("a landing of an integration branch", func(t *testing.T) {

@@ -2,6 +2,8 @@ kind: Changed
 body: |-
   Dispatch's results GETs answer from stored facts. With the continuous integration record serving, the only GitHub read they can start is a missing comparison of two fixed commits. Dispatch shares the read across processes and stores its answer. With an App key, that share allows 60 REST sends an hour across the App, including token requests, pages and retries. Results distinguish facts no writer recorded from earlier reads that failed.
   Concurrent result writes on one server share a lookup for a missing repository default branch. A failed lookup leaves an unread fact that later results reads can cite.
+  A stored pull request attribution that depends on commit history carries proof of a whole-history read. Results keep an unproven attribution visible and explain which fact is missing.
+  If a pull request's commit list reaches GitHub's limit, the history writer can prove completeness with a base-to-head comparison. A transient history read failure remains eligible for repair. Legacy CI still lists check runs for the stored head while the event-backed reader requires proven attribution.
 time: 2026-12-26T11:39:14Z
 custom:
     Issue: results-stored-facts
