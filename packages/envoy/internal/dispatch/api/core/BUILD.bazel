@@ -68,6 +68,7 @@ go_library(
         "bridge_shared_testhooks.go",
         "broadcasts.go",
         "broker_token.go",
+        "caller_header.go",
         "capability_check.go",
         "capability_command_call.go",
         "capability_judge.go",

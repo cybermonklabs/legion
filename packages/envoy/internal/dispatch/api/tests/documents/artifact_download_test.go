@@ -13,6 +13,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -20,7 +21,7 @@ import (
 )
 
 const (
-	versionAddressCache  = "private, max-age=31536000, immutable"
+	versionAddressCache  = "private, no-cache"
 	downloadAddressCache = "private, no-cache"
 )
 
@@ -97,7 +98,7 @@ func documentVersionJSON(t *testing.T, handler http.Handler, address string) str
 		t.Fatalf("GET %s: status=%d body=%s, want 200", address, response.Code, response.Body.String())
 	}
 	requireHeaders(t, "GET "+address, response.Header(), map[string]string{
-		"Cache-Control":       "",
+		"Cache-Control":       api.TaggedAnswerCacheControlForTest,
 		"Content-Disposition": "",
 		"Content-Type":        "application/json",
 	})
