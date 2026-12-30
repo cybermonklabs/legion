@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { DispatchSignInScope } from "@legion/contracts";
 import { withDeviceLoginLock } from "../device-login";
 import { readDeviceLogin, saveDeviceLogin } from "../device-login-file";
 
@@ -10,7 +11,7 @@ type LoginFields = {
   readonly refresh_token: string;
   readonly expires_at: string;
   readonly broker: string;
-  readonly dispatch_scopes?: readonly string[];
+  readonly dispatch_scopes?: readonly DispatchSignInScope[];
   readonly access_token?: string;
   readonly access_expires_at?: string;
   readonly access_life_seconds?: number;
