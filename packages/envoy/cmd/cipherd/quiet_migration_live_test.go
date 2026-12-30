@@ -84,7 +84,7 @@ type rollout struct {
 
 func newRollout(t *testing.T, change laterChange, ownDatabase bool, copies int) *rollout {
 	t.Helper()
-	r := &rollout{change: change, reads: &databaseReads{}, settings: []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", operatorAndDaemon}}
+	r := &rollout{change: change, reads: &databaseReads{}, settings: []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", "BROKER_NATS_PATH_POOL_SIZE=2", operatorAndDaemon}}
 	r.tables = storetest.URL(t)
 	databaseURL, setting := r.tables, "BROKER_DATABASE_URL"
 	if ownDatabase {
@@ -386,6 +386,10 @@ func TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase(t *testing.T)
 	t.Parallel()
 	t.Run("1-silent-before-the-change-is-sent", silentAt(loginChange, true, false))
 	t.Run("1-silent-after-the-change-is-sent", silentAt(loginChange, true, true))
+}
+
+func TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase(t *testing.T) {
+	t.Parallel()
 	t.Run("2-silent-before-it-says-whether-a-change-is-due", func(t *testing.T) {
 		t.Parallel()
 		r := newRollout(t, loginChange, true, 2)
@@ -402,8 +406,16 @@ func TestAChangeOfTheTablesKeepsNoSessionOutOnTheAuthServicesDatabase(t *testing
 	t.Parallel()
 	t.Run("3-the-auth-services-own-database-silent-before", silentAt(loginChange, false, false))
 	t.Run("3-the-auth-services-own-database-silent-after", silentAt(loginChange, false, true))
+}
+
+func TestAChangeOfTheTokensKeepsNoSessionOutOnTheAuthServicesDatabase(t *testing.T) {
+	t.Parallel()
 	t.Run("3-the-tokens-silent-before", silentAt(tokenChange, false, false))
 	t.Run("3-the-tokens-silent-after", silentAt(tokenChange, false, true))
+}
+
+func TestAChangeOfTheListsKeepsNoSessionOutOnTheAuthServicesDatabase(t *testing.T) {
+	t.Parallel()
 	t.Run("3-the-lists-silent-before", silentAt(listChange, false, false))
 	t.Run("3-the-lists-silent-after", silentAt(listChange, false, true))
 }

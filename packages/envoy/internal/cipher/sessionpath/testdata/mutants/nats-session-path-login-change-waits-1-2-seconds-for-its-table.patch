@@ -2,8 +2,8 @@
 # package: ./internal/pgmigrate/
 # must fail: TestAMigrationInOneQueryKeepsNoReadWaiting/a_table_that_its_text_names
 # package: ./cmd/cipherd/
-# must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase/4-another-transaction-has-read-the-table
-# must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase/4-another-transaction-has-written-to-the-lists
+# must fail: TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase/4-another-transaction-has-read-the-table
+# must fail: TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase/4-another-transaction-has-written-to-the-lists
 --- a/packages/envoy/internal/pgmigrate/onequery.go
 +++ b/packages/envoy/internal/pgmigrate/onequery.go
 @@ -91,7 +91,7 @@
