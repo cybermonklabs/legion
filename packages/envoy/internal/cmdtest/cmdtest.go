@@ -491,14 +491,46 @@ func (p *Process) Terminate(t testing.TB) time.Time {
 
 func (p *Process) WaitExit(t testing.TB, after string) {
 	t.Helper()
-	testwait.UntilChanged(t, fmt.Sprintf("%s to exit after %s", p.name, after), func() (*LockedBuffer, bool, <-chan struct{}) {
+	exited := false
+	defer func() {
+		if !exited {
+			t.Logf("%s, which did not exit after %s, answers SIGQUIT with:\n%s", p.name, after, p.stacks())
+		}
+	}()
+	testwait.UntilChanged(t, fmt.Sprintf("%s to exit after %s", p.name, after), func() (outputEnd, bool, <-chan struct{}) {
 		select {
 		case <-p.Exited:
-			return p.Output, true, nil
+			return outputEnd{p.Output}, true, nil
 		default:
-			return p.Output, false, p.Exited
+			return outputEnd{p.Output}, false, p.Exited
 		}
 	})
+	exited = true
+}
+
+const (
+	outputEndLimit = 3 << 10
+	stacksLimit    = 128 << 10
+)
+
+type outputEnd struct{ output *LockedBuffer }
+
+func (e outputEnd) String() string {
+	text := e.output.String()
+	if before := len(text) - outputEndLimit; before > 0 {
+		return fmt.Sprintf("<%d bytes come before this>", before) + text[before:]
+	}
+	return text
+}
+
+func (p *Process) stacks() string {
+	written := p.Output.Len()
+	if err := p.Cmd.Process.Signal(syscall.SIGQUIT); err != nil {
+		return err.Error()
+	}
+	exitedWithin(p.Exited, secondKillWait)
+	stacks := p.Output.String()[written:]
+	return stacks[:min(len(stacks), stacksLimit)]
 }
 
 func (p *Process) WaitForOutput(t testing.TB, lines ...string) {
