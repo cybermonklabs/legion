@@ -898,15 +898,17 @@ function readUnpublishedTies(db: Database, read: ExperimentRead, member: string)
   if (scope.kind !== "label") return [];
   const rows = db
     .query<UnpublishedRow, Bindings>(
-      `WITH ties AS (
+      // SQLite answers a missed row-value NOT IN by scanning its whole list, once per row, so the
+      // held sessions are an anti-join: one list, and one index lookup per tie.
+      `WITH held AS MATERIALIZED (
+         SELECT host, session_id FROM temp.experiment_read_sessions
+         WHERE from_at < $to AND to_at > $from
+         UNION SELECT host, session_id FROM temp.experiment_read_shared
+         WHERE from_at < $to AND to_at > $from
+       ), ties AS (
          SELECT host, session_id, role, started_at, ended_at FROM experiment_memberships m
          WHERE experiment_id = $member AND evidence = '["issue_label"]' AND ${labelTieInWindowSql("m")}
-           AND (host, session_id) NOT IN (
-             SELECT host, session_id FROM temp.experiment_read_sessions
-             WHERE from_at < $to AND to_at > $from
-             UNION SELECT host, session_id FROM temp.experiment_read_shared
-             WHERE from_at < $to AND to_at > $from
-           )
+           AND NOT EXISTS (SELECT 1 FROM held h WHERE h.host = m.host AND h.session_id = m.session_id)
        ), legion AS (${labelTieLegionSql("ties", "$member")})
        SELECT t.host, t.session_id AS sessionId, coalesce(l.role, t.role, 'unknown') AS role,
          l.issue_key AS issueKey, t.started_at AS startedAt, s.from_at AS spanFrom,

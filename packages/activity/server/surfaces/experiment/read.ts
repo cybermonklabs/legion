@@ -527,16 +527,22 @@ function readOtherSessions(
       toolsReason: reason,
     };
   }
+  // An anti-join on `selected`, made once per statement, and not a row-value NOT IN: SQLite
+  // answers each row a NOT IN misses by scanning its whole list.
+  const notSelected =
+    "NOT EXISTS (SELECT 1 FROM selected k WHERE k.host = m.host AND k.session_id = m.session_id)";
   const ties = belongingPeriods(
     db,
     read.receipt.generation,
-    `SELECT * FROM memberships WHERE host IN (SELECT value FROM json_each($hosts))
-       AND (host, session_id) NOT IN (${selected})`,
+    `SELECT * FROM memberships m WHERE m.host IN (SELECT value FROM json_each($hosts))
+       AND ${notSelected}`,
     "issue"
   );
   // Each session's window is cut at every bound of its ties, so each piece has one set of ties.
+  // `ties` is made once: each piece reads it twice.
   db.query(
-    `CREATE TEMP TABLE experiment_read_others AS WITH ties AS (
+    `CREATE TEMP TABLE experiment_read_others AS WITH selected AS MATERIALIZED (${selected}),
+     ties AS MATERIALIZED (
        SELECT host, session_id, max(from_at, $from) AS from_at, min(to_at, $to) AS to_at,
          issue_key IN (SELECT issue_key FROM issues WHERE project = $project) AS proved
        FROM (${ties}) WHERE from_at < $to AND to_at > $from
@@ -565,17 +571,13 @@ function readOtherSessions(
   // when `periods` is empty"), such as a tie whose session has no observed span.
   const counted = db
     .query<{ sessions: number; shared: number }, Bindings>(
-      `SELECT (
+      `WITH selected AS MATERIALIZED (${selected}) SELECT (
            SELECT count(*) FROM (
              SELECT host, session_id FROM temp.experiment_read_others
              UNION SELECT m.host, m.session_id FROM memberships m
-             WHERE m.host IN (SELECT value FROM json_each($hosts))
-               AND (m.host, m.session_id) NOT IN (${selected})
+             WHERE m.host IN (SELECT value FROM json_each($hosts)) AND ${notSelected}
                AND m.issue_key IN (SELECT issue_key FROM issues WHERE project = $project)
                AND m.started_at < $to AND coalesce(m.ended_at, $to) > $from
-               AND (m.host, m.session_id) NOT IN (
-                 SELECT host, session_id FROM temp.experiment_read_others
-               )
            )
          ) AS sessions,
          coalesce((SELECT max(shared) FROM temp.experiment_read_others), 0) AS shared`
