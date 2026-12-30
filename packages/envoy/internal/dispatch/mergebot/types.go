@@ -161,8 +161,10 @@ const (
 	// (mergewindow.PullRequest.CrossRepository): the bot stages only code from branches of the
 	// repository, so no group of any mode or tester takes it. It stays the reason of a layer of a
 	// stack in land mode too, in place of LeftOutStackNotProven, so its departure is recorded.
-	LeftOutFromFork                  LeftOutReason = "from_fork"
-	LeftOutDispatchClaimUnknownIssue LeftOutReason = "dispatch_claim_unknown_issue"
+	LeftOutFromFork = LeftOutReason(mergewindow.BotRefusesFork)
+	// LeftOutDispatchClaimUnknownIssue is a pull request whose body declares an issue key that
+	// names no issue of the repository (mergewindow.BotRefusesUnknownIssue).
+	LeftOutDispatchClaimUnknownIssue = LeftOutReason(mergewindow.BotRefusesUnknownIssue)
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"

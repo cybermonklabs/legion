@@ -133,14 +133,15 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	}
 	approvalRules := required
 	headChecks := mergewindow.RequiredHeadChecks(required)
-	if pr.CrossRepository {
-		return Readiness{Reason: LeftOutFromFork}
+	refusal := mergewindow.BotRefuses(pr)
+	if refusal == mergewindow.BotRefusesFork {
+		return Readiness{Reason: LeftOutReason(refusal)}
 	}
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
-	if pr.ClaimIssueMissing {
-		return Readiness{Reason: LeftOutDispatchClaimUnknownIssue}
+	if refusal != "" {
+		return Readiness{Reason: LeftOutReason(refusal)}
 	}
 	if admission != nil {
 		switch admission.Kind {
