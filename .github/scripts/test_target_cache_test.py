@@ -345,7 +345,7 @@ esac
         )
         for case, xml, command_status, cached, has_result, execution, accepted, count, failure in (
             ("real report", native, 0, False, True, "passed", True, 1, None),
-            ("required skipped case", skipped, 0, False, True, "passed", False, None, "reports skipped"),
+            ("case the test declared as skipped", skipped, 0, False, True, "passed", True, 1, None),
             ("missing report", None, 0, False, True, "passed", False, None, "missing or nonlocal test.xml"),
             ("failed command", native, 3, False, True, "failed", False, None, "did not exit successfully"),
             ("cached result", native, 0, True, True, "unverified", False, None, "reused, not executed"),
@@ -379,6 +379,71 @@ esac
                     self.assertEqual((self.output / row["report"]).read_text(), skipped)
                 else:
                     self.assertEqual(proof["xml_skips"], [])
+
+    def test_collect_certifies_a_declared_skip_and_refuses_a_skip_of_what_was_asked_for(self):
+        fixtures = self.root
+        declared = (
+            '<testsuite tests="2" skipped="1"><testcase name="TestRan"/>'
+            '<testcase classname="suite" name="TestNeedsFixture"><skipped message="missing fixture"/>'
+            '</testcase></testsuite>'
+        )
+        every_case = (
+            '<testsuite tests="1" skipped="1">'
+            '<testcase classname="suite" name="TestNeedsFixture"><skipped message="missing fixture"/>'
+            '</testcase></testsuite>'
+        )
+        wrapper_case = (
+            '<testsuites><testsuite name="wrapper" tests="1" skipped="1">'
+            '<testcase name="wrapper"><skipped message="missing fixture"/></testcase>'
+            '<system-out>Generated test.log (if the file is not UTF-8, then this may be unreadable):'
+            '</system-out></testsuite></testsuites>'
+        )
+        declared_failure = (
+            '<testsuite tests="2" skipped="1" failures="1"><testcase name="TestRan"/>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
+        reported_failure = (
+            '<testsuite tests="2" skipped="1"><testcase name="TestRan"><failure/></testcase>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
+        uncounted = (
+            '<testsuite tests="2" skipped="0"><testcase name="TestRan"/>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
+        outside_a_case = '<testsuite tests="1" skipped="1"><testcase name="TestRan"/><skipped/></testsuite>'
+        for case, xml, ran, failure in (
+            ("a case the test declares as skipped", declared, 1, None),
+            ("every case skipped", every_case, None, "test.xml reports only skipped cases"),
+            ("the generated wrapper case skipped", wrapper_case, None, "test.xml reports only skipped cases"),
+            ("a declared failure beside a skip", declared_failure, None, "test.xml reports failures cases"),
+            ("a reported failure beside a skip", reported_failure, None, "test.xml contains a failure case"),
+            ("a skip no suite counts", uncounted, None, "skip count does not match"),
+            ("a skip outside a case", outside_a_case, None, "declares a skip outside a test case"),
+        ):
+            with self.subTest(case):
+                self.root = fixtures / case
+                self.output = self.root / "evidence"
+                self.prepare()
+                self.write_test_result(xml=xml)
+                result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                           succeeds=failure is None, in_process=True)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["execution_status"], "passed")
+                if failure is not None:
+                    self.assertEqual(proof["certification_status"], "refused")
+                    self.assertEqual(proof["cases"], {})
+                    self.assertEqual(proof["skipped_cases"], {})
+                    self.assertEqual(len(proof["errors"]), 1, proof["errors"])
+                    self.assertIn(failure, proof["errors"][0])
+                    continue
+                self.assertEqual(proof["certification_status"], "accepted")
+                self.assertEqual(proof["cases"], {LABEL: ran})
+                self.assertEqual(proof["skipped_cases"], {LABEL: 1})
+                self.assertEqual([item["skipped"] for item in proof["report_evidence"][LABEL]], [1])
+                self.assertIn(f"cases={ran} skipped=1", result.stdout)
+                self.assertIn(f"Cases the tests themselves declared as skipped: {LABEL}=1", result.stdout)
+                row, = proof["xml_skips"]
+                self.assertEqual(row["cases"], [{"name": "TestNeedsFixture", "classname": "suite"}])
 
     def test_collect_marks_failed_command_skips_without_an_event_digest_unverified(self):
         self.prepare()
@@ -854,7 +919,7 @@ esac
         fixtures = self.root
         skips = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
         package = "example.com/proof"
-        for xml, problem in ((skips, "skipped"), (None, "missing or nonlocal test.xml")):
+        for xml, problem in ((skips, "only skipped cases"), (None, "missing or nonlocal test.xml")):
             with self.subTest(problem):
                 self.root = fixtures / problem
                 self.output = self.root / "evidence"
@@ -875,6 +940,72 @@ esac
                 self.assertEqual(proof["cases"], {})
                 self.assertEqual(len(proof["errors"]), 1, proof["errors"])
                 self.assertIn(problem, proof["errors"][0])
+
+    def test_go_cases_bind_a_declared_skip_and_refuse_a_skip_the_events_deny(self):
+        fixtures = self.root
+        package = "example.com/proof"
+
+        def report(skips):
+            suites = "".join(
+                f'<testsuite name="{package}.{case}" tests="1" skipped="{int(case in skips)}">'
+                f'<testcase classname="proof" name="{case}">'
+                + ('<skipped message="no fixture"/>' if case in skips else "")
+                + "</testcase></testsuite>"
+                for case in ("TestRan", "TestAlso", "TestOptIn")
+            )
+            return f"<testsuites>{suites}</testsuites>"
+
+        events = [
+            {"Action": "run", "Package": package, "Test": "TestRan"},
+            {"Action": "pass", "Package": package, "Test": "TestRan", "Elapsed": 0},
+            {"Action": "run", "Package": package, "Test": "TestAlso"},
+            {"Action": "pass", "Package": package, "Test": "TestAlso", "Elapsed": 0},
+            {"Action": "run", "Package": package, "Test": "TestOptIn"},
+            {"Action": "skip", "Package": package, "Test": "TestOptIn", "Elapsed": 0},
+            {"Action": "pass", "Package": package, "Elapsed": 0.1},
+        ]
+        for case, skips, failure in (
+            ("the skip the events declare", {"TestOptIn"}, None),
+            ("a skip of a case that ran", {"TestRan", "TestOptIn"}, "native XML skips do not match the Go events"),
+            ("no skip where the events show one", set(), "native XML skips do not match the Go events"),
+        ):
+            with self.subTest(case):
+                self.root = fixtures / case
+                self.output = self.root / "evidence"
+                self.prepare(evidence="go-cases")
+                self.write_test_result(xml=report(skips))
+                bep = self.output / "bep.json"
+                lines = [json.loads(line) for line in bep.read_text().splitlines()]
+                target = {"label": LABEL, "configuration": {"id": "fixture"}}
+                for line in lines:
+                    if "testResult" in line.get("id", {}):
+                        line["testResult"]["testAttemptDurationMillis"] = 100
+                lines.insert(1, {"id": {"targetConfigured": target}, "configured": {"targetKind": "go_test rule"}})
+                bep.write_text("".join(json.dumps(line) + "\n" for line in lines))
+                (self.output / "go-producers-query.jsonl").write_text(json.dumps({
+                    "type": "RULE", "rule": {"name": LABEL, "ruleClass": "go_test"},
+                }) + "\n")
+                (self.output / "go-producers-cquery.jsonl").write_text(json.dumps({
+                    "label": LABEL, "archives": [{"label": LABEL, "name": "proof_test", "importpath": package}],
+                }) + "\n")
+                (self.output / "go-producers.json").write_text(json.dumps({
+                    LABEL: {"kind": "go_test", "native": LABEL, "importpath": package},
+                }))
+                path = self.fake_tool("go", "cat <<'EOF'\n" + "".join(json.dumps(event) + "\n" for event in events) + "EOF\n")
+                with patch.dict(os.environ, PATH=path):
+                    result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                               succeeds=failure is None, in_process=True)
+                proof = json.loads((self.output / "proof.json").read_text())
+                if failure is not None:
+                    self.assertEqual(proof["cases"], {})
+                    self.assertEqual(len(proof["errors"]), 1, proof["errors"])
+                    self.assertIn(failure, proof["errors"][0])
+                    continue
+                self.assertEqual(proof["errors"], [])
+                self.assertEqual(proof["cases"], {LABEL: 2})
+                self.assertEqual(proof["skipped_cases"], {LABEL: 1})
+                self.assertEqual(proof["report_evidence"][LABEL][0]["nested_case_completeness"], "verified")
+                self.assertIn("cases=2 skipped=1", result.stdout)
 
 
 if __name__ == "__main__":
