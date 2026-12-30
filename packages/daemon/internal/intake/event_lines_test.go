@@ -158,11 +158,7 @@ func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.
 		read          func(context.Context, jetstream.JetStream, *jetstream.ConsumerInfo) (uint64, error)
 	}{
 		{"scopedReads.firstStoredAfter", logical + "-probe", func(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
-			message, err := new(scopedReads).firstStoredAfter(ctx, js, info, 0)
-			if message == nil {
-				return 0, err
-			}
-			return message.Sequence, err
+			return new(scopedReads).firstStoredAfter(ctx, js, info, 0)
 		}},
 		{"leaderProbe", logical + "-probe-leader", func(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
 			return new(scopedReads).lastStored(ctx, js, info)

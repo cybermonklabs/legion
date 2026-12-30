@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type outsideTaskGrant struct {
@@ -22,26 +23,26 @@ type outsideTaskGrants struct {
 func (s *server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	project := r.PathValue("key")
-	writer, err := s.requestWriter(r, nil)
+	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	if !writer.provesProjectDaemon(project) {
-		s.writeHandlerError(w, r, errReportDaemon)
+	if !writer.ProvesProjectDaemon(project) {
+		s.WriteHandlerError(w, r, errReportDaemon)
 		return
 	}
-	_, found, err := projectVisibility(ctx, s.deps.Store.Pool, project)
+	_, found, err := core.ProjectVisibility(ctx, s.Deps.Store.Pool, project)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !found {
-		writeError(w, r, apicode.ProjectNotFound, "project not found")
+		core.WriteError(w, r, apicode.ProjectNotFound, "project not found")
 		return
 	}
-	credential := listedCredential(ctx, writer.callerProject)
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	credential := core.ListedCredential(ctx, writer.CallerProject)
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select a.issue_key, i.last_seq, a.task_key, a.id::text, a.team_run::text, a.task->>'team_issue',
 		       p.key, p.visibility = 'private'
 		from workflow_task_attempts a
@@ -51,7 +52,7 @@ func (s *server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 		where a.team_project = $1 and a.task->>'team_issue' <> a.issue_key
 		order by a.issue_key, a.task_key`, project)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer rows.Close()
@@ -62,7 +63,7 @@ func (s *server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 		var private bool
 		if err := rows.Scan(&grant.Issue, &grant.Revision, &grant.Task, &grant.Attempt, &grant.TeamRun, &grant.TeamIssue,
 			&sourceProject, &private); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if credential.Sees(sourceProject, private) {
@@ -70,8 +71,8 @@ func (s *server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }

@@ -17,6 +17,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// TestANativeReadOnAnotherBranchStillTakesTheStopNoticeItsCursorPasses gives the native issue worker
+// a lifecycle event of an issue while Dispatch's snapshot already covers a later issue.stopped notice
+// of another project's stop on it, which the worker never received (R45: the first successful read
+// of the issue takes what it missed). The lifecycle branch must not skip the read of the log after
+// the record's cursor: the notice stops the run at its own sequence, with the source's receipt.
+//   - a running root whose lifecycle event changes no work (a session's move of the root to todo: a
+//     session clears only its own stop of a child (R35), so its todo resumes no root, while a
+//     session's park would stop the root at its own event (R36)), then the notice;
+//   - a running root whose notice comes before its controller's backlog, read at that backlog: the
+//     notice is taken before the backlog moves the record's cursor past it;
+//   - a child a person parked and moved back to todo, read at that todo, then the notice.
+//
+// The control: a notice before the child's todo, read at that todo, leaves the run the todo resumes.
 func TestANativeReadOnAnotherBranchStillTakesTheStopNoticeItsCursorPasses(t *testing.T) {
 	t.Parallel()
 	const source, bySeq = "OTHER-1", 14
@@ -59,11 +72,11 @@ func TestANativeReadOnAnotherBranchStillTakesTheStopNoticeItsCursorPasses(t *tes
 			return rows
 		}
 		running := nativeStatusMove(root, 1, person, "in_progress", map[string]any{"changed": []string{"title"}})
-		move := nativeStatusMove(root, 2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "todo", nil)
+		todo := nativeStatusMove(root, 2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "todo", nil)
 		snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 3}
 		board := &nativeRecoveryBoard{
-			nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{1002: move, 1003: notice(root, 3)}},
-			log:             map[string][]json.RawMessage{root: {running, move, notice(root, 3)}},
+			nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{1002: todo, 1003: notice(root, 3)}},
+			log:             map[string][]json.RawMessage{root: {running, todo, notice(root, 3)}},
 			snapshot:        &snapshot,
 		}
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)

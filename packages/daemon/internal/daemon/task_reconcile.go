@@ -244,6 +244,8 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
+		var change intake.TaskIssueLifecycle
+		verifyParent := hint.ParentChanged
 		switch {
 		case hint.Kind == intake.StopReachedEventType && snapshot.Status == record.DoneStatus:
 			q.work.log.Info("issue worker: a stop notice reached an issue Dispatch shows done; it applies nothing",
@@ -252,12 +254,26 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			err = q.applyStopReached(ctx, hint)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
+		case hint.Kind == "issue.closed" && hint.ParentChanged && snapshot.Parent == nil && snapshot.Status == record.DoneStatus:
+			var fact intake.DispatchIssue
+			change, fact, err = intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+			if err == nil {
+				err = q.applyTaskCloseFact(ctx, snapshot, hint.Event, fact)
+			}
+			verifyParent = false
 		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
 			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):
 			err = q.applyTaskCloseObservation(ctx, hint, snapshot)
 		case snapshot.Parent != nil && (hint.Kind == "result.retracted" || !snapshot.Open &&
 			snapshot.Status == record.DoneStatus && hint.Kind == "result.recorded"):
 			err = q.applyTaskChildResult(ctx, snapshot, hint)
+		case hint.ParentChanged && hint.Lifecycle && !resumed:
+			var fact intake.DispatchIssue
+			change, fact, err = intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+			if err == nil {
+				resumed, err = q.applyLifecycleEventShown(ctx, snapshot, snapshot, hint, change, fact)
+			}
+			verifyParent = false
 		case hint.Lifecycle && !resumed:
 			resumed, err = q.applyLifecycle(ctx, snapshot, hint)
 		case !hint.Lifecycle && taskSnapshotStops(snapshot):
@@ -278,6 +294,17 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 		if snapshot.Open && before < snapshot.Revision {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, &scanned); err != nil {
+				return err
+			}
+		}
+		if verifyParent {
+			change, _, err = intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+			if err != nil {
+				return err
+			}
+		}
+		if change.ParentChanged {
+			if err := q.wakeQueuedRootsAfterParentChange(ctx, hint.Issue); err != nil {
 				return err
 			}
 		}
@@ -315,6 +342,20 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		return errors.Join(err, foldErr)
 	}
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
+}
+
+func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, ancestor string) error {
+	roots, err := store.ReadOnly(ctx, q.work.pool, "read queued roots under "+ancestor,
+		func(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
+			return q.work.records.QueuedRootsUnder(ctx, tx, ancestor)
+		})
+	if err != nil {
+		return err
+	}
+	for _, root := range roots {
+		q.wakeLifecycleIssue(ctx, root.Key)
+	}
+	return nil
 }
 
 const (

@@ -1,20 +1,12 @@
 package apicode
 
 import (
-	"embed"
-	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire"
 )
-
-//go:embed codes.go *_codes.go *_code.go
-var declarationFiles embed.FS
 
 // ProblemType is the entry of one name /api/v2 answers in the list of problem types: its code,
 // status, title, type URI (dispatchwire.ProblemType) and meaning. Every field is a string: Status
@@ -28,15 +20,11 @@ type ProblemType struct {
 }
 
 // ProblemTypes is the entry of each name /api/v2 answers, sorted by name, given the (condition,
-// code) pairs the /api/v2 rows declare. An entry's meaning is the meaning of each code of its name
-// in turn (docMeaning), each sentence once, then one sentence that names the conditions the pairs
-// declare for those codes. The code /api/v1 answers under the same name comes first: the others
-// are cases of it, as DocSchemaInternal is of INTERNAL.
-func ProblemTypes(refusals []Refusal) ([]ProblemType, error) {
-	meanings, err := codeMeanings()
-	if err != nil {
-		return nil, err
-	}
+// code) pairs the /api/v2 rows declare. An entry's meaning is the Meaning of each code of its name
+// in turn, each sentence once, then one sentence that names the conditions the pairs declare for
+// those codes. The code /api/v1 answers under the same name comes first: the others are cases of
+// it, as DocSchemaInternal is of INTERNAL.
+func ProblemTypes(refusals []Refusal) []ProblemType {
 	conditions := map[string][]string{}
 	for _, refusal := range refusals {
 		name := refusal.Code.Name()
@@ -69,7 +57,7 @@ func ProblemTypes(refusals []Refusal) ([]ProblemType, error) {
 		}
 		parts := make([]string, 0, len(codes[name])+1)
 		for _, code := range codes[name] {
-			parts = append(parts, meanings[code])
+			parts = append(parts, code.Meaning())
 		}
 		if declared := conditions[name]; len(declared) > 0 {
 			slices.Sort(declared)
@@ -80,84 +68,7 @@ func ProblemTypes(refusals []Refusal) ([]ProblemType, error) {
 			Meaning: joinSentences(parts),
 		}
 	}
-	return items, nil
-}
-
-func codeMeanings() (map[Code]string, error) {
-	fset := token.NewFileSet()
-	files := map[string]*ast.File{}
-	meanings := make(map[Code]string, len(all))
-	declaredBy := make(map[string]Code, len(all))
-	for index, code := range all {
-		at := sites[index]
-		file, parsed := files[at.file]
-		if !parsed {
-			src, err := declarationFiles.ReadFile(at.file)
-			if err != nil {
-				return nil, fmt.Errorf("%s is declared in %s, which apicode does not embed: %w", code, at.file, err)
-			}
-			if file, err = parser.ParseFile(fset, at.file, src, parser.ParseComments); err != nil {
-				return nil, err
-			}
-			files[at.file] = file
-		}
-		ident, doc, found := declarationAt(fset, file, at.line)
-		if !found {
-			return nil, fmt.Errorf("%s is declared at %s:%d, where no package-level var of one name holds the call that makes it", code, at.file, at.line)
-		}
-		if other, shared := declaredBy[at.file+":"+ident]; shared {
-			return nil, fmt.Errorf("%s and %s are both declared by var %s in %s, so both would have one meaning", other, code, ident, at.file)
-		}
-		declaredBy[at.file+":"+ident] = code
-		meanings[code] = docMeaning(doc, ident)
-	}
-	return meanings, nil
-}
-
-func declarationAt(fset *token.FileSet, file *ast.File, line int) (ident string, doc *ast.CommentGroup, found bool) {
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*ast.GenDecl)
-		if !ok || gen.Tok != token.VAR {
-			continue
-		}
-		for _, spec := range gen.Specs {
-			value := spec.(*ast.ValueSpec)
-			if line < fset.Position(value.Pos()).Line || fset.Position(value.End()).Line < line {
-				continue
-			}
-			if len(value.Names) != 1 || len(value.Values) != 1 || !makerCall(value.Values[0]) {
-				return "", nil, false
-			}
-			doc = value.Doc
-			if !gen.Lparen.IsValid() {
-				doc = gen.Doc
-			}
-			return value.Names[0].Name, doc, true
-		}
-	}
-	return "", nil, false
-}
-
-func makerCall(value ast.Expr) bool {
-	call, ok := ast.Unparen(value).(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	_, plain := call.Fun.(*ast.Ident)
-	return plain
-}
-
-func docMeaning(doc *ast.CommentGroup, ident string) string {
-	for paragraph := range strings.SplitSeq(doc.Text(), "\n\n") {
-		text := strings.Join(strings.Fields(paragraph), " ")
-		for _, start := range sentenceStarts(text) {
-			rest, begins := strings.CutPrefix(text[start:], ident)
-			if begins && (rest == "" || !isIdentifierByte(rest[0])) {
-				return text[start:]
-			}
-		}
-	}
-	return ""
+	return items
 }
 
 func sentenceStarts(text string) []int {
@@ -197,8 +108,4 @@ func joinSentences(meanings []string) string {
 		}
 	}
 	return strings.Join(joined, " ")
-}
-
-func isIdentifierByte(b byte) bool {
-	return b == '_' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }

@@ -32,13 +32,16 @@ import (
 // event and a replay of the same source sequence under another event, after a resume, change
 // nothing; a newer stop of the same source, the control, stops the recipient again. The first
 // notice arrives while Dispatch cannot serve the recipient's history: the worker acknowledges it,
-// takes nothing and owes a read, and that read takes the stop once the history is served.
+// takes nothing and owes a read, and that read takes the stop once the history is served. A notice
+// does not move the recipient's cursor, so the worker reads the recipient's event log past it for a
+// stop it missed: the stand-in then serves that log as Dispatch does, the person's resume among it.
 func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(t *testing.T) {
 	t.Parallel()
 	const source = "OTHER-1"
 	r := newBusRig(t)
 	key := r.key(1)
 	r.seedRoot(r.rootAt(key, phase.Implementing))
+	r.board.feed(key, 1)
 	worker := mustProjectClaimToken(t, r.project, key, claim.RoleImplementer)
 	r.seed("the implementer claim of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,

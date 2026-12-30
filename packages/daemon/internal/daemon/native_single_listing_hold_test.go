@@ -53,7 +53,7 @@ func TestASingleNativeListingAppliesAHoldingNoticeAndTheLaterTodo(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newHeldChildRig(t, tc.log, 4, walked)
+			r := newHeldChildRig(t, tc.log, 5, walked)
 			r.w.bootStore = openOutboxStore(t, r.w.pool)
 			plans := &heldChildPlans{heldChildSnapshots: r.snaps}
 			r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {

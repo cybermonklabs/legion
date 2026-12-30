@@ -185,7 +185,7 @@ func TestAnEditThatLinksARootPassesNoUnseenVerifiedClose(t *testing.T) {
 			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
 			queue.work.engine = engine
 			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
-			hint := intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4, Parent: true, Lifecycle: tc.status == "backlog"}
+			hint := intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4, ParentChanged: true, Lifecycle: tc.status == "backlog"}
 			if err := queue.reconcile(ctx, hint); err != nil {
 				t.Fatalf("the worker's read of the link at 4: %v", err)
 			}
@@ -299,7 +299,7 @@ func TestASecondLinkOfARootPassesNoUnseenVerifiedClose(t *testing.T) {
 				queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
 				queue.work.engine = engine
 				queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
-				if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1002, Revision: 2, Parent: true}); err != nil {
+				if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1002, Revision: 2, ParentChanged: true}); err != nil {
 					t.Fatalf("apply the first link: %v", err)
 				}
 				if got := readIssue(t, pool, root); got.Parent == nil || *got.Parent != first || got.Tree != root || got.LastDispatchSeq != 2 {
@@ -322,7 +322,7 @@ func TestASecondLinkOfARootPassesNoUnseenVerifiedClose(t *testing.T) {
 				snapshot.Status, snapshot.Revision = status, 5
 				board.row.Status, board.row.LastSeq, board.row.Parent = status, 5, new(second)
 				if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1005, Revision: 5,
-					Parent: true, Lifecycle: parked}); err != nil {
+					ParentChanged: true, Lifecycle: parked}); err != nil {
 					t.Fatalf("apply the second link: %v", err)
 				}
 				got := readIssue(t, pool, root)
@@ -410,7 +410,7 @@ func TestATodoAfterAGuardedLinkAndParkKeepsItsHoldAndEvent(t *testing.T) {
 					board.log[root] = append(board.log[root], linked)
 					board.events[1002] = linked
 					show(2, "in_progress", parent)
-					if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1002, Revision: 2, Parent: true}); err != nil {
+					if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1002, Revision: 2, ParentChanged: true}); err != nil {
 						t.Fatalf("apply the first link: %v", err)
 					}
 					if got := readIssue(t, pool, root); got.Parent == nil || *got.Parent != parent || got.Tree != root ||
@@ -438,7 +438,7 @@ func TestATodoAfterAGuardedLinkAndParkKeepsItsHoldAndEvent(t *testing.T) {
 				board.events[1004] = park
 				show(4, "backlog", parent)
 				if !setup.missed {
-					if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4, Parent: true, Lifecycle: true}); err != nil {
+					if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4, ParentChanged: true, Lifecycle: true}); err != nil {
 						t.Fatalf("apply the guarded link and park: %v", err)
 					}
 					held := readIssue(t, pool, root)
@@ -632,7 +632,7 @@ func TestAListingReplaysTheFirstPersonTodoOfALinkedStoppedRoot(t *testing.T) {
 					pages.failedReads = map[int64]error{1003: errors.New("the event service answered 503")}
 				}
 				w.dispatch = pages
-				if err := queue.reconcile(ctx, intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1002, Revision: 2, Parent: true}); err != nil {
+				if err := queue.reconcile(ctx, intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1002, Revision: 2, ParentChanged: true}); err != nil {
 					t.Fatalf("link the stopped root: %v", err)
 				}
 				if got := readIssue(t, w.pool, writeChild); got.Parent == nil || *got.Parent != writeRoot ||
@@ -864,7 +864,7 @@ func (r *parentRootOrderRig) deliver(seq int64) error {
 		r.t.Fatal(err)
 	}
 	return r.queue.reconcile(r.t.Context(), intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1000 + seq, Revision: seq,
-		Lifecycle: slices.Contains(event.Payload.Changed, "status"), Parent: slices.Contains(event.Payload.Changed, "parent")})
+		Lifecycle: slices.Contains(event.Payload.Changed, "status"), ParentChanged: slices.Contains(event.Payload.Changed, "parent")})
 }
 
 func (r *parentRootOrderRig) listingRead() {
@@ -1373,7 +1373,7 @@ func TestNativeIndependentRootOrderedOwnWriteEntries(t *testing.T) {
 			recover := func() error {
 				if !tc.listed {
 					return r.queue.applyRootParent(t.Context(), r.snapshot, intake.IssueHint{
-						Issue: writeChild, Kind: "issue.updated", Event: 1004, Revision: 4, Parent: true})
+						Issue: writeChild, Kind: "issue.updated", Event: 1004, Revision: 4, ParentChanged: true})
 				}
 				got := readIssue(t, r.w.pool, writeChild)
 				return r.w.applyStoppedTodo(t.Context(), got, r.board.logs[writeChild], 4)

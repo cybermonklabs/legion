@@ -223,7 +223,7 @@ func (r missedReopenRig) take(seq int64) error {
 	r.t.Helper()
 	event := r.event(seq)
 	moved := event.Type == "issue.updated" && slices.Contains(event.Payload.Changed, "status")
-	hint := intake.IssueHint{Issue: writeChild, Kind: event.Type, Event: 1000 + seq, Revision: seq, Parent: slices.Contains(event.Payload.Changed, "parent"),
+	hint := intake.IssueHint{Issue: writeChild, Kind: event.Type, Event: 1000 + seq, Revision: seq, ParentChanged: slices.Contains(event.Payload.Changed, "parent"),
 		Lifecycle: event.Payload.Removed == "removed" || moved && (event.Payload.Status == "todo" || dispatch.Parked(event.Payload.Status))}
 	return r.queue.reconcile(r.t.Context(), hint)
 }

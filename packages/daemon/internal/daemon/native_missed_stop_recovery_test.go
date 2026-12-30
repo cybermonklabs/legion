@@ -54,6 +54,22 @@ func (c nativeRecoverySnapshots) WorkflowSnapshot(context.Context, string) (disp
 	return *c.snapshot, nil
 }
 
+// TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent withholds the source's own stop at 2 (a
+// controller's backlog of a labelled running root, or a person's removal of a running root's legion
+// label) from the native issue worker, which then reads only the later title edit at 3. Dispatch's
+// event log proves the stop at 2. The worker must take that stop at its own event (R36): the root is
+// marked by itself with its receipt at 2, and the stop keeps the actor of that event, which decides
+// who may clear it. The open child the stop reaches is marked, and the child that took the stop at 2
+// from its own notice and runs again since keeps its run, with no new end row. A move to in_progress
+// at 4, with no authorized todo between, leaves the root held. The same holds where the worker first
+// reads the issue after Dispatch already shows it back at work with its label (a direct move to
+// in_progress at 3, or a relabel at 3, then a title edit at 4): the stop is judged at its own event,
+// not against the later snapshot. Dispatch decides who may park an issue, so each park it accepted
+// stops work, a session's too (R36), and a session's park leaves no receipt. The control: the root
+// architect's move of the root to needs_review at 2, a status in the Legion lifecycle that is no
+// park, is no stop, and the root and its open child keep running. On a labelled root that runs
+// Dispatch tasks, as this native root does, Dispatch lets only the root architect's proven session
+// make that move (authorizeRootDisplayStatus), and the event names that session.
 func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 	t.Parallel()
 	const root, resumed, open = "LEGION-330", "LEGION-331", "LEGION-332"
@@ -88,8 +104,8 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 		{name: "a session's backlog of a labelled root", status: "backlog", labels: labelled, by: root, actor: "session:ses-other", stopSeq: 2,
 			lost: event(2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "backlog", labelled, []string{"status"}, nil),
 			back: event(3, person, "in_progress", labelled, []string{"status"}, nil)},
-		{name: "inverse: a session's title edit of a labelled root", status: "in_progress", labels: labelled,
-			lost: event(2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "in_progress", labelled, []string{"title"}, nil),
+		{name: "control: the root architect's move of the root to needs_review, which is no park", status: "needs_review", labels: labelled,
+			lost: event(2, dispatch.Actor{Kind: "session", ID: "ses-root-architect"}, "needs_review", labelled, []string{"status"}, nil),
 			back: event(3, person, "in_progress", labelled, []string{"status"}, nil)},
 	} {
 		for _, late := range []bool{false, true} {

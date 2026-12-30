@@ -11,7 +11,7 @@ import (
 
 func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
 	w := q.work
-	if !hint.Parent || hint.Lifecycle || !snapshot.Open || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
+	if !hint.ParentChanged || hint.Lifecycle || !snapshot.Open || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
 		return nil
 	}
 	recorded, err := w.recordOf(ctx, hint.Issue)
