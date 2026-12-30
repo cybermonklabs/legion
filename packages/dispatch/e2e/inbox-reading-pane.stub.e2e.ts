@@ -29,7 +29,7 @@ import {
   seedInbox,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
-import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
+import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
@@ -215,6 +215,12 @@ async function markSquares(page: Page, scene: Seed): Promise<void> {
     await page.setViewportSize(size);
     await page.goto(INBOX);
     await expect(page.locator(`[data-inbox-row="${scene.plainAskId}"]`)).toBeVisible();
+    if (hasReadingPane(page)) {
+      await expect(
+        inboxPane(page).getByTestId(`ask-${scene.decisionAskId}`).locator("[data-ask-answer]"),
+        "the answer box of the column's decision, which its document's read brings"
+      ).toBeVisible();
+    }
     const square = await markSquare(page, scene.plainAskId);
     expect(square.width, `the square's width at ${size.width} px`).toBeGreaterThanOrEqual(44);
     expect(square.height, `the square's height at ${size.width} px`).toBeGreaterThanOrEqual(44);
