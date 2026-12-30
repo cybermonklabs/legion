@@ -302,6 +302,8 @@ CONTINUATION_COST = [
 
 CONTINUATION_PAGES = ["TestTheContinuationRunFailsEachGroupWhosePagesAreNotItsLists"]
 
+CONTINUATION_WRONG_LISTS = ["TestTheContinuationRunFailsAListThatIsWrongOnEachPage"]
+
 SEED_PROFILE = ["TestTheIssueListSeedWritesTheProfileItIsAsked"]
 
 TENTH_CORPUS = [
@@ -367,7 +369,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(DISPATCH_DB + LISTSEED_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS + CONTINUATION_COST + CONTINUATION_PAGES + SEED_PROFILE),
+        anchored(DISPATCH_DB + LISTSEED_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS + CONTINUATION_COST + CONTINUATION_PAGES + CONTINUATION_WRONG_LISTS + SEED_PROFILE),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "asks-census-2026-12-03.json",  # keep
@@ -551,6 +553,17 @@ go_test_part(
     args = [
         "-test.run",
         anchored(CONTINUATION_PAGES),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_continuation_wrong_lists_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(CONTINUATION_WRONG_LISTS),
     ],
 )
 
