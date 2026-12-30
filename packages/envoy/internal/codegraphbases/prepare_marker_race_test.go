@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,38 +21,54 @@ import (
 
 type prepareMarkerContender struct {
 	context.Context
-	t          *testing.T
-	file       *os.File
-	published  atomic.Bool
-	acquired   bool
-	waitLogged bool
+	cancel    context.CancelFunc
+	t         *testing.T
+	file      *os.File
+	mu        sync.Mutex
+	competing bool
+	acquired  bool
+	waited    bool
+}
+
+func (c *prepareMarkerContender) compete() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.competing = true
+}
+
+func (c *prepareMarkerContender) stop() (acquired, waited bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.competing = false
+	return c.acquired, c.waited
 }
 
 func (c *prepareMarkerContender) Err() error {
-	if c.published.Load() {
-		var stack [8192]byte
-		trace := string(stack[:runtime.Stack(stack[:], false)])
-		if strings.Contains(trace, ".awaitLockMode(") && !strings.Contains(trace, ".GC(") && !c.acquired {
-			if err := c.Context.Err(); err != nil {
-				c.t.Fatalf("context expired before the competing fetch.lock acquisition: %v", err)
-			}
-			if err := unix.Flock(int(c.file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-				c.t.Fatalf("independent fetch.lock holder could not acquire after publication: %v", err)
-			}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.competing && !c.acquired {
+		err := unix.Flock(int(c.file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		switch {
+		case err == nil:
 			c.acquired = true
-			c.t.Logf("competing fetch.lock acquired with live context at %s", time.Now().UTC().Format(time.RFC3339Nano))
+			c.t.Logf("competing fetch.lock acquired after Prepare released it at %s", time.Now().UTC().Format(time.RFC3339Nano))
+		case !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR):
+			c.t.Errorf("independent fetch.lock holder after publication: %v", err)
 		}
 	}
 	return c.Context.Err()
 }
 
 func (c *prepareMarkerContender) Done() <-chan struct{} {
-	if c.published.Load() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.competing && c.acquired && !c.waited {
 		var stack [8192]byte
 		trace := string(stack[:runtime.Stack(stack[:], false)])
-		if strings.Contains(trace, ".awaitLockMode(") && c.acquired && !c.waitLogged {
-			c.waitLogged = true
-			c.t.Logf("production lock retry with competing fetch.lock held at %s\n%s", time.Now().UTC().Format(time.RFC3339Nano), trace)
+		if strings.Contains(trace, ".awaitLockMode(") {
+			c.waited = true
+			c.t.Logf("production lock retry with competing fetch.lock held at %s; canceling its context\n%s", time.Now().UTC().Format(time.RFC3339Nano), trace)
+			c.cancel()
 		}
 	}
 	return c.Context.Done()
@@ -85,9 +101,9 @@ func TestPrepareReturnsPublishedGeneration(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer file.Close()
-			deadline, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			probe := &prepareMarkerContender{Context: deadline, t: t, file: file}
+			probe := &prepareMarkerContender{Context: ctx, cancel: cancel, t: t, file: file}
 			newest := filepath.Join(f.dirs[4], "newest")
 			previous := directorySyncForTest
 			defer func() { directorySyncForTest = previous }()
@@ -124,24 +140,28 @@ func TestPrepareReturnsPublishedGeneration(t *testing.T) {
 				if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
 					t.Fatalf("independent fetch.lock probe during publication = %v, want EWOULDBLOCK", err)
 				}
-				if err := deadline.Err(); err != nil {
-					t.Fatalf("context expired at publication: %v", err)
+				if err := ctx.Err(); err != nil {
+					t.Fatalf("context ended before publication: %v", err)
 				}
 				published = true
 				t.Logf("installed and registered newest generation=%s under fetch.lock with live context at %s", generation, time.Now().UTC().Format(time.RFC3339Nano))
 				if name == "CompetingHolder" {
-					probe.published.Store(true)
+					probe.compete()
 				}
 				return nil
 			}
 
 			got, err := f.consumer.Prepare(probe, checkout)
+			acquired, waited := probe.stop()
 			if !published {
 				t.Fatalf("Prepare returned before publishing a generation: %+v, %v", got, err)
 			}
 			_, markerErr := os.Stat(marker)
-			t.Logf("Prepare returned generation=%s downloaded=%d error=%v deadline=%t competing=%t waited=%t markerPresent=%t at %s",
-				got.Generation, got.DownloadedBytes, err, errors.Is(err, context.DeadlineExceeded), probe.acquired, probe.waitLogged, markerErr == nil, time.Now().UTC().Format(time.RFC3339Nano))
+			t.Logf("Prepare returned generation=%s downloaded=%d seconds=%.3f error=%v canceled=%t competing=%t waited=%t markerPresent=%t at %s",
+				got.Generation, got.DownloadedBytes, got.Seconds, err, errors.Is(err, context.Canceled), acquired, waited, markerErr == nil, time.Now().UTC().Format(time.RFC3339Nano))
+			if name == "CompetingHolder" && !acquired {
+				t.Fatalf("no competing holder took fetch.lock between publication and the return of Prepare: %+v, %v", got, err)
+			}
 			if name == "MarkerRemovalFailure" {
 				var pathErr *os.PathError
 				if !errors.As(err, &pathErr) || pathErr.Op != "unlink" || pathErr.Path != marker {
