@@ -198,7 +198,8 @@ A client can race an idle connection's close; a proxied `POST` can then receive 
 Keep `idleTimeout` above Google's [fixed 600-second backend keepalive](https://cloud.google.com/load-balancing/docs/l7-internal#timeout-keepalive-backends) for an internal Application Load Balancer.
 Closing the backend connection first can race the balancer's next request and produce `502`.
 
-Set `preStopSeconds` long enough for endpoint removal to reach the proxies and load balancers before SIGTERM stops new connections.
+Set `preStopSeconds` long enough for endpoint removal to reach the proxies and load balancers before SIGTERM stops accepting application work.
+During shutdown, the original address can still answer `/metrics`; new requests to other paths receive `503 NOT_READY`.
 The kubelet runs the hook before sending SIGTERM, but spends both the hook and the server's `stopGrace` inside `terminationGracePeriodSeconds`, so raise that grace period when raising the wait.
 The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md) define these controls.
 

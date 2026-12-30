@@ -189,6 +189,15 @@ function adoptedByItsKind(kept: KeptWrite): KeptWrite {
   return kept;
 }
 
+function attemptAfterReload(
+  kind: AnyKind | undefined,
+  detail: unknown,
+  request: WriteRequest | null
+): Attempt<unknown> | undefined {
+  if (kind?.resume !== undefined) return kind.resume(detail, request);
+  return request === null ? undefined : (bounds) => api.send(request, bounds);
+}
+
 export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
   return write.kind === kind.name ? (write as Write<D>) : undefined;
 }
@@ -927,9 +936,7 @@ export class Writes {
 
   #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
-    let attempt: Attempt<unknown> | undefined;
-    if (kind.resume !== undefined) attempt = kind.resume(detail, request);
-    else if (request !== null) attempt = (bounds) => api.send(request, bounds);
+    const attempt = attemptAfterReload(kind, detail, request);
     const refused =
       kept.state.status === "refused" &&
       kind.refusalOfAnotherBuild?.(detail, kept.state.refusal) !== true
@@ -1425,7 +1432,7 @@ export class Writes {
       target: write.target ?? null,
       ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
     });
-    const stored = kept && (entry.request !== null || kind?.resume !== undefined);
+    const stored = kept && attemptAfterReload(kind, write.detail, entry.request) !== undefined;
     if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
     const replaced =
