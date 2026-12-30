@@ -152,7 +152,7 @@ export type RoleAct =
     };
 
 interface Standstill extends Still {
-  readonly what: "host" | "refused-gap" | "answer" | "pause";
+  readonly what: "host" | "refused-gap" | "answer" | "page" | "pause";
   readonly epoch: bigint | undefined;
 }
 
@@ -526,10 +526,9 @@ class Step {
     }
     if (answer.result === "page") {
       this.#set({ readWait: undefined });
-      const { state, newer, unreadable } = takePage(mail, after, answer, inputs.read);
+      const { state, newer } = takePage(mail, after, answer, inputs.read);
       this.#set({ mail: state });
       for (const told of newer) this.#tell({ kind: "newer", ...told });
-      for (const told of unreadable) this.#tell({ kind: "unreadable", copy: told });
       return;
     }
     this.#set({ readWait: recall(wait, now) });
@@ -714,7 +713,8 @@ class Step {
     this.#set({ mail: state });
     if (at !== undefined) this.#due.push(at);
     if (give === undefined) return;
-    if (give.item.kind === "gap" || this.#role.inputs.shows(give.item.envelope))
+    const { item } = give;
+    if (item.kind !== "copy" || item.mail.repeat || this.#role.inputs.shows(item.envelope))
       this.#acts.push({ kind: "give", ...give });
     else this.#set({ mail: takeAnswer(state, give.call, "never", this.#now).state });
     this.#due.push(this.#now);
@@ -758,10 +758,13 @@ class Step {
       (wait) => wait !== undefined
     );
     const off = offSince === undefined ? [] : [offSince];
+    const missingSince = Math.min(...off, ...waits.map((wait) => wait.missingSince));
+    const isPage = mail.held && readWait?.missingSince === missingSince;
+    const isTold = silent?.what === "answer" || silent?.what === "page";
     return [
       {
-        what: "answer",
-        since: Math.min(...off, ...waits.map(({ missingSince }) => missingSince)),
+        what: isTold ? silent.what : isPage ? "page" : "answer",
+        since: missingSince,
         epoch,
       },
       {
