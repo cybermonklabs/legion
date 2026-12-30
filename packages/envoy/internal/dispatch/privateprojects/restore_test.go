@@ -228,10 +228,11 @@ func (r *rig) everything(t *testing.T) []string {
 func TestARestoreLeavesAPrivateProjectPrivate(t *testing.T) {
 	switched := func(t *testing.T, r *rig, visibilities ...string) {
 		for _, visibility := range visibilities {
-			r.setVisibility(t, "ONE", visibility)
 			if visibility == "private" {
-				r.finishSwitch(t, "ONE")
+				r.finishedPrivate(t, r.process(t, &logtest.Buffer{}), "ONE")
+				continue
 			}
+			r.setVisibility(t, "ONE", visibility)
 			r.process(t, &logtest.Buffer{}).pass(t.Context())
 		}
 	}
@@ -326,9 +327,7 @@ func TestALaterBackupOfARepairedPreparationOpensNoProject(t *testing.T) {
 func (r *rig) restoredBeforePrivate(t *testing.T) {
 	t.Helper()
 	backup := r.backup(t)
-	r.setVisibility(t, "ONE", "private")
-	r.finishSwitch(t, "ONE")
-	r.process(t, &logtest.Buffer{}).pass(t.Context())
+	r.finishedPrivate(t, r.process(t, &logtest.Buffer{}), "ONE")
 	r.requireKeys(t, "ONE")
 	r.restore(t, backup)
 }
@@ -601,9 +600,7 @@ func TestNoWriteBeforeTheFirstPassOpensARestoredProject(t *testing.T) {
 				before.run(t, r)
 				backedUp := r.revisions(t, "ONE")
 				backup := r.backup(t)
-				r.setVisibility(t, "ONE", "private")
-				r.finishSwitch(t, "ONE")
-				r.process(t, &logtest.Buffer{}).pass(t.Context())
+				r.finishedPrivate(t, r.process(t, &logtest.Buffer{}), "ONE")
 				r.requireKeys(t, "ONE")
 				var lost []int64
 				for _, revision := range r.revisions(t, "ONE") {
@@ -747,9 +744,7 @@ func (r *rig) restoredBeforeCreated(t *testing.T) {
 	t.Helper()
 	backup := r.backup(t)
 	r.create(t, "LOST", owner)
-	r.setVisibility(t, "LOST", "private")
-	r.finishSwitch(t, "LOST")
-	r.process(t, &logtest.Buffer{}).pass(t.Context())
+	r.finishedPrivate(t, r.process(t, &logtest.Buffer{}), "LOST")
 	r.requireKeys(t, "LOST")
 	r.restore(t, backup)
 	require.Equal(t, "no project", r.visibility(t, "LOST"))

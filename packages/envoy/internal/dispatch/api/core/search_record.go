@@ -379,7 +379,7 @@ func searchOutcome(ctx context.Context, err error) string {
 	switch {
 	case err == nil:
 		return SearchOutcomeOK
-	case errors.Is(err, ErrSearchTimedOut):
+	case errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
 		return SearchOutcomeTimedOut
 	case ctx.Err() != nil:
 		return SearchOutcomeCanceled
@@ -467,10 +467,9 @@ func (s *Server) insertSearchRecord(ctx context.Context, trace *SearchTrace, pip
 		degradedCause = &trace.degradedCause
 	}
 	origin := trace.origin
-	_, err = s.Deps.Store.Pool.Exec(ctx, searchRecordInsert,
+	return s.ExecRecord(ctx, searchRecordInsert,
 		trace.id, trace.Started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
 		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.TotalUS,
 		trace.embedUS, trace.status, trace.HttpStatus, pipeline, trace.wordsCut, degraded, degradedCause)
-	return err
 }

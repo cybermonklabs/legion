@@ -25,13 +25,14 @@ import (
 
 func init() {
 	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge,
-		witnesses: callerWitnesses, unreached: callerWitnessUnreached, passes: []string{passGate, passMalformed, passRuleTable}}
+		witnesses: callerWitnesses, unreached: callerWitnessUnreached, passes: []string{passGate, passMalformed, passRuleTable, passNamed}}
 }
 
 const (
 	passGate      = "pass (b): each refusal is the router's, before the handler, or a listed check of a request value"
 	passMalformed = "pass (c): a caller the router refuses before reading its request is refused whatever its query, body and path ids"
 	passRuleTable = "pass (d): each route's rule admits and refuses each caller as callerRuleTable states"
+	passNamed     = "pass (e): each answer, a refusal by the router included, names the caller its request resolved"
 )
 
 const (
@@ -61,7 +62,9 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	if slices.Contains(readsOfANamedNode, mount.Name()) && want.Status == http.StatusOK {
 		if issue, ok := backlinks(kind.id); ok && issue.Status == http.StatusNotFound {
 			missing := want.Reply().refusedAs(callerReply{status: http.StatusNotFound, code: mount.CodeName(apicode.NotFound)})
-			missing.cacheControl = ""
+			if want.NamedCaller == "" {
+				missing.cacheControl = ""
+			}
 			return decisionNodeHidden, missing, true
 		}
 	}
@@ -148,6 +151,7 @@ type callerCredential struct {
 	session                  bool
 	admission, ruleAdmission callerAdmission
 	unasked                  error
+	named, unread            string
 }
 
 func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capturedCaller, built callerBuilt) callerCredential {
@@ -159,6 +163,10 @@ func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capture
 	credential := callerCredential{resolves: true, person: call.Holds(model.ScopePerson), hidden: call.hidden, session: api.ProvesControllerSessionForTest(call.actor)}
 	credential.admission = call.admission(w, mount)
 	asked := kind.present(t, w, built.send.rekeyed(), built.target)
+	credential.unread = w.leavesTheCallerUnread(mount, asked)
+	if credential.unread == "" {
+		credential.named = api.CallerHeaderValueForTest(api.MeOfForTest(asked, call.actor, call.human))
+	}
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
@@ -245,6 +253,22 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 	return "", false
 }
 
+func (w *callerWorld) leavesTheCallerUnread(mount callerMount, asked *http.Request) string {
+	presents, _ := w.served.CredentialOf(asked)
+	switch presents {
+	case core.CredentialBrokerToken, core.CredentialPersonalTokenForTest:
+		return ""
+	case core.CredentialSharedTokenForTest, core.CredentialServiceToken:
+		if mount.socket && mount.pattern == core.DocumentSocketPatternForTest {
+			return "the document socket refuses the kind of token before it resolves one"
+		}
+	}
+	if mount.rule().Kind == core.CallerNoneForTest {
+		return "a route that admits no credential reads no sign-in, shared token or service token"
+	}
+	return ""
+}
+
 type callerVerified struct {
 	identity.PrincipalIdentity
 	login string
@@ -302,6 +326,18 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		}
 	}
 	credential := w.credentialOf(t, mount, kind, built)
+	switch {
+	case want.caller != credential.named:
+		run.Fail(passNamed, "%s answered %s and names the caller %q, want %q", where, want, want.caller, credential.named)
+	case credential.unread != "":
+		run.Count(passNamed, "names none: "+credential.unread)
+	case want.caller == "":
+		run.Count(passNamed, "names none: no caller resolves")
+	case want.status >= http.StatusBadRequest:
+		run.Count(passNamed, fmt.Sprintf("a refusal or an error that names its caller, %d %s", want.status, want.code))
+	default:
+		run.Count(passNamed, "an answer that names its caller")
+	}
 	if credential.resolves {
 		switch _, inTable := callerRuleTable[rule.Kind]; {
 		case !inTable:
@@ -322,7 +358,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		key := request.Header.Get(contracts.IdempotencyKeyHeader)
 		switch reply := w.Send(t, mount, request); {
 		case reply != want:
-			run.Fail(passGate, "%s: on an ask the caller does not see it was answered %s, and on one nobody holds (%s) %s", where, want, missing.target, reply)
+			run.Fail(passGate, "%s: on an ask the caller does not see it was answered %s, and on one nobody holds (%s) %s", where, want.withCaller(), missing.target, reply.withCaller())
 		case core.KeyedMethodForTest(mount.route) && !w.keyless(t, reply, key):
 			run.Fail(passGate, "%s: on an ask nobody holds (%s) it was answered %s and left a row under the key its request sent", where, missing.target, reply)
 		default:
@@ -398,7 +434,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 	case ran > 0:
 		run.Fail(passGate, "%s: the base answered %s, %s, and the handler ran %d times through the route's own chain", where, want, refusal, ran)
 	case reply != want:
-		run.Fail(passGate, "%s: the base answered %s, %s, and the route's own chain answered %s", where, want, refusal, reply)
+		run.Fail(passGate, "%s: the base answered %s, %s, and the route's own chain answered %s", where, want.withCaller(), refusal, reply.withCaller())
 	}
 	run.Count(passGate, "refused by "+refusal)
 	if !early {
@@ -415,7 +451,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		switch {
 		case ran > 0 || answer != want:
 			run.Fail(passMalformed, "%s with %s (%s %s): answered %s and ran its handler %d times, want %s, %s",
-				where, spoil.name, spoiled.method, spoiled.target, answer, ran, want, refusal)
+				where, spoil.name, spoiled.method, spoiled.target, answer.withCaller(), ran, want.withCaller(), refusal)
 		case core.KeyedMethodForTest(mount.route) && !w.keyless(t, answer, key):
 			run.Fail(passMalformed, "%s with %s (%s %s): answered %s and left a row under the key its request sent", where, spoil.name, spoiled.method, spoiled.target, answer)
 		}

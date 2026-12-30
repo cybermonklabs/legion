@@ -647,7 +647,12 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Generate Go contracts
-        run: bun run gen:go
+        run: |
+          generation=$(bun -e '
+            const { scripts } = await Bun.file("package.json").json();
+            process.stdout.write("gen:go:envoy-web" in scripts ? "gen:go:envoy-web" : "gen:go");
+          ')
+          bun run "$generation"
         working-directory: packages/contracts
       - name: Build the Listener archive
         if: github.event_name == 'push'
@@ -893,7 +898,7 @@ jobs:
           ci_tools_fetch "$CRANE_ROW" "$work/crane.tar.gz"
           tar -xzf "$work/crane.tar.gz" -C "$work" crane
           docker image save --output "$work/receiver.tar" "$INTAKE_RECEIVER_IMAGE"
-          PATH="$work:$PATH" GOWORK=off GOPROXY=off GOTOOLCHAIN=local go -C packages/envoy test -v -count=1 \
+          PATH="$work:$PATH" GOWORK=off GOPROXY=off GOTOOLCHAIN=local go -C packages/envoy test -tags intake_image,testhooks -v -count=1 \
             -run '^TestIntakeImageInventory$' ./intake_inventory_test.go \
             -args -intake-image-archive "$work/receiver.tar"
           docker run --rm "$INTAKE_RECEIVER_IMAGE" --help

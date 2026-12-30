@@ -27,6 +27,7 @@ import (
 type switchesStandIn struct {
 	mu       sync.Mutex
 	compared bool
+	lost     int64
 	missing  []string
 	revision int64
 	since    time.Duration
@@ -36,6 +37,18 @@ func (s *switchesStandIn) Compared() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.compared
+}
+
+func (s *switchesStandIn) Lost(_ string, revision int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lost == revision
+}
+
+func (s *switchesStandIn) lose(revision int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lost = revision
 }
 
 func (s *switchesStandIn) Missing(_ string, revision int64, since time.Duration) []string {
@@ -55,6 +68,14 @@ func rowRulesHold(context.Context, pgx.Tx) (string, error) { return "", nil }
 
 type clickFixture struct {
 	testserver.AccessFixture
+}
+
+func (f clickFixture) listPerson(t *testing.T, project, person string) {
+	t.Helper()
+	apitest.AccessWrite(t, f.Database, "list "+person+" on "+project, func(tx pgx.Tx) error {
+		_, _, err := access.AddPrincipal(t.Context(), tx, f.Deps.Events, project, "person", person, model.Actor{Kind: "user", ID: apitest.AccessOwner})
+		return err
+	})
 }
 
 func newClickFixture(t *testing.T, options testserver.TestServerOptions) clickFixture {
@@ -111,7 +132,7 @@ func TestARefusedClickSaysWhyAndWritesNothing(t *testing.T) {
 		code    apicode.Code
 		says    string
 	}{
-		{name: "a person who is not the owner", options: testserver.TestServerOptions{PrivateSwitch: true, RowRules: rowRulesHold},
+		{name: "a person on the project's list who is not its owner", options: testserver.TestServerOptions{PrivateSwitch: true, RowRules: rowRulesHold},
 			login: apitest.AccessFull, code: apicode.ProjectOwnerRequired, says: "only the project's owner"},
 		{name: "the feature off", options: testserver.TestServerOptions{RowRules: rowRulesHold},
 			login: apitest.AccessOwner, code: apicode.PrivateSwitchUnavailable, says: "not turned on"},
@@ -127,6 +148,9 @@ func TestARefusedClickSaysWhyAndWritesNothing(t *testing.T) {
 			t.Parallel()
 			f := clickFixture{testserver.NewAccessFixture(t, refused.options)}
 			f.Project(t, "CLICKED")
+			if refused.login == apitest.AccessFull {
+				f.listPerson(t, "CLICKED", refused.login)
+			}
 			if refused.code == apicode.PrivateSwitchSlackChannel {
 				f.Project(t, "HOLDER")
 				f.listChannel(t, "HOLDER", channel)
@@ -205,14 +229,8 @@ func TestClosingStandsUntilTheSwitchHasEndedAndTheListIsCompared(t *testing.T) {
 	switches := &switchesStandIn{}
 	f := clickFixture{testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitches: switches})}
 	f.Project(t, "GOING")
-	apitest.AccessWrite(t, f.Database, "list GOING's readers", func(tx pgx.Tx) error {
-		for _, person := range []string{apitest.AccessFull, apitest.AccessRestricted} {
-			if _, _, err := access.AddPrincipal(t.Context(), tx, f.Deps.Events, "GOING", "person", person, model.Actor{Kind: "user", ID: apitest.AccessOwner}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	f.listPerson(t, "GOING", apitest.AccessFull)
+	f.listPerson(t, "GOING", apitest.AccessRestricted)
 	answers := func(t *testing.T) map[string]*model.ProjectClosing {
 		t.Helper()
 		answered := map[string]*model.ProjectClosing{}
@@ -278,11 +296,17 @@ func TestClosingStandsUntilTheSwitchHasEndedAndTheListIsCompared(t *testing.T) {
 	want(t, &clicked, "Envoy")
 	switches.say(true, "archive")
 	wantNone(t)
+	switches.lose(revision + 1)
+	want(t, &clicked, "Envoy")
+	switches.lose(revision)
+	wantNone(t)
 
 	apitest.SeedExec(t, f.Database, "lose GOING's switches", `delete from project_privacy_preparations`)
 	switches.say(true)
 	want(t, nil)
 }
+
+const restrictedClickWithin = 5 * time.Second
 
 func TestAClickGoesOnWithoutTheRestrictionsLockWhileAnotherHoldsIt(t *testing.T) {
 	t.Parallel()
@@ -302,6 +326,8 @@ func TestAClickGoesOnWithoutTheRestrictionsLockWhileAnotherHoldsIt(t *testing.T)
 		f.click(t, "/api/v2", "CLICKED", model.ProjectPrivate, apitest.AccessOwner), http.StatusOK, apicode.Code{})
 	if waited := time.Since(clicked); waited < api.RestrictionLockWaitForTest {
 		t.Errorf("the click went on after %s, want it to wait %s for the restriction's lock", waited, api.RestrictionLockWaitForTest)
+	} else if waited > restrictedClickWithin {
+		t.Errorf("the click went on after %s, want it within %s although the lock is still held", waited, restrictedClickWithin)
 	}
 	if rows := f.switchRows(t, "CLICKED"); rows.visibility != model.ProjectPrivate {
 		t.Errorf("the click without the lock left %+v, want the project private", rows)

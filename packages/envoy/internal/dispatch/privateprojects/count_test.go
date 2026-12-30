@@ -506,6 +506,61 @@ func TestAnEntryWrittenAgainAfterItsLastReadEndsNoSwitch(t *testing.T) {
 	}
 }
 
+func TestAnEntryThatEnvoyDoesNotConfirmIsLoggedAndNamedWithItsCause(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, cause string
+		confirm     func(r *countRig) func(context.Context, string, string, envoybus.StoredPrivateProject) (bool, error)
+	}{
+		{"the read is refused", errNoAnswer.Error(), func(*countRig) func(context.Context, string, string, envoybus.StoredPrivateProject) (bool, error) {
+			return func(context.Context, string, string, envoybus.StoredPrivateProject) (bool, error) {
+				return false, errNoAnswer
+			}
+		}},
+		{"the read takes longer than its time", context.DeadlineExceeded.Error(), func(*countRig) func(context.Context, string, string, envoybus.StoredPrivateProject) (bool, error) {
+			return func(ctx context.Context, _, _ string, _ envoybus.StoredPrivateProject) (bool, error) {
+				<-ctx.Done()
+				return true, nil
+			}
+		}},
+		{"another entry stands", "the entry on Envoy's list is not the one that was counted", func(*countRig) func(context.Context, string, string, envoybus.StoredPrivateProject) (bool, error) {
+			return func(context.Context, string, string, envoybus.StoredPrivateProject) (bool, error) { return false, nil }
+		}},
+		{"the waiting time stops meanwhile", errStoppedLate.Error(), func(r *countRig) func(context.Context, string, string, envoybus.StoredPrivateProject) (bool, error) {
+			return func(context.Context, string, string, envoybus.StoredPrivateProject) (bool, error) {
+				r.count.mu.Lock()
+				defer r.count.mu.Unlock()
+				r.count.quiet.asked = r.count.quiet.asked.Add(-time.Minute)
+				return true, nil
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCountRig(t)
+			r.begun(t)
+			r.run(t, envoyWait-natsgrant.PrivateProjectsCopiesEvery)
+			confirm := r.count.confirm
+			r.count.confirm = row.confirm(r)
+			r.step(t, natsgrant.PrivateProjectsCopiesEvery)
+			r.requireGoingPrivate(t)
+			r.pass(t)
+			r.count.confirm = confirm
+			require.Equal(t, []string{unconfirmedLine + ": ONE"}, r.warnings(t), "one line for an entry that is not confirmed twice in a row")
+			line, _ := logtest.LineWhere(logtest.JSONLines(t, r.logs.String()), func(line map[string]any) bool { return line["message"] == unconfirmedLine })
+			require.Contains(t, fmt.Sprint(line["error"]), row.cause)
+			if row.cause != errStoppedLate.Error() {
+				r.clickedAgo(t, 91*time.Minute)
+				r.count.nameTheLate(t.Context())
+				require.Equal(t, []string{missingEnvoy}, r.namedLate(t))
+				late, _ := logtest.LineWhere(logtest.JSONLines(t, r.logs.String()), func(line map[string]any) bool { return line["message"] == lateLine })
+				require.Contains(t, fmt.Sprint(late["envoy"]), row.cause, "the alert does not say why Envoy is missing")
+			}
+			r.step(t, natsgrant.PrivateProjectsCopiesEvery)
+		})
+	}
+}
+
 func TestAnEndThatFindsItsProjectHeldHoldsUpNoOther(t *testing.T) {
 	t.Parallel()
 	r := newCountRig(t)

@@ -134,7 +134,7 @@ func runDispatch(startup *startupState) {
 	startup.configureRuntime()
 	defer startup.gitHubCalls.ReceiptStream().Close()
 	closePrivateProjects := startup.openPrivateProjects()
-	defer closePrivateProjects()
+	defer closeTogether(closePrivateProjects, startup.closeRooms)
 	if !startup.buildAppContext() {
 		return
 	}

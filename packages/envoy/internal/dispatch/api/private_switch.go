@@ -113,7 +113,7 @@ func (s *server) closingOf(ctx context.Context, q store.Queryer, record model.Pr
 		return nil, fmt.Errorf("read the switch of project %s: %w", record.Project, err)
 	}
 	if state == "committed" {
-		if compared {
+		if compared && !s.Deps.PrivateSwitches.Lost(record.Project, revision) {
 			return nil, nil
 		}
 		closing.Missing = []string{"Envoy"}

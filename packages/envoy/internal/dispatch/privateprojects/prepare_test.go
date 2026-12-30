@@ -236,14 +236,139 @@ func TestTheNextPassAfterARefusedKeyComesAfterTheUsualWait(t *testing.T) {
 	writer := r.restarted(t)
 	timers := clocktest.New(time.Now())
 	writer.Clock = timers
-	began := timers.Now()
+	refused := proxy.Withhold("$KV.envoy_private_projects.ONE", "")
 	start(t, writer)
-	next := timers.AwaitArmed(t, "the loop's wait after the refused key", 1)
-	require.Contains(t, r.logs.String(), "message size exceeds maximum allowed", "control: NATS refused the key")
+	testwait.Receive(t, "the first pass's write of the key", refused.Held())
+	timers.Advance(2 * Interval)
 	again := proxy.Withhold("$KV.envoy_private_projects.ONE", "")
+	refused.Release()
+	testwait.Eventually(t, "the loop's wait after the refused key, or the next write of the key", func() bool {
+		return len(timers.Armed()) > 0 || again.Requests() > 0
+	})
+	require.Contains(t, r.logs.String(), "message size exceeds maximum allowed", "control: NATS refused the key")
+	require.Zero(t, again.Requests(), "a pass that outlasted the usual wait and stored nothing is followed by the next at once")
+	next := timers.Armed()
+	require.Equal(t, Interval, next[0].Sub(timers.Now()), "a pass that outlasted the usual wait and stored nothing is not followed by that wait")
 	timers.Set(next[0])
 	testwait.Receive(t, "the next pass's write of the key", again.Held())
-	require.Equal(t, Interval, timers.Now().Sub(began), "the pass after a refused key did not come after the usual wait")
+}
+
+func TestTheUsualWaitCountsFromTheStartOfAPassThatStoredItsKeys(t *testing.T) {
+	r := newPublicRig(t)
+	r.setVisibility(t, "ONE", "private")
+	proxy := testnats.StartProxy(t, r.server)
+	r.server = proxy.URL()
+	r.bucket = r.connect(t, "slow-key")
+	writer := r.restarted(t)
+	timers := clocktest.New(time.Now())
+	writer.Clock = timers
+	began := timers.Now()
+	slow := proxy.Withhold("$KV.envoy_private_projects.ONE", "")
+	start(t, writer)
+	testwait.Receive(t, "the first pass's write of the key", slow.Held())
+	timers.Advance(Interval / 2)
+	slow.Release()
+	next := timers.AwaitArmed(t, "the loop's wait after the stored key", 1)
+	r.requireKeys(t, "ONE")
+	require.Equal(t, Interval, next[0].Sub(began), "the next pass comes later than the usual wait after the start of the one before")
+}
+
+func TestAPassThatRanOutOfTimeForItsWritesIsFollowedByTheNextAtOnce(t *testing.T) {
+	r := newPublicRig(t)
+	const projects = 12
+	keys := make([]string, projects)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("K%c", 'A'+i)
+		r.create(t, keys[i], owner)
+		r.setVisibility(t, keys[i], "private")
+	}
+	proxy := testnats.StartProxy(t, r.server)
+	r.server = proxy.URL()
+	r.bucket = r.connect(t, "slow-keys")
+	proxy.SetLatency(300 * time.Millisecond)
+	writer := r.restarted(t)
+	began := time.Now()
+	for passes := 1; ; passes++ {
+		writer.pass(t.Context())
+		stored, _ := r.keys(t)
+		if len(stored) >= projects {
+			require.Greater(t, passes, 1, "control: one pass had the time to store every key")
+			break
+		}
+		require.True(t, writer.again, "pass %d ended after %s with %d of %d keys and does not ask for the next one at once", passes, time.Since(began), len(stored), projects)
+	}
+	r.requireKeys(t, keys...)
+}
+
+func TestAPassThatRanOutOfTimeWaitsAsUsualOnlyWhereNATSRefusedEachKey(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		refused, good int
+		unanswered    bool
+		want          time.Duration
+	}{
+		{"each key refused", 12, 0, false, Interval},
+		{"one key refused before the good ones", 1, 11, false, MinGap},
+		{"the first key unanswered", 0, 1, true, MinGap},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newPublicRig(t)
+			for i := range row.refused + row.good {
+				key := fmt.Sprintf("K%c", 'A'+i)
+				r.create(t, key, owner)
+				if i < row.refused {
+					r.exec(t, fmt.Sprintf(`update projects set slack_channels = (
+						select array_agg('C' || lpad((100 * %d + n)::text, 20, '0')) from generate_series(1, 16) n) where key = '%s'`, i, key))
+				}
+				r.setVisibility(t, key, "private")
+			}
+			r.boundMessages(t, 300)
+			proxy := testnats.StartProxy(t, r.server)
+			r.server = proxy.URL()
+			r.bucket = r.connect(t, "slow-refusals")
+			if row.unanswered {
+				defer proxy.Withhold("$KV.envoy_private_projects.KA", "").Release()
+			} else {
+				proxy.SetLatency(300 * time.Millisecond)
+			}
+			writer := r.restarted(t)
+			timers := clocktest.New(time.Now())
+			writer.Clock = timers
+			start(t, writer)
+			next := timers.AwaitArmed(t, "the loop's wait after the first pass", 1)
+			require.Contains(t, r.logs.String(), "write KA in KV bucket", "control: the first key was not written")
+			require.Equal(t, row.refused > 0, strings.Contains(r.logs.String(), "message size exceeds maximum allowed"), "control: NATS refuses a key by its size")
+			require.Contains(t, r.logs.String(), "deadline exceeded", "control: the pass ran out of time")
+			stored, _ := r.keys(t)
+			require.Equal(t, row.good > 0 && !row.unanswered, len(stored) > 0, "control: the pass stored %v", stored)
+			require.Equal(t, row.want, next[0].Sub(timers.Now()), "the wait before the next pass")
+		})
+	}
+}
+
+func TestAPrivateProjectWhoseEntryIsLostReadsAsGoingPrivateUntilItsNewSwitchStands(t *testing.T) {
+	r := newPublicRig(t)
+	r.create(t, "AA", owner)
+	writer := r.restarted(t)
+	writer.Count = NewCount(CountConfig{Bucket: writer.Bucket, DB: writer.DB, Events: writer.Events, Logger: writer.Logger})
+	r.finishedPrivate(t, writer, "AA")
+	committed := r.newestRevision(t, "AA")
+	require.True(t, writer.Count.Compared())
+	require.False(t, writer.Count.Lost("AA", committed), "a project whose entry stands reads as lost")
+
+	r.loseEntry(t, "AA")
+	allow := r.refusePreparationsOf(t, "AA")
+	for range 2 {
+		writer.pass(t.Context())
+		require.Equal(t, committed, r.newestRevision(t, "AA"), "control: the database refused AA's new preparation")
+		require.True(t, writer.Count.Lost("AA", committed), "AA reads as private although its entry is lost and no new switch has begun")
+	}
+	allow()
+	writer.pass(t.Context())
+	require.Contains(t, r.newestRow(t, "AA"), " preparing")
+	r.requireCurrentEntry(t, "AA")
+	require.False(t, writer.Count.Lost("AA", r.newestRevision(t, "AA")), "AA's new switch reads as lost")
+	require.True(t, writer.Count.Lost("AA", committed), "a read from before the new switch takes AA for private")
 }
 
 func TestALostEntryPreparationDoesNotReplaceAPersonsNewerDecision(t *testing.T) {

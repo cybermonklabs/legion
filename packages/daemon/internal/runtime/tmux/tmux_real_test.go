@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -855,6 +856,136 @@ func TestRealTmuxTaskScopeStopRequiresTheExactPeerAndEnd(t *testing.T) {
 	peer.ended = true
 	if err := rt.StopTaskScope(ctx, loc, spec.Generation); err != nil {
 		t.Fatalf("the exact peer's end frame did not settle the stop: %v", err)
+	}
+}
+
+// TestRealTmuxShimWithoutKernelChildrenLists runs both processes under one Unix
+// account. TestPaneShimCallersFindTheChildWithoutKernelLists tests the choice of
+// UID when the wrapper and shim belong to different users.
+func TestRealTmuxShimWithoutKernelChildrenLists(t *testing.T) {
+	t.Parallel()
+	if _, err := os.ReadFile("/proc/self/stat"); errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("this test requires Linux process information in /proc: %v", err)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	requireMissingThreadChildren(t, os.Getpid())
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	spec := r.spec("LEGION-20", "LEGION-20", claim.RoleImplementer)
+	addr := "unix://" + filepath.Join(r.dir, "peer.sock")
+	listenCtx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	listener, err := stream.Listen(listenCtx, addr, func(token string) (claim.Token, uint64, bool, bool, error) {
+		return spec.Claim, spec.Generation, false, token == spec.BootToken, nil
+	}, stream.Options{RPCTimeout: testwait.Remaining(t), Log: quietLog()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := thisAccount(t)
+	rt := r.newRuntime(func(o *Options) {
+		o.Conns = listener
+		o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, "/usr/bin/sudo")
+	})
+	tokenFile := filepath.Join(r.dir, "peer-boot-token")
+	if err := os.WriteFile(tokenFile, []byte(spec.BootToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{r.legion, "worker-shim", "--connect", addr, "--boot-token-file", tokenFile, "--", r.omp, "--mode", "rpc"}
+	for i, arg := range args {
+		args[i] = shellprefix.Word(arg)
+	}
+	wrapper := strings.Join(args, " ") + "; :"
+	ids := r.mustTmux("-f", "/dev/null", "new-session", "-d", "-s", rt.Socket(), "-c", r.dir,
+		"-e", "LEGION_BOOT_TOKEN_FILE="+tokenFile, "-e", "LEGION_DAEMON_URL="+r.daemon.server.URL,
+		"-P", "-F", "#{window_id}\t#{pane_id}\t#{pane_pid}", "/bin/sh", "-c", wrapper)
+	fields := strings.Fields(ids)
+	if len(fields) != 3 {
+		t.Fatalf("tmux reported %q, want window, pane and PID", ids)
+	}
+	panePID, err := strconv.Atoi(fields[2])
+	if err != nil {
+		t.Fatalf("parse pane PID from %q: %v", ids, err)
+	}
+	requireMissingThreadChildren(t, panePID)
+	ticks, alive, err := rt.startTicks(panePID)
+	if err != nil || !alive {
+		t.Fatalf("read pane PID %d start time: alive=%t, %v", panePID, alive, err)
+	}
+	loc := runtime.Locator{
+		Runtime: runtime.RuntimeTmux, Claim: spec.Claim, Incarnation: fmt.Sprintf("%d:%d", panePID, ticks),
+		Tmux: &runtime.TmuxLocator{Window: fields[0], Pane: fields[1]},
+	}
+	conn, err := listener.Await(ctx, spec.Claim)
+	if err != nil {
+		out, _ := r.tmux("capture-pane", "-pt", fields[1])
+		t.Fatalf("wait for worker-shim Unix stream: %v\npane output:\n%s", err, out)
+	}
+	peer, ok := conn.(runtime.TaskScopeConn)
+	if !ok {
+		t.Fatal("worker connection has no process witness")
+	}
+	shimPID, generation, err := peer.TaskScopePeer()
+	if err != nil || shimPID <= 0 || shimPID == panePID || generation != spec.Generation {
+		t.Fatalf("Unix peer = PID %d, generation %d, %v, want a shim distinct from wrapper PID %d at generation %d", shimPID, generation, err, panePID, spec.Generation)
+	}
+	shimStat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", shimPID))
+	if err != nil {
+		t.Fatalf("read Unix peer stat: %v", err)
+	}
+	_, parent, err := parseProcStatCommAndParent(string(shimStat))
+	if err != nil || parent != panePID {
+		t.Fatalf("Unix peer PID %d parent = %d, %v, want tmux wrapper PID %d", shimPID, parent, err, panePID)
+	}
+	binary, err := os.Stat(r.legion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shimExe, err := os.Stat(fmt.Sprintf("/proc/%d/exe", shimPID))
+	if err != nil || !os.SameFile(binary, shimExe) {
+		t.Fatalf("Unix peer PID %d does not execute the built legion binary %s: %v", shimPID, r.legion, err)
+	}
+	t.Logf("tmux pane %s has wrapper PID %d and worker-shim peer PID %d", fields[1], panePID, shimPID)
+
+	t.Run("retained pane", func(t *testing.T) {
+		if err := rt.ReconcileOrphans(ctx, []runtime.Known{{Claim: spec.Claim, Locator: &loc}}, 0); err != nil {
+			t.Fatalf("reconcile retained pane: %v", err)
+		}
+		if err := rt.CheckPaneUserHello(spec.Claim); err != nil {
+			t.Errorf("retained pane refused its hello: %v", err)
+		}
+		if obs := probe(t, rt, loc); obs.Kind != runtime.Alive || obs.Displaced {
+			t.Errorf("retained pane probe = %+v, want alive", obs)
+		}
+	})
+	t.Run("task scope peer", func(t *testing.T) {
+		if err := rt.TrackTaskScope(ctx, loc, spec.Generation); err != nil {
+			t.Errorf("track the real Unix peer PID %d: %v", shimPID, err)
+		}
+		for _, wrongPID := range []int{panePID, os.Getpid()} {
+			if err := rt.VerifyTaskScopePeer(ctx, loc, wrongPID); err == nil || !strings.Contains(err.Error(), "another process") {
+				t.Errorf("verify PID %d = %v, want a different-process refusal", wrongPID, err)
+			}
+		}
+	})
+}
+
+func requireMissingThreadChildren(t *testing.T, pid int) {
+	t.Helper()
+	taskDir := fmt.Sprintf("/proc/%d/task", pid)
+	threads, err := os.ReadDir(taskDir)
+	if err != nil || len(threads) == 0 {
+		t.Fatalf("enumerate threads of PID %d: %d threads, %v", pid, len(threads), err)
+	}
+	for _, thread := range threads {
+		path := filepath.Join(taskDir, thread.Name(), "children")
+		_, err := os.Stat(path)
+		switch {
+		case err == nil:
+			t.Skipf("kernel provides %s; this test requires absent thread children lists", path)
+		case !errors.Is(err, fs.ErrNotExist):
+			t.Fatalf("check thread children file %s: %v", path, err)
+		}
 	}
 }
 

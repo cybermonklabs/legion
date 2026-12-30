@@ -10,6 +10,7 @@ import (
 // PrivateSwitches is what this process knows of the projects that go private.
 type PrivateSwitches interface {
 	Compared() bool
+	Lost(project string, revision int64) bool
 	Missing(project string, revision int64, sinceClick time.Duration) []string
 }
 

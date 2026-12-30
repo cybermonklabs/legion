@@ -392,6 +392,7 @@ func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bo
 	if err != nil {
 		return "", auth.Principal{}, false, err
 	}
+	core.HoldSignedInPerson(req.Context(), email)
 	principal, found, err := r.principalOf(req, email)
 	if err != nil {
 		return "", auth.Principal{}, false, err

@@ -243,6 +243,7 @@ func TestAWriteThatLosesItsSessionDuringALoadFailsNoRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "Alpha paragraph.\n")
 	versioned := NewPgVersioned(database)
 	service := newReadCacheService(t, database, versioned)
+	service.hooks = newTestHooks()
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
 	closeDocumentRoom(t, service, artifactID)
 	release := versioned.HoldFoldsForTest()
@@ -319,6 +320,7 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 	logs, logger := testLogger(slog.LevelWarn)
 	versioned.logger = logger
 	service := newReadCacheService(t, database, versioned)
+	service.hooks = newTestHooks()
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
 	closeDocumentRoom(t, service, artifactID)
 	usual := coldReadTimeout
@@ -369,6 +371,7 @@ func TestALoadEndsAtItsRequestsLimitAndFailsNoRoom(t *testing.T) {
 	gate := storetest.NewStatementGate()
 	versioned := NewPgVersioned(storetest.TracedStore(t, database, gate))
 	service := newReadCacheService(t, database, versioned)
+	service.hooks = newTestHooks()
 	artifactID := createDocument(t, database, "limited")
 	writer := newProofHistory(t, 101)
 	appendUpdates(t, versioned, artifactID, writer.write("First.\n"), writer.write("First.\n\nSecond.\n"))
@@ -409,6 +412,118 @@ func TestALoadEndsAtItsRequestsLimitAndFailsNoRoom(t *testing.T) {
 	release()
 	if text, err := service.Text(t.Context(), artifactID); err != nil || text != "First.\n\nSecond.\n" {
 		t.Fatalf("the next request's load = %q (%v), want the stored document", text, err)
+	}
+}
+
+type statementEnd struct {
+	*storetest.StatementGate
+	mu        sync.Mutex
+	statement context.Context
+	at        func(ctx context.Context, data pgx.TraceQueryEndData)
+}
+
+func (e *statementEnd) hold(statement context.Context, at func(ctx context.Context, data pgx.TraceQueryEndData)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.statement, e.at = statement, at
+}
+
+func (e *statementEnd) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	e.mu.Lock()
+	var at func(ctx context.Context, data pgx.TraceQueryEndData)
+	if e.at != nil && ctx == e.statement {
+		at, e.at = e.at, nil
+	}
+	e.mu.Unlock()
+	if at != nil {
+		at(ctx, data)
+	}
+	e.StatementGate.TraceQueryEnd(ctx, conn, data)
+}
+
+//nolint:paralleltest // it writes the package variable coldReadTimeout.
+func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Alpha paragraph.\n")
+	service, _ := newTestServiceInstance(t, database)
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	waitForLandedAppends(t, service, artifactID)
+	gate := &statementEnd{StatementGate: storetest.NewStatementGate()}
+	versioned := NewPgVersioned(storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = gate }))
+	logs, logger := testLogger(slog.LevelWarn)
+	versioned.logger = logger
+	read, err := readAppendGate(ctx, database.Pool, artifactID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	typed := newProofHistory(t, 991).write("Typed on the replaced history.\n")
+	appendTyped := func() error {
+		stale := withRoomCursor(ctx, &roomCursor{generation: read.generation - 1})
+		_, err := versioned.AppendUpdatesWithCredit(stale, artifactID, []BrowserUpdate{{Update: typed, ContentChanged: true}})
+		return err
+	}
+	usual := coldReadTimeout
+	testcleanup.Add(t, func() { coldReadTimeout = usual })
+	head := read.latest
+	for _, end := range []struct {
+		name, before string
+		reach        func(ctx context.Context, holder pgx.Tx)
+	}{
+		{"between two statements", "select version, update from doc_updates", func(ctx context.Context, _ pgx.Tx) {
+			testwait.Receive(t, "the read's own limit to end it", ctx.Done())
+		}},
+		{"in a statement", "from doc_guarded_ranges g", func(ctx context.Context, holder pgx.Tx) {
+			if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
+				t.Fatalf("hold up the read: %v", err)
+			}
+		}},
+		{"after its last row", "select version, update from doc_updates", func(ctx context.Context, _ pgx.Tx) {
+			gate.hold(ctx, func(ctx context.Context, data pgx.TraceQueryEndData) {
+				if data.Err != nil || data.CommandTag.RowsAffected() == 0 || ctx.Err() != nil {
+					t.Fatalf("the read of the stored updates ended with %d rows, error %v and its limit %v, want every row in time",
+						data.CommandTag.RowsAffected(), data.Err, ctx.Err())
+				}
+				testwait.Receive(t, "the read's own limit to end", ctx.Done())
+			})
+		}},
+	} {
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the transaction that holds up the read: %v", err)
+		}
+		testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
+		coldReadTimeout = 2 * time.Second
+		reached := false
+		gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, end.before) }, func(ctx context.Context, _ *pgx.Conn) {
+			reached = true
+			if deadline, limited := ctx.Deadline(); !limited || time.Until(deadline) > coldReadTimeout {
+				t.Fatal("the append's read of the stored document has no limit of its own")
+			}
+			end.reach(ctx, holder)
+		})
+		if err := appendTyped(); !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the append whose read reached its limit %s = %v, want ErrServiceUnavailable and not the deadline of the read", end.name, err)
+		}
+		if !reached {
+			t.Fatalf("the append never sent the statement %q of its read", end.before)
+		}
+		if stored := storedHead(t, database, artifactID); stored != head {
+			t.Fatalf("the append whose read reached its limit %s moved the head from %d to %d, want nothing stored", end.name, head, stored)
+		}
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("let the read go: %v", err)
+		}
+		coldReadTimeout = usual
+		if err := appendTyped(); err != nil {
+			t.Fatalf("the same append once its read ends in time: %v", err)
+		}
+		if head++; storedHead(t, database, artifactID) != head {
+			t.Fatalf("the same append once its read ends in time left the head at %d, want %d", storedHead(t, database, artifactID), head)
+		}
+	}
+	if reported := linesHolding(logs.String(), "reached its own limit"); strings.Count(reported, "an append's read of the stored document") != 3 {
+		t.Errorf("the three reads that passed their limit logged %q, want a line for each", reported)
 	}
 }
 

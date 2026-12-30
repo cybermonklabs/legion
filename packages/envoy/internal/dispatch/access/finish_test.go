@@ -38,7 +38,7 @@ func TestARepeatedVisibilityWritesNoRowAndNoEvent(t *testing.T) {
 }
 
 func TestFinishSwitchRequiresItsOwnRowAndEveryCondition(t *testing.T) {
-	for _, name := range []string{"ready", "stale", "public", "checks unavailable", "nil check", "additional check missing", "stores unavailable", "store missing", "old acknowledgement", "entry changed", "confirmation unavailable", "confirmation failed"} {
+	for _, name := range []string{"ready", "stale", "public", "checks unavailable", "nil check", "additional check missing", "stores unavailable", "store missing", "old acknowledgement", "entry changed", "confirmation unavailable", "confirmation failed", "confirmation late"} {
 		t.Run(name, func(t *testing.T) {
 			database := seedAccess(t)
 			setSwitches(t, database, name != "public", []storedSwitch{{5, "preparing", olga}})
@@ -66,6 +66,7 @@ func TestFinishSwitchRequiresItsOwnRowAndEveryCondition(t *testing.T) {
 				}},
 				Confirm: func(context.Context) (bool, error) { return true, nil },
 			}
+			var unconfirmed error
 			switch name {
 			case "checks unavailable":
 				conditions.Checks = nil
@@ -79,10 +80,18 @@ func TestFinishSwitchRequiresItsOwnRowAndEveryCondition(t *testing.T) {
 				conditions.Stores = nil
 			case "entry changed":
 				conditions.Confirm = func(context.Context) (bool, error) { return false, nil }
+				unconfirmed = errEntryChanged
 			case "confirmation unavailable":
 				conditions.Confirm = nil
 			case "confirmation failed":
-				conditions.Confirm = func(context.Context) (bool, error) { return false, errors.New("unread store") }
+				unconfirmed = errors.New("unread store")
+				conditions.Confirm = func(context.Context) (bool, error) { return false, unconfirmed }
+			case "confirmation late":
+				unconfirmed = context.DeadlineExceeded
+				conditions.Confirm = func(ctx context.Context) (bool, error) {
+					<-ctx.Done()
+					return true, nil
+				}
 			}
 			revision := int64(5)
 			if name == "stale" {
@@ -102,6 +111,9 @@ func TestFinishSwitchRequiresItsOwnRowAndEveryCondition(t *testing.T) {
 			}
 			if superseded := name == "stale" || name == "public"; result.Superseded != superseded || superseded && len(result.Missing) != 0 {
 				t.Fatalf("FinishSwitch = %+v, want superseded %t, with nothing missing where it is", result, superseded)
+			}
+			if !errors.Is(result.Unconfirmed, unconfirmed) {
+				t.Fatalf("FinishSwitch says %v for an entry that was not confirmed, want %v", result.Unconfirmed, unconfirmed)
 			}
 			rows := switchesOf(t, database, "PUB")
 			if want {

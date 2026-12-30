@@ -347,6 +347,12 @@ var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
 
 var ServerAskUsesForTest = (*server).AskUses
 
+var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
+
+func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return v.deleteNewIssueSettings
+}
+
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
 
 var ServerFinishIssueListingForTest = (*server).finishIssueListing
@@ -386,8 +392,6 @@ func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 }
 
 var ServerQueryListingAtCutForTest = (*server).queryListingAtCut
-
-var ServerQueueRouteRosterForTest = (*server).QueueRouteRoster
 
 var ServerReadIssueForTest = (*server).readIssue
 

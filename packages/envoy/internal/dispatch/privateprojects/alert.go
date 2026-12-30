@@ -85,6 +85,9 @@ func (c *Count) missingLate(project lateProject) (missing []string, envoy, event
 				missing = append(missing, name)
 			}
 		}
+		if count.unconfirmed != nil {
+			envoy = count.unconfirmed.Error()
+		}
 	} else {
 		missing = append(missing, missingEnvoy)
 		envoy = c.envoyTrouble(project.key, count)

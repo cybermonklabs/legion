@@ -177,7 +177,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -194,7 +194,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, event)
-	s.Deps.Docs.CountRoomSyncSends(sent)
+	s.Deps.Docs.PublishRoomSignals(signals)
 	evicting, endEvicting := runlimit.Outliving(ctx)
 	defer endEvicting()
 	if err := s.Deps.Docs.Evict(evicting, artifact.ID); err != nil {

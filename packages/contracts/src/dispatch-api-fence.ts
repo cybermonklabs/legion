@@ -1,0 +1,11 @@
+export const LEGION_EPOCH_HEADER = "Legion-Epoch";
+
+export const STALE_EPOCH_CODE = "STALE_EPOCH";
+
+export const EPOCH_NOT_RAISED_CODE = "EPOCH_NOT_RAISED";
+
+export const FENCE_BUSY_CODE = "FENCE_BUSY";
+
+export const FENCE_NOT_CHECKED_CODE = "FENCE_NOT_CHECKED";
+
+export const ROLE_HOLDERS_CHANGED_CODE = "ROLE_HOLDERS_CHANGED";

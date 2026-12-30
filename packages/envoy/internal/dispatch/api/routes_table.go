@@ -163,31 +163,27 @@ func referenceBlockIndexOwedDescription() string {
 }
 
 func (s *server) routes() []core.ApiRoute {
-	declared := slices.DeleteFunc(s.Registries().SortedDeclarations(), func(declaration core.RegisteredDecl) bool {
-		return declaration.Decl.TestHook && !s.Deps.TestHooksEnabled
-	})
+	declared := s.servedDeclarations()
 	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {
-		switch {
-		case !declared[index].Decl.TestHook:
-			size++
-		case s.Deps.TestHooksEnabled:
+		if declared[index].Decl.TestHook {
 			size += 2
+		} else {
+			size++
 		}
 	}
 	routes := make([]core.ApiRoute, 0, size)
 	for _, declaration := range declared {
-		switch {
-		case !declaration.Decl.TestHook:
+		if !declaration.Decl.TestHook {
 			route := v1Route(s, declaration.Decl)
 			route.Ref = declaration.Ref
 			routes = append(routes, route)
-		case s.Deps.TestHooksEnabled:
-			for _, route := range testHookRoutes(s, declaration.Decl) {
-				route.Ref = declaration.Ref
-				routes = append(routes, route)
-			}
+			continue
+		}
+		for _, route := range testHookRoutes(s, declaration.Decl) {
+			route.Ref = declaration.Ref
+			routes = append(routes, route)
 		}
 	}
 	computations := map[string]bool{}

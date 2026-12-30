@@ -101,8 +101,10 @@ const (
 )
 
 // Run runs passes until ctx ends: one at once, one at each wake, and one each Interval with no
-// wake, never two within MinGap of each other (duty.RunWoken). A pass waits for the connection, so
-// one that finds NATS away runs as soon as it is back.
+// wake, never two within MinGap of each other (duty.RunWoken). The Interval counts from the start
+// of the pass before, and after a pass that failed from its end, so a slow NATS that refuses each key
+// is never asked without a wait. A pass waits for the connection, so one that finds NATS away runs
+// as soon as it is back.
 func (w *Writer) Run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	var loops sync.WaitGroup
@@ -118,11 +120,15 @@ func (w *Writer) Run(ctx context.Context) {
 		Wake:   w.Wake,
 		MinGap: min(MinGap, interval),
 		Pass: func(ctx context.Context) time.Time {
+			began := timers.Now()
 			w.pass(ctx)
 			if !w.Bucket.Connected() || w.locked || w.again {
 				return timers.Now()
 			}
-			return timers.Now().Add(interval)
+			if w.state != synced {
+				began = timers.Now()
+			}
+			return began.Add(interval)
 		},
 	})
 }
@@ -154,10 +160,10 @@ func (w *Writer) pass(ctx context.Context) {
 	}
 	switch {
 	case synced.Compared && unrepaired == nil && !errors.Is(err, errUnprepared):
-		w.tellCompared(nil)
 		if w.Count != nil {
 			w.Count.NoteCompared()
 		}
+		w.tellCompared(nil)
 	case !synced.Compared && (errors.Is(err, envoybus.ErrRefused) || envoybus.BucketMissing(err)):
 		w.tellCompared(err)
 	}
@@ -203,6 +209,9 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 		if w.seen[key] == revision && revision != 0 {
 			w.lostEntry(key)
 		}
+	}
+	if w.Count != nil {
+		w.Count.noteStanding(result.Entries)
 	}
 	for key, entry := range result.Entries {
 		w.seen[key] = entry.Entry.Revision

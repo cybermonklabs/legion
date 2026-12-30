@@ -237,6 +237,7 @@
       "packages/envoy/natsversion/",
       "packages/envoy/pgdsn/",
       "packages/envoy/poolguard/",
+      "packages/envoy/procchildren/",
       "packages/envoy/programfile/",
       "packages/envoy/rolecaller/",
       "packages/envoy/roleholder/",
@@ -290,6 +291,48 @@
       "scripts/assemble-third-party-notices.sh",
       ".github/go-release-targets.json",
       ".github/agent-secrets-client-targets.json"
+    ]
+  },
+  "pi_cipher": {
+    "npm": ["@sjawhar/pi-cipher"],
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/pi-cipher/",
+      "skills/agent-secrets/",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts"
+    ]
+  },
+  "claude_code_cipher": {
+    "npm": ["@sjawhar/claude-code-cipher"],
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/claude-code-cipher/",
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ]
+  },
+  "codex_cipher": {
+    "npm": ["@sjawhar/codex-cipher"],
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/codex-cipher/",
+      "skills/agent-secrets/",
+      "scripts/fronted-pack-skills.sh",
+      "scripts/plugin-skills.ts"
     ]
   }
 }

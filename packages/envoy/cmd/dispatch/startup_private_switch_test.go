@@ -41,30 +41,32 @@ func provisionSwitchHub(t *testing.T, server *testnats.Granted) string {
 	return server.URL()
 }
 
-func TestAStartWithTheSwitchOnRefusesALoginThatCannotWriteTheList(t *testing.T) {
-	t.Parallel()
+func dispatchGrant(privateProjects []string) testnats.Grant {
 	granted := natsgrant.Dispatch("example-dispatch")
-	grant := testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: granted.Publish, Deny: granted.PublishDeny},
+	return testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: slices.Concat(granted.Publish, privateProjects), Deny: granted.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: granted.Subscribe, Deny: granted.SubscribeDeny},
 	}
+}
+
+func staticUserHub(t *testing.T, env map[string]string) string {
+	t.Helper()
+	seed, public := testnats.User(t)
+	env[bus.NkeySeedEnvVar] = seed
+	return provisionSwitchHub(t, testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: dispatchGrant(natsgrant.PrivateProjectsWrite())}))
+}
+
+func TestAStartWithTheSwitchOnRefusesALoginThatCannotWriteTheList(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []struct {
 		name string
 		says string
 		hub  func(t *testing.T, env map[string]string) string
 	}{
 		{"no NATS", "runs without NATS", func(*testing.T, map[string]string) string { return "" }},
-		{"a static NATS user", "connects as a static NATS user", func(t *testing.T, env map[string]string) string {
-			seed, public := testnats.User(t)
-			env[bus.NkeySeedEnvVar] = seed
-			writes := grant
-			writes.Publish.Allow = append(slices.Clone(grant.Publish.Allow), natsgrant.PrivateProjectsWrite()...)
-			return provisionSwitchHub(t, testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: writes}))
-		}},
+		{"a static NATS user", "connects as a static NATS user", staticUserHub},
 		{"a login that may only read the list", "may not write Envoy's list", func(t *testing.T, _ map[string]string) string {
-			reads := grant
-			reads.Publish.Allow = append(slices.Clone(grant.Publish.Allow), natsgrant.PrivateProjectsRead()...)
-			return provisionSwitchHub(t, testnats.StartGrantedAnonymously(t, reads))
+			return provisionSwitchHub(t, testnats.StartGrantedAnonymously(t, dispatchGrant(natsgrant.PrivateProjectsRead())))
 		}},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
@@ -137,9 +139,9 @@ func TestAStartTellsTheAccessAnswersWhatItsListWasComparedWith(t *testing.T) {
 				}
 				return record.Closing
 			}
-			if started.missing == nil {
-				testwait.Eventually(t, "ONE to read as private and no more as closing", func() bool { return closing() == nil })
-			} else if now := closing(); now == nil || !slices.Equal(now.Missing, started.missing) {
+			if now := closing(); started.missing == nil && now != nil {
+				t.Errorf("ONE's closing = %+v in the first answer after the start, want none", now)
+			} else if started.missing != nil && (now == nil || !slices.Equal(now.Missing, started.missing)) {
 				t.Errorf("ONE's closing = %+v, want one that waits for %v", now, started.missing)
 			}
 			click := process.send(t, http.MethodPut, "/api/v2/projects/TWO/access", `{"visibility":"private"}`, asUser(privateStartOwner))
@@ -148,6 +150,42 @@ func TestAStartTellsTheAccessAnswersWhatItsListWasComparedWith(t *testing.T) {
 			}
 			if lines := process.linesMatching(refusedStart); len(lines) != 0 {
 				t.Errorf("Dispatch refused a start it made:\n%s", rawLines(lines))
+			}
+		})
+	}
+}
+
+func TestAProcessThatKeepsNoListNamesAProjectThatGoesPrivateForTooLong(t *testing.T) {
+	t.Parallel()
+	for _, kept := range []struct {
+		name  string
+		envoy string
+		hub   func(t *testing.T, env map[string]string) string
+	}{
+		{"no NATS", "Dispatch runs without NATS", func(*testing.T, map[string]string) string { return "" }},
+		{"a static NATS user", "Dispatch connects as a static NATS user", staticUserHub},
+	} {
+		t.Run(kept.name, func(t *testing.T) {
+			t.Parallel()
+			restored := newRestoredStart(t)
+			for _, statement := range []string{
+				`update projects set visibility = 'private' where key = 'ONE'`,
+				`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+					values ('ONE', 7, 'preparing', '` + privateStartOwner + `', now() - interval '91 minutes')`,
+			} {
+				if _, err := restored.database.Pool.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			restored.env = map[string]string{}
+			process, first := restored.start(t, kept.hub(t, restored.env))
+			first.require(t, process, http.StatusNotFound)
+			process.awaitLoggedLine(t, logLine("dispatch: a project has been going private for more than 90 minutes").at("WARNING").
+				holding("project", "ONE").holding("missing", "Envoy").holding("envoy", kept.envoy))
+			answer := process.send(t, http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartOwner))
+			var record model.ProjectAccess
+			if err := json.Unmarshal(answer.body, &record); err != nil || record.Closing == nil || !slices.Equal(record.Closing.Missing, []string{"Envoy"}) {
+				t.Errorf("the owner reads ONE's access: %d %s (%v), want a closing that waits for Envoy", answer.status, answer.body, err)
 			}
 		})
 	}
