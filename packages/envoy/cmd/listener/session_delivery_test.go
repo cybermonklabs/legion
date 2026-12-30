@@ -70,7 +70,7 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 	client := harness.client
 	delivery, err := connectSessionDelivery([]string{deliveryURL},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, harness.config.logger, append(heldClient(t), deliveryOptions...)...)
+		client, harness.config.logger, append(heldClient(t, bus.WithConsumerNames(client.ConsumerNames())), deliveryOptions...)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
@@ -1305,9 +1305,9 @@ func holdCreates(t *testing.T, rig *sessionConsumerRig, sessionID string, fail e
 	return held
 }
 
-func heldCreateRig(t *testing.T) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
+func heldCreateRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
 	t.Helper()
-	rig := newSessionConsumerRig(t)
+	rig := newSessionConsumerRig(t, sessionOptions...)
 	clock := clocktest.New(time.Now())
 	rig.deps.clock, rig.deps.consumers.clock = clock, clock
 	relay := &recordingRelay{}

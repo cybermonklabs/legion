@@ -207,25 +207,20 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 	return nil
 }
 
-type DaemonWait struct {
-	Kind        string     `json:"kind"`
-	Ask         string     `json:"ask,omitempty"`
-	ArtifactID  string     `json:"artifactId,omitempty"`
-	GateVersion *int       `json:"gateVersion,omitempty"`
-	Since       *time.Time `json:"since,omitempty"`
-	AnsweredAt  *time.Time `json:"answeredAt,omitempty"`
-	AnsweredBy  string     `json:"answeredBy,omitempty"`
-}
-
 func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn {
-	return (*legionIssueWaitingOn)(DaemonWaitOf(key, stored))
+	wait := DaemonWaitOf(key, stored)
+	if wait == nil {
+		return nil
+	}
+	return &legionIssueWaitingOn{Kind: wait.Kind, Ask: wait.Ask, ArtifactID: wait.ArtifactID,
+		GateVersion: wait.GateVersion, Since: wait.Since, AnsweredAt: wait.AnsweredAt, AnsweredBy: wait.AnsweredBy}
 }
 
-func DaemonWaitOf(key string, stored json.RawMessage) *DaemonWait {
+func DaemonWaitOf(key string, stored json.RawMessage) *legion.WaitDetail {
 	if stored == nil {
 		return nil
 	}
-	var daemon DaemonWait
+	var daemon legion.WaitDetail
 	reason := "does not decode"
 	if err := json.Unmarshal(stored, &daemon); err == nil {
 		if daemon.Kind != "" {

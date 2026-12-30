@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/pace"
 )
@@ -623,6 +624,7 @@ type relayRun struct {
 	outstanding       map[string]*relayFrame
 	unanswered        []*relayFrame
 	lost              *bus.SessionPull
+	pull              *bus.SessionPull
 	requestLeft       time.Time
 	connLost          error
 	connLostOnMain    bool
@@ -761,6 +763,7 @@ func (r *relayRun) ended() bool {
 
 type relayFrame struct {
 	run            *relayRun
+	pull           *bus.SessionPull
 	acker          bus.SessionAcker
 	sentAt         time.Time
 	sentSeq        uint64
@@ -1766,7 +1769,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}
 		var pull *bus.SessionPull
-		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name); err == nil {
+		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name, bus.PullRequeued(start.Requeued)); err == nil {
 			run.dropWake()
 			return start, pull, relayRetry
 		}
@@ -2463,6 +2466,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	if pull == nil {
 		return outcome
 	}
+	run.pull = pull
 	recordCtx, cancelRecord := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	m.recordLastFloor(recordCtx, sessionID, start)
 	cancelRecord()
@@ -2743,7 +2747,7 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 }
 
 func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, read roleframe.Frame, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
-	if strings.HasPrefix(msg.Subject, bus.ListTopicPrefix) {
+	if strings.HasPrefix(msg.Subject, native.SessionListPrefix) {
 		return frameDrops(withheldSessionList), roleFrameResult{}
 	}
 	formOf, underForm := formSession(msg.Subject)
@@ -2893,6 +2897,10 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	}
 	run.outstanding[token] = frame
 	run.unanswered = append(run.unanswered, frame)
+	frame.pull = run.pull
+	if frame.pull != nil {
+		frame.pull.FrameSent()
+	}
 	m.frames[token] = frame
 	frame.relay = run.relay
 	m.frameRecordedLocked(frame, msg)
@@ -3229,6 +3237,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	frame.write = write
+	if frame.pull != nil && !frame.answered {
+		frame.pull.FrameAnswered(withheld)
+	}
 	if !withheld && frame.proofReply != "" {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}

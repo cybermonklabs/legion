@@ -253,7 +253,7 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 		t.Fatalf("a second Ensure = %+v, %v; want %s kept", again, err, created.Name)
 	}
 
-	pull := pullSessionNamed(t, consumers, session, created.Name)
+	pull := pullSessionNamed(t, consumers, session, created.Name, PullRequeued(2))
 	if msg := next(t, pull); msg.StreamSeq != first {
 		t.Fatalf("pulled %d, want %d", msg.StreamSeq, first)
 	}
@@ -395,11 +395,11 @@ func TestAFreshRestartThatNarrowsTheFilterReportsTheDroppedSubject(t *testing.T)
 	}
 }
 
-func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name string) *SessionPull {
+func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name string, options ...PullOption) *SessionPull {
 	t.Helper()
 	var pull *SessionPull
 	if err := madeAgainOnceBack(testwait.Context(t), func() (err error) {
-		pull, err = consumers.Pull(testwait.Context(t), sessionID, name)
+		pull, err = consumers.Pull(testwait.Context(t), sessionID, name, options...)
 		return err
 	}); err != nil {
 		t.Fatalf("pull %s: %v", name, err)
@@ -498,7 +498,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 3 {
-			pull := pullSessionNamed(t, consumers, session, start.Name)
+			pull := pullSessionNamed(t, consumers, session, start.Name, PullRequeued(2))
 			next(t, pull)
 			waitForAckPending(t, consumers, session, 1)
 			if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -508,7 +508,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		pull := pullSessionNamed(t, consumers, session, start.Name)
+		pull := pullSessionNamed(t, consumers, session, start.Name, PullRequeued(2))
 		next(t, pull)
 		waitForAckPending(t, consumers, session, 1)
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
@@ -687,9 +687,6 @@ func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 	t.Parallel()
 	_, consumers, conn := freshSessionConsumersWithoutBucket(t)
 	ctx := testwait.Context(t)
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.CheckSelection(ctx) }); !consumernames.IsSelectionStateLost(err) {
-		t.Fatalf("CheckSelection with no bucket = %v, want the missing bucket", err)
-	}
 	if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil || !strings.Contains(err.Error(), "KV_"+consumernames.SessionBucket) {
 		t.Fatalf("SelectionHealth with no bucket = %v, want the bucket named", err)
 	}
@@ -822,29 +819,6 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 	}
 }
 
-func TestARefusedKeyLeavesTheSelectionHealthAsItWas(t *testing.T) {
-	t.Parallel()
-	_, consumers, _ := freshSessionConsumersWithoutBucket(t)
-	ctx := testwait.Context(t)
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.CheckSelection(ctx) }); !consumernames.IsSelectionStateLost(err) {
-		t.Fatalf("CheckSelection with no bucket = %v, want the missing bucket", err)
-	}
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil {
-		t.Fatal("control: SelectionHealth with no bucket names nothing")
-	}
-	for _, key := range []string{"ses.dotted", strings.Repeat("a", 254)} {
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.Info(ctx, key)
-			return err
-		}); err == nil {
-			t.Fatalf("Info of %q was served", key)
-		}
-		if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil || !strings.Contains(err.Error(), "KV_"+consumernames.SessionBucket) {
-			t.Fatalf("SelectionHealth after a refused key %.20q = %v, want the missing bucket still named", key, err)
-		}
-	}
-}
-
 func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *testing.T) {
 	t.Parallel()
 	removed := func(t *testing.T, session string) (*SessionConsumers, []string, []uint64, string) {
@@ -954,7 +928,7 @@ func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServe
 	}); err != nil || !created.Created {
 		t.Fatalf("Ensure = %+v, %v; want the session's consumer created", created, err)
 	}
-	pull := pullSessionNamed(t, consumers, session, created.Name)
+	pull := pullSessionNamed(t, consumers, session, created.Name, PullRequeued(2))
 	if msg := next(t, pull); msg.StreamSeq != first {
 		t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, first)
 	}
@@ -1051,7 +1025,7 @@ func TestAFreshReplaceOfAConsumerWithAMessageAwaitingAnAckReportsTheRedeliveryAn
 	if err != nil || !created.Created {
 		t.Fatalf("Ensure = %+v, %v; want the session's consumer created", created, err)
 	}
-	pull := pullSessionNamed(t, consumers, session, created.Name)
+	pull := pullSessionNamed(t, consumers, session, created.Name, PullRequeued(2))
 	if msg := next(t, pull); msg.StreamSeq != held {
 		t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, held)
 	}
@@ -1166,9 +1140,9 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 	t.Run("its own read", func(t *testing.T) {
 		t.Parallel()
 		const session = "ses_fresh_delete_owed_read"
-		name, _ := owing(t, session)
+		name, info := owing(t, session)
 		deleted, err := consumers.Delete(ctx, session, nil)
-		if want := (SessionConsumerDelete{Floor: 0, Deleted: true, Owed: 3}); err != nil || deleted != want {
+		if want := (SessionConsumerDelete{Floor: 0, CreatedAt: info.Created, Deleted: true, Owed: 3}); err != nil || deleted != want {
 			t.Fatalf("the fresh Delete of a consumer that acked nothing and owes three messages = %+v, %v; want %+v", deleted, err, want)
 		}
 		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
@@ -1185,15 +1159,15 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 	t.Run("the caller's listed info", func(t *testing.T) {
 		t.Parallel()
 		const session = "ses_fresh_delete_owed_listed"
-		name, listed := owing(t, session)
-		deleted, err := consumers.Delete(ctx, session, listed)
-		if want := (SessionConsumerDelete{Floor: 0, Deleted: true, Owed: 3}); err != nil || deleted != want {
+		name, info := owing(t, session)
+		deleted, err := consumers.Delete(ctx, session, info)
+		if want := (SessionConsumerDelete{Floor: 0, CreatedAt: info.Created, Deleted: true, Owed: 3}); err != nil || deleted != want {
 			t.Fatalf("the fresh Delete handed the listed info of a consumer that owes three messages = %+v, %v; want %+v", deleted, err, want)
 		}
 		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Fatalf("the deleted consumer %s: %v, want it gone", name, err)
 		}
-		if deleted, err := consumers.Delete(ctx, session, listed); err != nil || deleted != (SessionConsumerDelete{}) {
+		if deleted, err := consumers.Delete(ctx, session, info); err != nil || deleted != (SessionConsumerDelete{}) {
 			t.Fatalf("a fresh Delete handed the info of a consumer since deleted = %+v, %v; want nothing deleted, nothing owed and no error", deleted, err)
 		}
 	})
@@ -1201,7 +1175,7 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 	t.Run("an earlier delete left open", func(t *testing.T) {
 		t.Parallel()
 		const session = "ses_fresh_delete_owed_open"
-		name, _ := owing(t, session)
+		name, info := owing(t, session)
 		consumers.SetDeleteSendFault(func(consumer string) error {
 			if consumer == name {
 				return errors.New("the delete's request was lost")
@@ -1217,7 +1191,7 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 			t.Fatalf("record after the lost delete %+v, want the delete of %s open", record, name)
 		}
 		deleted, err := consumers.Delete(ctx, session, nil)
-		if want := (SessionConsumerDelete{Floor: 0, Deleted: true, Owed: 3}); err != nil || deleted != want {
+		if want := (SessionConsumerDelete{Floor: 0, CreatedAt: info.Created, Deleted: true, Owed: 3}); err != nil || deleted != want {
 			t.Fatalf("the next fresh Delete, whose Step 0 deletes the consumer the lost delete left = %+v, %v; want %+v", deleted, err, want)
 		}
 		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {

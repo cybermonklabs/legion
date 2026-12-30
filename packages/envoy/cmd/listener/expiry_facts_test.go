@@ -41,10 +41,10 @@ var factsChanges = []factsChange{
 	}},
 }
 
-func (r *expiryRig) nextListener(t *testing.T) *expiryRig {
+func (r *expiryRig) nextListener(t *testing.T, options ...session.KnownSessionsOption) *expiryRig {
 	t.Helper()
 	client := relayRigClient(t, r.url, bus.WithKeepInterval(backgroundReadsHeld))
-	next := unwalkedExpiryRigOn(t, newRelayRigUnownedOn(t, client, r.url, relayPauseFirst, relayPauseMax))
+	next := unwalkedExpiryRigOn(t, newRelayRigUnownedOn(t, client, r.url, relayPauseFirst, relayPauseMax), options...)
 	next.sessionID, next.resume = r.sessionID, r.resume
 	return next
 }
@@ -78,6 +78,7 @@ func TestALossIsToldWhereItsAccessFactsChangedBeforeTheAnswerToTheMessageBeforeI
 				t.Parallel()
 				rig, first, second := change.owedBefore(t)
 				if handed {
+					leaveUnconfirmed(t, rig.consumers, rig.sessionID, 2)
 					standIn := rig.attach(t, nil)
 					frames := standIn.receive(t, 2)
 					standIn.reply(frames[1], bus.RelayReplyReceived)
@@ -100,6 +101,7 @@ func TestANoticeAfterChangedAccessFactsNamesOnlyTheMessageThatWasNotRead(t *test
 		t.Run(change.name, func(t *testing.T) {
 			t.Parallel()
 			rig, first, second := change.owedBefore(t)
+			leaveUnconfirmed(t, rig.consumers, rig.sessionID, 2)
 			standIn := rig.attach(t, nil)
 			frames := standIn.receive(t, 2)
 			standIn.reply(frames[0], bus.RelayReplyReceived)
