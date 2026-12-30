@@ -2575,14 +2575,15 @@ test("a rejected frame's report that landed with no answer back is not said to b
     const delivery = createChannelDelivery({
       identity,
       notifier: new FakeNotifier(),
-      reply: (target, result) =>
-        postDispatchReply(
+      reply: async (target, result) => {
+        await postDispatchReply(
           identity,
           sessionConfigFile("claude", process.env),
           target,
           result,
           CLAUDE_ENVOY_USER_AGENT,
-        ),
+        )
+      },
       stderr: (line) => void process.stderr.write(line),
     })
 

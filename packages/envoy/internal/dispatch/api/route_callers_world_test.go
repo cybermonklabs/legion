@@ -52,6 +52,8 @@ const (
 	callerRestricted   = "restricted@example.com"
 	callerOutsider     = "outsider@example.com"
 	callerOtherProject = "OTHER"
+	callerUsedProject  = "USED"
+	callerUsedSession  = "ses_caller_used0001"
 	callerOtherSession = "ses_caller_other0001"
 )
 
@@ -512,16 +514,19 @@ func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *call
 	w.said, w.personalTokens = map[string]bool{}, map[string]string{}
 	w.listener = httptest.NewServer(w.handler)
 	testcleanup.Add(t, w.listener.Close)
-	if created := dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": callerOtherProject, "name": "The other project",
-	}, "alice"); created.Code != http.StatusCreated {
-		t.Fatalf("create %s: status=%d body=%s", callerOtherProject, created.Code, cutBody(created.Body.String()))
+	for project, name := range map[string]string{callerOtherProject: "The other project", callerUsedProject: "The project a session used"} {
+		if created := dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": project, "name": name,
+		}, "alice"); created.Code != http.StatusCreated {
+			t.Fatalf("create %s: status=%d body=%s", project, created.Code, cutBody(created.Body.String()))
+		}
 	}
 	seedExec(t, w.database, "the sessions whose conversation a caller asks for", `insert into agent_sessions (id, person)
 		select id, 'alice' from unnest($1::text[]) id`, []string{plannerSessionID, interruptTestSession})
 	if !w.server.released {
 		seedMember(t, w.database, w.deps, callerRestricted, "restricted", callerOtherProject)
 		useSession(t, w.database, tourRecipient, "alice")
+		useSession(t, w.database, callerUsedSession, "alice", callerUsedProject)
 	}
 	seedMember(t, w.database, w.deps, callerOutsider, "full", "")
 	sessions := peoplestore.NewPgSessionStore(w.database.Pool)
@@ -595,6 +600,17 @@ type callerTarget struct {
 	projects []string
 	session  string
 	person   bool
+	// offIssue is whether the request stores an entry on no issue and no document of a project.
+	offIssue bool
+}
+
+// writer is the session whose token presents the request: for an entry off an issue one that also used a project which that
+// token does not reach, whatever its world was asked before.
+func (target callerTarget) writer(session string) string {
+	if target.offIssue {
+		return callerUsedSession
+	}
+	return session
 }
 
 func (w *callerWorld) sessionToken(session, scope string, projects []string) string {
@@ -664,7 +680,7 @@ func (w *callerWorld) latestProject(t *testing.T) string {
 	if w.drive != nil {
 		return driveProject
 	}
-	made := w.strings(t, `select key from projects where key <> $1 order by created_at desc, key desc limit 1`, callerOtherProject)
+	made := w.strings(t, `select key from projects where key <> all($1) order by created_at desc, key desc limit 1`, []string{callerOtherProject, callerUsedProject})
 	if len(made) == 0 {
 		return callerOtherProject
 	}
@@ -676,7 +692,7 @@ func (w *callerWorld) projectsOf(t *testing.T) []string {
 	if w.drive == nil {
 		return nil
 	}
-	return slices.DeleteFunc(w.strings(t, `select key from projects order by key`), func(key string) bool { return key == callerOtherProject })
+	return slices.DeleteFunc(w.strings(t, `select key from projects order by key`), func(key string) bool { return key == callerOtherProject || key == callerUsedProject })
 }
 
 func seedGoingPlan(t *testing.T, database *store.Store, run, issue string) {

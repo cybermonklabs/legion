@@ -266,6 +266,7 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 		slices.Sort(projects)
 		return callerBuilt{send: send, target: callerTarget{
 			project: project, projects: projects, session: cmp.Or(mount.sessionOf(send.target), callerBodySession(send.body)), person: person,
+			offIssue: slices.Contains(callerOffIssueMounts, mount.name()),
 		}}
 	}
 }

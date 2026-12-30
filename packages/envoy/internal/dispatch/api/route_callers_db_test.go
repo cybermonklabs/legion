@@ -56,6 +56,8 @@ const (
 		"once a project is private, nobody adds a follower that they see nowhere"
 	decisionSessionProject = "decided difference in R2 of dispatch://INFRA-10019/spec#b-r-session-writers: " +
 		"what a session writes or is sent follows the project that a token of its own gave the session, and has none before"
+	decisionUsedProject = "decided difference in R11 of dispatch://INFRA-10021/spec: " +
+		"a session that used a private project stores nothing off an issue with a credential that does not reach that project"
 	decisionLimitedMember = "decided difference in R1 of dispatch://INFRA-10018/spec#b-r1 and in R6 of dispatch://INFRA-10019/spec#b-r-answers-order: " +
 		"a limited member reads and writes what it sees, and anything else is missing for it"
 	decisionHiddenConversation = "decided difference in R3 of dispatch://INFRA-10021/spec#b-r3: " +
@@ -76,6 +78,8 @@ var callersOutsideTheProject = []string{"account-entry", "daemon-other", "outsid
 var callersUnderAToken = []string{"personal-noscope", "personal-person", "personal-person-approve", "personal-person-login", "shared"}
 
 var refusedLimitedMember = []callerOutcome{{status: http.StatusForbidden, code: apicode.RestrictedMember}}
+
+var refusedUsedProject = callerOutcome{status: http.StatusForbidden, code: apicode.SessionProjectHidden, keyed: true}
 
 var callerRowSecurityChanges = []struct {
 	decision        string
@@ -114,12 +118,12 @@ var callerRowSecurityChanges = []struct {
 		mounts:   []string{"PATCH /api/v2/asks/{id}", "PUT /api/v2/asks/{id}/state"},
 		answered: []callerOutcome{{status: http.StatusForbidden, code: apicode.OAuthScopeRequired}},
 		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.AskNotFound}},
-	{decision: decisionSessionProject, callers: []string{"session-own", "session-other"}, mounts: callerOnBothVersions(http.MethodPost, "/broadcasts"),
-		answered: []callerOutcome{{status: http.StatusCreated}},
-		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.NotFound, keyed: true}},
-	{decision: decisionSessionProject, callers: []string{"session-other"}, mounts: []string{"POST /api/v2/agents/{session_id}/messages"},
-		answered: []callerOutcome{{status: http.StatusCreated}},
-		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.NotFound, keyed: true}},
+	{decision: decisionUsedProject, callers: []string{"session-own", "session-other"}, mounts: callerOnBothVersions(http.MethodPost, "/broadcasts"),
+		answered: []callerOutcome{{status: http.StatusCreated}}, answers: refusedUsedProject},
+	{decision: decisionUsedProject, callers: []string{"session-other"}, mounts: callerOnBothVersions(http.MethodPost, "/agents/{session_id}/messages"),
+		answered: []callerOutcome{{status: http.StatusCreated}}, answers: refusedUsedProject},
+	{decision: decisionUsedProject, callers: []string{"job", "session-own", "session-other"}, mounts: []string{"POST /api/v2/going-requests"},
+		answered: []callerOutcome{{status: http.StatusCreated}}, answers: refusedUsedProject},
 	{decision: decisionSessionProject, callers: callersUnderAToken, mounts: []string{"POST /api/v1/messages/{id}/deliveries/{attempt}/accept"},
 		answered: []callerOutcome{{status: http.StatusNotFound, code: apicode.MessageNotFound}},
 		answers:  callerOutcome{status: http.StatusOK, keyed: true}},

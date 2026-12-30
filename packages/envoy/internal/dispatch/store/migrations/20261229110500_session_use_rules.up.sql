@@ -292,7 +292,7 @@ begin
     end if;
   end loop;
 
-  if cardinality(known) <> 0 and current_setting('role', true) = 'dispatch_app' then
+  if cardinality(known) <> 0 and (current_setting('role', true) = 'dispatch_app' or source in ('artifact_versions', 'artifacts')) then
     if source = any(array['artifact_versions', 'artifacts', 'broadcasts', 'going_requests', 'graph_nodes', 'messages']) and current_setting('dispatch.viewer_session_proven', true) = 'true'
       and (coalesce(public.session_use_unmarked(held), '{}') || added) <@ (seen || own || known) then
       raise exception 'the writing session used a project that its credential does not reach' using errcode = 'DS403';
