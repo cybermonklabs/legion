@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"golang.org/x/sync/errgroup"
 
@@ -20,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -32,7 +31,6 @@ const (
 	changeQueryUnits   = 500
 	changeCommentsRead = 50
 	changeTextUnits    = 24000
-	changeBlockUnits   = 4000
 )
 
 var _ changeplan.Source = (*changeWork)(nil)
@@ -230,58 +228,53 @@ func (w *changeWork) Text(ctx context.Context, key string) (string, error) {
 	return all, nil
 }
 
-func (w *changeWork) selection(ctx context.Context, page *goingrun.Context) ([]changeplan.Block, string, error) {
+func (w *changeWork) selection(ctx context.Context, page *goingrun.Context) (string, error) {
 	named := page.Blocks
 	if len(named) == 0 && page.Block != "" {
 		named = []string{page.Block}
 	}
-	if len(named) == 0 {
-		return nil, "", nil
+	if len(named) == 0 || page.Selection == "" {
+		return "", nil
 	}
-	var blocks []changeplan.Block
-	var held []string
-	left := changeBlockUnits
+	held := make([]string, 0, len(named))
 	for _, ref := range named {
 		var answer struct {
 			Node struct{ Text string } `json:"node"`
 		}
 		found, err := w.read(ctx, "/api/v2/references", url.Values{"to": {ref}, "limit": {"1"}}, &answer)
-		if err != nil {
-			return nil, "", err
-		}
-		if !found {
-			continue
+		if err != nil || !found {
+			return "", err
 		}
 		held = append(held, answer.Node.Text)
-		written, _ := text.HeadUnits16(answer.Node.Text, left)
-		left -= text.Units16(written)
-		blocks = append(blocks, changeplan.Block{Ref: ref, Text: written})
 	}
-	if len(blocks) == 0 {
-		return nil, "", nil
+	if !selectionHeld(page.Selection, held) {
+		return "", nil
 	}
-	selected := ""
-	if len(blocks) == len(named) && selectionHeld(page.Selection, held) {
-		selected = page.Selection
-	}
-	return blocks, selected, w.Note(ctx, "Read the selected text")
+	return page.Selection, w.Note(ctx, "Read the selected text")
 }
 
-var markdownLinkTarget = regexp.MustCompile(`\]\([^)]*\)`)
-
-func selectionHeld(selection string, texts []string) bool {
-	want := lettersOf(selection)
-	return want != "" && strings.Contains(lettersOf(markdownLinkTarget.ReplaceAllString(strings.Join(texts, "\n"), "]")), want)
+func selectionHeld(selection string, blocks []string) bool {
+	var shown strings.Builder
+	for _, markdown := range blocks {
+		writeShownWords(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), &shown)
+	}
+	want := strings.Join(strings.Fields(selection), " ")
+	return want != "" && strings.Contains(strings.Join(strings.Fields(shown.String()), " "), want)
 }
 
-func lettersOf(words string) string {
-	var kept strings.Builder
-	for _, r := range words {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			kept.WriteRune(unicode.ToLower(r))
+func writeShownWords(node *pmdoc.Node, into *strings.Builder) {
+	switch {
+	case node == nil:
+	case node.Type == "text":
+		into.WriteString(node.Text)
+	case node.Type == "hardbreak":
+		into.WriteString("\n")
+	case len(node.Children) != 0:
+		for _, child := range node.Children {
+			writeShownWords(child, into)
 		}
+		into.WriteString("\n")
 	}
-	return kept.String()
 }
 
 type changeComments struct {
