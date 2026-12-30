@@ -1724,3 +1724,48 @@ test("the new token's one-time value stands in view once the New token dialog cl
     "the token's one-time value, once the dialog closed"
   ).toBeInViewport();
 });
+
+test("while New token is open a screen reader reaches only the dialog, and Settings again once Escape closes it", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const opener = page.getByRole("button", { name: "New token" });
+  const dialog = await openNewToken(page);
+  await expect(dialog.getByLabel("Label", { exact: true })).toBeFocused();
+  await expect(opener).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Agent tokens" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Agent tokens" })).toHaveCount(1);
+});
+
+test("with New token open, Retry in the corner sends a refused revoke again, and the dialog stays open with the focus back in its Label", async ({
+  page,
+}) => {
+  await mintAsAlice({ name: "Refused revoke" });
+  await page.goto("/settings");
+  let revokes = 0;
+  await page.route("**/api/v1/me/agent-tokens/*", (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    revokes += 1;
+    return route.fulfill({
+      body: JSON.stringify({ code: "TOKEN_REVOKE_REFUSED", error: "Not now." }),
+      contentType: "application/json",
+      status: 400,
+    });
+  });
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Revoke Refused revoke" }).click();
+  await expect.poll(() => revokes).toBe(1);
+  const retry = page.getByTestId("pending-writes").getByRole("button", { name: "Retry" });
+  await expect(retry).toBeVisible();
+
+  const dialog = await openNewToken(page);
+  const label = dialog.getByLabel("Label", { exact: true });
+  await expect(label).toBeFocused();
+  await retry.click();
+  await expect.poll(() => revokes).toBe(2);
+  await expect(dialog).toBeVisible();
+  await expect(label).toBeFocused();
+});

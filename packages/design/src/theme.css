@@ -40,6 +40,7 @@
   --color-success: var(--color-emerald-700);
   --color-callout-success-line: var(--color-emerald-200);
   --color-progress: var(--color-sky-500);
+  --color-backdrop: var(--color-slate-950);
   --color-merged: #57534e;
   --color-surface-recessed: var(--color-white);
   --color-badge-info-raised: var(--color-sky-100);

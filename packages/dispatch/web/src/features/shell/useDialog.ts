@@ -1,4 +1,4 @@
-import { holdModal, moveAcrossModal } from "@legion/design/ui";
+import { type DialogProps, holdModal, innermostModal, moveAcrossModal } from "@legion/design/ui";
 import {
   type RefObject,
   useEffect,
@@ -21,6 +21,7 @@ import {
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { selectionBarKeys } from "../threads/quote-reply";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
+import { focusOnDocument } from "./roving";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
@@ -61,25 +62,8 @@ const scrollLock = {
   },
 };
 
-const openDialogs = new Set<HTMLElement | null>();
-
-function innermostOpenDialog(): HTMLElement | null | undefined {
-  let innermost: HTMLElement | null | undefined;
-  for (const container of openDialogs) {
-    const containerIsAncestorOfInnermost =
-      container !== null &&
-      innermost !== null &&
-      innermost !== undefined &&
-      container.contains(innermost);
-    if (innermost === undefined || !containerIsAncestorOfInnermost) {
-      innermost = container;
-    }
-  }
-  return innermost;
-}
-
 export function dialogOpen(): boolean {
-  return openDialogs.size > 0;
+  return innermostModal() !== null;
 }
 
 export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
@@ -189,6 +173,167 @@ function handOverFocus(container: HTMLElement | null, giveBackTo: ReturnTarget |
   return held;
 }
 
+function useOpener(open: boolean): RefObject<HTMLElement | null> {
+  const openerRef = useRef<HTMLElement | null>(null);
+  useInsertionEffect(() => {
+    if (open) {
+      openerRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+  }, [open]);
+  return openerRef;
+}
+
+function closeKey(
+  containerRef: RefObject<HTMLElement | null>,
+  onCloseRef: RefObject<() => void>
+): KeyBinding {
+  return {
+    effect: "moves the reader",
+    id: "dialog.close",
+    fallback: true,
+    inEditable: true,
+    keys: "Escape",
+    label: "Close dialog",
+    run: () => onCloseRef.current(),
+    when: () => innermostModal() === containerRef.current,
+  };
+}
+
+function useDialogKeys(
+  open: boolean,
+  containerRef: RefObject<HTMLElement | null>,
+  onCloseRef: RefObject<() => void>
+): void {
+  useKeymapScope(open ? DIALOG_SCOPE : null);
+  useKeymap(
+    DIALOG_SCOPE,
+    open
+      ? [
+          closeKey(containerRef, onCloseRef),
+          ...selectionBarKeys().map(
+            (binding): KeyBinding => ({
+              ...binding,
+              fallback: true,
+              when: () => {
+                const container = containerRef.current;
+                const selection = window.getSelection();
+                return (
+                  container !== null &&
+                  innermostModal() === container &&
+                  selection !== null &&
+                  selection.rangeCount > 0 &&
+                  container.contains(selection.getRangeAt(0).commonAncestorContainer) &&
+                  binding.when?.() !== false
+                );
+              },
+            })
+          ),
+        ]
+      : []
+  );
+}
+
+function recordOpening(
+  container: HTMLElement | null,
+  opener: HTMLElement | null,
+  initialFocusRef: RefObject<HTMLElement | null> | undefined,
+  focusesItself: boolean
+): FocusRecord {
+  if (container !== null) {
+    tellPanelsDialogOpens(container);
+  }
+  const active = document.activeElement;
+  const before = container?.contains(active) === true ? opener : active;
+  const record: FocusRecord = {
+    firstFramePending: true,
+    giveBackTo:
+      before instanceof HTMLElement && before !== document.body ? returnTarget(before) : null,
+    madeFocusable: false,
+    namedFieldTookFocus: false,
+  };
+  if (before instanceof HTMLElement) {
+    const marked = before.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`);
+    if (marked) {
+      markedAncestors.set(before, marked);
+    } else {
+      markedAncestors.delete(before);
+    }
+  }
+  if (container === null) {
+    return record;
+  }
+  if (!dialogOwnsFocus(container, active)) {
+    const named = initialFocusRef?.current;
+    if (named != null && isTextField(named)) {
+      named.focus();
+      record.namedFieldTookFocus = document.activeElement === named;
+    }
+    if (focusesItself && !container.contains(document.activeElement)) {
+      makeFocusableFor(container, record);
+      container.focus({ preventScroll: true });
+    }
+  } else if (takeOverTargetOfInner(container, active, record)) {
+    makeFocusableFor(container, record);
+  } else if (!container.contains(active)) {
+    giveBackToEnclosing(container, record);
+  }
+  focusRecords.set(container, record);
+  return record;
+}
+
+function giveFocusBack(
+  container: HTMLElement | null,
+  record: FocusRecord | null,
+  override: HTMLElement | null | undefined
+): void {
+  const giveBackTo =
+    override === undefined
+      ? (record?.giveBackTo ?? null)
+      : override === null
+        ? null
+        : returnTarget(override);
+  if (handOverFocus(container, giveBackTo) || override === null) return;
+  if (override !== undefined) {
+    override.focus({ preventScroll: true });
+    return;
+  }
+  const opener = giveBackTo?.element;
+  if (opener !== undefined && giveBackTo?.readLoss != null) {
+    if (!opener.isConnected) {
+      if (
+        !focusLost() &&
+        !(container !== null && dialogOwnsFocus(container, document.activeElement))
+      ) {
+        return;
+      }
+      if (giveBackTo.readLoss()) return;
+    } else if (container !== null && focusOnPressLandingFrom(container)) {
+      return;
+    }
+  }
+  const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
+  if (
+    opener !== undefined &&
+    !document.contains(opener) &&
+    returnTo !== undefined &&
+    document.contains(returnTo)
+  ) {
+    returnTo.focus({ preventScroll: true });
+    return;
+  }
+  if (opener !== undefined && document.contains(opener)) {
+    opener.focus({ preventScroll: true });
+    if (container !== null && document.activeElement === opener) {
+      armHeldControl(opener, container);
+    }
+  } else if (giveBackTo !== null) {
+    giveBackTo.fromPlace();
+  } else {
+    document.body.focus({ preventScroll: true });
+  }
+}
+
 export interface UseDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
@@ -211,49 +356,8 @@ export function useDialog<T extends HTMLElement>({
   onCloseRef.current = onClose;
   const restoreFocusToRef = useRef(restoreFocusTo);
   restoreFocusToRef.current = restoreFocusTo;
-  const openerRef = useRef<HTMLElement | null>(null);
-  useInsertionEffect(() => {
-    if (open) {
-      openerRef.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    }
-  }, [open]);
-  useKeymapScope(open ? DIALOG_SCOPE : null);
-  useKeymap(
-    DIALOG_SCOPE,
-    open
-      ? [
-          {
-            effect: "moves the reader",
-            id: "dialog.close",
-            fallback: true,
-            inEditable: true,
-            keys: "Escape",
-            label: "Close dialog",
-            run: () => onCloseRef.current(),
-            when: () => innermostOpenDialog() === containerRef.current,
-          },
-          ...selectionBarKeys().map(
-            (binding): KeyBinding => ({
-              ...binding,
-              fallback: true,
-              when: () => {
-                const container = containerRef.current;
-                const selection = window.getSelection();
-                return (
-                  container !== null &&
-                  innermostOpenDialog() === container &&
-                  selection !== null &&
-                  selection.rangeCount > 0 &&
-                  container.contains(selection.getRangeAt(0).commonAncestorContainer) &&
-                  binding.when?.() !== false
-                );
-              },
-            })
-          ),
-        ]
-      : []
-  );
+  const openerRef = useOpener(open);
+  useDialogKeys(open, containerRef, onCloseRef);
 
   const focusRecord = useRef<FocusRecord | null>(null);
 
@@ -262,46 +366,11 @@ export function useDialog<T extends HTMLElement>({
       return;
     }
     const container = containerRef.current;
-    if (container !== null) {
-      tellPanelsDialogOpens(container);
-    }
-    const active = document.activeElement;
-    const before = container?.contains(active) === true ? openerRef.current : active;
-    const record: FocusRecord = {
-      firstFramePending: true,
-      giveBackTo:
-        before instanceof HTMLElement && before !== document.body ? returnTarget(before) : null,
-      madeFocusable: false,
-      namedFieldTookFocus: false,
-    };
+    const record = recordOpening(container, openerRef.current, initialFocusRef, true);
     focusRecord.current = record;
-    if (before instanceof HTMLElement) {
-      const marked = before.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`);
-      if (marked) {
-        markedAncestors.set(before, marked);
-      } else {
-        markedAncestors.delete(before);
-      }
-    }
     if (container === null) {
       return;
     }
-    if (!dialogOwnsFocus(container, active)) {
-      const named = initialFocusRef?.current;
-      if (named != null && isTextField(named)) {
-        named.focus();
-        record.namedFieldTookFocus = document.activeElement === named;
-      }
-      if (!container.contains(document.activeElement)) {
-        makeFocusableFor(container, record);
-        container.focus({ preventScroll: true });
-      }
-    } else if (takeOverTargetOfInner(container, active, record)) {
-      makeFocusableFor(container, record);
-    } else if (!container.contains(active)) {
-      giveBackToEnclosing(container, record);
-    }
-    focusRecords.set(container, record);
     return () => {
       focusRecords.delete(container);
     };
@@ -346,7 +415,6 @@ export function useDialog<T extends HTMLElement>({
       }
     });
 
-    openDialogs.add(container);
     const releaseModal = container === null ? undefined : holdModal(container);
 
     const handleTab = (event: KeyboardEvent) => {
@@ -381,60 +449,131 @@ export function useDialog<T extends HTMLElement>({
     return () => {
       window.cancelAnimationFrame(initialFocusFrame);
       releaseModal?.();
-      openDialogs.delete(container);
       container?.removeEventListener("keydown", handleTab);
       stopBeingFocusable();
       scrollLock.release();
-      const override = restoreFocusToRef.current?.();
-      const giveBackTo =
-        override === undefined
-          ? (record?.giveBackTo ?? null)
-          : override === null
-            ? null
-            : returnTarget(override);
-      if (handOverFocus(container, giveBackTo) || override === null) return;
-      if (override !== undefined) {
-        override.focus({ preventScroll: true });
-        return;
-      }
-      const opener = giveBackTo?.element;
-      if (opener !== undefined && giveBackTo?.readLoss != null) {
-        if (!opener.isConnected) {
-          if (
-            !focusLost() &&
-            !(container !== null && dialogOwnsFocus(container, document.activeElement))
-          ) {
-            return;
-          }
-          if (giveBackTo.readLoss()) return;
-        } else if (container !== null && focusOnPressLandingFrom(container)) {
-          return;
-        }
-      }
-      const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
-      if (
-        opener !== undefined &&
-        !document.contains(opener) &&
-        returnTo !== undefined &&
-        document.contains(returnTo)
-      ) {
-        returnTo.focus({ preventScroll: true });
-        return;
-      }
-      if (opener !== undefined && document.contains(opener)) {
-        opener.focus({ preventScroll: true });
-        if (container !== null && document.activeElement === opener) {
-          armHeldControl(opener, container);
-        }
-      } else if (giveBackTo !== null) {
-        giveBackTo.fromPlace();
-      } else {
-        document.body.focus({ preventScroll: true });
-      }
+      giveFocusBack(container, record, restoreFocusToRef.current?.());
     };
   }, [open, initialFocusRef]);
 
   return { containerRef };
+}
+
+export interface PackageDialogOptions {
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  onClose: () => void;
+  open?: boolean;
+  restoreFocusTo?: () => HTMLElement | null | undefined;
+}
+
+export interface PackageDialogHandle {
+  element: HTMLElement | null;
+  popup: {
+    initialFocus?: RefObject<HTMLElement | null>;
+    ref: (element: HTMLElement | null) => void;
+  };
+  root: Required<Pick<DialogProps, "onOpenChange" | "open" | "restoreFocusTo">>;
+}
+
+const keepFocusWhereThePageLeftIt = (): false => false;
+
+function useFocusBackFromOutsidePress(container: HTMLElement | null): void {
+  useEffect(() => {
+    if (container === null) {
+      return;
+    }
+    const active = document.activeElement;
+    let inside = active instanceof HTMLElement && container.contains(active) ? active : null;
+    let timer: number | undefined;
+    const focused = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement) inside = event.target;
+    };
+    const clicked = (event: MouseEvent) => {
+      const pressed = event.target;
+      if (!(pressed instanceof Node) || container.contains(pressed)) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (pressed.isConnected || !focusOnDocument() || innermostModal() !== container) {
+          return;
+        }
+        const target = inside?.isConnected ? inside : container;
+        target.focus({ preventScroll: true });
+        if (document.activeElement !== target) container.focus({ preventScroll: true });
+      });
+    };
+    container.addEventListener("focusin", focused);
+    document.addEventListener("click", clicked, true);
+    return () => {
+      window.clearTimeout(timer);
+      container.removeEventListener("focusin", focused);
+      document.removeEventListener("click", clicked, true);
+    };
+  }, [container]);
+}
+
+export function usePackageDialog({
+  initialFocusRef,
+  onClose,
+  open = true,
+  restoreFocusTo,
+}: PackageDialogOptions): PackageDialogHandle {
+  const [popup, setPopup] = useState<HTMLElement | null>(null);
+  const container = open ? popup : null;
+  const containerRef = useRef(container);
+  containerRef.current = container;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const restoreFocusToRef = useRef(restoreFocusTo);
+  restoreFocusToRef.current = restoreFocusTo;
+  const openerRef = useOpener(open);
+  useKeymap(DIALOG_SCOPE, open ? [closeKey(containerRef, onCloseRef)] : []);
+  useFocusBackFromOutsidePress(container);
+
+  const focusRecord = useRef<FocusRecord | null>(null);
+
+  useLayoutEffect(() => {
+    if (container === null) {
+      return;
+    }
+    focusRecord.current = recordOpening(container, openerRef.current, initialFocusRef, false);
+    return () => {
+      focusRecords.delete(container);
+    };
+  }, [container, initialFocusRef]);
+
+  useEffect(() => {
+    if (container === null) {
+      return;
+    }
+    const record = focusRecord.current;
+    const firstFrame = window.requestAnimationFrame(() => {
+      if (record !== null) {
+        record.firstFramePending = false;
+      }
+    });
+    return () => {
+      window.cancelAnimationFrame(firstFrame);
+      giveFocusBack(container, record, restoreFocusToRef.current?.());
+    };
+  }, [container]);
+
+  return {
+    element: container,
+    popup: { initialFocus: initialFocusRef, ref: setPopup },
+    root: {
+      onOpenChange: (next, details) => {
+        if (next) return;
+        if (details.reason === "escape-key") {
+          details.cancel();
+          details.allowPropagation();
+          return;
+        }
+        onCloseRef.current();
+      },
+      open,
+      restoreFocusTo: keepFocusWhereThePageLeftIt,
+    },
+  };
 }
 
 export function useMediaQuery(query: string): boolean {
