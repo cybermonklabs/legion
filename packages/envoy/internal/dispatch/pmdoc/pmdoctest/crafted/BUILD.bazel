@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "crafted_test",
+    size = "small",
     srcs = ["crafted_test.go"],
     embed = [":crafted"],
     deps = ["@com_github_reearth_ygo//crdt"],
