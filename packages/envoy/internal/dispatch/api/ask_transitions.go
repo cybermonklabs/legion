@@ -76,6 +76,25 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, core.AskMentionResponse{ShapedAsk: core.NewShapedAsk(ask, core.WantsDisplayTrees(r)), People: people})
 }
 
+func answerTextOf(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	lined := pmdoc.LineFeeds(*raw)
+	if err := askEventBodyRefusal("text", lined); err != nil {
+		return nil, err
+	}
+	return &lined, nil
+}
+
+func answerPartiesOf(answer *string, approveOnly bool, origins text.Origins) core.CommentParties {
+	var named core.CommentParties
+	if answer != nil && !approveOnly {
+		core.ReadBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*answer, origins))
+	}
+	return named
+}
+
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack core.AskReadBack, people *[]string) (model.Ask, bool) {
 	if s.refusePersonPodDecision(w, r, "an answer") {
 		return model.Ask{}, false
@@ -84,24 +103,13 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if !ok {
 		return model.Ask{}, false
 	}
-	if input.Text != nil {
-		lined := pmdoc.LineFeeds(*input.Text)
-		input.Text = &lined
-		if length := text.Units16(lined); length > contracts.DispatchEventBodyMax {
-			core.CapExceeded(w, r, "text", length, contracts.DispatchEventBodyMax)
-			return model.Ask{}, false
-		}
-	}
-	expectedEditedAt, provided, err := parseAnswerPrecondition("expected_edited_at", input.ExpectedEditedAt)
+	lined, err := answerTextOf(input.Text)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if !provided {
-		core.WriteError(w, r, apicode.AskRevisionRequired, "expected_edited_at is required")
-		return model.Ask{}, false
-	}
-	replacesAnswer, err := parseReplacesAnswer(input.ExpectedAnswerAt)
+	input.Text = lined
+	expectedEditedAt, replacesAnswer, err := answerPreconditions(input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -111,10 +119,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		return model.Ask{}, false
 	}
 	approveOnly := credential.ApproveOnly
-	var named core.CommentParties
-	if input.Text != nil && !approveOnly {
-		core.ReadBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.Deps.Origins))
-	}
+	named := answerPartiesOf(input.Text, approveOnly, s.Deps.Origins)
 	transition := core.AnswerTransition(actor, input.Selected, input.Text, core.AnswerOptions{
 		Revision:       &core.AnswerRevision{EditedAt: expectedEditedAt},
 		ReplacesAnswer: replacesAnswer,
@@ -126,10 +131,8 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 			if err := s.Deps.Docs.SettleCopiesOf(ctx, ask); err != nil {
 				return err
 			}
-			// kept for one release: roll-window-attributes
 			// kept for one release: stored-ask-state
 			ask.State, ask.Answer = asks.StateAnswered, &answer
-			// kept for one release: roll-window-attributes
 			// kept for one release: stored-ask-state
 			return s.Deps.Docs.KeepAskBlockInStep(ctx, ask, actor)
 		},
@@ -187,6 +190,28 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	return ask, true
 }
 
+func askEventBodyRefusal(field, value string) error {
+	if length := text.Units16(value); length > contracts.DispatchEventBodyMax {
+		return core.CapExceededError(field, length, contracts.DispatchEventBodyMax)
+	}
+	return nil
+}
+
+func answerPreconditions(input answerAskInput) (*string, *time.Time, error) {
+	expectedEditedAt, provided, err := parseAnswerPrecondition("expected_edited_at", input.ExpectedEditedAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !provided {
+		return nil, nil, core.InputErrorf("expected_edited_at", apicode.AskRevisionRequired, "expected_edited_at is required")
+	}
+	replacesAnswer, err := parseReplacesAnswer(input.ExpectedAnswerAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	return expectedEditedAt, replacesAnswer, nil
+}
+
 func approvalAnswerRefusal(ask model.Ask, actor model.Actor) error {
 	if ask.Kind == "approval" && !actor.Act.Holds(model.ScopeApprove) {
 		return core.MissingScopeError(model.ScopeApprove,
@@ -214,7 +239,7 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if actor.Kind == "session" && actsAsPerson(r) && !s.requireAskReads(w, r) {
+	if askCloserActsAsPerson(actor, actsAsPerson(r)) && !s.requireAskReads(w, r) {
 		return
 	}
 	if actor, ok = s.askCloser(w, r, actor, input.Actor, func() (model.Actor, error) {
@@ -231,7 +256,7 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
-	if actor.Kind != "session" || !actsAsPerson(r) {
+	if !askCloserActsAsPerson(actor, actsAsPerson(r)) {
 		return actor, true
 	}
 	asker, err := author()
@@ -245,45 +270,39 @@ func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.A
 	return s.personWithAgent(w, r, supplied)
 }
 
+func askCloserActsAsPerson(actor model.Actor, isPerson bool) bool {
+	return actor.Kind == "session" && isPerson
+}
+
+func resolutionInput(kind, reason string) (string, string) {
+	return strings.TrimSpace(kind), strings.TrimSpace(pmdoc.LineFeeds(reason))
+}
+
+func declineNote(note *string) string {
+	if note == nil {
+		return ""
+	}
+	return strings.TrimSpace(pmdoc.LineFeeds(*note))
+}
+
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack core.AskReadBack) (model.Ask, bool) {
-	kind = strings.TrimSpace(kind)
-	reason = strings.TrimSpace(pmdoc.LineFeeds(reason))
-	if kind != "retracted" && kind != "resolved" {
-		core.WriteError(w, r, apicode.InvalidResolution,
-			`resolution kind must be "retracted" or "resolved", not `+strconv.Quote(kind))
-		return model.Ask{}, false
-	}
-	if reason == "" {
-		core.WriteError(w, r, apicode.InvalidResolution, "resolution requires a kind and reason")
-		return model.Ask{}, false
-	}
-	if length := text.Units16(reason); length > contracts.DispatchEventBodyMax {
-		core.CapExceeded(w, r, "reason", length, contracts.DispatchEventBodyMax)
-		return model.Ask{}, false
-	}
-	if strings.HasPrefix(reason, docs.SettlementRetractionReason) {
-		core.WriteError(w, r, apicode.InvalidResolution,
-			"reason may not begin with "+strconv.Quote(docs.SettlementRetractionReason)+", which marks a retraction the document's settlement wrote")
+	kind, reason = resolutionInput(kind, reason)
+	if err := resolutionInputRefusal(kind, reason); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return model.Ask{}, false
 	}
-	pod := credential.PersonPod
 	if !s.requireAskReads(w, r) {
 		return model.Ask{}, false
 	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, core.AskTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
-			if ask.Kind == "approval" && actor.Kind == "session" && !ask.Author.SameAs(actor) {
-				if pod {
-					return model.Ask{}, core.Errorf(apicode.PersonPodToken,
-						"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
-				}
-				return model.Ask{}, core.Errorf(apicode.NotAuthor,
-					"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+			if err := approvalCloseRefusal(ask, actor, credential.PersonPod); err != nil {
+				return model.Ask{}, err
 			}
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err
@@ -298,6 +317,35 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	return ask, true
 }
 
+func resolutionInputRefusal(kind, reason string) error {
+	if kind != "retracted" && kind != "resolved" {
+		return core.Errorf(apicode.InvalidResolution,
+			`resolution kind must be "retracted" or "resolved", not %s`, strconv.Quote(kind))
+	}
+	if reason == "" {
+		return core.Errorf(apicode.InvalidResolution, "resolution requires a kind and reason")
+	}
+	if err := askEventBodyRefusal("reason", reason); err != nil {
+		return err
+	}
+	if strings.HasPrefix(reason, docs.SettlementRetractionReason) {
+		return core.Errorf(apicode.InvalidResolution,
+			"reason may not begin with %s, which marks a retraction the document's settlement wrote", strconv.Quote(docs.SettlementRetractionReason))
+	}
+	return nil
+}
+
+func approvalCloseRefusal(ask model.Ask, actor model.Actor, pod bool) error {
+	if ask.Kind != "approval" || actor.Kind != "session" || ask.Author.SameAs(actor) {
+		return nil
+	}
+	if pod {
+		return core.Errorf(apicode.PersonPodToken, "%s", core.PersonPodDecisionRefusal("closing another session's approval request is the person's own decision"))
+	}
+	return core.Errorf(apicode.NotAuthor,
+		"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+}
+
 func (s *server) writeClosedBlockState(ctx context.Context, ask model.Ask, actor model.Actor) error {
 	if ask.BlockID == nil {
 		return nil
@@ -305,10 +353,8 @@ func (s *server) writeClosedBlockState(ctx context.Context, ask model.Ask, actor
 	if err := s.Deps.Docs.SettleCopiesOf(ctx, ask); err != nil {
 		return err
 	}
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	ask.State = asks.StateResolved
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	return s.Deps.Docs.KeepAskBlockInStep(ctx, ask, actor)
 }
@@ -346,12 +392,9 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	if !ok {
 		return model.Ask{}, false
 	}
-	note := ""
-	if input.Note != nil {
-		note = strings.TrimSpace(pmdoc.LineFeeds(*input.Note))
-	}
-	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
-		core.CapExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
+	note := declineNote(input.Note)
+	if err := askEventBodyRefusal("note", note); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	if !s.requireAskReads(w, r) {
@@ -360,10 +403,8 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, core.AskTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
-			if ask.Kind == "approval" {
-				return model.Ask{}, core.Errorf(apicode.AskNotDeclinable,
-					"an approval request is answered with %s or %s; it is not declined",
-					docs.ApprovalOptionApprove, docs.ApprovalOptionRequestChanges)
+			if err := declineKindRefusal(ask); err != nil {
+				return model.Ask{}, err
 			}
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err
@@ -380,6 +421,15 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 		return model.Ask{}, false
 	}
 	return ask, true
+}
+
+func declineKindRefusal(ask model.Ask) error {
+	if ask.Kind == "approval" {
+		return core.Errorf(apicode.AskNotDeclinable,
+			"an approval request is answered with %s or %s; it is not declined",
+			docs.ApprovalOptionApprove, docs.ApprovalOptionRequestChanges)
+	}
+	return nil
 }
 
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition core.AskTransition, readBack core.AskReadBack) (model.Ask, error) {
