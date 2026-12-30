@@ -199,8 +199,19 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if found {
 		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)
 	}
-	if err := st.ClearUnstartedTaskProcess(ctx, c.Token, c.Generation); err != nil {
-		return true, err
+	for _, launch := range launches {
+		if !taskLaunchUnstartedAt(c, launch) {
+			continue
+		}
+		cleared := st.ClearUnstartedTaskProcess(ctx, launch, c.Generation)
+		if errors.Is(cleared, store.ErrTaskCustodyChanged) {
+			s.supervisor.log.Info("supervise: the unstarted task launch moved on before the boot cleared its binding, so it is left as it stands",
+				"claim", c.Token, "generation", c.Generation, "issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch)
+			continue
+		}
+		if cleared != nil {
+			return true, cleared
+		}
 	}
 	_, err = m.ReleaseUnfinishedLaunchAt(ctx, c.Generation)
 	return true, err
@@ -209,6 +220,11 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 func nativeTaskStartIsUnbound(c supervise.Claim, launch store.SavedTaskLaunch) bool {
 	return launch.BindingID == c.NativeTaskStartBinding && launch.Claim == c.Token && launch.Issue == c.Issue &&
 		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
+}
+
+func taskLaunchUnstartedAt(c supervise.Claim, launch store.SavedTaskLaunch) bool {
+	return c.Generation != 0 && launch.Claim == c.Token && launch.Issue == c.Issue && launch.ProcessGeneration == c.Generation &&
+		launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
 }
 
 // A start held after its first preparation leaves a launch bound to a generation that has no
