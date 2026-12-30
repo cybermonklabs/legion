@@ -272,7 +272,6 @@ func (p *Persons) verifyManaged(ctx context.Context, m ManagedWorker, claims ide
 	if err != nil {
 		return nil, managedReadError(err)
 	}
-	stamp := box.Annotations[s.PlacementAnnotation]
 	if !sandboxMatches(box, pod.Namespace, *parent) || !s.sandboxLaunchMatches(box, person, launcher, session) {
 		return nil, ErrManagedPodUnverified
 	}
@@ -307,9 +306,14 @@ func (p *Persons) verifyManaged(ctx context.Context, m ManagedWorker, claims ide
 	}
 	recipient := &Recipient{Owner: person, WorkspaceID: id, OwnerIssuer: s.OwnerIssuer, OwnerSubject: ownerSubject, Launcher: launcher, Session: session,
 		Issuer: claims.Issuer, Namespace: pod.Namespace, Pod: pod.Name, PodUID: pod.UID, Parent: *parent, WorkerAPI: m.Worker.URL}
-	if stamp != "" || slices.Contains(s.ManagerNamespaces, pod.Namespace) {
-		if s.PlacementOriginLabel == "" || s.PlacementOrigin == "" || s.PlacementWorkloadAnnotation == "" ||
-			box.Labels[s.PlacementOriginLabel] != s.PlacementOrigin || box.Annotations[s.PlacementWorkloadAnnotation] != parent.Name {
+	// The worker reserves placement marks for its copy of a manager Sandbox.
+	// A placement-enabled namespace can also hold a direct launch.
+	stamp, hasStamp := box.Annotations[s.PlacementAnnotation]
+	origin, hasOrigin := box.Labels[s.PlacementOriginLabel]
+	workloadName, hasWorkload := box.Annotations[s.PlacementWorkloadAnnotation]
+	if hasStamp || hasOrigin || hasWorkload {
+		if s.PlacementAnnotation == "" || s.PlacementOriginLabel == "" || s.PlacementOrigin == "" || s.PlacementWorkloadAnnotation == "" ||
+			stamp == "" || origin != s.PlacementOrigin || workloadName != parent.Name {
 			return nil, ErrManagedPodUnverified
 		}
 		recipient.Placement, err = m.verifyPlacement(ctx, *recipient, stamp)
@@ -373,16 +377,27 @@ func (m ManagedWorker) verifyPlacement(ctx context.Context, recipient Recipient,
 		} `json:"spec"`
 		Status struct {
 			ClusterName string `json:"clusterName"`
+			Conditions  []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+			} `json:"conditions"`
 		} `json:"status"`
 	}
 	path := "/apis/" + s.WorkloadVersion + "/namespaces/" + url.PathEscape(recipient.Namespace) + "/workloads/" + url.PathEscape(parent.Name)
 	if err := m.Manager.call(ctx, http.MethodGet, path, nil, "the managed placement workload", &workload); err != nil {
 		return Placement{}, managedReadError(err)
 	}
+	admitted := false
+	for _, condition := range workload.Status.Conditions {
+		if condition.Type == "Admitted" {
+			admitted = condition.Status == "True"
+			break
+		}
+	}
 	controller := Pod{OwnerReferences: workload.Metadata.OwnerReferences}.controllerSandbox()
 	if workload.APIVersion != s.WorkloadVersion || workload.Kind != "Workload" || workload.Metadata.Name != parent.Name ||
 		workload.Metadata.Namespace != recipient.Namespace || workload.Metadata.UID == "" || workload.Metadata.Deleting != nil ||
-		workload.Spec.QueueName != s.PlacementQueue || workload.Status.ClusterName != s.PlacementWorker || controller == nil || *controller != parent {
+		workload.Spec.QueueName != s.PlacementQueue || workload.Status.ClusterName != s.PlacementWorker || !admitted || controller == nil || *controller != parent {
 		return Placement{}, ErrManagedPodUnverified
 	}
 	return Placement{API: m.Manager.URL, SandboxUID: parent.UID, WorkloadUID: workload.Metadata.UID, Worker: s.PlacementWorker}, nil

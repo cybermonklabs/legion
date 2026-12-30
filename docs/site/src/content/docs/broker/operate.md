@@ -1635,13 +1635,14 @@ person, and while the first person holds the session's name its enrolment is ref
 `BROKER_MANAGED_PERSON_PODS` binds each configured worker issuer and namespace to its API server.
 Cipher checks the live pod before choosing its protected personal, verified Engineering, or ordinary
 named-service path. Protected personal enrolment pins the verified owner and the current pod and
-Sandbox. An ordinary named-service request follows its existing issuer, audience, and service
-rules. A protected or Engineering marker that fails verification cannot use that path.
+Sandbox. A placed personal Pod also needs the manager Workload to remain admitted on that worker.
+An ordinary named-service request follows its existing issuer, audience, and service rules. A protected or Engineering marker that fails verification cannot use that path.
 
 In the Central worker release configuration, set `legacy_owner_label_cutover` to the approved
 UTC time in RFC 3339 format. Only previously eligible Engineering Pods whose Kubernetes
 `metadata.creationTimestamp` is strictly earlier than the cutoff can use this route. The route
-closes at the cutoff plus seven days. An unset value keeps legacy authority closed. Move affected personal sessions to protected Pods by the deadline.
+closes at the cutoff plus seven days. An unset value keeps legacy authority closed. Move affected
+personal sessions to protected Pods by the deadline.
 Provider credentials already delivered to a workload keep their own expiry and revocation rules.
 
 Set `engineering_role.service_account_uid` to the approved Kubernetes ServiceAccount UID for the
