@@ -121,6 +121,10 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	now, err := readProfilesFile(path, policy.ParseProfiles)
+	if err != nil && (strings.Contains(err.Error(), `"profiles" is written more than once`) ||
+		strings.Contains(err.Error(), `proxy derives kind "eqxample", which the file already declares`)) {
+		now, err = readProfilesFile(path, policy.DecodeProfiles)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", profilesCheckName, err)
 		return 1
