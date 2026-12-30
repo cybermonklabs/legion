@@ -13,6 +13,7 @@ import {
   needsFailsWhen,
   newLineKey,
   onlyAKind,
+  placedFirst,
   readLines,
   refusalWords,
   type StoredNode,
@@ -31,6 +32,11 @@ export interface LinePlace {
   readonly after: string | null;
 }
 
+export interface LiftPlace {
+  readonly parent: string | null;
+  readonly after: string;
+}
+
 export interface TreeLines {
   readonly lines: readonly Line[];
   readonly live: string | null;
@@ -39,7 +45,8 @@ export interface TreeLines {
   reopen(key: string): void;
   type(key: string, text: string): void;
   setNegative(key: string, text: string): void;
-  setKind(key: string, kind: LineKind, text: string): void;
+  /** With a place, the line also moves there, before the lines that already stood there. */
+  setKind(key: string, kind: LineKind, text: string, place?: LiftPlace): void;
   move(key: string, place: LinePlace): void;
   leave(key: string): void;
   remove(key: string): void;
@@ -287,15 +294,18 @@ export function useTreeLines({
   );
 
   const setKind = useCallback(
-    (key: string, kind: LineKind, text: string) => {
+    (key: string, kind: LineKind, text: string, place?: LiftPlace) => {
       /** A line already stored is a comment on the server: a pick cannot make it a requirement or
           a check, so the kind stays as it stands and the row never shows one kind while the store
           holds another. The pick is not offered on such a line either. */
-      if (lineOf(key)?.stored !== undefined) return;
+      const line = lineOf(key);
+      if (line === undefined || line.stored !== undefined) return;
+      if (place !== undefined && line.create !== undefined) return;
       window.clearTimeout(pauses.current.get(key));
-      patch(key, { kind, text });
+      if (place === undefined) patch(key, { kind, text });
+      else commit((before) => placedFirst(before, key, place, { kind, text }));
     },
-    [lineOf, patch]
+    [commit, lineOf, patch]
   );
 
   const move = useCallback(
