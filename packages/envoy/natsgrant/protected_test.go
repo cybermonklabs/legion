@@ -442,6 +442,13 @@ func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 	require.Equal(t, protectedTestExpected(all, "proof-frontier", "INFRA", protectedTestGeneration(t, bus.RetentionDurable)), pc.Deny(all, owner).PublishDeny)
 }
 
+func TestThePrivateWakeFamilyTakesTheSubjectOfAPrivateProjectsWakes(t *testing.T) {
+	subject, err := listenerwire.ProjectWakeSubject("INFRA", true)
+	require.NoError(t, err)
+	require.True(t, bus.TokensContain(strings.Split(bus.PrivateLegionWakeSubjects(), "."), strings.Split(subject, ".")),
+		"%s does not take %s", bus.PrivateLegionWakeSubjects(), subject)
+}
+
 func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {
 	grant := natsgrant.Host("hub-a")
 	require.Contains(t, grant.PublishDeny, "notifications.legion.*.wake")
