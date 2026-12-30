@@ -575,6 +575,7 @@ GROUPS = [
         "TestTheLargestMessageTheRouteAcceptsIsRelayedWholeAndOneBytePastIs413",
         "TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount",
         "TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows",
+        "TestTheListenerDurableHandlesStoredHeaders",
         "TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet",
         "TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart",
         "TestTheListenerRefusesAGhostWisprWebhookAtItsStart",
