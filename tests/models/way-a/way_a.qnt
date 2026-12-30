@@ -12448,9 +12448,9 @@ module wayAReadService {
     initProfile("readAnswers").then(tick(4)).then(loseStart).then(rsHeartbeat("r1", 1, "s1", false, true))
       .expect(RSGapStart and rs.records.get("s1").gaps.map(g => (rsCauses(g), g.since, g.openStart))
         == Set((Set(("list", 2)), (4 - MAXAGE) * 5000, true)))
-
-
   action rsBeatArrives: bool = all { rs.beats.size() == 1, nondet x = rs.beats.oneOf() rsBeatAnswer(x) }
+
+
   action rsAnswerBeforeStartLoss: bool =
     initProfile("readAnswers").then(bucketLoss).then(rsHeartbeat("r1", 1, "s2", false, true)).then(loseStart)
       .then(publish("B")).then(rsBeatArrives).then(takeover("r2"))
@@ -12458,7 +12458,7 @@ module wayAReadService {
     rsAnswerBeforeStartLoss.expect(AtLeastOnce and bkt.pseq == 3 and ghost.unanswered.contains("s2"))
 
   run rsAnswerAfterStartLossCaseTest =
-    rsAnswerBeforeStartLoss.then(rsBeatNext("s2")).then(rsHeartbeat("r1", 1, "s2", false, true)).then(rsBeatArrives)
+    rsAnswerBeforeStartLoss.then(rsHeartbeat("r1", 1, "s2", false, true)).then(rsBeatArrives)
       .expect(AtLeastOnce and not(ghost.unanswered.contains("s2")) and ghost.told.contains(("s2", 1, 3)))
 
   run rsAnswerBeforeBucketLossCaseTest =
@@ -12803,10 +12803,11 @@ module wayAReadService {
   run rsJoinedPairLastFaultControl = rsFourGaps.expect(not(RSRoomByRightPair))
 
 
-
   action rsNoteAfterRestore: bool =
     rsListOpen("r1", "s1", false).then(rsListLook("r1", "s1")).then(rsRestoreMailbox).then(rsListNote("r1", "s1"))
       .then(rsListGiveUp("r1", "s1"))
+
+
   action rsGapNotedAfterRestore: bool =
     initProfile("readFull").then(takeBackup).then(logRestore(2)).then(rsConfirmRecovery).then(rsNoteAfterRestore)
   run rsGapNotedAfterRestoreCaseTest =
