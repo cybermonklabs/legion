@@ -2451,7 +2451,17 @@ pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> i
     })
 }
 
-fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
+fn copy_from(from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
+    copy_by(from, to, see, clone)
+}
+
+/// [`copy_from`], where `clone` makes the empty copy share the file's blocks, or says that it can't.
+fn copy_by(
+    mut from: File,
+    to: Option<&Path>,
+    see: &mut (dyn FnMut(&[u8]) + Send),
+    clone: impl FnOnce(&File, &File) -> io::Result<bool>,
+) -> io::Result<String> {
     thread_local! {
         /// Most files are small, and to have so much memory anew for each costs more than to read it.
         static PART: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
@@ -2482,12 +2492,12 @@ fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Se
     }
 }
 
-/// Whether the empty file `copy` now shares each block of `file` (FICLONE). Where it can't, `copy` stays empty: between two
-/// devices that a copy found to share no blocks, and where the call fails.
+/// Whether the empty file `copy` now shares each block of `file` (FICLONE: a reflink on XFS, btrfs and others), which costs no
+/// space and no write until one of the two changes. Where the call fails, `copy` is empty again; a file system that shares no
+/// blocks fails it at once, so to ask costs one call.
 #[cfg(target_os = "linux")]
 fn clone(file: &File, copy: &File) -> io::Result<bool> {
-    static SHARES: Mutex<BTreeMap<(u64, u64), bool>> = Mutex::new(BTreeMap::new());
-    clone_by(file, copy, &SHARES, |file, copy| {
+    clone_by(file, copy, |file, copy| {
         // SAFETY: both descriptors are of files that the caller holds open.
         match unsafe { libc::ioctl(copy, libc::FICLONE, file) } {
             0 => Ok(()),
@@ -2501,32 +2511,16 @@ fn clone(_: &File, _: &File) -> io::Result<bool> {
     Ok(false)
 }
 
-/// [`clone`] by `call`, which gets the two descriptors. What it found for a pair of devices is kept in `shares`: that the two
-/// share blocks, or an error that says that they can't, so that no copy between them asks again. Any other error is left to
-/// the copy that follows, which meets the same fault as a copy without this one.
+/// [`clone`] by `call`, which gets the two descriptors. Any error of it is left to the copy that follows, which meets the same
+/// fault as a copy without this one.
 #[cfg(target_os = "linux")]
-fn clone_by(
-    file: &File,
-    copy: &File,
-    shares: &Mutex<BTreeMap<(u64, u64), bool>>,
-    call: impl FnOnce(i32, i32) -> io::Result<()>,
-) -> io::Result<bool> {
+fn clone_by(file: &File, copy: &File, call: impl FnOnce(i32, i32) -> io::Result<()>) -> io::Result<bool> {
     use std::os::fd::AsRawFd as _;
-    let pair = (file.metadata()?.dev(), copy.metadata()?.dev());
-    if shares.lock().unwrap_or_else(PoisonError::into_inner).get(&pair) == Some(&false) {
-        return Ok(false);
+    if call(file.as_raw_fd(), copy.as_raw_fd()).is_ok() {
+        return Ok(true);
     }
-    let done = call(file.as_raw_fd(), copy.as_raw_fd());
-    let cannot = done.as_ref().err().and_then(io::Error::raw_os_error).is_some_and(|error| {
-        matches!(error, libc::EOPNOTSUPP | libc::EXDEV | libc::EINVAL | libc::ENOTTY | libc::ENOSYS | libc::EBADF)
-    });
-    if done.is_ok() || cannot {
-        shares.lock().unwrap_or_else(PoisonError::into_inner).insert(pair, done.is_ok());
-    }
-    if done.is_err() {
-        copy.set_len(0)?; // what a clone that failed half-way left
-    }
-    Ok(done.is_ok())
+    copy.set_len(0)?; // what a clone that failed half-way left
+    Ok(false)
 }
 
 /// What a content is of.
@@ -3292,48 +3286,43 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    /// Where the two files can share blocks, `clone_by` says so and asks again the next time; where the call fails with an error
-    /// that says that they can't, it never asks again between those devices; any other error is asked again. Each failure
-    /// leaves the copy empty, also where the call wrote a part of it.
+    /// What a copy gives as its digest is that of the bytes the copy holds: where the file system shares the blocks, it is read
+    /// from the copy, so a clone that gave other bytes or fewer is not taken for the file. Where the clone fails, nothing that
+    /// it wrote is left: the copy holds the file's bytes alone.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_copy_asks_to_share_blocks_once_for_devices_that_cannot() {
+    fn a_copy_gives_the_digest_of_what_it_holds_however_its_clone_went() {
         let root = std::env::temp_dir().join(format!("incremental-clone-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("in"), "bytes of the store").unwrap();
-        let half_way = |error: i32| {
-            move |_: i32, copy: i32| {
-                fs::write(format!("/proc/self/fd/{copy}"), "bytes").unwrap();
-                Err(io::Error::from_raw_os_error(error))
-            }
-        };
-        let cannot = [libc::EOPNOTSUPP, libc::EXDEV, libc::EINVAL, libc::ENOTTY, libc::ENOSYS, libc::EBADF];
-        for (error, kept) in cannot.into_iter().map(|error| (error, true)).chain([(libc::EIO, false), (libc::EPERM, false)]) {
-            let shares = Mutex::new(BTreeMap::new());
-            let file = File::open(root.join("in")).unwrap();
-            let copy = File::create(root.join("copy")).unwrap();
-            assert!(!clone_by(&file, &copy, &shares, half_way(error)).unwrap());
-            assert_eq!(fs::read(root.join("copy")).unwrap(), b"", "{error}");
-            let mut asked = false;
-            let again = clone_by(&file, &copy, &shares, |_, _| {
-                asked = true;
-                Err(io::Error::from_raw_os_error(error))
-            });
-            assert_eq!((again.unwrap(), asked), (false, !kept), "{error}");
-            assert_eq!(shares.lock().unwrap().values().copied().collect::<Vec<_>>(), if kept { vec![false] } else { vec![] });
+        let bytes: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        fs::write(root.join("in"), &bytes).unwrap();
+        let mut other = bytes.clone();
+        other[150_000] ^= 1;
+        let long: Vec<u8> = vec![b'x'; 3 * bytes.len()];
+        // What the clone writes, at the start of the copy and without moving its offset, and whether it then fails
+        let cases: [(&[u8], Option<i32>, &[u8]); 6] = [
+            (&bytes, None, &bytes),
+            (&other, None, &other),
+            (&bytes[..1000], None, &bytes[..1000]),
+            (&long, Some(libc::EIO), &bytes),
+            (&long, Some(libc::ENOSPC), &bytes),
+            (b"", Some(libc::EOPNOTSUPP), &bytes),
+        ];
+        for (written, error, held) in cases {
+            let planted = |file: &File, copy: &File| {
+                clone_by(file, copy, |_, copy| {
+                    // SAFETY: the copy's descriptor is open, and `written` lives through the call.
+                    let done = unsafe { libc::pwrite(copy, written.as_ptr().cast(), written.len(), 0) };
+                    assert_eq!(usize::try_from(done).ok(), Some(written.len()));
+                    error.map_or(Ok(()), |error| Err(io::Error::from_raw_os_error(error)))
+                })
+            };
+            let got =
+                copy_by(File::open(root.join("in")).unwrap(), Some(&root.join("copy")), &mut |_| {}, planted).unwrap();
+            let what = format!("{} bytes written, {error:?}", written.len());
+            assert_eq!(fs::read(root.join("copy")).unwrap(), held, "{what}");
+            assert_eq!(got, digest(held), "{what}");
         }
-        let shares = Mutex::new(BTreeMap::new());
-        let file = File::open(root.join("in")).unwrap();
-        let copy = File::create(root.join("copy")).unwrap();
-        let calls = Cell::new(0);
-        for _ in 0..2 {
-            let shared = clone_by(&file, &copy, &shares, |_, _| {
-                calls.set(calls.get() + 1);
-                Ok(())
-            });
-            assert!(shared.unwrap());
-        }
-        assert_eq!((calls.get(), shares.lock().unwrap().values().copied().collect::<Vec<_>>()), (2, vec![true]));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -3364,7 +3353,10 @@ mod tests {
         assert_eq!(got.take(), digest(&bytes));
         assert_eq!(fs::read(root.join("copy")).unwrap(), bytes);
         let shares = copied < 4 << 20;
-        eprintln!("a write took {written} bytes of the file system, the copy {copied}: it shares {}blocks", ["no ", ""][usize::from(shares)]);
+        eprintln!(
+            "a write took {written} bytes of the file system, the copy {copied}: it shares {}blocks",
+            ["no ", ""][usize::from(shares)]
+        );
         assert!(written >= 12 << 20, "a write of 16 MiB took {written} bytes: the file system's count says nothing");
         if std::env::var_os("INCREMENTAL_MUST_SHARE").is_some() {
             assert!(shares, "the copy took {copied} bytes where it must share the blocks");
