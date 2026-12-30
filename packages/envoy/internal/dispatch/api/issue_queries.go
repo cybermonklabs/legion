@@ -1579,6 +1579,9 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
 	form, arguments := issueRowReadForm(ctx, key, parts.progress)
+	if !atCut {
+		queueLocalSetting(first, "plan_cache_mode", "force_generic_plan")
+	}
 	first.Queue(issueRowStatements[form], arguments...).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := form.scan(row)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1588,6 +1591,9 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		read.issue, read.progress = issue, progress
 		return err
 	})
+	if !atCut {
+		queueLocalSetting(first, "plan_cache_mode", "auto")
+	}
 	first.Queue(issueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
 		scanned, err := scanExternalLinks(rows)
 		links = scanned
