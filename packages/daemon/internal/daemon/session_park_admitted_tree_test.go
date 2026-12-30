@@ -531,7 +531,7 @@ func (p *admittedParkRig) seat(t *testing.T, r *idleWakeRig, key, tree string) {
 		t.Fatal(err)
 	}
 	r.issues = append(r.issues, idleRigIssue{name: key, key: key, tree: tree, pod: sandbox.SandboxName(token),
-		role: claim.RoleArchitect, roles: []claim.Role{claim.RoleArchitect, claim.RoleImplementer}})
+		role: claim.RoleArchitect, roles: slices.Clone(claim.Roles)})
 }
 
 func (p *admittedParkRig) rigs() []*idleWakeRig {
