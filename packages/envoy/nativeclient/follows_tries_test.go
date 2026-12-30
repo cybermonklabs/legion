@@ -779,6 +779,21 @@ func TestFollows_FO24_ASignInBetweenTwoTriesBeginsNoPauseAnew(t *testing.T) {
 			t.Fatalf("the rights and the follow go after %v, want %v", got, want)
 		}
 	})
+	t.Run("the rights are stored before each word that a removal is saved", func(t *testing.T) {
+		t.Parallel()
+		r := signedInWith(t, topicC, topicB)
+		r.f.renewed("ours", r.now)
+		r.beats("l1", 11, namesGone(topicB))
+		got := r.contends(9, func(seq uint64, q *native.SessionListRequest) native.SessionListResult {
+			if len(q.Saved) == 0 {
+				return withoutTopic(storedList("l1", seq, topicC), topicB)
+			}
+			return withoutTopic(contested("l1", "theirs", topicC)(seq, q), topicB)
+		})
+		if want := []string{"0s", "0s", "0s", "0s", "5s", "0s", "10s", "0s", "20s"}; !slices.Equal(got, want) {
+			t.Fatalf("the rights and the word go after %v, want %v", got, want)
+		}
+	})
 	for name, comes := range map[string]func(r *followRun){
 		"the names are wanted": func(r *followRun) { r.beats("l1", 23, wantsNames) },
 		"another log":          func(r *followRun) { r.f.otherLog("l2") },
@@ -1153,5 +1168,103 @@ func TestFollows_FO24_AStoredChangeEndsThePausesOfANewerOne(t *testing.T) {
 	r.hears(storedList("l1", 40, topicC, topicA))
 	if got := r.contends(3, contested("l1", "", topicC, topicA)); !slices.Equal(got, []string{"0s", "0s", "5s"}) {
 		t.Fatalf("the change that came while the other was out goes after %v", got)
+	}
+}
+
+func TestFollows_FO24_AStoredWordOnARemovalEndsThePausesOfALaterChange(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC, topicB)
+	r.beats("l1", 11, namesGone(topicB))
+	r.contends(4, func(seq uint64, _ *native.SessionListRequest) native.SessionListResult {
+		return withoutTopic(changedList("l1", seq, topicC), topicB)
+	})
+	r.wishes(topicD, false)
+	r.hears(withoutTopic(storedList("l1", 40, topicC), topicB))
+	if got := r.contends(3, contested("l1", "", topicC)); !slices.Equal(got, []string{"0s", "0s", "5s"}) {
+		t.Fatalf("the change that came while the word was out goes after %v", got)
+	}
+}
+
+func TestFollows_FO24_AChangeThatIsLeftBehindKeepsItsPauses(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.wishes(topicA, false)
+	r.wishes(topicB, false)
+	r.f.next(r.now)
+	r.hears(changedList("l1", 12, topicC))
+	r.f.next(r.now)
+	r.saves()
+	r.contends(3, contested("l1", "", topicC))
+	r.isRefused(native.SessionCallRefusalListTooLarge, 0)
+	due := r.f.next(r.now)
+	if due.list == nil || !slices.Equal(due.list.Add, []string{topicA}) {
+		t.Fatalf("after a call that is too large %+v goes, want A alone", due.list)
+	}
+	r.hears(storedList("l1", 30, topicC, topicA))
+	if got := r.contends(3, contested("l1", "", topicC, topicA)); !slices.Equal(got, []string{"0s", "20s", "30s"}) {
+		t.Fatalf("the follow that is left goes after %v", got)
+	}
+}
+
+func TestFollows_FO24_AStoredSignInLeavesNoPauseToALaterChange(t *testing.T) {
+	t.Parallel()
+	r := runsWith(t, savedList(10, topicC))
+	r.contends(4, contested("l1", "", topicC))
+	r.wishes(topicA, false)
+	r.hears(storedList("l1", 40, topicC))
+	if got := r.contends(3, contested("l1", "", topicC)); !slices.Equal(got, []string{"0s", "0s", "5s"}) {
+		t.Fatalf("the follow that has not gone out before goes after %v", got)
+	}
+}
+
+func TestFollows_FO24_AListUnderTheOwnRightsLeavesNoneToState(t *testing.T) {
+	t.Parallel()
+	for _, seq := range []uint64{9, 15} {
+		t.Run(fmt.Sprint("the list is l1:", seq), func(t *testing.T) {
+			t.Parallel()
+			r := holdsAForeignList(t)
+			r.beats("l1", 0)
+			r.brings("asks for a token")
+			r.f.renewed("ours", r.now)
+			r.brings("list on l1:14")
+			r.wishes(topicA, false)
+			a := changedList("l1", seq, topicC)
+			a.ContextID = "ours"
+			r.hears(a)
+			if seq == 9 {
+				r.brings("asks the host")
+				r.f.hostList(nil, false, r.now)
+			}
+			r.brings(fmt.Sprintf("save l1:%d [c]", seq), fmt.Sprintf("list add a, on l1:%d", seq))
+		})
+	}
+}
+
+func TestFollows_FO24_ASecondChangedOfAnotherLogWaitsForItsPause(t *testing.T) {
+	t.Parallel()
+	for _, isOvertaken := range []bool{false, true} {
+		t.Run(fmt.Sprint("another changed came before ", isOvertaken), func(t *testing.T) {
+			t.Parallel()
+			saved := savedList(10, topicC)
+			saved.wasAsked = true
+			r := runsWith(t, saved)
+			r.brings("list start, on l1:10")
+			if isOvertaken {
+				r.hears(changedList("l1", 11, topicC))
+				r.brings("save l1:11 [c]", "list start, on l1:11")
+				r.saves()
+			}
+			r.hears(changedList("l2", 2))
+			r.brings("asks the host")
+			r.f.hostList([]followChange{hostChange(topicC, false, 40)}, true, r.now)
+			r.brings("save l2:2 [], on c changed_elsewhere")
+			r.saves()
+			if isOvertaken {
+				r.now = r.now.Add(5*time.Second - time.Nanosecond)
+				r.brings()
+				r.now = r.now.Add(time.Nanosecond)
+			}
+			r.brings("list start, on l2:2")
+		})
 	}
 }

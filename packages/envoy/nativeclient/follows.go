@@ -202,8 +202,7 @@ type follows struct {
 	restated     map[followContexts]time.Time
 	restateAt    time.Time
 	restateTries int
-	overtaken    int
-	owedAt       time.Time
+	pauses       followPauses
 	sign         uint64
 	recoveries   uint64
 	recovering   uint64
@@ -240,7 +239,7 @@ func newFollows(session string, limits followLimits, fresh bool, saved followRec
 }
 
 func (f *follows) connect(changed bool, now time.Time) {
-	f.online, f.tries, f.adding, f.owedAt = true, nil, nil, time.Time{}
+	f.online, f.tries, f.adding, f.pauses.until = true, nil, nil, time.Time{}
 	again := f.call.at
 	f.call.connected(now)
 	if f.state() == listEnds {
@@ -448,11 +447,7 @@ func (f *follows) next(now time.Time) (due followDue) {
 			f.tries[i].stale = f.tries[i].stale || !f.tries[i].start
 		}
 	}
-	for _, t := range due.list.Add {
-		if !slices.Contains(f.adding, t) {
-			f.adding = append(f.adding, t)
-		}
-	}
+	f.adding = joined(f.adding, due.list.Add)
 	return due
 }
 
@@ -703,15 +698,13 @@ func (f *follows) isStored(number uint64, r *native.SessionListResult, now time.
 	}
 	f.restateAt, f.restateTries = time.Time{}, 0
 	f.added = slices.Clone(r.Added)
-	if len(f.sent.changes)+len(f.sent.request.Saved) > 0 {
-		f.overtaken, f.owedAt = 0, time.Time{}
-	}
+	f.pausesEndWith(f.sent)
 	f.adopt(r, n, f.sent, listNumber{r.List.LogID, r.List.ListSeq})
 }
 
 func (f *follows) endsWhatIsThrough(now time.Time) {
 	if f.isThrough(now) {
-		f.overtaken, f.owedAt = 0, time.Time{}
+		f.pauses = followPauses{}
 		if f.call.number == 0 && f.call.at.After(now) {
 			f.call.at = f.call.earliest(now)
 		}
@@ -840,11 +833,7 @@ func (n *followNews) settles(next *followNews) {
 		n.brought = map[string]string{}
 	}
 	maps.Copy(n.brought, next.brought)
-	for _, t := range next.lost {
-		if !slices.Contains(n.lost, t) {
-			n.lost = append(n.lost, t)
-		}
-	}
+	n.lost = joined(n.lost, next.lost)
 }
 
 func without(topics []string, topic string) []string {

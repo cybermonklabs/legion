@@ -239,7 +239,7 @@ func (w *followWorld) starts() {
 
 func (w *followWorld) pump() {
 	if w.skips > 0 {
-		w.skips--
+		w.skips, w.isPumped = w.skips-1, false
 		return
 	}
 	w.isPumped = true
@@ -478,7 +478,7 @@ func (w *followWorld) staysSilent(n followNews) {
 	for _, t := range n.list.topics {
 		c, waits := w.disk.pending[t]
 		if !slices.Contains(w.disk.saved.topics, t) && n.takenOn[t] == "" {
-			w.inSilence[t] = waits && !c.ends && !c.provesFollow()
+			w.inSilence[t] = waits && !c.provesFollow() && (!c.ends || slices.ContainsFunc(c.before, func(old followChange) bool { return !old.ends }))
 		}
 	}
 	for t := range n.takenOn {
@@ -490,9 +490,7 @@ func (w *followWorld) staysSilent(n followNews) {
 }
 
 func (w *followWorld) isASignInOut() bool {
-	return slices.ContainsFunc([]*airList{w.air, w.early}, func(c *airList) bool {
-		return c != nil && c.request.Start && (!c.late || c.givenUp)
-	})
+	return slices.ContainsFunc(w.out, func(c *airList) bool { return c.request.Start && (!c.late || c.givenUp) })
 }
 
 func (w *followWorld) endsInTime() {
@@ -520,13 +518,11 @@ func (w *followWorld) isFree() bool {
 
 func (w *followWorld) closes() {
 	w.closing = true
-	for _, c := range []*airList{w.air, w.early} {
-		if c != nil && (!c.late || c.givenUp) {
-			if w.now.Before(w.endsBy) {
-				w.fails("the end goes out, and a sign-in that is out can still be answered")
-			}
-			c.late, c.givenUp = true, false
-		}
+	if w.isASignInOut() && w.now.Before(w.endsBy) {
+		w.fails("the end goes out, and a sign-in that is out can still be answered")
+	}
+	for _, c := range w.out {
+		c.late, c.givenUp = true, false
 	}
 	if w.air != nil && w.air.lost {
 		w.air = nil
@@ -570,8 +566,10 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 			w.fails("a second list goes %s after the first, which has no answer", since)
 		}
 		w.early = w.air
-		if r.Start && !w.early.request.Start {
-			w.early.late, w.early.isAbandoned, w.early.maySignIn = true, true, false
+	}
+	for _, c := range w.out {
+		if r.Start && !c.request.Start {
+			c.isAbandoned, c.late, c.maySignIn = c.isAbandoned || !c.late, true, false
 		}
 	}
 	if (r.Start || !w.stands) && !r.Whole && len(r.Add)+len(r.Remove)+len(r.Saved) > 0 {
@@ -729,10 +727,8 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 	isDefinite := a.Result != nil || a.Refusal.Code == native.SessionCallRefusalListTooLarge
 	isLast := !c.late && isDefinite
 	if c.givenUp && isDefinite {
-		for _, other := range []*airList{w.air, w.early} {
-			if other != nil {
-				other.givenUp = false
-			}
+		for _, other := range w.out {
+			other.givenUp = other == c
 		}
 	}
 	if isDefinite {
@@ -755,8 +751,10 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 			w.early = nil
 		}
 	}
-	if isLast && w.early != nil {
-		w.early.late, w.early.givenUp, w.early.isAbandoned = true, false, false
+	for _, other := range w.out {
+		if isLast && other != c {
+			other.late, other.givenUp, other.isAbandoned, other.maySignIn = true, false, false, false
+		}
 	}
 	if isLast {
 		w.alone = a.Refusal != nil
@@ -774,7 +772,7 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 	case a.Result != nil:
 		w.mayWhole, w.behind, w.stands = false, false, w.stands || a.Result.Status == native.SessionListStatusStored
 	}
-	if (!c.late || c.givenUp || c.isAbandoned) && a.Result != nil && a.Result.List != nil {
+	if !w.closing && (!c.late || c.givenUp || c.isAbandoned) && a.Result != nil && a.Result.List != nil {
 		w.named = a.Result.List.ListID
 	}
 	w.core.answered(c.number, &a, w.now)
@@ -822,13 +820,14 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 			for _, number := range c.carries {
 				w.stored[number] = true
 			}
-			if len(c.request.Saved)+len(w.disk.saved.takenOff) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(w.disk.pending)), func(c followChange) bool { return !w.settled[c.number] }) {
+			if len(c.request.Saved)+len(w.disk.saved.takenOff) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(w.disk.pending)), func(c followChange) bool { return !w.settled[c.number] && w.overtaken[c.number] > 0 }) {
 				w.overtakenLists = 0
 			}
 		}
 		w.isFresh = w.isFresh && held == w.heldRights
 		w.heldRights = held
 	}
+	c.late, c.givenUp, c.maySignIn = true, false, false
 	w.isPumped = false
 	w.pump()
 	if isFirst := counts && list != nil && a.Result.Status == native.SessionListStatusChanged && w.overtakenLists == 1; isFirst && len(c.numbers) > 0 && !c.request.Start && w.isPumped && w.isFree() && w.core.goes(w.now) {
@@ -1118,8 +1117,8 @@ func (w *followWorld) signsInAgain(before string) {
 		return
 	}
 	w.signsOut()
-	for _, c := range []*airList{w.air, w.early} {
-		if c != nil && !c.late {
+	for _, c := range w.out {
+		if !c.late {
 			c.late, c.givenUp = true, c.request.Start
 		}
 	}
@@ -1258,7 +1257,7 @@ func (w *followWorld) happens(event string) (happened bool) {
 		w.core.disconnect()
 		w.air, w.early, w.beat = nil, nil, nil
 		for _, c := range w.out {
-			c.maySignIn = false
+			c.late, c.givenUp, c.isAbandoned, c.maySignIn = true, false, false, false
 		}
 		if event == "the rights change" {
 			w.firstOwn, w.stands, w.token, w.isFresh = listNumber{}, false, false, true
@@ -1301,11 +1300,11 @@ func (w *followWorld) happens(event string) (happened bool) {
 		if log == "" {
 			return false
 		}
-		calls, before := w.core.calls, w.core.log
+		calls, before, isRested := w.core.calls, w.core.log, w.isPumped
 		w.core.otherLog(log)
 		w.signsInAgain(before)
 		w.pump()
-		if w.air != nil && w.air.request.Start && log == w.oldLog && w.core.log == w.log && w.core.calls != calls {
+		if isRested && w.air != nil && w.air.request.Start && log == w.oldLog && w.core.log == w.log && w.core.calls != calls {
 			w.fails("a live copy of the old log brings a sign-in")
 		}
 	case "another program stores its list":
@@ -1375,9 +1374,9 @@ func (w *followWorld) happens(event string) (happened bool) {
 			return false
 		}
 		w.over, w.news, w.asked, w.endsBy = true, nil, false, w.now.Add(10*time.Second)
-		for _, c := range []*airList{w.air, w.early} {
-			if c != nil && !c.request.Start {
-				c.late, c.isAbandoned = true, true
+		for _, c := range w.out {
+			if !c.request.Start {
+				c.isAbandoned, c.late = c.isAbandoned || !c.late, true
 			}
 		}
 		w.core.end(w.endsBy)

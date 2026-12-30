@@ -819,7 +819,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   What the list is doing is asked in one place (`state` in `follows_recovery.go`), for a first try and for a repeat alike, so no try passes a question to the host or a save that holds the next list.
   A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name.
   A list that others always overtake goes again at once after the first `changed` and then with growing pauses.
-  The count and its pause end where an answer or a save is taken in and no such list is owed any more, not at a sign-in that is stored in between: else two programs with different rights would store against each other without a pause.
+  The count and its pause belong to what those lists carried: they end once all of it is stored or no longer waits, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.
+  A list that already has the program's own rights leaves none to state, so a waiting change goes on it at once.
   The service alone counts the bytes of a call, so ends that are too long together go out again as half as many until it takes them, and a follow is dropped only if it was refused with nothing beside it.
   That a list was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.
   No other save ends it, since a crash after such a save would leave the agent without the topics that collected nothing.

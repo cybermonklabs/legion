@@ -88,7 +88,7 @@ func (r *followRun) hears(a native.SessionListResult) {
 func (r *followRun) isOvertaken(a native.SessionListResult, pause time.Duration) {
 	r.Helper()
 	r.hears(a)
-	if waits := max(0, r.f.owedAt.Sub(r.now)); waits != pause {
+	if waits := max(0, r.f.pauses.until.Sub(r.now)); waits != pause {
 		r.Fatalf("the list goes again after %s, want %s", waits, pause)
 	}
 	r.now = r.now.Add(pause)

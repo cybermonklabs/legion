@@ -35,6 +35,13 @@ type followRecovery struct {
 	isRemembered bool
 }
 
+type followPauses struct {
+	times   int
+	until   time.Time
+	changes []uint64
+	saved   []string
+}
+
 type followRights struct {
 	context string
 	isFresh bool
@@ -188,10 +195,12 @@ func (f *follows) isChanged(number uint64, r *native.SessionListResult, now time
 	case f.sent.passive:
 		f.restateAt = now.Add(f.pause(f.restateTries))
 	case f.sent.isOwed:
-		if f.overtaken > 0 {
-			f.owedAt = now.Add(f.pause(f.overtaken))
+		if f.pauses.times > 0 {
+			f.pauses.until = now.Add(f.pause(f.pauses.times))
 		}
-		f.overtaken++
+		f.pauses.times++
+		f.pauses.changes = joined(f.pauses.changes, f.sent.changes)
+		f.pauses.saved = joined(f.pauses.saved, f.sent.request.Saved)
 	}
 	a := &followAdoption{result: r, news: n, sent: f.sent, seq: r.List.ListSeq}
 	if addsBack && !isGiven {
@@ -205,7 +214,7 @@ func (f *follows) isChanged(number uint64, r *native.SessionListResult, now time
 }
 
 func (f *follows) takesIn(a *followAdoption) {
-	if a.result.ContextID == f.context && f.owesNothing() {
+	if a.result.ContextID == f.context {
 		f.restate.is = false
 	}
 	if f.log != "" && f.log != a.result.List.LogID {
@@ -286,6 +295,27 @@ func (f *follows) isThrough(now time.Time) bool {
 	return f.isPassive() || f.state() == listRests && !f.goes(now) && !slices.ContainsFunc(f.changes, f.isHeld)
 }
 
+func (f *follows) pausesEndWith(stored followSent) {
+	p := &f.pauses
+	p.changes = slices.DeleteFunc(p.changes, func(number uint64) bool {
+		return slices.Contains(stored.changes, number) || !slices.ContainsFunc(f.changes, func(c *followChange) bool { return c.number == number })
+	})
+	saved := f.savedTopics()
+	p.saved = slices.DeleteFunc(p.saved, func(t string) bool { return slices.Contains(stored.request.Saved, t) || !slices.Contains(saved, t) })
+	if len(p.changes)+len(p.saved) == 0 {
+		*p = followPauses{}
+	}
+}
+
+func joined[T comparable](all, more []T) []T {
+	for _, one := range more {
+		if !slices.Contains(all, one) {
+			all = append(all, one)
+		}
+	}
+	return all
+}
+
 func (f *follows) pause(times int) time.Duration {
 	return f.limits.spread(doubled(f.limits.repeat, times-1, f.limits.repeatMost))
 }
@@ -335,7 +365,7 @@ func (f *follows) pausedUntil() time.Time {
 	at := f.restated[followContexts{f.context, f.rights.context}]
 	switch {
 	case !f.isPassive():
-		return f.owedAt
+		return f.pauses.until
 	case f.rights.isFresh:
 		return f.restateAt
 	case at.IsZero(), f.reconcile.is && f.differs.ListSeq == 0:
@@ -349,7 +379,7 @@ func (f *follows) renewed(context string, now time.Time) {
 		return
 	}
 	f.context, f.tokenAsked, f.rights.isFresh = context, false, true
-	f.restate, f.restateAt, f.owedAt = followNeed{true, f.calls}, time.Time{}, time.Time{}
+	f.restate, f.restateAt, f.pauses.until = followNeed{true, f.calls}, time.Time{}, time.Time{}
 	f.call.at = f.call.earliest(now)
 }
 
