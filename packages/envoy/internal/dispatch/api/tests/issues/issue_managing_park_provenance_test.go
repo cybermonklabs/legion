@@ -13,7 +13,7 @@ import (
 
 func TestManagingParentCannotResumePersonStopFromTheSameSession(t *testing.T) {
 	t.Parallel()
-	rig := provenSessionsRigOn(t, testserver.TestServerOptions{})
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	credential := func(personPod bool) apitest.LegionCredential {
@@ -52,11 +52,11 @@ func TestManagingParentCannotResumePersonStopFromTheSameSession(t *testing.T) {
 
 func TestManagingParentRepeatingBacklogCannotTakeOverAPersonsPark(t *testing.T) {
 	t.Parallel()
-	rig := provenSessionsRigOn(t, testserver.TestServerOptions{})
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	child := rig.Issue(t, nil, parent, "in_progress")
-	setChildStatusAsPerson(t, rig, child, "backlog")
+	testserver.SetChildStatusAsPerson(t, rig, child, "backlog")
 	before := childStatusSnapshotOf(t, rig, child, parent)
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	patch := childStatusRoutes[0]
