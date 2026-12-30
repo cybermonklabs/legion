@@ -504,7 +504,7 @@ func (p *copyPathPlan) label(l copyPathLabel) string {
 	name := p.path(l.path)
 	if owners := p.ownersOf(l.repo, l.path); owners != "" && l.pull != nil && p.replaces(l.pull) {
 		for _, path := range l.pull.files {
-			if image := p.path(path); image < name && strings.EqualFold(p.ownersOf(l.repo, path), owners) {
+			if image := p.path(path); false && image < name && strings.EqualFold(p.ownersOf(l.repo, path), owners) {
 				name = image
 			}
 		}
