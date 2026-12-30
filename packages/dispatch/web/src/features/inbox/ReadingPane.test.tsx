@@ -941,9 +941,7 @@ test("an approval of a document whose earlier version was approved puts its vers
     const marking = (): HTMLElement | null =>
       pane.querySelector<HTMLElement>("[data-approval-marking]");
     await waitFor(() =>
-      expect(
-        within(marking() ?? pane).getByRole("button", { name: "Next change" })
-      ).toBeDefined()
+      expect(within(marking() ?? pane).getByRole("button", { name: "Next change" })).toBeDefined()
     );
     const line = documentLine();
     expect(within(line).getByRole("link", { name: "spec.md" })).toBeDefined();
@@ -1061,16 +1059,16 @@ function approvalItem(): HTMLElement {
 }
 
 function expectNoApprovalState(container: HTMLElement): void {
-  expect(container.querySelector("[data-request-awaits]")).toBeNull();
   expect(container.querySelector("[data-inbox-approval-state]")).toBeNull();
   expect(container.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 }
 
-function expectWaitingState(item: HTMLElement, label: string, readOut = label): void {
-  const pill = within(item).getByText(label);
-  expect(pill).toHaveAttribute("data-request-awaits");
-  expect(pill).toHaveAttribute("title", readOut);
-  expect(pill.textContent).toBe(readOut);
+function expectStatesOnlyOnTheirLines(item: HTMLElement): void {
+  expect(item.textContent, "the document lines alone say what waits").not.toMatch(/awaits? you/);
+  expect(
+    screen.getByTestId("inbox-pane").querySelector("[data-inbox-approval-state]"),
+    "no pill over the request's document lines"
+  ).toBeNull();
   expect(item.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 }
 
@@ -1420,11 +1418,14 @@ test("on a phone the card lists the second document with no state, holds Approve
       ])
     );
     expect(shownTab()).toBe("verification.md v2");
-    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    expectStatesOnlyOnTheirLines(item);
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).not.toHaveAttribute("aria-disabled");
-    expect(pane.querySelector("[data-inbox-approval-state]")).toHaveTextContent("Approved v4");
+    expect(
+      pane.querySelector("[data-inbox-approval-state]"),
+      "the spec's line says Approved, so no pill repeats it"
+    ).toBeNull();
     expectCard({ approve: true, earlier: true });
   } finally {
     view.unmount();
@@ -1447,7 +1448,7 @@ test("on a phone the card lists the waiting lead document as awaiting approval w
       "spec.md v4 · Awaiting approval",
       "verification.md v2",
     ]);
-    expectWaitingState(item, "Spec v4", "Spec v4 awaits you");
+    expectStatesOnlyOnTheirLines(item);
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expectCard({ approve: true, earlier: true });
@@ -1479,7 +1480,7 @@ test("on a phone the card lists verification.md v2 as awaiting approval, not the
       documents.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeGreaterThan(0);
     expect(item).not.toHaveTextContent("Approved");
-    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    expectStatesOnlyOnTheirLines(item);
     expectNoApprovalState(mark);
     expectCard({ approve: true, earlier: false });
   } finally {
@@ -1502,7 +1503,7 @@ test("on a phone the card lists each document that waits as awaiting approval", 
         "verification.md v2 · Awaiting approval",
       ])
     );
-    expectWaitingState(approvalItem(), "2 await you");
+    expectStatesOnlyOnTheirLines(approvalItem());
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).not.toHaveAttribute("aria-disabled");
@@ -1533,10 +1534,15 @@ test("on a phone the card lists every document approved, under the lead's approv
         "verification.md v2 · Approved",
       ])
     );
-    const line = pane.querySelector("[data-inbox-approval-state]");
-    expect(line).toHaveAttribute("data-inbox-approval-state", "approved");
-    expect(line).toHaveTextContent("Approved v4");
-    expect(pane.querySelectorAll("[data-inbox-approval-state]")).toHaveLength(1);
+    const documents = within(pane).getByRole("list", { name: "Documents of this request" });
+    expect(
+      documents.closest("[data-inbox-approval-line]"),
+      "the documents stand in the lead's approval line"
+    ).not.toBeNull();
+    expect(
+      pane.querySelectorAll("[data-inbox-approval-state]"),
+      "each document's line says Approved, so no pill repeats it"
+    ).toHaveLength(0);
     expectNoApprovalState(approvalItem());
     expectNoApprovalState(mark);
     expectCard({ approve: false, earlier: true });
@@ -1694,7 +1700,7 @@ test("on a phone the card keeps its documents' states while an edited approval i
     const pane = screen.getByTestId("inbox-pane");
     const states = ["spec.md v4 · Approved", "verification.md v2 · Awaiting approval"];
     await waitFor(() => expect(requestDocumentLines()).toEqual(states));
-    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
+    expectStatesOnlyOnTheirLines(approvalItem());
     expectNoApprovalState(mark);
     expectCard({ approve: true, earlier: false });
     await userEvent.setup().click(within(pane).getByRole("button", { name: "Approve" }));
@@ -1715,7 +1721,7 @@ test("on a phone the card keeps its documents' states while an edited approval i
       expect(client.getQueryState(["artifact", id])?.fetchStatus).toBe("fetching");
     }
     expect(requestDocumentLines()).toEqual(states);
-    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
+    expectStatesOnlyOnTheirLines(approvalItem());
     expectNoApprovalState(mark);
     expectCard({ approve: true, earlier: false });
   } finally {

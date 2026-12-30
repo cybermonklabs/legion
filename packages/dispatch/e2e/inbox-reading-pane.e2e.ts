@@ -1251,10 +1251,9 @@ test("on a phone an approval of one document opens the document's reviews from M
       strip.locator('button[aria-haspopup="dialog"]'),
       "at 390 px the strip holds an approval chip"
     ).toHaveCount(0);
-    await expect(
-      strip.locator("[data-request-awaits]"),
-      "at 390 px the strip shows a waiting document"
-    ).toHaveCount(0);
+    await expect(strip, "at 390 px the strip says what awaits approval").not.toContainText(
+      /await/i
+    );
 
     await page.setViewportSize({ height: 664, width: 320 });
     await expect(more, "at 320 px the card head's More is not visible").toBeVisible();
@@ -1379,32 +1378,23 @@ test("an approval whose Verification changed since its request is approved from 
       "verification.md v2 · Awaiting approval",
     ]);
     if (isPhone(page)) {
-      const awaits = approvalItem(page).locator("[data-request-awaits]");
       await expect(
-        awaits,
-        "the phone item under the question does not name what awaits review"
-      ).toHaveText("Verification v2 awaits you");
-      await expect(awaits, "the waiting state has the wrong title").toHaveAttribute(
-        "title",
-        "Verification v2 awaits you"
-      );
-      const state = awaits.locator("xpath=..");
-      await expect(state, "the phone item reads the request as approved").not.toContainText(
-        "Approved"
-      );
+        readingView(page).getByText(/awaits? you/),
+        "the phone's card says again what each document's line says"
+      ).toHaveCount(0);
+      await expect(
+        readingView(page).locator("[data-inbox-approval-state]"),
+        "a pill repeats the state of a document's line"
+      ).toHaveCount(0);
       const width = page.viewportSize()?.width;
       if (width === undefined) throw new Error("the phone row has no preset viewport width");
-      const stateRight = await state.evaluate((box) => box.getBoundingClientRect().right);
-      expect(
-        stateRight,
-        "the phone item's approval state ends past the screen"
-      ).toBeLessThanOrEqual(width + 0.5);
+      const waiting = requestDocuments(head).filter({ hasText: "verification.md" });
+      const stateRight = await waiting.evaluate((line) => line.getBoundingClientRect().right);
+      expect(stateRight, "the waiting document's line ends past the screen").toBeLessThanOrEqual(
+        width + 0.5
+      );
 
       const strip = readingView(page).locator("[data-inbox-reading-bar]");
-      await expect(
-        strip.locator("[data-request-awaits]"),
-        "the strip shows a waiting document"
-      ).toHaveCount(0);
       await expect(
         strip.locator('button[aria-haspopup="dialog"]'),
         "the strip holds an approval chip"
@@ -1417,10 +1407,6 @@ test("an approval whose Verification changed since its request is approved from 
         width + 0.5
       );
 
-      const specLine = head.locator("[data-inbox-approval-line] [data-inbox-approval-state]");
-      await expect(specLine, "the card's approval line does not show the approved spec").toHaveText(
-        "Approved v1"
-      );
       await (await openCardMore(head)).locator("[data-ask-reviews]").click();
       const reviews = page.getByRole("dialog", { name: "Reviews" });
       await expect(reviews, "More's Reviews does not open the Reviews dialog").toBeVisible();
@@ -1515,31 +1501,28 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
           await page.goto(INBOX);
           await selectRow(page, askId);
 
-          const awaits = approvalItem(page).locator("[data-request-awaits]");
-          const shownText = `Verification v${version}`;
-          const awaitsText = `${shownText} awaits you`;
+          const waiting = requestDocuments(readingView(page)).filter({
+            hasText: "verification.md",
+          });
+          const shownText = `verification.md v${version} · Awaiting approval`;
           await expect(
-            awaits,
-            `${caseLabel}: the item names the wrong waiting document`
-          ).toHaveText(awaitsText);
-          await expect(
-            awaits,
-            `${caseLabel}: the waiting state has the wrong title`
-          ).toHaveAttribute("title", awaitsText);
+            waiting,
+            `${caseLabel}: the waiting document's line has the wrong words`
+          ).toHaveText(shownText);
           await expect(
             approvalItem(page).getByRole("region", { name: /^Document version \d+$/ }),
             `${caseLabel}: the item draws no document`
           ).toBeVisible();
-          await awaits.scrollIntoViewIfNeeded();
-          const label = await awaits.evaluate(readDrawnText, { allowEllipsis: false, width });
+          await waiting.scrollIntoViewIfNeeded();
+          const label = await waiting.evaluate(readDrawnText, { allowEllipsis: false, width });
           expect
             .soft(
-              label.text,
-              `${caseLabel}: the item does not draw the waiting name and version whole`
+              label.text.replaceAll(/\s+/g, ""),
+              `${caseLabel}: the waiting document's line does not draw its name, version and state whole`
             )
-            .toBe(shownText);
+            .toBe(shownText.replaceAll(" ", ""));
           expect
-            .soft(label.right, `${caseLabel}: the waiting label ends past the screen`)
+            .soft(label.right, `${caseLabel}: the waiting document's line ends past the screen`)
             .toBeLessThanOrEqual(width + 0.5);
 
           await paneScroller(page).evaluate((scroller) => scroller.scrollTo({ top: 0 }));
@@ -1549,9 +1532,9 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
             `${caseLabel}: the strip stays away at the column's top`
           ).not.toHaveAttribute("data-inbox-strip-hidden", "");
           await expect(
-            strip.locator("[data-request-awaits]"),
-            `${caseLabel}: the strip shows a waiting document`
-          ).toHaveCount(0);
+            strip,
+            `${caseLabel}: the strip says what awaits approval`
+          ).not.toContainText(/await/i);
           await expect(
             strip.locator('button[aria-haspopup="dialog"]'),
             `${caseLabel}: the strip holds an approval chip`

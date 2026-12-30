@@ -5,7 +5,6 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -37,7 +36,6 @@ import { DOCUMENT_READ_FAILED, DocumentTabs, VersionControl } from "./ApprovalDo
 import {
   ApprovalRequestReview,
   HeldApprove,
-  RequestAwaits,
   type RequestDocument,
   requestAwaitsDecision,
   useRequestDocuments,
@@ -51,7 +49,6 @@ import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ApprovalLines, askPagePath } from "./ReadingPaneHead";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
 
@@ -364,7 +361,6 @@ function ApprovalBody({
   const [drawn, setDrawn] = useState<DrawnDocument | undefined>(undefined);
   const drawnHere = drawn?.askId === ask.id ? drawn : undefined;
   const leadSettled = useSettledOnDocument(artifactId);
-  const onPhone = useContext(ReadingViewSlotsContext) !== null;
 
   const user = useQuery(whoAmIQuery()).data;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: leadSettled });
@@ -539,11 +535,6 @@ function ApprovalBody({
         documents={
           <div data-inbox-approval-content="">
             <ApprovalDocumentFloor per={ask.id} settled={pickLanded || pickFailed}>
-              {onPhone && documents.length > 1 ? (
-                <div className="mb-3 flex flex-wrap empty:hidden">
-                  <RequestAwaits documents={documents} />
-                </div>
-              ) : null}
               <DocumentTabs
                 documents={documents.map(({ document }) => document)}
                 onPick={(picking) =>
@@ -592,7 +583,9 @@ function ApprovalBody({
               ) : (
                 <>
                   {pickOut ? <LoadingSkeleton label={`Opening ${pickedName}`} /> : null}
-                  {oneLine && shownMark.read === "settled" && shownMark.approved === undefined ? null : (
+                  {oneLine &&
+                  shownMark.read === "settled" &&
+                  shownMark.approved === undefined ? null : (
                     <MarkingLine
                       changes={changes}
                       mark={shownMark}

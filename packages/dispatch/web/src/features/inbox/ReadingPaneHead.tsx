@@ -61,6 +61,7 @@ export function ApprovalLines({
     afterDocument === undefined
       ? -1
       : lines.findIndex((line) => line.artifact_id === afterDocument);
+  const listSaysStates = documentLine === undefined && (documents?.length ?? 0) > 1;
   return (
     <>
       <ul
@@ -79,7 +80,7 @@ export function ApprovalLines({
               {step === undefined ? null : (
                 <span className={`text-xs font-medium ${textMutedOnCanvas}`}>{step}</span>
               )}
-              {line.approval === "reading" ? (
+              {index === at && listSaysStates ? null : line.approval === "reading" ? (
                 <span
                   aria-hidden="true"
                   className={`${approvalPillClassName(STATE_ROOM.state)} invisible`}
