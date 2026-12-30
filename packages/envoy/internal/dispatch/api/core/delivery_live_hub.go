@@ -347,6 +347,11 @@ func (h *DeliveryHub) holdLegionSubs(g *hubGeneration, views ...*deliveryView) e
 func (h *DeliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView, viewers map[*deliverySub]model.Viewer, now time.Time) {
 	for sub := range view.subs {
 		viewer, checked := viewers[sub]
+		for listed, old := range viewers {
+			if !checked && access.CallerKey(listed.caller) == access.CallerKey(sub.caller) {
+				viewer, checked = old, true
+			}
+		}
 		switch {
 		case !checked:
 		case !slices.Contains(viewer.Sees, view.spec.project):
