@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -63,20 +64,50 @@ func codegraphRepository(repo string) (string, string, error) {
 
 func (b *codegraphBackend) observationBuckets(ctx context.Context, test bool) (codegraphbases.BucketPair, error) {
 	buckets, err := b.buckets(test)
-	if err != nil || !test {
-		return buckets, err
+	if err != nil {
+		return nil, err
 	}
-	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
-	defer cancel()
-	if err := testguard.VerifyMarkers(read, b.store.Client, buckets); err != nil {
-		return nil, fmt.Errorf("verify test bucket markers before inventory: %w", err)
+	if err := b.verifyObservationBuckets(ctx, test, buckets); err != nil {
+		return nil, err
 	}
 	return buckets, nil
 }
 
+func (b *codegraphBackend) verifyObservationBuckets(ctx context.Context, test bool, buckets codegraphbases.BucketPair) error {
+	if !test {
+		return nil
+	}
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	if err := testguard.VerifyMarkers(read, b.store.Client, buckets); err != nil {
+		return fmt.Errorf("verify test bucket markers before inventory: %w", err)
+	}
+	return nil
+}
+
+func (b *codegraphBackend) initializerObservationBuckets(ctx context.Context, chain codegraphsched.Chain, request codegraphsched.JobRequest) (codegraphbases.BucketPair, error) {
+	if request.ChainID != chain.ID || request.Test != chain.Source.Test ||
+		request.Source.Repo != chain.Source.Repo || request.Source.RepositoryID != chain.Source.RepositoryID ||
+		request.Engine.Hash != chain.Engine.Hash || request.Engine.Release != chain.Engine.Release ||
+		!maps.Equal(request.Engine.Settings, chain.Engine.Settings) {
+		return nil, fmt.Errorf("initializer Job %s belongs to another index address", request.Name)
+	}
+	buckets, err := b.sealedInitializerBuckets(request)
+	if err != nil {
+		return nil, err
+	}
+	return buckets, b.verifyObservationBuckets(ctx, request.Test, buckets)
+}
+
 func (b *codegraphBackend) ReadState(ctx context.Context, chain codegraphsched.Chain) ([2]codegraphsched.BucketState, error) {
 	var states [2]codegraphsched.BucketState
-	buckets, err := b.observationBuckets(ctx, chain.Source.Test)
+	var buckets codegraphbases.BucketPair
+	var err error
+	if chain.InitializerReadback != nil {
+		buckets, err = b.initializerObservationBuckets(ctx, chain, *chain.InitializerReadback)
+	} else {
+		buckets, err = b.observationBuckets(ctx, chain.Source.Test)
+	}
 	if err != nil {
 		return states, err
 	}
@@ -185,6 +216,7 @@ type codegraphTerminalReceipt struct {
 
 type codegraphReceiptScan struct {
 	receipts []codegraphTerminalReceipt
+	listing  error
 	unread   error
 	rejected error
 }
@@ -210,7 +242,11 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 	pods := make(map[string]codegraphTerminalReceipt)
 	conflicts := make(map[string]bool)
 	var problems []error
+	var listingErr error
 	for i, scan := range scans {
+		if scan.listing != nil {
+			listingErr = errors.Join(listingErr, fmt.Errorf("%s: %w", codegraphRegions[i], scan.listing))
+		}
 		if err := errors.Join(scan.unread, scan.rejected); err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", codegraphRegions[i], err))
 		}
@@ -235,15 +271,11 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 			result.Pods = append(result.Pods, pod)
 		}
 	}
-	if len(result.Pods) == 0 {
-		return nil, errors.Join(problems...)
-	}
 	maintenance := request.Kind == codegraphsched.KindInitializeIndex || request.Kind == codegraphsched.KindRetire
-	if maintenance {
-		if err := errors.Join(problems...); err != nil {
-			return nil, err
-		}
+	if len(result.Pods) == 0 || maintenance && len(problems) != 0 {
+		return nil, errors.Join(errors.Join(problems...), listingErr)
 	}
+	partialMaintenance := maintenance && listingErr != nil
 	slices.Sort(result.Pods)
 	for _, scan := range scans {
 		for _, receipt := range scan.receipts {
@@ -276,8 +308,8 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 	pendingMaintenanceSuccess := false
 	for i, region := range codegraphRegions {
 		var regional codegraphsched.BucketResult
-		if scans[i].unread != nil {
-			regional = codegraphsched.BucketResult{Result: "unresolved", Reason: scans[i].unread.Error()}
+		if err := errors.Join(scans[i].listing, scans[i].unread); err != nil {
+			regional = codegraphsched.BucketResult{Result: "unresolved", Reason: err.Error()}
 		} else {
 			regional = b.joinReceiptRegion(ctx, buckets[region], region, request, result.Pods, pods)
 		}
@@ -285,7 +317,7 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 			successes++
 			selected = pods[regionalReceiptPod(regional.Receipt, prefix)].payload
 		}
-		if maintenance && regional.Result == "unresolved" {
+		if maintenance && regional.Result == "unresolved" && scans[i].listing == nil {
 			for _, pod := range result.Pods {
 				receipt := pods[pod]
 				status := receipt.payload.Buckets[region]
@@ -307,8 +339,10 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 		selected = wrongWorker
 		result.Outcome = "source"
 		selected.Reason = fmt.Sprintf("probe ran on cluster %q, expected %q", wrongWorker.Cluster, request.ExpectedCluster)
-	case !pendingMaintenanceSuccess && successes < len(codegraphRegions) && failure.PodUID != "" &&
-		(failure.Outcome != "preempted" || successes == 0 && len(problems) == 0):
+	case !partialMaintenance && !pendingMaintenanceSuccess && successes < len(codegraphRegions) && failure.PodUID != "":
+		if failure.Outcome == "preempted" && (successes != 0 || len(problems) != 0 || listingErr != nil) {
+			break
+		}
 		selected = failure
 		result.Outcome = failure.Outcome
 	}
@@ -318,6 +352,9 @@ func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched
 	result.Reason = selected.Reason
 	if selected.Parent != nil {
 		result.Parent, result.ParentBucket = selected.Parent.Generation, selected.Parent.Bucket
+	}
+	if partialMaintenance {
+		return result, errors.Join(listingErr, ctx.Err())
 	}
 	return result, ctx.Err()
 }
@@ -357,7 +394,7 @@ func (b *codegraphBackend) readTerminalReceipts(ctx context.Context, bucket stri
 			return scan
 		}
 		if err != nil {
-			scan.unread = errors.Join(scan.unread, err)
+			scan.listing = err
 			return scan
 		}
 		leaf, underPrefix := strings.CutPrefix(attrs.Name, prefix)

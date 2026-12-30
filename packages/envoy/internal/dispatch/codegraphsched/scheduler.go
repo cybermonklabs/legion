@@ -212,7 +212,8 @@ func indexInventoryError(chainID string, state [2]BucketState, readErr error) er
 	return fmt.Errorf("chain %s: UNKNOWN: regional index inventory incomplete: %w", chainID, readErr)
 }
 
-func (s *Scheduler) requireInitializerIndexReadback(ctx context.Context, chain Chain) error {
+func (s *Scheduler) requireInitializerIndexReadback(ctx context.Context, chain Chain, request JobRequest) error {
+	chain.InitializerReadback = &request
 	state, err := s.ports.ReadState(ctx, chain)
 	err = indexInventoryError(chain.ID, state, err)
 	if missing := missingIndexRegions(state); len(missing) > 0 {
@@ -221,8 +222,8 @@ func (s *Scheduler) requireInitializerIndexReadback(ctx context.Context, chain C
 	return err
 }
 
-func historicalInitializerReadbacks(ctx context.Context, db queries, chain Chain) ([]string, error) {
-	rows, err := db.Query(ctx, `select a.job_name
+func historicalInitializerReadbacks(ctx context.Context, db queries, chain Chain) ([]JobRequest, error) {
+	rows, err := db.Query(ctx, `select a.job_name, a.request
 		from codegraph_runs r join codegraph_attempts a using (run_id)
 		where r.test = $1 and r.chain_id = $2 and r.kind = 'initialize-index'
 		  and a.request->'Source'->>'repo' = $3 and a.request->'Source'->'repositoryId' = to_jsonb($4::bigint)
@@ -231,7 +232,17 @@ func historicalInitializerReadbacks(ctx context.Context, db queries, chain Chain
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (JobRequest, error) {
+		var name string
+		var request JobRequest
+		if err := row.Scan(&name, &request); err != nil {
+			return JobRequest{}, err
+		}
+		if request.Name != name {
+			return JobRequest{}, fmt.Errorf("UNKNOWN: historical initializer row %s names another Job", name)
+		}
+		return request, nil
+	})
 }
 
 func regionalSequenceFloor(state [2]BucketState) int64 {

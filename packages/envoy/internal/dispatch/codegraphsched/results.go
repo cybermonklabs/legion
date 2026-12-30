@@ -170,7 +170,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 	savedReadback := result
 	readingSaved := outcome == initializerReadbackPending
 	if outcome == initializerReadbackPending {
-		initializerReadErr = s.requireInitializerIndexReadback(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
+		initializerReadErr = s.requireInitializerIndexReadback(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}, request)
 		if initializerReadErr == nil {
 			verified := *result
 			verified.Outcome = ""
