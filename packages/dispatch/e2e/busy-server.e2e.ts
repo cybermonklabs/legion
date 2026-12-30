@@ -91,6 +91,14 @@ test("an open editor that loses its socket to a busy server says so in view, kee
       { ratio: 1 }
     );
 
+    expect(
+      await busyWords(page).evaluate((line) => {
+        let at: Element | null = line;
+        while (at !== null && getComputedStyle(at).position !== "sticky") at = at.parentElement;
+        return at === null ? "no sticky line" : getComputedStyle(at).zIndex;
+      })
+    ).toBe("14");
+    await page.screenshot({ path: test.info().outputPath("busy.png") });
     await holdRoomLimit(false);
     await expect(busyWords(page)).toHaveCount(0, CONNECTS_BY_ITSELF);
     await expect(connectedDot(page)).toHaveText("connected");
