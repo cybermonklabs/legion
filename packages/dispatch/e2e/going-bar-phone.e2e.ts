@@ -141,10 +141,17 @@ test("on a phone Close shuts a bar with no run open @phone-only", async ({ page 
 test("on a phone no control of the outline issue page's header answers for another, and Details stays whole @phone-only", async ({
   page,
 }) => {
+  await createProject({ key: "HSXXZA", name: "Headroom under a parent" });
+  const parent = (await createIssue({ project: "HSXXZA", title: "Davit frame" })).key;
+  const child = (await createIssue({ parent, project: "HSXXZA", title: "Davit sheave" })).key;
+  const pages: (readonly [string, readonly number[]])[] = [[child, [390, 414]]];
   for (const project of ["HDS", "HDWXIZTQRV"]) {
     await createProject({ key: project, name: `Headroom under ${project}` });
     const issue = (await createIssue({ project, title: "Davit swivel pin" })).key;
-    for (const width of [320, 360, 390]) {
+    pages.push([issue, [320, 360, 390]]);
+  }
+  for (const [issue, widths] of pages) {
+    for (const width of widths) {
       const at = `${issue} at ${width} px`;
       await page.setViewportSize({ height: 780, width });
       await page.goto(`/issues/${issue}?issue_page=new`);
