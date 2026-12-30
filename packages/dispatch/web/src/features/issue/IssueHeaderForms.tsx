@@ -116,7 +116,12 @@ export function IssueRouteForm({
       />
       {}
       <span className="inline-flex shrink-0 items-center gap-2">
-        <Button pending={saving} refused={refusal} type="submit">
+        <Button
+          pending={saving}
+          refused={refusal}
+          tabIndex={refusal === undefined ? undefined : -1}
+          type="submit"
+        >
           Save route
         </Button>
         <Button onClick={onCancel} variant="ghost">
@@ -168,7 +173,12 @@ export function IssueParentForm({
         value={drafts.parent}
       />
       <span className="inline-flex shrink-0 items-center gap-2">
-        <Button pending={saving} refused={refusal} type="submit">
+        <Button
+          pending={saving}
+          refused={refusal}
+          tabIndex={refusal === undefined ? undefined : -1}
+          type="submit"
+        >
           Save parent
         </Button>
         <Button onClick={onCancel} variant="ghost">
@@ -279,6 +289,7 @@ export function IssueParentDetails({
         onClick={() => onEditingChange(true)}
         ref={handOff.opener}
         refused={refusal}
+        tabIndex={refusal === undefined ? undefined : -1}
       >
         {parent === null ? "None" : "Edit"}
       </Button>
