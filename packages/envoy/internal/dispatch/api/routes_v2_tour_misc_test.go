@@ -524,8 +524,12 @@ func testCommandSignInReplays(t *testing.T) {
 
 func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
 	t.Helper()
+	search := "/api/v2/search-results?q=toured+issue"
+	if tour.inStepScope() {
+		search = touredIssueSearch
+	}
 	tour.stepIssue(t, "/search-records")
-	response := dispatchRequest(t, tour.handler, http.MethodGet, touredIssueSearch, nil, "alice")
+	response := dispatchRequest(t, tour.handler, http.MethodGet, search, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("search the toured issues: %d %s", response.Code, response.Body.String())
 	}

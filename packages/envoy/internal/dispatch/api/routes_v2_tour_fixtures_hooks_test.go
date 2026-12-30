@@ -13,18 +13,24 @@ func (tour *routeTour) walking(table []apiRoute) *routeTour {
 
 func (tour *routeTour) stepIssue(t *testing.T, step string) tourIssue {
 	t.Helper()
+	if !tour.inStepScope() {
+		return tour.issue(t)
+	}
 	tour.stepFixturesMu.Lock()
 	defer tour.stepFixturesMu.Unlock()
 	if fixture, made := tour.stepFixtures[step]; made {
 		return fixture.issue
 	}
 	issue := tour.issue(t)
-	tour.keepStepFixture(step, tourFixture{project: legionProjectOf(issue.Key), issue: issue})
+	tour.stepFixtures[step] = tourFixture{project: legionProjectOf(issue.Key), issue: issue}
 	return issue
 }
 
 func (tour *routeTour) stepDocument(t *testing.T, step string) string {
 	t.Helper()
+	if !tour.inStepScope() {
+		return tour.document(t)
+	}
 	tour.stepFixturesMu.Lock()
 	defer tour.stepFixturesMu.Unlock()
 	if fixture, made := tour.stepFixtures[step]; made {
@@ -32,15 +38,14 @@ func (tour *routeTour) stepDocument(t *testing.T, step string) string {
 	}
 	project := tour.project(t)
 	document := tour.documentIn(t, project)
-	tour.keepStepFixture(step, tourFixture{project: project, document: document})
+	tour.stepFixtures[step] = tourFixture{project: project, document: document}
 	return document
 }
 
-func (tour *routeTour) keepStepFixture(step string, fixture tourFixture) {
-	if tour.stepFixtures == nil {
-		tour.stepFixtures = map[string]tourFixture{}
-	}
-	tour.stepFixtures[step] = fixture
+func (tour *routeTour) inStepScope() bool {
+	tour.stepFixturesMu.Lock()
+	defer tour.stepFixturesMu.Unlock()
+	return tour.stepFixtures != nil
 }
 
 func (tour *routeTour) withStepFixtures(fixtures map[string]tourFixture, setup func() tourRequest) tourRequest {
