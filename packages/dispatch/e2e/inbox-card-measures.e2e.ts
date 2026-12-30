@@ -48,6 +48,7 @@ import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
+import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -173,10 +174,22 @@ async function openItem(page: Page, item: Item, path = "/", settle = true): Prom
   return card;
 }
 
-async function openInThreadsTab(page: Page, { card, issueKey, thread }: Item): Promise<Locator> {
-  await page.goto(
-    `${buildIssuePath({ key: issueKey, kind: "threads", record: thread })}?threads=1`
-  );
+function threadsTabPath({ issueKey, thread }: Item): string {
+  return `${buildIssuePath({ key: issueKey, kind: "threads", record: thread })}?threads=1`;
+}
+
+async function openInThreadsTabFromInbox(page: Page, item: Item): Promise<Locator> {
+  await openItem(page, item, "/?assignee=everyone");
+  await navigateInApp(page, threadsTabPath(item));
+  const opened = itemView(page).locator(item.card).filter({ visible: true }).first();
+  await expect(opened, `the Threads tab's opened card ${item.card}`).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  return opened;
+}
+
+async function openInThreadsTab(page: Page, item: Item): Promise<Locator> {
+  await page.goto(threadsTabPath(item));
+  const { card } = item;
   const opened = itemView(page).locator(card).filter({ visible: true }).first();
   await expect(opened, `the Threads tab's opened card ${card}`).toBeVisible();
   await page.waitForLoadState("networkidle");
@@ -1580,7 +1593,7 @@ test("a snoozed approval with no priority keeps the one line and the height its 
 });
 
 // SLOW(>=2s): a question and a question the reader replied to seeded and snoozed, then each head read at two widths with a mouse and with a finger.
-test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads tab where the head has room for Pin, the snoozed head of a Blocking question with no priority is one line, with Un-snooze as its icon", async ({
+test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads tab reached from the Inbox for everyone where the head has room for Pin, the snoozed head of a Blocking question with no priority is one line, with Un-snooze as its icon", async ({
   browser,
 }) => {
   await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
@@ -1604,7 +1617,7 @@ test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads
         const at = `${width} px with a ${pointer}, beside ${beside}`;
         const card =
           beside === "Pin"
-            ? await openInThreadsTab(page, question)
+            ? await openInThreadsTabFromInbox(page, question)
             : await openItem(page, asked, "/?assignee=everyone");
         const head = card.locator("[data-ask-card-head]");
         await expect(head.locator(control), `${at}: ${beside} on the line`).toBeVisible();
