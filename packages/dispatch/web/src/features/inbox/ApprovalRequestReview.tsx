@@ -3,6 +3,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
+import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { dsControlBox } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
@@ -43,7 +44,6 @@ import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
-import { artifactQueryOptions } from "./PaneDocument";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const APPROVAL_REQUEST_WORDS = Object.freeze({
@@ -100,6 +100,10 @@ export function useRequestDocuments(
           : "awaiting",
     };
   });
+}
+
+export function requestAwaitsDecision(documents: readonly RequestDocument[]): boolean {
+  return documents.some(({ state }) => state !== "approved");
 }
 
 function awaitsReview(documents: readonly RequestDocument[]): boolean {
