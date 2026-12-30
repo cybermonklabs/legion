@@ -24,6 +24,7 @@ import {
   TESTER,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import { handOnPerson } from "./hand-on";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxRow } from "./inbox-pane";
@@ -96,7 +97,9 @@ async function expectMenu(
   for (const [id, label, key] of groups.flat()) {
     const item = menu(page).locator(`[data-ask-menu-item="${id}"]`);
     await expect(item).toContainText(label);
-    await expect(item.locator("kbd")).toHaveText(key);
+    const shifted = key.startsWith("⇧");
+    await expect(item.locator("kbd")).toHaveText(shifted ? key.slice(1) : key);
+    await expect(item.locator('kbd svg[data-icon="shift"]')).toHaveCount(shifted ? 1 : 0);
   }
   await expect(menu(page).locator('[data-ask-menu-item="define"]')).toHaveAttribute(
     "aria-disabled",
@@ -618,4 +621,32 @@ test("the held foot's Reaches opens the Reaches list, whose Unfollow takes a ses
   } finally {
     await alice.close();
   }
+});
+
+// SLOW(>=2s): one question seeded through the server, in a second Chromium launched with no font.
+test("the Shift key hint in a card's menu draws in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    const { card } = await openSurface(page, "reading pane", seeded);
+    await card.locator("[data-ask-menu-button]").click();
+    await expect(menu(page)).toBeVisible();
+    expect(
+      await blankPlaces([
+        [
+          "the Shift hint of Rewrite with instructions",
+          menu(page).locator('[data-ask-menu-item="rewrite-with-instructions"] kbd'),
+        ],
+      ]),
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });
