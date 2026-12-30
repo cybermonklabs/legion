@@ -43,7 +43,7 @@ type CrossRankStatement struct {
 type crossRankRequest struct{}
 type crossRankPaused struct{}
 
-func crossRankMark(ctx context.Context, name string) context.Context {
+func CrossRankMark(ctx context.Context, name string) context.Context {
 	return context.WithValue(ctx, crossRankRequest{}, name)
 }
 
@@ -167,7 +167,7 @@ func (*StatementHook) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEn
 
 func (h *StatementHook) On(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(crossRankMark(r.Context(), h.Request)))
+		handler.ServeHTTP(w, r.WithContext(CrossRankMark(r.Context(), h.Request)))
 	})
 }
 
@@ -297,7 +297,7 @@ func CrossRankPlace(after, before string) map[string]any {
 
 func (r *CrossRankRig) Send(ctx context.Context, name, method, target string, body any) <-chan *httptest.ResponseRecorder {
 	r.T.Helper()
-	request := NewDispatchRequest(r.T, method, target, body, "alice").WithContext(crossRankMark(ctx, name))
+	request := NewDispatchRequest(r.T, method, target, body, "alice").WithContext(CrossRankMark(ctx, name))
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
@@ -428,25 +428,47 @@ func (r *CrossRankRig) HoldOwners(keys ...string) pgx.Tx {
 	return tx
 }
 
-const crossRankKeyLock = `locktype = 'advisory' and objsubid = 1
-	and database = (select oid from pg_database where datname = current_database())
-	and classid = ((($1::bigint) >> 32) & 4294967295)::oid and objid = (($1::bigint) & 4294967295)::oid`
+func (r *CrossRankTrace) rankTries(name, project string) int {
+	tries := 0
+	for _, s := range r.Of(name) {
+		named := slices.ContainsFunc(s.Args, func(arg any) bool {
+			projects, _ := arg.([]string)
+			return slices.Contains(projects, project)
+		})
+		if named && strings.Contains(s.SQL, "issue-rank:") {
+			tries++
+		}
+	}
+	return tries
+}
 
-func (r *CrossRankRig) RankKeyWaiter(project, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
+func (r *CrossRankRig) AwaitRankTries(project, name string, answer <-chan *httptest.ResponseRecorder) {
 	r.T.Helper()
-	key := r.RankKey(project)
-	return testwait.Until(r.T, name+" to wait for the board rank key of "+project, func() (uint32, bool) {
+	before := r.Trace.rankTries(name, project)
+	testwait.Until(r.T, name+" to find the board rank key of "+project+" held and try it again", func() (int, bool) {
 		select {
 		case early := <-answer:
-			r.T.Fatalf("%s answered %d %s before it waited for the board rank key of %s", name, early.Code, early.Body, project)
+			r.T.Fatalf("%s answered %d %s while the board rank key of %s was held", name, early.Code, early.Body, project)
+		default:
+		}
+		tries := r.Trace.rankTries(name, project) - before
+		return tries, tries >= 2
+	})
+}
+
+func (r *CrossRankRig) AwaitBlockedBy(name, by string, answer <-chan *httptest.ResponseRecorder) {
+	r.T.Helper()
+	testwait.Until(r.T, name+" to wait for a lock of "+by, func() (uint32, bool) {
+		select {
+		case early := <-answer:
+			r.T.Fatalf("%s answered %d %s before it waited for %s", name, early.Code, early.Body, by)
 		default:
 		}
 		pid := r.Trace.TxBackend(name)
-		var waiting bool
-		if err := r.Db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where not granted and pid = $2 and `+crossRankKeyLock+`)`,
-			key, pid).Scan(&waiting); err != nil {
+		var blocked bool
+		if err := r.Db.Pool.QueryRow(context.Background(), `select $1::int = any(pg_blocking_pids($2::int))`, r.Trace.TxBackend(by), pid).Scan(&blocked); err != nil {
 			r.T.Fatal(err)
 		}
-		return pid, pid != 0 && waiting
+		return pid, pid != 0 && blocked
 	})
 }
