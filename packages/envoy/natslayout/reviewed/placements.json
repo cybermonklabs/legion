@@ -1,71 +1,238 @@
 [
-  { "step": "containment", "kind": "clickhouse", "user": "clickhouse", "account": "CLICKHOUSE" },
-  { "step": "containment", "kind": "operator", "user": "service", "account": "CLIENTS" },
+  { "step": "session", "kind": "static", "user": "", "account": "$G", "always": true },
+  { "step": "session", "kind": "session", "user": "", "account": "SESSION", "always": false },
+  { "step": "session", "kind": "daemon", "user": "service", "account": "CLIENTS", "always": false },
   {
-    "step": "containment",
+    "step": "session",
+    "kind": "listener",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "webhook-listener",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "edge-listener",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "dispatch",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "catchup-answer",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "measure",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "proof-frontier",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "ossv-find",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "ossv-find-consumers",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  { "step": "session", "kind": "probe", "user": "service", "account": "CLIENTS", "always": false },
+  {
+    "step": "session",
+    "kind": "consumer-age",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "consumer-drill",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "audit-read",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "audit-drill",
+    "user": "audit-drill",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "audit-drill-control",
+    "user": "audit-drill-control",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "capture-read",
+    "user": "capture-read",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "operator",
+    "user": "service",
+    "account": "CLIENTS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "catchup-store",
+    "user": "service",
+    "account": "CATCHUP_STORE",
+    "always": false
+  },
+  { "step": "session", "kind": "fanout", "user": "service", "account": "FANOUT", "always": false },
+  {
+    "step": "session",
+    "kind": "intake-receiver",
+    "user": "service",
+    "account": "INTAKE",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "broker-wake",
+    "user": "service",
+    "account": "BROKER_WAKE",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "clickhouse",
+    "user": "clickhouse",
+    "account": "CLICKHOUSE",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "topology",
+    "user": "service",
+    "account": "TOPOLOGY",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "jsread",
+    "user": "service",
+    "account": "READER_NOTIFICATIONS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "stepdown",
+    "user": "stepdown",
+    "account": "READER_NOTIFICATIONS",
+    "always": false
+  },
+  {
+    "step": "session",
+    "kind": "jsread",
+    "user": "jsread-mailboxes",
+    "account": "READER_MAILBOXES",
+    "always": true
+  },
+  {
+    "step": "session",
+    "kind": "jsread",
+    "user": "jsread-roleleases",
+    "account": "READER_ROLELEASES",
+    "always": true
+  },
+  {
+    "step": "session",
+    "kind": "jsread",
+    "user": "jsread-rolesuccession",
+    "account": "READER_ROLESUCCESSION",
+    "always": true
+  },
+  {
+    "step": "session",
+    "kind": "jsread",
+    "user": "jsread-store",
+    "account": "READER_STORE",
+    "always": true
+  },
+  {
+    "step": "session",
     "kind": "operator",
     "user": "operator-notifications",
-    "account": "JETSTREAM"
+    "account": "$G",
+    "always": true
   },
   {
-    "step": "containment",
+    "step": "session",
     "kind": "operator",
     "user": "operator-mailboxes",
-    "account": "MAILBOXES"
+    "account": "MAILBOXES",
+    "always": true
   },
-  { "step": "containment", "kind": "operator", "user": "operator-legacy", "account": "LEGACY" },
   {
-    "step": "containment",
-    "kind": "operator",
-    "user": "operator-roleclaims",
-    "account": "ROLECLAIMS"
-  },
-  { "step": "containment", "kind": "operator", "user": "operator-cistate", "account": "CISTATE" },
-  {
-    "step": "containment",
+    "step": "session",
     "kind": "operator",
     "user": "operator-roleleases",
-    "account": "ROLELEASES"
+    "account": "ROLELEASES",
+    "always": true
   },
   {
-    "step": "containment",
+    "step": "session",
     "kind": "operator",
     "user": "operator-rolesuccession",
-    "account": "ROLESUCCESSION"
+    "account": "ROLESUCCESSION",
+    "always": true
   },
-  { "step": "containment", "kind": "operator", "user": "operator-presence", "account": "PRESENCE" },
   {
-    "step": "containment",
+    "step": "session",
     "kind": "operator",
-    "user": "operator-redelivery",
-    "account": "REDELIVERY"
+    "user": "operator-store",
+    "account": "STORE",
+    "always": true
   },
-  { "step": "containment", "kind": "operator", "user": "operator-store", "account": "STORE" },
-  { "step": "containment", "kind": "operator", "user": "hold-census", "account": "$SYS" },
-  { "step": "containment", "kind": "catchup-store", "user": "service", "account": "CATCHUP_STORE" },
-  { "step": "containment", "kind": "catchup-answer", "user": "service", "account": "SERVING" },
-  { "step": "containment", "kind": "fanout", "user": "service", "account": "FANOUT" },
-  { "step": "containment", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "listener", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "intake-receiver", "user": "service", "account": "INTAKE" },
-  { "step": "containment", "kind": "broker-wake", "user": "service", "account": "BROKER_WAKE" },
-  { "step": "containment", "kind": "daemon", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "measure", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "jsread", "user": "service", "account": "READER_JETSTREAM" },
-  { "step": "containment", "kind": "proof-frontier", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "stepdown", "user": "stepdown", "account": "READER_JETSTREAM" },
-  { "step": "containment", "kind": "ossv-find", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "ossv-find-consumers", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "topology", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "edge-listener", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "audit-read", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "audit-drill", "user": "audit-drill", "account": "CLIENTS" },
-  { "step": "containment", "kind": "audit-drill-control", "user": "audit-drill-control", "account": "CLIENTS" },
-  { "step": "containment", "kind": "probe", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "capture-read", "user": "capture-read", "account": "CLIENTS" },
-  { "step": "containment", "kind": "session", "user": "", "account": "CLIENTS" },
-  { "step": "containment", "kind": "static", "user": "", "account": "CLIENTS" }
+  {
+    "step": "session",
+    "kind": "operator",
+    "user": "hold-census",
+    "account": "$SYS",
+    "always": true
+  }
 ]
