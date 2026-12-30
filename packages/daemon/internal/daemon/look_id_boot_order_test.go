@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -31,6 +33,7 @@ const (
 func listingBoard(t *testing.T, listing []map[string]any) string {
 	t.Helper()
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(os.Stderr, "DIAG dispatch %s %s\n", r.Method, r.URL.RequestURI())
 		w.Header().Set("Content-Type", "application/json")
 		key, events := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/events")
 		var body any

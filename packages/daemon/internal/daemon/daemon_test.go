@@ -2172,6 +2172,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		stored = envelope.Payload
 		key = project + "-3"
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(os.Stderr, "DIAG dispatch %s %s\n", r.Method, r.URL.RequestURI())
 			if servedBootCall(t, w, r, project) {
 				return
 			}
@@ -2217,7 +2218,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
+		done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(os.Stderr, nil)), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
 			githubAPI: github.url, owedRest: testOwedPassRest,
