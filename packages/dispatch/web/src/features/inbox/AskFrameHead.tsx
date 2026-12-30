@@ -19,7 +19,7 @@ import { approvalAnswer } from "./ask-approval-answer";
 import { isDecisionAsk } from "./ask-decision";
 import type { AskOrdinal, OwnedAsk } from "./ask-name";
 import { CardHead } from "./card-head";
-import type { HeadIssue, HeadMark } from "./head-parts";
+import type { HeadActions, HeadIssue, HeadMark, HeadMore } from "./head-parts";
 import { askWaitingOnPerson } from "./list-row";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isSnoozed } from "./snooze";
@@ -93,6 +93,58 @@ export function sessionHandles(
   };
 }
 
+export function askHeadActs({
+  actions,
+  ask,
+  issueKey,
+  label,
+  snoozeState,
+}: {
+  actions: AskCardHead["actions"];
+  ask: OwnedAsk;
+  issueKey: string | null;
+  label: string;
+  snoozeState: AskSnoozeState;
+}): {
+  assign: AssignFacts | undefined;
+  more: Pick<HeadMore, "askId" | "label" | "namesQuestion" | "reviews" | "sessionAuthor">;
+  snooze: HeadActions["snooze"];
+} {
+  const until = snoozeState.state === "ready" ? snoozeState.until : null;
+  return {
+    assign:
+      issueKey !== null && actions?.assigns === true && actions.viewer !== undefined
+        ? {
+            askId: ask.id,
+            issueKey,
+            unassigned: actions.unassigned === true || askWaitingOnPerson(ask) === null,
+            viewer: actions.viewer,
+          }
+        : undefined,
+    more: {
+      askId: ask.id,
+      label,
+      namesQuestion: actions?.oneQuestion !== true,
+      reviews:
+        ask.kind === "approval" && ask.approval != null
+          ? { artifactId: ask.approval.artifact_id, issueKey }
+          : undefined,
+      sessionAuthor: sessionHandles(ask.author),
+    },
+    snooze:
+      actions?.snoozes !== true || ask.state !== "open"
+        ? undefined
+        : snoozeState.state === "ready"
+          ? {
+              askId: ask.id,
+              kind: "ready",
+              label,
+              until: isSnoozed({ snoozed_until: until }) ? until : null,
+            }
+          : { kind: "held" },
+  };
+}
+
 function issueTitleRoom(issue: Element, title: string): number | undefined {
   const drawn = issue.querySelector("[data-card-issue-title]");
   const words = drawn === null ? undefined : wordsWidth(drawn, title);
@@ -151,20 +203,12 @@ export function AskFrameHead({
   const state = ask.state;
   const { version, word } = askSettledState(ask);
   const actions = head.actions;
-  const assign: AssignFacts | undefined =
-    issueKey !== null && actions?.assigns === true && actions.viewer !== undefined
-      ? {
-          askId: ask.id,
-          issueKey,
-          unassigned: actions.unassigned === true || askWaitingOnPerson(ask) === null,
-          viewer: actions.viewer,
-        }
-      : undefined;
-  const snoozeUntil = snoozeState.state === "ready" ? snoozeState.until : null;
-  const snoozedUntil = isSnoozed({ snoozed_until: snoozeUntil }) ? snoozeUntil : null;
+  const { assign, more, snooze } = askHeadActs({ actions, ask, issueKey, label, snoozeState });
+  const snoozedUntil = snooze?.kind === "ready" ? snooze.until : null;
   const within = useWithinIssue(issueKey ?? undefined);
   const showIssue = !inReadingView && !within && (issueKey !== null || documentOwner !== undefined);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each value here that the effect does not read is a trigger: a commit that changes it draws, removes or rewords a part of the head, and the effect reads the parts' widths from the head as that commit left it
   useLayoutEffect(() => {
     const headElement = frame.current;
     const line = controls;
@@ -288,25 +332,14 @@ export function AskFrameHead({
             assign: assign === undefined ? undefined : { facts: assign, inMenu: assignInMenu },
             dismiss: actions?.dismissThread,
             more: {
-              askId: ask.id,
-              name: { kind: "label", label, namesQuestion: actions?.oneQuestion !== true },
+              ...more,
               onNextChange: actions?.onNextChange,
               onShowInDocument: actions?.onShowInDocument,
               onSkipToAnswer: actions?.onSkipToAnswer,
               openPage: actions?.openPage,
               reference,
-              reviews:
-                ask.kind === "approval" && ask.approval != null
-                  ? { artifactId: ask.approval.artifact_id, issueKey }
-                  : undefined,
-              sessionAuthor: sessionHandles(ask.author),
             },
-            snooze:
-              actions?.snoozes !== true || state !== "open"
-                ? undefined
-                : snoozeState.state === "ready"
-                  ? { askId: ask.id, kind: "ready", label, until: snoozedUntil }
-                  : { kind: "held" },
+            snooze,
           },
           flow: "wrap",
           issue: issuePlace,

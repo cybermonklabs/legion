@@ -433,6 +433,7 @@ function ApprovalBody({
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, shownId, blockId);
   const opened = isText(versionQuery.data) ? ask.id : undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {

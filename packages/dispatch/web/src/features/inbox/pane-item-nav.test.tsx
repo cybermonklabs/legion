@@ -147,7 +147,8 @@ const DRAWN: DrawnHead = {
   head: {
     actions: {
       more: {
-        name: { kind: "label", label: "CORE-1 approval", namesQuestion: false },
+        label: "CORE-1 approval",
+        namesQuestion: false,
         openPage: undefined,
         reference: undefined,
         sessionAuthor: undefined,

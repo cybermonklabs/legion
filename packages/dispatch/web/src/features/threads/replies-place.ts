@@ -85,6 +85,7 @@ export function useRepliesPlace(
 ): void {
   const placed = useRef<{ readonly count: number; readonly open: boolean }>({ count, open: false });
   const held = useRef<HeldPlace | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `unread` is a trigger: the commit that marks the unread replies can come after the conversation opens and change no size, and the effect then finds the first of them in the page
   useLayoutEffect(() => {
     const was = placed.current;
     placed.current = { count, open };
