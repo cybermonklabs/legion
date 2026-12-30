@@ -86,6 +86,9 @@ func (r row) is(sought agentrun.Sought) bool {
 		return false
 	}
 	want, held := written(sought.Blocks), r.Payload.Content
+	for len(held) > len(want) && strings.HasPrefix(held[0].Text, stoppedSubagent) {
+		held = held[1:]
+	}
 	if len(want) == 0 || len(held) < len(want) || len(held) > len(want) && !sought.More {
 		return false
 	}

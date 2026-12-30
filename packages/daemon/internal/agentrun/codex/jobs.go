@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -15,19 +16,36 @@ import (
 // keptOutput is how much of the end of a job's output its result keeps, in bytes.
 const keptOutput = 8000
 
+// stoppedSubagent begins what the model gets, before the next prompt, about a subagent that a stop ended.
+const stoppedSubagent = "The stop ended your background subagent "
+
 // jobs reads, out of codex-acp's updates, the background jobs that end after the turn that started
 // them: a command that runs on in its terminal, and a subagent that works on. Codex then starts no
-// turn, and says nothing to the model.
+// turn.
 //
 // A turn is the time in which codex-acp says that the thread is active, which it says before the
 // answer to the prompt. A job counts only if it started in a turn, so the replay of an old
 // conversation, which has no active thread, gives no result. It ended after its turn if the thread is
 // no longer active, or is active in a later turn.
+//
+// About a command that ended, Codex tells the model at its next step only that it can collect the output.
+// But it gives the model the end of a subagent itself: during a turn with the model's next step, and else
+// with the next turn. It drops that when a person stops the turn, and starts no turn when the turn ends
+// before that step. So the end of a subagent during a turn is unread until the model begins something new,
+// and what is unread at the end of the turn gives its result then.
+//
+// A person's stop also ends each subagent (codex-acp 2.18.0 on ACP version 1) and the command that the model
+// waits for, maybe only after the turn. These start no turn.
+//
+// With its first version of subagents, Codex tells the model only the first end of each one. With the
+// second, it tells each end, and codex-acp then shows a message from the subagent to the agent.
 type jobs struct {
 	active   bool
 	turns    int
+	message  string
 	commands map[acp.ToolCallId]*command
 	children map[acp.SessionId]*child
+	unread   []agentrun.Job
 }
 
 type command struct {
@@ -43,6 +61,7 @@ type child struct {
 	running bool
 	turn    int
 	ends    int
+	tells   bool
 	message string
 	said    output
 }
@@ -76,9 +95,12 @@ type line struct {
 		Session   acp.SessionId   `json:"sessionId"`
 		State     *childState     `json:"state"`
 		Call      acp.ToolCallId  `json:"toolCallId"`
+		Status    string          `json:"status"`
 		Title     string          `json:"title"`
+		Output    json.RawMessage `json:"rawOutput"`
 		Content   json.RawMessage `json:"content"`
 		Message   string          `json:"messageId"`
+		Sender    acp.SessionId   `json:"senderSessionId"`
 		Recipient acp.SessionId   `json:"recipientSessionId"`
 		Meta      struct {
 			Codex struct {
@@ -113,15 +135,18 @@ func (j *jobs) nested(update acpclient.Update) bool {
 	return known
 }
 
-func (j *jobs) read(update acpclient.Update) *agentrun.Job {
+func (j *jobs) read(update acpclient.Update) []agentrun.Job {
 	var l line
 	if json.Unmarshal(update.Raw, &l) != nil {
 		return nil
 	}
 	u := l.Update
 	if c := j.children[update.SessionID]; c != nil {
-		if u.Kind == "agent_message_chunk" {
+		switch u.Kind {
+		case "agent_message_chunk":
 			c.say(u.Message, u.Content)
+		case "subagent_update":
+			j.child(u.Session)
 		}
 		return nil
 	}
@@ -133,9 +158,17 @@ func (j *jobs) read(update acpclient.Update) *agentrun.Job {
 			j.turns++
 			j.active = true
 		case !active:
-			j.active = false
+			unread := j.unread
+			j.active, j.unread = false, nil
+			return unread
+		}
+	case "agent_message_chunk", "agent_thought_chunk":
+		// codex-acp's own warnings have no messageId.
+		if u.Message != "" && u.Message != j.message {
+			j.message, j.unread = u.Message, nil
 		}
 	case "tool_call":
+		j.unread = nil
 		if u.Meta.Terminal != nil && j.active {
 			j.commands = made(j.commands)
 			j.commands[u.Call] = &command{title: u.Title, turn: j.turns}
@@ -145,20 +178,38 @@ func (j *jobs) read(update acpclient.Update) *agentrun.Job {
 		if c == nil {
 			return nil
 		}
+		end, piece := u.Meta.Exit, ""
 		if u.Meta.Delta != nil {
-			c.output.add(u.Meta.Delta.Data)
+			piece = u.Meta.Delta.Data
 		}
-		if u.Meta.Exit != nil {
-			delete(j.commands, u.Call)
-			if j.late(c.turn) {
-				return result("job:"+string(u.Call), c.result(*u.Meta.Exit))
-			}
+		// When a turn starts, codex-acp forgets each command's terminal, and then ends it by the status alone.
+		if end == nil && (u.Status == "completed" || u.Status == "failed") {
+			end = &exit{}
+			_ = json.Unmarshal(u.Output, end)
+		}
+		if end == nil {
+			c.output.add(piece)
+			return nil
+		}
+		// An end with output has the whole of it.
+		if whole := cmp.Or(piece, text(u.Content)); whole != "" {
+			c.output = output{}
+			c.output.add(whole)
+		}
+		delete(j.commands, u.Call)
+		// Codex gives the code -1 to a command that it ended itself, as at a person's stop.
+		stopped := end.Code != nil && *end.Code == -1
+		if !stopped && (!j.active || j.turns > c.turn) {
+			return result("job:"+string(u.Call), c.result(*end))
 		}
 	case "subagent_update":
 		return j.subagent(u.Session, u.State)
 	case "session_message":
 		if c := j.children[u.Recipient]; c != nil && c.task == "" {
 			c.task = text(u.Content)
+		}
+		if c := j.children[u.Sender]; c != nil {
+			c.tells = true
 		}
 	}
 	return nil
@@ -171,18 +222,16 @@ func made[K comparable, V any](m map[K]V) map[K]V {
 	return m
 }
 
-func (j *jobs) late(turn int) bool { return !j.active || j.turns > turn }
-
-func (j *jobs) subagent(session acp.SessionId, state *childState) *agentrun.Job {
-	if session == "" {
-		return nil
-	}
+func (j *jobs) child(session acp.SessionId) *child {
 	j.children = made(j.children)
-	c := j.children[session]
-	if c == nil {
-		c = &child{}
-		j.children[session] = c
+	if j.children[session] == nil {
+		j.children[session] = &child{}
 	}
+	return j.children[session]
+}
+
+func (j *jobs) subagent(session acp.SessionId, state *childState) []agentrun.Job {
+	c := j.child(session)
 	switch {
 	case state == nil:
 	case state.State == "running":
@@ -191,14 +240,20 @@ func (j *jobs) subagent(session acp.SessionId, state *childState) *agentrun.Job 
 		}
 	case c.running:
 		c.running = false
-		if j.late(c.turn) {
+		// A person's stop also cancels each subagent. Codex does not count that as an end, and says nothing
+		// about it to the model.
+		stopped := state.StopReason == "cancelled"
+		said := stoppedSubagent + thread(session) + ", so it does not run any more and gives no result." + c.about()
+		if !stopped {
 			c.ends++
-			id := "job:" + string(session)
-			if c.ends > 1 {
-				id += "#" + strconv.Itoa(c.ends)
-			}
-			return result(id, c.result(session, *state))
+			said = c.result(session, *state)
 		}
+		ended := result("job:"+string(session)+"#"+cmp.Or(c.message, strconv.Itoa(c.ends)), said)
+		ended[0].Quiet = stopped
+		if !j.active || !stopped && c.ends > 1 && !c.tells && j.turns > c.turn {
+			return ended
+		}
+		j.unread = append(j.unread, ended...)
 	}
 	return nil
 }
@@ -217,18 +272,21 @@ func (c *child) say(message string, content json.RawMessage) {
 
 func text(content json.RawMessage) string {
 	var blocks []struct {
-		Text string `json:"text"`
+		Text    string `json:"text"`
+		Content struct {
+			Text string `json:"text"`
+		} `json:"content"`
 	}
 	_ = json.Unmarshal(content, &blocks)
 	var texts []string
 	for _, block := range blocks {
-		texts = append(texts, block.Text)
+		texts = append(texts, cmp.Or(block.Text, block.Content.Text))
 	}
 	return strings.Join(texts, "\n")
 }
 
-func result(id, text string) *agentrun.Job {
-	return &agentrun.Job{ID: id, Blocks: []acp.ContentBlock{acp.TextBlock(text)}}
+func result(id, text string) []agentrun.Job {
+	return []agentrun.Job{{ID: id, Blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
 }
 
 func (c *command) result(end exit) string {
@@ -239,20 +297,28 @@ func (c *command) result(end exit) string {
 	case end.Code != nil:
 		how = "with exit code " + strconv.Itoa(*end.Code)
 	}
-	said := fmt.Sprintf("Your background command `%s` ended after your turn, %s.", c.title, how)
+	said := fmt.Sprintf("Your background command `%s` ended %s.", c.title, how)
 	return said + told(&c.output, "It wrote no output.", "Its output")
 }
 
+// thread gives the ID that Codex told the model for this subagent, which codex-acp puts after the agent's own.
+func thread(session acp.SessionId) string {
+	return string(session[strings.LastIndexByte(string(session), ':')+1:])
+}
+
+func (c *child) about() string {
+	if c.task == "" {
+		return ""
+	}
+	return " Its task: " + c.task
+}
+
 func (c *child) result(session acp.SessionId, end childState) string {
-	said := fmt.Sprintf("Your background subagent %s ended after your turn (%s", session, end.StopReason)
+	said := fmt.Sprintf("Your background subagent %s ended (%s", thread(session), end.StopReason)
 	if end.Error != nil {
 		said += ": " + end.Error.Message
 	}
-	said += ")."
-	if c.task != "" {
-		said += " Its task: " + c.task
-	}
-	return said + told(&c.said, "It sent no message.", "Its last message")
+	return said + ")." + c.about() + told(&c.said, "It sent no message.", "Its last message")
 }
 
 func told(o *output, nothing, name string) string {

@@ -63,7 +63,9 @@ func (r *runner) prompt(t *turn) {
 	r.mu.Lock()
 	t.sent = !t.stopped
 	session := r.session
+	var quiet []Job
 	if t.sent {
+		quiet = r.before(t.blocks)
 		r.hub.Message(t.messageID(), legionacp.ActorLegion, t.blocks)
 		r.watchForPrompt(t)
 	} else {
@@ -75,7 +77,16 @@ func (r *runner) prompt(t *turn) {
 	if !t.sent {
 		return
 	}
-	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: t.blocks})
+	var blocks []acp.ContentBlock
+	for _, job := range quiet {
+		blocks = append(blocks, job.Blocks...)
+	}
+	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: append(blocks, t.blocks...)})
+	if err != nil {
+		r.mu.Lock()
+		r.quiet = append(quiet, r.quiet...)
+		r.mu.Unlock()
+	}
 	if errors.Is(err, acpclient.ErrLost) || err != nil && r.isClosing() {
 		return
 	}

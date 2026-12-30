@@ -168,6 +168,7 @@ type runner struct {
 	untaken      map[string]bool
 	items        []*item
 	inserted     map[string]bool
+	quiet        []Job
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {

@@ -201,23 +201,32 @@ type Program interface {
 // turn, unless it begins another turn. A stop can end a turn before its result comes: when Took named
 // the prompt before that end, the result belongs to that turn, and changes and begins nothing.
 //
-// Ended is a background job of the agent that ended after the turn that started it, where the program
-// starts no turn for it itself. A Signal with Ended says nothing else.
+// Ended are background jobs of the agent that ended after the turn that started them, where the program
+// starts no turn for them itself, and did not tell the model of their end. A Signal with Ended says
+// nothing else.
 type Signal struct {
 	Running bool
 	Idle    bool
 	Working bool
 	Took    string
 	Result  bool
-	Ended   *Job
+	Ended   []Job
+}
+
+func (s Signal) says() bool {
+	return s.Running || s.Idle || s.Working || s.Took != "" || s.Result || len(s.Ended) > 0
 }
 
 // Job is the end of a background job: an ID that no other end in the conversation has, and its
 // result, which the runner gives to the model like a message. A turn that runs takes it, and else it
 // starts one.
+//
+// A Quiet job is one that a person's stop ended. It starts no turn: the runner puts what it says before
+// the next prompt, and Shows and Place find the message of that prompt all the same.
 type Job struct {
 	ID     string
 	Blocks []acp.ContentBlock
+	Quiet  bool
 }
 
 // Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program

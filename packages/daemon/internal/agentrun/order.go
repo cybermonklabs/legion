@@ -21,7 +21,7 @@ var errTooManyTurns = errors.New("the program started more turns than the journa
 func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 }
 
 func (r *runner) heard(signal Signal) {
-	if signal == (Signal{}) {
+	if !signal.says() {
 		return
 	}
 	r.mu.Lock()
@@ -29,8 +29,10 @@ func (r *runner) heard(signal Signal) {
 	if r.deaf {
 		return
 	}
-	if signal.Ended != nil {
-		r.add(*signal.Ended)
+	if len(signal.Ended) > 0 {
+		for _, job := range signal.Ended {
+			r.add(job)
+		}
 		return
 	}
 	if t := r.work; signal.Result && t != nil && t.ending != nil && slices.Contains(t.took, signal.Took) {

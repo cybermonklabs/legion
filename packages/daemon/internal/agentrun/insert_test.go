@@ -2,6 +2,8 @@ package agentrun_test
 
 import (
 	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -23,15 +25,16 @@ func (p jobs) Update(update acpclient.Update) agentrun.Signal {
 		Update struct {
 			Meta struct {
 				Job *struct {
-					ID   string `json:"id"`
-					Text string `json:"text"`
+					ID    string `json:"id"`
+					Text  string `json:"text"`
+					Quiet bool   `json:"quiet"`
 				} `json:"job"`
 			} `json:"_meta"`
 		} `json:"update"`
 	}
 	if json.Unmarshal(update.Raw, &line) == nil && line.Update.Meta.Job != nil {
 		job := line.Update.Meta.Job
-		return agentrun.Signal{Ended: &agentrun.Job{ID: job.ID, Blocks: []acp.ContentBlock{acp.TextBlock(job.Text)}}}
+		return agentrun.Signal{Ended: []agentrun.Job{{ID: job.ID, Blocks: []acp.ContentBlock{acp.TextBlock(job.Text)}, Quiet: job.Quiet}}}
 	}
 	return p.Program.Update(update)
 }
@@ -49,6 +52,43 @@ func withJobs(t *testing.T) *rig {
 }
 
 const result = "The background command `sleep 30; echo BGW7A3F` ended after your turn, with exit code 0. Its output:\n\nBGW7A3F"
+
+// The stop of a turn also ends the subagents of Codex, and Codex does not tell the model.
+func TestAQuietJobStartsNoTurnAndGoesBeforeTheNextPrompt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const quiet = "The stop ended your background subagent."
+		r := withJobs(t)
+		r.settings.NewTries = 0
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if strings.HasSuffix(turn.Text(), "Fail.") {
+				turn.Show()
+				return agentruntest.Overloaded()
+			}
+			return turn.Reply("Done.")
+		}
+		v := r.view("watch")
+		r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{
+			"job": map[string]any{"id": "job:child", "text": quiet, "quiet": true},
+		}})
+		pass(time.Hour)
+		wantPrompts(t, r)
+		for i, text := range []string{"/status", "Fail.", "Go on.", "And on."} {
+			r.turn("m-"+strconv.Itoa(i), text).next()
+			pass(time.Second)
+		}
+		want := []string{"/status", quiet + "\nFail.", quiet + "\nGo on.", "And on."}
+		if got := r.prompts(); !slices.Equal(got, want) {
+			t.Fatalf("the prompts are %q, want %q", got, want)
+		}
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if !slices.Contains(v.lines, "in: "+quiet) {
+			t.Errorf("the client does not see what the agent was told: %q", v.lines)
+		}
+	})
+}
 
 func TestAJobThatEndsWhileTheAgentIsIdleStartsATurnWithItsResult(t *testing.T) {
 	t.Parallel()

@@ -47,6 +47,10 @@ func lostItems(held []string) []*item {
 
 // add keeps the result of a job until it is in the conversation. The runner holds r.mu.
 func (r *runner) add(job Job) {
+	if job.Quiet {
+		r.quiet = append(r.quiet, job)
+		return
+	}
 	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown ||
 		slices.ContainsFunc(r.items, func(it *item) bool { return it.held == job.ID }) {
 		return
@@ -56,6 +60,21 @@ func (r *runner) add(job Job) {
 	}
 	r.items = append(r.items, &item{id: job.ID, held: job.ID, blocks: job.Blocks})
 	r.notify()
+}
+
+// before gives the quiet jobs that go before a prompt with these blocks, and tells the clients of them. A
+// program reads a command, such as /compact, only at the start of a prompt, so none goes before one. The
+// runner holds r.mu.
+func (r *runner) before(blocks []acp.ContentBlock) []Job {
+	if len(blocks) > 0 && blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(blocks[0].Text.Text), "/") {
+		return nil
+	}
+	quiet := r.quiet
+	r.quiet = nil
+	for _, job := range quiet {
+		r.hub.Message(job.ID, legionacp.ActorLegion, job.Blocks)
+	}
+	return quiet
 }
 
 // insert puts each item into the conversation, until ctx ends.

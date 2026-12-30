@@ -194,6 +194,7 @@ const (
 	question     = `{"timestamp":"2026-12-30T05:36:54.204Z","ordinal":7,"type":"response_item","payload":{"type":"message","id":"msg_1","role":"user","content":[{"type":"input_text","text":"What is the role word?"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}`
 	everything   = `{"timestamp":"2026-12-30T05:36:55.273Z","ordinal":17,"type":"response_item","payload":{"type":"message","id":"msg_2","role":"user","content":[{"type":"input_text","text":"Say PICTURE only."},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0K","detail":"high"},{"type":"input_text","text":"[@plan.md](file:///work/plan.md)"},{"type":"input_text","text":"[@note.md](file:///work/note.md)\n<context ref=\"file:///work/note.md\">\nThe note.\n</context>"},{"type":"input_text","text":"  Second text.\n"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.image","user.text","user.text","user.text"]}}}`
 	steered      = `{"timestamp":"2026-12-30T05:37:05.810Z","ordinal":38,"type":"response_item","payload":{"type":"message","id":"msg_3","role":"user","content":[{"type":"input_text","text":"Say also the word STEER."}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}`
+	noted        = `{"timestamp":"2026-12-30T05:37:06.810Z","ordinal":39,"type":"response_item","payload":{"type":"message","id":"msg_4","role":"user","content":[{"type":"input_text","text":"The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."},{"type":"input_text","text":"Does it run?"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.text"]}}}`
 	compacted    = `{"timestamp":"2026-12-30T05:38:45.708Z","ordinal":21,"type":"compacted","payload":{"message":"Another language model started to solve this problem"}}`
 )
 
@@ -205,7 +206,7 @@ func TestConversationShowsAMessage(t *testing.T) {
 		t.Fatalf("a conversation without a file: %t, %v", found, err)
 	}
 	keep(t, settings, first, surroundings, question, everything, compacted)
-	keep(t, settings, second, steered)
+	keep(t, settings, second, steered, noted)
 	all := []acp.ContentBlock{
 		acp.TextBlock("Say PICTURE only."), acp.ImageBlock("iVBORw0K", "image/png"), acp.ResourceLinkBlock("plan.md", "file:///work/plan.md"),
 		acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///work/note.md", Text: "The note."}}),
@@ -225,8 +226,9 @@ func TestConversationShowsAMessage(t *testing.T) {
 		"the first block alone":                  {agentrun.Sought{Blocks: all[:1]}, false, none},
 		"another picture":                        {agentrun.Sought{Blocks: []acp.ContentBlock{all[0], acp.ImageBlock("AAAA", "image/png")}, More: true}, false, none},
 		"what Codex itself wrote for the model":  {agentrun.Sought{Blocks: text("<environment_context>\n  <cwd>/work</cwd>\n</environment_context>")}, false, none},
-		"a message during a turn, in a new file": {agentrun.Sought{Blocks: text("Say also the word STEER.")}, true, agentrun.Place{Row: "msg_3"}},
-		"the ID of its row":                      {agentrun.Sought{ID: "msg_3"}, true, agentrun.Place{Row: "msg_3"}},
+		"a message during a turn, in a new file": {agentrun.Sought{Blocks: text("Say also the word STEER.")}, true, agentrun.Place{Row: "msg_3", Later: 1}},
+		"the ID of its row":                      {agentrun.Sought{ID: "msg_3"}, true, agentrun.Place{Row: "msg_3", Later: 1}},
+		"a message after the launcher's note":    {agentrun.Sought{Blocks: text("Does it run?")}, true, agentrun.Place{Row: "msg_4"}},
 		"nothing to look for":                    {agentrun.Sought{}, false, none},
 	} {
 		if found, err := program.Shows(conversation, tc.sought); found != tc.want || err != nil {

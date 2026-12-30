@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,9 +57,7 @@ func update(t *testing.T, params string) acpclient.Update {
 func ended(program *codex.Codex, updates []acpclient.Update) []agentrun.Job {
 	var jobs []agentrun.Job
 	for _, u := range updates {
-		if signal := program.Update(u); signal.Ended != nil {
-			jobs = append(jobs, *signal.Ended)
-		}
+		jobs = append(jobs, program.Update(u).Ended...)
 	}
 	return jobs
 }
@@ -118,7 +117,7 @@ func TestEachJobThatEndsAfterItsTurnGivesItsResultOnce(t *testing.T) {
 			want: []want{
 				{"job:call_2en8YsIKLoej2RkwwOebGxLT", []string{"sleep 20; echo BGW357A1A", "exit code 0", "ok"}},
 				{"job:call_6ZQ30L475xtU8zYebb6hnHk0", []string{"sleep 20; echo BGW314850", "exit code 0", "STARTED"}},
-				{"job:01a2c51f-3226-7030-9e94-c5110ce5f317:subagent:01a2c522-9efe-7e81-8f0a-0ab990339c84", []string{"BGW4AEA23"}},
+				{"job:01a2c51f-3226-7030-9e94-c5110ce5f317:subagent:01a2c522-9efe-7e81-8f0a-0ab990339c84#msg_0481f31677d4223b016b3483d4b77c87d188537b91eb853d1e", []string{"BGW4AEA23"}},
 			},
 			never: []string{"TOOL199C85", "Waiting for the command"},
 		},
@@ -175,14 +174,56 @@ func updates(t *testing.T, params ...string) []acpclient.Update {
 	return all
 }
 
+// codex-acp forgets a command's terminal and how much of its output it sent when the next turn starts. The
+// end then has no terminal_exit, and has the whole output again if codex-acp sent none or only a part of it
+// in that turn. The first of these ends is one that codex-acp 2.18.0 sent on 2026-12-30.
 func TestACommandThatEndsInALaterTurnGivesItsResult(t *testing.T) {
 	t.Parallel()
-	program, _ := prepare(t)
-	got := ended(program, updates(t,
-		status("active"), command("call_1", "make test"), status("idle"),
-		status("active"), output("call_1", "PASS LATER7\n"), exit("call_1", "0", "null"), status("idle"),
-	))
-	check(t, got, []want{{"job:call_1", []string{"make test", "exit code 0", "PASS LATER7"}}})
+	completed := func(id, more string) string {
+		return `{"sessionId":"` + root + `","update":{"sessionUpdate":"tool_call_update","toolCallId":"` + id + `","name":"exec_command","status":"completed","rawOutput":{"exit_code":0}` + more + `}}`
+	}
+	for name, tc := range map[string]struct{ earlier, later []string }{
+		"all its output in that turn": {nil, []string{output("call_1", "PASS LATER7\n"), completed("call_1", "")}},
+		"all its output before that turn": {[]string{output("call_1", "PASS LATER7\n")},
+			[]string{completed("call_1", `,"_meta":{"terminal_output_delta":{"data":"PASS LATER7\n","terminal_id":"call_1"}}`)}},
+		"output before and in that turn": {[]string{output("call_1", "PASS LAT")},
+			[]string{output("call_1", "ER7\n"), completed("call_1", `,"content":[{"type":"content","content":{"type":"text","text":"PASS LATER7\n"}}]`)}},
+		"output that comes only with the end": {nil,
+			[]string{completed("call_1", `,"_meta":{"terminal_output_delta":{"data":"PASS LATER7\n","terminal_id":"call_1"}}`)}},
+		"a terminal that codex-acp still knows": {nil, []string{output("call_1", "PASS LATER7\n"), exit("call_1", "0", "null")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := prepare(t)
+			got := ended(program, updates(t, slices.Concat(
+				[]string{status("active"), command("call_1", "make test")}, tc.earlier, []string{status("idle"), status("active")}, tc.later, []string{status("idle")},
+			)...))
+			check(t, got, []want{{"job:call_1", []string{"make test", "exit code 0"}}})
+			if said := text(got[0].Blocks); !strings.HasSuffix(said, "Its output:\n\nPASS LATER7\n") {
+				t.Errorf("the result does not hold the output once: %q", said)
+			}
+		})
+	}
+}
+
+// Codex ends the command that the model waits for when a person stops the turn, and does not wait for its end.
+func TestACommandThatAStopEndsGivesNoResult(t *testing.T) {
+	t.Parallel()
+	ends := strings.Replace(exit("call_1", "-1", "null"), "completed", "failed", 1)
+	for name, lines := range map[string][]string{
+		"before the end of the turn": {ends, status("idle")},
+		"after the end of the turn":  {status("idle"), ends},
+		"in the next turn":           {status("idle"), status("active"), ends},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := prepare(t)
+			got := ended(program, updates(t, append([]string{status("active"), command("call_1", "sleep 300")}, lines...)...))
+			if len(got) != 0 {
+				t.Errorf("got %+v from a command that the stop ended", got)
+			}
+		})
+	}
 }
 
 func TestTheResultSaysHowACommandEndedWithoutACode(t *testing.T) {
@@ -207,6 +248,140 @@ func TestTheResultKeepsTheEndOfALongOutput(t *testing.T) {
 	said := text(got[0].Blocks)
 	if !strings.Contains(said, "LAST9") || strings.Contains(said, "FIRST9") || len(said) > 20_000 {
 		t.Errorf("a result of %d characters, with the end %t and the start %t", len(said), strings.Contains(said, "LAST9"), strings.Contains(said, "FIRST9"))
+	}
+}
+
+const helper = root + ":subagent:01a2c651-0368-7912-9598-5511a953b97f"
+
+func subagent(id, state string) string {
+	return `{"sessionId":"` + root + `","update":{"sessionUpdate":"subagent_update","sessionId":"` + id + `","state":` + state + `}}`
+}
+
+func says(session, message, text string) string {
+	return `{"sessionId":"` + session + `","update":{"sessionUpdate":"agent_message_chunk","messageId":"` + message + `","content":{"type":"text","text":"` + text + `"}}}`
+}
+
+// Codex itself gives the model the end of a subagent in the turn that runs, and the model then goes on. It
+// drops the end when a person stops that turn, and starts no turn for an end that comes too late for it.
+func TestTheEndOfASubagentInATurnGivesItsResultOnlyWhenTheModelDidNotGoOn(t *testing.T) {
+	t.Parallel()
+	const runs, done = `{"state":"running"}`, `{"state":"idle","stopReason":"end_turn"}`
+	started := []string{status("active"), subagent(helper, runs), says(helper, "msg_c1", "HELPER7")}
+	later := append(slices.Clone(started), status("idle"), status("active"))
+	for name, tc := range map[string]struct {
+		before, after []string
+		results       int
+	}{
+		"a later turn, and the model says more":                               {later, []string{says(root, "msg_2", "Got it.")}, 0},
+		"a later turn, and the model calls a tool":                            {later, []string{command("call_2", "ls")}, 0},
+		"a later turn that ends":                                              {later, nil, 1},
+		"a later turn that ends with the message that the model was writing":  {later, []string{says(root, "msg_1", " Done.")}, 1},
+		"a later turn that ends with a warning of codex-acp, which has no ID": {later, []string{says(root, "", "Warning: the model is slow.")}, 1},
+		"its own turn, and the model says more":                               {started, []string{says(root, "msg_2", "Got it.")}, 0},
+		"its own turn that ends":                                              {started, nil, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := prepare(t)
+			lines := append(slices.Clone(tc.before), says(root, "msg_1", "I look."), subagent(helper, done))
+			got := ended(program, updates(t, append(append(lines, tc.after...), status("idle"), status("active"), status("idle"))...))
+			if len(got) != tc.results {
+				t.Fatalf("got %d results %+v, want %d", len(got), got, tc.results)
+			}
+			if tc.results == 1 && !strings.Contains(text(got[0].Blocks), "HELPER7") {
+				t.Errorf("the result lacks what the subagent said: %s", text(got[0].Blocks))
+			}
+		})
+	}
+}
+
+func TestEachSubagentThatTheModelDidNotHearOfGivesItsResult(t *testing.T) {
+	t.Parallel()
+	const runs, done = `{"state":"running"}`, `{"state":"idle","stopReason":"end_turn"}`
+	program, _ := prepare(t)
+	other := root + ":subagent:01a2c651-0368-7912-9598-000000000002"
+	got := ended(program, updates(t, status("active"), subagent(helper, runs), subagent(other, runs),
+		says(helper, "msg_c1", "HELPER7"), says(other, "msg_c2", "OTHER8"), subagent(helper, done), subagent(other, done), status("idle")))
+	check(t, got, []want{{"job:" + helper + "#msg_c1", []string{"HELPER7"}}, {"job:" + other + "#msg_c2", []string{"OTHER8"}}})
+}
+
+// codex-acp cancels each subagent when a person stops the turn, and does not wait for it. The model hears
+// nothing of that from Codex, but it knows of a subagent that it ended itself.
+func TestASubagentThatAStopEndsIsAQuietJob(t *testing.T) {
+	t.Parallel()
+	const runs, cancelled, done = `{"state":"running"}`, `{"state":"idle","stopReason":"cancelled"}`, `{"state":"idle","stopReason":"end_turn"}`
+	quiet := []want{{"job:" + helper + "#msg_c1", []string{"The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f,", "Its task: Look."}}}
+	for name, tc := range map[string]struct {
+		lines []string
+		want  []want
+	}{
+		"before the end of the turn":              {[]string{subagent(helper, cancelled), status("idle")}, quiet},
+		"after the end of the turn":               {[]string{status("idle"), subagent(helper, cancelled)}, quiet},
+		"by the model itself, which then goes on": {[]string{subagent(helper, cancelled), says(root, "msg_2", "I ended it."), status("idle")}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := prepare(t)
+			task := `{"sessionId":"` + root + `","update":{"sessionUpdate":"session_message","messageId":"call_1","senderSessionId":"` + root +
+				`","recipientSessionId":"` + helper + `","content":[{"type":"text","text":"Look."}]}}`
+			got := ended(program, updates(t, append([]string{status("active"), subagent(helper, runs), task, says(helper, "msg_c1", "HALF7")}, tc.lines...)...))
+			check(t, got, tc.want, "HALF7")
+			for _, job := range got {
+				if !job.Quiet {
+					t.Errorf("%+v is not quiet, so it starts a turn after a person's stop", job)
+				}
+			}
+			again := []string{status("active"), subagent(helper, runs), says(helper, "msg_c2", "WHOLE8"), status("idle"), subagent(helper, done)}
+			got = ended(program, updates(t, again...))
+			check(t, got, []want{{"job:" + helper + "#msg_c2", []string{"WHOLE8"}}})
+			if got[0].Quiet {
+				t.Error("the subagent ended by itself, and its result starts no turn")
+			}
+		})
+	}
+}
+
+// Codex's first version of subagents tells the model only the first end of a subagent, and its second
+// version each end. This subagent gets a second task, and ends again in a later turn.
+func TestTheSecondEndOfASubagentInALaterTurnGivesItsResultWhenCodexDoesNotTellIt(t *testing.T) {
+	t.Parallel()
+	const runs, done = `{"state":"running"}`, `{"state":"idle","stopReason":"end_turn"}`
+	first := want{"job:" + helper + "#msg_c1", []string{"FIRST7"}}
+	tells := `{"sessionId":"` + root + `","update":{"sessionUpdate":"session_message","messageId":"amsg_1","senderSessionId":"` + helper +
+		`","recipientSessionId":"` + root + `","content":[{"type":"text","text":"FIRST7"}]}}`
+	for name, tc := range map[string]struct {
+		told []string
+		want []want
+	}{
+		"the first version":  {nil, []want{first, {"job:" + helper + "#msg_c2", []string{"SECOND8"}}}},
+		"the second version": {[]string{tells}, []want{first}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := prepare(t)
+			lines := []string{status("active"), subagent(helper, runs), says(helper, "msg_c1", "FIRST7"), status("idle"), subagent(helper, done), status("active")}
+			lines = append(append(lines, tc.told...), subagent(helper, runs), says(helper, "msg_c2", "SECOND8"), status("idle"),
+				status("active"), subagent(helper, done), says(root, "msg_9", "I go on."), status("idle"))
+			check(t, ended(program, updates(t, lines...)), tc.want)
+		})
+	}
+}
+
+// codex-acp sends the state of a subagent's own subagent on the session of the first one.
+func TestTheSubagentOfASubagentIsNestedAndGivesTheAgentNoResult(t *testing.T) {
+	t.Parallel()
+	program, _ := prepare(t)
+	inner := root + ":subagent:01a2c651-0368-7912-9598-000000000003"
+	state := func(state string) string {
+		return strings.Replace(subagent(inner, state), `{"sessionId":"`+root, `{"sessionId":"`+helper, 1)
+	}
+	got := ended(program, updates(t, status("active"), subagent(helper, `{"state":"running"}`), state(`{"state":"running"}`),
+		says(inner, "msg_i1", "INNER9"), status("idle"), state(`{"state":"idle","stopReason":"end_turn"}`)))
+	if len(got) != 0 {
+		t.Errorf("got %+v from the subagent of a subagent", got)
+	}
+	if !program.Nested(update(t, says(inner, "msg_i1", "INNER9"))) {
+		t.Error("an update of the subagent of a subagent counts as one of the agent")
 	}
 }
 
