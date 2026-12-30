@@ -183,11 +183,20 @@ func literalCall(lit *ast.FuncLit) *ast.CallExpr {
 		return last
 	}
 	for _, stmt := range lit.Body.List {
-		if loop, ok := stmt.(*ast.ForStmt); ok {
-			for _, inner := range loop.Body.List {
-				if call := statementCall(inner); call != nil {
-					return call
+		var inside []ast.Stmt
+		switch stmt := stmt.(type) {
+		case *ast.ForStmt:
+			inside = stmt.Body.List
+		case *ast.SelectStmt:
+			for _, clause := range stmt.Body.List {
+				if clause, ok := clause.(*ast.CommClause); ok {
+					inside = append(inside, clause.Body...)
 				}
+			}
+		}
+		for _, inner := range inside {
+			if call := statementCall(inner); call != nil {
+				return call
 			}
 		}
 	}
