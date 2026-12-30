@@ -315,19 +315,19 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				if after.Conclusion != "failure" {
 					t.Fatalf("confirmed hold did not replace success: %+v", after)
 				}
-			case "expired", "worker_crosses_bound", "subject_refused":
+			case "expired", "worker_crosses_bound":
 				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("expired peer read did not replace success: %+v", after)
+				}
+			default:
+				if after.Conclusion != before.Conclusion || after.Title != before.Title || after.Summary != before.Summary {
+					t.Fatalf("transient peer read replaced the verdict: before %+v; after %+v", before, after)
 				}
 				if name == "subject_refused" {
 					v, _ := r.verdict(t, 1)
 					if !v.PeerReadUntil.IsZero() {
 						t.Fatalf("a confirmed subject refusal got a peer deadline: %+v", v)
 					}
-				}
-			default:
-				if after.Conclusion != before.Conclusion || after.Title != before.Title || after.Summary != before.Summary {
-					t.Fatalf("transient peer read replaced the verdict: before %+v; after %+v", before, after)
 				}
 				if name == "unread_head_journal" {
 					var got time.Time

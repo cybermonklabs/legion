@@ -31,6 +31,59 @@ PACKAGES = {
 }
 
 
+class MainGroupsTest(unittest.TestCase):
+    def test_cold_builds_do_not_share_a_job_with_their_parent_packages(self):
+        packages = {
+            'packages/daemon': 'daemon',
+            'packages/daemon/internal/agentsession/e2e': 'sessions',
+            'packages/envoy': 'envoy',
+            'packages/envoy/internal/bus': 'libraries',
+            'packages/envoy/internal/dispatch/api': 'dispatch',
+            'packages/envoy/scripts': 'scenarios',
+            'packages/envoy/cmd/dispatch': 'server',
+            'packages/envoy/cmd/dispatch-seed': 'programs',
+            'packages/envoy/infra/gcp': 'infra',
+            'tools/moves/cmd/legion-carry': 'infra',
+            'packages/pi-legion': 'clients',
+            'packages/dispatch': 'web',
+            'bazel/tools': 'rest',
+        }
+        for package, group in packages.items():
+            self.assertEqual(MODULE['part_of'](f'@@//{package}:test'), group, package)
+
+    def test_layout_and_its_shards_stay_together_without_expanding_individual_labels(self):
+        for prefix in ('', '@', '@@'):
+            for target in ('e2e_layout', 'e2e_layout_shard_24'):
+                self.assertEqual(MODULE['part_of'](f'{prefix}//packages/dispatch:{target}'), 'layout')
+        self.assertEqual(MODULE['part_of']('//packages/dispatch:e2e_layout_shard_24_data'), 'web')
+        self.assertEqual(MODULE['part_of']('@external//packages/dispatch:e2e_layout'), 'rest')
+
+    def test_web_expands_once_and_keeps_each_nonmanual_rule(self):
+        web = MODULE['WEB']
+        rows = [json.dumps({'rule': {'name': web + name, 'attribute': [{'name': 'tags', 'stringListValue': tags}]}})
+                for name, tags in [('e2e_layout', []), ('e2e_layout_shard_1', ['browser']), ('build', []),
+                                   ('regular', ['not-manual']), ('ignored', ['manual'])]]
+        with tempfile.TemporaryDirectory() as directory:
+            selection = Path(directory, 'selection')
+            selection.write_text(f'{web}all\n{web}build\n//other:test\n')
+            parts = Path(directory, 'parts')
+            with patch.object(subprocess, 'check_output', return_value='\n'.join(rows)) as query:
+                MODULE['divide'](selection, parts)
+                query.assert_called_once()
+            self.assertEqual((parts / 'layout.txt').read_text().split(), [web + 'e2e_layout', web + 'e2e_layout_shard_1'])
+            self.assertEqual((parts / 'web.txt').read_text().split(), [web + 'build', web + 'regular'])
+            self.assertEqual((parts / 'rest.txt').read_text().split(), ['//other:test'])
+
+    def test_broken_web_query_cannot_produce_a_smaller_selection(self):
+        for output in ('', '{"rule":{"name":"//elsewhere:test"}}', '{"rule":{"name":"//packages/dispatch:all"}}'):
+            with self.subTest(output=output), patch.object(subprocess, 'check_output', return_value=output):
+                with self.assertRaises(SystemExit):
+                    MODULE['web_rules']()
+        with patch.object(subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'bazel')):
+            with self.assertRaises(subprocess.CalledProcessError):
+                MODULE['web_rules']()
+
+
 class MainCachePartsTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(MODULE["PARTS"], DIVISION, clear=True))
@@ -55,7 +108,7 @@ class MainCachePartsTest(unittest.TestCase):
 
     def refusal(self, directory):
         with self.assertRaises(SystemExit) as refused:
-            MODULE["check"](self.selection, directory)
+            MODULE["check"](MODULE["targets"](self.selection), directory)
         return refused.exception.code.splitlines()
 
     def test_every_target_puts_each_tracked_package_in_the_part_of_its_deepest_directory(self):
@@ -96,7 +149,7 @@ class MainCachePartsTest(unittest.TestCase):
             directory = self.temp / into
             with self.subTest(selected=into):
                 self.divide(*selected, into=into)
-                MODULE["check"](self.selection, directory)
+                MODULE["check"](MODULE["targets"](self.selection), directory)
                 rest = directory / "rest.txt"
                 text = rest.read_text()
                 rest.write_text(text.replace(f"//:{name}\n", ""))
@@ -113,8 +166,28 @@ class MainCacheJobsTest(unittest.TestCase):
     def test_a_part_that_did_not_pass_leaves_the_run_unsuccessful(self):
         for name, job in JOBS.items():
             with self.subTest(job=name):
-                self.assertFalse({"if", "continue-on-error"} & job.keys())
+                self.assertNotIn("continue-on-error", job)
+        self.assertNotIn("if", JOBS["select"])
         self.assertEqual(JOBS["main-cache"]["needs"], "select")
+        self.assertFalse(JOBS["main-cache"]["strategy"]["fail-fast"])
+
+    def test_an_inventory_failure_stays_red_but_the_published_parts_still_run(self):
+        select = JOBS["select"]
+        steps = {step.get("id"): step for step in select["steps"]}
+        self.assertEqual(steps["inventory"]["name"], "Check test inventory against the comparison base")
+        self.assertNotIn("continue-on-error", steps["inventory"])
+        self.assertEqual(steps["affected"]["name"], "Select affected targets with bazel-diff")
+        self.assertEqual(steps["affected"]["if"],
+                         "success() || (!cancelled() && github.event_name == 'push' && "
+                         "github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')")
+        self.assertEqual(steps["parts"]["if"], "${{ !cancelled() && steps.affected.outcome == 'success' }}")
+        self.assertEqual(steps["publish"]["if"], "${{ !cancelled() && steps.parts.outcome == 'success' }}")
+        self.assertEqual(steps["publish"]["with"]["if-no-files-found"], "error")
+        self.assertEqual(select["outputs"]["after_inventory_failure"],
+                         "${{ steps.inventory.outcome == 'failure' && steps.publish.outcome == 'success' }}")
+        self.assertEqual(JOBS["main-cache"]["if"],
+                         "success() || (!cancelled() && needs.select.result == 'failure' && "
+                         "needs.select.outputs.after_inventory_failure == 'true')")
 
 
 def failed_test(label, status="FAILED"):
@@ -410,10 +483,11 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 self.assertEqual("::error::The first build of the small tests failed" in ran.stderr, kept)
                 self.assertEqual(calls, [
                     "build small 100 keep_going=0", "test small 8 keep_going=default",
-                    "test  100 keep_going=default", "build  100 keep_going=0",
+                    "build  100 keep_going=0",
                 ])
                 self.assertEqual(self.step("main-cache", "Record failed targets and how Bazel ended", machine).returncode, 0)
                 records = Path(machine["RUNNER_TEMP"], "bazel-bep")
+                self.assertFalse((records / "go-work-sum-bep.json").exists())
                 self.assertEqual((records / "test-build.json").exists(), kept)
                 record = json.loads((records / "ci-failed-targets.json").read_text())
                 self.assertEqual((record["command"], record["termination"], record["exit_code"]), ("test", "exited", 0))

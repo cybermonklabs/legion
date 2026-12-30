@@ -3,7 +3,10 @@ body: |-
   Dispatch reads merge bot workflow, job and step names from deployment settings.
   Set the ENVOY_MERGE_BOT_STAGING_* and ENVOY_MERGE_BOT_OWN_CI_* values before
   updating a deployment with an enabled merge bot. The gcp:Dispatch component
-  renders them from mergeBotStaging and mergeBotOwnCI.
+  renders them from mergeBotStaging and mergeBotOwnCI. A deployment that sets
+  ENVOY_MERGE_BOT_STAGING_SINGLE_JOB must also set
+  ENVOY_MERGE_BOT_STAGING_SKIPPED_JOBS, a JSON array of the jobs that a staging
+  run may list as skipped.
 time: 2026-12-28T00:55:50Z
 custom:
   Issue: INFRA-7964

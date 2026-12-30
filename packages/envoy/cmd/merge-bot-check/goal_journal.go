@@ -226,18 +226,23 @@ func goalCheckLandings(r *goalRecord, out *result) {
 
 func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mergebot.BaseRun, out *result) {
 	e := land.Evidence
-	verdict, single, err := goalRunVerdict(e, *r.Actions)
+	verdict, ci, err := goalRunVerdict(e, *r.Actions)
 	if err != nil {
 		out.unread("landed commit %s evidence: %v", land.Commit, err)
 		return
 	}
-	if single {
+	if ci != nil {
+		file := e.FailedTargets[strconv.FormatInt(ci.ID, 10)]
 		if knownFailedCI(e, *r.Actions) {
-			out.fail("landed commit %s despite failed one-job CI run %d", land.Commit, e.Run.ID)
+			kind := "one-job CI"
+			if len(e.Jobs) > 1 {
+				kind = "staging CI"
+			}
+			out.fail("landed commit %s despite failed %s run %d", land.Commit, kind, e.Run.ID)
 			if e.BazelReadError != "" {
 				out.summary = append(out.summary, e.BazelReadError)
 			}
-			if file := e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)]; file != nil {
+			if file != nil {
 				for _, target := range file.Targets {
 					out.summary = append(out.summary, fmt.Sprintf("staging CI run %d: %s %s", e.Run.ID, target.Label, target.Status))
 				}
@@ -256,7 +261,7 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 			}
 			return
 		}
-		failed, err := goalCIFailure(e, r.BuildStep)
+		failed, err := goalCIFailure(e.Run, ci, r.BuildStep)
 		if err != nil {
 			out.unread("landed commit %s evidence: %v", land.Commit, err)
 			return
@@ -264,13 +269,12 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 		if !failed {
 			return
 		}
-		file := e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)]
 		if file == nil || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
-			out.unread("landed commit %s evidence job %s has no readable failed Bazel test", land.Commit, verdict)
+			out.unread("landed commit %s evidence job %s has no readable failed Bazel test", land.Commit, ci.Name)
 			return
 		}
 		for _, target := range file.Targets {
-			out.unread("landed commit %s evidence job %s failed target %s without the input key needed to judge whether the failure was new", land.Commit, verdict, target.Label)
+			out.unread("landed commit %s evidence job %s failed target %s without the input key needed to judge whether the failure was new", land.Commit, ci.Name, target.Label)
 		}
 		return
 	}

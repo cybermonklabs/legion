@@ -405,6 +405,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_public_view_isolation_projects_test": [
         "TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView",
     ],
+    "telemetry_containers_public_view_isolation_derived_test": [
+        "TestADerivedPublicViewReturnsItsPublicRowsAlone",
+    ],
 }
 
 # keep
@@ -421,6 +424,7 @@ _PART_BUDGETS = {
     "telemetry_containers_blocker_waits_test": ("small", 60),
     "telemetry_containers_public_view_isolation_test": ("small", 60),
     "telemetry_containers_public_view_isolation_projects_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_derived_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempt_request_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
@@ -539,6 +543,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_projects_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_derived_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempt_request_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -684,6 +689,7 @@ go_test(
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",
+        "public_view_isolation_derived_test.go",
         "public_view_isolation_test.go",
         "repository_ci_test.go",
         "review_rounds_test.go",
@@ -734,9 +740,9 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",

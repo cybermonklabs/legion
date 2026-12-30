@@ -66,10 +66,28 @@ function pressedByAKey(control: HTMLElement): boolean {
   return words === CONTROL_LABELS.keep_open || words === CONTROL_LABELS.let_close;
 }
 
+export interface TreeEntry {
+  armed: boolean;
+}
+
+export function useTreeEntry(): TreeEntry {
+  const entry = useRef<TreeEntry>({ armed: true }).current;
+  useEffect(() => {
+    const tabbed = (event: KeyboardEvent): void => {
+      if (event.key === "Tab" && !focusOnDocument()) entry.armed = false;
+    };
+    window.addEventListener("keydown", tabbed, true);
+    return () => window.removeEventListener("keydown", tabbed, true);
+  }, [entry]);
+  return entry;
+}
+
 export function treeEnterKey({
+  entry,
   moveTo,
   rows,
 }: {
+  readonly entry: TreeEntry;
   readonly rows: () => readonly HTMLElement[];
   readonly moveTo: (index: number) => void;
 }): KeyBinding {
@@ -80,10 +98,11 @@ export function treeEnterKey({
     label: "Move into the tree",
     palette: false,
     run: () => {
+      entry.armed = false;
       const stop = rows().findIndex((row) => row.tabIndex === 0);
       moveTo(stop === -1 ? 0 : stop);
     },
-    when: () => focusOnDocument() && rows().length > 0,
+    when: () => entry.armed && focusOnDocument() && rows().length > 0,
   };
 }
 
@@ -93,6 +112,7 @@ export function moveToRow(target: HTMLElement, options?: FocusOptions): void {
 }
 
 export function useTreeKeymap(tree: TreeKeyboard): void {
+  const entry = useTreeEntry();
   const pressing = useRef<KeyboardEvent | null>(null);
   useEffect(() => {
     const note = (event: KeyboardEvent): void => {
@@ -163,7 +183,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
   };
 
   useKeymap("issue", [
-    treeEnterKey({ moveTo, rows: () => drawn().elements }),
+    treeEnterKey({ entry, moveTo, rows: () => drawn().elements }),
     {
       effect: "moves the reader",
       id: "tree-next",
@@ -502,6 +522,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       run: () => {
         const { elements } = drawn();
         if (onRowItself(elements) !== -1) {
+          entry.armed = true;
           (document.activeElement as HTMLElement | null)?.blur();
           return;
         }

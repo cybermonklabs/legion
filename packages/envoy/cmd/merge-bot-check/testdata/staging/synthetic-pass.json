@@ -8,6 +8,7 @@
     "workflow": "ci.yaml",
     "verdictJob": "ci-ok",
     "singleJob": "ci",
+    "skippedJobs": ["prepare-packages", "package-part"],
     "exemptJob": "private-names",
     "failedTargetsStep": "Judge this leg",
     "buildStep": "Build and test",

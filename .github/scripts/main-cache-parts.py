@@ -6,15 +6,18 @@ Usage: main-cache-parts.py divide SELECTION DIRECTORY
 SELECTION holds one target label a line, or the one line //... for every target. The script writes
 DIRECTORY/<part>.txt for each part that has a target and prints those parts as a JSON list, which
 is the workflow's matrix. A target belongs to the part that names the deepest directory above its
-package. A target below no named directory belongs to `rest`, so a new package needs no edit here.
+package. The Dispatch layout suite and its shards run together outside the other web tests.
+A target below no named directory belongs to `rest`, so a new package needs no edit here.
 It fails, and prints no list, unless the files hold each selected target exactly once.
 
 For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
 that as one target where a package has a target of the name `all`, so a BUILD file that names one
-is refused. One that a macro, `exports_files` or `outs` makes is not seen.
+is refused. One that a macro, `exports_files` or `outs` makes is not seen. Bazel lists the web
+package's non-manual rules so the layout suite can run separately even on a full selection.
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -24,16 +27,26 @@ from pathlib import Path
 REST = 'rest'
 PARTS = {
     'daemon': ('packages/daemon',),
+    'sessions': ('packages/daemon/internal/agentsession',),
     'envoy': ('packages/envoy',),
+    'libraries': ('packages/envoy/internal',),
+    'scenarios': ('packages/envoy/scripts',),
     'dispatch': ('packages/envoy/internal/dispatch',),
-    'programs': ('packages/envoy/cmd', 'packages/envoy/infra'),
+    'programs': ('packages/envoy/cmd',),
+    'server': ('packages/envoy/cmd/dispatch',),
+    'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
+    'clients': ('docs/site', 'packages', 'scripts'),
     'web': ('packages/dispatch',),
 }
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
+WEB = '//packages/dispatch:'
 
 
 def part_of(label):
-    package = re.sub(r'^@@?//', '//', label).removeprefix('//').partition(':')[0]
+    local = re.sub(r'^@@?//', '//', label)
+    if local.startswith(WEB) and re.fullmatch(r'e2e_layout(_shard_[0-9]+)?', local[len(WEB):]):
+        return 'layout'
+    package = local.removeprefix('//').partition(':')[0]
     owners = {
         directory: part
         for part, directories in PARTS.items()
@@ -41,6 +54,26 @@ def part_of(label):
         if f'{package}/'.startswith(f'{directory}/')
     }
     return owners[max(owners, key=len)] if owners else REST
+
+
+def web_rules():
+    rows = subprocess.check_output([
+        os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
+        '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
+        '--noproto:rule_inputs_and_outputs', WEB + 'all',
+    ], text=True)
+    labels = set()
+    for row in rows.splitlines():
+        rule = json.loads(row)['rule']
+        label = rule['name']
+        if not label.startswith(WEB) or not re.fullmatch(r'[^\s:*]+', label[len(WEB):]) or label == WEB + 'all':
+            sys.exit(f'::error::Unexpected web rule: {label!r}')
+        tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
+        if not any('manual' in attr.get('stringListValue', []) for attr in tags):
+            labels.add(label)
+    if not labels:
+        sys.exit('::error::Bazel returned no non-manual web rules')
+    return labels
 
 
 def targets(selection):
@@ -55,12 +88,15 @@ def targets(selection):
     for line in lines:
         if not LABEL.fullmatch(line):
             sys.exit(f'::error::{selection}: {line!r} is no target label')
-    return sorted(set(lines))
+    selected = set(lines)
+    if WEB + 'all' in selected:
+        selected.remove(WEB + 'all')
+        selected.update(web_rules())
+    return sorted(selected)
 
 
-def check(selection, directory):
+def check(selected, directory):
     held = Counter(line for file in directory.glob('*.txt') for line in file.read_text().split())
-    selected = targets(selection)
     problems = [f'{label} is in {held[label]} parts, not 1' for label in selected if held[label] != 1]
     problems += [f'{label} is in a part and not selected' for label in held.keys() - set(selected)]
     if problems:
@@ -69,13 +105,14 @@ def check(selection, directory):
 
 def divide(selection, directory):
     parts = {}
-    for label in targets(selection):
+    selected = targets(selection)
+    for label in selected:
         parts.setdefault(part_of(label), []).append(label)
     directory.mkdir()
     for part, labels in (parts or {REST: []}).items():
         (directory / f'{part}.txt').write_text(''.join(f'{label}\n' for label in labels))
         print(f'{part}: {len(labels)} target patterns', file=sys.stderr)
-    check(selection, directory)
+    check(selected, directory)
     print(json.dumps(sorted(file.stem for file in directory.glob('*.txt'))))
 
 

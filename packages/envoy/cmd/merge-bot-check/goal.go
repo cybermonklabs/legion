@@ -26,7 +26,7 @@ import (
 )
 
 func goalCommand() subcommand {
-	command := newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: the configured branch's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed sole work job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
+	command := newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: the configured branch's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed work job that ran alone or with every configured skipped job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
 		collectGoal, checkGoal)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		actionsConfigFlag(fs, o)
@@ -483,8 +483,8 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if land.EvidenceTree, err = c.tree(ctx, o.repo, land.Evidence.Run.HeadSHA); err != nil {
 				return err
 			}
-			if _, single := runVerdictJob(land.Evidence.Jobs, *r.Actions); single {
-				return nil
+			if _, ci, err := goalRunVerdict(land.Evidence, *r.Actions); err != nil || ci != nil {
+				return err
 			}
 			if len(push.BaseRuns) != 0 {
 				land.BaseEvidence, err = c.readRecordedBase(ctx, o.repo, landing.staging.BaseSHA, r.Actions.Workflow, push.BaseRuns,
@@ -651,40 +651,52 @@ func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]reco
 	return publications, err
 }
 
-func goalRunVerdict(e runEvidence, actions mergebot.StagingConfig) (string, bool, error) {
+func goalRunVerdict(e runEvidence, actions mergebot.StagingConfig) (string, *job, error) {
 	if e.Run.Path != workflowPath(actions.Workflow) {
-		return "", false, fmt.Errorf("run %d has workflow path %q, need %s", e.Run.ID, e.Run.Path, workflowPath(actions.Workflow))
+		return "", nil, fmt.Errorf("run %d has workflow path %q, need %s", e.Run.ID, e.Run.Path, workflowPath(actions.Workflow))
 	}
 	if len(e.Jobs) == 0 {
-		return "", false, fmt.Errorf("run %d enumerated no jobs", e.Run.ID)
+		return "", nil, fmt.Errorf("run %d enumerated no jobs", e.Run.ID)
 	}
 	name, single := runVerdictJob(e.Jobs, actions)
 	if name == "" {
-		return "", false, fmt.Errorf("run %d does not have %q as its sole job (it is missing or not the only job), or a %q verdict job", e.Run.ID, actions.SingleJob, actions.VerdictJob)
+		return "", nil, fmt.Errorf("run %d does not have %q as its sole job or with every configured job skipped (it is missing or not the only job), or a %q verdict job", e.Run.ID, actions.SingleJob, actions.VerdictJob)
 	}
 	seen := make(map[string]bool, len(e.Jobs))
 	for _, j := range e.Jobs {
 		if j.Name == "" || seen[j.Name] {
-			return "", false, fmt.Errorf("run %d has a missing or duplicate job name %q", e.Run.ID, j.Name)
+			return "", nil, fmt.Errorf("run %d has a missing or duplicate job name %q", e.Run.ID, j.Name)
 		}
 		seen[j.Name] = true
 		if j.Name == name && (j.ID <= 0 || j.Status != "completed" || cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassNoResult || j.Conclusion == "") {
-			return "", false, fmt.Errorf("run %d verdict job %s is not completed with a readable ID and conclusion", e.Run.ID, name)
+			return "", nil, fmt.Errorf("run %d verdict job %s is not completed with a readable ID and conclusion", e.Run.ID, name)
 		}
 	}
 	if !single && len(e.Jobs) == 1 {
-		return "", false, fmt.Errorf("run %d has aggregate %q but no work jobs", e.Run.ID, name)
+		return "", nil, fmt.Errorf("run %d has aggregate %q but no work jobs", e.Run.ID, name)
 	}
-	return name, single, nil
+	if !single {
+		if index := slices.IndexFunc(e.Jobs, func(j job) bool { return actions.SingleLayoutJob(j.Name) }); index >= 0 {
+			return "", nil, fmt.Errorf("run %d lists job %s with the verdict job %s", e.Run.ID, e.Jobs[index].Name, name)
+		}
+		return name, nil, nil
+	}
+	ci := &e.Jobs[stagingCIIndex(e.Jobs, actions)]
+	if len(e.Jobs) > 1 && (e.Run.Event != stagingEvent || !stagingRef.MatchString(e.Run.HeadBranch) || ci.HeadSHA == "") {
+		return "", nil, fmt.Errorf("job %s with skipped jobs requires a staging push of %s with a known head", ci.Name, e.Run.Path)
+	}
+	if ci.HeadSHA != "" && ci.HeadSHA != e.Run.HeadSHA {
+		return "", nil, fmt.Errorf("job %s tests %s, not the run head %s", ci.Name, ci.HeadSHA, e.Run.HeadSHA)
+	}
+	return name, ci, nil
 }
 
 func knownFailedCI(e runEvidence, actions mergebot.StagingConfig) bool {
-	_, single, err := goalRunVerdict(e, actions)
-	if err != nil || !single || e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
+	if e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
 		return false
 	}
-	j := e.Jobs[0]
-	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
+	_, ci, err := goalRunVerdict(e, actions)
+	return err == nil && ci != nil && ci.ID > 0 && ci.Status == "completed" && cievidence.Conclusion(ci.Conclusion).IsExactFailure()
 }
 
 func failedMainCacheArtifacts(jobs []job, name string) []string {
@@ -753,13 +765,12 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo, branch, workflow
 	return nil, nil
 }
 
-func goalCIFailure(e runEvidence, buildStep string) (bool, error) {
-	j := e.Jobs[0]
+func goalCIFailure(run workflowRun, j *job, buildStep string) (bool, error) {
 	if j.ID <= 0 || j.Status != "completed" || j.Conclusion == "" {
 		return false, fmt.Errorf("job %s is not completed with a readable ID and conclusion", j.Name)
 	}
-	if e.Run.Conclusion != j.Conclusion {
-		return false, fmt.Errorf("job %s concluded %s but its run concluded %q", j.Name, j.Conclusion, e.Run.Conclusion)
+	if run.Conclusion != j.Conclusion {
+		return false, fmt.Errorf("job %s concluded %s but its run concluded %q", j.Name, j.Conclusion, run.Conclusion)
 	}
 	switch {
 	case cievidence.Conclusion(j.Conclusion).IsExactFailure():
@@ -854,22 +865,22 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, action
 	if err != nil {
 		return e, err
 	}
-	verdict, single, err := goalRunVerdict(e, actions)
+	verdict, ci, err := goalRunVerdict(e, actions)
 	if err != nil {
 		return e, err
 	}
 	e.FailedTargets = map[string]*mergebot.FailedTargetsFile{}
-	if single {
-		failed, err := goalCIFailure(e, actions.BuildStep)
+	if ci != nil {
+		failed, err := goalCIFailure(e.Run, ci, actions.BuildStep)
 		if err != nil {
 			return e, fmt.Errorf("evidence run %d: %w", run, err)
 		}
 		if failed {
 			file, err := c.goalBazelEvidence(ctx, repo, e.Run, runner.BazelBEPArtifact)
 			if err != nil {
-				return e, fmt.Errorf("evidence run %d job %s: %w", run, verdict, err)
+				return e, fmt.Errorf("evidence run %d job %s: %w", run, ci.Name, err)
 			}
-			e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)] = file
+			e.FailedTargets[strconv.FormatInt(ci.ID, 10)] = file
 			if e.Run.Event == "push" && stagingRef.MatchString(e.Run.HeadBranch) && !e.Run.CreatedAt.IsZero() {
 				e.MainCI, err = c.mainBazelContext(ctx, repo, branch, mainCacheWorkflow, mainCacheJob, e.Run, file.Targets)
 				if err != nil {

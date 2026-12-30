@@ -95,7 +95,6 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/store/store_test.tsv",
     data = glob(["*_way_back.sql"]) + [
         "obsolete_holds_precheck.sql",
-        "//:docs/rollbacks/20261130141605_deployment_roles.md",
         "@daemon_migrations_base//:base",
     ] + glob(["testdata/**"]),  # keep
     embed = [":store"],

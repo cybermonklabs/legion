@@ -80,6 +80,8 @@ go_test(
         "evaluator_requests_test.go",
         "evaluator_test.go",
         "export_test.go",
+        "fact_wait_internal_test.go",
+        "fact_wait_test.go",
         "head_checks_test.go",
         "issue_key_answer_test.go",
         "journal_prune_test.go",

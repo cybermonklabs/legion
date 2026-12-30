@@ -15,7 +15,7 @@ type Recovery struct {
 
 func (c StagingConfig) recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	verdictJob := c.VerdictJob
-	if len(jobs) == 1 && jobs[0].Name == c.SingleJob {
+	if c.StagingCIIndex(jobs) >= 0 {
 		verdictJob = ""
 	}
 	restart, setup, test := false, false, false

@@ -4,8 +4,6 @@
 # graph of every target. A part that fails, stops or never starts fails the run.
 # Together the two jobs run ci.yaml's ci steps: //:check_ci_workflow_steps holds each step equal to
 # ci's, since a YAML anchor cannot reach another file.
-# ci.yaml cannot hold this job: GitHub lists a skipped job in a run, and the merge bot judges a
-# staging push's run of ci.yaml by its one job, ci.
 name: Main cache
 
 on:
@@ -33,6 +31,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       parts: ${{ steps.parts.outputs.parts }}
+      after_inventory_failure: ${{ steps.inventory.outcome == 'failure' && steps.publish.outcome == 'success' }}
     env:
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
     defaults:
@@ -41,6 +40,9 @@ jobs:
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: &checkout-stall
+          GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
+          GIT_HTTP_LOW_SPEED_TIME: '120'
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.after }}
           # The full worktree needs the head's blobs before it can run CI.
@@ -50,6 +52,7 @@ jobs:
       - name: Check out the pull request merge commit
         if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: *checkout-stall
         with:
           path: source
           # The full worktree needs the head's blobs before it can run CI.
@@ -60,6 +63,7 @@ jobs:
         env:
           PUSH_HEAD: ${{ github.event.after }}
           PUSH_BEFORE: ${{ github.event.before }}
+          REF_PROTECTED: ${{ github.ref_protected }}
           # Lists this workflow's runs on main that passed.
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -144,6 +148,14 @@ jobs:
             printf 'TESTED_SHA=%s\n' "$head"
             printf 'LEGION_SELECT_ALL=%s\n' "$select_all"
           } >> "$GITHUB_ENV"
+          # The passed checkpoint supplies the graph. Only the actual first parent supplies reuse code.
+          if [[ "$REF_PROTECTED" == true && -z "$select_all" ]] &&
+             parent=$(git rev-parse --verify "$head^1") &&
+             [[ $(git ls-tree --format='%(objectmode)' "$parent" -- .github/scripts/ci-comparison.sh) =~ ^100(644|755)$ ]] &&
+             git show "$parent:.github/scripts/ci-comparison.sh" > "$RUNNER_TEMP/main-comparison.sh" &&
+             cmp -s -- "$RUNNER_TEMP/main-comparison.sh" .github/scripts/ci-comparison.sh; then
+            printf 'LEGION_MAIN_COMPARISON=true\n' >> "$GITHUB_ENV"
+          fi
 
       - name: Verify CI helper paths
         if: github.event_name == 'pull_request'
@@ -174,9 +186,14 @@ jobs:
           fi
           bazel_version=$(<"$GITHUB_WORKSPACE/.bazelversion")
           printf 'USE_BAZEL_VERSION=%s\n' "$bazel_version" >> "$GITHUB_ENV"
+          comparison_helper=
+          if git cat-file -e "$LEGION_BASE_SHA:.github/scripts/ci-comparison.sh" 2>/dev/null; then
+            comparison_helper=.github/scripts/ci-comparison.sh
+          fi
           for path in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
             bazel/stage-change-base.py bazel/check-inventory.sh bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
-            .github/scripts/ci-required.py .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
+            ${comparison_helper:+"$comparison_helper"} \
+            .github/scripts/ci-required.py .github/scripts/ci-package-parts.py .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
             base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
             head_entry=$(git ls-tree HEAD -- "$path")
             head_mode=${head_entry%% *}
@@ -269,39 +286,46 @@ jobs:
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
+        id: inventory
         timeout-minutes: 6
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-            echo 'Full selection checks the test inventory.'
+            echo 'Main cache checks the test inventory on pushes to main.'
             exit 0
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && ${LEGION_MAIN_COMPARISON:-} != true ]]; then
             exec bash bazel/check-inventory.sh
           fi
           scratch=$(mktemp -d "$RUNNER_TEMP/inventory-check.XXXXXXXX")
-          tree=$scratch/source
-          git worktree add --quiet --detach "$tree" "$TESTED_SHA"
-          trap 'git worktree remove --force "$tree"' EXIT
+          tree=$PWD
+          inventory_checkout=
+          comparison_bazel=${BAZEL:-}
+          comparison_target_bazel=${LEGION_TARGET_BAZEL:-}
           checker_paths() {
-            git -C "$1" ls-tree -rz --name-only HEAD -- bazel/ |
+            git ls-tree -rz --name-only "$1" -- bazel/ |
               awk -v RS='\0' -v ORS='\0' '/^bazel\/(.*\.(py|pyc|so)|(.+\/)?__init__\.[^/]+|(.+\/)?__pycache__\/[^/]+|(check|test)-inventory\.sh|change-base(-archive)?\.sh|casecap\/[^/]+\.cjs|casecap\/census\/[^/]+\.go)$/ && !/_test\.py$/'
           }
-          checker_paths "$tree" > "$scratch/head-checkers"
-          checker_paths "$GITHUB_WORKSPACE" > "$scratch/trusted-checkers"
+          checker_paths "$TESTED_SHA" > "$scratch/head-checkers"
+          checker_paths "$LEGION_BASE_SHA" > "$scratch/trusted-checkers"
           LC_ALL=C sort -zu -- "$scratch/head-checkers" "$scratch/trusted-checkers" > "$scratch/checkers"
-          while IFS= read -r -d '' path; do
-            parent="$tree/${path%/*}"
-            if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
-              printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
-              exit 1
-            fi
-            rm -f -- "$tree/$path"
-          done < "$scratch/checkers"
-          tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
-          # Both the current and historical Bun checker load this compiler as executable JavaScript.
-          cat > "$scratch/inventory-bazel" <<'SH'
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            tree=$scratch/source
+            inventory_checkout=$tree
+            git worktree add --quiet --detach "$tree" "$TESTED_SHA"
+            trap 'git worktree remove --force "$tree"' EXIT
+            while IFS= read -r -d '' path; do
+              parent="$tree/${path%/*}"
+              if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
+                printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
+                exit 1
+              fi
+              rm -f -- "$tree/$path"
+            done < "$scratch/checkers"
+            tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+            # Both the current and historical Bun checker load this compiler as executable JavaScript.
+            cat > "$scratch/inventory-bazel" <<'SH'
           #!/usr/bin/env bash
           set -euo pipefail
           case "$*" in
@@ -312,7 +336,63 @@ jobs:
           esac
           exec "$LEGION_INVENTORY_BAZEL" "$@"
           SH
-          chmod +x "$scratch/inventory-bazel"
+            inventory_bazel=$scratch/inventory-bazel
+            chmod +x "$inventory_bazel"
+            if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh" ]]; then
+              source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
+            fi
+          else
+            # Use the installed Bazel binary directly so worktree pins cannot redirect Bazelisk.
+            pinned_bazel=${BAZELISK_HOME:-}/downloads/sha256/${BAZELISK_VERIFY_SHA256:-}/bin/bazel
+            comparison_bazel=${BAZEL:-$pinned_bazel}
+            comparison_target_bazel=${LEGION_TARGET_BAZEL:-$pinned_bazel}
+            inventory_bazel=$comparison_bazel
+            source "$RUNNER_TEMP/main-comparison.sh"
+          fi
+          if declare -F ci_comparison_matches > /dev/null &&
+             BAZEL="$comparison_bazel" LEGION_TARGET_BAZEL="$comparison_target_bazel" ci_comparison_matches; then
+            git diff --no-renames --name-only -z "$LEGION_BASE_SHA" "$TESTED_SHA" -- bazel/ |
+              LC_ALL=C sort -zu > "$scratch/changed"
+            LC_ALL=C comm -z -12 "$scratch/changed" "$scratch/checkers" > "$scratch/changed-checkers"
+            shared=unread
+            if [[ ! -s "$scratch/changed-checkers" ]]; then
+              shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA") ||
+                shared=unread
+            fi
+            if [[ -z $shared ]]; then
+              export BAZEL=$comparison_bazel LEGION_TARGET_BAZEL=$comparison_target_bazel
+              if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then ci_comparison_verify_bazel; fi
+              if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+                printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$BAZEL" "$LEGION_TARGET_BAZEL" >> "$GITHUB_ENV"
+              fi
+              # The comparison EXIT trap uses this path to remove a temporary inventory worktree.
+              # shellcheck disable=SC2034
+              comparison_inventory_tree=$inventory_checkout
+              ci_comparison_traps
+              capture_status=0
+              ci_comparison_capture || capture_status=$?
+              case $capture_status in
+                0)
+                  if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then ci_comparison_verify_bazel; fi
+                  ci_comparison_run env BAZEL="$inventory_bazel" LEGION_INVENTORY_BAZEL="$BAZEL" \
+                    bash -c 'cd -- "$1" && exec bash bazel/check-inventory.sh --base-rules "$2"' \
+                    inventory "$tree" "$LEGION_CI_COMPARISON/rules"
+                  # The comparison EXIT trap preserves the server for the selection step.
+                  # shellcheck disable=SC2034
+                  keep_comparison=true
+                  exit 0
+                  ;;
+                7 | 75) ci_comparison_close || exit "$capture_status" ;;
+                *) exit "$capture_status" ;;
+              esac
+            fi
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+              BAZEL="$comparison_bazel" LEGION_TARGET_BAZEL="$comparison_target_bazel" ci_comparison_verify_bazel
+            fi
+            exec bash bazel/check-inventory.sh
+          fi
           (
             cd "$tree"
             export LEGION_INVENTORY_BAZEL="$BAZEL"
@@ -321,17 +401,42 @@ jobs:
           )
 
       - name: Select affected targets with bazel-diff
+        id: affected
+        if: >-
+          success() || (!cancelled() && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} ]]; then
+              if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != skipped ]]; then
+                echo '::error::Expected a successful plan and no package workers.'
+                exit 1
+              fi
+              expected=$(python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" plan "$LEGION_BASE_SHA" "$TESTED_SHA")
+              if [[ -n $expected ]]; then
+                echo "::error::The package plan lost its workers: $expected"
+                exit 1
+              fi
+            fi
             python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$RUNNER_TEMP/affected-targets.txt"
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0
           fi
+          if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+            source "$RUNNER_TEMP/main-comparison.sh"
+            pinned_bazel=${BAZELISK_HOME:-}/downloads/sha256/${BAZELISK_VERIFY_SHA256:-}/bin/bazel
+            export BAZEL=${BAZEL:-$pinned_bazel} LEGION_TARGET_BAZEL=${LEGION_TARGET_BAZEL:-$pinned_bazel}
+          elif [[ -n ${LEGION_CI_COMPARISON:-} ]]; then
+            source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
+          fi
+          if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then
+            ci_comparison_traps
+          fi
+          if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+            ci_comparison_verify_bazel
+          fi
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
-          base_tree=$scratch/base
-          # The runner discards this worktree and its output base after the job.
-          # A batch query needs no server cleanup before the head build can start.
           selected="$RUNNER_TEMP/affected-targets.txt"
           # Bazel's graph does not see these, and a change to one changes how every target builds or
           # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
@@ -351,14 +456,49 @@ jobs:
             printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
             printf '//...\n' > "$selected"
           else
-            git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=${BAZEL:-$(command -v bazel)}
-            bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
-              --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
-              --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+            fine_grained_repos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
+            base_module=$(git show "$LEGION_BASE_SHA:MODULE.bazel")
+            head_module=$(git show "$TESTED_SHA:MODULE.bazel")
+            if [[ "$base_module" == *'name = "legion_release_modules"'* && "$head_module" == *'name = "legion_release_modules"'* ]]; then
+              fine_grained_repos+=,@legion_release_modules
+            fi
+            base_hashes() {
+              local tree=$1
+              shift
+              if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+                ci_comparison_verify_bazel
+              fi
+              "$@" generate-hashes --workspacePath "$tree" --bazelPath "$bazel_bin" \
+                --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
+                "--fineGrainedHashExternalRepos=$fine_grained_repos" \
+                --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+            }
+            if [[ -n ${LEGION_CI_COMPARISON:-} ]] && ci_comparison_matches &&
+               ci_comparison_paths && ci_comparison_clean && [[ -s "$LEGION_CI_COMPARISON/rules" ]]; then
+              base_hashes "$comparison_tree" ci_comparison_hash
+            fi
+            if [[ ! -s "$scratch/base.json" ]]; then
+              if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
+              (
+                base_tree=$scratch/base
+                remove_base_tree() {
+                  local status=$? cleanup=0
+                  git worktree remove --force "$base_tree" || cleanup=$?
+                  exit "$(( status != 0 ? status : cleanup ))"
+                }
+                git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+                trap remove_base_tree EXIT
+                trap 'exit 130' INT
+                trap 'exit 143' TERM
+                base_hashes "$base_tree" bazel-diff
+              )
+            fi
+            if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+              ci_comparison_verify_bazel
+            fi
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+              "--fineGrainedHashExternalRepos=$fine_grained_repos" \
               --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
               --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
             bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
@@ -381,15 +521,41 @@ jobs:
               printf '//...\n' > "$selected"
             fi
           fi
+          if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
           selected_count=$(wc -l < "$selected")
           printf 'Selected %s affected target patterns.\n' "$selected_count"
-          # The build step accepts "no eligible tests" only for a selection this step completed.
-          printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+          # The build step requires a completed selection. Main cache comparisons mark it after release.
+          if [[ -z ${LEGION_CI_COMPARISON:-} || ${LEGION_MAIN_COMPARISON:-} != true ]]; then
+            if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then ci_comparison_verify_bazel; fi
+            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+          fi
+
+      - name: Release the comparison Bazel server
+        if: ${{ always() && env.LEGION_CI_COMPARISON != '' }}
+        env:
+          LEGION_SELECT_OUTCOME: ${{ steps.affected.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+            source "$RUNNER_TEMP/main-comparison.sh"
+          else
+            source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
+          fi
+          ci_comparison_close
+          if [[ ${LEGION_MAIN_COMPARISON:-} == true && "$LEGION_SELECT_OUTCOME" == success ]]; then
+            ci_comparison_verify_bazel
+            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+          fi
 
       - name: Divide the selection into parts
         id: parts
+        if: ${{ !cancelled() && steps.affected.outcome == 'success' }}
         run: |
           set -euo pipefail
+          if [[ -z ${TESTED_SHA:-} || ${LEGION_SELECTION_COMPLETE:-} != "$TESTED_SHA" ]]; then
+            printf '::error::The selected targets do not have a verified completion marker for this commit.\n' >&2
+            exit 1
+          fi
           mkdir "$RUNNER_TEMP/selection"
           parts=$(python3 .github/scripts/main-cache-parts.py divide "$RUNNER_TEMP/affected-targets.txt" "$RUNNER_TEMP/selection/parts")
           for name in LEGION_BASE_SHA LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
@@ -398,6 +564,8 @@ jobs:
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
+        id: publish
+        if: ${{ !cancelled() && steps.parts.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: selection
@@ -407,6 +575,9 @@ jobs:
 
   main-cache:
     needs: select
+    if: >-
+      success() || (!cancelled() && needs.select.result == 'failure' &&
+      needs.select.outputs.after_inventory_failure == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -423,6 +594,7 @@ jobs:
         working-directory: .
         run: |
           df -h /
+          df -i / || true
           # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
           # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
           sudo rm -rf -- \
@@ -450,6 +622,7 @@ jobs:
             echo '::warning::Could not reserve disk space for CI reports.'
           fi
           df -h /
+          df -i / || true
 
       - *checkout
 
@@ -518,7 +691,16 @@ jobs:
       - wait: free-disk
 
       - name: Report free space before build
-        run: df -h /
+        run: |
+          df -h /
+          df -i / || true
+
+      - name: Fetch the completed package tests
+        if: github.job == 'ci' && env.LEGION_PACKAGE_PARTS != '' && env.LEGION_PART_RESULT == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: bazel-bep-part-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/package-results
 
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
@@ -546,6 +728,7 @@ jobs:
             "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
             "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            "--build_metadata=LEGION_PACKAGE_RECEIPT=$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:${LEGION_PACKAGE_PART:-none}"
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
             "--repository_cache=$BAZEL_REPOSITORY_CACHE"
             --jobs=100)
@@ -559,6 +742,27 @@ jobs:
             fi
             echo '::warning::No complete selection of affected targets for this head; test every target.'
             printf '//...\n' > "$selected"
+          fi
+          collect_parts=''
+          if [[ ${LEGION_PACKAGE_TESTS:-} == required ]]; then
+            router="$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py"
+            if [[ -n ${LEGION_PACKAGE_PART:-} ]]; then
+              python3 -I "$router" take
+            elif [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then
+              cp "$selected" "$BEP_DIR/required-targets.txt"
+              if [[ $LEGION_PLAN_RESULT != success || $LEGION_PART_RESULT != success ]]; then
+                echo '::error::The package selection or a required test part did not succeed. To retry, re-run all jobs.'
+                exit 1
+              fi
+              if ! python3 -I "$router" check > "$RUNNER_TEMP/checked-parts"; then
+                echo '::error::The package results must come from one attempt. To retry, re-run all jobs.'
+                exit 1
+              fi
+              collect_parts=1
+            elif [[ ${LEGION_PLAN_RESULT:-skipped} != @(success|skipped) || ${LEGION_PART_RESULT:-skipped} != skipped ]]; then
+              echo '::error::The package plan failed or lost its test parts.'
+              exit 1
+            fi
           fi
           if [[ -n ${LEGION_PACKAGE_TESTS:-} && ! -s $selected ]]; then
             echo "No targets in the $LEGION_PACKAGE_TESTS package selection for these changes."
@@ -583,15 +787,13 @@ jobs:
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
+            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); fi
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0
-            # The Go workspace guard is a medium test, which the small tests' size filter leaves out.
-            if grep -qxE '(@{0,2}//bazel/go:check_go_work_sum|//\.\.\.)' "$selected"; then
-              phases=(test-build test guard build)
-            fi
           fi
+          if [[ -n $collect_parts ]]; then phases=(); fi
           result=0
           for phase in "${phases[@]}"; do
             status=0
@@ -608,12 +810,6 @@ jobs:
                 --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
-            elif [[ $phase == guard ]]; then
-              # The deadline inventory reads only a command that starts with bazel.
-              export ci_bazel_phase=guard
-              bazel test "${bazel_flags[@]}" //bazel/go:check_go_work_sum --build_tests_only --test_tag_filters=-manual \
-                --test_timeout=60,300,900,4200 --build_event_json_file="$BEP_DIR/go-work-sum-bep.json" || status=$?
-              unset ci_bazel_phase
             else
               # Tests that start together share this runner's four processors, so fewer jobs than a build.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
@@ -626,7 +822,7 @@ jobs:
             fi
             # Saved now, because a build that fills the disk leaves a later step no room to write it.
             recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
-            if [[ $phase == @(test|guard) && ${phases[-1]} == build && -f "$recorder" ]]; then
+            if [[ $phase == test && ${phases[-1]} == build && -f "$recorder" ]]; then
               bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}" ||
                 echo '::warning::The record of the tests could not be saved before the build.'
             fi
@@ -640,8 +836,10 @@ jobs:
             fi
           done
           if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-            python3 -I - "$selected" "$BEP_DIR/bep.json" <<'PY'
+            check_results() {
+              python3 -I - "$1" "$2" "$3" <<'PY'
           import json
+          import os
           import sys
           from pathlib import Path
 
@@ -689,17 +887,41 @@ jobs:
           announced = set()
           seen = set()
           shards = {}
+          part = sys.argv[3]
+          metadata = None
           started = finished = last = False
           with open(sys.argv[2]) as events:
               for line in events:
                   event = json.loads(line)
                   (kind, identity), = event['id'].items()
+                  if part and kind == 'buildMetadata':
+                      require(metadata is None and identity == {}, 'Duplicate or malformed package metadata.')
+                      metadata = event['buildMetadata']['metadata']
+                      require(metadata.get('COMMIT_SHA') == os.environ['TESTED_SHA'], 'Package tests ran on a different commit.')
+                      receipt = f"{os.environ['GITHUB_RUN_ID']}:{os.environ['GITHUB_RUN_ATTEMPT']}:{part}"
+                      require(metadata.get('LEGION_PACKAGE_RECEIPT') == receipt, 'Wrong package job, run or attempt.')
                   require(not last and 'aborted' not in event, 'Aborted or concatenated Bazel test event file.')
                   last = event.get('lastMessage') is True
                   if kind == 'started':
                       require(not started and event['started']['command'] == 'test', 'Expected one Bazel test command.')
+                      start_ms = event['started'].get('startTimeMillis')
                       started = True
-                  require(started, 'Missing Bazel test start.')
+                  require(started or kind in ('progress', 'fetch'), 'Missing Bazel test start.')
+                  if part and kind == 'optionsParsed':
+                      flags = event['optionsParsed']['cmdLine']
+                      commits = {flag for flag in flags if flag.startswith('--build_metadata=COMMIT_SHA=')}
+                      require(commits == {f"--build_metadata=COMMIT_SHA={os.environ['TESTED_SHA']}"},
+                              'Bazel command line and package commit disagree.')
+                      if any(flag.startswith('--target_pattern_file=') for flag in flags):
+                          require(key({'pattern': {'pattern': labels}}) in announced,
+                                  'Bazel did not announce the selected package tests.')
+                  if part and kind == 'testResult':
+                      result = event['testResult']
+                      execution = result.get('executionInfo', {})
+                      if (execution.get('strategy') == 'linux-sandbox' and not result.get('cachedLocally')
+                              and not execution.get('cachedRemotely')):
+                          require(int(result['testAttemptStartMillisEpoch']) >= int(start_ms),
+                                  f'{identity["label"]}: uncached local test predates this Bazel command.')
                   if kind == 'buildFinished':
                       exit_code = event['finished']['exitCode']
                       require(not finished and event['finished'].get('overallSuccess') is True
@@ -715,6 +937,10 @@ jobs:
                               if 'targetCompleted' in child or 'testResult' in child or 'testSummary' in child]
                   if kind not in payloads:
                       require(not children and not event.keys() & payloads.values(), f'Unexpected test evidence in {kind}')
+                      if not started:
+                          require(isinstance(identity, dict) and isinstance(event.get(kind), dict)
+                                  and event.keys() <= {'id', 'children', 'lastMessage', kind},
+                                  f'Malformed Bazel {kind} event before test start.')
                       continue
 
                   require(not finished and current in pending, f'Unexpected or duplicate test event: {current}')
@@ -724,9 +950,19 @@ jobs:
                   require(sorted(map(key, children)) == expected, f'{identity["label"]}: wrong children of {kind}')
                   pending.update(expected)
           require(finished and last, 'Incomplete Bazel test event file.')
+          require(not part or metadata is not None, 'Missing package metadata.')
           require(not pending, f'Missing test events: {sorted(pending)}')
           require(announced <= seen, f'Missing announced events: {sorted(announced - seen)}')
           PY
+            }
+            if [[ -n $collect_parts ]]; then
+              test -s "$RUNNER_TEMP/checked-parts"
+              while read -r folder; do
+                check_results "$RUNNER_TEMP/$folder.txt" "$RUNNER_TEMP/package-results/$folder/bep.json" "${folder#bazel-bep-part-"$GITHUB_RUN_ATTEMPT"-}"
+              done < "$RUNNER_TEMP/checked-parts"
+            else
+              check_results "$selected" "$BEP_DIR/bep.json" "${LEGION_PACKAGE_PART:-}"
+            fi
           fi
           exit "$result"
 
@@ -741,6 +977,7 @@ jobs:
             stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
           done
           df -B1 /
+          df -i / || true
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')

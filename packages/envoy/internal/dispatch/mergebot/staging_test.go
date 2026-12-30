@@ -29,6 +29,7 @@ const stagingRepo = "acme/widgets"
 
 var stagingNames = mergebot.StagingConfig{
 	Workflow: "ci.yaml", VerdictJob: "ci-ok", SingleJob: "ci", ExemptJob: "private-names",
+	SkippedJobs:       []string{"prepare-packages", "package-part"},
 	FailedTargetsStep: "Judge this leg", BuildStep: "Build and test",
 	SetupSteps: []string{
 		"Set up job",
