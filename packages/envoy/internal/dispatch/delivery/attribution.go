@@ -550,7 +550,7 @@ func attributionBatchQuery() string {
 		)
 		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
 			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
-			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, ` + headRowIDs + `, r.repo, r.issue_key,
+			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, ` + headRowIDs + `, h.read_via is not null, r.repo, r.issue_key,
 			u.repo is not null,
 			coalesce(src.attribution_keys_version = ` + strconv.Itoa(wholeHistoryKeysVersion) + `
 				and src.attribution_keys_head = h.head_sha and src.attribution_keys_base = h.base_ref
@@ -576,7 +576,7 @@ func spellingOrder(column, anchor string) string {
 func followedHeadJoin(alias string) string {
 	return `left join lateral (
 				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at,
-					h.head_sha, h.base_ref, h.pull_request_id, h.pull_repository_id, h.held_repository_id, h.credit_origin
+					h.head_sha, h.base_ref, h.pull_request_id, h.pull_repository_id, h.held_repository_id, h.credit_origin, h.read_via
 				from pull_request_heads h
 				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
 				order by ` + spellingOrder("h.repo", alias+".repo") + ` limit 1

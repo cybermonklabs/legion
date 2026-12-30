@@ -804,7 +804,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Intake completion, partial completion and backfill apply one verified read in a fenced transaction under the existing repository and head locks.
   It creates no head row: without a head it computes the qualified delivery verdict; an existing merged head with absent or mismatched immutable IDs leaves the application not applied and the head due for an authenticated refresh, without borrowing delivery identity.
   A stored open or closed head becomes merged in that transaction, with the credit of the whole history, because a merge is final on GitHub.
-  A head read through a fork is judged against the fork, not the delivery's repository, so in any state the transaction leaves its credit, and marks an open or merged one due for its own refresh.
+  A head read through a fork is judged against the fork, not the delivery's repository, so the transaction writes no part of that head.
+  The delivery row takes the inputs of the fork's judgement and that head's issue, and the stored pass makes it follow the head and never moves the head's credit.
+  Such a head is marked due for its own refresh where it is open, or merged with a long history that was never read whole.
   A pull request whose head repository GitHub answers as deleted is judged complete and credits nobody, whichever read or event answers it.
   The captured head version and listed delivery versions must still match; proof and the verified payload's repository, pull-request and held-repository IDs attach only to delivery rows the guarded statements returned.
   A read captures the newest unread-mark sequence value before its first GitHub request and carries it through accepted history and permanent refusal; neither a head upsert nor a refusal stamp consumes a later mark.

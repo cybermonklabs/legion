@@ -11,6 +11,52 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+func serveParentHistory(t *testing.T, fake *fakeGitHub, number int, pull map[string]any, credited int, issue string) *atomic.Int32 {
+	t.Helper()
+	commits := pull["commits"].(int)
+	all := make([]map[string]any, commits)
+	for i := range all {
+		sha, message := fmt.Sprintf("%040x", i+1), fmt.Sprintf("Step %d", i+1)
+		if i == commits-1 {
+			sha = pull["head"].(map[string]any)["sha"].(string)
+		}
+		if i == credited {
+			message += "\n\nDispatch: " + issue
+		}
+		all[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-12-10T05:00:00Z"}}}
+	}
+	page := func(r *http.Request, first, size int) (int, int, int) {
+		asked, err := strconv.Atoi(r.URL.Query().Get("page"))
+		if err != nil {
+			asked = 1
+		}
+		start := min(first+(asked-1)*size, commits)
+		return asked, start, min(start+size, commits)
+	}
+	reads, path := &atomic.Int32{}, "/repos/"+parentRepo+"/pulls/"+strconv.Itoa(number)
+	fake.handle("GET /repos/"+forkRepo+"/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{pull})
+	})
+	fake.handle("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		mustEncode(t, w, pull)
+	})
+	fake.handle("GET "+path+"/commits", func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		asked, from, to := page(r, max(commits-250, 0), 100)
+		if to < commits {
+			githubtest.LinkNextPage(w, r, asked+1)
+		}
+		mustEncode(t, w, all[from:to])
+	})
+	fake.handle("GET /repos/"+parentRepo+"/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		_, from, to := page(r, 0, 250)
+		mustEncode(t, w, map[string]any{"status": "ahead", "total_commits": commits, "commits": all[from:to]})
+	})
+	return reads
+}
+
 func TestALongMergedForkHeldHeadIsCreditedAfterItsParentWasRenamed(t *testing.T) {
 	t.Parallel()
 	for _, installed := range []bool{true, false} {
@@ -33,53 +79,12 @@ func TestALongMergedForkHeldHeadIsCreditedAfterItsParentWasRenamed(t *testing.T)
 					fake.answerInstallation(parentRepo, http.StatusNotFound)
 				}
 				serveForkOf(t, fake, forkRepo, parentRepo)
-				const commits = 300
 				head, merge := fmt.Sprintf("%040x", tc.number), fmt.Sprintf("%040x", tc.number+1)
 				pull := parentPullJSON(tc.number, "the work", "topic", head, "closed")
 				pull["merged"], pull["merged_at"], pull["merge_commit_sha"] = true, "2026-12-11T09:00:00Z", merge
-				pull["updated_at"], pull["commits"] = "2026-12-11T09:00:00Z", commits
+				pull["updated_at"], pull["commits"] = "2026-12-11T09:00:00Z", 300
 				pull["base"].(map[string]any)["sha"] = fmt.Sprintf("%040x", 0xba5e)
-				all := make([]map[string]any, commits)
-				for i := range all {
-					sha, message := fmt.Sprintf("%040x", i+1), fmt.Sprintf("Step %d", i+1)
-					if i == commits-1 {
-						sha = head
-					}
-					if i == 150 {
-						message += "\n\nDispatch: " + issue
-					}
-					all[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": message}}
-				}
-				page := func(r *http.Request, first, size int) (int, int, int) {
-					asked, err := strconv.Atoi(r.URL.Query().Get("page"))
-					if err != nil {
-						asked = 1
-					}
-					start := min(first+(asked-1)*size, commits)
-					return asked, start, min(start+size, commits)
-				}
-				fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
-					mustEncode(t, w, []any{pull})
-				})
-				var reads atomic.Int32
-				path := "/repos/" + parentRepo + "/pulls/" + strconv.Itoa(tc.number)
-				fake.handle("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
-					reads.Add(1)
-					mustEncode(t, w, pull)
-				})
-				fake.handle("GET "+path+"/commits", func(w http.ResponseWriter, r *http.Request) {
-					reads.Add(1)
-					asked, from, to := page(r, commits-250, 100)
-					if to < commits {
-						githubtest.LinkNextPage(w, r, asked+1)
-					}
-					mustEncode(t, w, all[from:to])
-				})
-				fake.handle("GET /repos/upstream/widgets/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
-					reads.Add(1)
-					_, from, to := page(r, 0, 250)
-					mustEncode(t, w, map[string]any{"status": "ahead", "total_commits": commits, "commits": all[from:to]})
-				})
+				reads := serveParentHistory(t, fake, tc.number, pull, 150, issue)
 				client := fake.newTestClient()
 				if written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, head, time.Now()); err != nil || written != 1 {
 					t.Fatalf("the real fork read-through wrote %d rows, %v; want 1", written, err)

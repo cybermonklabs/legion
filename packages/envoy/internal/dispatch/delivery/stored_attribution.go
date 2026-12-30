@@ -150,6 +150,7 @@ type followedHead struct {
 	origin           creditOrigin
 	source           attributionSource
 	ids              string
+	throughFork      bool
 }
 
 type ownerRow struct {
@@ -193,9 +194,10 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 		var headIssue *string
 		var headComplete *bool
 		var headIDs string
+		var throughFork bool
 		if err := rows.Scan(&j.repo, &j.number, &j.url, &j.issue, &j.readAt, &j.unread, &j.headRepo, &j.cited,
 			&pickedKey, &pickedSource, &pickedRank, &pickedN, &passedKey, &passedRank, &passedN,
-			&headRepo, &headIssue, &headState, &headRef, &headComplete, &headIDs, &j.owner.repo, &j.owner.issue, &j.unidentified, &j.proven); err != nil {
+			&headRepo, &headIssue, &headState, &headRef, &headComplete, &headIDs, &throughFork, &j.owner.repo, &j.owner.issue, &j.unidentified, &j.proven); err != nil {
 			return nil, fmt.Errorf("judge stored pull requests: %w", err)
 		}
 		if pickedKey != nil {
@@ -205,7 +207,7 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 			j.passed = &attributionCandidate{key: *passedKey, rank: *passedRank, n: *passedN}
 		}
 		if headRepo != nil {
-			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete, ids: headIDs}
+			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete, ids: headIDs, throughFork: throughFork}
 		}
 		j.write, j.followed = j.wants()
 		judged = append(judged, j)
@@ -248,7 +250,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
 		rows, err := tx.Query(ctx, `
-			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source, coalesce(h.credit_origin, 0), `+headRowIDs+` from pull_request_heads h
+			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source, coalesce(h.credit_origin, 0), `+headRowIDs+`, h.read_via is not null from pull_request_heads h
 			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
 			order by h.repo collate "C", h.number
 			for no key update of h`, headRepos, headNumbers)
@@ -258,7 +260,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 		for rows.Next() {
 			var k pullRequestKey
 			var head followedHead
-			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source, &head.origin, &head.ids); err != nil {
+			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source, &head.origin, &head.ids, &head.throughFork); err != nil {
 				rows.Close()
 				return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 			}
@@ -324,7 +326,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				continue
 			}
 			j.outdated = !sameText(j.head.issue, head.issue) || j.head.ids != head.ids
-			j.head.issue, j.head.state, j.head.complete, j.head.origin = head.issue, head.state, head.complete, head.origin
+			j.head.issue, j.head.state, j.head.complete, j.head.origin, j.head.throughFork = head.issue, head.state, head.complete, head.origin, head.throughFork
 			if head.source == sourceTaskBinding && head.issue != nil {
 				j.picked = &attributionCandidate{key: *head.issue, source: sourceTaskBinding, rank: rankTaskBinding, held: true}
 			}
@@ -431,7 +433,7 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 		if !sameText(j.issue, to) && !j.keepsIssue() {
 			return writeMoveUnheaded, nil
 		}
-	case j.isOwner() && j.head.state == "merged" && (j.head.origin != creditWhole || j.proven) && !j.outdated && !sameText(j.head.issue, to) && !j.keepsIssue():
+	case j.isOwner() && !j.head.throughFork && j.head.state == "merged" && (j.head.origin != creditWhole || j.proven) && !j.outdated && !sameText(j.head.issue, to) && !j.keepsIssue():
 		return writeMoveHead, nil
 	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
 		return writeFollow, j.head.issue
@@ -565,7 +567,8 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 				return headWritten{}, nil
 			}
 		}
-		if held.state == "merged" || held.readVia != "" || held.ids.heldToHead {
+		followsFork := held.readVia != "" && !held.ids.contradicts(read.ids)
+		if !followsFork && (held.state == "merged" || held.readVia != "" || held.ids.heldToHead) {
 			_, due := read.legacyRecovery(held, false)
 			moved := held.head != read.at.sha || held.base != read.at.base
 			if held.ids.repositoryID <= 0 || held.ids.pullID <= 0 || !samePullIdentity(held.ids, read.ids) || moved || due {
@@ -580,7 +583,11 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 				return headWritten{}, err
 			}
 		}
-		written, credit, inputs, err := a.applyHistoryHead(ctx, tx, broker, read, held)
+		apply := a.applyHistoryHead
+		if followsFork {
+			apply = followForkHead
+		}
+		written, credit, inputs, err := apply(ctx, tx, broker, read, held)
 		if err != nil {
 			return written, err
 		}
@@ -658,6 +665,21 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 	}
 	credit.stale = credit.stale || written.commitsOnly
 	return written, credit, inputs, nil
+}
+
+func followForkHead(ctx context.Context, tx pgx.Tx, _ *events.Broker, read *verifiedHistory, held headCredit) (headWritten, deliveryCredit, AttributionInputs, error) {
+	facts := heldFacts(held.readVia, read.repo, *read.payload)
+	facts.commits, facts.CommitMessages = &read.keys, read.messages
+	inputs := attributionInputsFrom(facts)
+	headRepo := headRepositoryOf(*read.payload, read.repo)
+	inputs.HeadRepo = &headRepo
+	written := headWritten{repo: held.repo, credit: held}
+	if held.state == "open" || held.state == "merged" && read.long && held.origin != creditWhole {
+		if _, err := tx.Exec(ctx, leaveHeadUnread, held.repo, read.number); err != nil {
+			return headWritten{}, deliveryCredit{}, inputs, err
+		}
+	}
+	return written, deliveryCredit{issue: held.issue}, inputs, nil
 }
 
 func writeHistoryRows(ctx context.Context, tx pgx.Tx, read *verifiedHistory, completion *DeliveryPullRequest, inputs AttributionInputs, credit deliveryCredit, mergeEventAt *time.Time) ([]string, error) {
