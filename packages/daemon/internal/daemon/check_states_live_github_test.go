@@ -82,6 +82,7 @@ func (run statesRun) updatedAt() time.Time {
 }
 
 type statesPull struct {
+	id          int64
 	number      int
 	repo        string
 	head        string
@@ -124,6 +125,7 @@ type statesGitHub struct {
 	minted   int
 	listings []time.Time
 	runs     map[string][]statesRun
+	main     string
 	pulls    map[statesPullKey]statesPull
 	branches map[string]string
 	window   *rankWindowGitHub
@@ -528,7 +530,14 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 	}
 	rest, isRepository := strings.CutPrefix(path, "/repos/")
 	parts := strings.Split(rest, "/")
+	g.mu.Lock()
+	main := g.main
+	g.mu.Unlock()
 	switch {
+	case main != "" && path == "/repos/"+liveRepo+"/git/ref/heads/main":
+		return http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": main}}
+	case main != "" && path == "/repos/"+liveRepo+"/git/trees/"+main:
+		return http.StatusOK, map[string]any{"sha": main, "tree": []any{}, "truncated": false}
 	case isRepository && len(parts) == 2:
 		return http.StatusOK, map[string]any{"full_name": parts[0] + "/" + parts[1], "default_branch": "main"}
 	case isRepository && len(parts) == 6 && strings.Join(parts[2:], "/") == "git/ref/heads/main":
@@ -610,6 +619,9 @@ func statesPullObject(pull statesPull) map[string]any {
 		"user": map[string]any{"login": "check-states-author"},
 		"base": map[string]any{"ref": "main", "repo": statesRepository(repo)},
 		"head": map[string]any{"ref": pull.branch, "sha": pull.head, "repo": statesRepository(repo)},
+	}
+	if pull.id != 0 {
+		object["id"] = pull.id
 	}
 	if state == "closed" {
 		object["closed_at"] = pull.updatedAt.UTC().Format(time.RFC3339)

@@ -78,6 +78,8 @@ type statesProof struct {
 	windows     map[string]*rankWindow
 	land        *statesLandGitHub
 	pane        *statesTesterPane
+	front       *statesPublishedFront
+	runtime     *fake.Runtime
 	current     string
 	failed      []string
 }
@@ -156,6 +158,12 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
+	if r.front != nil {
+		if err := r.front.forward(r.dispatch.base); err != nil {
+			t.Fatal(err)
+		}
+		r.cfg.DispatchURL = r.front.url
+	}
 	if r.dispatchDB, err = pgxpool.New(context.Background(), r.dispatch.database); err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
@@ -174,18 +182,8 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	}
 	r.seed()
 
-	var o overrides
-	if r.pane == nil {
-		rt := fake.NewRuntime()
-		rt.InPod = true
-		o = fakeRuntime(rt, &built{})
-	} else {
-		o = r.pane.runtime.daemonOverrides(r.pane.runtime)
-	}
-	o.workflowTokens = &workflowTokenRecorder{}
-	o.githubAPI = r.github.url
 	r.daemonLog = newRecordingLog(r.log())
-	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemonLog))
+	r.startDaemon()
 	if r.pane != nil {
 		r.awaitStatesTesterPane()
 	}
@@ -194,6 +192,23 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, delivery reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
 	return r
+}
+
+func (r *statesProof) startDaemon() {
+	r.t.Helper()
+	var o overrides
+	if r.pane == nil {
+		if r.runtime == nil {
+			r.runtime = fake.NewRuntime()
+			r.runtime.InPod = true
+		}
+		o = fakeRuntime(r.runtime, &built{})
+	} else {
+		o = r.pane.runtime.daemonOverrides(r.pane.runtime)
+	}
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = r.github.url
+	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.daemonLog))
 }
 
 func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, env []string) *handoffDispatch {

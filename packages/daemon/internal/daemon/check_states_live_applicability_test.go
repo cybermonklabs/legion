@@ -512,18 +512,21 @@ func (r *statesProof) appMergeOrder() {
 	}
 }
 
-func (r *statesProof) appAccept(issue *statesIssue, pulls ...*statesApplicablePull) {
-	ctx := r.t.Context()
+func (r *statesProof) statesDaemonClient(assertion string) *dispatch.HTTPClient {
 	cfg := config.Config{Project: r.cfg.Project, DispatchURL: r.dispatch.base, DispatchTokenBroker: true}
 	identity := sharedScratchBroker().withDaemonIdentity(nil)
-	transport, err := settledDispatch(ctx, cfg, func(name string) string {
+	transport, err := settledDispatch(r.t.Context(), cfg, func(name string) string {
 		value, _ := envValue(identity, name)
 		return value
 	}, quietLogger())
 	if err != nil {
-		r.fail("acceptance-fixture", "authenticate the daemon to scratch Dispatch: %v", err)
+		r.fail(assertion, "authenticate the daemon to scratch Dispatch: %v", err)
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	return daemonDispatchClient(cfg, transport, "", quietLogger())
+}
+
+func (r *statesProof) appAccept(issue *statesIssue, pulls ...*statesApplicablePull) {
+	ctx, client := r.t.Context(), r.statesDaemonClient("acceptance-fixture")
 	const generation = 1
 	plan := dispatch.PlanWrite{
 		Generation: generation, Source: "default",
