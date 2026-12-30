@@ -24,6 +24,8 @@ const (
 	typingHeadroomBytes  = 64 << 10
 )
 
+// A server of a build that cannot read a message's facts drops them when it splits the message's row,
+// and the document then does not load. So this is off until no such server is left.
 const recordNewMessageFacts = false
 
 type messageSize struct{ growth, visible, hidden int64 }
@@ -415,24 +417,17 @@ func insertedIDsOf(view *crdt.ApplyView) *crdt.IDSet {
 	return ids
 }
 
+// compareArrival orders messages by the versions of their first rows. A message that no row holds yet
+// has version 0 and is the newest.
+func compareArrival(a, b int64) int { return cmp.Compare(uint64(a-1), uint64(b-1)) }
+
 // waitingInOrder is the messages that wait, oldest first. The caller holds the messages' lock.
 func (r *roomRendering) waitingInOrder() []*waitingMessage {
 	waiting := slices.Clone(r.messages.waiting)
 	for _, message := range waiting {
 		message.version = message.record.version.Load()
 	}
-	slices.SortStableFunc(waiting, func(a, b *waitingMessage) int {
-		if a.version == 0 || b.version == 0 {
-			if a.version == b.version {
-				return 0
-			}
-			if a.version == 0 {
-				return 1
-			}
-			return -1
-		}
-		return cmp.Compare(a.version, b.version)
-	})
+	slices.SortStableFunc(waiting, func(a, b *waitingMessage) int { return compareArrival(a.version, b.version) })
 	return waiting
 }
 
@@ -476,7 +471,7 @@ func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
 		if r.textBytes()+measured.visible > pmdoc.MaxDocumentBytes || hidden+int64(measured.hidden()) > maxHiddenInsertBytes {
 			return holdMessages(waiting)
 		}
-		r.acceptLanding(view, ids, messages, landing)
+		r.acceptLanding(messages, landing)
 		return nil
 	case len(messages) == 1:
 		if r.judgeMessage(view, ids, messages) != nil {
@@ -511,7 +506,7 @@ func (r *roomRendering) measureLanding(view *crdt.ApplyView, messages []*waiting
 	return r.measureInsertedWithout(view, pending)
 }
 
-func (r *roomRendering) acceptLanding(_ *crdt.ApplyView, _ *crdt.IDSet, messages []*waitingMessage, landing *insertedIDs) {
+func (r *roomRendering) acceptLanding(messages []*waitingMessage, landing *insertedIDs) {
 	r.messages.landing = &landingAccounting{messages: messages, shares: landing.clients}
 }
 
@@ -539,17 +534,7 @@ func (r *roomRendering) deleteOwners(origin any) []crdt.DeleteOwner {
 	defer r.messages.mu.Unlock()
 	waiting := slices.Clone(r.messages.waiting)
 	slices.SortStableFunc(waiting, func(a, b *waitingMessage) int {
-		aVersion, bVersion := a.record.version.Load(), b.record.version.Load()
-		if aVersion == 0 {
-			if bVersion == 0 {
-				return 0
-			}
-			return 1
-		}
-		if bVersion == 0 {
-			return -1
-		}
-		return cmp.Compare(aVersion, bVersion)
+		return compareArrival(a.record.version.Load(), b.record.version.Load())
 	})
 	var owners []crdt.DeleteOwner
 	for _, message := range waiting {
@@ -574,7 +559,7 @@ func (r *roomRendering) deleteOwners(origin any) []crdt.DeleteOwner {
 }
 
 func (r *roomRendering) measuredBefore() *measuredText {
-	if r.limit != nil {
+	if r.rendering == nil {
 		return r.limit
 	}
 	m := &measuredText{size: len(r.rendering.markdown), rendering: r.rendering, blocks: make([]crdt.SharedType, len(r.blocks))}
@@ -630,7 +615,7 @@ func (r *roomRendering) judgeMessage(view *crdt.ApplyView, ids *crdt.IDSet, mess
 	prior := text
 	for _, message := range messages {
 		if message.size == nil {
-			r.acceptLanding(view, ids, messages, landing)
+			r.acceptLanding(messages, landing)
 			return nil
 		}
 		prior -= message.size.growth
@@ -641,7 +626,7 @@ func (r *roomRendering) judgeMessage(view *crdt.ApplyView, ids *crdt.IDSet, mess
 		(size.visible == 0 || text+int64(measured.visible) <= pmdoc.MaxDocumentBytes ||
 			size.visible <= maxTypedInsertBytes && prior < pmdoc.MaxDocumentBytes+typingHeadroomBytes ||
 			int64(r.textAfter(view, landing.gone)-landing.withheld) <= max(pmdoc.MaxDocumentBytes, prior)) {
-		r.acceptLanding(view, ids, messages, landing)
+		r.acceptLanding(messages, landing)
 		return nil
 	}
 	r.messages.checked = false
@@ -665,13 +650,7 @@ func insertedLength(item crdt.InsertedItem) uint64 {
 // block ids as they are. So this measures beside them and changes neither.
 func (r *roomRendering) textAfter(view *crdt.ApplyView, gone map[crdt.SharedType]struct{}) int {
 	r.paths.limitBlocks.Add(uint64(r.fragment.Len()))
-	before := r.limit
-	if r.rendering != nil {
-		before = &measuredText{size: len(r.rendering.markdown), rendering: r.rendering, blocks: make([]crdt.SharedType, len(r.blocks))}
-		for index, block := range r.blocks {
-			before.blocks[index] = block.node
-		}
-	}
+	before := r.measuredBefore()
 	after, _ := before.after(view, r.fragment, gone)
 	if r.rendering == nil {
 		return r.textBytes() + after.size - before.size
@@ -801,15 +780,9 @@ func (r *roomRendering) noteMessages(view *crdt.ApplyView) {
 	if landing := r.messages.landing; landing != nil {
 		landed, share = landing.messages, together(landing.shares)
 	}
-	deleted := crdt.NewIDSet()
 	unowned := int64(0)
 	credits := make(map[*waitingMessage]int64)
 	view.EachDeleteStep(func(step crdt.DeleteStep) bool {
-		for client, spans := range step.Ranges {
-			for _, span := range spans {
-				deleted.Add(client, span.Clock, span.Len)
-			}
-		}
 		measurement, measured := step.Facts.(deletionMeasurement)
 		if !measured {
 			r.messages.unmeasured = true
@@ -825,10 +798,7 @@ func (r *roomRendering) noteMessages(view *crdt.ApplyView) {
 	if r.messages.unmeasured {
 		return
 	}
-	view.EachCommittedDelete(func(item crdt.DeletedItem) bool {
-		deleted.Add(item.ID.Client, item.ID.Clock, item.Len)
-		return true
-	})
+	deleted := committedDeletionIDs(view)
 	for owner, credit := range credits {
 		if !slices.Contains(landed, owner) {
 			r.messages.growth -= credit
@@ -1448,10 +1418,7 @@ func insertedBytes(item crdt.InsertedItem) int {
 	if len(item.Values) == 0 {
 		return size + jsonBytes(item.Content)
 	}
-	for _, value := range item.Values {
-		size += jsonBytes(value)
-	}
-	return size
+	return size + jsonValuesBytes(item.Values)
 }
 
 func jsonValuesBytes(values []any) int {

@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -141,9 +140,9 @@ func (m waitingMessage) deletionStates() (deletes []guardedRange, states []int64
 	return deletes, states
 }
 
-func (s *Service) replayInStages(doc *crdt.Doc, judge *roomRendering) {
-	doc.SetStagedReplay(judge.owedParts)
-	doc.SetGuardedRetry(judge.retryGuarded)
+func (r *roomRendering) replayInStages(doc *crdt.Doc) {
+	doc.SetStagedReplay(r.owedParts)
+	doc.SetGuardedRetry(r.retryGuarded)
 }
 
 func (r *roomRendering) owedParts(any) []crdt.OwedPart {
@@ -155,9 +154,8 @@ func (r *roomRendering) owedParts(any) []crdt.OwedPart {
 			unfinished = append(unfinished, message)
 		}
 	}
-	// A message that no row holds yet has version 0 and is the newest.
 	slices.SortStableFunc(unfinished, func(a, b *waitingMessage) int {
-		return cmp.Compare(uint64(a.record.version.Load()-1), uint64(b.record.version.Load()-1))
+		return compareArrival(a.record.version.Load(), b.record.version.Load())
 	})
 	parts := make([]crdt.OwedPart, len(unfinished))
 	for index, message := range unfinished {
@@ -214,7 +212,6 @@ func (r *roomRendering) fitsOwed(origin any, view *crdt.ApplyView, part crdt.Fra
 		r.messages.mu.Lock()
 		after = *message
 		r.messages.mu.Unlock()
-		after.owedDeletes = rangesOf(rest.Deletes)
 	} else {
 		content, listed, err := r.frameContent(origin)
 		if err != nil {
@@ -223,8 +220,8 @@ func (r *roomRendering) fitsOwed(origin any, view *crdt.ApplyView, part crdt.Fra
 		if listed {
 			after.deletes = guardedRangesOf(r.arrivingDeletes(view, content, rest, nil))
 		}
-		after.owedDeletes = rangesOf(rest.Deletes)
 	}
+	after.owedDeletes = rangesOf(rest.Deletes)
 	deletes, _ := after.deletionStates()
 	total := owedCostOf(part.Ranges, len(deletes))
 	r.messages.mu.Lock()

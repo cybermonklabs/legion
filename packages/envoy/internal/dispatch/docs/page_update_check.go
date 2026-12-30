@@ -45,7 +45,7 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 	doc.SetGuardedParking(true)
 	doc.SetApplyCheck(s.refuseWholeMessage(room, judge, refusedSuffixCheck(judge, pageUpdateCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged), judge))))
 	if judge.recordsFacts && judge.instance != nil {
-		s.replayInStages(doc, judge)
+		judge.replayInStages(doc)
 	}
 	doc.SetGuardedRefusalNote(func(view *crdt.ApplyView, items []crdt.ID, cause error) {
 		s.refuseMessages(room, judge, judge.refusedBy(items, nil),
@@ -287,7 +287,7 @@ func (s *Service) applyStoredGuarded(live *crdt.Doc, guarded guardedPart) error 
 		rendering.awaitMessages(guarded.messages)
 		// A server that stores no such part itself still judges the rest of one that is stored.
 		if slices.ContainsFunc(guarded.messages, waitingMessage.unfinished) {
-			s.replayInStages(live, rendering)
+			rendering.replayInStages(live)
 		}
 	}
 	if err := restoreHeldDeletions(live, guarded.messages); err != nil || len(guarded.update) == 0 {
