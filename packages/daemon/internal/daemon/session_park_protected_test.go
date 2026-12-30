@@ -428,6 +428,7 @@ func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, wh
 	t.Helper()
 	p.worker(t, tree.child)
 	p.inFlight(t, tree.child)
+	mark := len(p.logs.String())
 	entered := p.verifying(t, tree.child)
 	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool { return readIssue(t, p.pool, tree.child).Phase != phase.Verifying }) {
 		moved := readIssue(t, p.pool, tree.child)
@@ -455,6 +456,13 @@ func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, wh
 	p.taken(t, tree.child, park.Seq)
 	p.exits(t, who+"'s park of the verifying child "+tree.child, workers...)
 	got := readIssue(t, p.pool, tree.child)
+	var lines []string
+	for _, line := range strings.Split(p.logs.String()[mark:], "\n") {
+		if strings.Contains(line, `"`+tree.child+`"`) && !strings.Contains(line, "could not settle") {
+			lines = append(lines, line)
+		}
+	}
+	t.Logf("the daemon's log lines since the seed that name %s:\n%s", tree.child, strings.Join(lines, "\n"))
 	t.Logf("after %s's park at sequence %d, the daemon records %s in %s at %s, stopped by %q, stop mark %+v, close wait since %v, in the workflow %t; %d worker processes ran before the park and none runs",
 		who, park.Seq, tree.child, got.Phase, got.Status, got.StoppedBy, p.row(t, tree.child), got.CloseWaitSince, record.InWorkflow(*got), len(workers))
 	p.noLaunch(t, "after "+who+"'s park of the verifying child", tree.child, launched)
