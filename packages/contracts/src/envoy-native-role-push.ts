@@ -9,7 +9,7 @@ export const ROLE_PUSH_PROTOCOL = 1;
  * ignores a push for an epoch that it does not hold. A push is the body of a message with no
  * header on the session's live subject. A message there with `Envoy-Mailbox-Id` is a live copy of
  * the session's mail (`decodeSessionLiveCopy`), and any other with `Nats-Stream` a frame
- * (`decodeFrame`). NATS puts `Nats-Stream` on both, so `Envoy-Mailbox-Id` comes first. Neither goes
+ * (`decodeFrame`). Both have `Nats-Stream`, so `Envoy-Mailbox-Id` comes first. Neither goes
  * to `decodeRolePush`, also where its own reader refuses it: that one sees the body alone and can
  * read a session's mail as a push.
  */

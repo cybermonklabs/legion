@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -351,6 +352,51 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 	}
 	if logs := harness.logs.String(); !strings.Contains(logs, "listener attempt-dedupe skip") {
 		t.Fatalf("the redelivery of %s was not the attempt-dedupe skip:\n%s", sessionID, logs)
+	}
+}
+
+func TestAMessageBelowASessionsConsumerStartIsSentBackAndNotReportedAsAMissingRecord(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t)
+	run := id.New()
+	took := "ses_before_start_took_" + run
+	late := "ses_before_start_late_" + run
+	topic := "notifications.github.acme.before-start-" + run + ".mention"
+
+	standIn := startSessionStandIn(t, rig.url, took, answerDone)
+	rig.subscribe(t, consumerRegistration(took, "epoch-1", topic))
+	item, seq := rig.storeEvent(t, topic)
+	requireFrames(t, standIn.receive(t, 1), item)
+	awaitAcked(t, rig.consumers, took, seq)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, took)
+	rig.deregister(t, took, "")
+	rig.awaitNoConsumer(t, took)
+	rig.subscribe(t, consumerRegistration(took, "epoch-2", topic))
+	rig.subscribe(t, consumerRegistration(late, "epoch-1", topic))
+	for _, sessionID := range []string{took, late} {
+		if entry := rig.entry(t, sessionID); entry.Delivery != session.DeliveryConsumer || entry.ConsumerStart <= seq {
+			t.Fatalf("the plant did not take: the entry of %s records delivery %q from %d, want the consumer's from past %d",
+				sessionID, entry.Delivery, entry.ConsumerStart, seq)
+		}
+	}
+
+	durable := "listener-before-start-" + run
+	acks := watchAcks(t, rig.url)
+	bindTestDurable(t, rig, durable, topic)
+	if answer := acks.answer(t, durable, seq, 1); !answer.waited(durableRetryDelay) {
+		t.Fatalf("the listener sent %s, want a NAK asking the server to wait %s: a start past the message does not show that the session took it",
+			answer, durableRetryDelay)
+	}
+	for _, sessionID := range []string{took, late} {
+		entry := rig.entry(t, sessionID)
+		reason := session.Resolve(item, sessionID, &entry, seq, rig.harness.client.DeployedStreamCaptures(topic))
+		if reason == nil || errors.Is(reason, session.ErrNoSessionRecord) {
+			t.Fatalf("the message below the consumer start of %s resolves to %v, want a reason other than a missing record: the listener holds the record", sessionID, reason)
+		}
+		lines := rig.logLines(t, "listener delivery failed", sessionID)
+		if len(lines) != 1 || lines[0]["error"] != reason.Error() {
+			t.Fatalf("the fan-out reported the failed deliveries %v for %s, want one giving %q", lines, sessionID, reason)
+		}
 	}
 }
 
