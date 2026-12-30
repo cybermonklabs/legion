@@ -1324,9 +1324,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Do not let it stop for the build of a graph: until that build ended, a half-moved private project would keep its key in names, and the moved vectors of a half-moved public one would stay out of reach.
   A walk through a project's vectors passes over those that a writer holds, and the next walk takes them.
   A walk that moved nothing ends the project's turn if more vectors are left than the last step may take: any at all on the way out, and more than a batch on the way back, where the attach takes the rest.
-  A later pass goes on. Without that rule the walks would follow each other for as long as the writer holds the vectors, and the pass would not end.
+  A later pass goes on.
+  Without that rule the walks would follow each other for as long as the writer holds the vectors, and the pass would not end.
   During a move out, a read of `meaning_vectors` finds only the vectors that have moved; during a move back, it finds only those that have not, until the partition is attached with all of them.
-  Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
+
+- Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
   A move back takes the lock on the default partition only for its last few vectors and the attach, which reads the default partition once.
   A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
   Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
