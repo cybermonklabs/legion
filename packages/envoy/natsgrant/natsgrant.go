@@ -938,6 +938,8 @@ func AuditRead() Permissions {
 // and at a restore, since it holds a path separator, so the delete always finds no stream.
 const AuditDrillStream = "audit/drill"
 
+const auditDrillDelete = jsAPI + "STREAM.DELETE." + AuditDrillStream
+
 const AuditDrillInbox = ReplyRoot + "._audit_drill"
 
 const AuditDrillControlInbox = ReplyRoot + "._audit_drill_control"
@@ -948,7 +950,7 @@ func AuditDrillControl() Permissions { return auditDrill(AuditDrillControlInbox)
 
 func auditDrill(inbox string) Permissions {
 	return Permissions{
-		Publish:   []string{jsAPI + "STREAM.DELETE." + AuditDrillStream, inbox + ".>"},
+		Publish:   []string{auditDrillDelete, inbox + ".>"},
 		Subscribe: []string{inbox + ".>"},
 	}
 }
@@ -995,6 +997,79 @@ func ListenerAccountReplyPattern(word string) string {
 const MeasureInbox = ReplyRoot + "._measure"
 
 const legacyMeasureInbox = "_INBOX_envoy_measure"
+
+var streamConfigurationCalls = []string{
+	jsAPI + "STREAM.CREATE.>",
+	jsAPI + "STREAM.UPDATE.>",
+	jsAPI + "STREAM.DELETE.>",
+	jsAPI + "STREAM.RESTORE.>",
+}
+
+// ForCallout is p as the auth service answers it: no publish entry can reach a stream create,
+// update, delete or restore (streamConfigurationCalls), and every other subject p allows it still
+// allows, in lists of its own. An entry those calls contain (a create of one stream, or of every
+// stream) is dropped; an entry that reaches one of them and other subjects too (a wildcard such as
+// $JS.API.> or >) stays, and each call it reaches is added to the publish deny list, which
+// nats-server applies after the allow list. One exception: the two audit drills keep the delete of
+// audit/drill, a stream that cannot exist, with no deny for it, since a deny wins over an allow.
+// internal/cipher/natscallout answers every connection but the operator's and the topology
+// service's through it once the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, and infra/core
+// renders every static user beside a callout through it once the hub's streamsOperatorMade input is
+// true (core.Authorization.StreamsOperatorMade), so no other client can make, change or remove a
+// stream: a create or an update carries a configuration of the caller's choosing, and a source or a
+// republish in it reads every stream of the account, since nats-server checks a republish
+// destination only against the stream's own subjects. The topology service keeps Topology whole,
+// the create and update of each stream of topology.Declared by name and no delete, since the
+// topology Job makes those streams from that table; so its account can read every stream that way,
+// and a deployment runs it only in that Job. The operator's grant holds stream calls only while the
+// writer hold is held (Operator), and every other start beside the auth service reads its streams
+// and makes none (bus.StreamsOperatorMadeEnvVar).
+//
+// A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
+// its watchers' consumer calls and their flow-control replies; the listener's grant keeps the
+// notification stream's info and stored-message get. Measure holds no stream call to remove. No
+// grant of this package holds a wildcard that reaches one of the calls, so none of them is answered
+// with a deny. The static sets stay as they are: a hub that runs no auth service renders them, and
+// so does a hub beside one whose streamsOperatorMade input is unset, and the programs of either
+// make their own streams. An auth service whose BROKER_NATS_STREAMS_OPERATOR_MADE is false answers
+// each grant whole too.
+func ForCallout(p Permissions) Permissions {
+	var publish []string
+	if p.Publish != nil {
+		publish = make([]string, 0, len(p.Publish))
+	}
+	deny := slices.Clone(p.PublishDeny)
+	for _, entry := range p.Publish {
+		if entry == auditDrillDelete {
+			publish = append(publish, entry)
+			continue
+		}
+		tokens := strings.Split(entry, ".")
+		if slices.ContainsFunc(streamConfigurationCallTokens, func(call []string) bool { return bus.TokensContain(call, tokens) }) {
+			continue
+		}
+		publish = append(publish, entry)
+		for index, call := range streamConfigurationCallTokens {
+			if bus.TokensOverlap(tokens, call) && !slices.Contains(deny, streamConfigurationCalls[index]) {
+				deny = append(deny, streamConfigurationCalls[index])
+			}
+		}
+	}
+	return Permissions{
+		Publish:       publish,
+		Subscribe:     slices.Clone(p.Subscribe),
+		PublishDeny:   deny,
+		SubscribeDeny: slices.Clone(p.SubscribeDeny),
+	}
+}
+
+var streamConfigurationCallTokens = func() [][]string {
+	tokens := make([][]string, len(streamConfigurationCalls))
+	for index, call := range streamConfigurationCalls {
+		tokens[index] = strings.Split(call, ".")
+	}
+	return tokens
+}()
 
 type OperatorPhase string
 

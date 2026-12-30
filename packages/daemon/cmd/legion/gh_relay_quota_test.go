@@ -123,6 +123,7 @@ func TestLegionGhQuotaReceiptsFromChildRelay(t *testing.T) {
 			if row.requestID != "" {
 				want["request_id"] = row.requestID
 			}
+			want["caller"], want["method"] = "legion_gh:api", http.MethodGet
 			wantQuotaReceipt(t, receipts[0], want)
 		})
 	}
@@ -216,6 +217,7 @@ func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 				}
 				want := ghQuotaFixtureSample("101", status, 86, 14, reset)
 				want["resource"] = "graphql"
+				want["method"] = http.MethodPost
 				if row.noBudget {
 					for _, key := range []string{"used", "remaining", "limit", "reset_timestamp_seconds"} {
 						delete(want, key)
@@ -233,6 +235,7 @@ func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 				}
 				wantQuotaReceipt(t, receipts[0], map[string]any{
 					"msg": "legion_gh_quota_gap", "source": "response", "installation": "101",
+					"caller": "legion_gh:api", "method": http.MethodPost,
 					"resource": "graphql", "status": float64(status), "uninspected": float64(1),
 				})
 			} else if len(receipts) != 0 {
@@ -291,6 +294,7 @@ func TestLegionGhGraphQLQuotaStreamsDataBeforeLateRefusal(t *testing.T) {
 	}
 	want := ghQuotaFixtureSample("101", http.StatusOK, 99, 1, reset)
 	want["msg"], want["class"], want["resource"] = "github_quota_refusal", "primary", "graphql"
+	want["method"] = http.MethodPost
 	wantQuotaReceipt(t, receipts[0], want)
 }
 
@@ -424,6 +428,7 @@ func TestLegionGhQuotaInspectsConcatenatedGzipRefusal(t *testing.T) {
 				}
 				wantQuotaReceipt(t, receipts[1], map[string]any{
 					"msg": "legion_gh_quota_gap", "source": "response", "installation": "101",
+					"caller": "legion_gh:api", "method": http.MethodGet,
 					"resource": "core", "status": float64(403), "uninspected": float64(1),
 				})
 			}
@@ -521,7 +526,11 @@ func TestLegionGhQuotaRejectsUnboundInstallation(t *testing.T) {
 			if len(receipts) != 1 {
 				t.Fatalf("got %d quota receipts, want one unattributed sample", len(receipts))
 			}
-			wantQuotaReceipt(t, receipts[0], ghQuotaFixtureSample("", 200, 82, 18, reset))
+			want := ghQuotaFixtureSample("", 200, 82, 18, reset)
+			if row.callerToken {
+				want["caller"] = "legion_gh:guard_read"
+			}
+			wantQuotaReceipt(t, receipts[0], want)
 		})
 	}
 }
@@ -644,7 +653,7 @@ func TestLegionGhQuotaReportsAFullPipe(t *testing.T) {
 		t.Fatalf("fixture pipe still takes a byte: control=%v write=%v", err, full)
 	}
 	now := time.Now()
-	record.writeObservedQuota(githubrate.QuotaResponse{QuotaSource: githubrate.QuotaSource{Installation: "101", Resource: "core"},
+	record.writeObservedQuota("legion_gh:api", http.MethodGet, githubrate.QuotaResponse{QuotaSource: githubrate.QuotaSource{Installation: "101", Resource: "core"},
 		At: now, Status: 200, Used: 82, Remaining: 18, Limit: 100, Reset: now.Add(time.Hour)}, true)
 	if _, err := io.CopyN(io.Discard, read, int64(filled)); err != nil {
 		t.Fatal(err)
@@ -702,6 +711,7 @@ func ghQuotaFixtureLines(t *testing.T, run ghShimRun) []map[string]any {
 
 func ghQuotaFixtureSample(installation string, status, used, remaining int, reset int64) map[string]any {
 	want := map[string]any{"msg": "legion_gh_quota_response", "source": "response", "resource": "core", "status": float64(status),
+		"caller": "legion_gh:api", "method": http.MethodGet,
 		"used": float64(used), "remaining": float64(remaining), "limit": float64(100), "reset_timestamp_seconds": float64(reset)}
 	if installation != "" {
 		want["installation"] = installation

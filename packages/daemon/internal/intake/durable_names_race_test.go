@@ -31,7 +31,7 @@ func TestAFirstCreateLostBeforeItReachesTheServerIsCreatedNativelyAgain(t *testi
 	js, stream, _ := freshJetStream(t)
 	logs := &lockedBuffer{}
 	spec := freshSpec(t, logs, js)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 
 	publishWakes(t, js, 2)
 	interruptedFirstCreate(t, pool, wake)
@@ -54,7 +54,7 @@ func TestAMissingCurrentStartsAtItsOwnFloorOfZero(t *testing.T) {
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 
 	openIntake(t, js, pool, spec)
 	pending := publishWakes(t, js, 1)
@@ -75,7 +75,7 @@ func TestAMissingCurrentWithNoSafeStartIsRefused(t *testing.T) {
 	js, stream, _ := freshJetStream(t)
 	logs := &lockedBuffer{}
 	spec := freshSpec(t, logs, js)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	selectedAndLost(t, pool, wake)
 	calls := watchConsumerCalls(t, js.Conn())
 

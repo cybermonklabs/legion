@@ -6,7 +6,6 @@ import (
 	"context"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -77,8 +76,6 @@ func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 	return &v.LiveChecksAwaitingUpgrade
 }
 
-func ServerLoneCRCallersForTest(v *server) *auth.CallerLog { return &v.LoneCRCallers }
-
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
 var ServerSignInLoginForTest = (*server).SignInLogin
@@ -88,6 +85,8 @@ var ServerTimeAuthForTest = (*server).timeAuth
 var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
 
 var ServerWriteMeInboxForTest = (*server).writeMeInbox
+
+var ServerWriteMemberOwnsForTest = (*server).writeMemberOwns
 
 type SessionMoveAnswerForTest = sessionMoveAnswer
 

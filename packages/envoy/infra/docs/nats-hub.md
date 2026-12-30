@@ -426,6 +426,42 @@ service identity: the broker's entry `topology/-/*=system:serviceaccount:<namesp
 answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
+While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
+whole, and of the logins that the auth service answers, only it and the operator can create or update
+a stream: this service only the streams of the topology table, by name, and it can delete none. A
+static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
+input true, the render takes the stream calls out of every static user's rules. So on such a hub, run
+the Job with its service identity.
+
+The two settings take effect apart. A login that the auth service answered keeps its grant until it
+ends, after 15 minutes at most, and a broker replica that still runs without the setting still
+answers with the four stream calls. A static user never asks the auth service: it keeps those calls
+until the hub's `streamsOperatorMade` is true and each server has loaded the new rules. So the hub is
+closed to every other login once each server has loaded the new rules and 15 minutes have passed
+since the last broker replica without the setting stopped.
+
+**The stores that the Job does not make.** With both settings `true`, no other login can make a store
+outside the writer hold: the operator's grant holds a stream create or update only while the hold is
+held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
+`envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
+`envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
+make them. Before you set them to `true`, the hub must hold every store that a running program
+needs. When one of these stores except `envoy_session_consumers` is missing later:
+
+1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
+2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
+   hub's session listener makes the others, and with the input `false` it runs without
+   `ENVOY_STREAMS_OPERATOR_MADE`.
+3. Set both to `true` again.
+
+These steps are for a hub before the layout step `containment`
+([The account layout](#the-account-layout)). At that step the account `CLIENTS` imports no stream
+create or update, so neither the listener nor `buckets create` can make a store in it, with the
+settings on or off.
+
+No program's start makes `envoy_session_consumers`, with the settings on or off: only the operator's
+grant holds its create, and only while the hold is held. A listener needs that bucket only with
+`ENVOY_CONSUMER_NAMES=fresh`.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -613,6 +649,11 @@ Four settings of the broker, all of them optional:
 | `BROKER_NATS_NEW_SESSION_PATH` | `legacy` or `native`: the path of a new session whose program can run it | `legacy` |
 | `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line stays while any session is on `native`, also after the offer has ended | empty |
 
+A copy of the broker without `BROKER_NATS_URLS` takes the four settings too, for the tokens that it gives out.
+Each copy that gives out tokens needs the same four values and the same `BROKER_NATS_LOGIN_DATABASE_URL`.
+Otherwise two copies tell one session different paths, and a copy at the hub that offers `native` refuses an actor that was told `legacy`.
+A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` still stops the start.
+
 This release has no rights for a session on `native`. So a broker with `legacy,native` does not
 start, and says so. It also refuses to start with `native` offered and no install line, with new
 sessions on `native` that is not offered to every session, and with session ids named and no offer.
@@ -676,12 +717,14 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
 
 1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
    broker kept. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every auth pod before you restore the
-   database, also while the old database still serves. No session is let in at the hub from then on. The
+   database, also while the old database still serves.
+   Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too.
+   No session is let in at the hub from then on. The
    operator and the services are. The tool gets 503 `try_again` to each request, and so does the
    operator to each move, `"from": "legacy"` or `"from": "native"`.
 2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
-   reaches the hub gets the new address together with `restore`, never before it. Then set the row of
+   reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of
    the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
    `row_exists`, and that row stands. A stop that was held when the backup was taken is
    `held` again under its own hold id, and ends in the ordinary way
@@ -699,7 +742,7 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    | Its list has not ended, or the session ended it itself | `{"from": "any", "to": "native"}` |
    | Every other session | nothing if `GET` names its path, else `{"from": "none", "to": "legacy"}` |
 
-4. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back. The programs ask every
+4. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back on each of these copies. The programs ask every
    30 seconds in that time and come back by themselves.
 
 A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
@@ -1997,6 +2040,58 @@ Without `heldRender` the hub writes the release render: no marker line, and ever
 It refuses a user whose kind it does not know, naming `heldRender` and the user, since it cannot tell whether that user has a stop path; every user the hub builds carries its kind.
 With a layout step, the verifier judges the held grants.
 
+### The file that each server runs
+
+A clustered hub's `auth.conf` names itself where it has a login level or a layout step.
+Its `server_metadata` line then holds the entry `envoy-file`: the name of the ConfigMap that holds the file, and the SHA-256 of the file without the entry.
+Each server reports the entry at `/varz`, as `metadata."envoy-file"`, and in its answers to the system account.
+So a server that has not taken the file of now names another one.
+The entry changes with every change of the file and rolls no pod.
+A program that changes the text of the file writes the entry anew with `natslayout.RenewFileEntry`, which keeps the name.
+
+**Before the component writes the entry on a stack,** run a release that knows it everywhere the hub's file is read: `barrier-read`, `step-read` and the legacy-subjects gate.
+An older release refuses a file with the entry.
+
+**To show that every server runs the accounts of the file,** a program calls `natsproof.Compare`, or `natsproof.Prove` to keep the result.
+`Prove` keeps it in the ConfigMap `envoy-deny-proofs`, under the key `layout`: the digest of the file's accounts.
+The key stands only while the last comparison passed.
+A refusal names each server, each account and the kind of what differs:
+
+- A server that names another file until the caller's time ends has not taken the file.
+  Read its log for the refused reload.
+  The refusal names it also while another server does not answer.
+- A server that names the file and runs other accounts met an error while it took them in.
+  Restart it.
+  nats-server also keeps the top-level `mappings` of a file on the server when the next file has no such block.
+- A server that "took the hub's file while it was read" named another file before its first answer.
+  Run the comparison again.
+- "No second reading shows again" says that the caller's time ended while only one reading had shown a difference.
+  Run the comparison again with more time.
+- "The comparison takes no file with" names each form of the file that the comparison does not take.
+  Another run does not help: change the file.
+  It takes what the component renders, and mappings:
+  - In an account: `exports`, `imports`, `users`, `mappings` and `jetstream: enabled`.
+    `$SYS` may have `users` alone.
+    The name of another account is `$G`, or has only the letters `A` to `Z` and `a` to `z`, digits, `_` and `-`.
+  - In an export: one subject, and `accounts` with at least one name, each of an account in the file.
+    An account exports a subject once as a service and once as a stream at the most.
+    An export of a service may have a `response_type` of `singleton` or `stream`, and a `response_threshold`.
+  - In an import: an account and exactly the subject of one of its exports, of the same kind.
+    Where that subject has no wildcard, the import may have a `to` without one.
+    An account may import one subject more than once only under different names.
+  - In a subject: words between dots, `*` for one word, and `>` at the end.
+    A word is `$` with capital letters, such as `$JS`, or plain text.
+    In plain text, a `%` has two hex digits after it, as in `%2E`.
+    Plain text has no byte that is not UTF-8, and no U+FFFD, since a server shows each such byte as that character.
+    So the name of a machine cannot have `$`, `{`, `}`, `"`, U+FFFD or an invisible character here, though the component takes it.
+  - In a mapping: one target, or a list of targets with a whole number as the `weight` of each.
+    A target may have `$1` as a word, for what the first wildcard of its source took, and so on.
+    No two mappings of one account overlap.
+  - Beside the accounts: `leafnodes`, `mappings`, and the settings that the digest leaves out, such as `authorization`.
+    A file with `mappings` there declares no account `$G`, since nats-server makes that account from them.
+- No server reports an export's `response_threshold`, the `leafnodes` block, the users, or what it kept of an earlier file at a reload, such as a limit of `$SYS`.
+  For these, only the entry `envoy-file` speaks.
+
 ### The login level
 
 `loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this
@@ -2717,10 +2812,10 @@ interest and session copies have each completed a first read, and it has held th
 once or seen another holder's record advance (`firstReadiness` in `cmd/listener`).
 `/v1` does not wait for those reads once the start's 30-second wait for each has run out.
 With `ENVOY_CONSUMER_NAMES=fresh` the pod also waits for an admitted selection, and answers 503
-`not_ready` in place of `starting` while the selection bucket refuses every consumer call.
+`not_ready` in place of `starting` while the selection bucket refuses every session consumer call.
 It answers 200 to the active pod and to a standby; and 503 while its NATS is down, which takes the
-pod out of the Service. No probe restarts it then, but its own self-health monitor ends the process
-once NATS has been down for 20 checks, about 10 minutes.
+pod out of the Service. No probe restarts it then, and it does not end itself: it reconnects without
+a limit and keeps its own reports meanwhile (`docs/architecture.md`, "Kept reports").
 A pod that has been ready also answers 503 while its role lane has no valid subscription, while a
 watcher of a copied bucket has stopped, and while the NATS grant refuses its durable. The active pod
 answers 503 too while its subscription is not valid, or the durable is gone or not bound to it
