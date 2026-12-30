@@ -77,9 +77,16 @@ func askLeader[T any](ctx context.Context, kv KeyValue, leaders func(T, error) b
 	return first, firstErr
 }
 
+// AskLeader asks again, for up to a second (LeaderAsks), where the error of ask says that a server answered that
+// does not lead the stream, and then answers the first error. Only the first answer can say that the stream is
+// missing.
+func AskLeader[T any](ctx context.Context, ask func(ctx context.Context) (T, error)) (T, error) {
+	return askLeader(ctx, KeyValue{}, func(_ T, err error) bool { return BucketMissing(err) || !notTheLeaders(err) }, ask)
+}
+
 func notTheLeaders(err error) bool {
 	code, _, answered := apiErrorCode(err)
-	return answered && code == int(clusterNotAvailable) || errors.Is(err, ErrNotFromLeader) || BucketMissing(err)
+	return answered && code == int(clusterNotAvailable) || errors.Is(err, ErrNotFromLeader) || errors.Is(err, ErrNoLeaderAnswer) || BucketMissing(err)
 }
 
 // ReadLeadersState is ReadStreamState from the stream's leader alone. Where another server answers first, it

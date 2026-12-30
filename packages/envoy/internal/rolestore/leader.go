@@ -3,9 +3,7 @@ package rolestore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -22,6 +20,10 @@ const (
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
+	return bus.AskLeader(ctx, func(ctx context.Context) (T, error) { return untilAnswered(ctx, ask) })
+}
+
+func untilAnswered[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	limit, _ := ctx.Deadline()
 	for {
 		try, end := context.WithTimeout(ctx, leaderTry)
@@ -57,13 +59,7 @@ func streamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.
 		if answer.Error != nil {
 			return jetstream.StreamInfo{}, answer.Error
 		}
-		cluster := answer.Cluster
-		if cluster == nil || cluster.Leader == "" || answer.Config.Replicas > 1 && cluster.LeaderSince == nil || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
-			return peer.Name == cluster.Leader
-		}) {
-			return jetstream.StreamInfo{}, errors.New("the server that answered does not lead it")
-		}
-		return answer.StreamInfo, nil
+		return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)
 	})
 	if err != nil {
 		return jetstream.StreamInfo{}, fmt.Errorf("read stream %s: %w", stream, err)

@@ -7,11 +7,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 var ErrRefilling = errors.New("kvwatch: the cache has no complete read of its bucket recent enough to serve")
 
-var ErrNotFromLeader = errors.New("kvwatch: a copy other than the stream's leader answered the stream read")
+var ErrNotFromLeader = fmt.Errorf("kvwatch: %w", bus.ErrNotFromLeader)
 
 const defaultStaleBound = 2 * time.Minute
 

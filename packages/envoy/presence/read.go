@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -125,8 +126,11 @@ func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects 
 		go func() {
 			defer gets.Done()
 			for i := range next {
-				message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
-				eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
+				message, err := bus.AskLeader(ctx, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+					message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
+					eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
+					return message, err
+				})
 				switch {
 				case errors.Is(err, nats.ErrMsgNotFound):
 				case err != nil:
@@ -184,11 +188,6 @@ type streamState struct {
 	LastSeq  uint64 `json:"last_seq"`
 }
 
-var (
-	errNoLeader  = errors.New("a page of the presence stream's info names no leader")
-	errNotLeader = errors.New("a server that does not lead the presence stream answered a page of its info")
-)
-
 func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byte) (streamInfoPage, error) {
 	reply, err := conn.RequestWithContext(ctx, request, body)
 	if err != nil {
@@ -198,16 +197,11 @@ func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byt
 	if err := json.Unmarshal(reply.Data, &page); err != nil {
 		return streamInfoPage{}, fmt.Errorf("decode a page of the presence stream's info: %w", err)
 	}
-	switch {
-	case page.Error != nil:
+	if page.Error != nil {
 		eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
 		return streamInfoPage{}, page.Error
-	case page.Cluster == nil || page.Cluster.Leader == "":
-		return streamInfoPage{}, errNoLeader
-	case page.Config.Copies > 1 && page.Cluster.LeaderSince == nil || slices.ContainsFunc(page.Cluster.Replicas, func(peer *jetstream.PeerInfo) bool { return peer.Name == page.Cluster.Leader }):
-		return streamInfoPage{}, errNotLeader
 	}
-	return page, nil
+	return page, bus.AnsweredByLeader(page.Cluster, page.Config.Copies)
 }
 
 func processSubjects(ctx context.Context, conn *nats.Conn, request, filter string) (subjects []string, lastSeq uint64, err error) {
@@ -222,7 +216,7 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 		if err != nil {
 			return nil, 0, err
 		}
-		page, err := leaderPage(ctx, conn, request, body)
+		page, err := bus.AskLeader(ctx, func(ctx context.Context) (streamInfoPage, error) { return leaderPage(ctx, conn, request, body) })
 		if err != nil {
 			return nil, 0, err
 		}
@@ -249,7 +243,7 @@ func processSubjects(ctx context.Context, conn *nats.Conn, request, filter strin
 		return nil, 0, fmt.Errorf("the presence stream's info named %d distinct subjects of the %d it counts", len(seen), total)
 	}
 	if pages > 1 {
-		after, err := leaderPage(ctx, conn, request, nil)
+		after, err := bus.AskLeader(ctx, func(ctx context.Context) (streamInfoPage, error) { return leaderPage(ctx, conn, request, nil) })
 		if err != nil {
 			return nil, 0, err
 		}

@@ -17,6 +17,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/eventline",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/session",
@@ -53,6 +54,7 @@ go_test(
         ":presence",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
