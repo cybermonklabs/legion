@@ -597,6 +597,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		NoComparisons:  len(comparisons) == 1,
 		Check:          query.Get("check"),
 		ExcludeResults: len(exclude) == 1,
+		QueueWriters:   true,
 	}
 	if at != core.NoCommitNamed && !commitid.Valid(at) {
 		core.WriteError(w, r, apicode.InvalidQuery,

@@ -16,6 +16,7 @@ type keyCombiner struct {
 type pendingMutation struct {
 	mutate   func(*State) bool
 	decision Decision
+	suite    string
 	status   string
 	note     string
 	heldOnly bool
@@ -146,11 +147,12 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 }
 
 type batch struct {
-	pending       []*pendingMutation
-	changed       []bool
-	created       bool
-	wasOverflowed bool
-	strictBounds  bool
+	pending         []*pendingMutation
+	changed         []bool
+	created         bool
+	written         bool
+	wasOverflowed   bool
+	fitHeadEvidence bool
 }
 
 func (b *batch) apply(st *State, statuses, stored bool) bool {

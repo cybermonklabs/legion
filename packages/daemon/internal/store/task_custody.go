@@ -40,7 +40,7 @@ func (s *Store) TaskTeamRun(ctx context.Context, issue string) (string, error) {
 	})
 }
 
-// IssueStopSource reads the exact issue key that holds this issue's local work.
+// IssueStopSource reads the source of the stop that holds this issue's local work (record.Issue.StoppedBy).
 func (s *Store) IssueStopSource(ctx context.Context, issue string) (string, error) {
 	return ReadIssueStopSource(ctx, s.pool, issue)
 }
@@ -422,6 +422,14 @@ func (s *Store) LatestTaskLaunch(ctx context.Context, issue, task, attempt strin
 	return launch, launch.BindingID != "", err
 }
 
+// AttemptLaunch reads one launch of an attempt, and false where the daemon never recorded it.
+func (s *Store) AttemptLaunch(ctx context.Context, issue, attempt string, launch uint64) (SavedTaskLaunch, bool, error) {
+	saved, err := ReadOnly(ctx, s.pool, "read the launch of an attempt", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
+		return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`where l.issue = $1 and l.attempt::text = $2 and l.launch = $3`, issue, attempt, launch))
+	})
+	return saved, saved.BindingID != "", err
+}
+
 func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTaskLaunch, error) {
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = $2`, issue, task)
 }
@@ -498,6 +506,19 @@ func (s *Store) TaskProcessHeld(ctx context.Context, c supervise.Claim) (bool, e
 			  and l.process_locator = $3::jsonb and (l.ended_at is null or (`+unprovedOutsideScope+`))
 		)`, c.Token, c.Generation, c.Locator).Scan(&held)
 		return held, err
+	})
+}
+
+func (s *Store) TaskSessionOwed(ctx context.Context, d supervise.Delivery) (bool, error) {
+	return ReadOnly(ctx, s.pool, "read whether the task's launch records its session", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var owed bool
+		err := tx.QueryRow(ctx, `select exists (
+			select 1 from task_agent_launches
+			where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = $4
+			  and team_run = $5::uuid and binding_id = $6::uuid and ended_at is null and session = ''
+		)`, d.TaskLaunch.Issue, d.TaskLaunch.Task, d.TaskLaunch.Attempt, d.TaskLaunch.Launch,
+			d.TaskLaunchProof.TeamRun, d.TaskLaunchProof.BindingID).Scan(&owed)
+		return owed, err
 	})
 }
 

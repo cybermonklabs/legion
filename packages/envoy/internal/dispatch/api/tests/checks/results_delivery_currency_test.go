@@ -3,6 +3,7 @@
 package checks_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -526,6 +528,7 @@ func checkSquashClose(t *testing.T, attributed bool) {
 type knownLanding struct {
 	handler              http.Handler
 	database             *store.Store
+	served               *api.ServerForTest
 	issue, first, second string
 	pass                 string
 	entered              <-chan string
@@ -536,7 +539,7 @@ func holdLandingSources(t *testing.T) knownLanding {
 	t.Helper()
 	const repo, branch = "acme/widgets", "maintenance"
 	entered, release := make(chan string), make(chan struct{})
-	handler, database, _ := testserver.ResultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+	handler, database, served := testserver.ResultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
 		func(base, commit string) (int, string) {
 			switch {
 			case base == afterMergeH1 && (commit == apitest.BaseMergeCommit || commit == apitest.IntegrationCommit):
@@ -572,7 +575,11 @@ func holdLandingSources(t *testing.T) knownLanding {
 
 	unblock := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, unblock)
-	return knownLanding{handler, database, issue, first, second, pass, entered, unblock}
+	return knownLanding{
+		handler: handler, database: database, served: served,
+		issue: issue, first: first, second: second, pass: pass,
+		entered: entered, release: unblock,
+	}
 }
 
 func (r knownLanding) checkSources(t *testing.T, read apitest.IssueResults) {
@@ -638,6 +645,62 @@ func TestCloseWhileResultsReadsFillTheirLimit(t *testing.T) {
 		apitest.RequireTaken(t, "results with both sources", reply, http.StatusOK)
 		r.checkSources(t, apitest.DecodeBody[apitest.IssueResults](t, reply))
 	}
+}
+
+func TestCheckOnlyReadCanPassResultsCapacityWaiter(t *testing.T) {
+	t.Parallel()
+	r := holdLandingSources(t)
+	ctx := testwait.Context(t)
+	defer r.release()
+	path := "/api/v1/issues/" + r.issue + "/results"
+
+	atCapacity, checkQueued := make(chan struct{}), make(chan struct{})
+	waitingForSlot := sync.OnceFunc(func() { close(atCapacity) })
+	waitingForTurn := sync.OnceFunc(func() { close(checkQueued) })
+	r.served.SetResultsReadWaitForTest(func(ctx context.Context) {
+		if ctx.Value(raceReadKey{}) == raceA {
+			waitingForSlot()
+		}
+	})
+	r.served.ResultsLearningWait = func(ctx context.Context, issue string) {
+		if issue == r.issue && ctx.Value(raceReadKey{}) == raceB {
+			waitingForTurn()
+		}
+	}
+
+	var held [8]<-chan *httptest.ResponseRecorder
+	for i := range held {
+		held[i] = apitest.StartJSONRequest(t, ctx, r.handler, http.MethodGet, path, nil)
+	}
+	for range held {
+		testwait.Receive(t, "a full results read to reach the held display comparison", r.entered)
+	}
+	ninth := apitest.StartJSONRequest(t, raceRead(ctx, raceA), r.handler, http.MethodGet, path, nil)
+	testwait.Receive(t, "the ninth full results read to wait for capacity", atCapacity)
+
+	checks := apitest.StartJSONRequest(t, raceRead(ctx, raceB), r.handler, http.MethodGet, path+"?exclude=results", nil)
+	select {
+	case <-checkQueued:
+		t.Fatal("the check-only read queued behind the writer waiting for results capacity")
+	case reply := <-checks:
+		apitest.RequireTaken(t, "check-only read while the results limit is full", reply, http.StatusOK)
+		check := apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, reply), "k5")
+		if len(check.Results) != 0 || check.PassStands.Answer != "yes" || !slices.Equal(check.PassStands.Results, []string{r.pass}) {
+			t.Fatalf("want the deciding pass without result rows, got %+v", check)
+		}
+	case <-ctx.Done():
+		t.Fatal("the check-only read did not answer while the results limit was full")
+	}
+	select {
+	case reply := <-ninth:
+		t.Fatalf("the ninth full results read returned %d before capacity was released", reply.Code)
+	default:
+	}
+	r.release()
+	for _, read := range held {
+		apitest.RequireTaken(t, "held full results read", testwait.Receive(t, "results after release", read), http.StatusOK)
+	}
+	apitest.RequireTaken(t, "ninth full results read", testwait.Receive(t, "the ninth read after release", ninth), http.StatusOK)
 }
 
 func TestCheckVerdictsKeepDeliveryWithoutReadingDisplayAncestry(t *testing.T) {

@@ -313,6 +313,12 @@ const ResultsComputationConcurrencyForTest = resultsComputationConcurrency
 
 const ResultsReadConcurrencyForTest = resultsReadConcurrency
 
+func (s *Server) ResultsReadSlotsUsedForTest() int { return len(s.resultsReads.slots) }
+
+func (s *Server) SetResultsReadWaitForTest(wait func(context.Context)) {
+	s.resultsReads.waiting.Store(&wait)
+}
+
 var SpecFormApprovedSpecTextsForTest = SpecForm.approvedSpecTexts
 
 func SpecFormCarryBreaksFormFuncForTest(v SpecForm) func(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error) {

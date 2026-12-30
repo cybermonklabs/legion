@@ -80,6 +80,7 @@ type ResultsView struct {
 	Check          string `json:"-" dispatch:"private"`
 	NoComparisons  bool   `json:"-" dispatch:"private"`
 	ExcludeResults bool   `json:"-" dispatch:"private"`
+	QueueWriters   bool   `json:"-" dispatch:"private"`
 	resultBases    bool
 }
 
@@ -152,14 +153,23 @@ func (s *Server) discoverIssueChecks(
 	}
 	var reader *ComparisonReader
 	if !atCut {
+		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
+			var release func()
 			limit := &s.checkReads
 			if view.resultBases {
 				limit = &s.resultsReads
 			}
-			release, err := limit.take(ctx)
+			if view.QueueWriters && at == NoCommitNamed && !readOnly {
+				release, finishLearning, err = s.takeResultsReadForWriter(ctx, issueKey, limit)
+			} else {
+				release, err = limit.take(ctx)
+			}
 			if err != nil {
 				return IssueCheckResults{}, nil, err
+			}
+			if finishLearning != nil {
+				defer finishLearning()
 			}
 			defer release()
 		}
@@ -174,6 +184,9 @@ func (s *Server) discoverIssueChecks(
 			reader.gateHeads = gate.Heads
 		}
 		reader.learn(ctx, checks)
+		if finishLearning != nil {
+			finishLearning()
+		}
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return IssueCheckResults{}, nil, err
@@ -496,7 +509,11 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 }
 
 func (w LineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
+	if !plainWord(word, w.punctuation) || w.holds(word) {
+		return true
+	}
+	normal := norm.NFKC.String(word)
+	return normal != word && w.holds(normal)
 }
 
 func (w LineWords) holds(word string) bool {

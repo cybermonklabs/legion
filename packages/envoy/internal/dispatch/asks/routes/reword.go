@@ -17,7 +17,7 @@ type EditAskInput struct {
 	Question    *string            `json:"question"`
 	Options     *[]model.AskOption `json:"options"`
 	Multiple    *bool              `json:"multiple"`
-	Urgency     *string            `json:"urgency"`
+	Urgency     *string            `json:"urgency" closedset:"urgency"`
 	Actor       *model.Actor       `json:"actor"`
 	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
 }
@@ -88,7 +88,7 @@ func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInp
 	}
 	editor := asking.Editor{}
 	var ok bool
-	if editor.Who, ok = h.writer(w, r, input.Actor); !ok {
+	if editor.Who, _, ok = h.writerOrPerson(w, r, input.Actor); !ok {
 		return asks.Ask{}, false
 	}
 	id, ok := h.askID(w, r)
@@ -187,7 +187,7 @@ func (h *Routes) PutAskedOf(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Actor, id, named string, read asking.ReadBack) bool {
-	if h.refusePersonPod(w, r, "handing the ask to another person") {
+	if h.refusePersonPod(w, r, ToHandOn) {
 		return false
 	}
 	if err := RefuseNobodyAsked(named); err != nil {

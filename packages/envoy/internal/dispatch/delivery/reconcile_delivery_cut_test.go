@@ -1260,7 +1260,7 @@ func TestAnEnvelopeTheOwedTableRefusesIsAcknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitAcknowledged(t, natsClient)
-	const lost = "dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost"
+	const lost = "dispatch delivery: could not retain the owed envelope for reconcile"
 	if _, found := logtest.LineWhere(logs(), func(line map[string]any) bool { return line["msg"] == lost }); !found {
 		t.Errorf("no %q line in %v", lost, logs())
 	}
@@ -1547,7 +1547,7 @@ func refuseFirstInsert(t *testing.T, ctx context.Context, pool *store.Pool, tabl
 	}
 	return func() (int, error) {
 		var count int
-		err := pool.QueryRow(ctx, fmt.Sprintf(`select last_value from %s_test_inserts`, table)).Scan(&count)
+		err := pool.QueryRow(ctx, fmt.Sprintf(`select case when is_called then last_value else 0 end from %s_test_inserts`, table)).Scan(&count)
 		return count, err
 	}
 }

@@ -810,10 +810,15 @@ func (c *taskReleaseTestClient) OpenTaskRelease(ctx context.Context, issue, task
 type taskConfirmationTestClient struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
+	dispatch.TaskLaunchTextClient
 	team             string
 	acceptedRevision int64
 	confirmations    int
 	reviewBase       string
+}
+
+func (*taskConfirmationTestClient) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound}
 }
 
 func (c *taskConfirmationTestClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {

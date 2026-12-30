@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -204,7 +205,8 @@ type runReportPullRead struct {
 	// conflict is whether GitHub's answers for the repository and the pull named different repositories.
 	conflict bool
 	// missing is whether GitHub answered that the pull request does not exist.
-	missing bool
+	missing      bool
+	redirectedTo int64
 }
 
 func (*runReportPullRead) Error() string { return "the workflow write needs a GitHub identity read" }
@@ -231,9 +233,11 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 			return
 		}
 		answer, err := client.Repository(ctx, token, owner, repo)
-		// A launch records the repository its placement names now. A later report may follow GitHub's
-		// redirect, which names the same repository after a rename or a transfer.
-		if err != nil || answer.ID <= 0 || read.launch && !strings.EqualFold(answer.FullName, read.pull.Repository) {
+		if err != nil || answer.ID <= 0 {
+			return
+		}
+		if read.launch && !strings.EqualFold(answer.FullName, read.pull.Repository) {
+			read.redirectedTo = answer.ID
 			return
 		}
 		read.id.RepositoryID = answer.ID
@@ -570,8 +574,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if err := run.BindLaunch(ctx, write.tx, launch); err != nil {
-		var duplicate *pgconn.PgError
-		if errors.As(err, &duplicate) && duplicate.Code == pgerrcode.UniqueViolation {
+		if store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 			return nil, core.Errorf(apicode.RunReportConflict, "the launch binding is already registered")
 		}
 		return nil, err
@@ -841,7 +844,7 @@ func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, err
 	if !keyed || !errors.As(decision, &refusal) {
 		return nil, decision
 	}
-	code, status := core.RefusalPair(write.request, refusal.Code)
+	code, status, _, _ := apirefusal.RenderCode(core.RequestRefusalForm(write.request), refusal.Code, 0)
 	if status != http.StatusConflict && refusal.Code != apicode.RunReportInput && refusal.Code != apicode.RunReportMissing &&
 		refusal.Code != apicode.DecisionBlockInBody && refusal.Code != apicode.CapExceeded {
 		return nil, decision
@@ -958,7 +961,8 @@ func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 		s.replayRunReport(w, r, core.RunReportRecovery{Receipt: receipt}, originalReply)
 		return true
 	}
-	core.WriteJSON(w, refusalStatus, refusalBody)
+	code, _ := apicode.ByName(refusalBody.Code)
+	core.WriteError(w, r, code, refusalBody.Error)
 	return true
 }
 

@@ -130,32 +130,18 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // already made. With a zero interval, a tick that could not run waits BlockIndexReconcileInterval.
 // With a nonzero interval, it waits that interval instead.
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
-	s.runBlockIndexReconciliation(ctx, leases, interval, nil)
+	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, s.blockIndexPass())
 }
 
-// RunBlockIndexReconciliationOnWake lets tests wake the same index pass and lease without
-// waiting for the next periodic attempt. Normal dispatch starts the periodic worker.
-func (s *Service) RunBlockIndexReconciliationOnWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runBlockIndexReconciliation(ctx, leases, 0, wake)
-}
-
-func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration, wake <-chan struct{}) {
+func (s *Service) blockIndexPass() func(context.Context) time.Duration {
 	var cursors BlockIndexCursors
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
-	pass := func(ctx context.Context) time.Duration {
+	return func(ctx context.Context) time.Duration {
 		var wait time.Duration
 		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
 		return wait
 	}
-	if wake != nil {
-		duty.RunWoken(poolguard.WithTransactionTracking(ctx), duty.WokenLoop{
-			Lease: BlockIndexLease, Leases: leases, Logger: s.logger, Wake: wake, Retry: blockIndexStep,
-			Pass: func(ctx context.Context) time.Time { return time.Now().Add(pass(ctx)) },
-		})
-		return
-	}
-	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, pass)
 }
 
 func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, tick func(context.Context) time.Duration) {

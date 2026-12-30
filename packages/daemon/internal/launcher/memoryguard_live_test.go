@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -3006,31 +3007,21 @@ func (r *issueLiveRun) issueLiveChild(parent int, exe, argument, pidFile string)
 	if err != nil {
 		return 0, err
 	}
-	tasks, err := filepath.Glob(filepath.Join(controllerLiveProc, strconv.Itoa(parent), "task", "*", "children"))
-	if err != nil || len(tasks) == 0 {
-		return 0, fmt.Errorf("no task children files for parent pid=%d: %v", parent, err)
+	children, err := procchildren.Of(parent)
+	if err != nil {
+		return 0, fmt.Errorf("the children of parent pid=%d: %w", parent, err)
 	}
 	groups := map[int][]int{}
-	for _, task := range tasks {
-		children, err := os.ReadFile(task)
+	for _, id := range children {
+		group, _, err := issueLiveThreadGroup(id)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return 0, err
 		}
-		for _, child := range strings.Fields(string(children)) {
-			id, err := strconv.Atoi(child)
-			if err != nil {
-				return 0, fmt.Errorf("%s holds child %q: %w", task, child, err)
-			}
-			group, _, err := issueLiveThreadGroup(id)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return 0, err
-			}
-			if !slices.Contains(groups[group], id) {
-				groups[group] = append(groups[group], id)
-			}
+		if !slices.Contains(groups[group], id) {
+			groups[group] = append(groups[group], id)
 		}
 	}
 	matched := map[int][]int{}
