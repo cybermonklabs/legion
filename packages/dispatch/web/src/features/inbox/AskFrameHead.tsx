@@ -165,6 +165,7 @@ export function AskFrameHead({
   const within = useWithinIssue(issueKey ?? undefined);
   const showIssue = !inReadingView && !within && (issueKey !== null || documentOwner !== undefined);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each value here that the effect does not read is a trigger: a commit that changes it draws, removes or rewords a part of the head, and the effect reads the parts' widths from the head as that commit left it
   useLayoutEffect(() => {
     const headElement = frame.current;
     const line = controls;

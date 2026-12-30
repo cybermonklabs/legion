@@ -207,6 +207,7 @@ function useDocumentAtBlock({
   const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is the trigger: another item opens at the start of the column, which keeps its scroller, and the effect reads nothing of the item
   useLayoutEffect(() => {
     const column = scroller.current;
     if (openAt === "start" && column !== null && column.scrollTop !== 0) putTheBoxAt(column, 0);
