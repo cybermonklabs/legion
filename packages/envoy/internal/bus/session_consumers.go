@@ -512,7 +512,7 @@ func upsertBytes(config jetstream.ConsumerConfig, action string) (int64, error) 
 // consumerUpdateRoom is what an update of a consumer can have beside its create and its name, which
 // an update sends twice: the defaults and the metadata the server adds to a config it answers, and
 // the mark of an update that follows an unanswered one.
-const consumerUpdateRoom = 320
+const consumerUpdateRoom = 0
 
 // fittingFilters answers the filters a restart gives its consumer, from create, the config that
 // would create it on the filters wanted, at the longest start sequence: those filters, or their
