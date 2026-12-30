@@ -23,8 +23,11 @@ const failingXML = `<testsuite><testcase classname="service" name="TestRed"><fai
 func verifiedFix() Proof {
 	return Proof{Candidate: candidate, Version: 1, Complete: true, Fixes: []Fix{{
 		Red: observedRed, At: redCase,
-		Base: []Execution{{Uncached: true, Executed: true, Status: "FAILED", TestXML: failingXML}},
-		Tree: []Execution{{Uncached: true, Executed: true, Status: "PASSED", TestXML: passingXML}},
+		Tree: []Execution{
+			{Run: 1, Uncached: true, Executed: true, Status: "PASSED", TestXML: passingXML},
+			{Run: 2, Uncached: true, Executed: true, Status: "PASSED", TestXML: passingXML},
+			{Run: 3, Uncached: true, Executed: true, Status: "PASSED", TestXML: passingXML},
+		},
 	}}}
 }
 
@@ -86,7 +89,8 @@ func TestAdmissionHoldsWithoutVerifiedFix(t *testing.T) {
 			case "incomplete attempt list":
 				proof.Complete = false
 			case "retry passed after failure":
-				proof.Fixes[0].Tree = append([]Execution{{Uncached: true, Executed: true, Status: "FAILED", TestXML: failingXML}}, proof.Fixes[0].Tree...)
+				proof.Fixes[0].Tree[0].Status = "FAILED"
+				proof.Fixes[0].Tree[0].TestXML = failingXML
 			case "wrong base":
 				proof.Base = "other-base"
 			case "wrong tree":

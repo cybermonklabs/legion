@@ -243,10 +243,15 @@ func setRed(state weeklyred.State) weeklyred.Red {
 }
 
 func fixFrom(red weeklyred.Red, candidate weeklyred.Candidate, version int64) weeklyred.Proof {
+	var runs []weeklyred.Execution
+	for i := 1; i <= weeklyred.FixRuns; i++ {
+		runs = append(runs, weeklyred.Execution{
+			Run: i, Uncached: true, Executed: true, Status: "PASSED",
+			TestXML: `<testsuite><testcase classname="service" name="TestRed"/></testsuite>`,
+		})
+	}
 	return weeklyred.Proof{Candidate: candidate, Version: version, Complete: true, Fixes: []weeklyred.Fix{{
-		Red: red, At: red.Key,
-		Base: []weeklyred.Execution{{Uncached: true, Executed: true, Status: "FAILED", TestXML: `<testsuite><testcase classname="service" name="TestRed"><failure/></testcase></testsuite>`}},
-		Tree: []weeklyred.Execution{{Uncached: true, Executed: true, Status: "PASSED", TestXML: `<testsuite><testcase classname="service" name="TestRed"/></testsuite>`}},
+		Red: red, At: red.Key, Tree: runs,
 	}}}
 }
 

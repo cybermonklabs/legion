@@ -110,21 +110,23 @@ func (s *State) UnmarshalJSON(data []byte) error {
 // Candidate identifies the proposed merge by repository, exact base commit, and resulting tree.
 type Candidate struct{ Repo, Base, Tree string }
 
+// FixRuns is the number of fresh candidate runs required for each weekly red.
+const FixRuns = 3
+
 // Execution comes from the trusted runner's case report. For a target without case output,
 // Executed means that the target ran. It is false for an absent or skipped case.
 type Execution struct {
+	Run      int    `json:"run"`
 	Uncached bool   `json:"uncached"`
 	Executed bool   `json:"executed"`
 	Status   string `json:"status"`
 	TestXML  string `json:"test_xml"`
 }
 
-// Fix maps one unresolved case to the runner-observed case on the candidate. Base and Tree
-// enumerate every attempt at the original and replacement case, respectively.
+// Fix maps a case from the original weekly receipt to its runs on the candidate tree.
 type Fix struct {
 	Red  Red         `json:"red"`
 	At   Key         `json:"at"`
-	Base []Execution `json:"base_attempts"`
 	Tree []Execution `json:"tree_attempts"`
 }
 
@@ -221,23 +223,17 @@ func Admit(ctx context.Context, state State, candidate Candidate, now time.Time,
 func (f Fix) verified() bool {
 	key := f.Red.Key
 	if !validLabel(f.At.Target) || key.Configuration != f.At.Configuration || key.Shard != f.At.Shard ||
-		key.Classname != f.At.Classname || key.Name != f.At.Name || len(f.Tree) == 0 {
+		key.Classname != f.At.Classname || key.Name != f.At.Name || len(f.Tree) != FixRuns {
 		return false
 	}
-	reproduced := false
-	for _, run := range f.Base {
-		failed := run.Status == "FAILED" || run.Status == "TIMEOUT"
-		if !run.matches(key) || (!failed && run.Status != "PASSED") {
-			return false
-		}
-		reproduced = reproduced || failed
-	}
+	var seen [FixRuns + 1]bool
 	for _, run := range f.Tree {
-		if !run.matches(f.At) || run.Status != "PASSED" {
+		if run.Run < 1 || run.Run > FixRuns || seen[run.Run] || !run.passed(f.At) {
 			return false
 		}
+		seen[run.Run] = true
 	}
-	return reproduced
+	return true
 }
 
 type caseResult struct {
@@ -254,8 +250,8 @@ type suiteResult struct {
 	Cases   []caseResult  `xml:"testcase"`
 }
 
-func (e Execution) matches(key Key) bool {
-	if !e.Uncached || !e.Executed {
+func (e Execution) passed(key Key) bool {
+	if !e.Uncached || !e.Executed || e.Status != "PASSED" {
 		return false
 	}
 	if key.Name == "" {
@@ -282,12 +278,10 @@ func (e Execution) matches(key Key) bool {
 	if len(matching) == 0 {
 		return false
 	}
-	failed := false
 	for _, c := range matching {
-		if len(c.Skipped) != 0 {
+		if len(c.Skipped) != 0 || len(c.Failures) != 0 || len(c.Errors) != 0 {
 			return false
 		}
-		failed = failed || len(c.Failures) != 0 || len(c.Errors) != 0
 	}
-	return e.Status == "PASSED" && !failed || (e.Status == "FAILED" || e.Status == "TIMEOUT") && failed
+	return true
 }
