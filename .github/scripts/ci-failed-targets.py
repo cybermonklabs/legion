@@ -48,6 +48,7 @@ class Evidence:
     failures: set = field(default_factory=set)
     unjudged: set = field(default_factory=set)
     attempts: dict = field(default_factory=dict)
+    failure_markers: set = field(default_factory=set)
     failed_report_labels: set = field(default_factory=set)
     read: bool = False
     error: str = ''
@@ -97,10 +98,18 @@ class Evidence:
             coordinate = tuple(identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
             if any(type(n) is not int or n < 1 for n in coordinate):
                 raise ValueError('invalid test attempt coordinate')
-            k = (*target, *coordinate)
-            if k in self.attempts:
+            attempt = (*target, *coordinate)
+            if attempt in self.attempts:
+                original_label, result = self.attempts[attempt]
+                status = result.get('status')
+                if (attempt not in self.failure_markers and original_label == report_label
+                        and status in TEST_FAILURES and self.tests.get(target) == status
+                        and result.get('testActionOutput')
+                        and event['testResult'] == {'status': BUILD_STATUS, 'executionInfo': {}}):
+                    self.failure_markers.add(attempt)
+                    return
                 raise ValueError('duplicate test attempt')
-            self.attempts[k] = (report_label, event['testResult'])
+            self.attempts[attempt] = (report_label, event['testResult'])
 
 
 def read_events(path, command, exit_code, head_sha, stopped_at=None):
@@ -273,7 +282,7 @@ def hosted_report_candidates(evidence, namespaced, retried_at):
                 continue
         directories = tuple(directory for directory, _ in attempt_report_directories(
             target, run, shard, attempt, retried_at.get((raw_label, run, shard))))
-        repeated_attempt = repeated[(raw_label, run, shard, attempt)] > 1
+        repeated_attempt = key in evidence.failure_markers or repeated[(raw_label, run, shard, attempt)] > 1
         destinations = () if repeated_attempt else directories
         if repeated_attempt or try_alternates:
             digest = sha256(configuration.encode()).hexdigest()
