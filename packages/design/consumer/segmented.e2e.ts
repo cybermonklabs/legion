@@ -68,6 +68,39 @@ for (const scheme of SCHEMES) {
         [...context.getImageData(x, 2, 1, 1).data].join(" ")
       );
     }, png.toString("base64"));
+    const place = async (when: string) =>
+      console.log(`PROBE ${scheme} ${when} ${JSON.stringify(
+        await group.getByRole("button").evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const { left, right } = node.getBoundingClientRect();
+            const { fontWeight, outlineWidth, zIndex } = getComputedStyle(node);
+            return { left, right, fontWeight, outlineWidth, zIndex, focused: node === document.activeElement };
+          })
+        )
+      )}`);
+    const row = async (what: string, at: { height: number; width: number; x: number; y: number }) => {
+      const shot = await page.screenshot({ animations: "disabled", clip: at, scale: "css" });
+      const list = await page.evaluate(async (data) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        const context = canvas.getContext("2d");
+        if (context === null) throw new Error("no canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        context.drawImage(image, 0, 0);
+        return Array.from({ length: image.width }, (_, x) =>
+          [...context.getImageData(x, 2, 1, 1).data].slice(0, 3).join(",")
+        );
+      }, shot.toString("base64"));
+      console.log(`PROBE ${scheme} ${what} from ${at.x}, ${list.length} px: ${list.join(" ")}`);
+    };
+    await place("after the picture");
+    await row("the test's clip again", clip);
+    await row("wide, whole pixels", { height: 4, width: 64, x: 296, y: Math.round(clip.y) });
+    await place("at the end");
+    console.log(`PROBE ${scheme} the test measured ${JSON.stringify(box)} and saw ${colours.length} px: ${colours.map((one) => one.split(" ").slice(0, 3).join(",")).join(" ")}`);
     const outline = colours[1];
     expect(colours.slice(4, -8), "UNKNOWN: no outline in the screenshot").not.toContain(outline);
     expect(colours.slice(-5)).toContain(outline);
