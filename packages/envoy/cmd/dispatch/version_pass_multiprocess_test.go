@@ -135,6 +135,7 @@ func TestOnlyAProcessThatWouldRunTheVersionPassLogsItsDeferral(t *testing.T) {
 		if slices.Contains(started, jobs[jobVersionPass].name) {
 			t.Errorf("the %s process started the version pass with DISPATCH_VERSION_PASS=off; its jobs: %q", role, started)
 		}
+		stopRepairBoot(t, process)
 		if lines := process.logLines(versionPassDeferral); len(lines) != want {
 			t.Errorf("the %s process logged the deferral %d times, want %d:\n%s", role, len(lines), want, process.Output.String())
 		}

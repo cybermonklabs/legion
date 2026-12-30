@@ -119,6 +119,7 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 		return n, n > 0
 	})
 	requireReadyz(t, p.url(""), time.Second)
+	p.awaitLinesQueuedSoFar(t)
 	out := p.Output.String()
 	if gate, start := strings.Index(out, gateOpenedLine), strings.Index(out, eventStoreStartLine); gate < 0 || start < gate {
 		t.Errorf("the event store migrations started at byte %d of the log and the readiness gate opened at byte %d; want the start after the gate", start, gate)
@@ -167,6 +168,7 @@ func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	started := `msg="` + meaningVectorIndexBuildStartLine + `"`
 	const built = `msg="dispatch: building a meaning vector index"`
 	p.WaitForOutput(t, started, built)
+	p.awaitLinesQueuedSoFar(t)
 	out := p.Output.String()
 	gate := strings.Index(out, gateOpenedLine)
 	for _, line := range []string{started, built} {
@@ -192,6 +194,7 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	made := logLine("dispatch: made the delivery rank cutover: one board order across projects")
 	p.awaitLoggedLine(t, started)
 	p.awaitLoggedLine(t, made)
+	p.awaitLinesQueuedSoFar(t)
 	gate := p.logIndex(logLine(gateOpenedMessage))
 	for _, want := range []lineWant{started, made} {
 		if at := p.logIndex(want); gate < 0 || at < gate {

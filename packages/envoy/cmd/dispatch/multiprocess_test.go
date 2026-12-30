@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -1378,6 +1379,7 @@ func TestOneProcessPublishesTheOutboxAtATime(t *testing.T) {
 
 	held := map[*dispatchProcess][]publishingPeriod{}
 	logged := map[*dispatchProcess][]outboxLine{}
+	pair.awaitLinesQueuedSoFar(t)
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
 		logged[process] = process.outboxLines(t)
 	}
@@ -2500,9 +2502,6 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 		}
 		subjects[durable] = binding.subject
 	}
-	if waiting.loggedLine(logLine(listeningMessage)) {
-		t.Fatalf("the process refused admission serves; the row needs it still waiting:\n%s", waiting.Output.String())
-	}
 	select {
 	case <-waiting.Exited:
 		t.Fatalf("the process refused admission %s before the row stopped it, having outlasted the %v its admission wait is given:\n%s",
@@ -2515,6 +2514,9 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	stopped := time.Now()
 	if code := waiting.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Fatalf("a process stopped while waiting for admission exited %d, want 0:\n%s", code, waiting.Output.String())
+	}
+	if waiting.loggedLine(logLine(listeningMessage)) {
+		t.Fatalf("the process refused admission served before its stop; the row needs it still waiting:\n%s", waiting.Output.String())
 	}
 	for _, durable := range deliveryDurables {
 		hold, err := readDurableHold(reading, pair.database, durable)
@@ -3676,7 +3678,7 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
 	gate := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
-	pair.start(t, nil)
+	pair.start(t, map[string]string{"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD": "100ms"})
 
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -3698,8 +3700,13 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		}
 		return cursor != nil && !passing
 	})
+	next := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
+	if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, core.EventsChannel); err != nil {
+		t.Fatalf("wake each process's next suggestion-outcome pass: %v", err)
+	}
+	storetest.WaitForLockWaiters(t, next, 2)
+	pair.awaitLinesQueuedSoFar(t)
 	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {
-		process.awaitLinesQueuedSoFar(t)
 		if failed := strings.Count(process.Output.String(), "suggestion outcome sweep failed"); failed != 0 {
 			t.Errorf("process %s logged %d failed suggestion-outcome passes:\n%s", name, failed, process.Output.String())
 		}

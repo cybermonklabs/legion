@@ -3025,6 +3025,7 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 		if writes := readKeywordFillWrites(t, database); writes.holds == 0 || writes.rows == 0 || writes.cursors == 0 {
 			t.Fatalf("the fill wrote every event's row, and the read counts %d holds, %d rows and %d cursor rows; want each above 0", writes.holds, writes.rows, writes.cursors)
 		}
+		process.awaitLinesQueuedSoFar(t)
 		if process.loggedLine(keywordFillDeferredLine) {
 			t.Fatalf("the process logged the deferral with DISPATCH_SEARCH_FILL=on:\n%s", process.Output.String())
 		}
@@ -3081,6 +3082,7 @@ func TestATableTheKeywordFillDeferralCannotReadDoesNotStopTheBoot(t *testing.T) 
 	want := keywordFillDeferredLine.with("search_text_versions_rows", "unknown",
 		"search_text_versions_rows_error", `ERROR: relation "public.search_text_versions" does not exist (SQLSTATE `+pgerrcode.UndefinedTable+`)`,
 		"search_text_versions_fill_rows", "some")
+	process.awaitLinesQueuedSoFar(t)
 	if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 || !want.holds(lines[0]) {
 		t.Fatalf("the process logged the deferral %d times; want once, as %s, in:\n%s", len(lines), want, process.Output.String())
 	}
@@ -3113,6 +3115,7 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	awaitRegistryAdmission(t, database, process)
 	want := keywordFillDeferredLine.with("search_text_versions_rows", "none", "search_text_versions_fill_rows", "unknown",
 		"search_text_versions_fill_rows_error", "ERROR: canceling statement due to lock timeout (SQLSTATE "+pgerrcode.LockNotAvailable+")")
+	process.awaitLinesQueuedSoFar(t)
 	if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 || !want.holds(lines[0]) {
 		t.Fatalf("the process logged the deferral %d times; want once, as %s, in:\n%s", len(lines), want, process.Output.String())
 	}
@@ -3134,6 +3137,7 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 	awaitRegistryAdmission(t, database, process)
 	want := keywordFillDeferredLine.with("search_text_versions_rows", "none", "search_text_versions_fill_rows", "unknown",
 		"search_text_versions_fill_rows_error", "ERROR: canceling statement due to statement timeout (SQLSTATE "+pgerrcode.QueryCanceled+")")
+	process.awaitLinesQueuedSoFar(t)
 	if lines := process.linesMatching(keywordFillDeferredLine); len(lines) != 1 || !want.holds(lines[0]) {
 		t.Fatalf("the process logged the deferral %d times; want once, as %s, in:\n%s", len(lines), want, process.Output.String())
 	}

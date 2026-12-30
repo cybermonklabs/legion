@@ -8,9 +8,10 @@ Without that, the test can pass although the line is on its way.
 It does one of these:
 
 - It calls `awaitLinesQueuedSoFar` (`log_catch_up_test.go`), which makes the process log a line of the test's own and waits for that line.
-  The queue keeps its order, so each line that the process logged before it is then in the test's output.
+  The queue keeps its order, so each line that it took before that one is then in the test's output.
+  A full queue drops a line, and the server counts it in `envoy_dispatch_diagnostic_lines_total` with the outcome `dropped`.
   The process must be ready and have the `api` role, since it logs the line for a `POST /api/csp-reports`.
-  Access lines go through a queue of their own, so this proves nothing about them.
+  Access lines, the event log and the GitHub rate reading do not go through this queue, so this proves nothing about them.
 
 - It waits for a line that the same process logs after the one in question.
 
