@@ -133,26 +133,26 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if readmission == nil {
 		return nil
 	}
-	if issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return fmt.Errorf("readmission no longer holds for root %s: %w", c.Issue, supervise.ErrLaunchWaits)
 	}
-	root, err := w.dispatch.IssueRow(ctx, c.Issue)
+	root, err := w.taskIssues.client.WorkflowSnapshot(ctx, c.Issue)
 	if dispatch.Missing(err) {
 		return fmt.Errorf("readmission no longer holds for root %s: Dispatch has no such issue: %w", c.Issue, supervise.ErrLaunchWaits)
 	}
 	if err != nil {
 		return fmt.Errorf("confirm the open Legion root %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 	}
-	if root.Key != c.Issue || root.Project != w.dispatchProject || root.Parent != nil || root.LastSeq < readmission.Seq ||
-		!root.HandedOver || (root.Status != "todo" && root.Status != "in_progress") {
+	if root.Issue != c.Issue || root.Project != w.dispatchProject || root.Parent != nil || root.Revision < readmission.Seq ||
+		!root.Open || !root.Labeled || (root.Status != "todo" && root.Status != "in_progress") {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
-	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq)
+	superseded, err := intake.TaskRootStartSupersededBy(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.Revision)
 	if err != nil {
 		return fmt.Errorf("read root %s after readmission %d: %w: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits, err)
 	}
-	if superseded {
-		return fmt.Errorf("readmission was superseded for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
+	if superseded != "" {
+		return fmt.Errorf("%s displaced the readmission of root %s at revision %d: %w", superseded, c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	return nil
 }

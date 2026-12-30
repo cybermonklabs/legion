@@ -274,6 +274,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch's typed answer alone decides whether a native issue takes a slot.
   Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
 
+- A root of its own tree stays one when a person links it under another issue: the link alone binds it to nothing, and only a parent task that Dispatch serves makes it wait as a child.
+  So its architect starts after a readmission whatever parent link the root has, and an edit of that link after the `todo` takes nothing back.
+  The architect waits while Dispatch's log holds a stop, a close, a label change or another actor's status change after that `todo`, also one the daemon has not taken yet; a person's later `todo` frees it.
+  The link itself makes the daemon tell the root and the architect of the new parent's live tree once that the root stays its own tree.
+  It leaves the parent that the root's record holds until the next status event, because the daemon looks for a close or a stop it has not seen only while that record holds no parent (`TaskRootNeedsHistory` in `internal/record/record.go`).
+
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
   The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox, except where Dispatch answers that it has no such issue (`permanentRefusal` in `internal/daemon/outbox.go`).

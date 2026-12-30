@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A root that a person linked under another issue starts its architect again after a verified close or a stop, once a person sets it to `todo`. Before, the start waited without an end.
+  A link that a person sets or removes after that `todo` no longer holds the start back.
+  When a person links a running root under an issue whose tree is live, the root and the architect of that tree are told once that the root stays its own tree. Before, nobody was told.
+  The start waits for a stop that Dispatch holds and the daemon has not taken yet, and the refusal names that stop.
+time: 2026-12-30T15:05:00Z
+custom:
+  Issue: INFRA-8526

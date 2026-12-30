@@ -61,23 +61,26 @@ func TestFirstRootStartKeepsOnlyTheCurrentReadmission(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		changes    []string
-		superseded bool
+		superseded string
 	}{
 		{name: "title and the daemon's own promotion", changes: []string{
 			`"actor":{"kind":"user","id":"editor"},"payload":{"changed":["title"]}`,
 			`"actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":{"status":"in_progress","changed":["status"]}`,
 		}},
 		{name: "reparented and detached before start", changes: []string{
+			`"payload":{"status":"todo","changed":["parent"],"parent":"ACME-2"}`,
 			`"payload":{"status":"todo","changed":["parent"],"parent":null}`,
-			`"payload":{"status":"todo","changed":["parent"],"parent":null}`,
-		}, superseded: true},
+		}},
+		{name: "parked by the edit that reparents it", changes: []string{
+			`"payload":{"status":"backlog","changed":["parent","status"],"parent":"ACME-2"}`,
+		}, superseded: "the change of parent and status at revision 19"},
 		{name: "different actor changes status", changes: []string{
 			`"actor":{"kind":"user","id":"editor"},"payload":{"status":"in_progress","changed":["status"]}`,
-		}, superseded: true},
+		}, superseded: "the change of status at revision 19"},
 		{name: "label removed and re-added", changes: []string{
 			`"payload":{"changed":["labels"],"legion_label_change":"removed"}`,
 			`"payload":{"changed":["labels"],"legion_label_change":"added"}`,
-		}, superseded: true},
+		}, superseded: "the change of labels at revision 20"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			read := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
@@ -93,9 +96,9 @@ func TestFirstRootStartKeepsOnlyTheCurrentReadmission(t *testing.T) {
 				}
 				return page, nil
 			}
-			got, err := TaskRootStartSuperseded(t.Context(), read, issue, 18, 18+int64(len(tc.changes)))
+			got, err := TaskRootStartSupersededBy(t.Context(), read, issue, 18, 18+int64(len(tc.changes)))
 			if err != nil || got != tc.superseded {
-				t.Fatalf("first root start authority was superseded=%t, %v; want %t", got, err, tc.superseded)
+				t.Fatalf("first root start authority was superseded by %q, %v; want %q", got, err, tc.superseded)
 			}
 		})
 	}
