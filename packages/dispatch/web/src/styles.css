@@ -409,13 +409,7 @@ html[data-issue-page-drawn] {
   }
 
   [data-ask-card-head]
-    :is(
-      [data-ask-more],
-      [data-card-pin],
-      [data-inbox-snooze],
-      [data-inbox-snooze-held],
-      [data-inbox-unsnooze]
-    ) {
+    :is([data-ask-more], [data-card-pin], [data-inbox-snooze], [data-inbox-unsnooze]) {
     min-width: 44px;
 
     @variant ask-tight {
