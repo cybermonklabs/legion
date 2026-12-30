@@ -139,9 +139,9 @@ Three things follow for a test that shares something with others:
 
 - `TestMain` and each `init` run for each test.
 - What processes share below `TMPDIR` under `go test`, such as a lock, a gate or a cache, they don't share here.
-- Tests that call `t.Parallel` run beside each other in processes of their own, up to `-parallel` of them, which is `GOMAXPROCS` if you don't give it.
-  Within each process the limit of the testing package counts for its subtests alone.
-  `go test` counts all of them together.
+- Tests that call `t.Parallel` run beside each other in processes of their own, as many as `go test` would run: `-parallel` of them, which is `GOMAXPROCS` if you don't give it, or the number that the package's `TestMain` sets.
+  The first process of the package says that number, and the plug-in starts no second one beside it before.
+  Within each process the number counts for its subtests alone, so more subtests can run at once than under `go test`, which counts all tests and subtests of the package together.
 
 
 ## Where the plug-in puts its files

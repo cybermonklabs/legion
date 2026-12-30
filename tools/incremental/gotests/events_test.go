@@ -28,7 +28,7 @@ func TestTheOutputOfATestIsAsGoTestPrintsIt(t *testing.T) {
 		t.Fatalf("this Go marks no errors, or escapes nothing: %q", marked)
 	}
 	var said strings.Builder
-	tests := read(strings.NewReader(marked), &said)
+	tests := read(strings.NewReader(marked), &said, func() {})
 	took := regexp.MustCompile(`\([0-9.]+s\)`)
 	// With marks the testing package also names the test again after its end.
 	again := regexp.MustCompile(`(?m)^=== (NAME|CONT) .*\n`)

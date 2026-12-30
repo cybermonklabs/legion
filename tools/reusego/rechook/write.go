@@ -2,6 +2,7 @@ package rechook
 
 import (
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,10 +14,14 @@ import (
 
 var started atomic.Bool
 
+// whole says that this process was given LEGION_RECORD_WHOLE.
+var whole bool
+
 // A process given LEGION_RECORD_WHOLE writes what no test holds from its start on, and not only from
 // its first test on. So the file of a process that begins no test shows what that process ran.
 func init() {
-	started.Store(os.Getenv("LEGION_RECORD_WHOLE") != "")
+	whole = os.Getenv("LEGION_RECORD_WHOLE") != ""
+	started.Store(whole)
 }
 
 var raw = struct {
@@ -72,10 +77,38 @@ type testLine struct {
 	Seen    []Seen   `json:"seen,omitempty"`
 }
 
+type limitLine struct {
+	Kind     string `json:"kind"`
+	Parallel int    `json:"parallel"`
+}
+
 type unattributedLine struct {
 	Kind string `json:"kind"`
 	IDs  string `json:"ids"`
 	Seen []Seen `json:"seen,omitempty"`
+}
+
+var limited sync.Once
+
+// writeLimit writes how many tests that call t.Parallel run beside each other here. The testing package takes that number as it
+// starts the tests, so a TestMain has set it before the first test begins, and nothing that a test sets changes it.
+func writeLimit() {
+	given := flag.Lookup("test.parallel")
+	if !whole || given == nil {
+		return
+	}
+	n, err := strconv.Atoi(given.Value.String())
+	if err != nil {
+		return
+	}
+	raw.mu.Lock()
+	defer raw.mu.Unlock()
+	if raw.stopped {
+		return
+	}
+	if err := write(limitLine{Kind: "limit", Parallel: n}); err != nil {
+		stop(err)
+	}
 }
 
 func register(p *Pkg) {
