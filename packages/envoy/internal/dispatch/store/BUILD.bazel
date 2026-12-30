@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # keep
 
 # gazelle:build_tags testhooks
 
@@ -81,7 +82,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + _READS_REST_ON + _TABLE_CLASSES + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -323,3 +324,6 @@ exports_files(
     ["testdata/dropped_schema.sql"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
+
+# keep
+request_role_tests()
