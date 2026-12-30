@@ -87,7 +87,7 @@ internal/dispatch/delivery.applyWindowSourceTx
 internal/dispatch/delivery.fanOutBatch
 internal/dispatch/delivery.recordDeployedEvent
 internal/dispatch/delivery.recordWindowObservation
-internal/dispatch/delivery.upsertPullRequestHead
+internal/dispatch/delivery.writePullRequestHead
 internal/dispatch/delivery.writeRepositoryBranch
 internal/dispatch/delivery.writeWindowFacts
 internal/dispatch/docs.(*DecisionStep).catchUpAsk
