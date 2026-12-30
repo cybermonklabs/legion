@@ -1366,6 +1366,7 @@ go_test(
         "version_delta_test.go",
     ],
     data = glob([
+        "testdata/issue-tables/*",
         "testdata/newer-schema/*",
         "testdata/person-answers/*",
         "testdata/step-order/*",
