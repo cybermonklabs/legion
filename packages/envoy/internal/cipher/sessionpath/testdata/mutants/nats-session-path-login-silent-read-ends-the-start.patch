@@ -1,0 +1,14 @@
+# nats-session-path-login-silent-read-ends-the-start: a read of the login's tables in the auth service's own database that gets no answer ends the start.
+# package: ./cmd/cipherd/
+# must fail: TestAStartWhoseReadOfItsOwnDatabaseGoesSilentGoesOn
+--- a/packages/envoy/cmd/cipherd/login_database.go
++++ b/packages/envoy/cmd/cipherd/login_database.go
+@@ -80,7 +80,7 @@
+ 
+ func (l *loginDatabase) start(ctx context.Context) error {
+ 	if !l.own {
+-		return l.prepareOverSilence(ctx)
++		return l.prepare(ctx)
+ 	}
+ 	refused := make(chan error, 1)
+ 	go l.keepPreparing(ctx, refused)

@@ -1,0 +1,14 @@
+# nats-session-path-login-held-back-where-nobody-serves: a copy that waits for its tables stays out of the hub's queue also where no other copy serves, so the operator gets in nowhere.
+# package: ./cmd/cipherd/
+# must fail: TestAChangeOfTheTablesKeepsNoSessionOut/6-nobody-else-serves-and-the-table-is-held
+--- a/packages/envoy/cmd/cipherd/login_database.go
++++ b/packages/envoy/cmd/cipherd/login_database.go
+@@ -201,7 +201,7 @@
+ 		asking, cancel := context.WithTimeout(ctx, loginDatabaseRead)
+ 		serves, err := l.AnotherServes(asking, l.process)
+ 		cancel()
+-		if err == nil && !serves {
++		if err == nil && !serves && !l.own {
+ 			l.join()
+ 			return
+ 		}
