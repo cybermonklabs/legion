@@ -1,14 +1,15 @@
 # Send an ask
 
+Keep the parsed question and option labels and descriptions within 32,000 UTF-16 code units combined.
+
 ## Spec ask block
 
-Insert the block at the decision it concerns in a document that records it.
+Insert the block at the decision it concerns in the document that records it. If no document records the decision, use the issue's spec.
 Dispatch shows the block when the person selects the ask in their Inbox.
 Put the facts and item descriptions before the question, all in paragraphs inside the block.
 Use the final bullet list only for selectable options.
 Write each option as `- Label: consequence`.
 Omit that list when there are no options.
-Keep the parsed question and option labels and descriptions within 32,000 UTF-16 code units combined.
 
 ```md
 :::ask{urgency="med"}
@@ -21,7 +22,7 @@ The facts the decision rests on, then the question, in one or more paragraphs.
 Write one question.
 Use at most three short sentences of context when they can hold all the facts the person needs.
 Keep the context and question together at or below 1,000 UTF-16 code units, counting their raw Markdown and line breaks.
-If the context and question exceed that limit, use a [spec ask block](#spec-ask-block).
+If the question with its context exceeds that limit or Dispatch refuses it as too long, put a [spec ask block](#spec-ask-block) in the document. Keep the facts the person needs to decide inside the block.
 
 Use `dispatch ask` and repeat `--option 'Label: consequence'` for each real choice.
 For example, use `--option 'Keep: no downtime' --option 'Replace: one restart'`.

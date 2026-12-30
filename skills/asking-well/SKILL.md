@@ -29,12 +29,11 @@ Do not ask a person to approve a secrets-broker request, renew a broker grant or
 
 ## 2. Draft an answerable question
 
-Apply `skill://plain-words` to the question, facts and choices.
-Replace terms the person may not know with plain words or define them in plain words on first use.
-Spell out what a referenced requirement calls for and what each unfamiliar part of the system does.
+Apply `skill://plain-words` to the question, facts and choices, including its terminology check on first use.
+When you cite a requirement, say what it requires the person or system to do.
 
 - **Decision.** Ask for one decision or act.
-  Before asking how to keep, route or repair an item, check whether an approved decision requires keeping it.
+  Before asking how to keep, route or repair items, check which items a person-approved requirement says must stay.
   First state the outcome, cost or risk the person controls. Give the facts they need before asking the question.
   For a standalone ask, read the text limits in `skill://asking-well/references/sending.md#standalone-ask` before drafting.
 
@@ -45,14 +44,13 @@ Spell out what a referenced requirement calls for and what each unfamiliar part 
   Link each record you name with words that describe it.
 
 - **Choices.** Give each real choice its own option, with its consequence and cost there rather than in the question.
-  If the person decides whether an item stays, offer deletion. Say what stops and let them name the items to delete.
-  For alert routing, offer `Delete selected policies` unless a requirement says they must all stay.
+  Offer deletion of the items themselves when the person can choose it. Say what stops and ask the person to name the items to delete in their answer.
   In an ask for authority, offer the stock tool or no new write as an option wherever it is a real choice, even when a design that agents approved excludes it.
   In each option, say which person-approved requirement it leaves unmet, and mark each guarantee, kept or dropped, that only an agent proposed.
   Offering an option changes no requirement and permits no act.
   Approval of a design does not replace the person's approval of the exact public write.
   Use no fixed count unless your role prompt requires one.
-  Leave options empty for other open-ended questions.
+  Leave options empty for any other open-ended question.
 
 - **Requested act.** Say what only the person can do, its effect and how to do it.
   Leave the options empty or offer `Done` and `Can't` as completion responses, not alternative decisions.
@@ -72,8 +70,8 @@ Spell out what a referenced requirement calls for and what each unfamiliar part 
    Continue other work and read the decision with `agent-secrets status <request_id>`.
 
 4. **Check what the person can answer.** Ask the reader to name the decision or act, check the draft against step 2 and cut what the reader does not need.
-   Have the reader reject the draft if its Inbox text uses a count or category in place of identifying each item.
-   Have them also reject it if a term the person may not know lacks a plain definition on first use.
+   Have the reader reject the draft if the text the person sees when they open the ask from their Inbox uses a count or category in place of identifying each item.
+   Have the reader apply the `skill://plain-words` terminology check across the draft and return it if a term fails that check on first use.
    Omit any introduction of yourself.
 
 5. **Check the sources.** Ask the reader to check claims against the cited sources and confirm that each named record has a working link.
@@ -87,7 +85,7 @@ Spell out what a referenced requirement calls for and what each unfamiliar part 
 
 - **Decision in a document.** Read `skill://asking-well/references/sending.md#spec-ask-block` for where to put the block and how to lay out facts and options.
 
-- **No relevant document.** Read `skill://asking-well/references/sending.md#standalone-ask` to choose between `dispatch ask` and a document ask block.
+- **No relevant document.** Read `skill://asking-well/references/sending.md#standalone-ask` to choose between `dispatch ask` and a spec ask block.
 
 - **Ask operations.** Read `dispatch ask --help` for editing, approval and reply operations on an ask.
 
