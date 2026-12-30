@@ -1,4 +1,3 @@
-import { expect } from "bun:test";
 import {
   type CanonicalScope,
   decodeHeartbeatAnswer,
@@ -29,52 +28,18 @@ import { envelopeText } from "../envelope-text";
 import { Timeline } from "../role-mail-runs/timeline";
 import { SessionService } from "./service";
 import type { Delivery, Frame, Verb } from "./types";
+import { HOUR, SESSION, START } from "./words";
 
-export {
-  A,
-  at,
-  B,
-  bench,
-  C,
-  digest,
-  HOUR,
-  lost,
-  numbers,
-  openLost,
-  Program,
-  rightsTo,
-  SESSION,
-  START,
-  TRY_AGAIN,
-};
+export { at, lost, noList, openLost } from "./words";
 
-const SESSION = "01a2a80a-e8ad-7241-9081-1218b905fe00";
-const START = 1_800_000_000_000;
-const HOUR = 3_600_000;
+export { A, B, bench, C, digest, HOUR, numbers, Program, rightsTo, SESSION, START, TRY_AGAIN };
+
 const A = "notifications.dispatch.ACME-1.>";
 const B = "notifications.dispatch.ACME-2.>";
 const C = "notifications.dispatch.ACME-3.>";
 const TRY_AGAIN = { code: "unavailable", retry_after_ms: 1_000 };
 
 const digest = (n: number) => n.toString(16).padStart(64, "0");
-const at = (seq: number, log_seq: number, log_id = "log-1"): SessionPlace => ({
-  seq: BigInt(seq),
-  log_id,
-  log_seq: BigInt(log_seq),
-});
-const lost = (since: number, last?: number, mailbox_id = "mailbox-1") => ({
-  gap_id: expect.stringMatching(/^[0-9a-f]{32}$/),
-  kind: "lost",
-  session: SESSION,
-  mailbox_id,
-  since: START + since,
-  ...(last === undefined ? {} : { last_lost: BigInt(last) }),
-});
-const openLost = (atMs: number, last?: number, mailbox_id = "mailbox-1"): SessionMailPageGap => ({
-  ...lost(atMs - 72 * HOUR, last, mailbox_id),
-  open_start: true,
-});
-
 function rightsTo(...projects: readonly string[]): CanonicalScope {
   return {
     scope: "named",
@@ -92,6 +57,8 @@ class Program {
   readonly context: string;
   readonly connection: string;
   readonly presence: EnvoyPresence;
+  /** @internal What this program's last `no_list` named. A whole list gives it back. */
+  lastNone: Pick<SessionListChange, "last_write" | "came_by"> = { last_write: null, came_by: null };
 
   constructor(
     readonly service: SessionService,
@@ -153,7 +120,7 @@ class Program {
   }
 
   listBody(change: Partial<SessionListChange> = {}): string {
-    const { start = true } = change;
+    const { start = true, whole = false } = change;
     return encodeSessionListRequest({
       request_id: this.id(),
       start,
@@ -164,13 +131,18 @@ class Program {
       saved: [],
       new_session: false,
       ...(start ? { presence: this.presence } : {}),
+      ...(whole ? this.lastNone : {}),
       ...change,
     });
   }
 
   async list(change: Partial<SessionListChange> = {}) {
     const answer = decodeSessionListAnswer(await this.ask("list", this.listBody(change)));
-    return "result" in answer ? answer.result : answer.refusal;
+    if (!("result" in answer)) return answer.refusal;
+    const { result } = answer;
+    if (result.status === "no_list")
+      this.lastNone = { last_write: result.last_write, came_by: result.came_by ?? null };
+    return result;
   }
 
   async stored(change: Partial<SessionListChange> = {}) {

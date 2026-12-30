@@ -7,7 +7,6 @@ import {
   inForce,
   isBaseMissing,
   listsIn,
-  lostNumber,
   RETAIN_MS,
   type Reader,
   recordOf,
@@ -56,7 +55,7 @@ function lostLists({ before, after, reader, now }: GapLook): Cause[] {
   const look = inForce(before, reader, now);
   const { logged, copy, current, row, isHere, stands } = look;
   const named =
-    look.isAbove && row !== undefined && row.log_seq > (lostNumber(before, now)?.above ?? 0n)
+    look.isAbove && !look.isNoted && row !== undefined
       ? causes(current === undefined ? "ended" : "number", nameOf(row))
       : [];
   if (current === undefined) return named;
@@ -82,15 +81,34 @@ function lostLists({ before, after, reader, now }: GapLook): Cause[] {
   ];
 }
 
-/** @internal At the 33rd gap the two newest ones of a mailbox become one, which tells no loss of its own. */
+/** @internal Of two `lost` gaps of one session and one mailbox the pair whose later one was noted last, with the newest one before it. */
+function newestPair(gaps: readonly SessionMailPageGap[]): readonly SessionMailPageGap[] {
+  const pairs = gaps.map((later, index) => {
+    const isLike = ({ kind, session, mailbox_id }: SessionMailPageGap) =>
+      kind === "lost" && session === later.session && mailbox_id === later.mailbox_id;
+    return [...gaps.slice(0, index).filter(isLike).slice(-1), ...[later].filter(isLike)];
+  });
+  return pairs.filter(({ length }) => length === 2).at(-1) ?? [];
+}
+
+/** @internal At the 33rd gap two older ones become one in the place of the later one, which tells no loss of its own. */
 function isJoined(
   gap: SessionMailPageGap,
   old: ReadonlyMap<string, SessionMailPageGap>,
   now: ReadonlyMap<string, SessionMailPageGap>
 ) {
-  const parts = [...old].filter(([name]) => !now.has(name));
+  const others = [...now.values()].filter((other) => other !== gap && !old.has(other.gap_id));
+  const all = [...old.values(), ...others];
+  const pair = newestPair(all);
+  const [older, later] = pair;
+  const names = all
+    .filter((other) => other !== older)
+    .map((other) => (other === later ? gap : other).gap_id);
   return (
-    old.size === MOST_GAPS && parts.length === 2 && parts.every(([, part]) => coversGap(gap, part))
+    old.size === MOST_GAPS &&
+    pair.length === 2 &&
+    pair.every((part) => coversGap(gap, part)) &&
+    names.join() === [...now.keys()].join()
   );
 }
 
@@ -157,7 +175,7 @@ export class GapCauses {
     const { before, after, now } = look;
     if (before.records.sessions.has(SESSION) && recordOf(before, now) === undefined)
       this.#used.clear();
-    const [old, gaps] = [gapsIn(before), gapsIn(after)];
+    const [old, gaps] = [gapsIn(before, now), gapsIn(after, now)];
     const [fresh, second] = [...gaps]
       .filter(([name, gap]) => !old.has(name) && !isJoined(gap, old, gaps))
       .map(([name]) => name);

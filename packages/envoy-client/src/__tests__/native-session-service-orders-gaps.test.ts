@@ -10,7 +10,7 @@ const ORDERS = [
     events:
       "Restore the empty mailbox as mailbox-2; read and confirm its unnumbered gap. At the same time store message 1 at mailbox sequence 1/log-1 sequence 2, lose its live copy, then lose the stored copy and read again.",
     wants:
-      "The mailbox restore gap has since 72 hours before the restore without open_start; after confirming it, the lost copy has a separate gap naming mailbox-2 sequence 1 with since 72 hours before the gap and open_start true, no copies, and through sequence 1/log-1 sequence 2.",
+      "The mailbox restore gap has since 144 hours before the restore without open_start, since fan-out had never named a message; after confirming it, the lost copy has a separate gap naming mailbox-2 sequence 1 with since 72 hours before the gap and open_start true, no copies, and through sequence 1/log-1 sequence 2.",
     calls:
       "Part 3, gaps: Each loss is a gap of its own, also where an older one of the same mailbox is still open: a receipt ends the one that it names, and none is shown twice.",
     play: async () => {
@@ -18,7 +18,7 @@ const ORDERS = [
       await program.signIn();
       service.restore({ mailboxes: service.moment().mailboxes }, { mailboxes: "mailbox-2" });
       const { gaps } = await program.page();
-      expect(gaps).toEqual([lost(-72 * HOUR, undefined, "mailbox-2")]);
+      expect(gaps).toEqual([lost(-144 * HOUR, undefined, "mailbox-2")]);
       await program.receipt({ mailbox_id: "mailbox-2", gaps });
       service.planLive(program.connection, "lost");
       store(1);

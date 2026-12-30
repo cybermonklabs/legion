@@ -7,7 +7,7 @@ import {
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
 import { contentOf, wireOf } from "./copies";
-import { hadRow, listsWithoutRow, nextRow, readThrough } from "./fanout-log";
+import { hadRow, isRowLost, listsWithoutRow, nextRow, readThrough, taken } from "./fanout-log";
 import type { Ledger } from "./ledger";
 import { growLog } from "./log";
 import type { StoredMessage } from "./mailbox";
@@ -63,8 +63,9 @@ export class Fanout {
    * takes time from the list that the row names: an entry of the same write can only raise it. How late it reads changes nothing:
    * what held when a message was stored decides on it. */
   read(): void {
-    const { log, fanout, settings } = this.ledger.state;
+    const { log, records, fanout, settings } = this.ledger.state;
     if (settings.isFanoutHeld) return;
+    const now = this.ledger.clock.now();
     const isNew = fanout.place.log_id !== log.id;
     const from = readThrough(fanout, log);
     const before = new Map(fanout.rows);
@@ -82,23 +83,34 @@ export class Fanout {
       } else if (isNew || read.entry.log_seq > from) {
         const own = before.get(read.session);
         const next = isNew
-          ? { ...structuredClone(read.entry), isGapDue: row?.isGapDue === true }
-          : nextRow(row, read.entry, read.storedAt);
+          ? taken(read.entry, records, row?.isGapDue)
+          : nextRow(row, read, { log, records }, now);
         if (own?.write_id === next.write_id) next.writtenAt = own.writtenAt;
+        const hasMail = this.ledger
+          .entries(read.session)
+          .some((entry) => !this.ledger.expired(entry));
+        const isLost = row === undefined && isRowLost(fanout, log, read.entry, hasMail);
         fanout.rows.set(read.session, next);
+        if (isLost) this.gap(read.session, { reason: "row_lost", since: now - RETAIN_MS });
       }
     }
-    if (isNew || log.last > from) fanout.place = { log_id: log.id, log_seq: log.last };
+    if (isNew || log.last > from)
+      fanout.place = {
+        ...fanout.place,
+        log_id: log.id,
+        log_seq: log.last,
+        log_at: log.lastAt ?? fanout.place.log_at,
+      };
   }
 
   /** @internal A store that came back needs rows for the lists already passed before its place is used. A row that this bucket had
    * is lost; a row below the bucket's first place was never written there. */
   restored(): void {
     const from = readThrough(this.ledger.state.fanout, this.ledger.state.log);
-    const { log, fanout } = this.ledger.state;
+    const { log, records, fanout } = this.ledger.state;
     const now = this.ledger.clock.now();
     for (const [session, entry] of listsWithoutRow(fanout, log, from, now)) {
-      fanout.rows.set(session, { ...structuredClone(entry), isGapDue: false });
+      fanout.rows.set(session, taken(entry, records));
       if (hadRow(fanout, log, entry.log_seq))
         this.gap(session, { reason: "row_lost", since: now - RETAIN_MS });
     }
@@ -143,6 +155,9 @@ export class Fanout {
       list_seq: row.list.list_seq,
       message_id: message.id,
     };
+    const { fanout } = this.ledger.state;
+    const named_at = Math.max(fanout.place.named_at ?? 0, message.first_at);
+    fanout.place = { ...fanout.place, named_at };
     let copy: SessionMailCopy;
     if (message.isDamaged)
       copy = {

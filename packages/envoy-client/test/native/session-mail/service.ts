@@ -69,6 +69,7 @@ export class SessionService {
             notices: [],
             topicRules: new Map(),
             cameBy: new Map(),
+            emptyLooks: new Map(),
             holds: {},
             serial: 0,
             connectionSerial: 0,

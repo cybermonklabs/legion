@@ -64,7 +64,10 @@ export interface Settings {
   isFanoutHeld: boolean;
   pageSize: number;
   seesUpTo?: bigint;
+  /** @internal Numbers at which the log gives no answer. */
   unreadableLog?: readonly bigint[];
+  /** @internal Numbers at which the log says that it has nothing, though it has lower and higher ones. */
+  holesInLog?: readonly bigint[];
 }
 export type TopicRule =
   | { readonly refused: string; readonly instead?: string }
@@ -81,6 +84,8 @@ export interface StoredList {
   readonly since: number;
   /** @internal The write id of the entry on which this one was written, absent if there was none. */
   readonly write_before?: string;
+  /** @internal The write id of its first writing, only in a list that the service has written again. */
+  readonly first_write?: string;
   readonly writtenLog: string;
   /** @internal The records whose copy this is. Under another identity the same running number can be another list. */
   readonly writtenRecords: string;
@@ -189,12 +194,22 @@ export interface MailboxStore {
 export interface FanoutRow extends StoredList {
   /** @internal The log had lost the list on which this one was written. The gap goes in before the first copy. */
   isGapDue: boolean;
+  /** @internal The identity that the records had when fan-out took this entry. */
+  readonly takenUnder: string;
+}
+
+/** @internal How far fan-out has read, when the log stored that entry, and when it stored the newest message that has a copy. */
+export interface FanoutPlace {
+  readonly log_id: string;
+  readonly log_seq: bigint;
+  readonly log_at?: number;
+  readonly named_at?: number;
 }
 
 /** @internal What fan-out has read of the log: how far, and for each session the list by which it copies. */
 export interface FanoutStore {
   id: string;
-  place: { readonly log_id: string; readonly log_seq: bigint };
+  place: FanoutPlace;
   /** @internal The first place that was written under this bucket's identity. */
   readonly began?: { readonly log_id: string; readonly log_seq: bigint };
   rows: Map<string, FanoutRow>;
@@ -256,6 +271,8 @@ export interface ServiceState extends Moment {
   }[];
   topicRules: Map<string, TopicRule>;
   cameBy: Map<string, bigint>;
+  /** @internal For a number in the log, when a look for a `base` first found nothing there. */
+  emptyLooks: Map<string, number>;
   holds: Record<string, number>;
   serial: number;
   connectionSerial: number;
