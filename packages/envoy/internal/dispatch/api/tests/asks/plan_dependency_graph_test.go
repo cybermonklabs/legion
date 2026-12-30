@@ -79,19 +79,19 @@ func TestDirectPlanSelectionFollowsTheQualifiedNeedWriterSchema(t *testing.T) {
 		t.Cleanup(restore)
 	}
 
-	t.Run("staged need at version 25", func(t *testing.T) {
-		withWriter(t, 25)
+	t.Run("staged need at version 26", func(t *testing.T) {
+		withWriter(t, 26)
 		got := tour.Serve(consumer.Selection(t, candidate, 2, task))
 		apitest.AssertPlanDependencyRefusal(t, got, "cannot introduce needs into other issues")
 		consumer.AssertSelected(t, consumer.Plan)
 	})
-	t.Run("enabled need at version 26", func(t *testing.T) {
-		withWriter(t, 26)
+	t.Run("enabled need at version 27", func(t *testing.T) {
+		withWriter(t, 27)
 		apitest.WantStatus(t, "select the same qualified need", tour.Serve(consumer.Selection(t, candidate, 2, task)), http.StatusOK)
 		consumer.AssertSelected(t, candidate)
 	})
-	t.Run("retained need at version 25", func(t *testing.T) {
-		withWriter(t, 25)
+	t.Run("retained need at version 26", func(t *testing.T) {
+		withWriter(t, 26)
 		consumer.Plan = candidate
 		apitest.EditToVersion(t, tour.Handler, consumer.Issue.Document, 2, map[string]any{
 			"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
