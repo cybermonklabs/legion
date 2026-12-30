@@ -214,7 +214,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 					built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
 					built.target.session = session
-					if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+					if _, err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson, access.ProofHeld); err != nil {
 						t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
 					}
 					return built
