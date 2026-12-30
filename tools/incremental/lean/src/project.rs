@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -342,6 +342,102 @@ pub fn text_of(import: &Import) -> String {
     format!("{}:{}", if flags.is_empty() { "-" } else { &flags }, import.module)
 }
 
+/// Lake joins the settings of a package (`buildDir`, `leanLibDir`, `irDir`) to its directory by their text, so a directory of
+/// outputs can have `..` in its path. Each such directory of the libraries, and each place, is given by its text without `..`
+/// where that leads to the same directory as the path itself. After a link it need not: the file system goes up from where the
+/// link leads, and Lake writes the files there and reads some of them by the text, so it fails itself. Such a directory, one
+/// outside the project, and one that goes through a link that leads nowhere are no places, and their library is not built here
+/// ([`Lib::unsupported`]). A checkout beside this one would write the same files outside it, as it does with Lake.
+fn settle(root: &Path, libs: &mut [Lib], places: &mut Vec<(String, String)>) {
+    for lib in libs {
+        let mut why = None;
+        for dir in [&mut lib.lib_dir, &mut lib.ir_dir, &mut lib.stages, &mut lib.native.shared_file] {
+            match settled(root, dir) {
+                Ok(None) => {}
+                Ok(Some(at)) => {
+                    if below(root, &at).is_none() {
+                        why.get_or_insert_with(|| outside(&at));
+                    }
+                    *dir = at;
+                }
+                Err(nowhere) => {
+                    why.get_or_insert(nowhere);
+                }
+            }
+        }
+        if let Some(why) = why {
+            lib.unsupported.get_or_insert_with(|| why.clone());
+            lib.native.unsupported.get_or_insert(why);
+        }
+    }
+    // A place outside the project, or one that leads nowhere, names no directory of a library that is built here.
+    places.retain_mut(|(_, rel)| match settled(root, Path::new(rel)) {
+        Ok(None) => true,
+        Ok(Some(at)) => {
+            let Some(path) = below(root, &at) else { return false };
+            *rel = path;
+            true
+        }
+        Err(_) => false,
+    });
+}
+
+/// Why the files of a library are not made here, whose directory is outside the project.
+fn outside(at: &Path) -> String {
+    let why = "a checkout of it beside this one writes its files there too, and Lake overwrites them in turn";
+    let keeps = "the engine keeps only files below the project";
+    format!("the directory {} of its outputs is outside the project: {why}; {keeps}", at.display())
+}
+
+/// `path`, whole or from the root, by its text without `..`, or `None` where it has no `..`. An error where it goes through a
+/// link that leads nowhere, or where its text leads elsewhere than the path itself.
+fn settled(root: &Path, path: &Path) -> std::result::Result<Option<PathBuf>, String> {
+    if !path.components().any(|part| part == Component::ParentDir) {
+        return Ok(None);
+    }
+    let whole = root.join(path);
+    let nowhere = || format!("its directory {} goes through a link that leads nowhere", whole.display());
+    let (text, real) = (incremental::place::lexical(&whole), really(&whole).ok_or_else(nowhere)?);
+    if really(&text).as_ref() != Some(&real) {
+        let (at, by) = (real.display(), text.display());
+        return Err(format!(
+            "its directory {} has `..` after a link: Lake writes its files at {at}, and its importers read them at {by}",
+            whole.display()
+        ));
+    }
+    Ok(Some(text))
+}
+
+/// A path as the file system finds it, part by part: a link is followed, and `..` goes up from where the part before it really
+/// is. Parts that are not there yet go by their text, since nothing below them is there either. `None` where a link leads
+/// nowhere.
+fn really(path: &Path) -> Option<PathBuf> {
+    let mut at = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                at.pop();
+            }
+            part => {
+                at.push(part);
+                if at.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink()) {
+                    at = std::fs::canonicalize(&at).ok()?;
+                }
+            }
+        }
+    }
+    Some(at)
+}
+
+/// The path of `at` from the root, where it is below it.
+fn below(root: &Path, at: &Path) -> Option<String> {
+    let path = at.strip_prefix(root).ok()?;
+    let is_below =
+        path.components().next().is_some() && path.components().all(|part| matches!(part, Component::Normal(_)));
+    is_below.then(|| path.display().to_string())
+}
+
 /// Reads the list of the toolchain's modules.
 fn toolchain(file: &Path, sha: &str) -> Result<Vec<OfToolchain>> {
     let text = std::fs::read_to_string(file).on(file.display())?;
@@ -397,6 +493,7 @@ impl Project {
                 _ => return Err(Error::new(format!("lakeside gave a text that nobody knows: {name}"))),
             }
         }
+        settle(&of.root, &mut of.libs, &mut of.places);
         let names = of.modules.iter().enumerate().map(|(at, module)| (module.name.clone(), at)).collect();
         let toolchain_files = Files::find(&of.sysroot, of.toolchain_files.as_deref(), &cache)?;
         Ok(Self {
@@ -588,5 +685,52 @@ mod tests {
         }
         assert!(is_waited_for(), "lakeside ended, and nobody waited for it");
         project.wait_for_lakeside();
+    }
+
+    /// A directory of outputs with `..` is taken by its text where that leads to the same directory, also through a link. One
+    /// whose text leads elsewhere after a link, one outside the project, and one behind a link that leads nowhere are no places,
+    /// and their library is not built here.
+    #[test]
+    fn a_directory_with_dots_is_taken_by_its_text_where_that_leads_to_it() {
+        let top = std::env::temp_dir().join(format!("leanplug-dots-{}", std::process::id()));
+        let root = top.join("p");
+        ["p/side", "p/deep", "elsewhere"].iter().for_each(|dir| std::fs::create_dir_all(top.join(dir)).unwrap());
+        std::os::unix::fs::symlink("../deep", root.join("side/blink")).unwrap();
+        std::os::unix::fs::symlink("../nowhere", root.join("side/gone")).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", root.join(".lake")).unwrap();
+        let at = |path: &str| settled(&root, Path::new(path));
+        assert_eq!(at("side/../.lake/build/lib/lean"), Ok(Some(root.join(".lake/build/lib/lean"))));
+        assert_eq!(at(".lake/build/lib/../lib/lean"), Ok(Some(root.join(".lake/build/lib/lean"))));
+        assert_eq!(settled(&root, &root.join("side/../.lake/build")), Ok(Some(root.join(".lake/build"))));
+        assert!(
+            at("side/blink/../build").unwrap_err().contains("after a link"),
+            "the text says side/build, the path build"
+        );
+        assert_eq!(at("../build"), Ok(Some(top.join("build"))));
+        assert_eq!(at(".lake/build"), Ok(None));
+        assert!(at("side/gone/../build").unwrap_err().contains("leads nowhere"));
+        let lib = |dir: &str| Lib {
+            lib_dir: root.join(dir).join("lib/lean"),
+            ir_dir: root.join(dir).join("ir"),
+            ..Lib::default()
+        };
+        let mut libs = [lib("../build"), lib("side/../.lake/build"), lib("side/gone/../build")];
+        let place = |name: &str, rel: &str| (name.to_owned(), rel.to_owned());
+        let mut places = vec![
+            place("lib top", "../build/lib/lean"),
+            place("lib side", "side/../.lake/build/lib/lean"),
+            place("ir x", "ir"),
+        ];
+        settle(&root, &mut libs, &mut places);
+        assert!(
+            libs[0].unsupported.as_ref().is_some_and(|why| why.contains("is outside the project")),
+            "{:?}",
+            libs[0].unsupported
+        );
+        assert!(libs[0].native.unsupported.is_some());
+        assert_eq!((&libs[1].unsupported, &libs[1].lib_dir), (&None, &root.join(".lake/build/lib/lean")));
+        assert!(libs[2].unsupported.as_ref().is_some_and(|why| why.contains("leads nowhere")));
+        assert_eq!(places, [place("lib side", ".lake/build/lib/lean"), place("ir x", "ir")]);
+        std::fs::remove_dir_all(&top).unwrap();
     }
 }

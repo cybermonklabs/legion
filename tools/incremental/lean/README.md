@@ -50,6 +50,8 @@ A module fails, with the reason, in these cases:
 - Its library or package needs targets that are built first (`needs`, `extraDepTargets`). `needs` may name an `input_file` or an `input_dir` that is there.
 - Two libraries have the module and compile it in different ways.
 - Its package lies outside the project's directory.
+- A directory of its outputs lies outside the project's directory, as `buildDir = "../build"` puts it. Two checkouts beside each other then share it, and `lake build` in one replaces the other's `.olean` files.
+- A directory of its outputs has `..` after a link. Lake writes the files where the file system goes up from the link, and the importers read them where the text leads, so `lake build` fails there too.
 
 Modules that import each other stop the whole build.
 
