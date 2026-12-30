@@ -5,6 +5,8 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -26,6 +28,8 @@ type observation struct {
 	start, end int
 	terminal   string
 	ambiguous  bool
+	framePart  string
+	frameEnds  uint8
 }
 
 func (o *observation) problem() string {
@@ -38,8 +42,42 @@ func (o *observation) problem() string {
 		return "missing-terminal"
 	case o.terminal == "bench":
 		return "unsupported-terminal"
+	case o.frameEnds&frameKind(o.terminal) == 0:
+		return "missing-result-frame"
 	}
 	return ""
+}
+
+func frameKind(action string) uint8 {
+	switch action {
+	case "pass", "PASS":
+		return 1
+	case "fail", "FAIL":
+		return 2
+	case "skip", "SKIP":
+		return 4
+	}
+	return 0
+}
+
+// Match the same named end frame as Dispatch's Go test collector, including
+// the frames of subtests that the collector's top-level report leaves out.
+func (o *observation) recordFrame(name, output string) {
+	if o.framePart == "" {
+		output = strings.TrimLeft(output, " \t")
+	}
+	text, end := strings.CutSuffix(output, "\n")
+	limit := len("--- PASS: ") + len(name) + len(" (")
+	o.framePart = strings.Clone(o.framePart + text[:min(len(text), limit-len(o.framePart))])
+	if !end {
+		return
+	}
+	detail, framed := strings.CutPrefix(o.framePart, "--- ")
+	o.framePart = ""
+	kind, reported, _ := strings.Cut(detail, ": ")
+	if framed && reported == name+" (" {
+		o.frameEnds |= frameKind(kind)
+	}
 }
 
 type packageRun struct {
@@ -48,26 +86,19 @@ type packageRun struct {
 	startTime                time.Time
 	failedBuild, beforeStart bool
 	namedFailure             bool
-	terminal, summary        string
-	summaryPart, summaryTest string
-	summaryOpen              bool
+	terminal                 string
+	selected                 map[testID]bool
 	tests                    map[string]*observation
 }
 
 func (r *packageRun) complete() bool {
-	return !r.startTime.IsZero() && !r.beforeStart && !r.failedBuild && r.terminal != "" && r.terminal == r.summary
+	return !r.startTime.IsZero() && !r.beforeStart && !r.failedBuild && r.terminal != ""
 }
 
 func (r *packageRun) record(e testEvent, line int) {
 	r.beforeStart = r.beforeStart || !r.startTime.IsZero() && !e.at.IsZero() && e.at.Before(r.startTime)
-	switch {
-	case e.action == "output":
-		r.recordSummary(e)
-	case e.name == "" && terminal(e.action):
+	if e.name == "" && terminal(e.action) {
 		r.terminal, r.failedBuild = e.action, e.failedBuild
-		r.summaryPart = ""
-	default:
-		r.summary, r.summaryPart = "", ""
 	}
 	if e.name == "" {
 		return
@@ -81,75 +112,15 @@ func (r *packageRun) record(e testEvent, line int) {
 	case e.action == "run":
 		o.ambiguous = o.ambiguous || o.start != 0 || o.end != 0
 		o.start = line
+	case e.action == "output" && e.frame && o.start != 0 && o.end == 0:
+		o.recordFrame(e.name, e.output)
 	case terminal(e.action) || e.action == "bench":
-		r.namedFailure = r.namedFailure || e.action == "fail" && o.start != 0
+		r.namedFailure = r.namedFailure || e.action == "fail" && o.start != 0 && o.frameEnds&frameKind(e.action) != 0
 		o.ambiguous = o.ambiguous || o.end != 0
 		o.end, o.terminal = line, e.action
+	default:
+		o.framePart = ""
 	}
-}
-
-func (r *packageRun) recordSummary(e testEvent) {
-	r.summary = ""
-	if r.summaryOpen {
-		if r.summaryTest != e.name {
-			r.summaryPart = ""
-		}
-	} else {
-		kind, rest, ok := strings.Cut(e.output, "\t")
-		if !ok || !summaryKind(kind) {
-			return
-		}
-		pkg := e.pkg + "\t"
-		if !strings.HasPrefix(rest, pkg) && !strings.HasPrefix(pkg, rest) {
-			return
-		}
-		r.summaryTest = e.name
-	}
-	if !r.summaryOpen || r.summaryPart != "" {
-		// Keep the summary fields through the timing token. A coverage
-		// suffix can span arbitrarily many output events.
-		room := len(e.pkg) + 64 - len(r.summaryPart)
-		r.summaryPart = strings.Clone(r.summaryPart + e.output[:min(room, len(e.output))])
-	}
-	newline := strings.IndexByte(e.output, '\n')
-	r.summaryOpen = newline < 0
-	if !r.summaryOpen {
-		if newline == len(e.output)-1 {
-			r.summary = summaryResult(r.summaryPart, e.pkg)
-		}
-		r.summaryPart = ""
-	}
-}
-
-func summaryKind(kind string) bool {
-	return kind == "ok  " || kind == "ok" || kind == "FAIL" || kind == "?   "
-}
-
-func summaryResult(line, pkg string) string {
-	kind, rest, _ := strings.Cut(line, "\t")
-	name, result, found := strings.Cut(rest, "\t")
-	if !found || name != pkg {
-		return ""
-	}
-	if kind == "?   " && result == "[no test files]\n" {
-		return "skip"
-	}
-	end := strings.IndexAny(result, " \t\r\n")
-	if end < 0 {
-		return ""
-	}
-	timing := result[:end]
-	elapsed, err := time.ParseDuration(timing)
-	if err != nil || elapsed < 0 || !strings.HasSuffix(timing, "s") {
-		return ""
-	}
-	switch kind {
-	case "ok", "ok  ":
-		return "pass"
-	case "FAIL":
-		return "fail"
-	}
-	return ""
 }
 
 func terminal(action string) bool {
@@ -200,9 +171,9 @@ func validName(name string) bool {
 
 type testEvent struct {
 	testID
-	action, output string
-	at             time.Time
-	failedBuild    bool
+	action, output     string
+	at                 time.Time
+	failedBuild, frame bool
 }
 
 func readEvent(raw []byte) (testEvent, error) {
@@ -252,11 +223,14 @@ func readEvent(raw []byte) (testEvent, error) {
 		return testEvent{}, invalid
 	}
 	_, failedBuild := fields["FailedBuild"]
-	return testEvent{testID: testID{pkg, name}, action: action, at: at, output: output, failedBuild: failedBuild}, nil
+	outputType, _ := fields["OutputType"].(string)
+	return testEvent{testID: testID{pkg, name}, action: action, at: at, output: output, failedBuild: failedBuild, frame: outputType == "frame"}, nil
 }
 
 type log struct {
 	packages map[string][]*packageRun
+	digest   string
+	failed   bool
 }
 
 func readLog(path string) (log, error) {
@@ -265,7 +239,8 @@ func readLog(path string) (log, error) {
 		return log{}, err
 	}
 	defer f.Close()
-	r := bufio.NewReader(f)
+	digest := sha256.New()
+	r := bufio.NewReader(io.TeeReader(f, digest))
 	result := log{packages: make(map[string][]*packageRun)}
 	for line := 1; ; line++ {
 		raw, err := r.ReadBytes('\n')
@@ -285,6 +260,7 @@ func readLog(path string) (log, error) {
 		if e.action == "build-output" {
 			continue
 		}
+		result.failed = result.failed || e.name == "" && e.action == "fail"
 		runs := result.packages[e.pkg]
 		if e.action == "start" || len(runs) == 0 || runs[len(runs)-1].terminal != "" {
 			run := &packageRun{file: path, firstLine: line, tests: make(map[string]*observation)}
@@ -296,6 +272,7 @@ func readLog(path string) (log, error) {
 		}
 		runs[len(runs)-1].record(e, line)
 	}
+	result.digest = hex.EncodeToString(digest.Sum(nil))
 	return result, nil
 }
 
@@ -313,7 +290,7 @@ func baselineCases(historical log) ([]baselineCase, error) {
 	for pkg, runs := range historical.packages {
 		for _, r := range runs {
 			if !r.complete() {
-				return nil, fmt.Errorf("%s:%d: baseline package %s requires a start, a final uncached summary and a matching package terminal", r.file, r.firstLine, pkg)
+				return nil, fmt.Errorf("%s:%d: baseline package %s requires a start and a package terminal from a built test", r.file, r.firstLine, pkg)
 			}
 			for name, o := range r.tests {
 				id := testID{pkg, name}
@@ -531,7 +508,7 @@ func readReplacementEvidence(path, mapPath, baselineRevision, currentRevision st
 	return approved, nil
 }
 
-func currentLogs(paths []string, baseline log) (map[string][]*packageRun, []string, error) {
+func currentLogs(paths []string, baseline log, evidence map[string]recordedRun) (map[string][]*packageRun, []string, error) {
 	current := make(map[string][]*packageRun)
 	var empty []string
 	for _, path := range paths {
@@ -542,12 +519,16 @@ func currentLogs(paths []string, baseline log) (map[string][]*packageRun, []stri
 		if len(loaded.packages) == 0 {
 			empty = append(empty, path)
 		}
+		run := evidence[loaded.digest]
 		for pkg, runs := range loaded.packages {
 			for _, r := range runs {
 				for _, original := range baseline.packages[pkg] {
 					if !original.startTime.IsZero() && original.startTime.Equal(r.startTime) {
 						return nil, nil, fmt.Errorf("%s:%d: current log includes the baseline package receipt for %s", path, r.firstLine, pkg)
 					}
+				}
+				if len(runs) == 1 && loaded.failed == (run.exit == 1) {
+					r.selected = run.selected
 				}
 			}
 			current[pkg] = append(current[pkg], runs...)
@@ -599,12 +580,12 @@ func currentOutcome(packages map[string][]*packageRun, target testID, required [
 	if len(found) != 1 {
 		return "UNKNOWN", "ambiguous-observation", files, nil
 	}
-	verdict, status, missing = packageOutcome(found[0], target.name, incomplete, required)
+	verdict, status, missing = packageOutcome(found[0], target, incomplete, required)
 	return verdict, status, files, missing
 }
 
-func packageOutcome(r *packageRun, name string, incomplete bool, required []string) (verdict, status string, missing []string) {
-	exact := r.tests[name]
+func packageOutcome(r *packageRun, target testID, incomplete bool, required []string) (verdict, status string, missing []string) {
+	exact := r.tests[target.name]
 	if exact == nil {
 		return "UNKNOWN", "missing-start", nil
 	}
@@ -617,8 +598,17 @@ func packageOutcome(r *packageRun, name string, incomplete bool, required []stri
 	if r.terminal == "skip" {
 		return "UNKNOWN", "inconsistent-package", nil
 	}
+	if !r.selected[target] {
+		return "UNKNOWN", "unproven-current-run", nil
+	}
 	var failed, skipped bool
-	prefix := name + "/"
+	prefix := target.name + "/"
+	for _, historical := range required {
+		_, suffix, _ := strings.Cut(historical, "/")
+		if r.tests[prefix+suffix] == nil {
+			missing = append(missing, historical)
+		}
+	}
 	var descendants []string
 	for child := range r.tests {
 		if strings.HasPrefix(child, prefix) {
@@ -629,32 +619,26 @@ func packageOutcome(r *packageRun, name string, incomplete bool, required []stri
 	for _, child := range descendants {
 		o := r.tests[child]
 		if problem := o.problem(); problem != "" {
-			return "UNKNOWN", "descendant-" + problem, nil
+			return "UNKNOWN", "descendant-" + problem, missing
 		}
 		if o.start <= exact.start || o.end >= exact.end {
-			return "UNKNOWN", "descendant-outside-test", nil
+			return "UNKNOWN", "descendant-outside-test", missing
 		}
 		failed = failed || o.terminal == "fail"
 		skipped = skipped || o.terminal == "skip"
 	}
-	for _, historical := range required {
-		_, suffix, _ := strings.Cut(historical, "/")
-		if r.tests[prefix+suffix] == nil {
-			missing = append(missing, historical)
-		}
+	switch {
+	case exact.terminal == "fail":
+		return "FAIL", "failed", missing
+	case exact.terminal == "skip":
+		return "SKIP", "skipped", missing
+	case failed:
+		return "FAIL", "descendant-failed", missing
+	case skipped:
+		return "SKIP", "descendant-skipped", missing
 	}
 	if len(missing) > 0 {
 		return "UNKNOWN", "missing-historical-subtest", missing
-	}
-	switch {
-	case exact.terminal == "fail":
-		return "FAIL", "failed", nil
-	case exact.terminal == "skip":
-		return "SKIP", "skipped", nil
-	case failed:
-		return "FAIL", "descendant-failed", nil
-	case skipped:
-		return "SKIP", "descendant-skipped", nil
 	}
 	if r.terminal == "fail" && !r.namedFailure {
 		return "UNKNOWN", "unexplained-package-failure", nil
@@ -663,18 +647,19 @@ func packageOutcome(r *packageRun, name string, incomplete bool, required []stri
 }
 
 type row struct {
-	BaselineFile    string   `json:"baseline_file"`
-	BaselinePackage string   `json:"baseline_package"`
-	BaselineTest    string   `json:"baseline_test"`
-	BaselineLine    int      `json:"baseline_line"`
-	BaselineVerdict string   `json:"baseline_verdict"`
-	CurrentPackage  *string  `json:"current_package"`
-	CurrentTest     *string  `json:"current_test"`
-	CurrentFiles    []string `json:"current_files"`
-	CurrentStatus   string   `json:"current_status"`
-	Verdict         string   `json:"verdict"`
-	Equivalence     string   `json:"equivalence,omitempty"`
-	MissingSubtests []string `json:"missing_historical_subtests,omitempty"`
+	BaselineFile           string   `json:"baseline_file"`
+	BaselinePackage        string   `json:"baseline_package"`
+	BaselineTest           string   `json:"baseline_test"`
+	BaselineLine           int      `json:"baseline_line"`
+	BaselineVerdict        string   `json:"baseline_verdict"`
+	CurrentPackage         *string  `json:"current_package"`
+	CurrentTest            *string  `json:"current_test"`
+	CurrentFiles           []string `json:"current_files"`
+	CurrentStatus          string   `json:"current_status"`
+	Verdict                string   `json:"verdict"`
+	Equivalence            string   `json:"equivalence,omitempty"`
+	MissingSubtests        []string `json:"missing_historical_subtests,omitempty"`
+	ObservedCurrentVerdict string   `json:"observed_current_verdict,omitempty"`
 }
 
 type options struct {
@@ -683,6 +668,7 @@ type options struct {
 	replacementEvidence        string
 	baselineRevision           string
 	currentRevision            string
+	currentEvidence            string
 	inventory                  bool
 	current                    []string
 }
@@ -718,7 +704,11 @@ func compare(opts options, out io.Writer) (int, error) {
 				return 2, err
 			}
 		}
-		current, empty, err = currentLogs(opts.current, history)
+		evidence, err := readRunEvidence(opts.currentEvidence, opts.currentRevision)
+		if err != nil {
+			return 2, err
+		}
+		current, empty, err = currentLogs(opts.current, history, evidence)
 		if err != nil {
 			return 2, err
 		}
@@ -760,6 +750,10 @@ func compare(opts options, out io.Writer) (int, error) {
 				}
 			}
 			result.Verdict, result.CurrentStatus, result.CurrentFiles, result.MissingSubtests = currentOutcome(current, target, required)
+			if len(result.MissingSubtests) > 0 && result.Verdict != "UNKNOWN" {
+				result.ObservedCurrentVerdict = result.Verdict
+				result.Verdict, result.CurrentStatus = "UNKNOWN", "missing-historical-subtest"
+			}
 		}
 		if !opts.inventory {
 			switch result.Verdict {
@@ -780,7 +774,8 @@ const help = `Compare named historical Go test failures and skips with current G
 
   receipts --baseline old.jsonl --expected-baseline original-roots.json --inventory-only
   receipts --baseline old.jsonl --expected-baseline original-roots.json \
-      --map reviewed.json --current new.jsonl --current more.jsonl
+      --map reviewed.json --current new.jsonl --current-evidence runner-records.json \
+      --current-revision COMMIT
 
 The expected baseline is a separate, independently enumerated JSON array of
 rows with baseline_package, baseline_test and baseline_verdict (fail or skip).
@@ -795,11 +790,18 @@ and an equivalence reference. When the reviewed replacement covers a failed
 or skipped subtest absent from the current test, list its full historical
 name in replaces_subtests. The comparison map cannot supply this evidence.
 
-Use complete, unbatched stdout from go test -json -count=1. Outcomes require
-a package start, the final uncached Go summary and a matching package
-terminal. The command writes one JSON object per historical fail or skip
-root in terminal line order. Establish each log's source and provenance
-from independent run records.
+Use complete, unbatched stdout from go test -json -count=1. Supply a JSON
+array under --current-evidence with stdout_sha256, revision, tree, toolchain,
+runner_record, args, exit, and selected_tests. Each selected test names its
+package and test. Project these fields from independently retained runner
+records and their immutable artifacts. A raw event log can support
+diagnostics without a matching record, but it cannot settle an outcome.
+Every credited case needs the selected package start, an untagged package
+terminal, and matching named result frames. The output lists each
+historical fail or skip root once in terminal line order.
+When a required historical child is missing, the row stays UNKNOWN and
+names the child. An observed current failure or skip remains visible in
+observed_current_verdict.
 
 Exit 0 for a complete inventory in inventory-only mode or all cases passing
 in comparison mode. Exit 1 for failures or skips when every case has an
@@ -818,6 +820,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&opts.replacementEvidence, "replacement-evidence", "", "independently reviewed replacement evidence JSON file")
 	flags.StringVar(&opts.baselineRevision, "baseline-revision", "", "full Git revision of the historical log")
 	flags.StringVar(&opts.currentRevision, "current-revision", "", "full Git revision of the current logs")
+	flags.StringVar(&opts.currentEvidence, "current-evidence", "", "completed uncached Go runner records")
 	flags.Func("current", "current Go JSONL log (repeatable)", func(path string) error {
 		if path == "" {
 			return errors.New("expected a log path")
@@ -842,11 +845,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "use --current with --map, or use --inventory-only alone")
 		return 2
 	}
-	if opts.replacementEvidence != "" || opts.baselineRevision != "" || opts.currentRevision != "" {
+	if opts.replacementEvidence != "" || opts.baselineRevision != "" {
 		if opts.inventory || opts.replacementEvidence == "" || !validRevision(opts.baselineRevision) || !validRevision(opts.currentRevision) {
 			fmt.Fprintln(stderr, "use --replacement-evidence with both full Git revisions in comparison mode")
 			return 2
 		}
+	}
+	if opts.currentEvidence != "" && (opts.inventory || !validRevision(opts.currentRevision)) {
+		fmt.Fprintln(stderr, "use --current-evidence with a full current Git revision in comparison mode")
+		return 2
 	}
 	code, err := compare(opts, stdout)
 	if err != nil {

@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,7 +33,12 @@ func eventLine(action, pkg, test string) string {
 	if test == "" {
 		return `{"Action":"` + action + `","Package":"` + pkg + `","Time":"1970-01-01T00:00:00Z"}` + "\n"
 	}
-	return `{"Action":"` + action + `","Package":"` + pkg + `","Test":"` + test + `","Time":"1970-01-01T00:00:00Z"}` + "\n"
+	line := `{"Action":"` + action + `","Package":"` + pkg + `","Test":"` + test + `","Time":"1970-01-01T00:00:00Z"}` + "\n"
+	if !terminal(action) {
+		return line
+	}
+	frame := strconv.Quote("--- " + strings.ToUpper(action) + ": " + test + " (0.00s)\n")
+	return `{"Action":"output","Package":"` + pkg + `","Test":"` + test + `","OutputType":"frame","Output":` + frame + "}\n" + line
 }
 
 func caseLog(pkg, test, verdict string) string {
@@ -85,7 +93,71 @@ func baselineArgs(t *testing.T, dir, baseline string) []string {
 		"--expected-baseline", writeFixture(t, dir, "expected-baseline.json", expectedBaseline)}
 }
 
+func fixtureRunEvidence(t *testing.T, args, command []string) ([]string, []runEvidence) {
+	t.Helper()
+	revision := testCurrentRevision
+	if index := slices.Index(args, "--current-revision"); index >= 0 {
+		revision = args[index+1]
+	} else {
+		args = append(args, "--current-revision", revision)
+	}
+	var records []runEvidence
+	seen := make(map[string]bool)
+	for i, arg := range args {
+		if arg != "--current" {
+			continue
+		}
+		raw, err := os.ReadFile(args[i+1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+		if seen[digest] {
+			continue
+		}
+		seen[digest] = true
+		exit := 0
+		var selection []selectedGoTest
+		names := make(map[testID]bool)
+		for _, line := range bytes.Split(raw, []byte{'\n'}) {
+			var event struct{ Action, Package, Test string }
+			if json.Unmarshal(line, &event) != nil {
+				continue
+			}
+			if event.Action == "fail" && event.Test == "" {
+				exit = 1
+			}
+			id := testID{event.Package, event.Test}
+			if event.Action == "run" && !names[id] {
+				selection = append(selection, selectedGoTest{event.Package, event.Test})
+				names[id] = true
+			}
+		}
+		records = append(records, runEvidence{StdoutSHA256: digest, Revision: revision, Tree: testBaselineRevision,
+			Toolchain: "go1.27.4", RunnerRecord: "controlled test invocation", Args: command, Exit: &exit, Selection: selection})
+	}
+	return args, records
+}
+
+func withRunEvidence(t *testing.T, args []string, records []runEvidence) []string {
+	t.Helper()
+	data, err := json.Marshal(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(args, "--current-evidence", writeFixture(t, t.TempDir(), "run-evidence.json", string(data)))
+}
+
 func invoke(t *testing.T, code int, args ...string) ([]map[string]any, string) {
+	t.Helper()
+	if slices.Contains(args, "--current") && !slices.Contains(args, "--current-evidence") {
+		args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
+		return invokeRaw(t, code, withRunEvidence(t, args, records)...)
+	}
+	return invokeRaw(t, code, args...)
+}
+
+func invokeRaw(t *testing.T, code int, args ...string) ([]map[string]any, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	if got := run(args, &stdout, &stderr); got != code {
@@ -148,12 +220,58 @@ func TestReceiptPassAndIdentity(t *testing.T) {
 	wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
 	want := map[string]any{
 		"baseline_file": filepath.Join(filepath.Dir(files[0]), "baseline.jsonl"), "baseline_package": oldPackage,
-		"baseline_test": failedCase, "baseline_line": float64(3), "baseline_verdict": "fail",
+		"baseline_test": failedCase, "baseline_line": float64(4), "baseline_verdict": "fail",
 		"current_package": newPackage, "current_test": failedCase, "current_files": []any{files[0]},
 		"current_status": "passed", "verdict": "PASS",
 	}
-	if !reflect.DeepEqual(rows[0], want) || rows[1]["baseline_line"] != float64(5) || rows[1]["baseline_verdict"] != "skip" {
-		t.Fatalf("incorrect row evidence: got %v, want %v and the skipped root at line 5", rows, want)
+	if !reflect.DeepEqual(rows[0], want) || rows[1]["baseline_line"] != float64(7) || rows[1]["baseline_verdict"] != "skip" {
+		t.Fatalf("incorrect row evidence: got %v, want %v and the skipped root at line 7", rows, want)
+	}
+}
+
+func TestReceiptRequiresInvocationRecord(t *testing.T) {
+	args, files := comparisonArgs(t, defaultMap(), passingCandidate())
+	rows, _ := invokeRaw(t, 2, args...)
+	wantOutcomes(t, rows, "UNKNOWN", "unproven-current-run", "UNKNOWN", "unproven-current-run")
+	for _, row := range rows {
+		if !reflect.DeepEqual(row["current_files"], []any{files[0]}) {
+			t.Fatalf("the unproven current log was not identified: %v", row)
+		}
+	}
+}
+
+func TestReceiptBindsInvocationAndSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, firstStatus, secondStatus string
+		mutate                          func(*runEvidence)
+	}{
+		{"wrong bytes", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.StdoutSHA256 = strings.Repeat("a", 64)
+		}},
+		{"wrong source", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.Revision = testBaselineRevision
+		}},
+		{"no exit", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.Exit = nil
+		}},
+		{"wrong selection", "unproven-current-run", "passed", func(r *runEvidence) {
+			r.Selection = []selectedGoTest{{newPackage, skippedCase}}
+		}},
+		{"count used as a flag value", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.Args = []string{"go", "test", "-json", "-coverpkg", "-count=1", "./..."}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, _ := comparisonArgs(t, defaultMap(), passingCandidate())
+			args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
+			tc.mutate(&records[0])
+			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+			secondVerdict := "UNKNOWN"
+			if tc.secondStatus == "passed" {
+				secondVerdict = "PASS"
+			}
+			wantOutcomes(t, rows, "UNKNOWN", tc.firstStatus, secondVerdict, tc.secondStatus)
+		})
 	}
 }
 
@@ -164,7 +282,7 @@ func TestReceiptInventory(t *testing.T) {
 	args := baselineArgs(t, t.TempDir(), baseline)
 	rows, _ := invoke(t, 0, append(args, "--inventory-only")...)
 	wantOutcomes(t, rows, "UNKNOWN", "inventory-only", "UNKNOWN", "inventory-only")
-	if rows[0]["baseline_line"] != float64(5) || rows[1]["baseline_line"] != float64(7) ||
+	if rows[0]["baseline_line"] != float64(7) || rows[1]["baseline_line"] != float64(10) ||
 		rows[0]["current_package"] != nil || rows[0]["current_test"] != nil || !reflect.DeepEqual(rows[0]["current_files"], []any{}) {
 		t.Fatalf("incorrect inventory rows: %v", rows)
 	}
@@ -355,10 +473,12 @@ func TestReceiptMultipleLogs(t *testing.T) {
 	failed := packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail"))
 	duplicate := packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail")+
 		caseLog(newPackage, failedCase, "pass")+caseLog(newPackage, skippedCase, "pass"))
-	for _, logs := range [][]string{{passing, failed}, {passing + failed}, {duplicate}} {
+	for _, logs := range [][]string{{passing, failed}, {duplicate}} {
 		rows, _, _ := compareFixture(t, 2, defaultMap(), logs...)
 		wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "PASS", "passed")
 	}
+	joined, _, _ := compareFixture(t, 2, defaultMap(), passing+failed)
+	wantOutcomes(t, joined, "UNKNOWN", "ambiguous-observation", "UNKNOWN", "unproven-current-run")
 	rows, _, _ := compareFixture(t, 2, defaultMap(), passing, eventLine("start", newPackage, ""))
 	wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
 	rows, files, _ := compareFixture(t, 0, defaultMap(),
@@ -436,6 +556,9 @@ func TestReceiptRequiresHistoricallyFailingSubtests(t *testing.T) {
 			strings.ReplaceAll(candidate, "1970-01-01T00:00:00Z", "1970-01-01T00:01:00Z"))
 		rows, _ := invoke(t, 2, args...)
 		wantOutcomes(t, rows, "UNKNOWN", "missing-historical-subtest", "PASS", "passed")
+		if rows[0]["observed_current_verdict"] != strings.ToUpper(tc.action) {
+			t.Fatalf("the observed %s was lost when its historical child was missing: %v", tc.action, rows[0])
+		}
 		if !reflect.DeepEqual(rows[0]["missing_historical_subtests"], []any{child}) {
 			t.Fatalf("missing historical subtest was not identified after %s: %v", tc.action, rows[0])
 		}
@@ -504,8 +627,10 @@ func TestReceiptRejectsCachedPackage(t *testing.T) {
 				events += outputEvent(newPackage, output)
 			}
 			candidate := eventLine("start", newPackage, "") + events + eventLine("pass", newPackage, "")
-			rows, _, _ := compareFixture(t, 2, defaultMap(), candidate)
-			wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
+			args, _ := comparisonArgs(t, defaultMap(), candidate)
+			args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "./..."})
+			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+			wantOutcomes(t, rows, "UNKNOWN", "unproven-current-run", "UNKNOWN", "unproven-current-run")
 		})
 	}
 }
@@ -521,13 +646,15 @@ func TestReceiptRequiresCompleteUncachedPackageEvidence(t *testing.T) {
 		t.Run(verdict, func(t *testing.T) {
 			started := eventLine("start", newPackage, "") +
 				caseLog(newPackage, failedCase, verdict) + caseLog(newPackage, skippedCase, "skip")
-			for _, log := range []string{
-				started,
-				started + eventLine(verdict, newPackage, ""),
-				started + outputEvent(newPackage, "ok  \t"+newPackage+"\t0.125s\n") + eventLine("fail", newPackage, ""),
+			rows, _, _ := compareFixture(t, 2, defaultMap(), started)
+			wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
+			for _, tail := range []string{
+				eventLine(verdict, newPackage, ""),
+				outputEvent(newPackage, "ok  \t"+newPackage+"\t0.125s\n") + eventLine("fail", newPackage, ""),
 			} {
-				rows, _, _ := compareFixture(t, 2, defaultMap(), log)
-				wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
+				args, _ := comparisonArgs(t, defaultMap(), started+tail)
+				rows, _ := invokeRaw(t, 2, args...)
+				wantOutcomes(t, rows, "UNKNOWN", "unproven-current-run", "UNKNOWN", "unproven-current-run")
 			}
 		})
 	}
@@ -552,7 +679,7 @@ func TestReceiptKeepsSummaryCoverageContinuation(t *testing.T) {
 		code                       int
 		verdict, status            string
 	}{
-		{"cached", "(cached)", "0.125s", 2, "UNKNOWN", "incomplete-package"},
+		{"cached", "(cached)", "0.125s", 2, "UNKNOWN", "unproven-current-run"},
 		{"fresh", "0.125s", "(cached)", 0, "PASS", "passed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -561,7 +688,13 @@ func TestReceiptKeepsSummaryCoverageContinuation(t *testing.T) {
 				outputEvent(newPackage, "ok  \t"+newPackage+"\t"+tc.continuation+"\n")
 			log := eventLine("start", newPackage, "") + caseLog(newPackage, failedCase, "pass") +
 				caseLog(newPackage, skippedCase, "pass") + fragments + eventLine("pass", newPackage, "")
-			rows, _, _ := compareFixture(t, tc.code, defaultMap(), log)
+			command := []string{"go", "test", "-json", "./..."}
+			if tc.name == "fresh" {
+				command = append(command, "-count=1")
+			}
+			args, _ := comparisonArgs(t, defaultMap(), log)
+			args, records := fixtureRunEvidence(t, args, command)
+			rows, _ := invokeRaw(t, tc.code, withRunEvidence(t, args, records)...)
 			wantOutcomes(t, rows, tc.verdict, tc.status, tc.verdict, tc.status)
 		})
 	}
