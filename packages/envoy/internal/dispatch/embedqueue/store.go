@@ -264,7 +264,7 @@ func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingR
 	}
 	var settled int64
 	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
-		kept, kinds, ids, hashes, err := lockStore(ctx, tx, stored)
+		_, kinds, ids, hashes, err := lockStore(ctx, tx, stored)
 		if err != nil {
 			return err
 		}
