@@ -114,84 +114,71 @@ func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) d
 	return apitest.DecodeBody[displaymodel.IssueSummaryPage](t, response)
 }
 
+// TestAPriorityPageAnswersAsTheGeneralListing holds each page of one priority's issues, by offset
+// and by cursor, to the general listing's page of the same filter, byte for byte, over the
+// listing graph. A page holds one row or three, so each pair of neighbours in the order is parted
+// by some cursor, the tie of two members on rank and created_at with it.
+//
 // If this test fails because it is brittle, delete it.
 func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	corpus := seedListCorpus(t)
-	t.Log(corpus.String())
+	database := seedListGraph(t)
 	pageTrace := &testserver.SpeedTrace{}
-	pages, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: corpus.database, Tracer: pageTrace, Identity: apitest.HeaderIdentity(corpus.database)})
-	general, generalTrace := newGeneralListingServer(t, corpus.database)
+	pages, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Tracer: pageTrace, Identity: apitest.HeaderIdentity(database)})
+	general, generalTrace := newGeneralListingServer(t, database)
 	both := priorityPageServers{pages: pages, pageTrace: pageTrace, general: general, generalTrace: generalTrace}
-
-	for _, priority := range corpus.priorities[:3] {
+	comparePages := func(priority string) {
+		t.Helper()
 		for _, open := range []bool{false, true} {
 			whole := both.wholeOf(t, priority, open)
-			for _, limit := range []int{50, priorityPageRows} {
+			for _, limit := range []int{1, 3} {
 				both.compareEveryPage(t, priority, open, limit, whole)
 			}
 		}
 	}
+	for _, priority := range []string{listGraphLargest, listGraphSecond, listGraphThird} {
+		comparePages(priority)
+	}
 
-	largest := corpus.priorities[0]
 	for _, offset := range []int{math.MaxInt, math.MaxInt - priorityPageRows + 1} {
-		target := fmt.Sprintf("/api/v1/issues?advances=%s&open=true&limit=%d&offset=%d", largest, priorityPageRows, offset)
+		target := fmt.Sprintf("/api/v1/issues?advances=%s&open=true&limit=%d&offset=%d", listGraphLargest, priorityPageRows, offset)
 		got, want := both.pageOf(t, target), both.generalOf(t, target)
 		holdPage(t, target, got, want, offset)
 		var rows []json.RawMessage
 		if err := json.Unmarshal(got.Issues, &rows); err != nil {
 			t.Fatalf("decode the issues of %s: %v", target, err)
 		}
-		if len(rows) != 0 || want.Total == 0 || got.Offset != offset || want.Offset != offset {
-			t.Fatalf("%s answers %d issues of %d at offset %d, and the listing's text offset %d, want none of a total above 0 at offset %d from both",
-				target, len(rows), got.Total, got.Offset, want.Offset, offset)
+		if len(rows) != 0 || want.Total != listGraphLargestOpen || got.Offset != offset || want.Offset != offset {
+			t.Fatalf("%s answers %d issues of %d at offset %d, and the listing's text offset %d, want none of a total of %d at offset %d from both",
+				target, len(rows), got.Total, got.Offset, want.Offset, listGraphLargestOpen, offset)
 		}
 	}
-	t.Logf("%s's open issues at offsets %d and %d answer no issue and their total, as the listing's text", largest, math.MaxInt, math.MaxInt-priorityPageRows+1)
 
-	opening := readPriorityPageAnswer(t, pages, fmt.Sprintf("/api/v1/issues?advances=%s&limit=10", largest))
-	if len(opening.Issues) < 3 {
-		t.Fatalf("%s's first page holds %d issues, too few to write", largest, len(opening.Issues))
-	}
-	moved, closed, reopened := opening.Issues[0].Key, opening.Issues[1].Key, ""
-	if err := corpus.database.Pool.QueryRow(ctx, `
-		select m.issue_key from priority_members m
-		where m.priority_id = $1 and m.closed_at is not null
-		order by m.issue_key limit 1`, largest).Scan(&reopened); err != nil {
-		t.Fatalf("read a closed member of %s: %v", largest, err)
-	}
-	tx, err := corpus.database.Pool.Begin(ctx)
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the writes of %s's members: %v", largest, err)
+		t.Fatalf("begin the writes of %s's members: %v", listGraphLargest, err)
 	}
-	for _, write := range []struct {
-		what, sql string
-		key       string
-	}{
-		{"move a rank to the end of its status", `update issues set rank = 'zzzzzzzz' where key = $1`, moved},
-		{"close a member into done", `update issues set status = 'done', closed_at = now() where key = $1`, closed},
-		{"reopen a member with a rank of its own", `update issues set status = 'todo', closed_at = null, rank = '0' where key = $1`, reopened},
+	const tie = `update issues set rank = 'tied' where key = $1 and created_at = (select created_at from issues where key = 'PRD01-1')`
+	for _, write := range []struct{ what, sql, key string }{
+		{"move a rank to the end of its status", `update issues set rank = 'zzzzzzzz' where key = $1`, "PRD01-6"},
+		{"close a member into done", `update issues set status = 'done', closed_at = now() where key = $1`, "PRD01-10"},
+		{"reopen a member with a rank of its own", `update issues set status = 'todo', closed_at = null, rank = '0' where key = $1`, "PRD01-8"},
+		{"give a backlog member a rank", tie, "PRD01-7"},
+		{"give another backlog member of the same created_at that rank", tie, "PRD01-12"},
 	} {
-		if _, err := tx.Exec(ctx, write.sql, write.key); err != nil {
+		if tag, err := tx.Exec(ctx, write.sql, write.key); err != nil || tag.RowsAffected() != 1 {
 			_ = tx.Rollback(ctx)
-			t.Fatalf("%s (%s): %v", write.what, write.key, err)
+			t.Fatalf("%s (%s): %d rows (%v)", write.what, write.key, tag.RowsAffected(), err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the writes of %s's members: %v", largest, err)
+		t.Fatalf("commit the writes of %s's members: %v", listGraphLargest, err)
 	}
-	t.Logf("after %s's rank moved, %s closed and %s reopened in one transaction", moved, closed, reopened)
-	for _, open := range []bool{false, true} {
-		whole := both.wholeOf(t, largest, open)
-		for _, limit := range []int{50, priorityPageRows} {
-			both.compareEveryPage(t, largest, open, limit, whole)
-		}
-	}
+	comparePages(listGraphLargest)
 
-	third := corpus.priorities[2]
-	archivePriorityMembers(t, corpus.database, third, false)
-	both.compareTheTail(t, third, 4)
+	archivePriorityMembers(t, database, listGraphThird, false)
+	both.compareTheTail(t, listGraphThird, 4)
 }
 
 type priorityPageServers struct {
