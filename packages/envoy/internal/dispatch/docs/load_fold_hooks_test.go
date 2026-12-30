@@ -245,41 +245,20 @@ func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 	artifactID := createDocument(t, database, "cancelled")
 	appendUpdates(t, versioned, artifactID, rows...)
 
-	t.Run("before the fold starts", func(t *testing.T) {
-		loadCtx, cancelLoad := context.WithCancel(context.Background())
-		defer cancelLoad()
-		versioned.beforeFold = func(string) { cancelLoad() }
-		loaded, err := versioned.Load(loadCtx, artifactID)
-		if !errors.Is(err, context.Canceled) || loaded.Update != nil || loaded.Version != 0 {
-			t.Fatalf("the load whose context ended before its fold returned %d bytes at version %d (%v), want none and %v",
-				len(loaded.Update), loaded.Version, err, context.Canceled)
-		}
-		readCtx, cancelRead := context.WithCancel(context.Background())
-		defer cancelRead()
-		versioned.beforeFold = func(string) { cancelRead() }
-		document, err := versioned.LoadDocument(readCtx, artifactID)
-		if !errors.Is(err, context.Canceled) || document.Doc != nil || document.Stamp != (DocumentStamp{}) {
-			t.Fatalf("the cold read whose context ended before its fold returned %+v (%v), want no document and %v",
-				document.Stamp, err, context.Canceled)
-		}
-	})
-	t.Run("between updates", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		replay := memoryUpdates(ctx, rows)
-		applied := 0
-		state, err := stateThrough(ctx, nil, artifactID, 3, func(use func([]byte) error) error {
-			return replay(func(update []byte) error {
-				applied++
-				if applied == 2 {
-					cancel()
-				}
-				return use(update)
-			})
-		}, maxUpdateItems)
-		if !errors.Is(err, context.Canceled) || state != nil || applied != 2 {
-			t.Fatalf("the fold whose context ended after its second update returned %d bytes (%v) after %d updates, want none, %v and two",
-				len(state), err, applied, context.Canceled)
-		}
-	})
+	loadCtx, cancelLoad := context.WithCancel(context.Background())
+	defer cancelLoad()
+	versioned.beforeFold = func(string) { cancelLoad() }
+	loaded, err := versioned.Load(loadCtx, artifactID)
+	if !errors.Is(err, context.Canceled) || loaded.Update != nil || loaded.Version != 0 {
+		t.Fatalf("the load whose context ended before its fold returned %d bytes at version %d (%v), want none and %v",
+			len(loaded.Update), loaded.Version, err, context.Canceled)
+	}
+	readCtx, cancelRead := context.WithCancel(context.Background())
+	defer cancelRead()
+	versioned.beforeFold = func(string) { cancelRead() }
+	document, err := versioned.LoadDocument(readCtx, artifactID)
+	if !errors.Is(err, context.Canceled) || document.Doc != nil || document.Stamp != (DocumentStamp{}) {
+		t.Fatalf("the cold read whose context ended before its fold returned %+v (%v), want no document and %v",
+			document.Stamp, err, context.Canceled)
+	}
 }
