@@ -13,6 +13,7 @@ import {
   regular,
   sent,
   unmoved,
+  wanted,
 } from "../native/session-waits";
 
 const none = () => 0;
@@ -123,15 +124,18 @@ test("rule 12: an answer that brings nothing keeps the standstill and the wait t
   expect(unmoved(before, opened(before, 10_000), 10_000)).toEqual(before);
 });
 
-test("rule 12: a call that nothing asks for has no silence before its wait ends, and rests on after bad_request", () => {
+test("rule 12: a call that nothing asks for has no silence before its wait ends, and none after bad_request until something asks for it again", () => {
   const twice = { ...sent(sent({}, 1, 0, none), 2, 5_000, none), closedUntil: 7_000 };
   expect(idle(twice, 6_000)).toEqual({
     wait: { call: 2, since: 15_000, missingSince: 15_000, tries: 0, until: 15_000 },
     closedUntil: 7_000,
   });
   const resting = blocked(twice, 6_000);
-  expect(idle(resting, 6_000)).toEqual(resting);
-  expect(idle(resting, 20_000)).toEqual(resting);
+  const { wait, ...silent } = resting;
+  expect(idle(resting, 6_000)).toEqual(silent);
+  const again = { since: 20_000, missingSince: 20_000, tries: 0, until: 20_000 };
+  expect(wanted(silent, 20_000)).toEqual({ ...silent, wait: again });
+  expect(wanted(resting, 20_000)).toBe(resting);
 });
 
 test("rule 12: a wait that a new connection or the regular beat cuts short takes the start of its silence along", () => {

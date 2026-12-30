@@ -60,7 +60,7 @@ export function regular(before: Pace, now: number): Pace {
   return { ...rest, wait: cutTo({ ...rest.wait, tries: 0 }, until) };
 }
 
-/** The call goes again at once, unless the service has named a wait. */
+/** The call goes again at once, but for a wait that the service has named and the pause of a list that was overtaken. */
 export function reconnect(before: Pace, now: number): Pace {
   if (before.wait === undefined) return before;
   const { refused, ...rest } = before;
@@ -88,23 +88,17 @@ export function heard(pace: Pace, now: number): Pace {
   return pace.wait === undefined ? pace : { wait: startAgain(pace.wait, now) };
 }
 
-/** @internal After the nth list in a row that another program has overtaken: the first retry goes at once, and the next ones wait. */
-export function overtaken(
-  before: Pace,
-  nth: number,
-  call: number,
-  now: number,
-  random: () => number
-): Pace {
+/** @internal After the nth list in a row that another program has overtaken: the first retry goes at once, and the next ones wait. This pause names no call, so a new connection leaves it as it is. */
+export function overtaken(before: Pace, nth: number, now: number, random: () => number): Pace {
   if (nth < 2 || before.blockedAt !== undefined) return before;
   const { until } = ask(
-    call,
+    0,
     now,
     random,
     { since: now, missingSince: now, tries: nth - 2, until: now },
     30_000
   );
-  const pause = { call, since: now, missingSince: now, tries: 0, until };
+  const pause = { since: now, missingSince: now, tries: 0, until };
   return { ...before, wait: { ...pause, until: Math.max(until, before.closedUntil ?? now) } };
 }
 
@@ -122,13 +116,21 @@ export function unmoved({ wait }: Pace, after: Pace, now: number): Pace {
 
 /** While nothing asks for the call: a running wait goes on, and a silence can begin only where it ends. */
 export function idle(before: Pace, now: number): Pace {
-  const { wait, blockedAt } = before;
-  if (wait === undefined || blockedAt !== undefined) return before;
+  const { wait, ...rest } = before;
+  if (wait === undefined) return before;
+  if (rest.blockedAt !== undefined) return rest;
   if (isDue(wait, now)) return {};
   const { until } = wait;
   return wait.since === until
     ? before
     : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
+}
+
+/** Something asks again for a call that the service refuses: its silence begins now. */
+export function wanted(before: Pace, now: number): Pace {
+  return before.blockedAt === undefined || before.wait !== undefined
+    ? before
+    : { ...before, wait: { since: now, missingSince: now, tries: 0, until: now } };
 }
 
 /** The service has closed the lane for a time. */
