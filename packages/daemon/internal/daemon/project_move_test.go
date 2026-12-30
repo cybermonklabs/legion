@@ -771,15 +771,6 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 		Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
 		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
 		outboxSweep: movePoll, releaseTiming: projectReleaseTiming{poll: movePoll},
-		BeforeBoot: func(rig *idleWakeRig) {
-			board := rig.board
-			board.mu.Lock()
-			defer board.mu.Unlock()
-			actor := map[string]string{"kind": "user", "id": "operator"}
-			for _, issue := range rig.issues {
-				board.keepEvent(issue.key, 1, "issue.created", actor, board.issueBody(issue.key))
-			}
-		},
 	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
