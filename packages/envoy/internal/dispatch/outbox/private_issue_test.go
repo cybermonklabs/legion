@@ -23,7 +23,7 @@ import (
 
 func titleEvent(issue, title string) model.Event {
 	return model.Event{IssueKey: &issue, Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "writer"},
-		Payload: map[string]any{"changed": []string{"title"}, "title": title}}
+		Payload: model.IssueEventPayload{Issue: model.Issue{Title: title}, Changed: []string{"title"}}}
 }
 
 // TestPrivateIssueEventsReachOnlyTheirAuthorizedReaderAfterPublishDenial refuses the publisher the
@@ -296,7 +296,7 @@ func taskChangeEvent(issue string) model.Event {
 
 func laterMessage(issue, id string) model.Event {
 	return model.Event{IssueKey: &issue, Type: "message.created", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
-		Payload: model.Message{ID: id, IssueKey: &issue, Body: id}}
+		Payload: model.MessageEventPayload{Message: model.Message{ID: id, IssueKey: &issue, Body: id}}}
 }
 
 // TestAPublicEventWhoseWakeOfAPrivateIssueIsRefusedHoldsBackThatWakeAlone refuses the publisher every

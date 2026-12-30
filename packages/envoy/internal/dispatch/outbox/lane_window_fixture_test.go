@@ -282,7 +282,7 @@ func (s *laneScene) append(t *testing.T, count, offset, oversized, routed int) [
 		}
 		written[index] = model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: actor,
-			Payload: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: body}},
 		}
 	}
 	return appendEvents(t, s.database, s.broker, written...)
