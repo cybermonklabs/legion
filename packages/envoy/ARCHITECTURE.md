@@ -133,8 +133,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
   Completed strict comparisons choose ids deterministically; a comment needs agreement across its deciding readings.
   Two changed neighbours can each stand in the other's place, so such readings never agree, and past its bound the comparison decides nothing for the blocks that are left.
-  Wherever no block stands for the commented one, for whatever reason, a second comparison looks for it by its words, and no block id moves with what it finds.
-  The one uploaded block left that holds the comment's quote stands in if the two share more than half of their words and neither has another block as alike.
+  Where a comment's mark lies inside one block and no block stands for that one, for whatever reason, a second comparison looks for it by its words, and no block id moves with what it finds.
+  The one uploaded block left that holds the comment's quote stands in if the two share more than half of their words and neither has another block as alike that can hold the mark.
   A second such block that holds the quote leaves the comment an orphan, and so does the end of that comparison's own budget.
   When a matched span changes, its marked text must occur exactly once in each span, at the marked range in the live span, without Markdown interpretation.
   The document service reads the parse's stand-ins rather than aligning again, so one work budget covers both operations; the comparison by words has a budget of its own.
@@ -148,6 +148,7 @@ The three share one module, which pins their dependency versions, and one image;
   A peer can write a copy of marked text with its mark, so one mark can cover several places.
   A refresh then moves no anchor to another block, because the first place in document order can be the copy, while the quote of an open anchor still follows that first place.
   A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it, and while a mark is left an upload marks the whole quote again.
+  An issue's close that only gives blocks their ids writes no version either, and there a quote follows the first place of its mark.
   Only an upload chooses among the places, once, in the live document, before it looks for the block that stands in.
   It takes a marked piece of the quote for the whole quote around it, because the browser editor takes the mark off words that are cut and pasted back into a comment.
 
