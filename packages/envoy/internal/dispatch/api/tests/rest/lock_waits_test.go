@@ -34,8 +34,8 @@ import (
 // store.LockOwnersAndRead): the write ahead holds it through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault). A shared wait waits behind an exclusive hold.
 // The row locks take the rows of one message of a conversation, the caller's Inbox rows of its
-// thread, an attempt of that message and an attempt of a mention on a conversation's file, which
-// the test writes first.
+// thread, an attempt of that message, an attempt of a mention on a conversation's file, that file's
+// document and a request's key, which the test writes first.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -74,6 +74,21 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		returning comment_id::text
 	`).Scan(&comment); err != nil {
 		t.Fatalf("write an attempt of a mention: %v", err)
+	}
+	var document string
+	if err := database.Pool.QueryRow(ctx, `select artifact_id::text from comments where id = $1::uuid`, comment).Scan(&document); err != nil {
+		t.Fatalf("read the document of the mention: %v", err)
+	}
+	claim := core.RequestKeyClaim{Login: login, Key: "held-key", Attempt: 1}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into request_keys (login, idempotency_key, request_digest, method, path)
+		values ($1, $2, 'digest', 'POST', '/api/v1/broadcasts') returning created_at
+	`, claim.Login, claim.Key).Scan(&claim.CreatedAt); err != nil {
+		t.Fatalf("write a request's key: %v", err)
+	}
+	removed := func(ctx context.Context, tx pgx.Tx) error { return api.LockRemovedDocumentForTest(ctx, tx, document) }
+	requestKey := func(ctx context.Context, tx pgx.Tx) error {
+		return core.HoldRequestKeyUntilBound(context.WithValue(ctx, core.RequestKeyClaimKey{}, claim), tx)
 	}
 	marks := func(mode core.PersonMarksLockForTest) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return core.LockPersonMarksForTest(ctx, tx, login, mode) }
@@ -138,6 +153,8 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},
 		{Name: "a message attempt's row (lockMessageAttemptTx)", Hold: messageAttempt, Wait: messageAttempt},
 		{Name: "a mention attempt's row (lockCommentAttemptTx)", Hold: commentAttempt, Wait: commentAttempt},
+		{Name: "a removed document's row (lockRemovedDocument)", Hold: removed, Wait: removed},
+		{Name: "a request's key (HoldRequestKeyUntilBound)", Hold: requestKey, Wait: requestKey},
 		{Name: "the root of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock)", Hold: agentRoot, Wait: agentRoot},
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},

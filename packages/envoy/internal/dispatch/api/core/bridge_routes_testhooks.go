@@ -254,6 +254,10 @@ func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { retu
 
 type RunReportRecoveryForTest = RunReportRecovery
 
+type CommentRecoveryForTest = commentRecovery
+
+type UploadRecoveryForTest = uploadRecovery
+
 type SeenDocumentKeyForTest = seenDocumentKey
 
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
