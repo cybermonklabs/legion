@@ -1,12 +1,6 @@
 package consumernames
 
-import (
-	"fmt"
-
-	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/listenerwire"
-)
+import "github.com/sjawhar/envoy/listenerwire"
 
 type Naming struct {
 	Prefix   func(logical string) string
@@ -33,13 +27,6 @@ func SessionNaming() Naming {
 		},
 		CheckKey: CheckKey,
 	}
-}
-
-func LogicalNaming() Naming {
-	logical := func(logical string) string { return logical }
-	return Naming{Prefix: logical, Fixed: logical, Metadata: func(logical string) map[string]string {
-		return map[string]string{LogicalMetadataKey: logical}
-	}, CheckKey: CheckKey}
 }
 
 // DaemonConsumerKind identifies a durable named for the full Dispatch project key.
@@ -73,7 +60,7 @@ var daemonKinds = [...]string{
 	DaemonProject:         "project",
 }
 
-// DaemonConsumerName spells the fixed and logical name for a daemon intake kind.
+// DaemonConsumerName spells the name of the durable that a project's daemon opens for an intake kind.
 func DaemonConsumerName(project string, kind DaemonConsumerKind) string {
 	return daemonDurablePrefix + project + "-" + daemonKinds[kind]
 }
@@ -91,50 +78,4 @@ func DaemonDurables(project string) []string {
 		names = append(names, DaemonHandoffName(token))
 	}
 	return names
-}
-
-func checkDispatchKey(logical string) error {
-	if logical != DispatchDeliveryDurable && logical != DispatchJobDurable {
-		return fmt.Errorf("%w: %q is no key of the store of %s, whose keys are %s and %s", ErrInvalidKey, logical, DispatchFamily, DispatchDeliveryDurable, DispatchJobDurable)
-	}
-	return nil
-}
-
-func FamilyNaming(family, logical string) (Naming, error) {
-	if err := CheckStoreFamily(family); err != nil {
-		return Naming{}, err
-	}
-	naming := SessionNaming()
-	if family == DispatchFamily {
-		naming = LogicalNaming()
-		naming.CheckKey = checkDispatchKey
-	}
-	if err := naming.CheckKey(logical); err != nil {
-		return Naming{}, err
-	}
-	return naming, nil
-}
-
-func CheckFamily(family, logical string, record Record) error {
-	naming, err := FamilyNaming(family, logical)
-	if err != nil {
-		return err
-	}
-	return naming.names().check(logical, record)
-}
-
-func OwnsFamily(family, logical string, info *jetstream.ConsumerInfo) error {
-	naming, err := FamilyNaming(family, logical)
-	if err != nil {
-		return err
-	}
-	return naming.names().Owns(logical, info)
-}
-
-func (naming Naming) names() *Names {
-	return &Names{cfg: Config{Prefix: naming.Prefix, Fixed: naming.Fixed, Metadata: naming.Metadata, CheckKey: naming.CheckKey}}
-}
-
-func (n *Names) Naming() Naming {
-	return Naming{Prefix: n.cfg.Prefix, Fixed: n.cfg.Fixed, Metadata: n.cfg.Metadata, CheckKey: n.cfg.CheckKey}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -145,18 +144,5 @@ func TestASentinelsFamilyRoundTrips(t *testing.T) {
 	}
 	if state, err := kv.State(ctx); err != nil || state.Family != SessionFamily {
 		t.Fatalf("the session bucket's sentinel read back as %+v, %v; want the family %s", state, err, SessionFamily)
-	}
-}
-
-func TestAStoreIsMadeOnlyForAFamilyItCanKeep(t *testing.T) {
-	for _, family := range []string{"daemon", "daemon/", "daemon/p/b", "daemon/p q", "", "sessions", "dispatch/x"} {
-		if err := CheckStoreFamily(family); !errors.Is(err, ErrInvalidFamily) || !strings.Contains(err.Error(), fmt.Sprintf("%q", family)) {
-			t.Fatalf("CheckStoreFamily(%q) = %v; want ErrInvalidFamily naming it", family, err)
-		}
-	}
-	for _, family := range []string{SessionFamily, DispatchFamily} {
-		if err := CheckStoreFamily(family); err != nil {
-			t.Fatalf("control: CheckStoreFamily(%q) = %v; want it kept", family, err)
-		}
 	}
 }

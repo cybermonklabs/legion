@@ -22,13 +22,6 @@ const StreamIdentityMetadataKey = "envoy_stream_id"
 
 const NotificationStream = "ENVOY_NOTIFICATIONS"
 
-func StreamIdentity(info *jetstream.StreamInfo) string {
-	if info == nil {
-		return ""
-	}
-	return info.Config.Metadata[StreamIdentityMetadataKey]
-}
-
 const (
 	CutoverDone       = "done"
 	CutoverRolledBack = "rolled_back"
@@ -163,13 +156,6 @@ const (
 	DispatchFamily = "dispatch"
 )
 
-func CheckStoreFamily(family string) error {
-	if !storeFamily(family) {
-		return fmt.Errorf("%w: %q is neither %s nor %s", ErrInvalidFamily, family, SessionFamily, DispatchFamily)
-	}
-	return nil
-}
-
 type StoreState struct {
 	Key          string   `json:"key"`
 	Family       string   `json:"family"`
@@ -236,7 +222,6 @@ var (
 	ErrKeyTooLong         = errors.New("consumer name is too long, maximum allowed is 255")
 	ErrBusy               = errors.New("consumer names: another process's operation is in flight")
 	ErrSentinelFamily     = errors.New("consumer names: the sentinel names another store's family")
-	ErrInvalidFamily      = errors.New("consumer names: no store keeps that family")
 	ErrUnexpectedConsumer = errors.New("consumer names: the consumer is not as its family creates it")
 )
 
@@ -455,11 +440,4 @@ func freshSuffix() string {
 		}
 	}
 	return string(suffix[:])
-}
-
-func LogicalOf(physical string) string {
-	if i := strings.LastIndexByte(physical, '~'); i >= 0 {
-		return physical[:i]
-	}
-	return physical
 }
