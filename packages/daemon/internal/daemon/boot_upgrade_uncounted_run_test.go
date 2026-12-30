@@ -41,6 +41,7 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 	token, recorded := r.token(claim.RoleReviewer), r.sessions[claim.RoleReviewer]
 	want := workflow.StepID(r.key, 1, record.StepPlace{Task: r.left.task, Kind: "step", Place: r.left.place}, 0)
 
+	t.Cleanup(func() { t.Logf("measured: the daemon's log:\n%s", r.logs.String()) })
 	r.boot()
 
 	var mark string
@@ -52,6 +53,10 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 		mark = bootPassEvent(r.cfg.Project, boot)
 		return boot != 0 && len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id = $1`, mark)) == 1
 	})
+	for _, took := range textRows(t, pool, `select (extract(epoch from e.processed_at - b.started_at) * 1000)::int::text from processed_events e, daemon_boot b
+		where e.source = 'daemon' and e.event_id = $1 and b.id = (select max(id) from daemon_boot where project = $2)`, mark, r.cfg.Project) {
+		t.Logf("measured: the start-up check took %s ms", took)
+	}
 	if got := textRows(t, pool, `select a->>'id' from task_workflow_imports i, jsonb_array_elements(i.payload->'attempts') a
 		where i.issue = $1 and i.imported_at is not null and (a->>'current')::boolean and a->>'role' = 'reviewer'`, r.key); !slices.Equal(got, []string{want}) {
 		t.Fatalf("at %s the import of %s holds the current reviewer attempts %q, want the run the uncounted start opened, %s", mark, r.key, got, want)
