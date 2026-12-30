@@ -39,10 +39,11 @@ type lockWaits struct {
 func (waits *lockWaits) add(ctx context.Context, pid uint32, sql string) {
 	waits.mu.Lock()
 	defer waits.mu.Unlock()
-	if strings.HasPrefix(sql, "begin") {
+	opens := strings.HasPrefix(sql, "begin")
+	if opens {
 		waits.open[pid] = nil
 	}
-	if waitsForLock.MatchString(sql) {
+	if opens || waitsForLock.MatchString(sql) {
 		waits.open[pid] = append(waits.open[pid], lockWait{strings.Join(strings.Fields(sql), " "), core.IsDependencyWriteForTest(ctx)})
 	}
 	if takesATree(sql) {

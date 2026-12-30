@@ -336,9 +336,17 @@ func (read issueWriteRead) setsTreeFields(input UpdateIssueInput) bool {
 	return input.Advances != nil || read.componentsProvided || read.repoProvided
 }
 
+func (read issueWriteRead) dropsLegion(input UpdateIssueInput) bool {
+	return input.Labels != nil && !carriesLegion(read.labels)
+}
+
+func (read issueWriteRead) changesGraph(input UpdateIssueInput, statusCounts, carriedLegion bool) bool {
+	return read.writesGraph(input) || input.Status != nil && statusCounts || read.dropsLegion(input) && carriedLegion
+}
+
 func (read issueWriteRead) mayLockTrees(input UpdateIssueInput) bool {
-	return read.writesGraph(input) || read.setsTreeFields(input) || input.CheckAdmission ||
-		input.Status != nil || input.Labels != nil && !carriesLegion(read.labels)
+	const beforeTheIssueIsRead = true
+	return read.changesGraph(input, beforeTheIssueIsRead, beforeTheIssueIsRead) || read.setsTreeFields(input) || input.CheckAdmission
 }
 
 // ReadIssueWrite reads and checks the fields of one issue write before the write takes a lock.
@@ -642,7 +650,7 @@ func (s *Server) PrepareIssueWrite(
 	}
 	mayPark := input.Status != nil && ParkPlansStop(prior, status)
 	mayRemoveLegion := false
-	if input.Labels != nil && !carriesLegion(read.labels) {
+	if read.dropsLegion(input) {
 		var current []string
 		if err := tx.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&current); err != nil &&
 			!errors.Is(err, pgx.ErrNoRows) {
@@ -657,8 +665,7 @@ func (s *Server) PrepareIssueWrite(
 	// label removal need not open or close its issue, so it takes it as a planned stop; without
 	// it a reparent under a closed descendant, whose owner the stop does not lock, could land
 	// between the stop's last read of its recipients and its commit.
-	changesGraph := read.writesGraph(input) || mayStop ||
-		input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
+	changesGraph := read.changesGraph(input, StatusWriteLocksDependencies(prior, !mayReopen, status), mayRemoveLegion)
 	ruleStatus := input.Status != nil && s.Deps.ParentStatusRule.On()
 	var provenSessions bool
 	var project string
