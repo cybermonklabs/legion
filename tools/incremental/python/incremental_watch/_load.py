@@ -19,7 +19,7 @@ import stat
 import sys
 import time
 import types
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from typing import Any
 
 import incremental_watch._c_code as _c_code
@@ -132,6 +132,8 @@ class _Load:
     def list(self, path: str) -> None:
         self.note("dir", path)
 
+    def gave(self, path: str, names: Sequence[_hooks.Name]) -> None: ...
+
     def ask(self, path: str) -> None:
         self.note("link", path)
 
@@ -158,6 +160,7 @@ class _Load:
 
     def found(self, path: str, what: int) -> None: ...
     def make(self, path: str) -> None: ...
+    def makes_place(self, path: str) -> None: ...
     def has_made(self, path: str) -> bool:
         return False
 

@@ -6,6 +6,7 @@ import collections
 import contextlib
 import ctypes
 import enum
+import functools
 import glob
 import importlib.util
 import inspect
@@ -31,6 +32,7 @@ import traceback
 import types
 import warnings
 from collections.abc import Callable, Iterable, Iterator
+from typing import Any
 
 import pytest
 
@@ -38,7 +40,10 @@ import incremental_watch as watch
 from incremental_watch import _c_code, _explain, _hooks, _library, _places, _stage
 
 type Finish = Callable[..., watch.Record]
-OF_EACH = {"earlier", "earlier_variables", "earlier_searched", "began", "as_of", "got", "wrote_in"}
+OF_EACH = {
+    *("earlier", "earlier_variables", "earlier_searched", "began", "as_of", "got", "wrote_in"),
+    "found_in",
+}
 
 
 @pytest.fixture
@@ -88,6 +93,11 @@ def used(record: watch.Record) -> dict[str, object]:
     if found.get("variables") == ["TZ"]:
         del found["variables"]
     return found
+
+
+def answer(*names: str, **kinds: str) -> str:
+    """The engine's, for a directory with these files."""
+    return _places.answer_of_names({**dict.fromkeys(names, "file"), **kinds})
 
 
 def in_a_new_process(program: str, place: pathlib.Path) -> str:
@@ -270,7 +280,7 @@ def test_what_others_put_into_a_directory_that_it_makes_and_lists_counts(
 
     record = stage(work)
     assert used(record) == {"others_in": {"work": ["deep", "one.txt"], "work/deep": []}}
-    assert record["as_of"].keys() == {"work", "work/deep"}
+    assert record["found_in"] == {"work": answer(), "work/deep": answer()}
     # And now it is there
     assert used(stage(work)) == {"dirs": ["work", "work/deep"], "made_in": {"work": ["one.txt"]}}
 
@@ -285,7 +295,7 @@ def test_what_somebody_else_puts_there_meanwhile_is_not_as_it_saw_it(
 
     record = stage(work)
     assert record["others_in"] == {"work": []}
-    assert record["as_of"] == {}
+    assert record["found_in"] == {"work": answer()}
 
 
 def test_what_it_does_not_find_in_a_directory_that_it_makes_counts(
@@ -538,8 +548,9 @@ def test_what_it_looked_for_in_a_directory_that_it_then_made_counts(
 
     record = stage(work)
     assert used(record) == expected
-    asked = {*record["dirs"], *record["links"]}
-    assert {path for path, at in record["as_of"].items() if at > record["began"]} == asked
+    assert record["found_in"] == {path: answer() for path in record["dirs"]}
+    as_of = {path for path, at in record["as_of"].items() if at > record["began"]}
+    assert as_of == {*record["links"]}
 
 
 def test_what_was_in_a_directory_that_it_removes_gives_it_nothing(
@@ -1713,7 +1724,7 @@ def test_a_directory_that_it_lists_and_changes_is_as_it_saw_it(
         os.mkdir("data/folder")
         os.listdir("data")
 
-    for _ in range(2):  # and the second time `own` and `folder` were there before
+    for turn in range(2):  # and the second time `own` was there before
         (root / "data/gone").write_text("x")
         grow_older(root / "data")
         with contextlib.suppress(FileExistsError):
@@ -1721,9 +1732,11 @@ def test_a_directory_that_it_lists_and_changes_is_as_it_saw_it(
             record = stage(work)
             assert record["dirs"] == ["data"]
             assert record["wrote_in"] == ["data"]
-            assert set(record["as_of"]) == {"data", "data/maybe", "data/perhaps"}
+            assert record["found_in"] == {"data": answer("given", *["own"] * turn)}
+            assert set(record["as_of"]) == {"data/maybe", "data/perhaps"}
             assert all(began < moment <= time.time_ns() for moment in record["as_of"].values())
-            assert (root / "data").stat().st_mtime_ns + 10_000_000 <= record["as_of"]["data"]
+            changed = (root / "data").stat().st_mtime_ns
+            assert changed + 10_000_000 <= record["as_of"]["data/maybe"]
         (root / "data/folder").rmdir()
 
 
@@ -1748,7 +1761,89 @@ def test_a_directory_that_another_one_changes_meanwhile_is_not(
 
     record = stage(work)
     assert record["dirs"] == ["data"]
-    assert record["as_of"] == {}
+    assert record["found_in"] == {"data": answer()}
+
+
+LISTS: dict[str, Callable[[], object]] = {
+    "listdir": lambda: os.listdir("data"),
+    "listdir of bytes": lambda: os.listdir(b"data"),
+    "listdir of the place": lambda: contextlib.chdir("data").__enter__() or os.listdir(),
+    "scandir": lambda: [*os.scandir("data")],
+    "the first of scandir": lambda: next(os.scandir("data")),
+    "scandir in a block": lambda: any(entry.name for entry in os.scandir("data").__enter__()),
+    "iterdir": lambda: [*pathlib.Path("data").iterdir()],
+    "glob": lambda: glob.glob("data/*"),
+    "walk": lambda: [*os.walk("data")],
+}
+
+
+@pytest.mark.parametrize("way", LISTS)
+def test_what_a_list_gave_is_known_whatever_comes_and_goes_after_it(
+    way: str, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "data").mkdir()
+    (root / "data/given").write_text("x")
+    grow_older(root / "data")
+
+    def work() -> None:
+        LISTS[way]()
+        os.chdir(root)
+        subprocess.run(["sh", "-c", "touch data/other; rm data/given"], check=True)
+
+    record = stage(work)
+    assert record["dirs"] == ["data"]
+    assert record["found_in"] == {"data": answer("given")}
+
+
+@pytest.mark.parametrize("take", ["before", "none"])
+def test_a_list_that_nobody_can_hear_the_names_of_is_as_of_a_moment(
+    take: str, root: pathlib.Path, stage: Finish
+) -> None:
+    """A program lists in its own process, and somebody can have taken `os.listdir` before."""
+    (root / "data").mkdir()
+    grow_older(root / "data")
+
+    def work() -> None:
+        posix.listdir("data") if take == "before" else os.scandir("data").close()
+        replace(root / "data/own")
+
+    record = stage(work)
+    assert (record["dirs"], record["found_in"]) == (["data"], {})
+    assert record["as_of"].keys() == {"data"}
+
+
+def test_a_directory_that_was_not_there_before_its_own_output_had_no_names(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    """The host makes the directory for the output. So it is there in each run after this one, with
+    what others put into it, and that is what the stage would see then."""
+    host: dict[str, Any] = {}
+    source = "import os\ndef put(name): os.makedirs(name)\n"
+    exec(compile(source, str(root / "host/code.py"), "exec"), host)
+
+    def work(make: Callable[[str], object]) -> None:
+        os.path.isdir("out/deep")
+        make("out/deep")
+        (root / "out/deep/own").write_text("x")
+
+    record = stage(functools.partial(work, host["put"]))
+    assert used(record) == {"others_in": {"out/deep": ["own"]}}
+    assert record["found_in"] == {"out/deep": answer()}
+    shutil.rmtree(root / "out")
+    assert used(stage(functools.partial(work, os.makedirs))) == {}, "it asked in order to make it"
+
+
+def test_the_last_list_counts_for_a_stage_that_waited(root: pathlib.Path, stage: Finish) -> None:
+    (root / "data").mkdir()
+    grow_older(root / "data")
+    other = "import sys, time; sys.stdin.read(1); open('data/other', 'w')"
+
+    def work() -> None:
+        with subprocess.Popen([sys.executable, "-c", other], stdin=subprocess.PIPE) as started:
+            while not os.listdir("data"):
+                started.communicate(b"x")
+
+    assert stage(work)["found_in"] == {"data": answer("other")}
 
 
 def test_a_name_that_was_there_only_for_one_look_is_seen(root: pathlib.Path, stage: Finish) -> None:
@@ -1764,7 +1859,7 @@ def test_a_name_that_was_there_only_for_one_look_is_seen(root: pathlib.Path, sta
 
     record = stage(work)
     assert record["dirs"] == ["data"]
-    assert record["as_of"] == {}
+    assert record["found_in"] == {"data": answer("other")}
 
 
 def test_a_change_during_the_check_is_seen(
@@ -1773,8 +1868,8 @@ def test_a_change_during_the_check_is_seen(
     (root / "data").mkdir()
     names, is_over = _stage._names, False
 
-    def and_then_another(folder: str) -> dict[str, str]:
-        found = names(folder)
+    def and_then_another(folder: str, *kind: Any) -> dict[str, str]:
+        found = names(folder, *kind)
         if is_over:
             subprocess.run(["touch", "data/other"], check=True)
         return found
@@ -1787,26 +1882,30 @@ def test_a_change_during_the_check_is_seen(
 
     monkeypatch.setattr(_stage, "_names", and_then_another)
     grow_older(root / "data")
-    assert stage(work)["as_of"] == {}
+    assert stage(work)["found_in"] == {"data": answer()}
 
 
 @pytest.mark.parametrize("command", ["mkdir data/given", "ln -s /etc data/given"])
 def test_a_name_that_is_another_kind_now_is_a_change(
     command: str, root: pathlib.Path, stage: Finish
 ) -> None:
+    """For whoever was told the kind. `os.listdir` gives the names alone."""
+    now = {"mkdir": "directory", "ln": "link"}[command.split()[0]]
     (root / "data").mkdir()
     (root / "data/given").write_text("x")
     grow_older(root / "data")
 
-    def work() -> None:
-        os.listdir("data")
+    def work(lists: Callable[[str], Iterable[object]]) -> None:
+        list(lists("data"))
         replace(root / "data/own")
-        subprocess.run(["rm", "data/given"], check=True)
+        subprocess.run(["rm", "-r", "data/given"], check=True)
         subprocess.run(command.split(), check=True)
 
-    record = stage(work)
-    assert record["dirs"] == ["data"]
-    assert record["as_of"] == {}
+    record = stage(functools.partial(work, os.scandir))
+    assert (record["dirs"], record["found_in"]) == (["data"], {"data": answer("given")})
+    grow_older(root / "data")
+    record = stage(functools.partial(work, os.listdir))
+    assert (record["dirs"], record["found_in"]) == (["data"], {"data": answer("own", given=now)})
 
 
 def test_the_names_of_a_large_directory_are_not_read(
@@ -1815,8 +1914,8 @@ def test_the_names_of_a_large_directory_are_not_read(
     (root / "data").mkdir()
     grow_older(root / "data")
     monkeypatch.setattr(_stage, "_LARGE_DIRECTORY", 1)
-    record = stage(lambda: [os.listdir("data"), replace(root / "data/own")])
-    assert record["dirs"] == ["data"]
+    record = stage(lambda: [os.path.exists("data/no"), replace(root / "data/own")])
+    assert record["links"] == ["data/no"]
     assert record["as_of"] == {}
 
 
@@ -2644,6 +2743,7 @@ def test_the_words_of_a_record() -> None:
         "as_of": {},
         "got": {},
         "wrote_in": [],
+        "found_in": {},
     }
     assert watch.explain(record) == [
         "words.txt: it read; pipeline.input('words.txt') declares it",

@@ -436,7 +436,10 @@ def test_a_directory_where_a_program_puts_its_file_is_as_it_saw_it(
         assert one["made_in"] == ({} if is_listed else {"notes": ["own.txt"]})
         assert (one["files"], one["links"]) == ([], ["notes/no"])
         assert one["left"] == [path for path in one["got"] if path == "notes/own.txt"]
-        assert one["as_of"].keys() == {"notes", "notes/no"}
+        # The names that a list gave are said where the directory changed after that.
+        is_known = way == "the stage after a program" and not is_later
+        assert one["as_of"].keys() == ({"notes/no"} if is_known else {"notes", "notes/no"})
+        assert one["found_in"].keys() == ({"notes"} if is_known else set())
         assert one["missed"] + one["unheard"] == []
 
 
