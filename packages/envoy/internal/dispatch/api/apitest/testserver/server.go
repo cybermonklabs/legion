@@ -68,7 +68,11 @@ import (
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
-	if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
+	atOnce := strconv.Itoa(apitest.ApiTestParallelism)
+	if fewer := os.Getenv("MEASURE_TESTS_AT_ONCE"); fewer != "" {
+		atOnce = fewer
+	}
+	if err := flag.Set("test.parallel", atOnce); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
 	accesslog.SetOutput(io.Discard)
