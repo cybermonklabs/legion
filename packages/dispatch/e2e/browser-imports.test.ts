@@ -1,5 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
@@ -69,7 +78,7 @@ describe("writeIndex", () => {
 // The shared web files of a unit fixture: no test is among them. web/pick.ts imports "./x.test",
 // which resolves to the shared web/x.test.js unless the shard owns web/x.test.ts. web/lister.ts
 // imports what web/cases/ holds, so a shard that owns web/cases/two.test.ts lists it too and walks
-// its imports, web/deep.ts among them.
+// its imports, web/deep.ts among them. EXECUTABLE names the files the fixture makes executable.
 const UNIT_FILES: Readonly<Record<string, string>> = {
   "packages/lib/package.json": JSON.stringify({
     name: "@fixture/lib",
@@ -100,6 +109,10 @@ const UNIT_TESTS: Readonly<Record<string, string>> = {
   "web/stray.test.ts": 'import "./stray";\n',
 };
 
+// One shared file and one test are executable and every other fixture file is not, so a copy that
+// loses or adds the executable bit of either kind of file shows.
+const EXECUTABLE = ["packages/fixture/web/pick.ts", "packages/fixture/web/x.test.ts"];
+
 const UNIT: UnitConfig = {
   roots: ["web/setup.ts", "@fixture/lib"],
   workspaces: { "@fixture/lib": "packages/lib" },
@@ -115,6 +128,7 @@ function writeUnitFixtureIndex(root: string): { index: string; sources: string }
       Object.entries(UNIT_TESTS).map(([name, text]) => [`packages/fixture/${name}`, text])
     )
   );
+  for (const name of EXECUTABLE) chmodSync(join(root, name), 0o755);
   mkdirSync(join(root, "out"), { recursive: true });
   const request: UnitIndexRequest = {
     directory: "packages/fixture",
@@ -141,6 +155,29 @@ function treeOf(dir: string): Record<string, string> {
   };
   visit(dir);
   return files;
+}
+
+// Each file of a shard's directory against the fixture file at its workspace path: the same bytes
+// and the same executable bit. The shared walk and the shard's own walk copy through the same code,
+// so comparing their two directories cannot see a wrong copy; this compares each copy with its source.
+function expectCopiesOfSources(root: string, out: string): void {
+  const names = Object.keys(treeOf(join(root, out)));
+  const executable = (path: string) => (statSync(path).mode & 0o111) !== 0;
+  for (const name of names) {
+    const copy = join(root, out, name);
+    const source = join(root, name);
+    expect({ name, bytes: readFileSync(copy).toString("base64") }).toEqual({
+      name,
+      bytes: readFileSync(source).toString("base64"),
+    });
+    expect({ name, executable: executable(copy) }).toEqual({
+      name,
+      executable: executable(source),
+    });
+  }
+  // A directory without an executable file, or without a plain one, checks nothing of that kind.
+  expect(names.filter((name) => executable(join(root, name))).length).toBeGreaterThan(0);
+  expect(names.filter((name) => !executable(join(root, name))).length).toBeGreaterThan(0);
 }
 
 // A shard's directory, or its build's error, from the index at `index` under root. Its own files are
@@ -229,6 +266,8 @@ describe("writeUnitGroup", () => {
       const own = unitShard(dir, unwalked, tests, `out/${name}-own`);
       expect(typeof shared).toBe("object");
       expect(shared).toEqual(own);
+      expectCopiesOfSources(dir, `out/${name}`);
+      expectCopiesOfSources(dir, `out/${name}-own`);
     }
     const plain = Object.keys(treeOf(join(dir, "out/plain")));
     const owner = Object.keys(treeOf(join(dir, "out/owner")));
@@ -245,6 +284,8 @@ describe("writeUnitGroup", () => {
     const shared = unitShard(dir, "out/unit.json", tests, "out/listing", others);
     const own = unitShard(dir, unwalked, tests, "out/listing-own", others);
     expect(shared).toEqual(own);
+    expectCopiesOfSources(dir, "out/listing");
+    expectCopiesOfSources(dir, "out/listing-own");
     expect(Object.keys(shared)).toContain("packages/fixture/web/deep.ts");
   });
 
