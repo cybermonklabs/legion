@@ -37,7 +37,6 @@
 //packages/daemon/internal/api:api_test	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_10	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_11	medium	moderate	300
-//packages/daemon/internal/api:api_test_shard_12	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_2	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_3	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_4	medium	moderate	300
@@ -716,7 +715,7 @@
 //packages/envoy/internal/dispatch/api/tests/search:search_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_29
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_30
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/search:no_database_test
-//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/plain:no_database_test
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_4	medium	moderate	300	//packages/daemon/internal/api:api_test_shard_12
 //packages/envoy/internal/dispatch/architecture/notes:notes_test	medium	long	600
 //packages/envoy/internal/dispatch/architecture:architecture_alone_test	medium	long	600
 //packages/envoy/internal/dispatch/architecture:architecture_test	medium	moderate	-

@@ -77,15 +77,14 @@ func oracleReadableSubtree(issues map[string]apitest.StoredIssueMeta, anchor str
 	return seen
 }
 
-func readerSees(t *testing.T, database *store.Store, corpus issuelistseed.Corpus, login string) func(apitest.StoredIssueMeta) bool {
+func readerSees(t *testing.T, database *store.Store, login string) func(apitest.StoredIssueMeta) bool {
 	t.Helper()
 	viewer, err := access.Resolve(t.Context(), database.Pool, model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest, Proven: true})
 	if err != nil {
 		t.Fatalf("resolve %s: %v", login, err)
 	}
-	credential := access.Credential{PersonSees: viewer.Sees, Person: true, Browser: true}
 	return func(m apitest.StoredIssueMeta) bool {
-		return credential.Sees(m.Project, m.Project == corpus.PrivateProject)
+		return slices.Contains(viewer.Sees, m.Project)
 	}
 }
 
@@ -274,7 +273,7 @@ func newFakeListenerServer(t *testing.T, roster *apitest.FakeRoster) string {
 // and TestTheAncestorFilterAnswersANonMemberEveryIssueItMayReadBelowTheAnchor as a non-member,
 // including paging, depth cap (32nd link kept, 33rd excluded), cross-project walk, combined
 // filters, route_status with a live roster, and, as the member, reparent exclusion. The oracle walks
-// down the stored parents in Go only through issues the reader may read (access.Credential.Sees),
+// down the stored parents in Go only through issues the reader may read (readerSees),
 // and every item's parent, progress and blockers are held to what the reader may read, and its
 // priority to what its whole parent chain resolves (checkReadableFields).
 //
@@ -343,8 +342,8 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 	}
 
 	sees := map[string]func(apitest.StoredIssueMeta) bool{
-		corpus.Member:   readerSees(t, database, corpus, corpus.Member),
-		corpus.Outsider: readerSees(t, database, corpus, corpus.Outsider),
+		corpus.Member:   readerSees(t, database, corpus.Member),
+		corpus.Outsider: readerSees(t, database, corpus.Outsider),
 	}
 
 	issues := apitest.LoadStoredIssues(t, database)
@@ -3066,7 +3065,7 @@ func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	appendOn := func(tx pgx.Tx, key string) int64 {
 		t.Helper()
 		event, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "person-0"}, Payload: map[string]any{},
+			IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "person-0"}, Payload: model.IssueEventPayload{},
 		})
 		if err != nil {
 			t.Fatalf("append on %s: %v", key, err)

@@ -1,2 +1,0 @@
-# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
-login_cluster_test.go 1 timing-as-subject levelHubs.requireQuiet counts what each server takes from its routes in 2 seconds, and a request that two servers hand to each other is seen only as time passes.
