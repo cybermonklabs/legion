@@ -1685,6 +1685,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   instead of resetting the volume, and a later launch can reset it; the reset deletes that session
   home with the rest of the volume. An issue admitted under `codex_issues` is never reset this way:
   it keeps its volume after any failed init container.
+  Before you reset a kept volume by hand, stop and ask the Legion owner.
 - **An issue's work is gone after its pod was replaced.** That is the shape of the runtime, not a
   failure: an issue's disk is its pod's own and is deleted with the pod, so a stop, a close, a
   node loss or a launch that replaces the pod takes the workspace with it. What survives is what

@@ -155,8 +155,9 @@
 -- 6. Roll this release out in one step: the daemon at this release, with its legion.yaml at this
 --    release's shape (`runtime.kubernetes.issue_volume` where the file set `tree_volume`, one
 --    `resources.issue` entry where it set a `resources.<role>` entry per workflow role, and
---    `resources.controller` as `{cpu, memory}`, and a store that keeps sessions in a database with
---    that store's own key, which for a deployment today is `session_store: postgres` with the
+--    `resources.controller` as `{cpu, memory}` (with `cpu_request` and `memory_request` below them
+--    where the requests were lower) where it set that entry's `requests` and `limits`, and a store
+--    that keeps sessions in a database with that store's own key, which for a deployment today is `session_store: postgres` with the
 --    `session_dsn_secret` key the providers Secret holds the database's URL under, and under
 --    `cloudsql-iam` is `session_database`) — keep a copy of the whole file as it was, since the
 --    earlier release refuses this release's shape key by key and a rollback puts that copy back;

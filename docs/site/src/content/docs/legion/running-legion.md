@@ -1200,8 +1200,9 @@ What each part is for:
   (`DISPATCH_LEGION_STATE_TOKEN_DIR`), bound to this daemon's URL
   (`DISPATCH_LEGION_STATE_TOKEN_URLS`), the only URL Dispatch presents it to. Without it no service
   reads the state. A file that cannot be read refuses the start. A daemon of an earlier release
-  refuses this key: where you cannot mount the file first and add the key in the same change as
-  the daemon release, stop and ask the Legion owner.
+  refuses this key: where Dispatch and every other state reader do not yet present this bearer, or
+  you cannot mount the file first and add the key in the same change as the daemon release, stop
+  and ask the Legion owner.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
@@ -1401,6 +1402,8 @@ What each part is for:
     tester: [/etc/legion-operator-roles/fallback.yml]
     merger: [/etc/legion-operator-roles/fallback.yml]
   ```
+
+  A deployment that wants a model fallback chain only for the roles whose output a machine checks keeps `retry.modelFallback` off in the operator's `overlay.yml` and puts the chain in an overlay of its own, in a ConfigMap of its own (`apply.sh` writes only `legion-operator-route`'s two keys):
 
   ```yaml
   # fallback.yml: kubectl -n legion create configmap legion-operator-roles --from-file=fallback.yml
@@ -2519,7 +2522,7 @@ answered ask.
 
 A second `POST` to the same daemon process, a dry run's included, answers the release that process ran and starts no other, so the command run again reads the release.
 
-Where the result shows a left issue pod with no claim line, or a claim line that does not end `queued (the next boot does not start it)`, stop and ask the Legion owner before you run the release again.
+Where the result shows a left issue pod with no claim line, or a claim line that does not end `queued (the next boot does not start it)`, stop and ask the Legion owner before step 1.
 
 Move nothing while such a pod stands, and recover it in this order:
 
