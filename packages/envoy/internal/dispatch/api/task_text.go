@@ -10,16 +10,17 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const taskTextRequestBytes = 16 << 20
 
 var (
-	taskTextBodyLimit = bodyLimitOf(taskTextRequestBytes, errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", taskTextRequestBytes))
+	taskTextBodyLimit = core.BodyLimitOf(taskTextRequestBytes, core.Errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", taskTextRequestBytes))
 
-	errTaskTextMissing = errorf(apicode.TaskTextMissing, "the launch has no saved task text: its daemon sends the worker the text itself")
-	errTaskTextStale   = errorf(apicode.RunReportConflict, "the task text was written from a plan or from review inputs that this launch does not have now")
+	errTaskTextMissing = core.Errorf(apicode.TaskTextMissing, "the launch has no saved task text: its daemon sends the worker the text itself")
+	errTaskTextStale   = core.Errorf(apicode.RunReportConflict, "the task text was written from a plan or from review inputs that this launch does not have now")
 )
 
 func bindTaskText(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt string, number int64,
@@ -32,7 +33,7 @@ func bindTaskText(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWo
 		return &saved, nil
 	}
 	if strings.TrimSpace(given.Text) == "" {
-		return nil, errorf(apicode.RunReportInput, "task_text holds no text")
+		return nil, core.Errorf(apicode.RunReportInput, "task_text holds no text")
 	}
 	plan, version := workflow.SelectedPlanVersion()
 	if given.PlanID != plan || given.PlanVersion != version || given.ReviewBase != confirmed.ReviewBase ||
@@ -49,23 +50,23 @@ func (s *server) readTaskText(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		ctx := taskDependencyContext(r.Context(), write.writer.callerProject)
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.issue)
+		ctx := core.TaskDependencyContext(r.Context(), write.writer.CallerProject)
+		workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 		if err != nil {
 			return nil, err
 		}
-		attempt := workflow.Attempt(write.run)
+		attempt := workflow.Attempt(write.Run)
 		if attempt == nil {
 			return nil, errReportMissing
 		}
-		ready, err := authorizeCurrentTaskLaunch(ctx, write.tx, workflow, write.runReportTarget, number, attempt.TaskKey, write.writer, http.Header{})
+		ready, err := authorizeCurrentTaskLaunch(ctx, write.tx, workflow, write.RunReportTarget, number, attempt.TaskKey, write.writer, http.Header{})
 		if err != nil {
 			return nil, err
 		}
 		if !ready {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
-		read, err := workflowstore.RecordTaskTextRead(ctx, write.tx, write.issue, write.run, number)
+		read, err := workflowstore.RecordTaskTextRead(ctx, write.tx, write.Issue, write.Run, number)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, errTaskTextMissing
 		}

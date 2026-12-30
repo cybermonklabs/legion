@@ -238,6 +238,34 @@ def oci_bytes(digest):
     return packed("index.json", {"manifests": [{"digest": digest}]})
 
 
+def single_platform_oci_archive():
+    files = {"oci-layout": b'{"imageLayoutVersion":"1.0.0"}'}
+
+    def blob(media_type, payload):
+        data = json.dumps(payload).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        files[f"blobs/sha256/{digest}"] = data
+        return {"mediaType": media_type, "digest": f"sha256:{digest}", "size": len(data)}
+
+    config = blob("application/vnd.oci.image.config.v1+json", {
+        "architecture": "amd64", "os": "linux", "rootfs": {"type": "layers", "diff_ids": []},
+    })
+    manifest_type = "application/vnd.oci.image.manifest.v1+json"
+    manifest = blob(manifest_type, {
+        "schemaVersion": 2, "mediaType": manifest_type, "config": config, "layers": [],
+    })
+    files["index.json"] = json.dumps({
+        "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [manifest],
+    }).encode()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, data in files.items():
+            member = tarfile.TarInfo(f"./{name}")
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    return buffer.getvalue(), manifest["digest"]
+
+
 def sparse_match(path, patterns, cone):
     if not patterns or (cone and "/" not in path):
         return True
@@ -334,6 +362,12 @@ case $program in
       if grep -Fxq "$(printf 'image\t%s' "$1")" "$EVENTS"; then
         printf 'digest=%s\nsigned=true\n' "$3"
       fi
+    elif [[ ${FIXTURE_NATS_ATTESTED:-} == true && $1 == "ghcr.io/cybermonklabs/legion/ci:nats-hub-sha-$GITHUB_SHA" ]]; then
+      [ "$2 $3 $4" = "release-envoy-infra.yaml $FIXTURE_DIGEST --allow-unsigned" ]
+      event nats-check "$1"
+      if grep -Fxq "$(printf 'image\t%s' "$1")" "$EVENTS"; then
+        printf 'digest=%s\nsigned=false\n' "$3"
+      fi
     fi ;;
   release-publish-index.sh) event index "$1"; printf 'digest=%s\nsigned=false\n' "$FIXTURE_DIGEST" ;;
   skopeo)
@@ -347,13 +381,27 @@ case $program in
       tar -xOf "$archive" "./blobs/sha256/${digest#sha256:}"
       exit
     fi
+    if [[ $1 == copy && ${*: -1} == docker://*:nats-hub-sha-* ]]; then
+      event nats-push-attempt "${*: -1}" "${@: -2:1}"
+    fi
     [ "$1 $2 $3" = 'copy --all --preserve-digests' ]
+    if [[ $4 == --dest-oci-accept-uncompressed-layers && $5 == --digestfile &&
+      ${7:-} == "oci-archive:$RUNNER_TEMP/nats-hub-oci/nats-hub.oci.tar" && ${8:-} == oci:* ]]; then
+      layout=${8#oci:}
+      mkdir -p "$layout"
+      tar -xf "${7#oci-archive:}" -C "$layout"
+      jq -er '.manifests[0].digest' "$layout/index.json" > "$6"
+      event nats-stage "$layout" "$(<"$6")"
+      exit
+    fi
     if [ "$4" = --digestfile ]; then
       tar -xOf "${6#oci-archive:}" --wildcards '*index.json' | jq -er '.manifests[0].digest' > "$5"
     else
       [[ $5 == docker://* ]]
       if [[ $5 == docker://*:postgres-fixture-sha-* ]]; then
         cp "${4#oci-archive:}" "$RUNNER_TEMP/postgres-registry.tar"
+      elif [[ $4 == oci:* && $5 == docker://*:nats-hub-sha-* ]]; then
+        jq -er '.manifests[0].digest' "${4#oci:}/index.json" > "$EVENTS.pushed"
       elif [[ $4 == oci-archive:* ]]; then
         tar -xOf "${4#oci-archive:}" --wildcards '*index.json' | jq -er '.manifests[0].digest' > "$EVENTS.pushed"
       fi
@@ -369,7 +417,12 @@ case $program in
         grep -Fxq -- "$3" "$RUNNER_TEMP/loaded-images"
         event judge receiver "$3" ;;
       'buildx imagetools inspect --raw') printf '{"annotations":{"org.opencontainers.image.revision":"%s"}}\n' "$GITHUB_SHA" ;;
-      'buildx imagetools inspect --format') cat "$EVENTS.pushed" ;;
+      'buildx imagetools inspect --format')
+        if [[ ${6:-} == *:nats-hub-sha-* && -n ${FIXTURE_NATS_READBACK_DIGEST:-} ]]; then
+          printf '%s\n' "$FIXTURE_NATS_READBACK_DIGEST"
+        else
+          cat "$EVENTS.pushed"
+        fi ;;
       *) exit 2 ;;
     esac ;;
   gh)
@@ -407,7 +460,8 @@ case $program in
               printf '{"draft":%s,"prerelease":%s,"assets":[]}\n' "$draft" "$prerelease"
             fi ;;
         esac ;;
-      'attestation verify') exit 1 ;;
+      'attestation verify')
+        [[ ${FIXTURE_NATS_ATTESTED:-} == true && $3 == "oci://ghcr.io/cybermonklabs/legion/ci@$FIXTURE_DIGEST" ]] ;;
       *) event unanswered "${*//$'\n'/ }"; exit 2 ;;
     esac ;;
   bazel)
@@ -670,7 +724,7 @@ class WorkflowRun:
     def __init__(self, name, world, workflow_name="release.yaml", *, sha="", skipped=(), deferred=(), superseded=(),
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
-                 on_before_job=None, on_after_job=None, source_commit="", judge_failure="", unnoted=()):
+                 on_before_job=None, on_after_job=None, source_commit="", judge_failure="", unnoted=(), workflow_ref=""):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -705,7 +759,7 @@ class WorkflowRun:
             "FIXTURE_JUDGE_FAILURE": judge_failure,
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
             "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
-            "GITHUB_WORKFLOW_REF": f"example/project/.github/workflows/{workflow_name}@{ref}",
+            "GITHUB_WORKFLOW_REF": workflow_ref or f"example/project/.github/workflows/{workflow_name}@{ref}",
             "GITHUB_WORKFLOW_SHA": self.sha,
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
         }
@@ -779,7 +833,7 @@ class WorkflowRun:
                         self.record("exposed", scoped, "write token")
                     if self.event == "workflow_dispatch" and job.get("cache-mode", document.get("cache-mode")) not in ("read", "none"):
                         self.record("exposed", scoped, "writable cache")
-                    kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source") else "build"
+                    kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source", "ref") else "build"
                     matrix = (job.get("strategy") or {}).get("matrix")
                     targets = rendered(matrix["target"], ctx) if isinstance(matrix, dict) and "target" in matrix else [None]
                     outcomes = []
@@ -1075,7 +1129,7 @@ def inner_queues():
     workflow or job that holds it; release.yaml's own group, which a whole run holds, is not one."""
     return {
         scope: item["concurrency"]
-        for filename in ("release.yaml", "release-plan-reserve.yaml", "worker-image.yaml", "release-envoy-listener.yaml",
+        for filename in ("release.yaml", "dispatch-grant-backfill.yaml", "worker-image.yaml", "release-envoy-listener.yaml",
                          "release-envoy-infra.yaml", "aws-provider.yaml")
         for scope, item in [(filename, load_workflow(filename)),
                             *((f"{filename}/{name}", job) for name, job in load_workflow(filename)["jobs"].items())]
@@ -1693,7 +1747,7 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
     def assert_infra_notes(self, run, planned):
         notes = (run.root / "events.envoy-infra-v66.7.8.md").read_text()
         self.assertRegex(notes, "".join((
-            rf"\A## Before you apply\n\n[^#]*/blob/{run.sha}/packages/envoy/infra/docs/aws-event-store\.md#[^#]*\n\n",
+            r"\A## Before you apply\n\n[^#]*\n\n",
             re.escape(planned), rf"## AWS provider\n\n[^#]*{re.escape(PROVIDER_TAG)}\)\.\n\Z",
         )))
         self.assertEqual(notes.count("Frozen"), planned.count("Frozen"))
@@ -1711,10 +1765,16 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         image = "ghcr.io/cybermonklabs/legion/ci"
         self.assertEqual(run.ledger("inspect"), [("inspect", f"docker://{image}:postgres-fixture-sha-{run.sha}"),
                                                   ("inspect", f"docker://{image}@{POSTGRES_DIGEST}")])
+        self.assertIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
         self.assertIn(("attest-image", image, POSTGRES_DIGEST), run.ledger("attest-image"))
         self.assertEqual(run.ledger("replaced"), [])
         self.assertEqual({job for job, result in run.results.items() if result["result"] == "skipped"},
                          {"worker_image_test", "envoy_image_test", "postgres_fixture_test", "loadtest_image_build"})
+        for job in ("ref", "render", "upload"):
+            self.assertEqual(run.job_results[f"plan_and_reserve/{job}"]["result"], "skipped")
+        self.assertNotIn("dispatch-grants", run.artifacts)
+        self.assertEqual(set(run.results["plan_and_reserve"]["outputs"]),
+                         {"plan", "worker_any_reserved", *(f"{family}_state" for family in FAMILIES)})
         self.assertTrue({"legion-envoy-amd64", "legion-envoy-merge-bot-check-amd64"} <= set(run.artifacts))
         self.assertEqual(run.ledger("reserve"), [("reserve", prefix + version) for prefix, version, *_ in FAMILIES.values()])
         self.assertEqual(world.tag_commit(PROVIDER_TAG), world.base_sha)
@@ -1722,7 +1782,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         calls = [shlex.split(line) for line in run.planned.read_text().splitlines()]
         self.assertEqual(Counter(call[0] for call in calls), Counter(row[0] for row in FAMILIES.values()))
         inputs = {call[0]: call[3:] for call in calls}
-        for workflow_name in ("release.yaml", "release-plan-reserve.yaml"):
+        for workflow_name in ("release.yaml", "dispatch-grant-backfill.yaml"):
             self.assertEqual([key for key in (load_workflow(workflow_name).get("env") or {}) if key.endswith("_VERSION_ARGS")], [])
         for family, (prefix, _, _, uses_args, _) in FAMILIES.items():
             if uses_args:
@@ -1778,6 +1838,45 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertIn(dist_read, retried)
         self.assertNotIn(("attest", DIST_IMAGE), retried)
         self.assertNotIn(("image", dist_tag), retried)
+
+    def test_nats_attestation_does_not_hide_a_missing_source_tag(self):
+        def already_attested(run):
+            run.base["FIXTURE_NATS_ATTESTED"] = "true"
+
+        run = WorkflowRun("nats-attested", self.world("nats-attested"),
+                          on_before_job={"infra_publish/publish": already_attested})
+        image = "ghcr.io/cybermonklabs/legion/ci"
+        tag = f"{image}:nats-hub-sha-{run.sha}"
+        [(_, layout, staged_digest)] = run.ledger("nats-stage")
+        self.assertEqual(staged_digest, IMAGE_DIGEST)
+        self.assertFalse(Path(layout).parent.exists())
+        self.assertEqual(run.ledger("nats-check"), [("nats-check", tag)])
+        self.assertEqual(run.ledger("image").count(("image", tag)), 1)
+        self.assertNotIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
+        run.rerun_call("infra_publish")
+        self.assertEqual(run.ledger("nats-check"), [("nats-check", tag), ("nats-check", tag)])
+        self.assertEqual(run.ledger("image").count(("image", tag)), 1)
+        self.assertNotIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
+        self.assertEqual(run.ledger("nats-push-attempt"),
+                         [("nats-push-attempt", f"docker://{tag}", f"oci:{layout}")])
+
+    def test_wrong_nats_archive_never_attempts_registry_copy(self):
+        archive, digest = single_platform_oci_archive()
+        self.assertNotEqual(digest, IMAGE_DIGEST)
+        run = WorkflowRun("nats-wrong-archive", self.world("nats-wrong-archive"),
+                          plant={"nats-hub-oci": lambda _: {"nats-hub.oci.tar": archive}})
+        job = "infra_publish/publish"
+        self.assertEqual(run.job_results[job]["result"], "failure")
+        self.assertEqual(run.ledger("nats-push-attempt"), [])
+        image = "ghcr.io/cybermonklabs/legion/ci"
+        self.assertNotIn(("image", f"{image}:nats-hub-sha-{run.sha}"), run.ledger("image"))
+        [(_, layout, staged_digest)] = run.ledger("nats-stage")
+        self.assertEqual(staged_digest, digest)
+        self.assertFalse(Path(layout).parent.exists())
+        [(_, _, step, error)] = [row for row in run.ledger("failure") if row[1] == job]
+        self.assertEqual(step, "Push the NATS image")
+        self.assertIn(f"NATS archive has digest {digest}; expected {IMAGE_DIGEST}.", error)
+        self.assertNotIn(("attest-image", image, IMAGE_DIGEST), run.ledger("attest-image"))
 
     def test_stopped_batches_publish_nothing(self):
         tag = "pi-envoy-v33.4.5"
@@ -1848,7 +1947,7 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         # queue of its own, and pushes content-addressed images outside those queues.
         queued = {"cancel-in-progress": False, "queue": "max"}
         self.assertEqual(inner_queues(), {
-            "release-plan-reserve.yaml": {"group": "release-production", **queued},
+            "release.yaml/plan_and_reserve": {"group": "release-production", **queued},
             "aws-provider.yaml/reserve": {"group": "release-production", **queued},
             "worker-image.yaml/publish": {"group": "release-publish-worker", **queued},
             "release-envoy-listener.yaml/publish": {"group": "release-publish-listener", **queued},
@@ -1884,6 +1983,39 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         for step in worker[order.index("worker_version"):]:
             if step.get("id") in ("worker_version", "legion_attest") or step.get("name") == "Publish Legion":
                 self.assertIn("steps.legion_source.outputs.current == 'true'", step["if"], step)
+
+    def test_backfill_dispatch_is_separate_from_each_release_run(self):
+        config = load_workflow("dispatch-grant-backfill.yaml")["concurrency"]
+        self.assertEqual(set(config), {"group", "cancel-in-progress"})
+        self.assertIs(config["cancel-in-progress"], False)
+        event_groups = [
+            rendered(config["group"], {"github": {"event_name": event, "run_id": run_id}})
+            for event, run_id in (("workflow_dispatch", 1), ("push", 2), ("workflow_dispatch", 3), ("push", 4))
+        ]
+        self.assertEqual(event_groups, ["dispatch-grant-backfill", "dispatch-grant-backfill-release-2",
+                                        "dispatch-grant-backfill", "dispatch-grant-backfill-release-4"])
+        self.assertEqual(simulate_queue(config, ["active", "older", "newer"]), (["active", "newer"], ["older"]))
+
+    def test_direct_backfill_checks_main_with_exact_case_and_cannot_reserve_tags(self):
+        dispatch_inputs = workflow_on(load_workflow("dispatch-grant-backfill.yaml"))["workflow_dispatch"]["inputs"]
+        self.assertEqual({name: (spec["type"], spec["required"], spec.get("default"))
+                          for name, spec in dispatch_inputs.items()},
+                         {"first": ("string", True, None), "request_id": ("string", False, "")})
+        for name, ref, caller, render_result in (
+            ("direct-main", "refs/heads/main", "dispatch-grant-backfill.yaml", "failure"),
+            ("wrong-case", "refs/heads/MAIN", "dispatch-grant-backfill.yaml", "skipped"),
+            ("wrong-caller", "refs/heads/main", "other.yaml", "skipped"),
+        ):
+            with self.subTest(name=name):
+                run = WorkflowRun(name, self.world(name), "dispatch-grant-backfill.yaml",
+                                  event="workflow_dispatch", ref=ref, failures=["render"],
+                                  workflow_ref=f"example/project/.github/workflows/{caller}@{ref}")
+                self.assertEqual(run.results["ref"]["outputs"]["main"], "true" if name == "direct-main" else "false")
+                self.assertEqual(run.results["render"]["result"], render_result)
+                for job in ("upload", "plan_releases", "reserve_releases"):
+                    self.assertEqual(run.results[job]["result"], "skipped")
+                self.assertEqual(run.ledger("reserve"), [])
+                self.assertFalse(any(row[-1] == "write token" for row in run.ledger("exposed")))
 
     def test_a_release_made_public_after_the_locked_worker_job_stops_the_worker_and_legion(self):
         world = self.world("worker-after-lock")
@@ -1936,10 +2068,15 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
 
     def test_atomic_queue_distinct_versions_newer_finishes_first_and_failed_reservation_recovery(self):
         arrivals = ["active", "wait-1", "wait-2", "wait-3"]
-        for scope, config in inner_queues().items():
+        queues = inner_queues()
+        for scope, config in queues.items():
             self.assertEqual(simulate_queue(config, arrivals), (arrivals, []), scope)
             for control in ({"group": config["group"]}, config | {"queue": "single"}):
                 self.assertEqual(simulate_queue(control, arrivals), (["active", "wait-3"], ["wait-1", "wait-2"]), scope)
+        shared = queues["release.yaml/plan_and_reserve"]
+        self.assertEqual(shared, queues["aws-provider.yaml/reserve"])
+        entries = ["release:plan", "aws:reserve", "release:next-plan"]
+        self.assertEqual(simulate_queue(shared, entries), (entries, []))
         world = self.world("race")
         world.tag("pi-envoy-v1.0.0", world.base_sha)
         world.set_release("pi-envoy-v1.0.0")

@@ -124,16 +124,12 @@
 ["TestEachRollbackScriptOfD0sTriggersChangesNothingWhenItFailsPartway"]	1800
 ["TestEmbeddingsMigrationsLockOneTableAtATime"]	1800
 ["TestEveryConnectionOfTheDisplayTreeFillsPoolBoundsItsStatements"]	1800
-["TestEveryEnumerationCheckMatchesItsGoSet"]	1800
 ["TestEveryExistingPullRequestHeadReadsItsAttributionComplete"]	1800
 ["TestEveryMigrationFileIsEmbedded"]	1800
 ["TestEveryMigrationLeavesANewDatabaseHoldingBtreeGin"]	1800
 ["TestEveryMigrationLeavesANewDatabaseHoldingPgTextsearch"]	1800
-["TestEveryPredicateCheckAgreesWithItsGoCode"]	1800
-["TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned"]	1800
 ["TestEverySessionDispatchOpensRunsWithJITOff"]	1800
 ["TestEveryStoredPullRequestReadsNoHeadRepository"]	1800
-["TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin"]	1800
 ["TestEveryWriteOfAQuestionMapInputMovesItsKeys"]	1800
 ["TestExecNonTransactionalUnderTheCallersContextLeavesABuildItEndsInvalid"]	1800
 ["TestGitHubAuthorityConnectionBelongsToPrincipalAndGeneration"]	1800
@@ -149,7 +145,6 @@
 ["TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection"]	1800
 ["TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration"]	1800
 ["TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound"]	1800
-["TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues"]	1800
 ["TestGithubTokenSealBindsTheOwnerAndTheKind"]	1800
 ["TestGithubTokenSealDrawsAFreshNonce"]	1800
 ["TestGithubTokenSealHasAPurposeOfItsOwn"]	1800
@@ -317,9 +312,7 @@
 ["TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt"]	1800
 ["TestMomentOnHandsNoMomentWithoutAClockAndTheClocksReadingWithOne"]	1800
 ["TestNoArtifactIsLeftWithAWrongVersionCount"]	1800
-["TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault"]	1800
 ["TestNoMigrationWritesAKeywordVersion"]	1800
-["TestOnlyTheEventsIDDefaultDrawsFromItsSequence"]	1800
 ["TestOpenRefusesAConnectionStringThatSetsThePoolSize"]	1800
 ["TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools"]	1800
 ["TestOpenWithPoolBudgetSizesEveryPoolToItsBudget"]	1800
@@ -336,7 +329,6 @@
 ["TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads"]	1800
 ["TestReadSideBySideGivesEachReadAMarkOfItsOwn"]	1800
 ["TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead"]	1800
-["TestRecordingAGitHubReadAttemptNotifiesItsChannel"]	1800
 ["TestRequestKeyWireMigrationPreservesLegacyAndNormalizesEnvelopes"]	1800
 ["TestRequestKeyWireMigrationRefusesAnEnvelopeWithoutItsValue"]	1800
 ["TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem"]	1800
@@ -419,7 +411,6 @@
 ["TestTheGateRetirementAndARetiredBuildReadBothFinish"]	1800
 ["TestTheGateRetirementKeepsTheLastReleasesFleetObjects"]	1800
 ["TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack"]	1800
-["TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer"]	1800
 ["TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues"]	1800
 ["TestTheIssueCreateMigrationKeepsStoredScopesAndAdmitsIssueCreate"]	1800
 ["TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders"]	1800
