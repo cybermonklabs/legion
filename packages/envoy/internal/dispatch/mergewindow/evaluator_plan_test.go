@@ -227,8 +227,8 @@ func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
 // rank order. Here o/r's clearing success has no Dispatch issue, so it ranks below o/r's new success
 // at place 10; a clearing success at a merge-group head keeps its queue position; and o/q's first
 // success is a clearing success, so o/q's revoking hold posts just before it.
-// Negative control: ordering the successes by delivery rank alone, as before, puts o/r's place 10
-// ahead of each clearing success, and the test fails.
+// Negative control: ordering the successes at ordinary heads by delivery rank alone, as before,
+// puts o/r's place 10 ahead of each clearing success at an ordinary head, and the test fails.
 func TestEvaluatorPlansClearingSuccessesBeforeTheOtherNewVerdicts(t *testing.T) {
 	t.Parallel()
 	verdict := func(head, conclusion string, rank DeliveryRank) HeadVerdict {

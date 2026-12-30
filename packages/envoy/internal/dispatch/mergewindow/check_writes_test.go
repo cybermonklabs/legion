@@ -3,6 +3,7 @@ package mergewindow_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // spendHourBut leaves left of the installation's hourly check writes, counting the attempts already
@@ -169,6 +171,53 @@ func TestEvaluatorPostsASuccessThatClearsAPostedFailureFirst(t *testing.T) {
 	h.Clock.Advance(time.Minute)
 	h.Pass()
 	requirePosts("the retry once the hour frees", "POST success #2 (place 10)")
+}
+
+// A create that the installation's hour refuses ends the pass's writes in every repository of that
+// installation, not only in its own, so a write ordered after it cannot take an attempt that the
+// hour frees a moment later. o/q and o/r are of one installation, each with one new success: o/r's
+// #1 at place 10 and o/q's #1 at place 20, so o/r's posts first though the pass judges o/q first.
+// With the hour spent the pass tries o/r's success, which the hour refuses, and tries nothing of
+// o/q; each repository's pass line counts its success as deferred.
+// Negative control: stopping only the refused write's repository, as before, tries o/q's success
+// too, which logs a second refusal, and the test fails.
+func TestEvaluatorPostOrderEndsTheInstallationsWritesAtARefusal(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
+	base := h.Origin.SHA("main")
+	prs := map[string][]mergewindow.PullRequest{
+		"o/r": {pull(1, issueAt("ACME", 10), atHead(strings.Repeat("a", 40)), failedChecks)},
+		"o/q": {pull(1, issueAt("ACME", 20), atHead(strings.Repeat("b", 40)), failedChecks)},
+	}
+	h.Evaluator.Repos = []string{"o/q", "o/r"}
+	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
+		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+	}
+	spendHourBut(t, h, 0)
+	var logged logtest.Buffer
+	h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
+	h.Pass()
+	if n := h.GitHub.Attempts(); n != 0 {
+		t.Fatalf("the pass with the hour spent sent %d check writes, want none", n)
+	}
+	var refused []string
+	deferred := map[string]any{}
+	for _, record := range logtest.JSONLines(t, logged.String()) {
+		switch record["msg"] {
+		case "dispatch: merge window: check-write budget refused":
+			refused = append(refused, fmt.Sprint(record["repository"]))
+		case "dispatch: merge window pass":
+			deferred[fmt.Sprint(record["repository"])] = record["deferred"]
+		}
+	}
+	if !slices.Equal(refused, []string{"o/r"}) {
+		t.Fatalf("the hour refused the writes of %q, want o/r's alone, the first in order:\n%s", refused, logged.String())
+	}
+	if deferred["o/r"] != float64(1) || deferred["o/q"] != float64(1) {
+		t.Fatalf("the pass lines deferred %v, want one post of each repository:\n%s", deferred, logged.String())
+	}
 }
 
 // unansweringWorker is a conflict worker that answers every request 503, so each question a pass
