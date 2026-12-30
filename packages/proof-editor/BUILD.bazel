@@ -270,6 +270,7 @@ test_suite(
         ":bun_test_main_3",
         ":bun_test_main_4",
         ":bun_test_main_5",
+        ":bun_test_main_6",
         ":bun_test_markdown",
         ":bun_test_markdown_parsers",
         ":bun_test_markdown_paste",
