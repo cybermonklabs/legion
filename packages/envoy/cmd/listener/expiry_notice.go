@@ -91,7 +91,7 @@ type expiryAsk struct {
 }
 
 func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, streamID string, ask expiryAsk) (*expiryNotice, error) {
-	if m.cfg.known == nil || ask.start == nil {
+	if m.cfg.known == nil {
 		return nil, nil
 	}
 	if held, known := m.cfg.known.Get(sessionID); !known || (ask.confirmed == nil && ask.gone == nil && !expiryPending(held.Expiry)) {
@@ -183,6 +183,7 @@ func (m *sessionRelays) judgeExpiryStart(ctx context.Context, sessionID string, 
 	m.runs.Go(func() {
 		ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
+		_, _ = m.expiryFloor(ctx, sessionID)
 		notice, err := m.judgeExpiryNotice(ctx, sessionID, start.StreamID, expiryAsk{gone: gone, start: answer})
 		if err != nil && !errors.Is(context.Cause(ctx), context.Canceled) {
 			m.logger.Warn("session relay could not judge the session's expired mail; its next registration asks again",
