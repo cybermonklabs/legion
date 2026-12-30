@@ -19,8 +19,8 @@ func SetSweepMaxBatches(t *testing.T, n int) {
 }
 
 const (
-	SweepPlans         = sweepPlans
-	SweepRefreshDelete = sweepRefreshDelete
+	SweepPlans       = sweepPlans
+	SweepRefreshPage = sweepRefreshPage
 )
 
 func SweepStatements() map[string]string {
