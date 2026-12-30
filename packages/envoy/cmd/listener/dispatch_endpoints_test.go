@@ -53,6 +53,7 @@ func newEndpointsRig(t *testing.T, options ...bus.ConnectOption) *endpointsRig {
 	rig.deps.privateProjects = listedCopy()
 	rig.deps.privateProjects.stale = time.Hour
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
+	rig.deps.delivery.reports = rig.deps.wakes.keeper
 	rig.conn = testnats.Connect(t, rig.url, nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine)))
 	t.Cleanup(rig.conn.Close)
 	rig.wakes = subscribeWakes(t, rig.conn)
@@ -516,6 +517,10 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 		for index := range held {
 			held[index] = testwait.Receive(t, fmt.Sprintf("the probe of request %d of %d", index+1, len(held)), probes)
 		}
+		owing := &rig.deps.delivery.reports.raising
+		if owing.none() {
+			t.Error("the listener's stop would not wait for a resolve that runs, which may still owe a wake")
+		}
 		removal := map[string]any{"session_id": target, "topics": []string{"notifications.team.busy"}, "asker": map[string]any{"kind": listenerwire.UnfollowAskerPerson}}
 		for endpoint, row := range map[string]struct{ fields, logged map[string]any }{
 			resolve:                                  {request, map[string]any{"session_id": target}},
@@ -541,6 +546,9 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 			}
 		}
 		testwait.Eventually(t, "the held requests to end", func() bool { return len(rig.served.inFlight) == 0 })
+		if !owing.none() {
+			t.Error("a resolve that has ended still holds the listener's stop up")
+		}
 		if outcome := rig.ask(t, native.DispatchEndpointSessionsRoles, nil)["outcome"]; outcome != listenerwire.DispatchOutcomeRoles {
 			t.Fatalf("control: a request after the held ones is answered %v, want roles", outcome)
 		}

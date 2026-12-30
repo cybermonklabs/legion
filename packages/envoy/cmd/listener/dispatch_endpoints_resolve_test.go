@@ -428,10 +428,10 @@ func TestResolveAnswersTheReceiversEpochForADirectSend(t *testing.T) {
 
 func TestTheResolveEndpointHandsOffOrWakesOnceUnderTheDedupeKey(t *testing.T) {
 	t.Parallel()
-	const agent, stopped, undeployed = "ses_once_agent", "ses_once_stopped", "ses_once_undeployed"
+	const agent, stopped, undeployed, late = "ses_once_agent", "ses_once_stopped", "ses_once_undeployed", "ses_once_late"
 	rig := newEndpointsRig(t, bus.WithStreamSubjectsRefresh(100*time.Millisecond))
 	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
-	for _, sessionID := range []string{stopped, undeployed} {
+	for _, sessionID := range []string{stopped, undeployed, late} {
 		rig.register(t, sessionID, nil)
 		rig.stop(t, sessionID)
 	}
@@ -467,6 +467,11 @@ func TestTheResolveEndpointHandsOffOrWakesOnceUnderTheDedupeKey(t *testing.T) {
 	awaitDeployedCapture(t, rig.harness.client, item.Topic, true)
 	rig.requireOutcome(t, "control: the same send once the stream takes its subject", resolveRequest(item, undeployed), listenerwire.DispatchOutcomeStopped)
 	awaitWake(t, rig.wakes, wakeKindAgent, undeployed)
+	rig.deps.delivery.reports.raising.CloseAdmission()
+	t.Run("a listener at the end of its stop", func(t *testing.T) {
+		requireRefusal(t, "a send to a stopped session", rig.resolve(t, resolveRequest(dispatchItem(late), late)), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableBusy)
+		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, late)
+	})
 }
 
 func TestAReadOnlyResolveActsOnNothing(t *testing.T) {
