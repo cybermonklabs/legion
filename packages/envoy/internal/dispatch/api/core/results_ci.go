@@ -427,18 +427,26 @@ func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, i
 	if err != nil {
 		return nil, err
 	}
-	evidence := s.Deps.CiEvidence()
+	asks := make([]cievents.HeadRef, 0, read)
+	for index, head := range heads {
+		if !atHeads[index].skipped {
+			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: head.HeadSHA})
+		}
+	}
+	records, err := s.Deps.CiEvidence().ReadHeads(ctx, asks)
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {
 			continue
 		}
-		recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)
-		switch {
-		case err != nil:
+		if err != nil {
 			at.recordErr = err
 			counts.Failed++
 			continue
+		}
+		recorded := records[0]
+		records = records[1:]
+		switch {
 		case !recorded.Known:
 			counts.Unknown++
 		case recorded.Whole():
