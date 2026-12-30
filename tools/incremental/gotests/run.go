@@ -95,6 +95,8 @@ const counters = "TEST_TELEMETRY_DIR"
 // runner runs tests of one recorded binary, in the directory of their package.
 type runner struct {
 	binary, dir string
+	// made is what the file system said of the binary as it was built. A test can put another file there.
+	made stamp
 	// named is dir as the plug-in's answers name it.
 	named string
 	// programs comes first in the PATH of a test.
@@ -150,6 +152,10 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 	if _, given := os.LookupEnv(arenas); !given {
 		cmd.Env = append(cmd.Env, arenas+"=128")
 	}
+	another := ""
+	if now, err := os.Lstat(r.binary); !r.plain && (err != nil || stampOf(now) != r.made) {
+		another = "something changed the test's binary after the build, so nobody knows what ran"
+	}
 	out, said, err := os.Pipe()
 	if err != nil {
 		return p, err
@@ -203,7 +209,7 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 		return p, fmt.Errorf("%s started no test: %w", command[0], err)
 	}
 	if !r.plain {
-		p.blind = p.read(p.home.marks(), string(number)+".jsonl")
+		p.blind = cmp.Or(another, p.read(p.home.marks(), string(number)+".jsonl"))
 	}
 	return p, nil
 }

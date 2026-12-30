@@ -1825,3 +1825,56 @@ func (h *host) gone(number int, since string) {
 		}
 	}
 }
+
+// Two tests that are not parallel, so the first has ended before the second starts. What the second then runs is another program
+// than the one that was built, and nothing that the plug-in says of the built one holds for it.
+func TestATestWhoseBinaryAnotherTestReplacedIsNotKept(t *testing.T) {
+	const replaces = `package project
+
+import (
+	"bytes"
+	"os"
+	"strings"
+	"testing"
+)
+
+var word = "the word as it was built"
+
+func TestReplaces(t *testing.T) {
+	at, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.ReplaceAll(data, []byte(word), []byte("the word of another file"))
+	if err := os.WriteFile(at+".new", data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(at+".new", at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSecond(t *testing.T) {
+	// In two pieces, so that the other file has them as they are.
+	if built := []string{"the word as it", "was built"}; word == strings.Join(built, " ") {
+		t.Fatal(word)
+	}
+}
+`
+	w := watch(t, map[string]string{"p.go": "package project\n", "p_test.go": replaces})
+	// It passes in the other program alone.
+	if said := w.run()["TestSecond"]; !strings.HasPrefix(said, "ran (pass)") {
+		t.Fatalf("the second test ran the program that was built: %s", said)
+	}
+	if said := w.goTest("TestSecond"); said != "FAIL" {
+		t.Fatalf("go test says %s of the program that was built", said)
+	}
+	lines, _, _ := w.try("run", w.program, w.store)
+	if said := byTest(lines)["TestSecond"]; said == "" || strings.HasPrefix(said, "kept ") {
+		t.Errorf("kept for what another program did: %q", lines)
+	}
+}

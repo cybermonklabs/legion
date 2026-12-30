@@ -383,7 +383,11 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	run := fmt.Sprint(of, " ", p.runs)
 	p.mu.Unlock()
 	if p.ready != nil {
-		return nil, p.each(ctx, b, p.ready.file, p.ready.dir, run, "", names)
+		made, err := os.Lstat(p.ready.file)
+		if err != nil {
+			return nil, err
+		}
+		return nil, p.each(ctx, b, p.ready.file, made, p.ready.dir, run, "", names)
 	}
 	at, done, err := p.builtOf(b)
 	if err != nil {
@@ -421,7 +425,7 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	} else {
 		at.asked = true
 	}
-	return at, p.each(ctx, from, at.binary, from.place, run, changed, names)
+	return at, p.each(ctx, from, at.binary, at.made, from.place, run, changed, names)
 }
 
 // end says that nothing more comes for a run request, whose tests ran from this binary.
@@ -520,7 +524,7 @@ func (o *built) holds(b *analysed) bool {
 		return false
 	}
 	now, err := os.Lstat(o.binary)
-	return err == nil && os.SameFile(o.made, now) && now.Size() == o.made.Size() && now.ModTime().Equal(o.made.ModTime())
+	return err == nil && stampOf(now) == stampOf(o.made)
 }
 
 func (o *built) build(b *analysed, build func(work string) (binary string, err error)) error {
@@ -543,8 +547,9 @@ func (o *built) build(b *analysed, build func(work string) (binary string, err e
 	return nil
 }
 
-// each runs these tests of one binary. A blind that is not empty says why none of them may be kept.
-func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind string, names []string) error {
+// each runs these tests of one binary, which was made as the file that made is of. A blind that is not empty says why none of them may
+// be kept.
+func (p *plugin) each(ctx context.Context, b *analysed, binary string, made os.FileInfo, dir, run, blind string, names []string) error {
 	early, err := beforeGo(binary)
 	if err != nil {
 		return err
@@ -556,7 +561,7 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind 
 	if err != nil {
 		return err
 	}
-	r := &runner{binary: binary, dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
+	r := &runner{binary: binary, made: stampOf(made), dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
 	_, recorded := os.LookupEnv(markVariable)
 	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together || !recorded), p.turnOf(b.Name), func(i int, one process) error {
 		one.root, one.blind, one.foreign = root, cmp.Or(one.blind, blind), early != ""
