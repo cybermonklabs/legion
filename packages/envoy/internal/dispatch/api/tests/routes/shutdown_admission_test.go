@@ -431,7 +431,7 @@ func TestARelatedRecordRetryTheStopRefusesStillLogsItsLoss(t *testing.T) {
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	api.ServerBackgroundForTest(served).Stop()
 	wrote := false
-	core.ServerRetryRecordForTest(served.Server, context.DeadlineExceeded, func(context.Context) error {
+	core.ServerRetryRecordForTest(served.Server, t.Context(), context.DeadlineExceeded, func(context.Context) error {
 		wrote = true
 		return nil
 	}, message, "rows", 1)
