@@ -1,7 +1,13 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
-import { appendFileSync, existsSync } from "node:fs"
+import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import {
+  codexInboxDirectory,
+  HOOK_CONTEXT_MAX_BYTES,
+  inboxContext,
+  putInbox,
+} from "../src/codex/codex-inbox"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { isPersonsTurn } from "../src/codex/codex-rollouts"
 import { readServedCodexSession } from "../src/codex/codex-served-session"
@@ -75,9 +81,16 @@ const startedBy = (turn_trigger: string) => ({
   turn_attribution: { turn_id: TURN, turn_trigger },
 })
 
-async function promptHook(data: string, input: Readonly<Record<string, unknown>>) {
+const promptHook = (data: string, input: Readonly<Record<string, unknown>>) =>
+  hook("prompt", data, input)
+
+async function hook(
+  name: "prompt" | "tool",
+  data: string,
+  input: Readonly<Record<string, unknown>>,
+) {
   const child = Bun.spawn(
-    [process.execPath, join(import.meta.dir, "../hooks/codex-prompt-hook.ts")],
+    [process.execPath, join(import.meta.dir, `../hooks/codex-${name}-hook.ts`)],
     {
       env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: data, ...NO_TRANSPILER_CACHE },
       stdin: new TextEncoder().encode(
@@ -228,6 +241,72 @@ test("a prompt on a shared app server, which keeps a record for each thread, wri
 
   expect(await promptHook(data, { transcript_path: source.path })).toEqual(SILENT)
   expect(existsSync(codexSessionRecordFile(data, process.pid))).toBe(false)
+})
+
+const UNAVAILABLE = { content: "notice: Envoy inbound unavailable", status: true } as const
+const RESTORED = { content: "notice: Envoy inbound restored", status: true } as const
+
+const waitingIn = (data: string, thread: string): string[] =>
+  readdirSync(join(codexInboxDirectory(data, thread), "waiting"))
+
+test("a prompt shows the waiting status lines of its own thread and takes no message", async () => {
+  const { data, source } = await onTheFork()
+  startsTurn(source, startedBy("queue"))
+  const own = codexInboxDirectory(data, SOURCE)
+  const message = await putInbox(own, { content: "x".repeat(HOOK_CONTEXT_MAX_BYTES) }, "1.json")
+  await putInbox(own, UNAVAILABLE, "2.json")
+  await putInbox(own, RESTORED, "3.json")
+  await putInbox(codexInboxDirectory(data, FORK), UNAVAILABLE)
+
+  const { stdout, ...rest } = await promptHook(data, { transcript_path: source.path })
+  expect(rest).toEqual({ exitCode: 0, stderr: "" })
+  expect(JSON.parse(stdout)).toEqual({
+    hookSpecificOutput: {
+      additionalContext: inboxContext([UNAVAILABLE, RESTORED]),
+      hookEventName: "UserPromptSubmit",
+    },
+  })
+  expect(waitingIn(data, SOURCE)).toEqual([message])
+  expect(waitingIn(data, FORK)).toHaveLength(1)
+})
+
+test.each([
+  ["prompt", "tool"],
+  ["tool", "prompt"],
+] as const)(
+  "a status line that the %s hook showed is not shown again by the %s hook",
+  async (first, second) => {
+    const { data, source } = await onTheFork()
+    startsTurn(source, startedBy("queue"))
+    await putInbox(codexInboxDirectory(data, SOURCE), UNAVAILABLE)
+    const input = { transcript_path: source.path }
+
+    expect((await hook(first, data, input)).stdout).toContain(UNAVAILABLE.content)
+    expect(await hook(second, data, input)).toEqual(SILENT)
+  },
+)
+
+test("a prompt that cannot show the waiting status lines still records the return to its thread", async () => {
+  const { data, file, source } = await onTheFork()
+  startsTurn(source, startedBy("user"))
+  const own = codexInboxDirectory(data, SOURCE)
+  await putInbox(own, UNAVAILABLE)
+  writeFileSync(join(own, "taken"), "")
+
+  const { exitCode, stderr, stdout } = await promptHook(data, { transcript_path: source.path })
+  expect({ exitCode, stdout }).toEqual({ exitCode: 0, stdout: "" })
+  expect(stderr).toStartWith("envoy: could not show the session its waiting status lines")
+  expect((await readCodexSessionRecord(file))?.session_id).toBe(SOURCE)
+  expect(waitingIn(data, SOURCE)).toHaveLength(1)
+})
+
+test("a sub-agent's prompt leaves the waiting status lines to the session", async () => {
+  const { data, source } = await onTheFork()
+  await putInbox(codexInboxDirectory(data, SOURCE), UNAVAILABLE)
+
+  const input = { transcript_path: source.path, agent_id: "agent-1" }
+  expect(await promptHook(data, input)).toEqual(SILENT)
+  expect(waitingIn(data, SOURCE)).toHaveLength(1)
 })
 
 test("a move that ends while a hook reads which session is served is read whole", async () => {

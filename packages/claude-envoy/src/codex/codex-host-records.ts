@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { dirname, resolve } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
@@ -49,6 +49,7 @@ import {
   type DispatchItemLabel,
   INBOX_CONTEXT_HEADER,
   inboxDeliveries,
+  inputDigest,
   readDispatchItemLabel,
 } from "./codex-inbox"
 import { olderIdentity } from "./codex-older-item"
@@ -92,7 +93,6 @@ export type CodexHeldInput = HostRecordPayloads["queued-input"] & {
 export interface CodexHostRecords extends HostFileRecords {
   nameThread(): Promise<HostRead<readonly string[]>>
   sourceThreads(): Promise<readonly string[]>
-  readonly sourceReads: CodexSourceReads
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
   recordRun(
     identity: HandledIdentity,
@@ -163,8 +163,6 @@ export interface CodexHostRecordsOptions {
   readonly sourceReads?: CodexSourceReads
   readonly now?: () => number
 }
-
-export const inputDigest = (text: string): string => createHash("sha256").update(text).digest("hex")
 
 const unavailable = (error: unknown) => ({
   kind: "unavailable" as const,
@@ -643,7 +641,6 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       threads = [...new Set([...named, thread])]
       return { kind: "found", value: threads }
     },
-    sourceReads,
     sourceThreads: () => forkSources(options.codexHome, threads, sourceReads),
     async prepareCard(identity, content) {
       if (identity.sessionId !== binding.sessionId) {

@@ -17,6 +17,7 @@ import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { codexCardNotifier } from "../src/codex/codex-server"
+import { codexSourceReads } from "../src/codex/codex-source-reads"
 import { type CodexUserTurnOptions, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
@@ -214,6 +215,7 @@ export function useAnsweringSessions() {
             binding,
             records,
             stateDirectory: directory,
+            sourceReads: codexSourceReads(Infinity),
             listenerTopics,
           })
           return view.kind === "found"

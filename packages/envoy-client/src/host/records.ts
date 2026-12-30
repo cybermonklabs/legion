@@ -280,6 +280,7 @@ export interface Unavailable {
   readonly kind: "unavailable";
   readonly reason: string;
   readonly lost?: true;
+  readonly damaged?: true;
 }
 export type HostRead<T> =
   | { readonly kind: "found"; readonly value: T }
@@ -833,6 +834,8 @@ interface DecodedRecord {
   readonly canonical: string;
 }
 
+export const UNSUPPORTED_RECORD = "Unsupported required host record semantics";
+
 function decode(input: string | unknown): HostRead<DecodedRecord> {
   let value: unknown = input;
   let raw: string;
@@ -853,7 +856,7 @@ function decode(input: string | unknown): HostRead<DecodedRecord> {
   });
   if (head.format !== 1 || !Object.hasOwn(kinds, head.kind)) {
     return head.required
-      ? { kind: "unavailable", reason: "Unsupported required host record semantics" }
+      ? { kind: "unavailable", reason: UNSUPPORTED_RECORD }
       : decoded(undefined);
   }
   const parsed = HostRecordSchema.safeParse(value);

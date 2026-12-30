@@ -92,7 +92,8 @@ The server records a take in the session's own host-record file, `codex-host-rec
 It does so once the message's complete row is in one of the session's rollouts and is synced to disk, and Envoy gets `done` only after that record is saved.
 For 72 hours after the session took a message on a release without host records, a Retry of it does not show, and the plugin answers that attempt with the reason.
 The inbox's `taken/` rename is only a reservation. Neither the PostToolUse hook's output nor a successful return of `codex queue` is a take: that return means stored, not consumed.
-A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook's next tool call, so it starts no turn.
+A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook of the next prompt or the next tool call there, whichever comes first, so it starts no turn.
+The prompt hook takes status lines alone, and no message.
 One longer than a hook context is cut in its middle.
 No take is recorded for it, and a line that still waits when the server starts again is dropped.
 During a turn, the row is the hook context that Codex writes. The same text quoted by a person or printed by a tool takes nothing.
@@ -113,7 +114,7 @@ In a registered pod the record names each thread that ran the session, and the r
 Codex answers nothing about the queue of an archived thread, so that queue counts as empty: a message that waits there shows in the running thread, and once more if a person takes the old thread out of the archive.
 An older thread whose rollout is deleted stops nothing: what the record says is handled stays handled, and a message that only that rollout showed can show again.
 An older thread's rollout that is there and cannot be read, or has lost a row that the records name, stops all messages as the running thread's does.
-One that is damaged from its first row does not: the session goes on without what lies behind it, and the log names the rollout.
+One that is damaged from its first row, or whose first row names a history that nothing can go on from, does not: the session goes on without what lies behind it, and the log names the rollout.
 The plugin reads no rollout that Codex has compressed. With Codex's `local_thread_store_compression` on (it is off by default), a session that needs such an older rollout takes no messages, and the log names the file.
 Only the root's PostToolUse takes from the inbox: one where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
 A spawned sub-agent, the inline `/review` delegate and a hosted worker (from Codex source analysis; no run has tested one), which Codex runs with the root's `session_id` but their own rollouts, take nothing; so does a call with no transcript path. Their messages wait for the root's next tool call or the turn-end sweep.
@@ -130,6 +131,9 @@ Unset or unreadable state excludes targeted items and logs why; lists from serve
 flag and unrelated items are unchanged.
 The shared stale-session sweep removes marker files only after 30 days of total session-state inactivity, not by marker age; cached/cut records count as activity and are not removed.
 It never removes a host-record file, so a recorded take lasts as long as that file.
+A damaged host-record file stops the session's messages, and the agent is told so after a minute.
+Repair the file, or remove it and restart the session, which makes it again from the conversation.
+A removal loses each answer that Dispatch did not get yet, and the note of each handled message that left no line in the conversation: a copy of that message shows again.
 After that cleanup, a fresh response at an old cut can exclude a message whose take was only a marker, without changing unrelated items.
 
 It is built from the same source as the Claude Code plugin, `@sjawhar/claude-envoy`, whose README
