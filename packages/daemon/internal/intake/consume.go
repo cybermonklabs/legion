@@ -1235,6 +1235,7 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 		pinned.Store(false)
 		missed := make(chan struct{}, 1)
 		silent = missed
+		_ = silent
 		return consumer.Consume(func(message jetstream.Msg) {
 			inHand.Lock()
 			defer inHand.Unlock()
@@ -1282,10 +1283,6 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 				if !pinned.Load() {
 					return
 				}
-			case <-broke:
-				consuming.Drain()
-			case <-silent:
-				consuming.Drain()
 			}
 			var err error
 			for {
