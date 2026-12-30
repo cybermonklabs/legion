@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -33,7 +34,7 @@ const (
 	searchIndexStepFailedLine        = "dispatch: a step that joins segments of a search index failed; a later poll tries again"
 	searchIndexCompactionPausedLine  = "dispatch: the steps that join segments of a search index were cut off twice in a row; this process joins none of that index until the pause ends"
 	searchIndexCompactionReadLine    = "dispatch: reading which search indexes have segments to join failed; a later poll tries again"
-	searchIndexCompactionRankingLine = "dispatch: reading whether the database ranks with bm25 indexes failed; this process joins no segments of the search indexes"
+	searchIndexCompactionRankingLine = "dispatch: reading whether the database ranks with bm25 indexes failed; this process joins no segments of the search indexes until it has read that"
 )
 
 type searchIndexCompactor interface {
@@ -44,9 +45,10 @@ type searchIndexCompactor interface {
 }
 
 // RunSearchIndexCompaction joins the segments of the bm25 indexes of search_items for as long as
-// ctx lasts, and returns at once on a database that ranks without them (store.RankerBuiltin). Every
-// searchIndexCompactionInterval it reads how many segments each index has, asks which index has
-// some to join, and runs steps (store.CompactSearchIndex) until none has.
+// ctx lasts, and returns at once on a database that ranks without them (store.RankerBuiltin), which
+// it asks until it gets an answer. Every searchIndexCompactionInterval it reads how many segments
+// each index has, asks which index has some to join, and runs steps (store.CompactSearchIndex) until
+// none has. Beside that it reports the segments for an operator's alerts (runSearchIndexReport).
 //
 // The question is slow on a large index (store.SearchIndexOwesJoin). After a no, the process asks
 // it again of the same index only once the counts have changed, or searchIndexCompactionAskAgain
@@ -78,14 +80,34 @@ type searchIndexCompactor interface {
 // a pause's length. A step that was cancelled before its limit (store.ErrSearchIndexStepGaveWay)
 // neither counts as a cut nor starts the count again, and a later poll tries its index again.
 func RunSearchIndexCompaction(ctx context.Context, database *store.Store) {
-	ranking, err := database.SearchRanking(ctx, database.Pool)
-	if err != nil {
+	runSearchIndexCompactionWhereRanked(ctx, clock.Real(), func(ctx context.Context) (bool, error) {
+		ranking, err := database.SearchRanking(ctx, database.Pool)
+		if err != nil {
+			return false, err
+		}
+		return ranking.Ranker() == store.RankerBM25, nil
+	}, database)
+}
+
+func runSearchIndexCompactionWhereRanked(ctx context.Context, c clock.Clock, ranked func(context.Context) (bool, error), compactor searchIndexCompactor) {
+	retry := duty.Backoff{First: searchIndexCompactionInterval, Max: searchIndexCompactionRetryMax}
+	bm25, err := ranked(ctx)
+	for ; err != nil; bm25, err = ranked(ctx) {
+		if ctx.Err() != nil {
+			return
+		}
 		slog.Error(searchIndexCompactionRankingLine, "error", err)
+		if c.Sleep(ctx, duty.Jittered(retry.Next())) != nil {
+			return
+		}
+	}
+	if !bm25 {
 		return
 	}
-	if ranking.Ranker() == store.RankerBM25 {
-		runSearchIndexCompactionOn(ctx, clock.Real(), database)
-	}
+	var report sync.WaitGroup
+	report.Go(func() { runSearchIndexReport(ctx, c, compactor) })
+	runSearchIndexCompactionOn(ctx, c, compactor)
+	report.Wait()
 }
 
 func runSearchIndexCompactionOn(ctx context.Context, c clock.Clock, compactor searchIndexCompactor) {

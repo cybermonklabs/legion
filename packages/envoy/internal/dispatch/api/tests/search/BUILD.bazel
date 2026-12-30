@@ -92,6 +92,7 @@ go_test(
         "search_hidden_rows_replay_test.go",
         "search_hidden_rows_test.go",
         "search_index_compaction_test.go",
+        "search_index_report_test.go",
         "search_index_test.go",
         "search_indexes_test.go",
         "search_items_test.go",

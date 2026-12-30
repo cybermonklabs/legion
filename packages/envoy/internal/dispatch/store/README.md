@@ -586,6 +586,11 @@ So a process that freezes between two statements of a step keeps the lease for a
 `pg_stat_activity` shows a running step by its `application_name`, `dispatch-search-index-compaction`.
 Add nothing to a step's transaction that writes a row, because the reads that wait for each open writer of events pass over a session with that name and that lease (`textVersionsOpenWritersQuery`).
 
+Each process whose roles include `worker` also reports, every five minutes and whoever holds the lease, how many segments each index has: a line `dispatch: segments of a search index` for each index, and then `dispatch: segments of the search indexes reported`.
+`small` counts the segments of the first level, and `over_small=true` says that they are more than 100: the joins do not keep up, or nobody makes any.
+`large` counts those of the fourth level and above, which had more than 512 MB when they were written, and `over_large=true` says that they are more than 5: with 8 on one level a step writes several new segments, and takes longer than one that writes one.
+An operator's alerts read these lines, so change the alerts before you change the words or the fields.
+
 A step of more than five seconds logs `dispatch: joined segments of a search index`, with its time and the index's segments at each level before and after it.
 A step that its limit cuts off logs a warning, and its join starts again from the beginning.
 After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.

@@ -48,6 +48,20 @@ var NewSearchIndexCompactionForTest = newSearchIndexCompaction
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
+var RunSearchIndexCompactionWhereRankedForTest = runSearchIndexCompactionWhereRanked
+
+const SearchIndexCompactionRankingLineForTest = searchIndexCompactionRankingLine
+
+var RunSearchIndexReportForTest = runSearchIndexReport
+
+const SearchIndexReportIntervalForTest = searchIndexReportInterval
+
+const SearchIndexReportLineForTest = searchIndexReportLine
+
+const SearchIndexReportedLineForTest = searchIndexReportedLine
+
+const SearchIndexReportFailedLineForTest = searchIndexReportFailedLine
+
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
 var DrainSearchItemsQueueForTest = drainSearchItemsQueue
