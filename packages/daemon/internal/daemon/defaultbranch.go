@@ -75,7 +75,7 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 		d.mu.Unlock()
 		return kept.repository, nil
 	}
-	if waiting := d.pending[key]; waiting != nil && waiting.order > d.read[key].order {
+	if waiting := d.pending[key]; waiting != nil && waiting.done != nil {
 		d.mu.Unlock()
 		select {
 		case <-waiting.done:
@@ -97,9 +97,6 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 		delete(d.pending, key)
 	}
 	d.end(waiting, repository, err)
-	if cur := d.read[key]; err == nil && cur.order > waiting.order && !cur.at.IsZero() {
-		repository = cur.repository
-	}
 	var held *limitedRead
 	if answer, wait, limited := defaultBranchLimit(err); limited && hasKept {
 		until := d.now().Add(wait)
@@ -127,14 +124,19 @@ func (d *defaultBranches) Kept(repo string) (ghbranch.Repository, bool) {
 }
 
 func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
+	key := strings.ToLower(repo.String())
 	d.mu.Lock()
-	waiting := d.begin(strings.ToLower(repo.String()), d.now())
+	waiting := d.begin(key, d.now())
+	d.pending[key] = waiting
 	d.mu.Unlock()
 
 	repository, err := d.fetch(ctx, repo)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.pending[key] == waiting {
+		delete(d.pending, key)
+	}
 	d.end(waiting, repository, err)
 	return repository, err
 }

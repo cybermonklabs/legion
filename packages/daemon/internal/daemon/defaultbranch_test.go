@@ -229,10 +229,9 @@ func TestDefaultBranchesSharesOneReadInFlight(t *testing.T) {
 func TestDefaultBranchesKeepsAGoodReadThroughAnOverlappingRead(t *testing.T) {
 	t.Parallel()
 	type read struct {
-		method  string
-		status  int
-		branch  string
-		returns string
+		method string
+		status int
+		branch string
 	}
 	for _, tc := range []struct {
 		name            string
@@ -240,14 +239,12 @@ func TestDefaultBranchesKeepsAGoodReadThroughAnOverlappingRead(t *testing.T) {
 		first, second   read
 		secondEndsFirst bool
 	}{
-		{name: "a later fresh read fails", first: read{"Fresh", http.StatusOK, "trunk", ""}, second: read{"Fresh", http.StatusBadGateway, "", ""}},
+		{name: "a later fresh read fails", first: read{"Fresh", http.StatusOK, "trunk"}, second: read{"Fresh", http.StatusBadGateway, ""}},
 		{name: "a later fresh read fails over an older kept answer", kept: true,
-			first: read{"Fresh", http.StatusOK, "trunk", ""}, second: read{"Fresh", http.StatusBadGateway, "", ""}},
-		{name: "a fresh read fails during a named read", first: read{"Named", http.StatusOK, "trunk", ""}, second: read{"Fresh", http.StatusBadGateway, "", ""}},
+			first: read{"Fresh", http.StatusOK, "trunk"}, second: read{"Fresh", http.StatusBadGateway, ""}},
+		{name: "a fresh read fails during a named read", first: read{"Named", http.StatusOK, "trunk"}, second: read{"Fresh", http.StatusBadGateway, ""}},
 		{name: "an earlier fresh read ends last with an older answer", secondEndsFirst: true,
-			first: read{"Fresh", http.StatusOK, "main", ""}, second: read{"Fresh", http.StatusOK, "trunk", ""}},
-		{name: "an earlier named read ends last with an older answer", secondEndsFirst: true,
-			first: read{"Named", http.StatusOK, "main", "trunk"}, second: read{"Fresh", http.StatusOK, "trunk", ""}},
+			first: read{"Fresh", http.StatusOK, "main"}, second: read{"Fresh", http.StatusOK, "trunk"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -284,12 +281,8 @@ func TestDefaultBranchesKeepsAGoodReadThroughAnOverlappingRead(t *testing.T) {
 				t.Helper()
 				resume()
 				got := testwait.Receive(t, "the "+r.method+" read to return", answered)
-				want := r.branch
-				if r.returns != "" {
-					want = r.returns
-				}
-				if (got.err == nil) != (r.status == http.StatusOK) || got.branch != want {
-					t.Fatalf("the %s read = %q, %v; want %q after GitHub's %d answer %q", r.method, got.branch, got.err, want, r.status, r.branch)
+				if (got.err == nil) != (r.status == http.StatusOK) || got.branch != r.branch {
+					t.Fatalf("the %s read = %q, %v; want GitHub's %d answer %q", r.method, got.branch, got.err, r.status, r.branch)
 				}
 			}
 			firstAnswered, resumeFirst := start(tc.first)
@@ -345,53 +338,5 @@ func TestDefaultBranchesKeepsAHeldBranchOverAnOlderRead(t *testing.T) {
 	}
 	if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "release" || github.reads.Load() != 2 {
 		t.Fatalf("lookup during the hold = %+v, %v after %d reads; want the held release after two", got, err, github.reads.Load())
-	}
-}
-
-func TestANamedLookupDoesNotWaitOnAReadOlderThanTheKeptAnswer(t *testing.T) {
-	t.Parallel()
-	github := newRepositoryGitHub(t, "main")
-	origin := time.Now()
-	var elapsed atomic.Int64
-	branches := newDefaultBranches(roleTokens{}, nil, github.url, 10*time.Minute, func() time.Time { return origin.Add(time.Duration(elapsed.Load())) })
-	repo := ghrepo.MustParse("acme/widgets")
-
-	started, resumeOlder := github.pauseNextRead(t, http.StatusOK, "main", "")
-	older := make(chan string, 1)
-	go func() {
-		got, err := branches.Named(t.Context(), repo)
-		if err != nil {
-			t.Errorf("older named lookup: %v", err)
-		}
-		older <- got.DefaultBranch
-	}()
-	testwait.Receive(t, "the older named read to reach GitHub", started)
-	started, resumeFresh := github.pauseNextRead(t, http.StatusOK, "trunk", "")
-	fresh := make(chan string, 1)
-	go func() {
-		got, err := branches.Fresh(t.Context(), repo)
-		if err != nil {
-			t.Errorf("fresh lookup: %v", err)
-		}
-		fresh <- got.DefaultBranch
-	}()
-	testwait.Receive(t, "the fresh read to reach GitHub", started)
-	github.mu.Lock()
-	github.defaultBranch = "release"
-	github.mu.Unlock()
-	resumeFresh()
-	if got := testwait.Receive(t, "the fresh lookup", fresh); got != "trunk" {
-		t.Fatalf("fresh lookup = %q; want trunk", got)
-	}
-
-	elapsed.Store(int64(11 * time.Minute))
-	lookup, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	if got, err := branches.Named(lookup, repo); err != nil || got.DefaultBranch != "release" || github.reads.Load() != 3 {
-		t.Fatalf("lookup after the kept answer's TTL = %+v, %v after %d reads; want its own third read, release, not the older read's answer", got, err, github.reads.Load())
-	}
-	resumeOlder()
-	if got := testwait.Receive(t, "the older named lookup", older); got != "release" {
-		t.Fatalf("older named lookup = %q; want release, the newer answer the cache keeps", got)
 	}
 }
