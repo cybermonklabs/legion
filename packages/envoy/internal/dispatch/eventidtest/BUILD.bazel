@@ -19,8 +19,10 @@ go_library(
 go_test(
     name = "eventidtest_test",
     srcs = [
+        "fix15304_record_test.go",
         "parse_test.go",
         "walk_test.go",
     ],
     embed = [":eventidtest"],
+    deps = ["//packages/envoy/internal/dispatch/store"],
 )
