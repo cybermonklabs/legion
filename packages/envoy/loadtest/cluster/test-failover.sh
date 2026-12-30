@@ -114,9 +114,9 @@ grep -qE '^replay-mix-failover pg-url 600 700 postgres://[^@]+@127\.0\.0\.1:5432
 dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 [ "$(jq -r .verdict "$dir/steps/failover/failover/failover.json")" = PASSED ] && grep -qF '**Failover: PASSED**' "$tmp/out" ||
   fail "failover does not keep and print its result: $(tail -n 5 "$tmp/out")"
-grep -qE '^failover/failover [^ ]+ failover.json failover.md failover.log operation.txt acknowledged.jsonl.gz unacknowledged.jsonl.gz failover-run.log.gz$' "$fake/job-files-runs" ||
+grep -qE '^failover/failover [^ ]+ failover.json failover.md failover.log operation.txt acknowledged.jsonl.gz unacknowledged.jsonl.gz people.jsonl.gz failover-run.log.gz$' "$fake/job-files-runs" ||
   fail "the run's evidence does not go to the Job's log: $(cat "$fake/job-files-runs")"
-for want in acknowledged.jsonl unacknowledged.jsonl failover-run.log; do
+for want in acknowledged.jsonl unacknowledged.jsonl people.jsonl failover-run.log; do
   gzip -dc -- "$dir/steps/failover/failover/$want.gz" | cmp -s - "$dir/steps/failover/failover/$want" || fail "the packed $want is not the file whole"
 done
 grep -qF 'the load ran' "$dir/steps/failover/failover/failover-run.log" || fail "the run's own log is not with its files"
@@ -188,7 +188,7 @@ failover_setup failover-no-verdict
 FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_FAILOVER_VERDICT=none FAKE_RC_FAIL_JOB=replay-mix-failover run_cluster "${failover_args[@]}"
 { ((RC == 1)) && grep -qF 'loadgen failover left no verdict' "$tmp/out" && grep -qF 'the runner holds no failover.json failover.md failover.log, so' "$tmp/out"; } ||
   fail "a run that ended with no verdict exited $RC, or does not name what it lacks: $(tail -n 20 "$tmp/out")"
-grep -qE '^failover/failover [^ ]+ operation.txt acknowledged.jsonl.gz unacknowledged.jsonl.gz failover-run.log.gz$' "$fake/job-files-runs" ||
+grep -qE '^failover/failover [^ ]+ operation.txt acknowledged.jsonl.gz unacknowledged.jsonl.gz people.jsonl.gz failover-run.log.gz$' "$fake/job-files-runs" ||
   fail "a run with no verdict does not put the files that it has in the Job's log: $(cat "$fake/job-files-runs")"
 [ "$(scratch_verbs | tail -n1)" = "delete $inst" ] || fail "a run with no verdict left its clone: $(scratch_verbs)"
 pass "failover exits 1 for a run that ended with no verdict, and still puts the operation, both journals and the run's log in the Job's log"
