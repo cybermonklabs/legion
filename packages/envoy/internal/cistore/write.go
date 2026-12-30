@@ -151,6 +151,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		case kvErrorLasts(err):
 			return err
 		case bus.IsCASConflict(err):
+			fromLeader = true
 			retryErr = errors.New("cistore: record exceeded CAS budget")
 		default:
 			retryErr = err
