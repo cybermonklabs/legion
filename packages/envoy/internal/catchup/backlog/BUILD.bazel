@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 _PLAY_PARTS = {
     "backlog_full_play_four_hours_test": "TestFullPlayFourHours",
+    "backlog_full_play_long_test": "TestFullPlayLong",
+    "backlog_full_play_silent_test": "TestFullPlaySilent",
     "backlog_full_play_test": "TestFullPlay",
 }
 
@@ -22,7 +24,9 @@ go_test(
     name = "backlog_test",
     size = "small",
     srcs = [
+        "chain_test.go",
         "consumer_test.go",
+        "held_test.go",
         "mail_test.go",
         "order_test.go",
         "play_support_test.go",
@@ -30,6 +34,7 @@ go_test(
         "position_test.go",
         "same_test.go",
         "scan_test.go",
+        "search_test.go",
         "served_test.go",
     ],
     args = [

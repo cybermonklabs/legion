@@ -1,0 +1,10 @@
+# nats-backlog-loss-at-twenty-first-absence: a damaged copy is named lost one absent answer late.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainTwentiethAbsentNamesLoss
+--- a/packages/envoy/internal/catchup/backlog/types.go
++++ b/packages/envoy/internal/catchup/backlog/types.go
+@@ -18,3 +18,3 @@
+ 	LookupSilent = 2 * time.Minute
+-	LookupTries  = 20
++	LookupTries  = 21
+ 	Batch        = 1000

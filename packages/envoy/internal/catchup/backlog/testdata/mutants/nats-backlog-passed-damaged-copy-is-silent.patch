@@ -1,0 +1,15 @@
+# nats-backlog-passed-damaged-copy-is-silent: a damaged copy that the chain passes by is told to nobody, and is met again without end.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainPassedDamagedCopyIsNamedOnce/unreadable
+# must fail: TestChainProvenUnlistedCopyEndsTheReading
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -343,7 +343,7 @@
+ 		if !w.ready[n].lost {
+ 			m.held--
+ 		}
+-		if !w.ready[n].lost || slices.Contains(w.unreadable, w.ready[n].Number) {
++		if !w.ready[n].lost {
+ 			m.tellsBeside(w, w.ready[n].Number)
+ 		}
+ 		w.ready[n] = heldCopy[T]{}

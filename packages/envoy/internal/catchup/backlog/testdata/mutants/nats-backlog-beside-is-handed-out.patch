@@ -3,8 +3,8 @@
 # must fail: TestFullPlayBeside
 --- a/packages/envoy/internal/catchup/backlog/mail.go
 +++ b/packages/envoy/internal/catchup/backlog/mail.go
-@@ -251,3 +251,3 @@
- 		return
--	case before < last && w.taken:
-+	case false && w.taken:
- 		w.aside = append(w.aside, heldCopy[T]{text: text, Number: number, Before: before, at: now})
+@@ -261,3 +261,3 @@
+ 	}
+-	if before < last && w.taken {
++	if before < last && false {
+ 		copied := m.keeps(now, w, text)

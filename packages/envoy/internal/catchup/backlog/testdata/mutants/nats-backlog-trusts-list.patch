@@ -3,10 +3,9 @@
 # must fail: TestFullPlayRow
 --- a/packages/envoy/internal/catchup/backlog/mail.go
 +++ b/packages/envoy/internal/catchup/backlog/mail.go
-@@ -247,6 +247,2 @@
- 		return
--	case before > last:
+@@ -301,4 +301,3 @@
+ 	default:
 -		w.rides = false
 -		m.distrusts(w)
--		return
- 	case before < last && w.taken:
++		return true
+ 	}

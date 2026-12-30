@@ -60,74 +60,76 @@ func TestWorkMatchesScanBoundaries(t *testing.T) {
 		name  string
 		after time.Duration
 		setup func(*Mail[fullText], time.Time)
+		want  Work[fullText]
+		far   bool
 	}{
-		{"empty_sweeps_are_cleared", 0, func(m *Mail[fullText], now time.Time) {}},
+		{"empty_sweeps_are_cleared", 0, func(m *Mail[fullText], now time.Time) {}, Work[fullText]{}, false},
 		{"near_minimum", 0, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{70, 30}}
 			m.sessions[2] = &session[fullText]{near: true, rides: true, came: now.Add(-2 * time.Second), missing: []uint64{90, 20}}
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 10, Until: 90, Reach: 90, Count: 81}, false},
 		{"far_alone", 0, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{rides: true, came: now.Add(-time.Second), missing: []uint64{70, 30}}
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 10, Until: 70, Reach: 70, Count: 61}, true},
 		{"far_wait_before_boundary", 0, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{40}}
 			m.sessions[2] = &session[fullText]{rides: true, came: now.Add(-FarWait + time.Nanosecond), missing: []uint64{30}}
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 10, Until: 40, Reach: 40, Count: 31}, false},
 		{"far_wait_at_boundary", 0, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{40}}
 			m.sessions[2] = &session[fullText]{rides: true, came: now.Add(-FarWait), missing: []uint64{30}}
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 10, Until: 30, Reach: 30, Count: 21}, true},
 		{"far_share_last_nanosecond", FarShare - time.Nanosecond, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{40}}
 			m.sessions[2] = &session[fullText]{rides: true, came: now.Add(-FarWait), missing: []uint64{30}}
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 10, Until: 30, Reach: 30, Count: 21}, true},
 		{"far_share_ends", FarShare, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{40}}
 			m.sessions[2] = &session[fullText]{rides: true, came: now.Add(-FarWait), missing: []uint64{30}}
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 10, Until: 40, Reach: 40, Count: 31}, false},
 		{"nonrider_does_not_lower_work", 0, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{170}}
 			m.sessions[2] = &session[fullText]{near: true, came: now.Add(-2 * time.Second), missing: []uint64{5}}
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 170, Until: 170, Reach: 170, Count: 1}, false},
 		{"restart_resets_rush_since", 0, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, came: now.Add(-time.Second / 2), missing: []uint64{70}}
 			for range Rush {
 				m.came = append(m.came, now.Add(-time.Second/2))
 			}
-		}},
+		}, Work[fullText]{}, false},
 		{"rush_ends_at_hold", 0, func(m *Mail[fullText], now time.Time) {
 			m.nears.since = now.Add(-RushHold)
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-RushHold), missing: []uint64{70}}
 			for range Rush {
 				m.came = append(m.came, now.Add(-time.Second/2))
 			}
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 10, Until: 70, Reach: 70, Count: 61}, false},
 		{"lookup_does_not_keep_sweep_alive", 0, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, asks: 70, came: now.Add(-time.Second), missing: []uint64{70}}
-		}},
+		}, Work[fullText]{}, false},
 		{"wrong_row_does_not_keep_sweep_alive", 0, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, wrong: 70, came: now.Add(-time.Second), missing: []uint64{70}}
-		}},
+		}, Work[fullText]{}, false},
 		{"blind_session_reads_after_last", 0, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, blind: true, came: now.Add(-time.Second), missing: []uint64{70}, ready: []heldCopy[fullText]{{Number: 55}}}
 			m.held = 1
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 10, Until: 70, Reach: 70, Count: 61}, false},
 		{"jump_at_ahead_boundary", 0, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{110}}
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 10, Until: 110, Reach: 110, Count: 101}, false},
 		{"jump_past_ahead_boundary", 0, func(m *Mail[fullText], now time.Time) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{111}}
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 111, Until: 111, Reach: 111, Count: 1}, false},
 		{"full_without_pages", 0, func(m *Mail[fullText], now time.Time) {
 			m.most, m.held = 2, 2
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{70}, ready: []heldCopy[fullText]{{Number: 20}, {Number: 30}}}
-		}},
+		}, Work[fullText]{}, false},
 		{"sent_pages_release_room", 0, func(m *Mail[fullText], now time.Time) {
 			m.most, m.held = 2, 2
 			m.sessions[1] = &session[fullText]{session: 1, came: now.Add(-time.Second), pageAt: now, page: []heldCopy[fullText]{{Number: 20}}}
 			m.sessions[2] = &session[fullText]{session: 2, came: now.Add(-time.Second), pageAt: now, page: []heldCopy[fullText]{{Number: 30}}}
 			m.sessions[3] = &session[fullText]{session: 3, near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{500}}
-		}},
+		}, Work[fullText]{Mailbox: "first", From: 500, Until: 500, Reach: 500, Count: 1}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			now := at.Add(row.after)
@@ -140,65 +142,13 @@ func TestWorkMatchesScanBoundaries(t *testing.T) {
 				w.session, w.dueIndex, w.pageIndex, w.asked = id, -1, -1, now
 				m.ordered(now, w)
 			}
-			workMatchesScan(t, m, now)
+			got := workMatchesScan(t, m, now)
+			way := got.way
+			got.way = nil
+			if got != row.want || got.Count != 0 && (way == &m.fars) != row.far {
+				t.Fatalf("work %+v, far %t; want %+v, far %t", got, way == &m.fars, row.want, row.far)
+			}
 		})
-	}
-}
-
-func TestWorkMatchesScanTransitions(t *testing.T) {
-	at := time.Unix(1200, 0)
-	m := New[fullText](32, 16, 32, func() time.Duration { return RetryLeast }, func(string, string) {})
-	m.SetMailbox("first")
-	works, lookups := 0, 0
-	for step := range 360 {
-		now := at.Add(time.Duration(step) * 100 * time.Millisecond)
-		if step == 120 || step == 240 {
-			oldWork := workMatchesScan(t, m, now)
-			oldLookup, hasLookup := m.NextLookup(now)
-			m.SetMailbox(m.mailbox + "-next")
-			m.Brought(now, oldWork, nil, 64, 1)
-			if hasLookup {
-				m.LookedUp(now, oldLookup, FoundGone, fullText{}, 1)
-			}
-			if work := workMatchesScan(t, m, now); work.Count != 0 || m.held != 0 {
-				t.Fatalf("step %d: old evidence scheduled %+v with %d held", step, work, m.held)
-			}
-		}
-		id := 1 + step%8
-		after := uint64(0)
-		if w := m.sessions[id]; w != nil {
-			after = w.after
-			if step%3 != 0 {
-				after = max(after, w.sent)
-			}
-		}
-		var listed []uint64
-		for number := id + 56; number > int(after); number -= 8 {
-			listed = append(listed, uint64(number))
-		}
-		m.Ask(now, id, Request{SID: playSID(id), After: after, Listed: listed, Whole: id%3 != 0, Misfit: step%13 == 0, Old: 65, Last: 64, Mailbox: m.mailbox, Rowed: now.UnixNano()}, func(Answer[fullText]) {})
-		m.Tick(now)
-		work := workMatchesScan(t, m, now)
-		if work.Count != 0 {
-			works++
-			through := min(uint64(64), work.From+uint64(work.Count)-1)
-			var reads []Read[fullText]
-			for number := work.From; number <= through; number++ {
-				if number%17 != 0 {
-					reads = append(reads, Read[fullText]{Session: 1 + int((number-1)%8), Text: fullText{Number: number, Before: number - min(number, 8)}})
-				}
-			}
-			m.Brought(now, work, reads, through, 1)
-		}
-		if lookup, ok := m.NextLookup(now); ok {
-			lookups++
-			finding := []Finding{FoundAbsent, FoundNothing, FoundCopy, FoundGone, FoundOther}[step%5]
-			m.LookedUp(now, lookup, finding, fullText{Number: lookup.Number, Before: lookup.Number - min(lookup.Number, 8)}, 1)
-		}
-		m.Answered(m.Stats().Answering)
-	}
-	if works == 0 || lookups == 0 {
-		t.Fatalf("completed %d reads and %d lookups, want both", works, lookups)
 	}
 }
 

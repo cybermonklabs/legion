@@ -34,6 +34,7 @@ const (
 )
 
 // Copy supplies the mailbox number and the predecessor that proves its session chain.
+// Its predecessor must be below its own number; a first copy names zero.
 type Copy interface {
 	BacklogNumber() uint64
 	BacklogBefore() uint64
@@ -56,9 +57,12 @@ type Request struct {
 
 // Answer contains a page or a retry delay in milliseconds.
 // First is the lowest mailbox number observed for the original page, including on a resend.
+// Behind is the newest taken entry named by a later copy before Gone, or zero if none is above After.
+// Beside holds each number at which a copy stands that the chain passes by, also one that nobody can read.
 type Answer[T Copy] struct {
 	Texts      []T      `json:"texts,omitempty"`
 	Gone       uint64   `json:"gone,omitempty"`
+	Behind     uint64   `json:"behind,omitempty"`
 	First      uint64   `json:"first,omitempty"`
 	Beside     []uint64 `json:"beside,omitempty"`
 	RetryAfter int64    `json:"retry_after_ms,omitempty"`

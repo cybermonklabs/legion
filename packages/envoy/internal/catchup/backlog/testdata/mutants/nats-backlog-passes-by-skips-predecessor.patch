@@ -1,0 +1,10 @@
+# nats-backlog-passes-by-skips-predecessor: an unresolved predecessor is accepted without a leader lookup.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainPassesByChecksPredecessor
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -348,3 +348,3 @@
+ 	}
+-	if !m.follows(now, w, copied.Before) {
++	if false {
+ 		if len(w.missing) == 0 {

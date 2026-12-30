@@ -17,10 +17,11 @@ type fullScanMail struct {
 	asking     []*fullScanSession
 	answering  int
 	alert      func(sid, what string)
+	retry      func() time.Duration
 }
 
 func newFullScanMail(most int, ahead, within uint64, alert func(sid, what string)) *fullScanMail {
-	return &fullScanMail{fullScanPosition: fullScanPosition{ahead: ahead, within: within}, most: most, sessions: map[int]*fullScanSession{}, served: map[int]time.Time{}, alert: alert}
+	return &fullScanMail{fullScanPosition: fullScanPosition{ahead: ahead, within: within}, most: most, sessions: map[int]*fullScanSession{}, served: map[int]time.Time{}, alert: alert, retry: playWait}
 }
 
 type fullScanSession struct {
@@ -35,6 +36,11 @@ type fullScanSession struct {
 	taken            bool
 	aside            []fullScanCopy
 	beside           []uint64
+	passed           []uint64
+	listed, unseen   []uint64
+	damaged          []uint64
+	unreadable       map[uint64]bool
+	dependency       uint64
 
 	near, rides   bool
 	asks          uint64
@@ -118,7 +124,7 @@ func (m *fullScanMail) ask(now time.Time, session int, request Request, answer f
 	}
 	if w == nil {
 		if w = m.enters(now, session, request); w == nil {
-			answer(Answer[fullText]{RetryAfter: playWait().Milliseconds(), Why: Nothing})
+			answer(Answer[fullText]{RetryAfter: m.retry().Milliseconds(), Why: Nothing})
 			return
 		}
 	}
@@ -151,7 +157,9 @@ func (m *fullScanMail) enters(now time.Time, session int, request Request) *full
 		sid: request.SID, session: session, came: now, after: request.After,
 		newest: request.Listed[0], rowed: request.Rowed, missing: slices.Clone(request.Listed[old:]), blind: !request.Whole,
 	}
+	w.listed, w.unseen = slices.Clone(request.Listed), slices.Clone(w.missing)
 	m.sessions[session] = w
+	m.came = m.came[sort.Search(len(m.came), func(i int) bool { return now.Sub(m.came[i]) < time.Second }):]
 	if now.Sub(m.served[session]) >= time.Minute {
 		m.came = append(m.came, now)
 	}
@@ -165,9 +173,8 @@ func (m *fullScanMail) enters(now time.Time, session int, request Request) *full
 }
 
 func (m *fullScanMail) distrusts(w *fullScanSession) {
-	m.held -= len(w.aside)
 	known := !w.blind
-	w.aside, w.blind, w.distrusts, w.missing = nil, true, true, []uint64{w.newest}
+	w.blind, w.distrusts, w.missing = true, true, []uint64{w.newest}
 	if known && w.near && !m.needsNear(w) {
 		w.near = false
 		m.joins(w)
@@ -207,72 +214,231 @@ func (m *fullScanMail) takes(now time.Time, way *fullScanWay, session int, text 
 }
 
 func (m *fullScanMail) links(now time.Time, w *fullScanSession, text fullText) {
+	if slices.Contains(w.passed, text.Number) {
+		m.found(w, text.Number)
+		return
+	}
+	if text.Before >= text.Number {
+		m.asksFor(now, w, text.Number, w.blind)
+		return
+	}
 	if at := slices.IndexFunc(w.aside, func(each fullScanCopy) bool { return each.Number == text.Before }); at >= 0 {
-		m.passesBy(w, w.aside[at])
+		if !m.passesBy(now, w, w.aside[at]) {
+			return
+		}
 	}
 	last := w.last()
-	switch before := text.Before; {
-	case before > last && before < m.first:
-		m.loses(w, before)
-	case before > last && w.blind && (w.rides || w.read):
-		m.asksFor(now, w, before, true)
+	if !m.follows(now, w, text.Before) {
 		return
-	case before > last:
-		w.rides = false
-		m.distrusts(w)
-		return
-	case before < last && w.taken:
-		w.aside = append(w.aside, fullScanCopy{fullText: text, at: now})
-		m.held++
+	}
+	if text.Before < last && w.taken {
+		copied := m.keeps(now, w, text)
 		m.found(w, text.Number)
 		if len(w.missing) == 0 {
-			m.passesBy(w, w.aside[len(w.aside)-1])
+			m.passesBy(now, w, copied)
 		}
 		return
 	}
-	m.adds(w, fullScanCopy{fullText: text, at: now})
-	m.held++
+	copied := fullScanCopy{fullText: text, at: now}
+	if at := slices.IndexFunc(w.aside, func(each fullScanCopy) bool { return each.Number == text.Number }); at >= 0 {
+		copied = w.aside[at]
+		w.aside = slices.Delete(w.aside, at, at+1)
+	} else {
+		m.held++
+	}
+	m.adds(w, copied)
 	m.found(w, text.Number)
+	m.resumes(w)
+}
+
+func (m *fullScanMail) resumes(w *fullScanSession) {
+	for len(w.damaged) == 0 && w.asks == 0 {
+		at := slices.IndexFunc(w.aside, func(each fullScanCopy) bool { return each.Before == w.last() })
+		if at < 0 {
+			return
+		}
+		copied := w.aside[at]
+		w.aside = slices.Delete(w.aside, at, at+1)
+		m.adds(w, copied)
+		m.found(w, copied.Number)
+	}
+}
+
+func (m *fullScanMail) follows(now time.Time, w *fullScanSession, before uint64) bool {
+	switch last := w.last(); {
+	case before <= last:
+		return true
+	case before < m.first:
+		m.loses(w, before)
+		return true
+	case w.blind && (w.rides || w.read):
+		w.dependency = before
+		m.asksFor(now, w, before, true)
+	default:
+		w.rides = false
+		m.distrusts(w)
+	}
+	return false
+}
+
+func (m *fullScanMail) keeps(now time.Time, w *fullScanSession, text fullText) fullScanCopy {
+	if at := slices.IndexFunc(w.aside, func(each fullScanCopy) bool { return each.Number == text.Number }); at >= 0 {
+		return w.aside[at]
+	}
+	copied := fullScanCopy{fullText: text, at: now}
+	w.aside = append(w.aside, copied)
+	m.held++
+	return copied
 }
 
 func (m *fullScanMail) adds(w *fullScanSession, copied fullScanCopy) {
 	w.ready, w.taken = append(w.ready, copied), true
-	for _, each := range w.aside {
+	w.aside = slices.DeleteFunc(w.aside, func(each fullScanCopy) bool {
+		if each.Number >= copied.Number {
+			return false
+		}
 		m.tellsBeside(w, each.Number)
-	}
-	m.held -= len(w.aside)
-	w.aside = nil
+		m.held--
+		return true
+	})
 }
 
-func (m *fullScanMail) passesBy(w *fullScanSession, copied fullScanCopy) {
+func (m *fullScanMail) passesBy(now time.Time, w *fullScanSession, copied fullScanCopy) bool {
+	if at := slices.IndexFunc(w.aside, func(each fullScanCopy) bool { return each.Number == copied.Before }); at >= 0 {
+		if !m.passesBy(now, w, w.aside[at]) {
+			return false
+		}
+	}
 	for n := len(w.ready) - 1; n >= 0 && w.ready[n].Number > copied.Before; n-- {
-		if !w.ready[n].lost {
-			m.tellsBeside(w, w.ready[n].Number)
+		each := w.ready[n]
+		switch {
+		case !each.lost:
+			m.tellsBeside(w, each.Number)
 			m.held--
+		case w.unreadable[each.Number]:
+			m.tellsBeside(w, each.Number)
 		}
 		w.ready[n] = fullScanCopy{}
 		w.ready = w.ready[:n]
 	}
+	if !m.follows(now, w, copied.Before) {
+		if len(w.missing) == 0 {
+			w.missing = []uint64{w.newest}
+		}
+		return false
+	}
 	w.aside = slices.DeleteFunc(w.aside, func(each fullScanCopy) bool { return each.Number == copied.Number })
 	m.adds(w, copied)
+	return true
 }
 
 func (m *fullScanMail) tellsBeside(w *fullScanSession, number uint64) {
+	if slices.Contains(w.passed, number) {
+		return
+	}
+	w.passed = append(w.passed, number)
 	w.beside = append(w.beside, number)
-	m.alert(w.sid, fmt.Sprintf("copy %d stands beside the chain of its session", number))
+	if !w.unreadable[number] {
+		m.alert(w.sid, fmt.Sprintf("copy %d stands beside the chain of its session", number))
+	}
 }
 
 func (m *fullScanMail) found(w *fullScanSession, number uint64) {
+	m.seen(w, number)
 	if w.next() == number {
 		w.missing, w.blind = w.missing[:len(w.missing)-1], w.distrusts
 	}
 }
 
+func (m *fullScanMail) seen(w *fullScanSession, number uint64) {
+	if at := slices.Index(w.unseen, number); at >= 0 {
+		w.unseen = slices.Delete(w.unseen, at, at+1)
+	}
+}
+
 func (m *fullScanMail) loses(w *fullScanSession, number uint64) {
-	m.adds(w, fullScanCopy{fullText: fullText{Number: number}, lost: true})
+	m.adds(w, fullScanCopy{fullText: fullText{Number: number, Before: w.named()}, lost: true})
 	for len(w.missing) != 0 && w.next() <= number {
 		m.found(w, w.next())
 	}
+}
+
+func (w *fullScanSession) named() (newest uint64) {
+	taken := slices.Concat(w.page, w.ready)
+	for i, each := range taken {
+		switch {
+		case each.lost:
+			newest = max(newest, each.Before)
+		case i != 0 && !taken[i-1].lost && each.Before == taken[i-1].Number:
+			newest = each.Before
+		}
+	}
+	if newest <= w.after {
+		return 0
+	}
+	return newest
+}
+
+func (m *fullScanMail) damage(w *fullScanSession, number uint64, unreadable bool) {
+	if slices.Contains(w.damaged, number) {
+		return
+	}
+	w.damaged = append(w.damaged, number)
+	slices.Sort(w.damaged)
+	if !w.unreadable[number] {
+		m.alert(w.sid, fmt.Sprintf("copy %d is damaged: the mailbox begins before it, and has no copy of the session there", number))
+	}
+	if unreadable {
+		if w.unreadable == nil {
+			w.unreadable = map[uint64]bool{}
+		}
+		w.unreadable[number] = true
+	}
+}
+
+func (m *fullScanMail) recovers(now time.Time, w *fullScanSession) {
+	for len(w.damaged) != 0 && w.asks == 0 {
+		number := w.damaged[0]
+		for i := len(w.unseen) - 1; i >= 0; i-- {
+			if candidate := w.unseen[i]; candidate > w.last() && candidate < number {
+				m.asksFor(now, w, candidate, true)
+				return
+			}
+		}
+		at := -1
+		for i, copied := range w.aside {
+			if copied.Number > w.last() && copied.Number < number && (at < 0 || copied.Number > w.aside[at].Number) && !m.leavesListed(w, copied) {
+				at = i
+			}
+		}
+		if at >= 0 {
+			m.passesBy(now, w, w.aside[at])
+			continue
+		}
+		m.loses(w, number)
+		w.damaged = w.damaged[1:]
+	}
+	m.resumes(w)
+}
+
+func (m *fullScanMail) leavesListed(w *fullScanSession, copied fullScanCopy) bool {
+	if slices.Contains(w.listed, copied.Number) {
+		return false
+	}
+	names := map[uint64]uint64{}
+	for _, each := range w.aside {
+		names[each.Number] = each.Before
+	}
+	root := copied.Before
+	for before, beside := names[root]; beside; before, beside = names[root] {
+		root = before
+	}
+	for _, each := range w.ready {
+		if !each.lost && each.Number > root && slices.Contains(w.listed, each.Number) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *fullScanMail) leaves(now time.Time, way *fullScanWay) {
@@ -325,6 +491,9 @@ func (m *fullScanMail) answered(now time.Time, w *fullScanSession, found Finding
 	if found == FoundBeyond && !newest {
 		found = FoundNothing
 	}
+	if found == FoundCopy && text.Before >= text.Number {
+		found = FoundUnread
+	}
 	switch {
 	case found != FoundNothing:
 		w.heard, w.unheard = now, false
@@ -341,10 +510,22 @@ func (m *fullScanMail) answered(now time.Time, w *fullScanSession, found Finding
 		return
 	}
 	w.asks = 0
+	if found != FoundOther && found != FoundBeyond {
+		w.wrong, w.shown, w.told = 0, 0, false
+	}
+	dependency := w.dependency == number
+	if dependency {
+		w.dependency = 0
+		w.passed = slices.DeleteFunc(w.passed, func(each uint64) bool { return each == number })
+		w.beside = slices.DeleteFunc(w.beside, func(each uint64) bool { return each == number })
+	}
 	switch {
 	case found == FoundCopy:
-		w.wrong, w.shown, w.told = 0, 0, false
+		m.seen(w, number)
+		m.keeps(now, w, text)
 		m.links(now, w, text)
+	case len(w.damaged) != 0 && !dependency:
+		m.seen(w, number)
 	case found == FoundGone:
 		m.loses(w, number)
 	case newest && (found == FoundOther || found == FoundBeyond):
@@ -357,9 +538,10 @@ func (m *fullScanMail) answered(now time.Time, w *fullScanSession, found Finding
 	case !w.read:
 		m.distrusts(w)
 	default:
-		m.alert(w.sid, fmt.Sprintf("copy %d is damaged: the mailbox begins before it, and has no copy of the session there", number))
-		m.loses(w, number)
+		m.seen(w, number)
+		m.damage(w, number, found == FoundUnread)
 	}
+	m.recovers(now, w)
 	m.joins(w)
 	m.comesNear(w)
 	m.goesOut(now, w)
@@ -411,7 +593,7 @@ func (m *fullScanMail) answersPage(now time.Time, w *fullScanSession) {
 	answer := Answer[fullText]{Beside: w.hears, First: w.pageFirst}
 	for _, each := range w.page {
 		if each.lost {
-			answer.Gone = each.Number
+			answer.Gone, answer.Behind = each.Number, each.Before
 		} else {
 			answer.Texts = append(answer.Texts, each.fullText)
 		}
@@ -430,7 +612,7 @@ func (m *fullScanMail) hasRoomFor(copies int) bool {
 func (m *fullScanMail) waits(w *fullScanSession, why string) {
 	if question := w.question; question != nil {
 		w.question = nil
-		question(Answer[fullText]{RetryAfter: playWait().Milliseconds(), Why: why})
+		question(Answer[fullText]{RetryAfter: m.retry().Milliseconds(), Why: why})
 	}
 }
 

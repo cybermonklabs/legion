@@ -21,8 +21,12 @@ type position[T Copy] struct {
 	first        uint64
 }
 
-func (p *position[T]) pauses(now time.Time, w *sweep[T]) bool {
+func (p *position[T]) prunesArrivals(now time.Time) {
 	p.came = p.came[sort.Search(len(p.came), func(i int) bool { return now.Sub(p.came[i]) < time.Second }):]
+}
+
+func (p *position[T]) pauses(now time.Time, w *sweep[T]) bool {
+	p.prunesArrivals(now)
 	return len(p.came) >= Rush && now.Sub(w.since) < RushHold
 }
 

@@ -3,7 +3,7 @@
 # must fail: TestReaderLeaderAnswerReorders
 --- a/packages/envoy/internal/catchup/backlog/mail.go
 +++ b/packages/envoy/internal/catchup/backlog/mail.go
-@@ -400,3 +400,2 @@
+@@ -556,3 +556,2 @@
  	m.goesOut(now, w)
 -	m.ordered(now, w)
  }

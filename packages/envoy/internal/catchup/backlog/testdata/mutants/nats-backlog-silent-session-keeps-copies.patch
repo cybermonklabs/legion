@@ -1,6 +1,6 @@
 # nats-backlog-silent-session-keeps-copies: silent sessions retain copies for too long.
 # package: ./internal/catchup/backlog/
-# must fail: TestFullPlay/silent_sessions_keep_no_copies_with_2000_of_them_and_1_GiB_over_four_hours
+# must fail: TestFullPlaySilent/silent_sessions_keep_no_copies_with_2000_of_them_and_1_GiB_over_four_hours
 --- a/packages/envoy/internal/catchup/backlog/mail.go
 +++ b/packages/envoy/internal/catchup/backlog/mail.go
 @@ -495,3 +495,3 @@

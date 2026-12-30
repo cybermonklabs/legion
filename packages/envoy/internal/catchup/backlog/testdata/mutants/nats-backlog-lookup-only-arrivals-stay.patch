@@ -1,0 +1,9 @@
+# nats-backlog-lookup-only-arrivals-stay: arrival times are dropped only when a range is requested.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainLookupOnlyArrivalsExpire
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -182,3 +182,2 @@
+ 	m.sessions[id] = w
+-	m.prunesArrivals(now)
+ 	if now.Sub(m.served[id]) >= time.Minute {

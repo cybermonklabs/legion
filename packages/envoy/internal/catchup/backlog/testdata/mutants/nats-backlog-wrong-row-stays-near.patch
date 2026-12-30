@@ -3,8 +3,8 @@
 # must fail: TestFullPlayNear
 --- a/packages/envoy/internal/catchup/backlog/mail.go
 +++ b/packages/envoy/internal/catchup/backlog/mail.go
-@@ -191,3 +191,3 @@
- 	w.aside, w.blind, w.distrusts, w.missing = nil, true, true, []uint64{w.newest}
+@@ -198,3 +198,3 @@
+ 	w.blind, w.distrusts, w.missing = true, true, []uint64{w.newest}
 -	if known && w.near && !m.needsNear(w) {
 +	if known && w.near && w.newest == 0 {
  		w.near = false

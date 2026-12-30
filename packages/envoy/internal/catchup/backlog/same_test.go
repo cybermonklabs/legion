@@ -84,9 +84,70 @@ func checkReaderOrder(m *Mail[fullText]) string {
 	return ""
 }
 
+type fixedDecisions struct {
+	name     string
+	sessions int
+	within   uint64
+	world    readerDecisionWorld
+	compared []string
+}
+
+func lookupFound(finding Finding) string { return fmt.Sprintf("found %d", finding) }
+
 func TestFullReaderSameDecisions(t *testing.T) {
+	runFullReaderSameDecisions(t, nil)
+}
+
+func TestFullReaderFixedDecisions(t *testing.T) {
+	rush := readerDecisionWorld{last: 10_000, first: 1, session: map[uint64]int{}, chain: map[int][]uint64{}}
+	for id := 1; id <= Rush+1; id++ {
+		rush.session[uint64(id)], rush.chain[id] = id, []uint64{uint64(id)}
+	}
+	for _, row := range []fixedDecisions{
+		{
+			name:     "newest_beyond_end",
+			sessions: 1,
+			within:   100,
+			world:    readerDecisionWorld{last: 2, first: 1, chain: map[int][]uint64{1: {3}}},
+			compared: []string{lookupFound(FoundBeyond)},
+		},
+		{
+			name:     "all_findings",
+			sessions: 6,
+			within:   100,
+			world: readerDecisionWorld{
+				last:    60,
+				first:   2,
+				session: map[uint64]int{10: 1, 20: 2, 30: 3, 40: 4, 60: 7},
+				chain:   map[int][]uint64{1: {10}, 2: {20}, 3: {30}, 4: {40}, 5: {1}, 6: {60}},
+				hole:    map[uint64]bool{30: true},
+				unread:  map[uint64]bool{40: true},
+				omitted: map[uint64]bool{10: true, 20: true, 30: true, 40: true, 60: true},
+				silent:  map[int]bool{1: true},
+				misfit:  map[int]bool{5: true},
+			},
+			compared: []string{lookupFound(FoundNothing), lookupFound(FoundAbsent), lookupFound(FoundCopy), lookupFound(FoundUnread), lookupFound(FoundGone), lookupFound(FoundOther)},
+		},
+		{
+			name:     "rush_and_far",
+			sessions: Rush + 1,
+			within:   1,
+			world:    rush,
+			compared: []string{"pauses", "far stretches"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) { runFullReaderSameDecisions(t, &row) })
+	}
+}
+
+func runFullReaderSameDecisions(t *testing.T, row *fixedDecisions) {
 	coverage := map[string]int{}
-	for worldIndex := range 15 {
+	fixed := row != nil
+	worlds, compared := 12, []string{"pauses", "far stretches"}
+	if fixed {
+		worlds, compared = 1, row.compared
+	}
+	for worldIndex := range worlds {
 		random := rand.New(rand.NewPCG(uint64(worldIndex), 17))
 		sessions := 5 + random.IntN(140)
 		if worldIndex%2 == 1 {
@@ -113,30 +174,8 @@ func TestFullReaderSameDecisions(t *testing.T) {
 		}
 		most := []int{0, 200, 700}[random.IntN(3)]
 		ahead, within := uint64(1+random.IntN(400)), uint64(100+random.IntN(1500))
-		deterministic := worldIndex >= 12
-		switch worldIndex {
-		case 12:
-			sessions, most, ahead, within = 1, 0, 100, 100
-			w = &readerDecisionWorld{last: 2, first: 1, chain: map[int][]uint64{1: {3}}}
-		case 13:
-			sessions, most, ahead, within = 6, 0, 100, 100
-			w = &readerDecisionWorld{
-				last:    60,
-				first:   2,
-				session: map[uint64]int{10: 1, 20: 2, 30: 3, 40: 4, 60: 7},
-				chain:   map[int][]uint64{1: {10}, 2: {20}, 3: {30}, 4: {40}, 5: {1}, 6: {60}},
-				hole:    map[uint64]bool{30: true},
-				unread:  map[uint64]bool{40: true},
-				omitted: map[uint64]bool{10: true, 20: true, 30: true, 40: true, 60: true},
-				silent:  map[int]bool{1: true},
-				misfit:  map[int]bool{5: true},
-			}
-		case 14:
-			sessions, most, ahead, within = Rush+1, 0, 100, 1
-			w = &readerDecisionWorld{last: 10_000, first: 1, session: map[uint64]int{}, chain: map[int][]uint64{}}
-			for id := 1; id <= sessions; id++ {
-				w.session[uint64(id)], w.chain[id] = id, []uint64{uint64(id)}
-			}
+		if fixed {
+			sessions, most, ahead, within, w = row.sessions, 0, 100, row.within, &row.world
 		}
 		var alerts, oldAlerts []string
 		m := New[fullText](most, ahead, within, playWait, func(sid, what string) { alerts = append(alerts, sid+what) })
@@ -161,11 +200,11 @@ func TestFullReaderSameDecisions(t *testing.T) {
 				listed = append(listed, chain[i])
 			}
 			whole := true
-			if cut := 1 + random.IntN(12); !deterministic && len(listed) > cut {
+			if cut := 1 + random.IntN(12); !fixed && len(listed) > cut {
 				listed, whole = listed[:cut], false
 			}
 			misfit := w.misfit[session]
-			if !deterministic && len(listed) != 0 {
+			if !fixed && len(listed) != 0 {
 				switch random.IntN(60) {
 				case 0:
 					listed[0]++
@@ -180,10 +219,10 @@ func TestFullReaderSameDecisions(t *testing.T) {
 				}
 			}
 			old := w.last + 1
-			if deterministic {
+			if fixed {
 				old++
 			}
-			if !deterministic && random.IntN(3) == 0 {
+			if !fixed && random.IntN(3) == 0 {
 				old = w.last - min(w.last, uint64(random.IntN(100)))
 			}
 			request := Request{SID: playSID(session), After: after, Listed: listed, Whole: whole, Misfit: misfit, Old: old, Last: w.last, Mailbox: mailbox, Rowed: now.Add(-time.Duration(random.IntN(100)) * time.Second).UnixNano()}
@@ -209,11 +248,11 @@ func TestFullReaderSameDecisions(t *testing.T) {
 			return FoundCopy, fullText{Number: number, Before: w.before[number]}, 0
 		}
 		steps := 150 + random.IntN(400)
-		if deterministic {
+		if fixed {
 			steps = 12
 		}
 		for step := range steps {
-			if deterministic {
+			if fixed {
 				now = time.Unix(1000, 0).Add(time.Duration(step) * 100 * time.Millisecond)
 				if step == 0 {
 					for session := 1; session <= sessions; session++ {
@@ -226,7 +265,7 @@ func TestFullReaderSameDecisions(t *testing.T) {
 					ask(1 + random.IntN(sessions))
 				}
 			}
-			if worldIndex%2 == 1 && !deterministic && random.IntN(25) == 0 {
+			if !fixed && worldIndex%2 == 1 && random.IntN(25) == 0 {
 				coverage["bursts"]++
 				if random.IntN(3) == 0 {
 					mailbox += "'"
@@ -235,7 +274,7 @@ func TestFullReaderSameDecisions(t *testing.T) {
 					ask(session)
 				}
 			}
-			if !deterministic {
+			if !fixed {
 				switch random.IntN(400) {
 				case 0:
 					w.first = min(w.last, w.first+uint64(random.IntN(200)))
@@ -249,7 +288,7 @@ func TestFullReaderSameDecisions(t *testing.T) {
 					put(w.last)
 				}
 			}
-			full := !deterministic && random.IntN(6) == 0
+			full := !fixed && random.IntN(6) == 0
 			if full {
 				m.answering, scan.answering = int(HandsOut*AnswerIn.Seconds()), int(HandsOut*AnswerIn.Seconds())
 			}
@@ -281,10 +320,10 @@ func TestFullReaderSameDecisions(t *testing.T) {
 					t.Fatalf("world %d step %d: reach %d, scanned %d", worldIndex, step, work.Reach, reach)
 				}
 				through := work.From + uint64(work.Count) - 1
-				if !deterministic && random.IntN(8) == 0 {
+				if !fixed && random.IntN(8) == 0 {
 					through = work.From - 1 + uint64(random.IntN(work.Count+1))
 				}
-				if !deterministic {
+				if !fixed {
 					through = min(through, w.last)
 				}
 				var reads []Read[fullText]
@@ -316,8 +355,8 @@ func TestFullReaderSameDecisions(t *testing.T) {
 			}
 			slices.SortFunc(next, func(a, b *session[fullText]) int { return a.session - b.session })
 			for _, each := range next {
-				is, text, first := found(each.session, each.asks, !deterministic && random.IntN(10) == 0)
-				coverage[fmt.Sprintf("found %d", is)]++
+				is, text, first := found(each.session, each.asks, !fixed && random.IntN(10) == 0)
+				coverage[lookupFound(is)]++
 				m.LookedUp(now, lookups[each.session], is, text, first)
 				scan.answered(now, scanLookups[each.session], is, text, first)
 			}
@@ -335,10 +374,16 @@ func TestFullReaderSameDecisions(t *testing.T) {
 			if m.held != scan.held || len(m.sessions) != len(scan.sessions) {
 				t.Fatalf("world %d step %d: held %d/%d sessions %d/%d", worldIndex, step, m.held, scan.held, len(m.sessions), len(scan.sessions))
 			}
+			if m.nears.position != scan.nears.position || m.fars.position != scan.fars.position || m.nears.since != scan.nears.since || m.fars.since != scan.fars.since {
+				t.Fatalf("world %d step %d: position %+v, scanned %+v", worldIndex, step, m.position, scan.fullScanPosition)
+			}
 			for session, w := range m.sessions {
 				o := scan.sessions[session]
 				rides := w.rides || w.order.owner != nil && w.order.generation <= w.order.owner.generation
 				if o == nil || !slices.Equal(w.missing, o.missing) || w.blind != o.blind || w.distrusts != o.distrusts || w.near != o.near || w.asks != o.asks || w.tries != o.tries || w.wrong != o.wrong || w.shown != o.shown || w.needs() != 0 && rides != o.rides || w.sent != o.sent || w.after != o.after || (w.question == nil) != (o.question == nil) || copiesOf(w.ready) != fmt.Sprint(o.ready) || copiesOf(w.page) != fmt.Sprint(o.page) || copiesOf(w.aside) != fmt.Sprint(o.aside) || fmt.Sprint(w.beside, w.hears) != fmt.Sprint(o.beside, o.hears) {
+					t.Fatalf("world %d step %d: session %d differs: %+v\n%+v", worldIndex, step, session, w, o)
+				}
+				if !slices.Equal(w.unseen, o.unseen) || !slices.Equal(w.passed, o.passed) || !slices.Equal(w.damaged, o.damaged) || w.dependency != o.dependency || w.named() != o.named() {
 					t.Fatalf("world %d step %d: session %d differs: %+v\n%+v", worldIndex, step, session, w, o)
 				}
 				if w.blind {
@@ -374,12 +419,7 @@ func TestFullReaderSameDecisions(t *testing.T) {
 			clear(want)
 		}
 	}
-	for finding := FoundNothing; finding <= FoundOther; finding++ {
-		if coverage[fmt.Sprintf("found %d", finding)] == 0 {
-			t.Errorf("lookup finding %d was not compared", finding)
-		}
-	}
-	for _, decision := range []string{"pauses", "far stretches"} {
+	for _, decision := range compared {
 		if coverage[decision] == 0 {
 			t.Errorf("%s was not compared", decision)
 		}

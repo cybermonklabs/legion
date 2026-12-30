@@ -1,0 +1,10 @@
+# nats-backlog-distrust-drops-aside: changing to a blind ride discards copies whose positions were already passed.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainDistrustRetainsAside
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -196,2 +196,4 @@
+ func (m *Mail[T]) distrusts(w *session[T]) {
++	m.held -= len(w.aside)
++	w.aside = nil
+ 	known := !w.blind

@@ -1,0 +1,11 @@
+# nats-backlog-aside-reread-counts-twice: each reread retains and charges the same unresolved copy again.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainUnresolvedCopyRereadChargesOnce
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -313,5 +313,2 @@
+ 	number := text.BacklogNumber()
+-	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == number }); at >= 0 {
+-		return w.aside[at]
+-	}
+ 	copied := heldCopy[T]{text: text, Number: number, Before: text.BacklogBefore(), at: now}

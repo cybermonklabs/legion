@@ -3,7 +3,11 @@
 # must fail: TestFullPlayBeside
 --- a/packages/envoy/internal/catchup/backlog/mail.go
 +++ b/packages/envoy/internal/catchup/backlog/mail.go
-@@ -288,3 +288,2 @@
- func (m *Mail[T]) tellsBeside(w *session[T], number uint64) {
+@@ -365,7 +365,6 @@
+ 		return
+ 	}
+ 	w.passed = append(w.passed, number)
 -	w.beside = append(w.beside, number)
- 	m.alert(w.sid, fmt.Sprintf("copy %d stands beside the chain of its session", number))
+ 	if !slices.Contains(w.unreadable, number) {
+ 		m.alert(w.sid, fmt.Sprintf("copy %d stands beside the chain of its session", number))
+ 	}

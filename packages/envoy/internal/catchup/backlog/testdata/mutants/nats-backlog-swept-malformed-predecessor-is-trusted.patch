@@ -1,0 +1,11 @@
+# nats-backlog-swept-malformed-predecessor-is-trusted: a swept copy that names itself or a later one is taken as a link of the chain, and the leader is not asked for it.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainMalformedPredecessorIsDamaged/before_1_sweep_true
+# must fail: TestChainMalformedPredecessorIsDamaged/before_50_sweep_true
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -249,3 +249,3 @@
+ 	}
+-	if before >= number {
++	if false {
+ 		m.asksFor(now, w, number, w.blind)
