@@ -1361,10 +1361,9 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 }
 
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests
-// them. It is the one insert into events this package holds, which the code-rule analyzer
-// eventinsert counts (eventinsert.Writers): Write's history and WriteOneTreeCases' cases both go in
-// through it. Each event carries the seq its caller gave it, and the caller keeps the issue's
-// last_seq at the seq of its last event.
+// them. It is the one insert into events this package holds: Write's history and
+// WriteOneTreeCases' cases both go in through it. Each event carries the seq its caller gave it,
+// and the caller keeps the issue's last_seq at the seq of its last event.
 //
 // Its keyword-fill read takes writer's transaction id before the insert draws any event id,
 // as events.Broker.Append does, so the horizon can date the writer.
