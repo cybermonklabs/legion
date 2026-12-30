@@ -13,6 +13,8 @@ import (
 // the requests to the endpoints that they serve for that Dispatch.
 const DispatchEndpointsQueue = "envoy-dispatch-endpoints"
 
+const queueSendTries = 5
+
 // QueueSubscriptions are plain queue subscriptions of one queue group on a Client's connection. They
 // stand beside the one core subscription that the Client recovers itself (SubscribeCore), and their
 // owner renews them: after a refusal, and once the Client has replaced its connection
@@ -50,6 +52,9 @@ func (q *QueueSubscriptions) Stand() bool {
 
 // Renew subscribes each subject that has no standing subscription, and answers why any still has
 // none. The subscriptions of a replaced connection end first, so that no request is taken twice.
+//
+// The connection keeps its last error alone, so the error of another subject says nothing of a
+// subscription and can hide its refusal. Renew then sends that one again, up to queueSendTries times.
 func (q *QueueSubscriptions) Renew() error {
 	q.renewing.Lock()
 	defer q.renewing.Unlock()
@@ -82,18 +87,24 @@ func (q *QueueSubscriptions) Renew() error {
 }
 
 func (q *QueueSubscriptions) subscribe(conn *nats.Conn, subject string) (*nats.Subscription, error) {
-	sub, taken, err := q.client.sendCore(recoverableSubscription{
-		transport: coreSubscription, subject: subject, queue: q.queue, handler: q.handler,
-	}, conn, nil, reconnectsOf(conn))
-	if err != nil {
-		return nil, err
-	}
-	if !taken {
-		refusal := conn.LastError()
+	var last error
+	for range queueSendTries {
+		sub, taken, err := q.client.sendCore(recoverableSubscription{
+			transport: coreSubscription, subject: subject, queue: q.queue, handler: q.handler,
+		}, conn, nil, reconnectsOf(conn))
+		if err != nil {
+			return nil, err
+		}
+		if taken {
+			return sub, nil
+		}
+		last = conn.LastError()
 		q.client.releaseAttempt(conn, sub)
-		return nil, refusal
+		if refusal, read := readSubscriptionRefusal(last); read && refusal.subject == subject && refusal.queue == q.queue {
+			break
+		}
 	}
-	return sub, nil
+	return nil, last
 }
 
 func (q *QueueSubscriptions) refused(refusal subscriptionRefusalText) {

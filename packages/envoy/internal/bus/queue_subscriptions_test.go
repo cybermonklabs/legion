@@ -48,3 +48,59 @@ func TestQueueSubscriptionsMoveToTheClientsReplacementConnection(t *testing.T) {
 	_, err := requester.RequestWithContext(testnats.Context(t), first, nil)
 	require.ErrorIs(t, err, nats.ErrNoResponders)
 }
+
+func TestAQueueSubscriptionIsJudgedByItsOwnRefusalAlone(t *testing.T) {
+	t.Parallel()
+	const served, foreign = "envoy.queue.served", "envoy.queue.foreign"
+	for _, row := range []struct {
+		name           string
+		granted        []string
+		foreignErrors  int
+		sends          int
+		refusedSubject string
+	}{
+		{name: "granted, and one error of another subject", granted: []string{served}, foreignErrors: 1, sends: 2},
+		{name: "refused, and an error of another subject hides it", foreignErrors: 1, sends: 2, refusedSubject: served},
+		{name: "granted, and an error of another subject at each try", granted: []string{served}, foreignErrors: queueSendTries, sends: queueSendTries, refusedSubject: foreign},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server := testnats.StartGrantedAnonymously(t, testnats.Grant{
+				Publish:   testnats.GrantRules{Allow: []string{">"}},
+				Subscribe: testnats.GrantRules{Allow: append(row.granted, "_INBOX.>")},
+			})
+			conn := testnats.Connect(t, server.URL())
+			t.Cleanup(conn.Close)
+			client := &Client{name: t.Name()}
+			t.Cleanup(func() { forgetClient(client) })
+			require.NoError(t, client.install(conn, false, true))
+			sends := 0
+			client.beforeCoreSendFlush = func() {
+				if sends++; sends > row.foreignErrors {
+					return
+				}
+				if _, err := conn.SubscribeSync(foreign); err != nil {
+					t.Errorf("send the other subscription: %v", err)
+				}
+			}
+			subscriptions := client.QueueSubscriptions("test-queue", []string{served}, func(msg *nats.Msg) { _ = msg.Respond(nil) })
+
+			err := subscriptions.Renew()
+			require.Equal(t, row.sends, sends, "the sends of one Renew, which answered %v", err)
+			if row.refusedSubject != "" {
+				require.ErrorContains(t, err, `subscribe to "`+served+`"`)
+				require.ErrorContains(t, err, `Permissions Violation for Subscription to "`+row.refusedSubject+`"`)
+				require.False(t, subscriptions.Stand())
+				err = subscriptions.Renew()
+			}
+			if row.granted == nil {
+				require.ErrorContains(t, err, `Permissions Violation for Subscription to "`+served+`"`)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, subscriptions.Stand())
+			_, err = conn.RequestWithContext(testnats.Context(t), served, nil)
+			require.NoError(t, err)
+		})
+	}
+}
