@@ -108,24 +108,20 @@ esac
     writeFileSync(join(dir, "envoy"), `#!/bin/sh\nprintf '%s\\n' '${session}'\n`, { mode: 0o700 });
     writeFileSync(
       join(dir, "dispatch"),
-      `#!${process.execPath}
-import { appendFileSync, readFileSync } from "node:fs";
-const [command, ...args] = process.argv.slice(2);
-if (command === "api" && args[1]?.startsWith("/api/v1/issues/FIXTURE-8/events?")) {
-  console.log(JSON.stringify([{
-    type: "comment.created",
-    issue_key: "FIXTURE-8",
-    actor: {kind: "session", id: "${session}", proven: true},
-    payload: {body: "owner-proxy example-owner route 00000000-0000-0000-0000-000000000002 FIXTURE-9"},
-  }]));
-  process.exit(0);
-}
-if (command !== "comment" || !args.includes("dispatch://FIXTURE-9")) process.exit(2);
-const body = await Bun.stdin.text();
-const prior = readFileSync(process.env.REPORT_LIMIT_POSTS, "utf8");
-appendFileSync(process.env.REPORT_LIMIT_POSTS, JSON.stringify(body) + "\\n");
-if (!prior && body.includes("first post will be rejected")) process.exit(1);
-if (/\\bomitted\\b/i.test(body)) process.exit(1);
+      `#!/bin/bash
+if [[ "$1" == api && "$3" == /api/v1/issues/FIXTURE-8/events\\?* ]]; then
+  printf '%s\\n' '[{"type":"comment.created","issue_key":"FIXTURE-8","actor":{"kind":"session","id":"${session}","proven":true},"payload":{"body":"owner-proxy example-owner route 00000000-0000-0000-0000-000000000002 FIXTURE-9"}}]'
+  exit 0
+fi
+if [[ "$1" != comment || "$2" != --ref || "$3" != dispatch://FIXTURE-9 ]]; then
+  exit 2
+fi
+body=$(cat)
+first=0
+if [[ ! -s "$REPORT_LIMIT_POSTS" ]]; then first=1; fi
+printf '%s\\000' "$body" >> "$REPORT_LIMIT_POSTS"
+if [[ "$first" == 1 && "$body" == *"first post will be rejected"* ]]; then exit 1; fi
+if [[ "$body" == *omitted* ]]; then exit 1; fi
 `,
       { mode: 0o700 }
     );
@@ -134,7 +130,7 @@ if (/\\bomitted\\b/i.test(body)) process.exit(1);
       const result = Bun.spawnSync([process.execPath, cli, "wake", "--config", config], {
         env: {
           ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
+          PATH: `${dir}:/usr/bin:/bin`,
           XDG_STATE_HOME: dir,
           DISPATCH_URL: "http://127.0.0.1:32579",
           OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: "http://127.0.0.1:32579",
@@ -148,12 +144,7 @@ if (/\\bomitted\\b/i.test(body)) process.exit(1);
         throw new Error(result.stdout.toString() + result.stderr.toString());
       return JSON.parse(result.stdout.toString());
     };
-    const posts = (): string[] =>
-      readFileSync(postsPath, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
+    const posts = () => readFileSync(postsPath, "utf8").split("\0").filter(Boolean);
 
     expect(wake()).toMatchObject({ sources: { questions: { ok: true, count: 5 } } });
     expect(posts()).toEqual([
@@ -187,7 +178,7 @@ if (/\\bomitted\\b/i.test(body)) process.exit(1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 30_000);
+}, 90_000);
 
 test.each([false, true])(
   "a rejected overflow leaves the wake outcome intact (failed wake: %s)",

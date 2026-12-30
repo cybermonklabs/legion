@@ -86,18 +86,20 @@ test("configured v1 guard refuses inherited decide", async () => {
   const record = (type: string, fields: Record<string, unknown>) =>
     newEntry({ actor: email, session: "fixture", kind: "questions", type, at, ...fields });
   const round = record("round", {
-    project: "LIVE",
+    measurement: "shadow",
     state: "met",
     owner_answers: 20,
+    report: "dispatch://LIVE/artifact/round-md@v1",
     at: "2026-06-01T00:00:00Z",
   });
   const start = record("start", { kind: "proxy" });
   const reportedAt = "2026-06-02T00:00:00Z";
   const records = [
+    record("round", { measurement: "historical", state: "met", at: "2026-05-31T00:00:00Z" }),
     round,
     record("shadow_report", {
-      project: "LIVE",
       round_id: round.id,
+      report: round.report,
       at: reportedAt,
       answered_at: reportedAt,
     }),
@@ -111,7 +113,7 @@ test("configured v1 guard refuses inherited decide", async () => {
       write_grant_expiries: { WRITER: null },
     }),
   ];
-  expect(effectiveMode(inherited, records, "questions")).toBe("shadow");
+  expect(effectiveMode(inherited, records, "questions")).toBe("decide");
   expect(effectiveMode(inherited, records, "questions", "LIVE")).toBe("decide");
 
   const keys = ["OWNER_PROXY_SHADOW_DISPATCH_ORIGIN", "DISPATCH_URL"] as const;
@@ -136,8 +138,9 @@ test("configured v1 guard refuses inherited decide", async () => {
   const waiting = await questions.readWaiting({ config: inherited, dispatchFallback: fallback });
   const events = await readDispatchEventIndex(inherited, 40, read, fallback).catch(String);
   expect(reads).toBe(0);
-  expect(waiting).toMatchObject({ ok: false, error: expect.stringContaining("questions in LIVE") });
-  expect(events).toContain("/api/v2/events/{id} before questions in LIVE");
+  const required = "/api/v2/events/{id} before questions can decide";
+  expect(waiting).toMatchObject({ ok: false, error: expect.stringContaining(required) });
+  expect(events).toContain(required);
 });
 
 test("v1 requires the declared origin", () => {
