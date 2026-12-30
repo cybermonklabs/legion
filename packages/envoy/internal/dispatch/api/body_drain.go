@@ -9,14 +9,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const bodyDrainLimit = time.Minute
 
 func (s *server) readFor(w http.ResponseWriter) (lift func()) {
 	controller := http.NewResponseController(w)
-	drains := cmp.Or[clock.Clock](s.deps.BodyDrainClock, clock.Real())
+	drains := cmp.Or[clock.Clock](s.Deps.BodyDrainClock, clock.Real())
 	if err := controller.SetReadDeadline(drains.Now().Add(bodyDrainLimit)); err != nil {
 		return func() {}
 	}
@@ -27,33 +27,13 @@ func expectsContinue(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Expect")), "100-continue")
 }
 
-var (
-	errUploadTooLarge = errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB")
-	errJSONTooLarge   = errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", maxJSONRequestBytes)
-)
-
-func uploadTooLarge(storage string) *apiError {
-	if storage == "" {
-		return errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; split the file into parts of at most 25 MiB, or keep it outside Dispatch and link it from the issue")
-	}
-	return errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; put a larger file in %s, and link it from the issue", storage)
-}
-
-// writeHandlerError passes every error through it, so the handlers, the keyed layer (refuseKeyed)
-func (s *server) uploadRefusal(err error) error {
-	if errors.Is(err, errUploadTooLarge) {
-		return uploadTooLarge(s.deps.LargeFileStorage)
-	}
-	return err
-}
-
 // any layer behind it answers (refuseLimitedToken).
-var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", tokenExpiresHeader}
+var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", core.TokenExpiresHeader}
 
-func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, bodyLimitRefusal(route.BodyLimit)
-	if tooLarge == errUploadTooLarge {
-		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
+func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, core.BodyLimitRefusal(route.BodyLimit)
+	if tooLarge == core.ErrUploadTooLarge {
+		tooLarge = core.UploadTooLarge(s.Deps.LargeFileStorage)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody {
@@ -93,10 +73,10 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 
 type drainingWriter struct {
 	http.ResponseWriter
-	version       apiVersion
+	version       core.ApiVersion
 	body          *drainedBody
 	limit         int64
-	tooLarge      *apiError
+	tooLarge      *core.ApiError
 	askedContinue bool
 	readFor       func(http.ResponseWriter) (lift func())
 	begun         bool
@@ -135,7 +115,7 @@ func (w *drainingWriter) begin(status int) {
 			header[name] = kept[index]
 		}
 	}
-	writeVersionedError(w.ResponseWriter, w.version, w.tooLarge.code, 0, w.tooLarge.message)
+	core.WriteVersionedError(w.ResponseWriter, w.version, w.tooLarge.Code, 0, w.tooLarge.Message)
 	w.replaced = true
 }
 
