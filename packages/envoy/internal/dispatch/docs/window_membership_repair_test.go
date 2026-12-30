@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -557,13 +559,13 @@ func TestWindowMembershipRepairWaitsForOrdinaryZeroBlockIndex(t *testing.T) {
 func TestWindowMembershipRepairKeepsNonzeroIndexOnReconstructionDisagreement(t *testing.T) {
 	t.Parallel()
 	database, writer := blockIndexService(t)
-	for _, test := range []struct{ name, source, stored string }{
-		{name: "readable disagreement", source: "readable", stored: "A different stored paragraph."},
-		{name: "unloadable disagreement", source: "unloadable", stored: "A different stored paragraph."},
-		{name: "outside schema disagreement", source: "outside schema", stored: "A different stored paragraph."},
+	for _, test := range []struct{ name, source, stored, refusal string }{
+		{name: "readable disagreement", source: "readable", stored: "A different stored paragraph.", refusal: refusedLiveText},
+		{name: "unloadable disagreement", source: "unloadable", stored: "A different stored paragraph.", refusal: refusedLoad},
+		{name: "outside schema disagreement", source: "outside schema", stored: "A different stored paragraph.", refusal: refusedLoad},
 		{name: "no state disagreement", source: "no state", stored: "A different stored paragraph."},
-		{name: "readable parse failure", source: "readable", stored: ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n"},
-		{name: "no state parse failure", source: "no state", stored: ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n"},
+		{name: "readable parse failure", source: "readable", stored: ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n", refusal: refusedParse},
+		{name: "no state parse failure", source: "no state", stored: ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n", refusal: refusedParse},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			document := writeIndexedDocument(t, database, writer, "nonzero-"+strings.ReplaceAll(test.name, " ", "-"), "Indexed first paragraph.\n\nIndexed second paragraph.\n")
@@ -584,8 +586,13 @@ func TestWindowMembershipRepairKeepsNonzeroIndexOnReconstructionDisagreement(t *
 			if len(windows.rows) == 0 {
 				t.Fatal("the nonzero index has no membership to protect")
 			}
-			if settled, err := reader.repairWindowOwner(t.Context(), "document", document); err == nil || settled {
+			settled, err := reader.repairWindowOwner(t.Context(), "document", document)
+			if err == nil || settled {
 				t.Errorf("nonzero reconstruction disagreement settled: %t, %v", settled, err)
+			}
+			var refusal lastingRefusal
+			if lasting := errors.As(err, &refusal); lasting != (test.refusal != "") || string(refusal) != test.refusal {
+				t.Errorf("the repair answered %v, want the lasting refusal %q", err, test.refusal)
 			}
 			if !membershipDebt(t, database, document) {
 				t.Error("nonzero reconstruction disagreement lost repair debt")
@@ -751,4 +758,139 @@ func TestWindowMembershipRepairFollowsRetiredDocumentWindowRules(t *testing.T) {
 			}
 		})
 	}
+}
+
+func membershipReasons(t *testing.T, database *store.Store) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select id::text, coalesce(reason, '') from embedding_window_membership_owed`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reasons := map[string]string{}
+	var id, reason string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &reason}, func() error {
+		reasons[id] = reason
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return reasons
+}
+
+// TestTheWindowMembershipRepairEndsBesideADocumentTheIndexLeavesOwed: ordinary indexing refuses a live
+// text that is not the latest version, so the repair waits for such an index in vain.
+func TestTheWindowMembershipRepairEndsBesideADocumentTheIndexLeavesOwed(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		stuck bool
+	}{{"control: every document has its index", false}, {"one document's text is not its latest version", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			good := createOwedDocument(t, database, service, "CORE-1", "", "good", "First paragraph.\n\nSecond paragraph.\n", "")
+			settle(t, database, good)
+			want := map[string]string{}
+			var stuck string
+			if test.stuck {
+				stuck = createOwedDocument(t, database, service, "CORE-1", "", "stuck", shipItSpec, "Ship it.\n")
+				settle(t, database, stuck)
+				want[stuck] = refusedLiveText
+			}
+			complete := false
+			for passes := 0; passes < 100 && !complete; passes++ {
+				reconcileBlockIndex(t, service, "")
+				if _, err := service.ReconcileWindowMembership(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := database.Pool.QueryRow(t.Context(), `select completed_at is not null
+					from embedding_window_membership_repair where id`).Scan(&complete); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if blockIndexAt(t, database, good) == nil {
+				t.Fatal("the good document has no index: this test proves nothing")
+			}
+			if test.stuck && blockIndexAt(t, database, stuck) != nil {
+				t.Fatal("the other document has its index: this test proves nothing")
+			}
+			if got := membershipReasons(t, database); !complete || !reflect.DeepEqual(got, want) {
+				t.Errorf("complete %t with the owners %v listed, want it complete with %v", complete, got, want)
+			}
+		})
+	}
+}
+
+// TestWindowMembershipRepairReadsATextOfAnEarlierRendererAsOrdinaryIndexingDoes: the index of such a
+// version can hold the text sums of the earlier renderer too, and its block IDs still name the blocks.
+func TestWindowMembershipRepairReadsATextOfAnEarlierRendererAsOrdinaryIndexingDoes(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	for _, test := range []struct {
+		name, corrupt string
+		settled       bool
+	}{
+		{name: "the same blocks", corrupt: `select $1::uuid`, settled: true},
+		{name: "another block in the index", corrupt: `update document_blocks set block_id = 'another'
+			where artifact_id = $1 and block_id = (select min(block_id) from document_blocks where artifact_id = $1)`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := writeIndexedDocument(t, database, service, "renderer-"+strings.ReplaceAll(test.name, " ", "-"), "A paragraph.\n\n"+looseList)
+			settle(t, database, document)
+			if windowed, err := service.windowDocument(t.Context(), document); err != nil || !windowed {
+				t.Fatalf("initial windows = %t, %v", windowed, err)
+			}
+			want := windowsOf(t, database, refs.DocumentWindowKind, document)
+			if len(want) == 0 {
+				t.Fatal("the document has no windows to repair")
+			}
+			respellLatestVersion(t, database, document, "A paragraph.\n\n"+respelledLooseList, pmdoc.RendererVersion-1)
+			membershipExec(t, database, `update document_blocks set text_sha256 = $2 where artifact_id = $1`, document, refs.BlockTextSum("as the earlier renderer wrote it"))
+			membershipExec(t, database, test.corrupt, document)
+			membershipExec(t, database, `with stored as (update embeddings set covers = array['obsolete'] where kind = $1 and split_part(id, '#', 1) = $2)
+				update embedding_queue set covers = array['obsolete'] where kind = $1 and split_part(id, '#', 1) = $2`, refs.DocumentWindowKind, document)
+			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
+
+			settled, err := service.repairWindowOwner(t.Context(), "document", document)
+			if settled != test.settled || (err == nil) != test.settled {
+				t.Fatalf("the repair answered %t, %v, want settled %t", settled, err, test.settled)
+			}
+			var refusal lastingRefusal
+			if errors.As(err, &refusal) {
+				t.Errorf("the repair refuses the document for good (%v), and nothing says why its index differs", err)
+			}
+			if owed := membershipDebt(t, database, document); owed == test.settled {
+				t.Errorf("the document is owed %t after the repair", owed)
+			}
+			if got := windowsOf(t, database, refs.DocumentWindowKind, document); reflect.DeepEqual(got, want) != test.settled {
+				t.Errorf("windows = %v, the document's own are %v", got, want)
+			}
+		})
+	}
+}
+
+// TestWindowMembershipRepairWaitsAfterAFullPageThatSettlesNothing: the repair reads a full page of owners
+// whose index is not ready, and only ordinary indexing can help them.
+func TestWindowMembershipRepairWaitsAfterAFullPageThatSettlesNothing(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	membershipExec(t, database, `insert into comments (issue_key, author, body)
+		select 'CORE-1', '{"kind":"user","id":"alice"}', 'Comment ' || n from generate_series(1, $1::int) n`, blockIndexItemBatch)
+	testwait.Eventually(t, "every owner to be listed", func() bool {
+		if _, err := service.ReconcileWindowMembership(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return service.windowMembership.seeded
+	})
+	for range 3 {
+		again, err := service.ReconcileWindowMembership(t.Context())
+		if err != nil || again {
+			t.Fatalf("a step that settled nothing asks for the next at once: %t, %v", again, err)
+		}
+	}
+	if owed := membershipReasons(t, database); len(owed) != blockIndexItemBatch {
+		t.Fatalf("%d owners are owed, want the %d comments", len(owed), blockIndexItemBatch)
+	}
+	reconcileBlockIndex(t, service, "")
+	finishMembership(t, database, service)
 }

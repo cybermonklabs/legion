@@ -142,9 +142,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 		if hasMembershipRepair {
 			var repaired bool
 			if err := h.DB.Pool.QueryRow(ctx, `select exists (
-				select from embedding_window_membership_repair where id and completed_at is not null
-				and writers_drained_at is not null and seed_kind = 4)
-				and not exists (select from embedding_window_membership_owed)`).Scan(&repaired); err != nil {
+				select from embedding_window_membership_repair where id and completed_at is not null)`).Scan(&repaired); err != nil {
 				return identity, err
 			}
 			probes["window_membership_repaired"] = repaired

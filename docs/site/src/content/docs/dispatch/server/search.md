@@ -211,15 +211,30 @@ It preserves retry state when only block membership changes and leaves unchanged
 While legacy rows are authoritative, waiting windows with unchanged text receive incoming block IDs there too, so activation cannot restore stale membership.
 The function replacement repairs later writes; it does not revisit windows whose ordinary debt and version stamp already agree with their source.
 `20261230112200_embedding_window_membership_repair` creates separate database-local repair progress and owner debt without scanning source rows in the migration.
-After earlier transactions drain, the block-index worker seeds every document, comment, message and ask in committed primary-key pages.
+After earlier transactions drain, the block-index worker seeds every artifact with a document version, comment, message and ask in committed primary-key pages.
 It rebuilds each owner's membership from source blocks under the owner lock, then clears that owner's repair debt in the same transaction.
+A text that an earlier renderer wrote counts as the live text where ordinary indexing accepts it so; the index then has to hold the same block IDs and types, not the same text sums.
 An unready index keeps its repair debt and requests only that owner's ordinary indexing.
-Newer content, unsupported declared schema, unrelated read errors and reconstruction disagreement keep their debt.
+Newer content, a lock that is not free, an error of the store and any other disagreement with the index keep the debt too, and the log names the owner.
+The worker tries these owners again, every 30 seconds while it settles none.
+Five causes never go away by themselves, so the repair stores each as the owner's `reason`, leaves its windows as they are and does not try it again:
+
+- the live text is not the latest version, and no settlement is pending
+
+- a new rendering of the latest version differs from its stored text
+
+- the stored text of the latest version does not parse
+
+- the live document cannot be read, and its index holds blocks
+
+- the retired document has blocks and no indexed version
+
+Such an owner keeps its old block IDs until ordinary indexing writes its windows again; its text and its vectors are right.
 An unloadable, outside-schema or absent-state document can settle with no blocks only when its supported latest version already has a current zero-row index under the owner lock.
 Retired documents use their latest stored version without changing their held index; a never-indexed retired document settles without reading its text or rewriting historical windows.
-Reconstruction errors never become empty windows without that explicit terminal proof.
+No other failure to read or rebuild a document leaves it with empty windows.
 The pass runs after ordinary indexing and windows, so new edits continue while inherited rows are repaired.
-Repair completion requires the writer drain, all four seeded ranges and no remaining owner debt; a cleared ordinary marker alone proves none of these.
+Repair completion requires the writer drain, all four seeded ranges and no owner without a stored reason; a cleared ordinary marker alone proves none of these.
 The pass preserves retry, dead and age fields when text is unchanged, and a vector already current for the reconstructed text needs no embedding call.
 `20261230112100_search_upkeep_switched` records completed activation in the activation's own transaction and backfills an already active database.
 The older trigger functions and compatibility probe keep their preceding behavior.
@@ -240,7 +255,17 @@ A restart before that drain commits captures the possible writers again.
 An older application image normally invokes the replaced SQL function on its next call; an invocation already running can still finish its earlier body.
 Do not replace the separate deployment writer-drain proof with a migration timestamp or a completed ordinary window marker.
 
-Confirm `completed_at is not null`, `writers_drained_at is not null` and `seed_kind = 4` in `embedding_window_membership_repair`, with no row in `embedding_window_membership_owed`, before qualifying inherited membership.
+Before qualifying inherited membership, confirm `completed_at is not null` in `embedding_window_membership_repair`, which the schema allows only after the writer drain and all four seeded ranges.
+Then judge the owners that kept their old block IDs, by reason:
+
+```sql
+select reason, kind, count(*), min(id::text) as example
+from embedding_window_membership_owed
+group by reason, kind
+order by count(*) desc;
+```
+
+A row with no reason is an owner that the repair still tries.
 The repair does not reset search-upkeep activation or change project labels.
 Browser reset preserves the singleton but deletes all source owners and their repair debt together; later scenarios use the repaired writer and ordinary indexing.
 

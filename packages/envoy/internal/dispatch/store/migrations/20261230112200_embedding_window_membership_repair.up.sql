@@ -16,6 +16,7 @@ insert into embedding_window_membership_repair (id) values (true);
 create table embedding_window_membership_owed (
   kind text not null check (kind in ('document', 'comment', 'message', 'ask')),
   id uuid not null,
+  reason text check (reason <> ''),
   primary key (kind, id)
 );
 
@@ -26,8 +27,8 @@ begin
     if not found then
       raise exception 'window membership repair is complete or its progress is missing' using errcode = '23514';
     end if;
-  elsif new.completed_at is not null and exists (select from public.embedding_window_membership_owed) then
-    raise exception 'window membership repair still has owner debt' using errcode = '23514';
+  elsif new.completed_at is not null and exists (select from public.embedding_window_membership_owed where reason is null) then
+    raise exception 'window membership repair still has an owner without a stored refusal' using errcode = '23514';
   end if;
   return new;
 end $$;
@@ -42,7 +43,7 @@ begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (id, writers_drained_at, seed_kind, after_id, completed_at)
       on public.embedding_window_membership_repair to dispatch_reader;
-    grant select (kind, id) on public.embedding_window_membership_owed to dispatch_reader;
+    grant select (kind, id, reason) on public.embedding_window_membership_owed to dispatch_reader;
   end if;
 end
 $$;

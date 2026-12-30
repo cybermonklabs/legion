@@ -86,7 +86,7 @@ func TestWindowMembershipCompletionRejectsUnfinishedPhasesAndOwnerDebt(t *testin
 	if _, err := database.Pool.Exec(t.Context(), `update embedding_window_membership_repair set completed_at = now() where id`); !ReadSQLState(err).Is("23514") {
 		t.Fatalf("completion with owner debt returned %v, want check violation", err)
 	}
-	switchExec(t, database.Pool, `delete from embedding_window_membership_owed`)
+	switchExec(t, database.Pool, `update embedding_window_membership_owed set reason = 'it cannot be repaired'`)
 	switchExec(t, database.Pool, `update embedding_window_membership_repair set completed_at = now() where id`)
 	if _, err := database.Pool.Exec(t.Context(), `insert into embedding_window_membership_owed (kind, id) values ('ask', gen_random_uuid())`); !ReadSQLState(err).Is("23514") {
 		t.Fatalf("debt after completion returned %v, want check violation", err)

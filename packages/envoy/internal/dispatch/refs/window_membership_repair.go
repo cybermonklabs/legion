@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // WindowMembershipRepairKinds is the seed order of the release-specific membership repair.
@@ -57,7 +58,9 @@ func SeedWindowMembershipBatch(ctx context.Context, pool *store.Pool, limit int)
 			order by id limit $2
 		), owed as (
 			insert into embedding_window_membership_owed (kind, id)
-			select $3, id from page on conflict do nothing
+			select $3, page.id from page where $3 <> 'document'
+				or exists (select from artifact_versions v where v.artifact_id = page.id and `+versions.IsDocument("v")+`)
+			on conflict do nothing
 		)
 		select count(*), (array_agg(id order by id desc))[1]::text from page`, after, limit,
 			WindowMembershipRepairKinds[kind]).Scan(&batch.Read, &last); err != nil {
@@ -81,10 +84,11 @@ func SeedWindowMembershipBatch(ctx context.Context, pool *store.Pool, limit int)
 	return batch, nil
 }
 
-// WindowMembershipOwners reads independent debt in key order so a deferred owner cannot pin a pass.
+// WindowMembershipOwners reads the owners still to be settled or refused in key order, so a deferred
+// owner cannot pin a pass.
 func WindowMembershipOwners(ctx context.Context, q store.Queryer, kind, after string, limit int) ([]string, error) {
-	rows, err := q.Query(ctx, `select id::text from embedding_window_membership_owed
-		where kind = $1 and id > $2::uuid order by id limit $3`, kind, uuidAfter(after), limit)
+	rows, err := q.Query(ctx, `select o.id::text from embedding_window_membership_owed o
+		where o.kind = $1 and o.id > $2::uuid and o.reason is null order by o.id limit $3`, kind, uuidAfter(after), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -95,6 +99,13 @@ func WindowMembershipOwners(ctx context.Context, q store.Queryer, kind, after st
 // A terminal absent-source proof under the same owner protocol may also settle the debt.
 func SettleWindowMembership(ctx context.Context, tx pgx.Tx, kind, id string) error {
 	_, err := tx.Exec(ctx, `delete from embedding_window_membership_owed where kind = $1 and id = $2::uuid`, kind, id)
+	return err
+}
+
+// RefuseWindowMembership stores why an owner's windows keep the block IDs that they have. The owner
+// stays listed and no longer holds back completion.
+func RefuseWindowMembership(ctx context.Context, exec Execer, kind, id, reason string) error {
+	_, err := exec.Exec(ctx, `update embedding_window_membership_owed set reason = $3 where kind = $1 and id = $2::uuid`, kind, id, reason)
 	return err
 }
 
@@ -131,7 +142,8 @@ func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 	return true, SettleWindowMembership(ctx, tx, string(kind), id)
 }
 
-// CompleteWindowMembership proves seeded ranges, writer drain and an empty queue under the seed lock.
+// CompleteWindowMembership proves seeded ranges, writer drain and no owner without a stored refusal under
+// the seed lock.
 func CompleteWindowMembership(ctx context.Context, pool *store.Pool) (bool, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -147,7 +159,7 @@ func CompleteWindowMembership(ctx context.Context, pool *store.Pool) (bool, erro
 		return false, err
 	}
 	if ready && !done {
-		if err := tx.QueryRow(ctx, `select not exists (select from embedding_window_membership_owed)`).Scan(&done); err != nil {
+		if err := tx.QueryRow(ctx, `select not exists (select from embedding_window_membership_owed where reason is null)`).Scan(&done); err != nil {
 			return false, err
 		}
 		if done {

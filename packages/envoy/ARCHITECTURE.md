@@ -316,9 +316,10 @@ The three share one module, which pins their dependency versions, and one image;
   The block-index worker separately repairs inherited window membership after those earlier transactions drain.
   Its database-local singleton records drain, keyset seed position and completion; independent owner debt survives older writers clearing ordinary markers.
   A successful reconstruction and its debt settlement share the owner-locked read-committed transaction.
-  A recognized unreadable or absent-state document may clear stale windows only with supported schema and a locked current zero-block index; other failed reconstructions retain debt.
+  A recognized unreadable or absent-state document may clear stale windows only with supported schema and a locked current zero-block index; other failed reconstructions leave the windows as they are.
   A retired document can retain an older block index, so its readable latest-version windows need not equal that older index; a never-indexed retirement settles without reading document state or rewriting windows.
-  Completion requires every seed range and an empty debt table under the seed lock.
+  An owner that nothing will ever make repairable stays in the debt table with a stored reason, so that an unknown fault holds completion back and a known one does not.
+  Completion requires every seed range and no owner without a reason, under the seed lock.
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.

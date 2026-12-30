@@ -32,7 +32,9 @@ func TestWindowMembershipSeedResumesCommittedPagesAndLeavesBehindCursorWritesToO
 	}
 	write(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1, 'CORE', 'one', 'One', 'doc', '{"kind":"user","id":"alice"}'),
-		($2, 'CORE', 'two', 'Two', 'doc', '{"kind":"user","id":"alice"}')`, first, second)
+		($2, 'CORE', 'two', 'Two', 'doc', '{"kind":"user","id":"alice"}'),
+		('a0000000-0000-4000-8000-000000000001', 'CORE', 'no-version', 'No version', 'doc', '{"kind":"user","id":"alice"}')`, first, second)
+	write(`insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, 'One.'), ($2, 1, 'Two.')`, first, second)
 	if _, err := SeedWindowMembershipBatch(ctx, database.Pool, 0); err == nil {
 		t.Fatal("zero page size accepted")
 	}
@@ -88,5 +90,20 @@ func TestWindowMembershipSeedResumesCommittedPagesAndLeavesBehindCursorWritesToO
 	}
 	if got, err := WindowMembershipOwners(ctx, database.Pool, "document", "", 10); err != nil || !reflect.DeepEqual(got, ids) {
 		t.Fatalf("rollback lost debt: %v, %v", got, err)
+	}
+	if err := RefuseWindowMembership(ctx, database.Pool, "document", first, "it cannot be repaired"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := WindowMembershipOwners(ctx, database.Pool, "document", "", 10); err != nil || !reflect.DeepEqual(got, []string{second}) {
+		t.Fatalf("owners still to be tried = %v, %v, want the one without a reason", got, err)
+	}
+	if done, err := CompleteWindowMembership(ctx, database.Pool); err != nil || done {
+		t.Fatalf("complete with an owner that has no reason: %t, %v", done, err)
+	}
+	if err := RefuseWindowMembership(ctx, database.Pool, "document", second, "it cannot be repaired"); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := CompleteWindowMembership(ctx, database.Pool); err != nil || !done {
+		t.Fatalf("not complete with a reason for each owner: %t, %v", done, err)
 	}
 }
