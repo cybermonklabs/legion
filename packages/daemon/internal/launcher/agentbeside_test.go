@@ -1,8 +1,11 @@
 package launcher
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -103,6 +107,59 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+	}
+}
+
+func TestTheFirstAnswerOfEachProgram(t *testing.T) {
+	t.Parallel()
+	for _, program := range agentPrograms {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			m, command, env, dir, active := agentOrder(t)
+			m.cfg.RolesDir = shortTempDir(t)
+			var said lockedBuffer
+			m.stderr = &said
+			command.Argv, command.Agent.Program = []string{ownExecutable(t), agentProgramArgument}, program
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			if err := m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})}); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := net.Dial("unix", m.clientsSocket())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			if err := conn.SetDeadline(time.Now().Add(waitBound(t))); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}` + "\n")); err != nil {
+				t.Fatal(err)
+			}
+			line, err := bufio.NewReader(conn).ReadBytes('\n')
+			if err != nil {
+				t.Fatalf("no answer: %v; the launcher's log:\n%s", err, said.String())
+			}
+			var answer struct {
+				Result struct {
+					Meta struct {
+						Steering struct{ Supported bool } `json:"steering"`
+					} `json:"_meta"`
+					Can struct {
+						Meta map[string]legionacp.ExtensionSet `json:"_meta"`
+					} `json:"agentCapabilities"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(line, &answer); err != nil {
+				t.Fatal(err)
+			}
+			offered := answer.Result.Can.Meta[legionacp.KeyExtensions]
+			if !answer.Result.Meta.Steering.Supported || !slices.Contains(offered.Methods, legionacp.MethodSteering) || !slices.Contains(offered.Prompt, legionacp.KeyDeliveryID) {
+				t.Errorf("the first answer is %s, want that it offers messages during a turn", line)
+			}
+			end()
+			<-active.runEnded
+		})
 	}
 }
 
