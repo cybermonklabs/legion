@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -17,6 +18,7 @@ func (c *Client) CapturesNow(ctx context.Context, subject string) (bool, error) 
 	info, err := RequestOnConnection(ctx, c, func(bound context.Context) (*nats.StreamInfo, error) {
 		return c.JS().StreamInfo(Stream, nats.Context(bound))
 	})
+	eventline.APIError("Client.CapturesNow", "STREAM.INFO", err)
 	if err != nil {
 		return false, err
 	}
