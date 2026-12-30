@@ -555,6 +555,25 @@ test("lists that a session read back from its record after the replay say nothin
   expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Other: failed."]);
 });
 
+test("a change that waits for the pause is dropped when the session reads other lists back from its record", async () => {
+  await liveView();
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)], { seq: 2 });
+    live(plan(3, "Write the parser"));
+    await tick(0);
+    live(plan(4, "Write the importer"));
+    live(subagents(5, { Child: "running" }));
+    live(subagents(6, { Child: "completed" }));
+    await tick(0);
+    live({ ...plan(7, "Read the old notes"), kept: true });
+    live({ ...subagents(8, { Child: "failed", Other: "failed" }), kept: true });
+    await tick(ANNOUNCE_GAP_MS);
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the parser."]);
+});
+
 test("an older plugin's replay has no counter, so the first list after it says nothing and the next change is said", async () => {
   renderViews();
   const heard = listen();

@@ -219,11 +219,13 @@ export function useLiveAnnouncement(
       plan: restored.plan?.state,
       subagents: restored.subagents?.state,
     });
+    const samePlan = restored.plan === earlier.plan;
+    const sameSubagents = restored.subagents === earlier.subagents;
     const known = before && {
       ...before,
-      current: restored.plan === earlier.plan ? before.current : start.current,
+      current: samePlan ? before.current : start.current,
       planKnown: restored.plan?.replay === replays,
-      states: restored.subagents === earlier.subagents ? before.states : start.states,
+      states: sameSubagents ? before.states : start.states,
       subagentsKnown: restored.subagents?.replay === replays,
     };
     if (status !== "live") {
@@ -233,7 +235,14 @@ export function useLiveAnnouncement(
     }
     if (known === null || status !== "live") return;
     const news = newsBetween(known, held.seen, conversation, asked, held.saidTurn);
-    if (held.pending !== null) held.pending = refreshed(held.pending, conversation);
+    if (held.pending !== null) {
+      const waiting = refreshed(held.pending, conversation);
+      held.pending = {
+        ...waiting,
+        currentMoved: samePlan && waiting.currentMoved,
+        ended: sameSubagents ? waiting.ended : new Map(),
+      };
+    }
     const speak = (said: News): boolean => {
       const { current, words } = wordsOf(said, held.conversation, held.lastCurrent);
       if (words.length === 0) return false;
