@@ -407,11 +407,14 @@ func seedTaskReadinessPushPulls(t *testing.T, pulls []taskReadinessPushPull) *Wi
 		if _, err := recordWindowTaskBase(ctx, tx, taskReadinessPushRepo, pull.baseRef, pull.baseTip, windowTestStart); err != nil {
 			t.Fatal(err)
 		}
+		// The readiness was judged under the rules copy seedWindowRepository left, so it names the
+		// newest time of that copy, as a read under the copy does (GitHubReadinessRules.PolicyAt).
 		if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
 			select repo, number, head_sha, jsonb_build_object('head', head_sha, 'base_ref', base_ref, 'base', $3::text,
 				'conflict', 'MERGEABLE', 'review', 'NONE', 'open_review_requests', 0,
-				'rules', jsonb_build_object('ref', base_ref, 'reviews', '{}'::jsonb, 'checks', '{"read":true}'::jsonb))
-			from pull_request_heads where repo = $1 and number = $2
+				'rules', jsonb_build_object('ref', base_ref, 'reviews', '{}'::jsonb, 'checks', '{"read":true}'::jsonb,
+					'policy_at', (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = h.repo)))
+			from pull_request_heads h where repo = $1 and number = $2
 			on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
 			taskReadinessPushRepo, pull.number, pull.baseTip); err != nil {
 			t.Fatal(err)
