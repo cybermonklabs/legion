@@ -173,7 +173,7 @@ func TestSetPlaceBeforeTheFirstMailboxCopyStartsAtZero(t *testing.T) {
 	if got.Status != "set" || got.Place != want || got.OthersPlace != want || !got.Gap {
 		t.Fatalf("first-copy repair: %+v", got)
 	}
-	if _, err := NewStretch("a", "m", 0, got.Place, got.Place, nil, StretchComplete, nil); err != nil {
+	if _, err := NewStretch("a", "m", 0, got.Place, got.Place, nil, StretchComplete, nil, nil); err != nil {
 		t.Fatalf("repaired place cannot be read: %v", err)
 	}
 }

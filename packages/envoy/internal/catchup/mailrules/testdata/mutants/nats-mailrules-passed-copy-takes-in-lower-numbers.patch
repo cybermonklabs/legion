@@ -1,0 +1,15 @@
+# nats-mailrules-passed-copy-takes-in-lower-numbers: the range of a copy that was passed by begins behind the place, so the loss of a lower number counts as told.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALossAtOrBelowThePageStartIsNotedAloneSoThatALowerOneIsStillTold
+# must fail: TestALossAboveThePageStartDoesNotTakeInANumberThatThePageBeforePassedBy
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -228,7 +228,7 @@
+ 		} else {
+ 			discovery = joinLostGaps(discovery, loss.Gap, f.ID)
+ 		}
+-		if lost := mailboxLossRange(max(place, f.PageStart), loss.Previous, loss.LostThrough, loss.Fanout); lost.To != 0 {
++		if lost := mailboxLossRange(place, loss.Previous, loss.LostThrough, loss.Fanout); lost.To != 0 {
+ 			noted = append(noted, lost)
+ 		}
+ 	}

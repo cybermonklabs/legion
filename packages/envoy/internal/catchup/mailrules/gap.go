@@ -47,6 +47,8 @@ func GapOwed(f LossFacts) bool {
 }
 
 // GapCauseFacts supplies the exact loss interval and the durable evidence for it.
+// PageStart is the number at which the page begins. The place can have passed a number at or
+// below it without a word, so only a noted range proves that such a loss was told.
 type GapCauseFacts struct {
 	WritingWhy      string
 	WritingNoted    bool
@@ -56,10 +58,12 @@ type GapCauseFacts struct {
 	LostThrough     uint64
 	Fanout          *Position
 	Place           uint64
+	PageStart       uint64
 	NotedLost       []NumberRange
 }
 
-// GapAlreadyNoted requires every lost number to be handled or covered by a noted range.
+// GapAlreadyNoted requires every lost number to be covered by a noted range, or to lie above
+// PageStart where Place has passed it.
 func GapAlreadyNoted(f GapCauseFacts) bool {
 	if f.WritingWhy == "lost" && f.WritingNoted {
 		return true
@@ -67,14 +71,14 @@ func GapAlreadyNoted(f GapCauseFacts) bool {
 	if f.MailboxID == "" || f.MailboxID != f.RecordMailboxID {
 		return false
 	}
-	loss := mailboxLossRange(f.Place, f.Previous, f.LostThrough, f.Fanout)
+	loss := mailboxLossRange(max(f.Place, f.PageStart), f.Previous, f.LostThrough, f.Fanout)
 	if loss.To == 0 {
 		return false
 	}
-	if loss.To <= f.Place {
+	if loss.To > f.PageStart && loss.To <= f.Place {
 		return true
 	}
-	through := max(f.Place, loss.From-1)
+	through := loss.From - 1
 	for through < loss.To {
 		next := through
 		for _, noted := range f.NotedLost {
@@ -194,19 +198,26 @@ type MailboxLoss struct {
 }
 
 // MailboxLossFacts groups one call's discoveries for one mailbox.
+// PageStart is the number at which the page begins; a loss at or below it is of that number alone.
+// First is the mailbox's first number, and 0 where it is unknown.
 type MailboxLossFacts struct {
-	Losses   []MailboxLoss
-	ID       string
-	JoinedID string
+	Losses    []MailboxLoss
+	ID        string
+	JoinedID  string
+	PageStart uint64
+	First     uint64
 }
 
-// NoteMailboxLoss writes all newly discovered ranges with one gap.
+// NoteMailboxLoss writes all newly discovered ranges with one gap. The same write drops each
+// older range that the place has passed, if the mailbox begins above the place. It keeps one on
+// which a loss of this call rests, since NewStretch needs it to pass that loss.
 func NoteMailboxLoss(record MailboxNumbers, f MailboxLossFacts) MailboxRecoveryDecision {
+	place := record.Place.Seq
 	var discovery Gap
 	found := false
 	var noted []NumberRange
 	for _, loss := range f.Losses {
-		cause := GapCauseFacts{MailboxID: loss.Gap.MailboxID, RecordMailboxID: record.MailboxID, Previous: loss.Previous, LostThrough: loss.LostThrough, Fanout: loss.Fanout, Place: record.Place.Seq, NotedLost: record.NotedLost}
+		cause := GapCauseFacts{MailboxID: loss.Gap.MailboxID, RecordMailboxID: record.MailboxID, Previous: loss.Previous, LostThrough: loss.LostThrough, Fanout: loss.Fanout, Place: place, PageStart: f.PageStart, NotedLost: record.NotedLost}
 		if GapAlreadyNoted(cause) {
 			continue
 		}
@@ -214,13 +225,11 @@ func NoteMailboxLoss(record MailboxNumbers, f MailboxLossFacts) MailboxRecoveryD
 			discovery = loss.Gap
 			discovery.ID = f.ID
 			found = true
-			noted = pruneNotedLosses(record.NotedLost, record.Place.Seq)
 		} else {
 			discovery = joinLostGaps(discovery, loss.Gap, f.ID)
 		}
-		rangeLost := mailboxLossRange(record.Place.Seq, loss.Previous, loss.LostThrough, loss.Fanout)
-		if rangeLost.To > record.Place.Seq && rangeLost.From <= rangeLost.To {
-			noted = append(noted, rangeLost)
+		if lost := mailboxLossRange(max(place, f.PageStart), loss.Previous, loss.LostThrough, loss.Fanout); lost.To != 0 {
+			noted = append(noted, lost)
 		}
 	}
 	if !found {
@@ -229,6 +238,17 @@ func NoteMailboxLoss(record MailboxNumbers, f MailboxLossFacts) MailboxRecoveryD
 	decision := AddGap(record.Gaps, discovery, f.JoinedID)
 	if !decision.Write {
 		return MailboxRecoveryDecision{GapsFull: decision.GapsFull}
+	}
+	restsOn := func(each NumberRange) bool {
+		return slices.ContainsFunc(f.Losses, func(loss MailboxLoss) bool {
+			lost := mailboxLossRange(max(place, f.PageStart), loss.Previous, loss.LostThrough, loss.Fanout)
+			return lost.From <= each.To && each.From <= lost.To
+		})
+	}
+	for _, older := range record.NotedLost {
+		if older.To > place || f.First <= place || restsOn(older) {
+			noted = append(noted, older)
+		}
 	}
 	slices.SortFunc(noted, func(a, b NumberRange) int {
 		if a.From < b.From {
@@ -248,33 +268,42 @@ func NoteMailboxLoss(record MailboxNumbers, f MailboxLossFacts) MailboxRecoveryD
 			n++
 		}
 	}
-	noted = noted[:n]
-	if n > notedRangesMax {
-		noted[n-notedRangesMax].From = noted[0].From
-		noted = slices.Delete(noted, 0, n-notedRangesMax)
-	}
 	out := record
-	out.Gaps, out.NotedLost = decision.Gaps, noted
+	out.Gaps, out.NotedLost = decision.Gaps, boundNotedRanges(noted[:n], place, restsOn)
 	return MailboxRecoveryDecision{Record: out, Write: true}
 }
 
-func mailboxLossRange(place, previous, last uint64, fanout *Position) NumberRange {
+func mailboxLossRange(start, previous, last uint64, fanout *Position) NumberRange {
 	if fanout != nil {
 		return NumberRange{fanout.Seq, fanout.Seq}
 	}
-	if max(place, previous) >= last {
+	if max(start, previous) >= last {
 		return NumberRange{last, last}
 	}
-	return NumberRange{max(place, previous) + 1, last}
+	return NumberRange{max(start, previous) + 1, last}
 }
 
-func pruneNotedLosses(noted []NumberRange, place uint64) []NumberRange {
-	var out []NumberRange
-	for _, loss := range noted {
-		if loss.To > place {
-			loss.From = max(loss.From, place+1)
-			out = append(out, loss)
+// One range joined across the place would hide the loss of an unread number between the two.
+func boundNotedRanges(noted []NumberRange, place uint64, restsOn func(NumberRange) bool) []NumberRange {
+	kept, passed := noted[:0], 0
+	for i, next := range noted {
+		if next.To <= place {
+			if len(kept)+len(noted)-i > notedRangesMax && !restsOn(next) {
+				continue
+			}
+			passed++
 		}
+		kept = append(kept, next)
 	}
-	return out
+	above := joinLowestRanges(kept[passed:], notedRangesMax-passed)
+	return append(joinLowestRanges(kept[:passed], notedRangesMax-len(above)), above...)
+}
+
+func joinLowestRanges(ranges []NumberRange, most int) []NumberRange {
+	extra := len(ranges) - max(most, 1)
+	if extra <= 0 {
+		return ranges
+	}
+	ranges[extra].From = ranges[0].From
+	return ranges[extra:]
 }

@@ -21,7 +21,7 @@ func pageRecordStretch(t *testing.T, session string, after Position, steps ...Pa
 	if len(steps) != 0 {
 		through = steps[len(steps)-1].Position
 	}
-	stretch, err := NewStretch(session, "m", 0, after, through, steps, StretchComplete, nil)
+	stretch, err := NewStretch(session, "m", 0, after, through, steps, StretchComplete, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestSixtyFourInheritedFetchesLeaveOwnMailItsPlace(t *testing.T) {
 			var wantThrough []MailboxPlace
 			for i := range tc.replaced {
 				session, start := fmt.Sprintf("a%02d", i), Position{Seq: uint64(i + 1)}
-				stretch, err := NewStretch(session, "m", 0, start, start, nil, StretchFetching, nil)
+				stretch, err := NewStretch(session, "m", 0, start, start, nil, StretchFetching, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -367,12 +367,12 @@ func TestInheritedFetchWaitEndsAfterOneMinute(t *testing.T) {
 		{"own_fetch_after_minute", 60000, StretchComplete, StretchFetching, true, 157},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			first, err := NewStretch("a", "m", 0, Position{3, "l", 30}, Position{4, "l", 40}, []PageStep{{Position: Position{4, "l", 40}, Before: 3, Disposition: "copy", AnswerBytes: 7}}, tc.stop, nil)
+			first, err := NewStretch("a", "m", 0, Position{3, "l", 30}, Position{4, "l", 40}, []PageStep{{Position: Position{4, "l", 40}, Before: 3, Disposition: "copy", AnswerBytes: 7}}, tc.stop, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			second := pageRecordStretch(t, "b", Position{7, "l", 70}, PageStep{Position: Position{8, "l", 80}, Before: 7, Disposition: "copy", AnswerBytes: 8})
-			own, err := NewStretch("own", "m", 0, Position{9, "l", 90}, Position{10, "l", 100}, []PageStep{{Position: Position{10, "l", 100}, Before: 9, Disposition: "copy", AnswerBytes: 9}}, tc.ownStop, nil)
+			own, err := NewStretch("own", "m", 0, Position{9, "l", 90}, Position{10, "l", 100}, []PageStep{{Position: Position{10, "l", 100}, Before: 9, Disposition: "copy", AnswerBytes: 9}}, tc.ownStop, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -399,7 +399,7 @@ func TestInheritedFetchWaitEndsAfterOneMinute(t *testing.T) {
 }
 
 func TestAnEmptyInheritedFetchDoesNotHoldOwnMailAfterOneMinute(t *testing.T) {
-	old, err := NewStretch("old", "m", 0, Position{}, Position{}, nil, StretchFetching, nil)
+	old, err := NewStretch("old", "m", 0, Position{}, Position{}, nil, StretchFetching, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +411,7 @@ func TestAnEmptyInheritedFetchDoesNotHoldOwnMailAfterOneMinute(t *testing.T) {
 }
 
 func TestInheritedFetchDoesNotBypassPageLimits(t *testing.T) {
-	first, err := NewStretch("a", "m", 0, Position{}, Position{1, "l", 1}, []PageStep{{Position: Position{1, "l", 1}, Disposition: "copy", AnswerBytes: 1}}, StretchFetching, nil)
+	first, err := NewStretch("a", "m", 0, Position{}, Position{1, "l", 1}, []PageStep{{Position: Position{1, "l", 1}, Disposition: "copy", AnswerBytes: 1}}, StretchFetching, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +462,7 @@ func TestInheritedFetchDoesNotBypassPageLimits(t *testing.T) {
 }
 
 func TestAnInheritedFetchStillRequiresARetryTime(t *testing.T) {
-	old, err := NewStretch("old", "m", 0, Position{}, Position{}, nil, StretchFetching, nil)
+	old, err := NewStretch("old", "m", 0, Position{}, Position{}, nil, StretchFetching, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
