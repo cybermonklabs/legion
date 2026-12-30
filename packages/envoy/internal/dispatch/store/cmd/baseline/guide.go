@@ -27,13 +27,13 @@ If the line above names a statement of a migration, the command does not know if
 The line gives only the start of each statement. Read the full statement in its file.
 Ask one question for each statement: does pg_dump of a clean server show what the statement does?
   - If it does, add the kind of the statement to the list carried.
-  - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role in the block. Add its form to the pattern columnGrant, which the function blockHides uses.
-  - If it does not, add the statement to the list guards. The baseline then repeats the statement.
+  - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks.
+  - If it does not, add the statement to the list guards. The baseline then repeats the statement. The field role puts it before the first object of the baseline, and the field afterRights puts it after the rights.
 
 If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
 A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
 
-The lists and the pattern are in ` + choicesPath + `.
+The lists are in ` + choicesPath + `.
 The reasons are in packages/envoy/internal/dispatch/store/README.md, "An empty database starts from the newest baseline".
 Test your change with the same server:
      DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks ./internal/dispatch/store/cmd/baseline

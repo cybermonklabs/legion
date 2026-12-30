@@ -49,7 +49,7 @@ func cutSet(t *testing.T) crafted {
 
 func cutOf(t *testing.T, server, repo, from, release string, cut, version int) (string, error) {
 	t.Helper()
-	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo, from: from, release: release, cut: cut, version: version, guards: guards})
+	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo, from: from, release: release, cut: cut, version: version, guards: guards, dumped: dumpedBlocks})
 	t.Logf("the cut of %s through %d ended with %v", from, cut, err)
 	return text, err
 }
@@ -217,20 +217,36 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		{"a varying column of no kind", "create table rolled (id integer primary key, n double precision);\ninsert into rolled (id, n) values (1, random());\n", []string{"rolled.n", "0002_extra.up.sql:2", "random"}},
 		{"a comment on a table", "do $do$ begin comment on table t is 'a table'; end $do$;\n", []string{afterReplay, "comment on table t"}},
 		{"a comment on a trigger", "do $do$ begin comment on trigger trg on t is 'a trigger'; end $do$;\n", []string{afterReplay, "comment on trigger trg on table t"}},
-		{"a grant on a table to another role", "grant select on t to pg_monitor;\n", []string{afterReplay, "table t", "pg_monitor"}},
-		{"a grant on a column to another role", "grant select (c) on t to pg_monitor;\n", []string{afterReplay, "column c of table t", "pg_monitor"}},
+		{"a grant on a table to another role", "do $do$ begin execute 'gr' || 'ant select on t to pg_monitor'; end $do$;\n", []string{afterReplay, "table t", "pg_monitor"}},
+		{"a grant on a column to another role", "do $do$ begin execute 'gr' || 'ant select (c) on t to pg_monitor'; end $do$;\n", []string{afterReplay, "column c of table t", "pg_monitor"}},
 		{"a grant on a function to another role", "do $do$ begin execute 'gr' || 'ant execute on function f() to pg_monitor'; end $do$;\n", []string{afterReplay, "function f()", "pg_monitor"}},
+		{"a policy for another role", "create policy p on t to pg_monitor using (true);\n", []string{afterReplay, "policy p on table t", "pg_monitor"}},
+		{"a policy on schema_migrations", "create policy p on schema_migrations to public using (true);\n", []string{afterReplay, "CREATE POLICY p ON public.schema_migrations"}},
+		{"a policy on index_build_declarations", "create policy p on index_build_declarations to public using (true);\n", []string{afterReplay, "index_build_declarations, which the dump leaves out, has what the runner does not make: CREATE POLICY p ON public.index_build_declarations"}},
+		{"an index on index_build_declarations", "create index owed on index_build_declarations (owed_since);\n", []string{afterReplay, "index_build_declarations, which the dump leaves out, has what the runner does not make: CREATE INDEX owed ON public.index_build_declarations"}},
+		{"another default on index_build_declarations", "alter table index_build_declarations alter column unique_build set default true;\n", []string{afterReplay, "index_build_declarations, which the dump leaves out, has what the runner does not make: unique_build boolean DEFAULT true"}},
+		{"a trigger on schema_migrations", "create trigger recorded before insert on schema_migrations for each row execute function trg_f();\n", []string{afterReplay, "CREATE TRIGGER recorded BEFORE INSERT ON public.schema_migrations"}},
+		{"a statistics object on schema_migrations", "do $do$ begin create statistics named on name, checksum from schema_migrations; end $do$;\n", []string{afterReplay, "CREATE STATISTICS public.named ON name, checksum FROM public.schema_migrations"}},
+		{"a policy on schema_migrations that a block makes", "do $do$ begin execute 'create pol' || 'icy p on schema_migrations to public using (true)'; end $do$;\n", []string{afterReplay, "CREATE POLICY p ON public.schema_migrations"}},
+		{"row security on schema_migrations", "alter table schema_migrations enable row level security;\n", []string{afterReplay, "ALTER TABLE public.schema_migrations ENABLE ROW LEVEL SECURITY"}},
+		{"forced row security on schema_migrations", "alter table schema_migrations force row level security;\n", []string{afterReplay, "ALTER TABLE ONLY public.schema_migrations FORCE ROW LEVEL SECURITY"}},
+		{"a check constraint on schema_migrations", "alter table schema_migrations add constraint named check (name <> '');\n", []string{afterReplay, "CONSTRAINT named CHECK ((name <> ''::text))"}},
+		{"a storage option of schema_migrations", "alter table schema_migrations set (fillfactor = 50);\n", []string{afterReplay, "fillfactor"}},
+		{"another default on schema_migrations", "alter table schema_migrations alter column applied_at set default clock_timestamp();\n", []string{afterReplay, "has what the runner does not make: applied_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL", "lacks what the runner makes: applied_at timestamp with time zone DEFAULT now() NOT NULL"}},
 		{"a grant on a type to another role", "do $do$ begin execute 'gr' || 'ant usage on type ty to pg_monitor'; end $do$;\n", []string{afterReplay, "type ty", "pg_monitor"}},
-		{"a grant on a schema to another role", "grant usage on schema s to pg_monitor;\n", []string{afterReplay, "schema s", "pg_monitor"}},
-		{"a grant on schema public to another role", "grant create on schema public to pg_monitor;\n", []string{afterReplay, "schema public", "pg_monitor"}},
+		{"a grant on a schema to another role", "do $do$ begin execute 'gr' || 'ant usage on schema s to pg_monitor'; end $do$;\n", []string{afterReplay, "schema s", "pg_monitor"}},
+		{"a grant on schema public to another role", "do $do$ begin execute 'gr' || 'ant create on schema public to pg_monitor'; end $do$;\n", []string{afterReplay, "schema public", "pg_monitor"}},
 		{"the owner's own right revoked by a text that a block builds", "do $do$ begin execute 'rev' || 'oke insert on t from current_user'; end $do$;\n", []string{afterReplay, "table t", login}},
-		{"default privileges by a text that a block builds", "do $do$ begin execute 'alter default priv' || 'ileges in schema public gr' || 'ant select on tables to public'; end $do$;\n", []string{afterReplay, "default privileges"}},
+		{"default privileges by a text that a block builds", "do $do$ begin execute 'alter default priv' || 'ileges in schema public gr' || 'ant select on tables to public'; end $do$;\n", []string{"the replay's default privileges are not the ones that the statements in guards give", "=r/", "the statements give none"}},
 		{"a table of another owner", "alter table t owner to pg_database_owner;\n", []string{afterReplay, "owner of table t is pg_database_owner"}},
 		{"a function of another owner", "do $do$ begin alter function f() owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of function f() is pg_database_owner"}},
 		{"a type of another owner", "do $do$ begin alter type ty owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of type ty is pg_database_owner"}},
 		{"a schema of another owner", "do $do$ begin alter schema s owner to pg_database_owner; end $do$;\n", []string{afterReplay, "owner of schema s is pg_database_owner"}},
 		{"a comment on schema public", "do $do$ begin comment on schema public is 'another comment'; end $do$;\n", []string{afterReplay, "schema public", "another comment"}},
 		{"schema public's owner", "do $do$ begin alter schema public owner to " + login + "; end $do$;\n", []string{afterReplay, "schema public", login}},
+		{"a grant on a function to the login that cuts", "revoke execute on function f() from public;\ngrant execute on function f() to " + login + ";\n", []string{"0002_extra.up.sql: grant execute on function f() to " + login, "a role that the baseline does not make"}},
+		{"a grant on a table to the login that cuts", "grant select on t to " + login + ";\n", []string{"0002_extra.up.sql: grant select on t to " + login, "a role that the baseline does not make"}},
+		{"a grant on a schema to the login that cuts", "grant usage on schema s to " + login + ";\n", []string{"0002_extra.up.sql: grant usage on schema s to " + login, "a role that the baseline does not make"}},
 		{"a kind of statement that no file holds", "drop owned by absent_reader;\n", []string{"0002_extra.up.sql: drop owned by absent_reader", "no baseline is known to carry"}},
 		{"a right on the database by a text that a block builds", "do $$ begin execute format('gr' || 'ant connect on database %I to public', current_database()); end $$;\n", []string{afterReplay, "rights on the database: {"}},
 	} {
