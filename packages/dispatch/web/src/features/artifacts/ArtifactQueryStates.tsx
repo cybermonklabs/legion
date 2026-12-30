@@ -10,7 +10,7 @@ interface ArtifactQueryState {
   error: unknown;
   isFetching: boolean;
   isPending: boolean;
-  refetch: () => unknown;
+  refetch: () => Promise<unknown>;
 }
 
 export interface ArtifactQueryStatesProps {

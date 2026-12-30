@@ -9,7 +9,7 @@ export interface LegionDaemons {
   readonly isPending: boolean;
   readonly isError: boolean;
   readonly isFetching: boolean;
-  readonly retry: () => void;
+  readonly retry: () => Promise<unknown>;
 }
 
 export function useLegionDaemons(): LegionDaemons {

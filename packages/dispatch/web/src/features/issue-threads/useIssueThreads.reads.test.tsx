@@ -2454,13 +2454,17 @@ test("with the issue's newest thread filtered out, Jump to latest takes the read
   expect(document.activeElement).toBe(await rowDrawn("reply:shown-newest"));
 });
 
-for (const connected of [true, false]) {
-  test(`Show more pressed ${connected ? "with" : "without"} a connection hands the focus on once the last page is in`, async () => {
-    const next = spyOn(api, "listCommentThreads").mockResolvedValue({
-      before: null,
-      remaining: 0,
-      threads: [commentThread("c-3", 3)],
-    });
+for (const press of [
+  "with a connection",
+  "without a connection",
+  "twice without a connection, after a page that failed,",
+]) {
+  test(`Show more pressed ${press} hands the focus on once the last page is in`, async () => {
+    const failed = press.includes("failed");
+    const lastPage = { before: null, remaining: 0, threads: [commentThread("c-3", 3)] };
+    const next = spyOn(api, "listCommentThreads");
+    if (failed) next.mockRejectedValue(absent());
+    else next.mockResolvedValue(lastPage);
     const client = seededClient({
       comments: [commentThread("c-5", 5), commentThread("c-4", 4)],
       more: true,
@@ -2477,11 +2481,16 @@ for (const connected of [true, false]) {
       );
       const user = userEvent.setup();
       const more = await screen.findByRole("button", { name: "Show more" });
-      if (connected) {
+      if (failed) {
+        await user.click(more);
+        await screen.findByText("Could not load more threads.");
+        next.mockReset().mockResolvedValue(lastPage);
+      }
+      if (press === "with a connection") {
         act(() => more.focus());
         await user.keyboard("{Enter}");
       } else {
-        await pressWithoutConnection(user, more, "Show more");
+        await pressWithoutConnection(user, more, "Show more", failed ? 2 : 1);
       }
       await waitFor(() => expect(more).not.toBeInTheDocument());
       expect(next).toHaveBeenCalledTimes(1);

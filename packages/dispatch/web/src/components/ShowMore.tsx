@@ -10,7 +10,7 @@ export function ShowMore({
 }: {
   fetching: boolean;
   hasMore: boolean;
-  onFetch: () => unknown;
+  onFetch: () => Promise<unknown>;
 }): ReactNode {
   const { onClick } = useReadPress(fetching, onFetch);
   if (!hasMore) {

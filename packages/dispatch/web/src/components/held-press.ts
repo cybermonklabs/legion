@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
 import {
   type ChangeEvent,
   type KeyboardEvent,
@@ -9,7 +8,6 @@ import {
   useState,
 } from "react";
 
-import { pressThroughReads } from "../api/read-bound";
 import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import {
@@ -48,7 +46,6 @@ export function heldPress(
 }
 
 export function useReadPress(reading: boolean, read: () => unknown): ReturnType<typeof heldPress> {
-  const client = useQueryClient();
   const press = useRef<WritePress>(null);
   const left = useRef<ReturnType<typeof Promise.withResolvers<void>>>(undefined);
   useEffect(() => (reading ? pressWriteOut(press.current) : undefined), [reading]);
@@ -61,12 +58,11 @@ export function useReadPress(reading: boolean, read: () => unknown): ReturnType<
   );
   return heldPress(reading, () => {
     press.current = pressOfWrite();
-    void pressThroughReads(client, press.current, () => {
-      const own = read();
-      if (!(own instanceof Promise)) return undefined;
-      left.current ??= Promise.withResolvers<void>();
-      return Promise.race([own, left.current.promise]);
-    });
+    const own = read();
+    if (!(own instanceof Promise)) return;
+    left.current ??= Promise.withResolvers<void>();
+    const readOut = pressWriteOut(press.current);
+    void Promise.race([own, left.current.promise]).then(readOut, readOut);
   });
 }
 

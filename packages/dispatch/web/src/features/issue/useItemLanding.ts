@@ -16,7 +16,7 @@ export type ItemLanding =
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
   | { kind: "turn" }
   | { kind: "missing" }
-  | { kind: "unavailable"; retry: () => void; retrying: boolean };
+  | { kind: "unavailable"; retry: () => Promise<unknown>; retrying: boolean };
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";

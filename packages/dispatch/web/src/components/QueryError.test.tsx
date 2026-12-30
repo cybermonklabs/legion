@@ -256,11 +256,7 @@ test.each([
 ] as const)("%s", async (_name, clears) => {
   const answer = clears === "at answer" ? Promise.withResolvers<void>() : undefined;
   const stopFocusFixup = emulateChromiumFocusFixup();
-  const view = render(
-    <QueryClientProvider client={new QueryClient()}>
-      <RetryPage answer={answer?.promise} />
-    </QueryClientProvider>
-  );
+  const view = render(<RetryPage answer={answer?.promise} />);
   try {
     const back = screen.getByRole("button", { name: "Back" });
     const retry = screen.getByRole("button", { name: "Retry" });

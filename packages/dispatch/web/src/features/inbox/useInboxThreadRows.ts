@@ -42,7 +42,7 @@ export interface DoneMarks {
 
 const NO_MARKS: DoneMarks = { byEvent: new Map(), error: undefined, known: true };
 
-const NO_RETRY: ReadRetry = { onRetry: () => {}, retrying: false };
+const NO_RETRY: ReadRetry = { onRetry: () => Promise.resolve(), retrying: false };
 
 function marksByAnswer(
   results: readonly {
@@ -76,7 +76,7 @@ function marksByAnswer(
 }
 
 export interface ReadRetry {
-  readonly onRetry: () => unknown;
+  readonly onRetry: () => Promise<unknown>;
   readonly retrying: boolean;
 }
 
@@ -104,7 +104,7 @@ export interface InboxThreadRows {
   readonly rows: readonly InboxListRow[];
   readonly rowsRead: RowsRead;
   readonly nextCursor: string | undefined;
-  readonly showMore: (() => void) | undefined;
+  readonly showMore: (() => Promise<unknown>) | undefined;
   readonly showingMore: boolean;
   readonly answersError: Error | undefined;
   readonly answersRetry: ReadRetry;
