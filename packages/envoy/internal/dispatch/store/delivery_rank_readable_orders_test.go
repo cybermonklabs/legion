@@ -268,17 +268,17 @@ func TestARaiseWaitsForNoRevisionBelowOneItHolds(t *testing.T) {
 	const show, hide = `update projects set visibility = 'public' where key in `, `update projects set visibility = 'private' where key in `
 	for _, test := range []struct {
 		name, raise   string
-		linked        bool
+		linked        string
 		first, second string
 		revisions     string
 	}{
-		{"a switch that a new link leads to a lower project", show + `('PRIV')`, true, "ABLE", "CORE", "ABLE=2 CORE=2 PRIV=1 SIDE=2 VAULT=0"},
-		{"a switch to private that a new link leads to a lower project", hide + `('SIDE')`, true, "ABLE", "CORE", "ABLE=2 CORE=2 PRIV=1 SIDE=2 VAULT=0"},
-		{"a delivery that a new link leads to a lower project", `insert into rank_input_probe values ('CORE-1')`, true, "ABLE", "CORE",
+		{"a switch that a new link leads to a lower project", show + `('PRIV')`, "SIDE-1", "ABLE", "CORE", "ABLE=2 CORE=2 PRIV=1 SIDE=2 VAULT=0"},
+		{"a switch to private whose first link to a lower project comes from an issue without links", hide + `('SIDE')`, "SIDE-2", "ABLE", "CORE", "ABLE=2 CORE=2 PRIV=1 SIDE=2 VAULT=0"},
+		{"a delivery that a new link leads to a lower project", `insert into rank_input_probe values ('CORE-1')`, "SIDE-1", "ABLE", "CORE",
 			"ABLE=2 CORE=2 PRIV=1 SIDE=2 VAULT=1"},
-		{"a switch of two projects in one statement", show + `('PRIV', 'ABLE')`, false, "ABLE", "CORE", "ABLE=2 CORE=2 PRIV=1 SIDE=1 VAULT=0"},
-		{"a switch that finds the row of the lowest project alone", show + `('PRIV')`, false, "CORE", "SIDE", "ABLE=0 CORE=2 PRIV=1 SIDE=2 VAULT=0"},
-		{"a delivery that finds the row of the lowest project alone", `insert into rank_input_probe values ('CORE-1')`, false, "CORE", "SIDE",
+		{"a switch of two projects in one statement", show + `('PRIV', 'ABLE')`, "", "ABLE", "CORE", "ABLE=2 CORE=2 PRIV=1 SIDE=1 VAULT=0"},
+		{"a switch that finds the row of the lowest project alone", show + `('PRIV')`, "", "CORE", "SIDE", "ABLE=0 CORE=2 PRIV=1 SIDE=2 VAULT=0"},
+		{"a delivery that finds the row of the lowest project alone", `insert into rank_input_probe values ('CORE-1')`, "", "CORE", "SIDE",
 			"ABLE=0 CORE=2 PRIV=1 SIDE=2 VAULT=1"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -292,8 +292,8 @@ func TestARaiseWaitsForNoRevisionBelowOneItHolds(t *testing.T) {
 				delete from delivery_rank_project_revisions;
 				insert into delivery_rank_project_revisions (project_key, revision) values ('CORE', 0)`)
 			linking, other, raising := beginRankWrite(t, database), beginRankWrite(t, database), beginRankWrite(t, database)
-			if test.linked {
-				rankExec(t, linking, `insert into issue_links (issue_key, kind, target_key) values ('SIDE-1', 'blocked_by', 'ABLE-1')`)
+			if test.linked != "" {
+				rankExec(t, linking, `insert into issue_links (issue_key, kind, target_key) values ('`+test.linked+`', 'blocked_by', 'ABLE-1')`)
 				rankExec(t, linking, `select delivery_rank_advance_project('SIDE')`)
 			}
 			rankExec(t, other, `select delivery_rank_advance_project('`+test.first+`')`)
@@ -308,7 +308,7 @@ func TestARaiseWaitsForNoRevisionBelowOneItHolds(t *testing.T) {
 				}
 				raised <- err
 			}()
-			if test.linked {
+			if test.linked != "" {
 				testwait.Eventually(t, "the raise to wait for the link", func() bool { return lockWaitQueued(t, linking, backend) })
 				if err := linking.Commit(t.Context()); err != nil {
 					t.Fatal(err)

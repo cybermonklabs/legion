@@ -84,6 +84,7 @@ $$;
 
 drop function public.delivery_rank_stage_inputs(text[]);
 drop function public.delivery_rank_raise_orders(text[], text[], text[]);
+drop function public.delivery_rank_border_issues(text[]);
 drop function public.delivery_rank_lock_revisions(text[]);
 drop function public.delivery_rank_lock_set(text[], text[]);
 drop function public.delivery_rank_order_projects(text[], text[]);

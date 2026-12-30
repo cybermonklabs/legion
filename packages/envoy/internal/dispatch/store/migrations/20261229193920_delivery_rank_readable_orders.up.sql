@@ -28,6 +28,9 @@
 -- project that is switched alone gets no wake: its own order counts its issues either way, and project.access_changed
 -- carries its revision.
 --
+-- Links lead out of a switched project only at an issue that waits for one of another project or has one waiting on it. So
+-- a switch starts its search at these issues (delivery_rank_border_issues), and finds them again once it holds its rows.
+--
 -- One UPDATE can switch several projects, and their raises are one set of locks. So the trigger fires once for a statement
 -- and reads the switched projects from its transition tables. A trigger on named columns can have none, so this one fires
 -- on each update of projects and leaves at once where no visibility changed.
@@ -190,18 +193,35 @@ create function public.delivery_rank_lock_revisions(projects text[]) returns voi
 $$;
 revoke execute on function public.delivery_rank_lock_revisions(text[]) from public;
 
-create function public.delivery_rank_raise_orders(named text[], changed text[], shown text[]) returns setof text
+create function public.delivery_rank_border_issues(switched text[]) returns text[] language sql stable as $$
+  select array(
+    select i.key
+    from issues i
+    join issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
+    join issues other on other.key = l.target_key and other.project_key <> i.project_key
+    where i.project_key = any(switched)
+    union
+    select i.key
+    from issues i
+    join issue_links l on l.target_key = i.key and l.kind = 'blocked_by'
+    join issues other on other.key = l.issue_key and other.project_key <> i.project_key
+    where i.project_key = any(switched)
+  )
+$$;
+
+create function public.delivery_rank_raise_orders(named text[], changed text[], switched text[]) returns setof text
 language plpgsql as $$
 declare
-  linked text[];
+  seeds text[] := changed || delivery_rank_border_issues(switched);
+  linked text[] := delivery_rank_lock_set(named || switched, seeds);
   reached text[];
   owner_key text;
 begin
-  select delivery_rank_lock_set(named, changed) into linked;
   loop
     begin
       perform delivery_rank_lock_revisions(linked);
-      select delivery_rank_lock_set(linked, changed) into reached;
+      seeds := changed || delivery_rank_border_issues(switched);
+      reached := delivery_rank_lock_set(linked, seeds);
       exit when reached <@ linked;
       raise sqlstate 'RO001';
     exception when sqlstate 'RO001' then
@@ -209,7 +229,7 @@ begin
     end;
   end loop;
   for owner_key in
-    select unnest(named) union select p from delivery_rank_order_projects(changed, shown) p order by 1
+    select unnest(named || switched) union select p from delivery_rank_order_projects(seeds, switched) p order by 1
   loop
     perform delivery_rank_advance_project(owner_key);
     return next owner_key;
@@ -312,7 +332,7 @@ begin
   end if;
   insert into delivery_rank_order_wakes (project_key, advanced)
     select raised, true
-    from delivery_rank_raise_orders(switched, array(select key from issues where project_key = any(switched)), switched) raised
+    from delivery_rank_raise_orders('{}', '{}', switched) raised
     where cardinality(switched) > 1 or raised <> switched[1]
     on conflict do nothing;
   perform pg_notify('dispatch_rank_orders', '');
