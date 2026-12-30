@@ -28,8 +28,6 @@ type askServer struct {
 	*Server `dispatch:"private"`
 }
 
-func (s askServer) Begin(ctx context.Context) (pgx.Tx, error) { return s.Server.Begin(ctx) }
-
 func (s askServer) HoldOwner(ctx context.Context, tx pgx.Tx, owner asking.Owner) (store.OwnerLock, *string, error) {
 	return HoldOwnerForWrite(ctx, tx, OwnerOf(owner.IssueKey, owner.ArtifactID), RefusedWhenClosed)
 }
@@ -73,7 +71,7 @@ func (s askServer) RefuseDeleted(document *asks.Document) error {
 }
 
 func (s askServer) RefuseDeletedScope(ctx context.Context, tx pgx.Tx, ask asks.Ask) error {
-	return RefuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask, ""))
+	return RefuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask.Wire(), ""))
 }
 
 func (s askServer) Quote(
@@ -104,16 +102,26 @@ func (s askServer) ReviewRequested(
 	if err != nil {
 		return nil, err
 	}
-	artifact, err := s.LoadArtifact(ctx, tx, request.Approval.ArtifactID)
+	artifact, lead, err := s.RequestedDocument(ctx, tx, request)
 	if err != nil {
 		return nil, err
 	}
-	lead := request.Approval.Document(artifact.ID)
-	if lead == nil {
-		return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", request.ID, artifact.ID)
-	}
-	_, reviews, err := s.QueueApprovalReviews(ctx, tx, ledger, artifact, request.Approval, *lead, state, who, reason, &request.ID)
+	_, reviews, err := s.QueueApprovalReviews(ctx, tx, ledger, artifact, request.Approval, lead, state, who, reason, &request.ID)
 	return reviews, err
+}
+
+// RequestedDocument is the document that an approval request was opened on, and the request's entry
+// for it.
+func (s *Server) RequestedDocument(ctx context.Context, q Queryer, request asks.Ask) (model.Artifact, model.AskApprovalDocument, error) {
+	artifact, err := s.LoadArtifact(ctx, q, request.Approval.ArtifactID)
+	if err != nil {
+		return model.Artifact{}, model.AskApprovalDocument{}, err
+	}
+	entry := request.Approval.Document(artifact.ID)
+	if entry == nil {
+		return model.Artifact{}, model.AskApprovalDocument{}, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", request.ID, artifact.ID)
+	}
+	return artifact, *entry, nil
 }
 
 func (s askServer) RestoreRefusal(ctx context.Context, tx pgx.Tx, askID string, documents []model.AskApprovalDocument) (string, error) {

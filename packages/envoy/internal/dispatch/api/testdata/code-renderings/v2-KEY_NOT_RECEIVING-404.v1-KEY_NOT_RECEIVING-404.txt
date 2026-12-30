@@ -1,0 +1,3 @@
+v1 v2 KEY_NOT_RECEIVING 404, v1 KEY_NOT_RECEIVING 404	404	application/json	{}	{"code":"KEY_NOT_RECEIVING","error":"m"}
+v2 problem v2 KEY_NOT_RECEIVING 404, v1 KEY_NOT_RECEIVING 404	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#key_not_receiving","title":"Not Found","status":404,"detail":"m","code":"KEY_NOT_RECEIVING","error":"m"}
+v2 v2 KEY_NOT_RECEIVING 404, v1 KEY_NOT_RECEIVING 404	404	application/json	{}	{"code":"KEY_NOT_RECEIVING","error":"m"}

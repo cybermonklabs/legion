@@ -1,0 +1,60 @@
+import { isProposalKind, type RowKind } from "./assemble";
+import type { NodeState } from "./conversation-wire";
+
+export const TREE_WORDS = {
+  acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
+  contents: "Contents",
+  decided: "decided",
+  editLabel: "Row words",
+  fieldLabel: "Row words",
+  kindMenu: "Kind of this row",
+  empty: "No questions or posts yet.",
+  emptyLabel: "Tree empty state",
+  failed: "The tree could not be read.",
+  fields: { by: "By", failsWhen: "Fails when", status: "Status" },
+  kinds: {
+    answer: "answer",
+    check: "check",
+    constraint: "constraint",
+    post: "post",
+    question: "question",
+    requirement: "requirement",
+  } satisfies Record<RowKind, string>,
+  notes: {
+    changed: "Someone changed this meanwhile; nothing was written.",
+    hasChecks: "A check was added under it meanwhile; nothing was rejected.",
+    nowhere: "This row cannot be saved here.",
+    refused: "Dispatch refused this.",
+    textChanged: "Someone changed these words meanwhile; yours stay here, not saved.",
+    undoChanged: "Changed since; not undone.",
+    unknown: "Dispatch did not answer; the tree is read again.",
+    unsaved: "Not saved yet; trying again.",
+  },
+  here: "you are here",
+  requirements: (count: number) => `${count} ${count === 1 ? "requirement" : "requirements"}`,
+  rejected: "rejected",
+  states: {
+    gone: "deleted",
+    live: "",
+    overtaken: "overtaken",
+    proposed: "proposed",
+    settled: "accepted",
+  } satisfies Record<NodeState, string>,
+  takenBack: "Taken back by its writer.",
+  by: "by",
+  treeLabel: "Conversation tree",
+  unanswered: "unanswered",
+  waits: "waits for you",
+  writeLabel: {
+    accept: "Accept the proposal",
+    reject: "Reject the proposal",
+    text: "Save the words",
+    undo: "Undo",
+  },
+} as const;
+
+/** The word for a row's state. A requirement or a check that is gone was rejected; any other row
+    that is gone was deleted. */
+export function stateWord(kind: RowKind, state: NodeState): string {
+  return state === "gone" && isProposalKind(kind) ? TREE_WORDS.rejected : TREE_WORDS.states[state];
+}

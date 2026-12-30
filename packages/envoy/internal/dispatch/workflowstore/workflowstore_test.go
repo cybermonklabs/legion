@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -48,23 +47,11 @@ func TestReviewChecksUseTheBoundHeadEvenAfterMerge(t *testing.T) {
 	placement := report.Placement{Repository: repo, PullRequest: 1, Revision: corrected}
 	record := func(id int, head, name, state, conclusion string) {
 		t.Helper()
-		if _, err := pool.Exec(t.Context(), `
-			insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id,
-				app_slug, check_suite_id, status, conclusion, html_url, first_stored_at,
-				last_message_at, stream_seq, stream_epoch, delivery)
-			values ($1, 1, $2, $3, $4, 1, 'actions', 0, $5, $6, '', now(), now(), $1, 1, 'fixture')
-			on conflict (check_run_id) do update set status = excluded.status, conclusion = excluded.conclusion
-		`, id, repo, head, name, state, conclusion); err != nil {
-			t.Fatal(err)
-		}
+		storeCheckRun(t, pool, id, repo, head, name, state, conclusion)
 	}
 	assert := func(label, reason string, held bool, names ...string) {
 		t.Helper()
-		reads, err := w.readReviewChecks(t.Context(), pool, &a, &placement, corrected,
-			func(ctx context.Context, q store.Queryer, repo, head string) (ReviewCIEvidence, error) {
-				evidence, err := cievents.Read(ctx, q, repo, head)
-				return ReviewCIEvidence{Known: evidence.Known, Runs: evidence.Runs, Statuses: evidence.Statuses}, err
-			})
+		reads, err := w.readReviewChecks(t.Context(), pool, &a, &placement, corrected, readReviewEvidence)
 		if err != nil {
 			t.Fatal(err)
 		}

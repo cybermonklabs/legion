@@ -32,7 +32,7 @@ broken=$dir/data.broken
 log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
-max_connections=1151
+max_connections=1183
 
 say() {
 	format=$1
