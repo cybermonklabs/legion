@@ -19,8 +19,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var meaningVectorKinds = []string{"ask_part", "comment_block", "document_block", "issue", "message_block"}
@@ -200,8 +198,7 @@ select c.name, c.is_default, c.project,
  order by 1, 6`
 
 const meaningVectorUnpartitionedSQL = `select p.key from public.projects p
- where not ` + store.HiddenProjectSQL + `
-   and not exists (select from pg_inherits h
+ where not exists (select from pg_inherits h
                      join pg_class c on c.oid = h.inhrelid
                      join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
                     where h.inhparent = 'public.meaning_vectors'::regclass
@@ -788,9 +785,8 @@ judges it (internal/dispatch/store/meaning_vectors_residency.go):
     a project's own partition (in public, named public.meaning_vectors_partition_name of its
     key) from its statistics (pg_class.reltuples times the kind's share in pg_stats) where it
     has them, otherwise counted; the default partition counted for each project with no
-    partition of its own, the most of any one project, but for no project that the server hides
-    (store.HiddenProjectSQL), which gets no partition, so that a wait for its graph would never
-    end; any other partition, which no project's search reads, counts nothing. A graph is large where its kind's copies (or some kind's copies
+    partition of its own, the most of any one project; any other partition, which no project's
+    search reads, counts nothing. A graph is large where its kind's copies (or some kind's copies
     for an "all" graph) are above its -bound (KIND>N) or at least it (KIND>=N): short of it a
     search reads the kind exactly. Each kind's bound and comparison are the server build's, which
     loadgen meaning-bounds reads from its source; the command holds none of its own. A catalog

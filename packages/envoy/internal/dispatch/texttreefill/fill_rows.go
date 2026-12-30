@@ -34,7 +34,8 @@ const (
 
 // FillRows stores the display trees of the rows of one kind that are in the fill's window and that
 // where, a condition on the row stored whose arguments start at $2, selects, and answers how many
-// texts it read. It moves no cursor (FinishRows).
+// texts it read. It moves no
+// cursor (FinishRows).
 func FillRows(ctx context.Context, pool *store.Pool, kind, where string, args ...any) (int, error) {
 	index, err := treeSourceAt(kind)
 	if err != nil {
@@ -42,7 +43,7 @@ func FillRows(ctx context.Context, pool *store.Pool, kind, where string, args ..
 	}
 	source := treeSources[index]
 	columns := strings.Join(append([]string{source.row}, source.texts...), ", ")
-	rows, err := pool.Query(ctx, `select `+columns+` from `+source.from+` where `+source.walk+` and `+source.taken()+` and (`+where+`)`,
+	rows, err := pool.Query(ctx, `select `+columns+` from `+source.from+` where `+source.walk+` and `+source.take+` and (`+where+`)`,
 		append([]any{time.Now()}, args...)...)
 	if err != nil {
 		return 0, fmt.Errorf("read the stored texts of %q: %w", kind, err)
