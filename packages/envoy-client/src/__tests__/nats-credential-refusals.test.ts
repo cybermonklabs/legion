@@ -90,6 +90,61 @@ describe("keepNatsCredential with a refused live token", () => {
     }
   });
 
+  test("two refusals during a hold discard nothing: the token in hand is presented at each dial until another lands, and the hold's trades come at most once per retry wait", async () => {
+    const broker = stubBroker(600);
+    const env = podEnvironment(broker.url);
+    const { credential, dropped } = askedOf(brokerNatsCredential(env, "ses_held"));
+    await credential.ready();
+    const presented = (nonce: string) =>
+      (credential.authenticator(nonce) as { auth_token: string } | undefined)?.auth_token;
+    const first = presented("nonce-1");
+    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    const state = () => `${broker.state.trades} trades, ${broker.state.minted.length} minted`;
+    try {
+      broker.state.held = true;
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
+      await readerAtRest(fake);
+      expect(dropped.length).toBe(1);
+      jest.advanceTimersByTime(1);
+      await turnsUntil("the trade that the second refusal asks for", () => broker.state.trades === 2, {
+        state,
+      });
+      await credential.ready();
+      expect(
+        presented("nonce-2"),
+        "the second refusal during a hold discarded the live token: the next dial presents nothing"
+      ).toBe(first);
+      const headers = await brokerCredential(env, "ses_held").headers("GET", "http://listener.test/");
+      expect(headers.Authorization).toBe(`DPoP ${first}`);
+
+      for (let second = 0; second < 180; second += 1) {
+        jest.advanceTimersByTime(1_000);
+        await turn();
+        expect(presented(`nonce-held-${second}`), `the dial ${second + 1} s into the hold`).toBe(first);
+      }
+      const held = broker.state.trades - 2;
+      expect(
+        held,
+        `${held} trades in three minutes of hold: the retry wait (15 s doubling to 60 s, jittered to between half and all of it) allows at most 6`
+      ).toBeLessThanOrEqual(6);
+      expect(held, "the hold stopped the trades that see its release").toBeGreaterThanOrEqual(2);
+      expect(broker.state.minted.length).toBe(1);
+
+      broker.state.held = false;
+      expect(presented("nonce-released"), "the dial after the release").toBe(first);
+      await turnsUntil(
+        "the token traded after the release, and a reconnect with it",
+        () => broker.state.minted.length === 2 && fake.reconnects.length > 0,
+        { state, each: () => jest.advanceTimersByTime(1_000) }
+      );
+      expect(presented("nonce-after")).toBe(broker.state.minted[1]?.value);
+    } finally {
+      stop();
+    }
+  });
+
   test("the warning repeated after a drop says no token is dropped again until the connection is back", async () => {
     let generation = 0;
     let expiresAt = Date.now() + 10 * 3_600_000;

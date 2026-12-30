@@ -121,6 +121,102 @@ test("membership_held answers the token in hand while it is live", async () => {
   }
 });
 
+function steppedSleep() {
+  const waits: number[] = [];
+  let resume: (() => void) | undefined;
+  let asleep = Promise.withResolvers<void>();
+  return {
+    waits,
+    sleep: (ms: number, signal?: AbortSignal): Promise<void> => {
+      waits.push(ms);
+      const { promise, resolve } = Promise.withResolvers<void>();
+      signal?.addEventListener("abort", () => resolve(), { once: true });
+      resume = resolve;
+      asleep.resolve();
+      return promise;
+    },
+    async asleep(): Promise<void> {
+      await settled("the wait before the next broker trade", asleep.promise);
+    },
+    async wake(): Promise<void> {
+      await settled("the wait before the next broker trade", asleep.promise);
+      asleep = Promise.withResolvers<void>();
+      const go = resume;
+      resume = undefined;
+      go?.();
+    },
+  };
+}
+
+test("drop() keeps a live token through a hold: it is served until its expiry, and traded for at most once per retry wait", async () => {
+  let held = false;
+  const broker = stubBroker((_trade, count) =>
+    held
+      ? { status: 400, body: { error: "membership_held", error_description: HELD } }
+      : { body: accepted(`token-${count}`, 600) }
+  );
+  const issued = Date.now();
+  const clock = { now: issued };
+  const gate = steppedSleep();
+  const client = new BrokerTokenClient({
+    brokerUrl: broker.url,
+    key: await newDpopKey(),
+    subject: {
+      read: async () => ({ token: "subject", tokenType: SUBJECT_TOKEN_TYPE_KUBERNETES }),
+      describe: () => "a scripted identity",
+    },
+    log: () => {},
+    sleep: gate.sleep,
+    now: () => clock.now,
+    random: () => 1,
+  });
+  try {
+    expect((await client.token()).accessToken).toBe("token-1");
+
+    held = true;
+    client.drop("token-1");
+    expect(
+      (await client.token()).accessToken,
+      "a server's refusal during a hold discarded the live token: drop() is to keep it and trade at once"
+    ).toBe("token-1");
+    expect(broker.trades.length).toBe(2);
+    expect(client.inHand()?.accessToken).toBe("token-1");
+    for (let refusal = 0; refusal < 5; refusal += 1) {
+      client.drop("token-1");
+      expect((await client.token()).accessToken).toBe("token-1");
+    }
+    expect(broker.trades.length, "a refusal of the kept token traded before the retry wait").toBe(2);
+
+    await gate.asleep();
+    for (const wait of [15_000, 30_000, 60_000]) {
+      expect(gate.waits.at(-1), "the wait before the hold's next trade").toBe(wait);
+      clock.now += wait;
+      await gate.wake();
+      await gate.asleep();
+      expect((await client.token()).accessToken).toBe("token-1");
+    }
+    expect(gate.waits).toEqual([15_000, 30_000, 60_000, 60_000]);
+    expect(broker.trades.length).toBe(5);
+
+    clock.now = issued + 600_000;
+    expect(client.inHand(), "the kept token is served past its expiry").toBeUndefined();
+    const lapsed = await refusalOf(() => client.token());
+    expect(lapsed).toBeInstanceOf(TradeRetryingError);
+    await gate.wake();
+    await gate.asleep();
+    expect(client.inHand()).toBeUndefined();
+    expect(await refusalOf(() => client.token())).toBeInstanceOf(TradeRetryingError);
+
+    held = false;
+    const released = client.token(undefined, { waitForReady: true });
+    await gate.wake();
+    expect((await released).accessToken).toBe("token-7");
+  } finally {
+    client.close();
+    broker.stop();
+  }
+});
+
 test("each wording of membership_held prints whole for the person the trade names", () => {
   for (const description of [HELD, DIRECTORY_HELD]) {
     const refused = new BrokerRefusedError(
