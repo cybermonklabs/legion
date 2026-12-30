@@ -196,6 +196,9 @@ func (o commandOptions) validate(command string) error {
 		case o.list != "" && o.generation == "" && o.withdraw == "" && o.engineStore == "" && o.engineRow == "":
 		case o.withdraw != "" && o.generation == "" && o.list == "" && o.engineStore == "" && o.engineRow == "" && codegraphbases.ValidGeneration(o.withdraw):
 		case o.generation != "" && o.engineStore != "" && o.list == "" && o.withdraw == "" && codegraphbases.ValidGeneration(o.generation):
+			if _, err := codegraphbases.FixtureEngineRoot(o.engineStore); err != nil {
+				return err
+			}
 		default:
 			return errors.New("choose one of --list, --withdraw, or --engine-store with --generation")
 		}

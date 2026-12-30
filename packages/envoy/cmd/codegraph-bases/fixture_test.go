@@ -141,6 +141,40 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 			t.Fatalf("%s published manifest %q and database %q outside %s", bucket, entry.Manifest.Object, entry.Database.Object, generationPrefix)
 		}
 	}
+	t.Run("rejects_parent_component_before_reading_engine_row", func(t *testing.T) {
+		if err := os.Mkdir(filepath.Join(engineStore, "hop"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		rawStore := engineStore + "/hop/.."
+		rowPath := filepath.Join(engineStore, "observed-engine-row.json")
+		const sentinel = "observedEngineRowBeforeParentCheck"
+		if err := os.WriteFile(rowPath, []byte(`{"`+sentinel+`":true}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		var mu sync.Mutex
+		var operations []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			operations = append(operations, r.Method+" "+r.URL.RequestURI())
+			mu.Unlock()
+			fake.serve(w, r)
+		}))
+		t.Cleanup(server.Close)
+		t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+
+		args := fixtureCommandArgs("publish", "--repo", repo, "--engine-store", rawStore, "--generation", generation, "--engine-row", rowPath)
+		var out bytes.Buffer
+		err := run(t.Context(), args, &out, io.Discard)
+		mu.Lock()
+		defer mu.Unlock()
+		want := fmt.Sprintf("engine store %q contains a parent component", rawStore)
+		if !errors.Is(err, codegraphbases.ErrObjectIntegrity) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), sentinel) || len(operations) != 0 {
+			t.Fatalf("publish returned %v with Storage requests %q, want %q before reading the engine row or contacting Storage\n%s",
+				err, operations, want, out.String())
+		}
+		t.Logf("publish refused the raw engine-store path with zero Storage requests: %v", err)
+	})
 	if output, err := command(t, "publish", "--list", listFile); err != nil {
 		t.Fatalf("publish source list: %v\n%s", err, output)
 	}
@@ -286,15 +320,19 @@ func newCommandStorage(t *testing.T) *commandStorage {
 	return fake
 }
 
-func (f *commandStorage) run(t *testing.T, name string, args ...string) (string, error) {
-	t.Helper()
+func fixtureCommandArgs(name string, args ...string) []string {
 	const pair = "us-west1=" + fixtureWest + ",us-central1=" + fixtureCentral
 	command := []string{name, "--test", "--buckets", pair, "--test-buckets", pair, "--production-buckets", "w=example-bases-prod,c=example-bases-prod-central"}
+	return append(command, args...)
+}
+
+func (f *commandStorage) run(t *testing.T, name string, args ...string) (string, error) {
+	t.Helper()
 	f.mu.Lock()
 	clear(f.markers)
 	f.mu.Unlock()
 	var out bytes.Buffer
-	err := run(t.Context(), append(command, args...), &out, io.Discard)
+	err := run(t.Context(), fixtureCommandArgs(name, args...), &out, io.Discard)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.markers[fixtureWest] || !f.markers[fixtureCentral] {

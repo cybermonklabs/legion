@@ -31,7 +31,7 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	if err := ctx.Err(); err != nil {
 		return FixturePublication{}, err
 	}
-	engineStore, err := fixtureEngineRoot(engineStore)
+	engineStore, err := FixtureEngineRoot(engineStore)
 	if err != nil {
 		return FixturePublication{}, err
 	}
@@ -143,7 +143,8 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	return publication, errors.Join(failures...)
 }
 
-func fixtureEngineRoot(path string) (string, error) {
+// FixtureEngineRoot rejects parent components and trims trailing separators and dot components without filesystem access.
+func FixtureEngineRoot(path string) (string, error) {
 	const separator = string(filepath.Separator)
 	parts := strings.Split(path, separator)
 	if slices.Contains(parts, "..") {

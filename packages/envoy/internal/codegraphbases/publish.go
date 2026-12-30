@@ -36,30 +36,28 @@ func (s Store) PublishSources(ctx context.Context, bucket string, sources Source
 	}
 	changed := false
 	highestRevision := int64(-1)
-	writeAttempted := false
-	err := retryStoreCAS(func() error {
+	err := retryStoreCAS(func(afterWriteConflict bool) (bool, error) {
 		current, generation, err := s.ReadSources(ctx, bucket)
 		switch {
 		case errors.Is(err, storage.ErrObjectNotExist):
 			if highestRevision >= 0 {
-				return fmt.Errorf("%w: source list unavailable after reading revision %d: %v", ErrObjectIntegrity, highestRevision, err)
+				return false, fmt.Errorf("%w: source list unavailable after reading revision %d: %v", ErrObjectIntegrity, highestRevision, err)
 			}
-			if writeAttempted {
-				return fmt.Errorf("%w: source list unavailable after a conditional write: %v", ErrObjectIntegrity, err)
+			if afterWriteConflict {
+				return false, fmt.Errorf("%w: source list unavailable after a conditional write: %v", ErrObjectIntegrity, err)
 			}
 			generation = 0
 		case err != nil:
-			return err
+			return false, err
 		default:
 			highestRevision = max(highestRevision, current.Revision)
 			if sources.Revision <= highestRevision {
-				return nil
+				return false, nil
 			}
 		}
-		writeAttempted = true
 		err = s.writeStoreJSON(ctx, bucket, SourcesObjectName, generationCondition(generation), sources)
 		changed = err == nil
-		return err
+		return true, err
 	})
 	return changed, err
 }
@@ -95,31 +93,26 @@ func (s Store) WriteIndex(ctx context.Context, bucket, repo string, repositoryID
 }
 
 // UpdateIndex reapplies edit to a fresh index whenever a conditional write loses a race.
-// The engine initializes a previously absent index. The edit can return false to skip the write.
+// The engine initializes an index absent on the first read. The edit can return false to skip the write.
 func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, edit func(*Index) (bool, error)) error {
-	initialized := false
-	for attempt := 0; ; attempt++ {
+	return retryStoreCAS(func(afterWriteConflict bool) (bool, error) {
 		index, generation, err := s.ReadIndex(ctx, bucket, repo, repositoryID, engine.Hash)
 		if errors.Is(err, storage.ErrObjectNotExist) {
-			if initialized {
-				return initializedIndexError(err)
+			if afterWriteConflict {
+				return false, initializedIndexError(err)
 			}
 			index, generation, err = Index{Engine: engine}, 0, nil
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
-		initialized = initialized || generation > 0
 		changed, err := edit(&index)
 		if err != nil || !changed {
-			return err
+			return false, err
 		}
 		index.Engine.Hash = engine.Hash
-		err = s.WriteIndex(ctx, bucket, repo, repositoryID, index, generation)
-		if !storePreconditionFailed(err) || attempt == storeCASRetries {
-			return err
-		}
-	}
+		return true, s.WriteIndex(ctx, bucket, repo, repositoryID, index, generation)
+	})
 }
 
 // Withdraw records a generation ID even in buckets that never listed it.
@@ -196,10 +189,10 @@ func (s Store) WriteReceipt(ctx context.Context, bucket, name string, receipt an
 	return s.writeStoreJSON(ctx, bucket, name, generationCondition(0), receipt)
 }
 
-func retryStoreCAS(apply func() error) error {
+func retryStoreCAS(apply func(afterWriteConflict bool) (attemptedWrite bool, err error)) error {
 	for attempt := 0; ; attempt++ {
-		err := apply()
-		if !storePreconditionFailed(err) || attempt == storeCASRetries {
+		attemptedWrite, err := apply(attempt > 0)
+		if !attemptedWrite || !storePreconditionFailed(err) || attempt == storeCASRetries {
 			return err
 		}
 	}
