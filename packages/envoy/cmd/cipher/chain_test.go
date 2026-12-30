@@ -671,6 +671,69 @@ func TestABoundGrantRefusesAHelperReplacementDuringRelease(t *testing.T) {
 	}
 }
 
+type replaceHelperOnLaunchDiagnostic struct{ marker string }
+
+func (w replaceHelperOnLaunchDiagnostic) Write(p []byte) (int, error) {
+	if bytes.HasPrefix(p, []byte("agent-secrets: TEST_KEY from ")) {
+		if err := os.WriteFile(w.marker, nil, 0o600); err != nil {
+			return 0, err
+		}
+	}
+	return os.Stderr.Write(p)
+}
+
+func TestABoundGrantRechecksTheHelperAfterTheLaunchDiagnostic(t *testing.T) {
+	const markerVar = "AGENT_SECRETS_TEST_REPLACE_HELPER_ON_DIAGNOSTIC"
+	if marker := os.Getenv(markerVar); marker != "" {
+		args := os.Args[slices.Index(os.Args, "--")+1:]
+		os.Exit(cmdExec(args, os.Stdout, replaceHelperOnLaunchDiagnostic{marker: marker}))
+	}
+	t.Parallel()
+	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+	rig := newChainRig(t, chainBinary(t), broker)
+	dir := t.TempDir()
+	replaced := filepath.Join(dir, "helper-replaced")
+	socket := filepath.Join(shortTempDir(t), "helper.sock")
+	fakeHelperAnswering(t, socket, func(int) helper.Response {
+		enrollment, binding := "original-helper", "fixture-original"
+		if _, err := os.Stat(replaced); err == nil {
+			enrollment, binding = "replacement-helper", "fixture-replacement"
+		}
+		claims, _ := json.Marshal(map[string]string{"eid": enrollment})
+		return helper.Response{
+			OK: true, Proof: "x." + base64.RawURLEncoding.EncodeToString(claims) + ".x",
+			RequestObject: "fixture-signed-object", SignerBinding: binding,
+		}
+	})
+	rig.env["AGENT_SECRETS_HELPER_SOCK"] = socket
+	binding, _ := rig.requireBindingReport(broker.URL(), "helper", "")
+	// Re-enter this test in a child so cmdExec can run the actual exec syscall.
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.binary = binary
+	rig.env[markerVar] = replaced
+	childStarted := filepath.Join(dir, "child-started")
+	code, stdout, stderr := rig.run("-test.run=^TestABoundGrantRechecksTheHelperAfterTheLaunchDiagnostic$", "--",
+		"TEST_KEY", "--identity-binding", binding, "--", "sh", "-c", `: > "$1"`, "sh", childStarted)
+	broker.mu.Lock()
+	releasedTo := slices.Clone(broker.releasedTo)
+	broker.mu.Unlock()
+	if !slices.Equal(releasedTo, []string{"original-helper"}) {
+		t.Fatalf("broker released to %v, want one release to the original helper", releasedTo)
+	}
+	if _, err := os.Stat(replaced); err != nil {
+		t.Fatalf("launch diagnostic did not replace the helper: %v", err)
+	}
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "selected helper session changed") {
+		t.Errorf("a helper replacement during the launch diagnostic was not refused: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(childStarted); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the child started after the launch diagnostic replaced the helper: file status %v", err)
+	}
+}
+
 var bindingReportDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func bindingFixtureDigest(value string) string {
