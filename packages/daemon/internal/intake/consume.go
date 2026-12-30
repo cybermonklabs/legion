@@ -368,7 +368,7 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 		}
 	}
 	created := existing.CachedInfo().Config
-	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
+	config.OptStartSeq, config.OptStartTime = created.OptStartSeq, created.OptStartTime
 	return stream.UpdateConsumer(ctx, config)
 }
 
