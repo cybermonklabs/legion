@@ -166,7 +166,7 @@ const (
 )
 
 var sendingFiles = []string{
-	"decorator.go", "owner_rules.go", "pool.go", "request_pool.go", "request_statements_testhooks.go", "viewer.go", "writebatch.go",
+	"decorator.go", "owner_rules.go", "pool.go", "pool_one_trip.go", "request_pool.go", "request_statements_testhooks.go", "viewer.go", "writebatch.go",
 }
 
 var forwardingMethods = []string{"Exec", "Query", "QueryRow", "SendBatch"}

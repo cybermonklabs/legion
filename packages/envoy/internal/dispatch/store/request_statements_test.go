@@ -9,7 +9,13 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+func isPoolTx(tx pgx.Tx) bool {
+	_, plain := tx.(*pgxpool.Tx)
+	return plain
+}
 
 func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T) {
 	t.Parallel()
@@ -92,6 +98,9 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if under := unwrapped(tx).(*requestTx).Tx; !isPoolTx(under) {
+		t.Errorf("an observed request transaction stands on a %T, want the pool's own, which alone sends a batch in one trip", under)
+	}
 	read(ctx, tx, "a statement of a transaction")
 	if err := AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { read(ctx, tx, "an owner step"); return nil }); err != nil {
 		t.Fatalf("run an owner step: %v", err)
@@ -107,6 +116,33 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 	}
 	read(ctx, savepoint, "a statement of a savepoint")
 	if err := savepoint.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	reading, err := request.conn.BeginRead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if under := reading.(*requestTx).Tx; !isPoolTx(under) {
+		t.Errorf("an observed read's transaction stands on a %T, want the pool's own", under)
+	}
+	read(ctx, reading, "a statement of a read's transaction")
+	for _, on := range []struct {
+		of string
+		tx pgx.Tx
+	}{{"a read's transaction", reading}, {"a request's transaction", tx}} {
+		for way, send := range map[string]func(context.Context, pgx.Tx, *pgx.Batch) pgx.BatchResults{
+			"in one trip": request.SendTxBatchInOneTrip, "unnamed": request.conn.SendTxBatchUnnamed,
+		} {
+			label := "a member of a batch sent " + way + " on " + on.of
+			batch := &pgx.Batch{}
+			batch.Queue(ask(label)).QueryRow(keep(ask(label)))
+			if err := send(ctx, on.tx, batch).Close(); err != nil {
+				t.Fatalf("%s: %v", label, err)
+			}
+		}
+	}
+	if err := reading.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -140,7 +176,7 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 	if !slices.Equal(given[takesAValue], []any{"a value"}) {
 		t.Errorf("the observer was given the arguments %v, want the statement's own", given[takesAValue])
 	}
-	if requests, owners := len(want), len(ranAs)-len(want); requests != 15 || owners != 8 {
-		t.Errorf("Postgres ran %d statements as %s and %d as the owner, want 15 and 8", requests, RequestRole, owners)
+	if requests, owners := len(want), len(ranAs)-len(want); requests != 20 || owners != 8 {
+		t.Errorf("Postgres ran %d statements as %s and %d as the owner, want 20 and 8", requests, RequestRole, owners)
 	}
 }
