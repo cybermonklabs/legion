@@ -323,7 +323,7 @@ func (s *Sweeper) forwardAppHolds(ctx context.Context, stored map[githubrate.Cau
 		}
 		forwardCtx, cancel := context.WithTimeout(ctx, appHoldForwardBound)
 		_, err := s.Dispatch.RequestDispatchRedelivery(forwardCtx, bus.DispatchRedeliveryRequest{
-			Operation: bus.RedeliveryHold, Hook: s.Hook, Until: until, Primary: cause == githubrate.CausePrimaryLimit,
+			Operation: bus.RedeliveryHold, Hook: s.Hook, Until: until, Wait: until.Sub(s.now()), Primary: cause == githubrate.CausePrimaryLimit,
 		})
 		cancel()
 		if err != nil {
@@ -334,16 +334,46 @@ func (s *Sweeper) forwardAppHolds(ctx context.Context, stored map[githubrate.Cau
 			continue
 		}
 		clearCtx, cancel := context.WithTimeout(ctx, strikeWriteBound)
-		_, err = s.strikeHold(clearCtx, func(current hold) (hold, bool) {
-			if kept := current.Dispatch[cause]; kept.IsZero() || kept.After(until) {
-				return current, false
-			}
-			delete(current.Dispatch, cause)
-			return current, true
-		})
+		_, err = s.strikeHold(clearCtx, func(current hold) (hold, bool) { return current.acknowledged(cause, until) })
 		cancel()
 		if err != nil {
 			return fmt.Errorf("clear the acknowledged App hold: %w", bucketErr(err))
+		}
+	}
+	return nil
+}
+
+// acknowledged clears the App limit of cause that h owes Dispatch once Dispatch has stored it until
+// until, unless a later limit of that cause replaced it meanwhile.
+func (h hold) acknowledged(cause githubrate.Cause, until time.Time) (hold, bool) {
+	if kept := h.Dispatch[cause]; kept.IsZero() || kept.After(until) {
+		return h, false
+	}
+	delete(h.Dispatch, cause)
+	return h, true
+}
+
+// CarryAppHolds hands store each App limit that hook's hold in kv still owes Dispatch: a limit a
+// sweep met whose forward Dispatch did not acknowledge (forwardAppHolds), with whether it is
+// GitHub's primary REST limit and when it ends on the sweep's clock. It clears each limit store
+// kept, unless a later limit of that cause replaced it meanwhile, so a limit stays owed until
+// Dispatch holds the App for it, whether or not a sweep runs again.
+func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, store func(primary bool, until time.Time) error) error {
+	s := &Sweeper{Hook: hook, state: bucket{KeyValue: kv}}
+	current, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current, false })
+	if err != nil {
+		return fmt.Errorf("read the App limits the redelivery hold owes Dispatch: %w", bucketErr(err))
+	}
+	for _, cause := range []githubrate.Cause{githubrate.CausePrimaryLimit, githubrate.CauseSecondaryLimit} {
+		until := current.Dispatch[cause]
+		if until.IsZero() {
+			continue
+		}
+		if err := store(cause == githubrate.CausePrimaryLimit, until); err != nil {
+			return err
+		}
+		if _, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current.acknowledged(cause, until) }); err != nil {
+			return fmt.Errorf("clear the App limit Dispatch stored: %w", bucketErr(err))
 		}
 	}
 	return nil

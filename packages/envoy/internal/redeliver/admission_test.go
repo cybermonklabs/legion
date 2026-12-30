@@ -147,8 +147,8 @@ func TestAStrikeForwardsTheAppHoldAfterItsLocalDeadline(t *testing.T) {
 	}
 	select {
 	case request := <-forwarded:
-		if request.Primary || !request.Until.Equal(h.clock.Now().Add(time.Minute)) {
-			t.Fatalf("forwarded %+v, want a one-minute secondary App hold", request)
+		if request.Primary || !request.Until.Equal(h.clock.Now().Add(time.Minute)) || request.Wait != time.Minute {
+			t.Fatalf("forwarded %+v, want a one-minute secondary App hold with one minute left on the sweep's clock", request)
 		}
 	default:
 		t.Fatal("the local deadline prevented the App hold from reaching Dispatch")

@@ -165,5 +165,5 @@ func TestListenerRedeliveryCommandReconnectsPromptlyAfterTwoExpiredLogins(t *tes
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	hub.RequireBackAfterTwoCuts(t, client.Connected)
+	hub.RequireBackAfterTwoCuts(t, "envoy-listener "+redeliverWebhooksCommand, client.Connected)
 }

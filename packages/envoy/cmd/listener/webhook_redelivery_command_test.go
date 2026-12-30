@@ -125,6 +125,24 @@ func TestRedeliverWebhooksReadsNATSURLsFromEnvoyJSON(t *testing.T) {
 	}
 }
 
+// NATS_URLS is read as Dispatch's redeliver-webhooks read it (config.NATSURLs): each entry loses
+// the spaces around its comma, and an empty entry is refused before the command lists anything.
+func TestRedeliverWebhooksReadsNATSURLsAsDispatchDid(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	env, webhook := redeliveryCommandEnvironment(t, url)
+	client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
+	serveTestRedeliveryAdmission(t, client.Connection())
+	env["NATS_URLS"] = " " + url + " , " + url
+	if code, output := tryRedeliveryDryRun(t, env); code != 0 || webhook.Listings() != 1 {
+		t.Fatalf("dry run with NATS_URLS %q: exit %d, listings %d, output %q, want success and one listing", env["NATS_URLS"], code, webhook.Listings(), output)
+	}
+	env["NATS_URLS"] = url + ","
+	if code, output := tryRedeliveryDryRun(t, env); code != 1 || !strings.Contains(output, "NATS_URLS entry 2 of 2 is empty") || webhook.Listings() != 1 {
+		t.Fatalf("dry run with NATS_URLS %q: exit %d, listings %d, output %q, want exit 1 naming the empty entry and no listing", env["NATS_URLS"], code, webhook.Listings(), output)
+	}
+}
+
 func TestRedeliverWebhooksDryRunSelectsOnlyTheNamedHook(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)

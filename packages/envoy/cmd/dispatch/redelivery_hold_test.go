@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -87,7 +88,8 @@ func TestRedeliveryCapsForwardedAppHolds(t *testing.T) {
 			limits := ratelimit.New(storetest.Open(t).Pool)
 			const hook = "capped-hold-test"
 			authority := redeliveryAuthority{hook: hook, limits: limits}
-			request := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryHold, Hook: hook, Until: time.Now().AddDate(100, 0, 0), Primary: row.primary}
+			const century = 100 * 365 * 24 * time.Hour
+			request := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryHold, Hook: hook, Until: time.Now().Add(century), Wait: century, Primary: row.primary}
 			if _, err := authority.handle(ctx, request); err != nil {
 				t.Fatal(err)
 			}
@@ -97,6 +99,106 @@ func TestRedeliveryCapsForwardedAppHolds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A listener's clock need not agree with Dispatch's. The App hold a sweep forwards lasts its Wait on
+// Dispatch's clock, even when its Until is already past there, and a Wait that ran out on the
+// sweep's clock holds nothing, even when its Until is still ahead on Dispatch's.
+func TestAForwardedAppHoldLastsItsWaitOnDispatchsClock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		until time.Time
+		wait  time.Duration
+		held  bool
+	}{
+		{"a listener clock an hour ahead", time.Now().Add(-time.Hour), 10 * time.Minute, true},
+		{"a limit that ended on the listener's clock", time.Now().Add(10 * time.Minute), -time.Second, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			limits := ratelimit.New(storetest.Open(t).Pool)
+			const hook = "skewed-hold-test"
+			authority := redeliveryAuthority{hook: hook, limits: limits}
+			request := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryHold, Hook: hook, Until: row.until, Wait: row.wait}
+			if _, err := authority.handle(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			held, found, err := limits.InForce(ctx, githubapp.AppScope)
+			if err != nil || found != row.held || found && (held.Wait <= 9*time.Minute || held.Wait > row.wait || held.Cause != githubrate.CauseSecondaryLimit) {
+				t.Fatalf("the forwarded App hold = %+v, present=%t, err=%v; want present %t, for the %s Wait on Dispatch's clock", held, found, err, row.held, row.wait)
+			}
+		})
+	}
+}
+
+// A sweep that GitHub limits owes Dispatch the App's limit until Dispatch acknowledges its forward.
+// When Dispatch ran the sweep, it stored that limit in the App's ledger at the refusal, so its own
+// App calls held. Here the forward fails and no sweep runs again: the carry stores the limit in the
+// ledger from the bucket and clears it there, and Dispatch's own App call then sends GitHub nothing.
+func TestTheCarryStoresAnAppLimitTheSweepCouldNotForward(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	stop, err := bus.ServeDispatchRedelivery(ctx, connectSettingsBus(t, h.natsURL), func(_ context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+		if request.Operation == bus.RedeliveryHold {
+			return bus.DispatchRedeliveryAnswer{}, errors.New("the App's ledger is unavailable")
+		}
+		return bus.DispatchRedeliveryAnswer{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	h.listener.Dispatch = connectSettingsBus(t, h.natsURL)
+	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
+	report, listings, _ := h.sweep()
+	h.webhook.Limit(http.MethodGet, 0, nil)
+	if report.RateLimitedUntil.IsZero() || listings != 1 {
+		t.Fatalf("UNKNOWN: the sweep returned %+v after %d GETs, want one limited GET", report, listings)
+	}
+	if _, found, err := h.limits.InForce(ctx, githubapp.AppScope); err != nil || found {
+		t.Fatalf("UNKNOWN: the App's ledger holds a limit (%t, %v) before the carry: the forward was not refused", found, err)
+	}
+	if owed := h.owedAppLimits(); len(owed) != 1 {
+		t.Fatalf("UNKNOWN: the bucket owes Dispatch the App limits %v, want the one GitHub answered", owed)
+	}
+	h.carryOnce()
+	held, found, err := h.limits.InForce(ctx, githubapp.AppScope)
+	if err != nil || !found || held.Cause != githubrate.CauseSecondaryLimit || held.Wait <= 9*time.Minute || held.Wait > 10*time.Minute {
+		t.Fatalf("after the carry the App's ledger holds %+v (present %t, err %v), want GitHub's ten-minute secondary limit", held, found, err)
+	}
+	if owed := h.owedAppLimits(); len(owed) != 0 {
+		t.Errorf("after the carry the bucket still owes Dispatch the App limits %v", owed)
+	}
+	listed := h.webhook.Listings()
+	if _, err := h.app.DeliveryPage(ctx, ""); err == nil || h.webhook.Listings() != listed {
+		t.Errorf("Dispatch's App call answered %v after %d more GETs, want the held limit and none", err, h.webhook.Listings()-listed)
+	}
+}
+
+// owedAppLimits reads the App limits the bucket's hold owes Dispatch.
+func (h *handoff) owedAppLimits() []string {
+	h.t.Helper()
+	key := "hold"
+	if h.hook != "" {
+		key = h.hook + ".hold"
+	}
+	entry, err := h.state.Get(key)
+	if errors.Is(err, natsgo.ErrKeyNotFound) {
+		return nil
+	}
+	if err != nil {
+		h.t.Fatalf("read the bucket's %s: %v", key, err)
+	}
+	var stored struct {
+		Dispatch map[string]time.Time `json:"dispatch"`
+	}
+	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+		h.t.Fatalf("decode the bucket's %s (%q): %v", key, entry.Value(), err)
+	}
+	return slices.Sorted(maps.Keys(stored.Dispatch))
 }
 
 const handoffClientID = "Iv1.handoff"

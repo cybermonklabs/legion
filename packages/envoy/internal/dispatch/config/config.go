@@ -187,7 +187,7 @@ func applyEnvironmentOverrides(cfg *EnvoyConfig, lookup func(string) (string, bo
 		cfg.Dispatch.ServerURL = serverURL
 	}
 	if raw, set := lookup("NATS_URLS"); set {
-		natsURLs, err := natsURLs(raw)
+		natsURLs, err := NATSURLs(raw)
 		if err != nil {
 			return fmt.Errorf("NATS_URLS %w (expected a comma-separated list of NATS URLs)", err)
 		}
@@ -207,7 +207,9 @@ func dispatchServerURL(raw string) (string, error) {
 	return serverURL, nil
 }
 
-func natsURLs(raw string) ([]string, error) {
+// NATSURLs reads a NATS_URLS value: a comma-separated list of NATS URLs, each trimmed of spaces.
+// An empty entry is an error.
+func NATSURLs(raw string) ([]string, error) {
 	values := strings.Split(raw, ",")
 	for i, value := range values {
 		values[i] = strings.TrimSpace(value)

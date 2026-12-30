@@ -101,9 +101,14 @@ func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	raw, set := lookup("NATS_URLS")
-	urls := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' })
-	if !set {
+	var urls []string
+	if raw, set := lookup("NATS_URLS"); set {
+		urls, err = config.NATSURLs(raw)
+		if err != nil {
+			fmt.Fprintf(out, "redeliver-webhooks: NATS_URLS %v (expected a comma-separated list of NATS URLs)\n", err)
+			return 1
+		}
+	} else {
 		cfg, err := config.Load(lookup, config.LoadOptions{})
 		if err != nil {
 			fmt.Fprintf(out, "redeliver-webhooks: load envoy config: %v\n", err)

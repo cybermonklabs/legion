@@ -128,7 +128,7 @@ func TestADefaultDispatchStartWritesNoStream(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	writes := testnats.WatchStreamWrites(t, url)
 	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)

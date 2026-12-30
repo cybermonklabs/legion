@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,57 +22,80 @@ var errCrash = errors.New("the process died at this write")
 
 var errRefused = errors.New("the bucket refused this write")
 
+// crashBucket dies or refuses at a numbered write. A base push renews its records up to keysAtOnce
+// at once, so the writes reach the bucket in no set order: the lock numbers them as they arrive,
+// and the bucket keeps the key of each record write that landed, the key it died at and the key it
+// refused, for a test to say which records a crash or refusal left owed.
 type crashBucket struct {
 	Bucket
+	mu             sync.Mutex
 	crashAt        int
 	crashAtReceipt bool
 	failAt         int
 	writes         int
 	dead           bool
 	died           bool
+	diedAt         string
+	refused        string
+	landed         []string
 	afterWrite     func(key string)
 	ttls           map[string]time.Duration
 }
 
-func (c *crashBucket) write() error {
+func (c *crashBucket) write(key string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.dead {
 		return errCrash
 	}
 	c.writes++
 	if c.writes == c.crashAt {
-		c.dead, c.died = true, true
+		c.dead, c.died, c.diedAt = true, true, key
 		return errCrash
 	}
 	if c.writes == c.failAt {
+		c.refused = key
 		return errRefused
 	}
 	return nil
 }
 
+func (c *crashBucket) wrote(key string) {
+	c.mu.Lock()
+	c.landed = append(c.landed, key)
+	c.mu.Unlock()
+	if c.afterWrite != nil {
+		c.afterWrite(key)
+	}
+}
+
 func (c *crashBucket) Create(key string, value []byte) (uint64, error) {
-	if err := c.write(); err != nil {
+	if err := c.write(key); err != nil {
 		return 0, err
 	}
 	revision, err := c.Bucket.Create(key, value)
-	if err == nil && c.afterWrite != nil {
-		c.afterWrite(key)
+	if err == nil {
+		c.wrote(key)
 	}
 	return revision, err
 }
 
 func (c *crashBucket) Update(key string, value []byte, last uint64) (uint64, error) {
-	if err := c.write(); err != nil {
+	if err := c.write(key); err != nil {
 		return 0, err
 	}
 	revision, err := c.Bucket.Update(key, value, last)
-	if err == nil && c.afterWrite != nil {
-		c.afterWrite(key)
+	if err == nil {
+		c.wrote(key)
 	}
 	return revision, err
 }
 
 func (c *crashBucket) Delete(key string, revision uint64) error {
-	if c.dead {
+	c.mu.Lock()
+	dead := c.dead
+	c.mu.Unlock()
+	if dead {
 		return errCrash
 	}
 	return c.Bucket.Delete(key, revision)
@@ -80,10 +104,12 @@ func (c *crashBucket) Delete(key string, revision uint64) error {
 // PutExpiring is the receipt write. It reaches the bucket below through an assertion, so this
 // file builds where Bucket has no such write too.
 func (c *crashBucket) PutExpiring(key string, value []byte, ttl time.Duration) error {
+	c.mu.Lock()
 	if c.crashAtReceipt && !c.dead {
-		c.dead, c.died = true, true
+		c.dead, c.died, c.diedAt = true, true, key
 	}
-	if err := c.write(); err != nil {
+	c.mu.Unlock()
+	if err := c.write(key); err != nil {
 		return err
 	}
 	put, ok := c.Bucket.(interface {
@@ -92,14 +118,31 @@ func (c *crashBucket) PutExpiring(key string, value []byte, ttl time.Duration) e
 	if !ok {
 		return errors.New("the bucket below takes no expiring write")
 	}
+	c.mu.Lock()
 	if c.ttls == nil {
 		c.ttls = map[string]time.Duration{}
 	}
 	c.ttls[key] = ttl
+	c.mu.Unlock()
 	return put.PutExpiring(key, value, ttl)
 }
 
-func (c *crashBucket) restart() { c.dead, c.crashAt, c.crashAtReceipt = false, 0, false }
+func (c *crashBucket) restart() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.dead, c.crashAt, c.crashAtReceipt = false, 0, false
+}
+
+// landedSet is the set of record keys whose write landed.
+func (c *crashBucket) landedSet() map[string]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	landed := map[string]bool{}
+	for _, key := range c.landed {
+		landed[key] = true
+	}
+	return landed
+}
 
 type countingPublisher struct {
 	Publisher
@@ -266,13 +309,14 @@ func TestACrashBeforeTheEffectLeavesTheDeliveryToItsReplay(t *testing.T) {
 	}
 }
 
-// A push to a base reaches every open pull request on it, one record write each and the receipt
-// after them. A process can die at any of those writes, and GitHub's redelivery then applies the
-// push to each record it did not reach and to no record it reached, and writes the receipt. A
-// record keeps the push's token until the receipt exists, so a later delivery to a record the push
-// reached does not make the redelivery apply it there again. Here a push to main reaches five pull
-// requests, the process dies at each of the six writes in turn, a synchronize of the first pull
-// request comes before the redelivery, and the redelivery comes twice.
+// A push to a base reaches every open pull request on it, one record write each, sent up to
+// keysAtOnce at once, and the receipt after them. A process can die at any of those writes, and
+// GitHub's redelivery then applies the push to each record it did not reach and to no record it
+// reached, and writes the receipt. A record keeps the push's token until the receipt exists, so a
+// later delivery to a record the push reached does not make the redelivery apply it there again.
+// Here a push to main reaches five pull requests, the process dies at each of the six writes in
+// turn, whichever record each write is for, a synchronize of the first pull request comes before
+// the redelivery, and the redelivery comes twice.
 func TestACrashAtAnyWriteOfABasePushLeavesTheRestToItsReplay(t *testing.T) {
 	prs := []PullRequest{onMain(1), onMain(2), onMain(3), onMain(4), onMain(5)}
 	first := prs[0]
@@ -290,14 +334,17 @@ func TestACrashAtAnyWriteOfABasePushLeavesTheRestToItsReplay(t *testing.T) {
 			if err := l.Observe(context.Background(), "guid-push", "push", basePushBody()); !errors.Is(err, errCrash) {
 				t.Fatalf("UNKNOWN: the push answered %v, want the crash at write %d: the process never reached that write", err, crashAt)
 			}
-			for i, p := range prs {
-				if want := uint64(0); i+1 < crashAt {
+			landed := c.landedSet()
+			if len(landed) != crashAt-1 || c.diedAt == "" || landed[c.diedAt] {
+				t.Fatalf("UNKNOWN: the process died at write %d on %q with the record writes to %v landed, want %d landed and none to the key it died at", crashAt, c.diedAt, c.landed, crashAt-1)
+			}
+			for _, p := range prs {
+				want := uint64(0)
+				if landed[Key(p)] {
 					want = 1
-					if got := owedSeq(t, mem, p); got != want {
-						t.Fatalf("UNKNOWN: before the crash %s owes %d reads, want %d", Key(p), got, want)
-					}
-				} else if got := owedSeq(t, mem, p); got != want {
-					t.Fatalf("UNKNOWN: the write the process died at, or one after it, landed: %s owes %d reads", Key(p), got)
+				}
+				if got := owedSeq(t, mem, p); got != want {
+					t.Fatalf("UNKNOWN: before the restart %s owes %d reads, want %d: a record write that landed owes one read, and the write the process died at, or any after it, none", Key(p), got, want)
 				}
 			}
 			if _, written := receiptAt(t, mem, "guid-push"); written {
@@ -329,7 +376,8 @@ func TestACrashAtAnyWriteOfABasePushLeavesTheRestToItsReplay(t *testing.T) {
 
 // A record write the bucket refuses, while the process lives on, fails the delivery and leaves it
 // with no receipt, so GitHub's redelivery applies it to that record. Here a push to main reaches
-// three pull requests, the bucket refuses the second one's write, and GitHub redelivers the push.
+// three pull requests, the bucket refuses the second record write to reach it, whichever record
+// that is, the other two land, and GitHub redelivers the push.
 func TestARefusedRecordWriteLeavesTheDeliveryWithNoReceipt(t *testing.T) {
 	prs := []PullRequest{onMain(1), onMain(2), onMain(3)}
 	l, mem, _ := newTestListener(staticSubscribers{})
@@ -339,8 +387,17 @@ func TestARefusedRecordWriteLeavesTheDeliveryWithNoReceipt(t *testing.T) {
 	if err := l.Observe(context.Background(), "guid-push", "push", basePushBody()); !errors.Is(err, errRefused) {
 		t.Fatalf("the push whose second record write was refused answered %v, want that refusal: a delivery that missed a record must fail, so GitHub redelivers it", err)
 	}
-	if got := owedSeq(t, mem, prs[1]); got != 0 {
-		t.Fatalf("UNKNOWN: the refused write landed: %s owes %d reads", Key(prs[1]), got)
+	if c.refused == "" {
+		t.Fatal("UNKNOWN: the bucket refused no write")
+	}
+	for _, p := range prs {
+		want := uint64(1)
+		if Key(p) == c.refused {
+			want = 0
+		}
+		if got := owedSeq(t, mem, p); got != want {
+			t.Fatalf("UNKNOWN: %s owes %d reads after the push whose write to %s was refused, want %d: the refused write lands nothing and the others land", Key(p), got, c.refused, want)
+		}
 	}
 	if _, written := receiptAt(t, mem, "guid-push"); written {
 		t.Fatal("a push whose record write was refused has a receipt")

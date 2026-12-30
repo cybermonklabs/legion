@@ -29,10 +29,15 @@ const (
 	RedeliveryAttempt RedeliveryOperation = "attempt"
 )
 
+// DispatchRedeliveryRequest is a sweep's request to Dispatch. For a hold, Until is when the App's
+// GitHub limit ends on the sweep's clock, and Wait is how long that limit has left on the same clock
+// when the sweep sent it. Dispatch holds the App for Wait on its own clock, so the two clocks need
+// not agree; a hold with no Wait left holds nothing, and Dispatch refuses a hold with no Until.
 type DispatchRedeliveryRequest struct {
 	Operation RedeliveryOperation `json:"operation"`
 	Hook      string              `json:"hook"`
 	Until     time.Time           `json:"until,omitempty"`
+	Wait      time.Duration       `json:"wait,omitempty"`
 	Primary   bool                `json:"primary,omitempty"`
 	Failed    bool                `json:"failed,omitempty"`
 	Cause     string              `json:"cause,omitempty"`

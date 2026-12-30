@@ -54,19 +54,26 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		if request.Until.IsZero() {
 			return answer, errors.New("the App hold has no deadline")
 		}
-		wait := min(time.Until(request.Until), maxForwardedHold)
-		if wait <= 0 {
-			return answer, nil
-		}
-		if request.Primary {
-			_, err := a.limits.RecordRESTPrimary(ctx, githubapp.AppScope, wait, githubrate.CausePrimaryLimit)
-			return answer, err
-		}
-		_, err := a.limits.Record(ctx, githubapp.AppScope, wait, githubrate.CauseSecondaryLimit)
-		return answer, err
+		return answer, recordAppHold(ctx, a.limits, request.Primary, request.Wait)
 	case bus.RedeliveryAttempt:
 		return answer, a.attempts.Record(ctx, githubreads.WebhookRedelivery, !request.Failed, githubreads.Cause(request.Cause))
 	default:
 		return answer, errors.New("unknown webhook redelivery operation")
 	}
+}
+
+// recordAppHold holds the App's calls in Dispatch's ledger (githubapp.AppScope) for wait on
+// Dispatch's clock, at most maxForwardedHold, under GitHub's primary REST limit or its secondary
+// limit, as Dispatch's App client records a limited answer. A wait that has run out holds nothing.
+func recordAppHold(ctx context.Context, limits *ratelimit.Store, primary bool, wait time.Duration) error {
+	wait = min(wait, maxForwardedHold)
+	if wait <= 0 {
+		return nil
+	}
+	if primary {
+		_, err := limits.RecordRESTPrimary(ctx, githubapp.AppScope, wait, githubrate.CausePrimaryLimit)
+		return err
+	}
+	_, err := limits.Record(ctx, githubapp.AppScope, wait, githubrate.CauseSecondaryLimit)
+	return err
 }

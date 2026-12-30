@@ -95,6 +95,15 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 		c.logger.Info("dispatch: webhook redelivery hold carried from the listener's bucket into the GitHub rate limits",
 			"hook", c.hook, "scope", scope, "until", held.Until.Format(time.RFC3339Nano), "strikes", held.Strikes)
 	}
+	// An App limit the sweep met stays owed in the bucket until Dispatch acknowledges its forward.
+	// The carry stores it in the App's ledger as the forward does, so Dispatch's own App calls hold
+	// for it whether or not a sweep runs again, as they did when Dispatch's sweep stored the limit at
+	// the refusal. It reads the sweep's deadline on Dispatch's clock, as it reads the hold's Until.
+	if err := redeliver.CarryAppHolds(ctx, kv, c.hook, func(primary bool, until time.Time) error {
+		return recordAppHold(ctx, c.limits, primary, time.Until(until))
+	}); err != nil {
+		return redeliver.Hold{}, err
+	}
 	return held, nil
 }
 
