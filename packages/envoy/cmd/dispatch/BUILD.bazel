@@ -228,6 +228,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/envconf",
@@ -317,6 +318,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -886,6 +888,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app",
@@ -965,6 +968,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
@@ -975,6 +979,7 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
@@ -1343,6 +1348,10 @@ dispatch_build_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
     data = [
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -1411,6 +1420,13 @@ _CURRENT_ENV = {
     "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
     "ENVOY_TEST_BINARIES": json.encode([
         {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+            }],
+            "command": "dispatch-seed",
+        },
+        {
             "binaries": [
                 {
                     "flags": [
@@ -1447,6 +1463,7 @@ _CURRENT_ENV = {
 }
 
 _CURRENT_DATA = [
+    "//packages/envoy/cmd/dispatch-seed",
     ":dispatch_test_current",
     ":dispatch_test_rank_cutover",
     ":dispatch_twobuild_plain",
@@ -1514,9 +1531,13 @@ dispatch_build_test(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
+            "TestADeadMarkOfTheHeadStaysFailedAfterARollback",
+            "TestARollbackToTheReleaseBeforeKeepsEveryItem",
+            "TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce",
             "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
             "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
+            "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
     ),
