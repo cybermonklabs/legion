@@ -331,8 +331,49 @@ func (m copyVersionMaps) rewriteDocument(ctx context.Context, pool *store.Pool, 
 	if err := versions.WriteChain(ctx, tx, document, chain, texts, d.insert); err != nil {
 		return false, nil, fmt.Errorf("rewrite the versions of document %s: %w", document, err)
 	}
+	if private {
+		if history.cleared, err = clearUnreadableVersions(ctx, tx, chain); err != nil {
+			return false, nil, fmt.Errorf("clear the unreadable versions of document %s: %w", document, err)
+		}
+	}
 	changed, reviews, err := history.rewrite(ctx, tx)
 	return moved || changed, reviews, err
+}
+
+type copyClearedSum struct{ old, made string }
+
+// clearUnreadableVersions takes from each version that no read of chain gave a text its search
+// vector and its digest, which are the old text's and which no new text replaces. The made digest is
+// 32 bytes, as the schema asks, and no text's, so the version stays refused as corrupt; it holds the
+// version's id, so no two versions share one.
+func clearUnreadableVersions(ctx context.Context, tx pgx.Tx, chain []versions.ChainVersion) (map[int]copyClearedSum, error) {
+	var ids []string
+	for _, version := range chain {
+		if version.Err != nil {
+			ids = append(ids, version.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.Exec(ctx, `update public.artifact_versions set `+versions.SetSearch("''")+` where id = any($1::uuid[])`, ids); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `update public.artifact_version_forms f set text_sha256 = convert_to('loadtest no sum:', 'UTF8') || uuid_send(f.version_id)
+		from public.artifact_version_forms old join public.artifact_versions v on v.id = old.version_id
+		where old.version_id = f.version_id and f.version_id = any($1::uuid[])
+		returning v.number, encode(old.text_sha256, 'hex'), encode(f.text_sha256, 'hex')`, ids)
+	if err != nil {
+		return nil, err
+	}
+	cleared := map[int]copyClearedSum{}
+	var number int
+	var sum copyClearedSum
+	_, err = pgx.ForEachRow(rows, []any{&number, &sum.old, &sum.made}, func() error {
+		cleared[number] = sum
+		return nil
+	})
+	return cleared, err
 }
 
 type copyPart struct {
@@ -605,6 +646,7 @@ type copyHistory struct {
 	document      string
 	text          *copyDocumentText
 	before, after map[int]versions.Stored
+	cleared       map[int]copyClearedSum
 	blocks        map[copyHistoryVersion]map[string]string
 }
 
@@ -799,6 +841,9 @@ func (h *copyHistory) rewrite(ctx context.Context, tx pgx.Tx) (bool, []copyRevie
 			if next != digest {
 				reviews = append(reviews, copyReviewSum{id: id, sum: next})
 			}
+		}
+		if cleared, held := h.cleared[version]; held && cleared.old == digest {
+			reviews = append(reviews, copyReviewSum{id: id, sum: cleared.made})
 		}
 		return nil
 	}); err != nil {

@@ -93,6 +93,75 @@ begin
 end
 $f$`
 
+// copyVersionFailureSQL makes the function version_failure of schema: the SQLSTATE with which the
+// server refuses to read a version as corrupt, and null for one it reads. Every other failure stops
+// the statement that asks, since a disk or a lock that fails says nothing of the version.
+func copyVersionFailureSQL(schema string) string {
+	return `
+create or replace function ` + schema + `.version_failure(p_id uuid) returns text
+language plpgsql stable as $f$
+begin
+	perform ` + versions.TextOf("v") + ` from public.artifact_versions v where v.id = p_id;
+	return null;
+exception when data_corrupted or character_not_in_repertoire then
+	return sqlstate;
+end
+$f$`
+}
+
+// copyReadable is true for the version alias where the server reads it, by schema's version_failure.
+func copyReadable(schema, alias string) string {
+	return "(" + versions.IsWhole(alias) + " or " + schema + ".version_failure(" + alias + ".id) is null)"
+}
+
+// copyReadableText is the text of the version alias, and null where the server refuses it as corrupt.
+func copyReadableText(schema, alias string) string {
+	return "case when " + copyReadable(schema, alias) + " then " + versions.TextOf(alias) + " end"
+}
+
+// countUnreadableVersions counts what the scrub hides: a private version it clears is refused for
+// the one reason that is left, whatever the source's was.
+func countUnreadableVersions(ctx context.Context, pool *store.Pool, explicitPrivate []string) (*copyUnreadableVersions, error) {
+	privateProjects, err := resolvePrivateProjects(ctx, pool, explicitPrivate)
+	if err != nil {
+		return nil, err
+	}
+	where, err := scrubWhereClause(copyRules["artifact_versions"])
+	if err != nil {
+		return nil, err
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, copyVersionFailureSQL("pg_temp")); err != nil {
+		return nil, fmt.Errorf("make the read of the unreadable versions: %w", err)
+	}
+	rows, err := tx.Query(ctx, `with read as materialized (
+			select `+where+` as private, pg_temp.version_failure(t.id) as failure from public.artifact_versions t
+			where `+versions.IsDocument("t")+` and not `+versions.IsWhole("t")+`)
+		select private, failure, count(*) from read where failure is not null group by 1, 2`, privateProjects)
+	if err != nil {
+		return nil, fmt.Errorf("count the unreadable versions: %w", err)
+	}
+	counts := &copyUnreadableVersions{Private: map[string]int64{}, Public: map[string]int64{}}
+	var private bool
+	var failure string
+	var count int64
+	if _, err := pgx.ForEachRow(rows, []any{&private, &failure, &count}, func() error {
+		if private {
+			counts.Private[failure] = count
+		} else {
+			counts.Public[failure] = count
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("count the unreadable versions: %w", err)
+	}
+	return counts, nil
+}
+
 func checkReplicaDeltaVersions(ctx context.Context, pool *store.Pool, multiple int) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
