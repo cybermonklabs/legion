@@ -1,9 +1,12 @@
 package outbox
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -1006,5 +1010,101 @@ func TestTheRecordsOfTwoHoldersWithOppositeResultsAreBothWritten(t *testing.T) {
 	}
 	if ended != 2 {
 		t.Errorf("%d of the two events ended, want both: each record ends one", ended)
+	}
+}
+
+// partialConn is the connection of a process that freezes while it sends: of the write that holds
+// marker it hands over all but the last missing bytes, and then neither sends more nor closes until
+// thawed is closed.
+type partialConn struct {
+	net.Conn
+	marker  []byte
+	missing int
+	thawed  <-chan struct{}
+}
+
+func (c partialConn) Write(p []byte) (int, error) {
+	if !bytes.Contains(p, c.marker) {
+		return c.Conn.Write(p)
+	}
+	sent, err := c.Conn.Write(p[:len(p)-c.missing])
+	if err != nil {
+		return sent, err
+	}
+	<-c.thawed
+	return sent, net.ErrClosed
+}
+
+// A process can freeze, or its machine can be lost, once a part of its record is on its way: within
+// the statement that writes, or before the message that ends the transaction. Its connection stands,
+// so the database must let go of the batch's events by itself for a successor to record them.
+func TestARecordThatArrivesInPartLetsGoOfItsEvents(t *testing.T) {
+	t.Parallel()
+	const syncMessageBytes = 5
+	for _, part := range []struct {
+		name    string
+		missing int
+	}{
+		{"cut within the statement that writes", 64},
+		{"cut before the end of its transaction", syncMessageBytes},
+	} {
+		t.Run(part.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
+				Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString()}})
+			const reached = "notifications.agent.session-of-the-frozen-process"
+			thawed := make(chan struct{})
+			frozen := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.MinConns, config.MinIdleConns = 0, 0
+				dial := config.ConnConfig.DialFunc
+				config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+					conn, err := dial(ctx, network, address)
+					if err != nil {
+						return nil, err
+					}
+					return partialConn{Conn: conn, marker: []byte(reached), missing: part.missing, thawed: thawed}, nil
+				}
+			})
+			_, closed := publishedCounter()
+			record := func(ctx context.Context, on *store.Store) error {
+				_, err := recordBatch(ctx, Deps{Store: on, EventsPublished: closed},
+					[]outcome{{id: event.ID, state: published, reached: []string{reached}, unmarked: true}}, uuid.New(), graphWrite{})
+				return err
+			}
+			ended := make(chan error, 1)
+			t.Cleanup(func() {
+				close(thawed)
+				if err := testwait.Receive(t, "the frozen process's record", ended); err == nil {
+					t.Error("the frozen process's record answered no error, though its request never arrived whole")
+				}
+			})
+			go func() {
+				bounded, cancel := context.WithTimeout(ctx, recordTimeout)
+				defer cancel()
+				ended <- record(bounded, frozen)
+			}()
+			locked := func(what string, want bool) {
+				testwait.Until(t, what, func() (bool, bool) {
+					var free int
+					if err := database.Pool.QueryRow(ctx, `
+						with free as (select id from events where id = $1 for no key update skip locked)
+						select count(*) from free`, event.ID).Scan(&free); err != nil {
+						t.Fatalf("read whether the event is locked: %v", err)
+					}
+					return free == 0, free == 0 == want
+				})
+			}
+			locked("the part of the record that arrived to lock its event", true)
+			locked("the database to let go of the event", false)
+			if err := record(ctx, database); err != nil {
+				t.Fatalf("the successor's record: %v", err)
+			}
+			if row := readEventRow(t, database, event.ID); row.publishedAt == nil {
+				t.Error("the successor's record did not end the event")
+			}
+		})
 	}
 }
