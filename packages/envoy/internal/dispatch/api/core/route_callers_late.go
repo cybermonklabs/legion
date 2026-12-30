@@ -196,11 +196,21 @@ func (s *Server) gateProjectController(route ApiRoute, next http.HandlerFunc) ht
 	}
 }
 
-// gateIssueCloser applies the verified caller rule or the reasoned cancellation's stored authority.
+func (s *Server) issueCloseWriter(r *http.Request, caller model.Actor, human bool) (IssueWriter, error) {
+	if human || CredentialProvesSession(caller) {
+		return s.RequestWriter(r, nil)
+	}
+	person, err := s.actingPersonFrom(r, caller)
+	if err != nil {
+		return IssueWriter{}, err
+	}
+	return s.issueWriterAs(r, caller, person.Recorded())
+}
+
 func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, CallerKindFactsOf(route.Caller.Kind).Path
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.AdmittedCaller(w, r)
+		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
 		}
@@ -209,7 +219,7 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 			s.RefuseCaller(w, r, rule)
 			return
 		}
-		writer, err := s.RequestWriter(r, nil)
+		writer, err := s.issueCloseWriter(r, caller, human)
 		if err != nil {
 			s.WriteAuthenticationError(w, r, err)
 			return
@@ -383,7 +393,7 @@ func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, limit RouteBo
 	if decoded, read := DecodedV2(r); read && decoded.BodyRead {
 		if len(decoded.Raw) > 0 {
 			if err := json.Unmarshal(decoded.Raw, &body); err != nil {
-				s.WriteHandlerError(w, r, Errorf(apicode.InvalidJSON, "invalid JSON body: %v", err))
+				s.WriteHandlerError(w, r, InvalidJSONBody(err))
 				return nil, false
 			}
 		}

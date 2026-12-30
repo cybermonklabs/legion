@@ -36,6 +36,7 @@ go_test(
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/logtest",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

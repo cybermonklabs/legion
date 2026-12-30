@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -76,7 +77,7 @@ type linesRig struct {
 func newLinesRig(t *testing.T, held bool, maxLines, maxBytes int) *linesRig {
 	t.Helper()
 	rig := &linesRig{registry: metrics.New(), output: newScriptedOutput(held)}
-	rig.lines = NewLines(rig.output, rig.registry, maxLines, maxBytes)
+	rig.lines = NewLines(rig.output, NewLineCounter(rig.registry, LinesMetric, "Access lines"), maxLines, maxBytes)
 	t.Cleanup(func() {
 		rig.output.open()
 		rig.lines.Close(time.Minute)
@@ -222,6 +223,18 @@ func TestLinesDropsALinePastItsByteBound(t *testing.T) {
 	}
 }
 
+func TestLinesWithoutRoomDropsEveryLine(t *testing.T) {
+	t.Parallel()
+	for _, bounds := range []struct{ maxLines, maxBytes int }{{0, 1 << 20}, {-1, 1 << 20}, {8, 0}, {8, -1}} {
+		t.Run(fmt.Sprintf("%d lines, %d bytes", bounds.maxLines, bounds.maxBytes), func(t *testing.T) {
+			rig := newLinesRig(t, false, bounds.maxLines, bounds.maxBytes)
+			rig.offer(1, 1)
+			rig.close(t)
+			rig.want(t, outcomeCounts{dropped: 1})
+		})
+	}
+}
+
 // Every line offered has one outcome: each of the four is served at 0 before the first line, and
 // after drops and a release, written and dropped add up to the lines offered, exactly, and the
 // output holds each queued line.
@@ -267,43 +280,21 @@ func TestLinesDrainsOnClose(t *testing.T) {
 	wantLines(t, rig.output.got(), 1, 5)
 }
 
-// Close with the output blocked past its bound returns at the bound and counts abandoned each line
-// still queued and the one the blocked Write holds. It hands the WARN line that names them to a
-// goroutine of its own, which writes it on the default logger. A line it abandoned is never
-// written, though the Write in the output goes on once released: that one line reaches the output
-// and counts nothing more.
 func TestLinesAbandonsWhatItCannotDrain(t *testing.T) {
-	warned := &lockedBuffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(warned, nil))
 	rig := newLinesRig(t, true, 8, 1<<20)
 	rig.offer(1, 1)
 	rig.output.held(t)
 	rig.offer(2, 4)
-	testwait.Returns(t, "Close to return at its bound", func() { rig.lines.Close(50 * time.Millisecond) })
+	var abandoned int
+	testwait.Returns(t, "Close to return at its bound", func() { abandoned = rig.lines.Close(50 * time.Millisecond) })
+	if abandoned != 4 {
+		t.Fatalf("Close returned %d abandoned lines, want 4", abandoned)
+	}
 	rig.want(t, outcomeCounts{abandoned: 4})
-	logtest.AwaitLogged(t, warned, "the WARN line that names the abandoned lines", "level=WARN", abandonedMessage, "lines=4")
 	rig.output.open()
 	testwait.Receive(t, "the writer to end", rig.lines.stopped)
 	rig.want(t, outcomeCounts{abandoned: 4})
 	wantLines(t, rig.output.got(), 1, 1)
-}
-
-// The line writer and the default logger share one blocked output, as stderr is both. Close still
-// returns within its bound, with abandoned equal to the lines left, though the default logger
-// stays blocked: its WARN write is in a goroutine Close does not wait for, which has reached the
-// blocked output by the time the test looks.
-func TestLinesCloseReturnsWhileTheDefaultLoggerIsBlocked(t *testing.T) {
-	rig := newLinesRig(t, true, 8, 1<<20)
-	logtest.SetDefault(t, slog.NewTextHandler(rig.output, nil))
-	rig.offer(1, 1)
-	rig.output.held(t)
-	rig.offer(2, 3)
-	testwait.Returns(t, "Close to return while the default logger is blocked", func() { rig.lines.Close(50 * time.Millisecond) })
-	rig.want(t, outcomeCounts{abandoned: 3})
-	rig.output.held(t)
-	rig.output.open()
-	testwait.Receive(t, "the writer to end", rig.lines.stopped)
-	rig.want(t, outcomeCounts{abandoned: 3})
 }
 
 // Close at its bound with one line in a blocked Write and an empty queue abandons that line. The
@@ -385,15 +376,12 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// Queueing a line allocates nothing once the first has: the slot and its buffer come back to the
-// writer's free list when its line is written, so a line costs the request no buffer. The writer
-// counts into no registry here, since a counter's series key is a string made at each count.
 func TestLinesAllocatesNoBufferPerLine(t *testing.T) {
 	written := make(chan struct{}, 1)
 	lines := NewLines(writerFunc(func(p []byte) (int, error) {
 		written <- struct{}{}
 		return len(p), nil
-	}), nil, 8, 1<<20)
+	}), nil, 8, 16<<10)
 	t.Cleanup(func() { lines.Close(time.Minute) })
 	line := []byte(strings.Repeat("x", 512) + "\n")
 	allocs := testing.AllocsPerRun(200, func() {
@@ -403,6 +391,114 @@ func TestLinesAllocatesNoBufferPerLine(t *testing.T) {
 	if allocs != 0 {
 		t.Fatalf("queueing a line allocated %v times, want 0", allocs)
 	}
+}
+
+func heldBufferBytes(l *Lines) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	held := 0
+	seen := map[*slot]bool{nil: true}
+	for _, s := range slices.Concat(l.ring, l.free[:cap(l.free)], []*slot{l.inflight}) {
+		if !seen[s] {
+			seen[s] = true
+			held += cap(s.line)
+		}
+	}
+	return held
+}
+
+func TestLinesBoundsTheBuffersItHolds(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const maxLines, maxBytes = 16, 64<<10 + 1
+		const share, short = 4 << 10, 513
+		var gate chan struct{}
+		var got []int
+		lines := NewLines(writerFunc(func(p []byte) (int, error) {
+			<-gate
+			got = append(got, len(p))
+			return len(p), nil
+		}), nil, maxLines, maxBytes)
+		defer lines.Close(time.Minute)
+
+		full, drained := 0, 0
+		burst := func(lengths ...int) {
+			t.Helper()
+			gate, got = make(chan struct{}), nil
+			for _, length := range lengths {
+				_, _ = lines.Write(make([]byte, length))
+				synctest.Wait()
+			}
+			full = max(full, heldBufferBytes(lines))
+			close(gate)
+			synctest.Wait()
+			if !slices.Equal(got, lengths) {
+				t.Fatalf("the output was given lines of %v bytes, want %v", got, lengths)
+			}
+			drained = max(drained, heldBufferBytes(lines))
+		}
+		for _, long := range []int{share + 1, maxBytes - (maxLines-1)*short} {
+			for position := range maxLines + 1 {
+				lengths := slices.Repeat([]int{short}, maxLines+1)
+				lengths[position] = long
+				burst(lengths...)
+			}
+		}
+		burst(slices.Repeat([]int{share}, maxLines+1)...)
+		burst(append([]int{maxBytes, maxBytes - (maxLines - 1)}, slices.Repeat([]int{1}, maxLines-1)...)...)
+
+		if full > 3*maxBytes {
+			t.Errorf("with its queue full, the writer held %d bytes of buffers, want at most %d", full, 3*maxBytes)
+		}
+		if drained > maxBytes+share {
+			t.Errorf("with every line written, the writer held %d bytes of buffers, want at most %d", drained, maxBytes+share)
+		}
+	})
+}
+
+func TestLinesReleasesAbandonedBuffersAfterALateWrite(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const maxLines, maxBytes = 4096, 8 << 20
+		gate := make(chan struct{})
+		lines := NewLines(writerFunc(func(p []byte) (int, error) {
+			<-gate
+			return len(p), nil
+		}), nil, maxLines, maxBytes)
+		defer func() {
+			if gate != nil {
+				close(gate)
+			}
+			lines.Close(time.Minute)
+		}()
+
+		short := make([]byte, 512)
+		for range maxLines {
+			_, _ = lines.Write(short)
+			synctest.Wait()
+		}
+		close(gate)
+		synctest.Wait()
+
+		gate = make(chan struct{})
+		_, _ = lines.Write(short)
+		synctest.Wait()
+		long := make([]byte, 4096)
+		for range maxBytes / len(long) {
+			_, _ = lines.Write(long)
+		}
+		if abandoned := lines.Close(0); abandoned != 2049 {
+			t.Fatalf("Close abandoned %d lines, want the blocked line and 2048 queued lines", abandoned)
+		}
+		close(gate)
+		gate = nil
+		synctest.Wait()
+		<-lines.stopped
+
+		if held := heldBufferBytes(lines); held > maxBytes+maxBytes/maxLines {
+			t.Fatalf("after abandonment and a late write return, the writer held %d bytes of buffers, want at most %d", held, maxBytes+maxBytes/maxLines)
+		}
+	})
 }
 
 // A request answers while the log pipe is blocked, and no request's answer waits on it: 1,000
