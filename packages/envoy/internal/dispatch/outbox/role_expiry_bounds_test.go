@@ -110,7 +110,7 @@ func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testi
 	}{
 		{"a name at the bound", maxNoticedRoleBytes, true},
 		{"a name a byte past it", maxNoticedRoleBytes + 1, false},
-		{"a name whose subject is the longest published_destinations takes", model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix), false},
+		{"a name whose subject is the longest published_destinations takes", model.MaxRecordedSubjectBytes - len(contracts.RoleTopicPrefix), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

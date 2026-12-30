@@ -340,7 +340,7 @@ func (rig *longRoles) expiries(t *testing.T, event int64) int {
 }
 
 // A role's name has no bound, so its subject can be longer than events_person_words_destinations
-// takes (model.MaxRoleSubjectBytes). Such a role gets its row and its copy, its subject alone stays
+// takes (model.MaxRecordedSubjectBytes). Such a role gets its row and its copy, its subject alone stays
 // out of the published_destinations of a person's event, and nothing waits behind it: a repeat of
 // the batch gives the holder no second copy, the owner's next event goes out, and the notice that
 // its kept copy expired is passed over and leaves the next role's notice handled.
@@ -353,8 +353,8 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 		bytes    int
 		recorded bool
 	}{
-		{"a role whose subject is at the bound", model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix), true},
-		{"a role whose subject is a byte past it", model.MaxRoleSubjectBytes - len(contracts.RoleTopicPrefix) + 1, false},
+		{"a role whose subject is at the bound", model.MaxRecordedSubjectBytes - len(contracts.RoleTopicPrefix), true},
+		{"a role whose subject is a byte past it", model.MaxRecordedSubjectBytes - len(contracts.RoleTopicPrefix) + 1, false},
 		{"a role of 3,000 bytes", 3000, false},
 	} {
 		role := apitest.RandText(tc.bytes)
