@@ -11,6 +11,7 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"strconv"
@@ -61,10 +62,11 @@ type grantValues struct {
 	grant string
 	gen   uint64
 
-	// read is the read itself: two connections of one grant arriving together take it in turn,
-	// and the second reads what the first answered rather than running the release checks
-	// again.
-	read sync.Mutex
+	// read is the read itself: two connections of one grant arriving together take its one place
+	// in turn, and the second reads what the first answered rather than running the release checks
+	// again. It is a channel, so that a wait for it ends with its caller's context: a watch read
+	// that waited on another read's upstream would hold back the next read of its grant.
+	read chan struct{}
 
 	// mu guards the fields below up to the cache's, and is never held across a read of the
 	// broker: a reread that drops a name (DropName) runs on the pod's own reread path and must
@@ -417,7 +419,7 @@ func (c *valueCache) take(grant requests.AirlockConnection, now time.Time) *gran
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return &grantValues{grant: grant.GrantID, used: now, gone: true, at: -1}
+		return &grantValues{grant: grant.GrantID, read: make(chan struct{}, 1), used: now, gone: true, at: -1}
 	}
 	if held, ok := c.grants[grant.GrantID]; ok {
 		if now.After(held.used) {
@@ -425,7 +427,7 @@ func (c *valueCache) take(grant requests.AirlockConnection, now time.Time) *gran
 		}
 		return held
 	}
-	held := &grantValues{grant: grant.GrantID, gen: c.gens.Add(1), used: now}
+	held := &grantValues{grant: grant.GrantID, read: make(chan struct{}, 1), gen: c.gens.Add(1), used: now}
 	if grant.Expires != nil {
 		held.ends = *grant.Expires
 	}
@@ -697,8 +699,12 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 		return values, nil
 	}
 
-	held.read.Lock()
-	defer held.read.Unlock()
+	select {
+	case held.read <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait for another read of the grant's values: %w", ctx.Err())
+	}
+	defer func() { <-held.read }()
 	now = s.clock.Now()
 	values, drops, fresh := held.held(now, version, s.keepValues)
 	if fresh {

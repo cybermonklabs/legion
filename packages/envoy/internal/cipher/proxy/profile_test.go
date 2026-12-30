@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
@@ -96,10 +97,29 @@ const readOnly = `{"contents": "read", "metadata": "read"}`
 // held, so a row asks what that held answer is worth once the profile it was read under is gone.
 type rolledGrants struct {
 	machine atomic.Pointer[requests.Machine]
+	reads   atomic.Pointer[connectionRead]
+}
+
+// connectionRead answers a connection read in the broker's place, which itself reads by read.
+type connectionRead func(ctx context.Context, placeholder string, read func() (requests.AirlockConnection, error)) (requests.AirlockConnection, error)
+
+// answerReads has answer answer every connection read from here on, and the broker again for nil.
+func (g *rolledGrants) answerReads(answer connectionRead) {
+	if answer == nil {
+		g.reads.Store(nil)
+		return
+	}
+	g.reads.Store(&answer)
 }
 
 func (g *rolledGrants) AirlockConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, error) {
-	return g.machine.Load().AirlockConnection(ctx, placeholder)
+	read := func() (requests.AirlockConnection, error) {
+		return g.machine.Load().AirlockConnection(ctx, placeholder)
+	}
+	if answer := g.reads.Load(); answer != nil {
+		return (*answer)(ctx, placeholder, read)
+	}
+	return read()
 }
 
 func (g *rolledGrants) AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {
@@ -135,18 +155,21 @@ type profileRig struct {
 	stand        *proxyrulestest.GitHubStand
 	minting      *proxyrulestest.Service
 	grants       *rolledGrants
+	projects     projectaccess.Access
 	enrollmentID string
 	key          *ecdsa.PrivateKey
 }
 
 // profileWorld is what a profile rig's broker serves beside its profiles file: the secrets its
 // store holds, the person whose one live session asks, the hosts beside boundHost the stand-in
-// answers as (newServedRig's also), and what the GitHub stand-in answers with.
+// answers as (newServedRig's also), what the GitHub stand-in answers with, and the broker's client of
+// Dispatch over the rig's store, nil for a broker with none.
 type profileWorld struct {
-	stored []memory.Secret
-	person string
-	hosts  []string
-	github proxyrulestest.GitHubOptions
+	stored   []memory.Secret
+	person   string
+	hosts    []string
+	github   proxyrulestest.GitHubOptions
+	projects func(*store.Store) projectaccess.Access
 }
 
 // readWorld is the world of the rows of the one profile of profileSource: that App, narrowed to
@@ -181,6 +204,9 @@ func newProfileRig(t *testing.T, file string, world profileWorld, o Options) *pr
 	t.Cleanup(minting.Close)
 	minting.AnswerWith(pr.stand.Answer)
 	pr.minting = minting
+	if world.projects != nil {
+		pr.projects = world.projects(pr.st)
+	}
 	pr.grants.machine.Store(pr.machine(t, file))
 	o.Grants = pr.grants
 	pr.rig = newServedRig(t, world.hosts, testRules(), o)
@@ -196,8 +222,11 @@ func newProfileRig(t *testing.T, file string, world profileWorld, o Options) *pr
 func (pr *profileRig) machine(t *testing.T, file string) *requests.Machine {
 	t.Helper()
 	app := secrets.GitHubApp{Base: pr.minting.URL()}
+	loader := policytest.Loader(pr.local, profileServices...)
+	loader.Profiles = policytest.Profiles(t, file, profileServices...)
+	loader.Configuration.ProjectChecks = pr.projects != nil
 	m := &requests.Machine{
-		Store: pr.st, Policy: policytest.BoundProfiled(t, pr.local, pr.st, file, profileServices...), Secrets: pr.local,
+		Store: pr.st, Policy: policytest.Bound(t, loader, pr.st, nil), Secrets: pr.local, Projects: pr.projects,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
 		Replay:          (&enroll.Service{Store: pr.st}).Replay,
 		Minters:         map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
