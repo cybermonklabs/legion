@@ -191,11 +191,11 @@ function repositoryId(repository: string): number {
 function pullRequestEnvelope(payload: Record<string, string>): Record<string, string> {
   const repository = payload.repo ?? repo;
   const number = payload.number;
-  if (number === undefined || number === "")
-    throw new Error("the fixture names no pull request number");
+  if (number === undefined || !/^[1-9][0-9]*$/.test(number))
+    throw new Error(`the fixture names no pull request number: ${JSON.stringify(number)}`);
   const id = repositoryId(repository);
   return {
-    base_sha: baseCommitOf(repository, payload.base_ref ?? "main"),
+    base_sha: payload.base_sha ?? baseCommitOf(repository, payload.base_ref ?? "main"),
     ...payload,
     pull_repository_id: String(id),
     pull_request_id: String(pullRequestIdOf(id, Number(number))),
@@ -369,6 +369,7 @@ interface FakePullRequest {
   readonly state: string;
   readonly title: string;
   readonly base_ref?: string;
+  readonly base_sha?: string;
   readonly head_ref?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
@@ -391,7 +392,7 @@ function pullsWithBases(
   return Object.fromEntries(
     Object.entries(pulls).map(([number, pull]) => [
       number,
-      { ...pull, base_sha: baseCommitOf(repository, pull.base_ref ?? "main") },
+      { ...pull, base_sha: pull.base_sha ?? baseCommitOf(repository, pull.base_ref ?? "main") },
     ])
   );
 }
@@ -1283,6 +1284,7 @@ function proofEnvelope(
     action,
     author: pull.author ?? "octocat",
     base_ref: pull.base_ref ?? "main",
+    ...(pull.base_sha === undefined ? {} : { base_sha: pull.base_sha }),
     body: pull.body ?? "",
     body_truncated: "false",
     head_ref: pull.head_ref ?? "work/neutral",
@@ -1602,8 +1604,10 @@ await runCase("k-explicit-trailer-ownership", async () => {
     checkFor("prose", "Prose does not take a pull request.")
   );
   const number = 201;
+  const base = commits.comparedOnMain;
   let pull = {
     ...proofPull(number, `${b} is evidence, not ownership.\n\nDispatch: ${a}`),
+    base_sha: base,
     title: "Evidence before the trailer",
   };
   await withoutDeliveryReconcile(async () => {
@@ -1614,6 +1618,18 @@ await runCase("k-explicit-trailer-ownership", async () => {
     requireProof(
       (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
       "a complete refresh satisfied the envelope-only assertion"
+    );
+    const seeded = await fetch(new URL(`/repos/${repo}/pulls/${number}`, githubUrl));
+    requireProof(seeded.ok, `fake GitHub #${number} answered ${seeded.status}`);
+    const pullResponse = (await seeded.json()) as { base?: { sha?: string } };
+    requireProof(
+      pullResponse.base?.sha === base,
+      `fake GitHub #${number} base ${pullResponse.base?.sha}, want ${base}`
+    );
+    const stored = await proofHead(number);
+    requireProof(
+      stored.base_ref === "main" && stored.base_sha === base,
+      `delivery #${number} stored base ${stored.base_ref}@${stored.base_sha}, want main@${base}`
     );
   });
   await recordProof(a, "head", pull.head_sha);

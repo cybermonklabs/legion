@@ -138,7 +138,7 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
     base: {
       ref: pull.base_ref ?? "main",
       repo: { archived: false, full_name: baseName, id: repositoryIdOf(baseName) },
-      ...(pull.base_sha === undefined ? {} : { sha: pull.base_sha }),
+      sha: pull.base_sha,
     },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
@@ -217,6 +217,8 @@ interface FakeRepo {
 }
 
 function databaseIdOf(fullName: string, repo: FakeRepo | undefined): number {
+  const renamed = repo === undefined ? renamedTo.get(fullName) : undefined;
+  if (renamed !== undefined) return databaseIdOf(renamed, repos.get(renamed));
   return repo?.database_id ?? hashedId(fullName);
 }
 
@@ -226,6 +228,61 @@ function repositoryIdOf(fullName: string): number {
 
 function pullIdOf(baseName: string, number: number): number {
   return pullRequestIdOf(repositoryIdOf(baseName), number);
+}
+
+function currentName(fullName: string): string {
+  return repos.has(fullName) ? fullName : (renamedTo.get(fullName) ?? fullName);
+}
+
+function answeredPulls(): (readonly [string, number])[] {
+  const answered: (readonly [string, number])[] = [];
+  for (const [fullName, repo] of repos) {
+    for (const [number, pull] of Object.entries(repo.pulls ?? {})) {
+      answered.push([pull.base_repo ?? fullName, Number(number)]);
+    }
+    const checks = [
+      ...Object.values(repo.check_runs ?? {}),
+      ...Object.values(repo.check_suites ?? {}),
+    ].flat();
+    for (const check of checks) {
+      for (const number of check.pull_requests ?? []) {
+        answered.push([check.pull_requests_base ?? fullName, number]);
+      }
+    }
+  }
+  return answered;
+}
+
+function pullIdFault(): string | undefined {
+  const holders = new Map<number, string>();
+  for (const [baseName, number] of answeredPulls()) {
+    const holder = `${currentName(baseName)}#${number}`;
+    const id = pullIdOf(baseName, number);
+    const held = holders.get(id);
+    if (held !== undefined && held !== holder) {
+      return `pulls ${held} and ${holder} would both answer the GitHub id ${id}`;
+    }
+    holders.set(id, holder);
+  }
+  return undefined;
+}
+
+function changeRepos(change: () => void): Response {
+  const before = { renamedTo, repos };
+  repos = new Map(repos);
+  renamedTo = new Map(renamedTo);
+  let refusal: Response | undefined;
+  try {
+    change();
+    const fault = pullIdFault();
+    if (fault !== undefined) refusal = Response.json({ error: fault }, { status: 409 });
+  } catch (error) {
+    refusal = Response.json({ error: String(error) }, { status: 400 });
+  }
+  if (refusal === undefined) return Response.json({ ok: true });
+  repos = before.repos;
+  renamedTo = before.renamedTo;
+  return refusal;
 }
 
 function nodeIdOf(fullName: string, repo: FakeRepo): string {
@@ -272,6 +329,7 @@ function hiddenFromInstallation(repo: FakeRepo | undefined, request: Request): b
 }
 
 let repos = new Map<string, FakeRepo>();
+let renamedTo = new Map<string, string>();
 
 let checkRunReads = new Map<string, Map<string, number>>();
 let pathReads: Record<string, number> = {};
@@ -828,21 +886,27 @@ const fake = {
     const url = new URL(request.url);
     if (request.method === "PUT" && url.pathname === "/__fixture/repos") {
       const seeded = (await request.json()) as Record<string, FakeRepo>;
-      repos = new Map(Object.entries(seeded));
-      forgetRequests();
-      return Response.json({ ok: true });
+      const answer = changeRepos(() => {
+        repos = new Map(Object.entries(seeded));
+        renamedTo = new Map();
+      });
+      if (answer.ok) forgetRequests();
+      return answer;
     }
 
     const changed = url.pathname.match(/^\/__fixture\/repos\/([^/]+)\/([^/]+)$/);
     if ((request.method === "PATCH" || request.method === "DELETE") && changed !== null) {
       const fullName = `${changed[1]}/${changed[2]}`;
+      const patch =
+        request.method === "PATCH" ? ((await request.json()) as Partial<FakeRepo>) : undefined;
       const repo = repos.get(fullName);
       if (repo === undefined) {
         return Response.json({ error: `no seeded repository ${fullName}` }, { status: 404 });
       }
-      if (request.method === "DELETE") repos.delete(fullName);
-      else repos.set(fullName, { ...repo, ...((await request.json()) as Partial<FakeRepo>) });
-      return Response.json({ ok: true });
+      return changeRepos(() => {
+        if (patch === undefined) repos.delete(fullName);
+        else repos.set(fullName, { ...repo, ...patch });
+      });
     }
 
     if (request.method === "POST" && url.pathname === "/__fixture/repos/rename") {
@@ -850,13 +914,17 @@ const fake = {
       const repo = repos.get(from);
       if (repo === undefined)
         return Response.json({ error: `no seeded repository ${from}` }, { status: 404 });
-      repos.delete(from);
-      repos.set(to, {
-        ...repo,
-        database_id: databaseIdOf(from, repo),
-        node_id: nodeIdOf(from, repo),
+      return changeRepos(() => {
+        repos.delete(from);
+        repos.set(to, {
+          ...repo,
+          database_id: databaseIdOf(from, repo),
+          node_id: nodeIdOf(from, repo),
+        });
+        for (const [old, current] of renamedTo) if (current === from) renamedTo.set(old, to);
+        renamedTo.set(from, to);
+        renamedTo.delete(to);
       });
-      return Response.json({ ok: true });
     }
 
     if (request.method === "GET" && url.pathname === "/__fixture/requests") {
