@@ -59,6 +59,8 @@ type turnRequest struct {
 	body                 any
 	login, key           string
 	file                 string
+	request              *http.Request
+	run                  func(context.Context) error
 }
 
 type commitHold struct {
@@ -289,7 +291,17 @@ func (p *turnProcess) sendHeld(t *testing.T, request turnRequest) *turnCall {
 
 func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	t.Helper()
-	request := apitest.NewDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	if call.run != nil {
+		return p.follow(t, call, func(ctx context.Context) {
+			if err := call.run(ctx); err != nil {
+				http.Error(call.response, err.Error(), http.StatusInternalServerError)
+			}
+		})
+	}
+	request := call.request
+	if request == nil {
+		request = apitest.NewDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	}
 	if call.file != "" {
 		body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": call.file}, call.file, "text/plain", []byte("the text of "+call.file))
 		if err != nil {
@@ -301,29 +313,26 @@ func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	if call.key != "" {
 		request.Header.Set("Idempotency-Key", call.key)
 	}
-	request = request.WithContext(accesslog.WithObserver(context.WithValue(request.Context(), turnCallKey{}, call), p.requests))
-	return p.follow(t, call, func() { p.handler.ServeHTTP(call.response, request) })
+	return p.follow(t, call, func(ctx context.Context) { p.handler.ServeHTTP(call.response, request.WithContext(ctx)) })
 }
 
 func (p *turnProcess) run(t *testing.T, name string, write func(ctx context.Context) error) *turnCall {
 	t.Helper()
-	call := &turnCall{turnRequest: turnRequest{name: name}}
-	return p.follow(t, call, func() {
-		if err := write(context.WithValue(context.Background(), turnCallKey{}, call)); err != nil {
-			http.Error(call.response, err.Error(), http.StatusInternalServerError)
-		}
-	})
+	return p.start(t, &turnCall{turnRequest: turnRequest{name: name, run: write}})
 }
 
-func (p *turnProcess) follow(t *testing.T, call *turnCall, serve func()) *turnCall {
+func (p *turnProcess) follow(t *testing.T, call *turnCall, serve func(ctx context.Context)) *turnCall {
 	t.Helper()
 	call.response, call.done = httptest.NewRecorder(), make(chan struct{})
 	call.conns = map[uint32]*turnTransaction{}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	ctx = accesslog.WithObserver(context.WithValue(ctx, turnCallKey{}, call), p.requests)
 	go func() {
 		defer close(call.done)
-		serve()
+		serve(ctx)
 	}()
 	testcleanup.Add(t, func() {
+		cancel()
 		for _, hold := range p.holds {
 			hold.release()
 		}
