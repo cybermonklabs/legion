@@ -1,23 +1,10 @@
-// The two checks on the zod schemas a plugin's start builds: that its import builds only those a
-// start uses (`importFaults`), and that the start uses no lazy one (`usedBy`). pi-envoy's
-// `extensions/lazy-schemas-at-start.test.ts` runs both, and pi-legion's
-// `extensions/schemas-at-import.test.ts` and `extensions/legion.test.ts` run one each. They live
-// apart from `schemas-at-import.ts`, the script whose process the import check measures: a module
-// that script imports loads in that process beside the entry.
 import { basename, dirname, join } from "node:path";
 import { watchLazySchemaUses } from "@legion/contracts/lazy-schema";
 import { runReportingProcess } from "./report-process";
 import { type ImportReport, REPORT_MARKER } from "./schemas-at-import";
 
-/** The module-level definitions an import may build zod schemas for, by file from the repository's
- *  root. */
 export type StartDefinitions = Readonly<Record<string, readonly string[]>>;
 
-/**
- * What is wrong with the zod schemas that importing the plugin entry at `entry` builds, one
- * sentence each, where `usedAtStart` names every definition that may build some. The import runs
- * in an OS process of its own (`schemas-at-import.ts`) that starts in the entry's directory.
- */
 export async function importFaults(
   entry: string,
   usedAtStart: StartDefinitions
@@ -49,7 +36,6 @@ export async function importFaults(
   ];
 }
 
-/** What `step` answered, and every lazy schema it used, built or not (`watchLazySchemaUses`). */
 export async function usedBy<T>(
   step: () => Promise<T>
 ): Promise<{ readonly value: T; readonly used: readonly string[] }> {

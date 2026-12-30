@@ -346,7 +346,7 @@ bun_test(
     name = "bun_test_schemas_at_import",
     size = "small",
     srcs = _SCHEMAS_AT_IMPORT_TESTS,
-    bun_args = _SCHEMAS_AT_IMPORT_TESTS,
+    bun_args = ["--timeout=60000"] + _SCHEMAS_AT_IMPORT_TESTS,
     data = _PLUGIN_SOURCES + _PLUGIN_FIXTURES + [
         "//packages/contracts:daemon_api_fixtures",
         "//packages/envoy-client:srcs",

@@ -685,6 +685,16 @@ service_test rule {target}
             with self.subTest(changed=changed):
                 self.assertEqual(expected, related({changed}, {'packages/daemon': '100644'}, set()))
 
+    def test_a_change_of_source_both_plugins_bundle_selects_their_schema_checks(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        checks = {f'//packages/{plugin}:bun_test_schemas_at_import' for plugin in ('pi-envoy', 'pi-legion')}
+        packages = {'packages/pi-envoy': '100644', 'packages/pi-legion': '100644'}
+        for changed, expected in (('packages/contracts', checks), ('packages/envoy-client', checks),
+                                  ('packages/pi-shared', checks), ('packages/contracts/below', checks),
+                                  ('packages/contracts-other', set()), ('packages/daemon', set())):
+            with self.subTest(changed=changed):
+                self.assertEqual(expected, related({changed}, packages, set()))
+
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
         self.write('packages/envoy/infra/sub/other')

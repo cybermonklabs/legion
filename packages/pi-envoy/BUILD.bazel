@@ -50,6 +50,8 @@ _ENVOY_HOST_SWITCHES = "envoy OMP extension every host switch against every esta
 
 _ENVOY_A_ROWS = "envoy OMP extension a (?!person.s direct message )"
 
+_SCHEMAS_AT_IMPORT_TESTS = ["extensions/schemas-at-import.test.ts"]
+
 _HOST_RECORDS = [
     "attempts",
     "conformance",
@@ -165,7 +167,7 @@ bun_test(
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + [
+        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + _SCHEMAS_AT_IMPORT_TESTS + [
             "src/host-records-%s.test.ts" % part
             for part in _HOST_RECORDS
         ] + [
@@ -183,6 +185,16 @@ bun_test(
         "x86_64",
     ],
     tools = ["omp"],
+)
+
+bun_test(
+    name = "bun_test_schemas_at_import",
+    size = "small",
+    srcs = _SCHEMAS_AT_IMPORT_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
 )
 
 [

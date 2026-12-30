@@ -1,4 +1,3 @@
-/** The entry `lazy-schema-checks.test.ts` imports: one definition of each kind the check tells apart. */
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 

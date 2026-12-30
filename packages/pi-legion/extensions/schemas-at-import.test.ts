@@ -2,11 +2,6 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { importFaults, type StartDefinitions } from "@legion/pi-shared/test/lazy-schema-checks";
 
-/**
- * The definitions this plugin's start uses, with those of `envoy-config.ts` and `transport.ts`.
- * pi-envoy's start uses these, so they stay plain in the source that both plugins bundle; this
- * plugin's own copy of them is built and not used.
- */
 const USED_AT_START: StartDefinitions = {
   "packages/contracts/src/legion-api.ts": [
     "nonEmptyString",
