@@ -5,8 +5,8 @@ import type { ReactNode } from "react";
 import { ApiError, api, isFinalGitHubProxyError } from "../../api/client";
 import {
   acceptGitHubPull,
-  githubRetryAt,
   githubRecordNotice,
+  githubRetryAt,
   recordGitHubCheckListRead,
   takeGitHubGap,
   useGitHubRecovery,

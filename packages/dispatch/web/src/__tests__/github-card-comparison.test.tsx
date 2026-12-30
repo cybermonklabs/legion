@@ -82,7 +82,7 @@ class ProxyModel {
 
   invalidate(head: string, state?: PullState) {
     for (const [path, entry] of this.cache) {
-      if (path.includes('/commits/' + head + '/') || path.includes('head_sha=' + head) ||
+      if (path.includes(`/commits/${head}/`) || path.includes(`head_sha=${head}`) ||
         (state !== undefined && path === PULL_PATH)) entry.stale = true;
     }
   }
@@ -250,7 +250,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
   const cards = (mounted: boolean) => <QueryClientProvider client={client}><Feed>
     {mounted && <div data-testid="link"><GitHubLink link={{ kind: 'github_pr', url: URL }} /></div>}
     {name === 'two-cards' && <GitHubLink link={{ kind: 'github_pr', url: URL }} />}
-    {name === 'same-pull-alias' && <div data-testid="alias"><GitHubLink link={{ kind: 'github_pr', url: URL + '/?tab=checks' }} /></div>}
+    {name === 'same-pull-alias' && <div data-testid="alias"><GitHubLink link={{ kind: 'github_pr', url: `${URL}/?tab=checks` }} /></div>}
     {mountUnfurl(name) && <div data-testid="unfurl"><Unfurl body={URL} /></div>}
     {name === 'case-unfurls' && <>
       <div data-testid="unfurl"><Unfurl body={URL} /></div>
@@ -291,7 +291,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     const waiting = new Map<string, { state?: PullState; completeness?: boolean }>();
     const verdictOf = (head: string) => {
       const check = fake.checks.get(head);
-      return check?.state + '/' + check?.whole;
+      return `${check?.state}/${check?.whole}`;
     };
     const notice = (head: string, state?: PullState, completeness?: boolean) => {
       if (filterNotices) fake.invalidate(head, state);
@@ -717,19 +717,19 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         });
         fake.body = (path, stored = false) => {
           const runs = (from: number) => Array.from({ length: 100 }, (_, index) => ({ id: from + index }));
-          if (path === workflow + '1') return { total_count: 200, workflow_runs: runs(1) };
-          if (path === workflow + '2') return { total_count: 200, workflow_runs: runs(101) };
-          if (path === workflow + '3') return { total_count: 200, workflow_runs: [] };
+          if (path === `${workflow}1`) return { total_count: 200, workflow_runs: runs(1) };
+          if (path === `${workflow}2`) return { total_count: 200, workflow_runs: runs(101) };
+          if (path === `${workflow}3`) return { total_count: 200, workflow_runs: [] };
           return body(path, stored);
         };
         fake.read = async (path, init) => {
           const reply = read(path, init);
           const hit = fake.hits.at(-1);
           steps.push(`${Date.now() - started} request ${path.replace(`repos/${REPO}/`, '')} ${hit?.proxy} ${hit?.upstream ?? ''}`);
-          if (path === workflow + '1' && !firstHeld) {
+          if (path === `${workflow}1` && !firstHeld) {
             firstHeld = true;
             await firstPage.promise;
-          } else if (path === workflow + '2' && !secondHeld) {
+          } else if (path === `${workflow}2` && !secondHeld) {
             secondHeld = true;
             await secondPage.promise;
           }
@@ -821,12 +821,12 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         let armed = false;
         let manualMetadata = false;
         fake.body = (path, stored = false) => {
-          if (armed && path === workflow + '1') {
+          if (armed && path === `${workflow}1`) {
             const runs = Array.from({ length: 100 }, (_, index) => ({ id: index + 1, check_suite_id: index + 1000, event: 'pull_request', path: '.github/workflows/build.yml' }));
             if (manualMetadata) runs[0] = { id: 1, check_suite_id: 99, event: 'workflow_dispatch', path: '.github/workflows/manual.yml' };
             return { total_count: 100, workflow_runs: runs };
           }
-          if (path === workflow + '2') return { total_count: 100, workflow_runs: [] };
+          if (path === `${workflow}2`) return { total_count: 100, workflow_runs: [] };
           if (armed && path === checkPath) return { check_runs: [
             { id: 50, name: 'Build', status: 'completed', conclusion: 'success', check_suite: { id: 42 } },
             { id: 51, name: 'Manual', status: 'completed', conclusion: 'failure', check_suite: { id: 99 } },
@@ -836,7 +836,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         };
         fake.read = async (path, init) => {
           const response = await read(path, init);
-          if (armed && path === workflow + '1' && !manualMetadata) {
+          if (armed && path === `${workflow}1` && !manualMetadata) {
             const upstream = fake.hits.at(-1)?.upstream;
             manualMetadata = true;
             await read(checkPath, { headers: { 'Cache-Control': 'no-cache', 'X-Dispatch-Source': 'github' } });
@@ -1063,10 +1063,10 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       lastListAt = lastPage.at;
     });
     const verdicts = verdictChanges.map((change) => ({ ...change, at: change.at - started }));
-    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, verified, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure, focusedVerdict, firstRateAt, earlyRetryReads, shortestGaps, afterBurst, newsWait, unfurlMountCharges, obsoleteReads, checksAfterShow, chargedReads, releasedCompleteness, upstreamGaps, pageGaps, otherReaderGaps, refreshGaps, verdicts, invalidatedAfterUpstream, trace, adjacentReads: adjacentReads === undefined ? undefined : {
+    console.log(`GITHUB_CARD_MATRIX ${JSON.stringify({ name, initial, intermediate, verified, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure, focusedVerdict, firstRateAt, earlyRetryReads, shortestGaps, afterBurst, newsWait, unfurlMountCharges, obsoleteReads, checksAfterShow, chargedReads, releasedCompleteness, upstreamGaps, pageGaps, otherReaderGaps, refreshGaps, verdicts, invalidatedAfterUpstream, trace, adjacentReads: adjacentReads === undefined ? undefined : {
       pull: adjacentReads.pull === undefined ? null : adjacentReads.pull - started,
       checks: adjacentReads.checks === undefined ? null : adjacentReads.checks - started,
-    } }));
+    } })}`);
     if (!baseline) {
       for (const [path, gap] of Object.entries(pageGaps)) {
         if (gap !== null && (path.includes('check-runs?') || path.includes('actions/runs?'))) expect(gap, path).toBeGreaterThanOrEqual(30_000);
