@@ -46,7 +46,7 @@ export function useDraftPartyReader(needed: boolean): DraftPartyReader | undefin
     return () => {
       mounted = false;
     };
-  }, [needed, reader]);
+  }, [needed]);
   return reader;
 }
 
