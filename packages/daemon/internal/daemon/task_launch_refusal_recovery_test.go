@@ -247,6 +247,51 @@ func TestAReleaseEndsALaunchBoundToNoProcess(t *testing.T) {
 	}
 }
 
+func TestAQueuedUncertainTaskStartStaysBoundAfterAFinderMiss(t *testing.T) {
+	t.Parallel()
+	r := newResumedBuild(t)
+	worker, err := claim.AgentToken(r.project, custodyTestIssue, claim.Agent(taskAgentKey(*r.dispatch.snapshot, r.dispatch.snapshot.Attempts[0])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, found, err := r.st.ReadClaim(r.ctx, worker)
+	if err != nil || !found {
+		t.Fatalf("read the worker before launch: found=%t, %v", found, err)
+	}
+	var paused atomic.Bool
+	r.sup.deps.Paused = func() (int64, bool) { return 7, paused.Load() }
+	r.restartFrom(c)
+	lost := errors.New("the launcher accepted the Start frame and the connection closed before its answer")
+	r.rt.ScriptSpawn(fake.SpawnResult{Err: lost})
+	if err := r.deliver(); !errors.Is(err, lost) {
+		t.Fatalf("the start must reach a launcher that loses its reply: %v", err)
+	}
+	bound := r.launch()
+	m, found := r.sup.Machine(worker)
+	if !found || bound.ProcessGeneration == 0 || len(r.rt.CallsOf("Spawn")) != 1 || m.View().Claim.Locator != nil {
+		t.Fatalf("the fixture must leave an issued generation without a locator: %+v", bound)
+	}
+	paused.Store(true)
+	if err := m.Handle(r.ctx, supervise.RequestEnd{Claim: worker, Pause: 7, Reason: "a pause by the previous daemon"}); err != nil {
+		t.Fatal(err)
+	}
+	queued, found, err := r.st.ReadClaim(r.ctx, worker)
+	if err != nil || !found || queued.State != supervise.StateQueued || queued.Locator != nil ||
+		queued.Generation != bound.ProcessGeneration || len(r.rt.CallsOf("Stop")) != 0 {
+		t.Fatalf("the pause must queue the same generation without observing an end: %+v, %t, %v", queued, found, err)
+	}
+	paused.Store(false)
+	r.restartFrom(queued)
+	if err := r.deliver(); err == nil || !strings.Contains(err.Error(), "the launcher has not accounted for bound task launch") {
+		t.Fatalf("the finder miss must hold the unaccounted generation: %v", err)
+	}
+	held := r.launch()
+	if held.BindingID != bound.BindingID || held.ProcessGeneration != bound.ProcessGeneration ||
+		len(r.rt.CallsOf("Spawn")) != 1 || !slices.Equal(r.searches.searched, []uint64{bound.ProcessGeneration}) {
+		t.Fatalf("the miss changed the original process authority: before %+v, after %+v, searched %v", bound, held, r.searches.searched)
+	}
+}
+
 type deliveryWriteOutage struct {
 	supervise.Store
 	down atomic.Bool
