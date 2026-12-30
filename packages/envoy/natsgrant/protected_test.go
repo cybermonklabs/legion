@@ -125,6 +125,15 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 		return name.family == "daemon" && (call == "create" || call == "pull" || call == "ack")
 	case "held":
 		return call == "delete" && (name.family == "dispatch-ci" || name.family == "retention" && name.generation < current)
+	case "closed":
+		stream := name.stream
+		if stream == "" {
+			stream = "ENVOY_NOTIFICATIONS"
+		}
+		if stream == key {
+			return call == "create" || call == "reset" || call == "delete"
+		}
+		return protectedTestKeeps("held", "", name, call, current)
 	case "clickhouse":
 		return name.family == "clickhouse" && (call == "pull" || call == "ack")
 	case "proof-frontier":
@@ -193,8 +202,6 @@ func protectedTestCheck(want, got []string) []string {
 	return problems
 }
 
-// requireNothingDenied judges the whole grant, a builder's own denies included: of the subjects that
-// its publish allow admits under forms, its publish deny refuses none.
 func requireNothingDenied(t *testing.T, grant natsgrant.Permissions, forms []string) {
 	t.Helper()
 	for _, allow := range grant.Publish {
@@ -236,6 +243,8 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				owner, kind, key = natsgrant.ProofFrontierOwner([]string{"AB2", "INFRA"}), "proof-frontier", "AB2,INFRA"
 			case "Operator(held)", "OperatorHeldIn(ENVOY_NOTIFICATIONS)":
 				owner, kind = natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld), "held"
+			case "OperatorClosedIn(ENVOY_NOTIFICATIONS)":
+				owner, kind, key = natsgrant.ClosedOperatorOwner([]string{"ENVOY_NOTIFICATIONS"}), "closed", "ENVOY_NOTIFICATIONS"
 			case "Operator(prepare)":
 				owner = natsgrant.OperatorOwner(natsgrant.OperatorPhasePrepare)
 			case "Operator(released)":
@@ -316,6 +325,9 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		{"dispatch", "hub-a", natsgrant.DispatchOwner("hub-a")},
 		{"daemon", "", natsgrant.DaemonOwner()},
 		{"held", "", natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld)},
+		{"closed", "ENVOY_NOTIFICATIONS", natsgrant.ClosedOperatorOwner([]string{"ENVOY_NOTIFICATIONS"})},
+		{"closed", "ENVOY_CI_EVENTS", natsgrant.ClosedOperatorOwner([]string{"ENVOY_CI_EVENTS"})},
+		{"held", "", natsgrant.ClosedOperatorOwner(nil)},
 		{"", "", natsgrant.OperatorOwner(natsgrant.OperatorPhasePrepare)},
 		{"", "", natsgrant.OperatorOwner(natsgrant.OperatorPhaseReleased)},
 		{"", "", natsgrant.OperatorOwner("unknown")},
@@ -325,6 +337,52 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		{"topology", "", natsgrant.TopologyOwner()},
 	} {
 		require.Equal(t, protectedTestExpected(all, row.kind, row.key, current), pc.Deny(all, row.owner).PublishDeny, "%s %s", row.kind, row.key)
+	}
+}
+
+// On a closed hub the operator user of a store account makes, sets back and deletes every consumer of
+// the account's mirrored stream, a protected one too, and pulls, acknowledges and pauses none. A
+// protected consumer of the account's other streams stays refused, though the held baseline allows
+// the delete of every consumer. The held operator's own owner keeps none of these calls, so the
+// closed grant alone is not enough.
+func TestClosedOperatorKeepsOnlyMirroredReaderMutations(t *testing.T) {
+	t.Parallel()
+	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"hub-a"})
+	require.NoError(t, err)
+	mutations := func(stream, name string) []string {
+		const api = "$JS.API.CONSUMER."
+		consumer := stream + "." + name
+		return []string{api + "CREATE." + consumer, api + "CREATE." + consumer + ".notifications.x", api + "RESET." + consumer, api + "DELETE." + consumer}
+	}
+	others := func(stream, name string) []string {
+		consumer := stream + "." + name
+		return []string{"$JS.API.CONSUMER.MSG.NEXT." + consumer, "$JS.API.CONSUMER.PAUSE." + consumer, "$JS.ACK." + consumer + ".1.2.3.4.5"}
+	}
+	protected := []string{"clickhouse-notifications", "listener-hub-a", "delivery-events", "catchup-retirements", bus.RetentionDurable}
+
+	jetStream := natsgrant.OperatorClosedIn([]string{"ENVOY_NOTIFICATIONS", "ENVOY_HOLD_BARRIER"}, []string{"ENVOY_NOTIFICATIONS"})
+	closed := pc.Deny(jetStream, natsgrant.ClosedOperatorOwner([]string{"ENVOY_NOTIFICATIONS"}))
+	for _, name := range append([]string{"s-ses_a"}, protected...) {
+		for _, subject := range mutations("ENVOY_NOTIFICATIONS", name) {
+			require.True(t, serverPublishes(closed, subject), "the closed hub's operator in JETSTREAM is refused %s", subject)
+		}
+		for _, subject := range others("ENVOY_NOTIFICATIONS", name) {
+			require.False(t, serverPublishes(closed, subject), "the closed hub's operator in JETSTREAM publishes %s", subject)
+		}
+	}
+	held := pc.Deny(jetStream, natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld))
+	for _, name := range protected {
+		for _, subject := range mutations("ENVOY_NOTIFICATIONS", name) {
+			require.False(t, serverPublishes(held, subject), "the held operator's owner keeps %s", subject)
+		}
+	}
+
+	store := pc.Deny(natsgrant.OperatorClosedIn([]string{"ENVOY_CI_EVENTS", "ENVOY_CI_COPIES"}, []string{"ENVOY_CI_EVENTS"}), natsgrant.ClosedOperatorOwner([]string{"ENVOY_CI_EVENTS"}))
+	for _, subject := range mutations("ENVOY_CI_EVENTS", "clickhouse-ci") {
+		require.True(t, serverPublishes(store, subject), "the closed hub's operator in STORE is refused %s", subject)
+	}
+	for _, subject := range slices.Concat(others("ENVOY_CI_EVENTS", "clickhouse-ci"), mutations("ENVOY_CI_COPIES", "dispatch-ci")) {
+		require.False(t, serverPublishes(store, subject), "the closed hub's operator in STORE publishes %s", subject)
 	}
 }
 

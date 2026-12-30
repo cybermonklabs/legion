@@ -1,0 +1,15 @@
+# nats-closed-operator-gets-no-ci-message: the closed hub's operator reads no stored message of the CI stream, so a move cannot tell whether a message waits for a consumer.
+# package: ./natsgrant/
+# must fail: TestClosedOperatorRowsStayInTheirStoreAccount
+# package: ./internal/cipher/natscallout/
+# must fail: TestClosedOperatorCopiesReaderAtItsPosition
+--- a/packages/envoy/natsgrant/held_rows.go
++++ b/packages/envoy/natsgrant/held_rows.go
+@@ -105,7 +105,6 @@
+ 	grant.Publish = union(grant.Publish, MoveReaderRows(mirrored))
+ 	for _, stream := range mirrored {
+ 		grant.Publish = union(grant.Publish, []string{
+-			jsAPI + "STREAM.MSG.GET." + stream,
+ 			jsAPI + "CONSUMER.CREATE." + stream + ".>",
+ 			jsAPI + "CONSUMER.RESET." + stream + ".*",
+ 			jsAPI + "CONSUMER.DELETE." + stream + ".*",

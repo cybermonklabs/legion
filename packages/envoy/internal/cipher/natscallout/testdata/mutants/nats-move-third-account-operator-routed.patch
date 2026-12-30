@@ -3,10 +3,10 @@
 # must fail: TestEachMovedStoreRowSitsInItsTwoAccountsOnly
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -256,6 +256,9 @@
- 			return Decision{}, false, nil
+@@ -308,6 +308,9 @@
+ 			grant, owner = natsgrant.OperatorHeldIn(store.JetStream.Streams), natsgrant.OperatorOwner(phase)
  		}
- 		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name
+ 		grant, account = withPublish(grant, moveRows(layout, store.Name)), store.Name
 +		if m := layout.Moves[0]; store.Name != m.From && store.Name != m.To {
 +			account = m.To
 +		}

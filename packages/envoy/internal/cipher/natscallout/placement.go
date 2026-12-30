@@ -46,6 +46,22 @@ var globalSourceRows = sync.OnceValues(func() ([]string, error) {
 	return natsgrant.GlobalSourceMoveRows(stores), nil
 })
 
+// mirrorReaderRows are the rows the operator's user service holds before a hold from a server with no
+// step tag, beside Operator(released): the reads of the consumers (natsgrant.MoveReaderRows) of the
+// streams that every carried step's moves carry out of the global account by a mirror, built once
+// from stepLayouts.
+var mirrorReaderRows = sync.OnceValues(func() ([]string, error) {
+	layouts, err := stepLayouts()
+	if err != nil {
+		return nil, err
+	}
+	var streams []string
+	for _, step := range carriedSteps {
+		streams = append(streams, layouts[step].MirroredStreams(natslayout.SourceGlobal)...)
+	}
+	return natsgrant.MoveReaderRows(streams), nil
+})
+
 // moveRows are the rows the operator user of account holds for the moves of layout's step beside
 // the held rows of the streams its account holds: the destination rows
 // (natsgrant.MoveDestinationRows) of each store a move brings into account. A move's source rows are
@@ -55,6 +71,20 @@ func moveRows(layout natslayout.Layout, account string) []string {
 	for _, m := range layout.Moves {
 		if m.To == account {
 			rows = append(rows, natsgrant.MoveDestinationRows(m.Store)...)
+		}
+	}
+	return rows
+}
+
+// comparedRows are the rows by which the operator user of account reads, on a closed hub, each store that
+// a move of layout's step brings into account, to compare the copy with the store that it left: the
+// snapshot and its acknowledgements (natsgrant.MoveSourceRows). The server sends a snapshot to the
+// address that the request names, and the user subscribes under its own prefix alone.
+func comparedRows(layout natslayout.Layout, account string) []string {
+	var rows []string
+	for _, m := range layout.Moves {
+		if m.To == account {
+			rows = append(rows, natsgrant.MoveSourceRows(m.Store)...)
 		}
 	}
 	return rows

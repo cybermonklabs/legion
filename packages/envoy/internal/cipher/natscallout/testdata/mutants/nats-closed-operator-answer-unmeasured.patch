@@ -1,0 +1,14 @@
+# nats-closed-operator-answer-unmeasured: the start measures the sign-in answers of a store account's operator user without those of a closed hub, so a list of projects that only these make too long passes.
+# package: ./internal/cipher/natscallout/
+# must fail: TestLoginSizeOfEachAnswerIsWhatTheServiceSends
+--- a/packages/envoy/internal/cipher/natscallout/size.go
++++ b/packages/envoy/internal/cipher/natscallout/size.go
+@@ -197,7 +197,7 @@
+ 					return operatorDecision(entry, user, layout, false, phase)
+ 				}})
+ 			}
+-			if natslayout.IsOperatorUser(user) {
++			if natslayout.IsOperatorUser(user) && user == "" {
+ 				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind), user: user, closed: true}, service, func(layout natslayout.Layout) (Decision, bool, error) {
+ 					return operatorDecision(entry, user, layout, true, natsgrant.OperatorPhaseHeld)
+ 				}})

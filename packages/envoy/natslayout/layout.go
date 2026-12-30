@@ -181,8 +181,22 @@ func (a Account) clone() Account {
 	return c
 }
 
-// Move is a store a step moves From one account To another.
-type Move struct{ Store, From, To string }
+// MoveMethod is how a move carries a store to its new account. The zero value names none, and a
+// declaration whose move has it is refused.
+type MoveMethod string
+
+// The ways a store moves: as a backup that is restored, or as a mirror's copy, which carries no
+// consumer, so the operator makes each of the stream's consumers again at its position.
+const (
+	MoveByBackupRestore MoveMethod = "backup-restore"
+	MoveByMirror        MoveMethod = "mirror"
+)
+
+// Move is a store a step moves From one account To another, by Method.
+type Move struct {
+	Store, From, To string
+	Method          MoveMethod
+}
 
 // DisjointPair is two service imports of Account whose subject patterns overlap, which pass only as
 // this listed pair: the server writes on First only subjects of the form FirstForm and on Second
@@ -285,6 +299,18 @@ func (l Layout) GlobalSourceStores() []string {
 		}
 	}
 	return stores
+}
+
+// MirroredStreams are the streams that the layout's moves out of or into account carry by a mirror, in
+// the moves' order.
+func (l Layout) MirroredStreams(account string) []string {
+	var streams []string
+	for _, m := range l.Moves {
+		if m.Method == MoveByMirror && (m.From == account || m.To == account) {
+			streams = append(streams, m.Store)
+		}
+	}
+	return streams
 }
 
 // AccountWord is the word that names account in its operator user and its reply prefixes:

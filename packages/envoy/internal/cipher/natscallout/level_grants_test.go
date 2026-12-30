@@ -21,8 +21,9 @@ import (
 // TestLoginLevelRecordIssued holds each grant that the service signs to the newest level's record: a
 // grant that is not exempt from a deny publishes on no subject of it, and one that is exempt does not take
 // it. The held operator's deletes of the retention durables are left out: the record exempts more of them
-// than the grant keeps. A builder that the service signs
-// no grant of is named here, so a new one joins the grants or this list.
+// than the grant keeps. So are the deletes of a closed hub's operator in an account other than the
+// stream's own, since the record names one builder for the operator of every account. A builder that the
+// service signs no grant of is named here, so a new one joins the grants or this list.
 func TestLoginLevelRecordIssued(t *testing.T) {
 	t.Parallel()
 	inventory := natsgrant.LevelExample()
@@ -52,17 +53,18 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	}
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
-	operator := func(builder, user string, layout natslayout.Layout) {
-		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, natsgrant.OperatorPhaseHeld)
+	operator := func(builder, user string, layout natslayout.Layout, closed bool) {
+		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, closed, natsgrant.OperatorPhaseHeld)
 		require.NoError(t, err)
 		require.True(t, admitted, "%s at %q", user, layout.Step)
 		grants = append(grants, grant{builder, issued(inventory, decision)})
 	}
-	operator("HoldCensus", natscred.HoldCensusUser, natslayout.Layout{})
+	operator("HoldCensus", natscred.HoldCensusUser, natslayout.Layout{}, false)
 	stores := 0
 	for _, layout := range layouts {
 		for _, account := range layout.StoreAccounts() {
-			operator("OperatorHeldIn", natslayout.OperatorUser(account.Name), layout)
+			operator("OperatorHeldIn", natslayout.OperatorUser(account.Name), layout, false)
+			operator("OperatorClosedIn", natslayout.OperatorUser(account.Name), layout, true)
 			stores++
 		}
 	}
@@ -121,8 +123,12 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	for _, deny := range records[len(records)-1].Denies {
 		for index, grant := range grants {
 			if slices.Contains(deny.Exempt, grant.builder) {
+				deletes := strings.HasPrefix(deny.Subject, "$JS.API.CONSUMER.DELETE.")
 				heldOperator := slices.Contains([]string{"Operator(held)", "OperatorHeldIn"}, grant.builder)
-				if heldOperator && strings.HasPrefix(deny.Subject, "$JS.API.CONSUMER.DELETE.") && strings.Contains(deny.Subject, ".keep-to-max-age-g") {
+				if deletes && heldOperator && strings.Contains(deny.Subject, ".keep-to-max-age-g") {
+					continue
+				}
+				if deletes && grant.builder == "OperatorClosedIn" && !slices.Contains(grant.Publish, "$JS.API.CONSUMER.DELETE."+strings.Split(deny.Subject, ".")[4]+".*") {
 					continue
 				}
 				require.False(t, denied[index][deny.Subject], "%s takes the deny of %s, which the level exempts it from: that adds a level", grant.builder, deny.Subject)

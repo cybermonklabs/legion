@@ -1,0 +1,16 @@
+# nats-closed-hub-admits-a-session: a closed hub decides a session and ClickHouse's reader as a hub in use does.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAClosedHubDecidesForTheOperatorAlone/released
+# must fail: TestClosedHubAdmitsOnlyItsVerifiedOperator
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -366,9 +366,6 @@
+ 		return Decision{}, refused
+ 	}
+ 	kind, closed := credentialKind(req), natslayout.ClosedFromTags(req.ServerTags)
+-	if closed && kind != credentialService {
+-		return Decision{}, refuse(labelHubClosed, hubClosedReason)
+-	}
+ 	switch kind {
+ 	case credentialSession:
+ 		return decideSession(ctx, deps, req, layout)
