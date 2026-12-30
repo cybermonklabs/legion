@@ -65,7 +65,7 @@ func (w *World) Engine() *roleservice.Engine { return w.EngineOn(w.Stores()) }
 
 // EngineOn is an engine on these stores with the clock of this world.
 func (w *World) EngineOn(stores roleservice.Stores) *roleservice.Engine {
-	return roleservice.New(stores, roleservice.Options{Now: w.Now, Logger: slog.New(slog.DiscardHandler), Metrics: metrics.New()})
+	return roleservice.New(stores, roleservice.Options{Now: w.Now, Logger: slog.New(slog.DiscardHandler), Signals: roleservice.NewSignals(metrics.New())})
 }
 
 func (w *World) Stores() roleservice.Stores {

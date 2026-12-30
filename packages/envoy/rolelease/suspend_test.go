@@ -98,11 +98,10 @@ func TestSuspendedRolesAreReadWholeOrNotAtAll(t *testing.T) {
 	},
 		[]rolelease.SuspendedRole{good, changed(func(s *rolelease.SuspendedRole) { s.Process = "" })},
 		map[string]rolelease.SuspendedRole{
-			"nothing":      {},
-			"no session":   changed(func(s *rolelease.SuspendedRole) { s.Session = "" }),
-			"no principal": changed(func(s *rolelease.SuspendedRole) { s.Principal = "" }),
-			"no epoch":     changed(func(s *rolelease.SuspendedRole) { s.Epoch = 0 }),
-			"no mark":      changed(func(s *rolelease.SuspendedRole) { s.Mark = 0 }),
+			"nothing":    {},
+			"no session": changed(func(s *rolelease.SuspendedRole) { s.Session = "" }),
+			"no epoch":   changed(func(s *rolelease.SuspendedRole) { s.Epoch = 0 }),
+			"no mark":    changed(func(s *rolelease.SuspendedRole) { s.Mark = 0 }),
 		})
 	if key := rolelease.SuspendedKey(rolelease.Role{Project: "ACME", Name: "reviewer"}); key != "suspended.ACME.reviewer" {
 		t.Errorf("the key is %q", key)

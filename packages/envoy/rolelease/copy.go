@@ -121,7 +121,7 @@ type copyWire struct {
 	Projects      []string   `json:"projects"`
 	Placed        bool       `json:"placed"`
 	Kind          CallerKind `json:"sender_kind"`
-	Principal     string     `json:"sender_principal"`
+	Principal     *string    `json:"sender_principal"`
 	Session       *string    `json:"sender_session"`
 	NoticeTo      *string    `json:"notice_to"`
 	NoticeID      string     `json:"notice_id"`
@@ -141,14 +141,14 @@ func checkSubject(subject string) error {
 
 func (c CopyRecord) check() error {
 	if c.NoticeTo == "" && !c.From.nobody() {
-		return fmt.Errorf("%w: %s %q", ErrNoReader, c.From.Kind, c.From.Principal)
+		return fmt.Errorf("%w: it is a %s", ErrNoReader, c.From.Kind)
 	}
 	switch c.From.Kind {
 	case CallerSession, CallerDispatch, CallerDaemon, CallerOperator:
 	default:
 		return fmt.Errorf("%q is no kind of sender", c.From.Kind)
 	}
-	if c.From.Principal == "" {
+	if c.From.Principal == "" && c.From.Kind != CallerSession {
 		return errors.New("the sender has no principal")
 	}
 	if _, err := native.ParsePublicationDigest(c.Digest); err != nil {
@@ -169,7 +169,7 @@ func (c CopyRecord) check() error {
 func EncodeCopy(c CopyRecord) ([]byte, error) {
 	return encodeRecord("the record of a copy", c.check(), copyWire{
 		V: recordVersion, Origin: c.Origin, Digest: c.Digest, Projects: c.Projects, Placed: c.Placed,
-		Kind: c.From.Kind, Principal: c.From.Principal, Session: orNull(c.From.Session),
+		Kind: c.From.Kind, Principal: orNull(c.From.Principal), Session: orNull(c.From.Session),
 		NoticeTo: orNull(c.NoticeTo), NoticeID: c.NoticeID, NoticeEventID: c.NoticeEventID,
 	})
 }
@@ -179,7 +179,7 @@ func DecodeCopy(raw []byte) (CopyRecord, error) {
 	return decodeRecord("the record of a copy", raw, func(wire copyWire) CopyRecord {
 		return CopyRecord{
 			Origin: wire.Origin, Digest: wire.Digest, Projects: wire.Projects, Placed: wire.Placed,
-			From:     Sender{Kind: wire.Kind, Principal: wire.Principal, Session: orZero(wire.Session)},
+			From:     Sender{Kind: wire.Kind, Principal: orZero(wire.Principal), Session: orZero(wire.Session)},
 			NoticeTo: orZero(wire.NoticeTo), NoticeID: wire.NoticeID, NoticeEventID: wire.NoticeEventID,
 		}
 	}, EncodeCopy)

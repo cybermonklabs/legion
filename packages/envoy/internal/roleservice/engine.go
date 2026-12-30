@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/mailbox"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -22,25 +21,28 @@ var errContended = errors.New("another write of the lease came first each time")
 
 // Options are what an engine has beside its stores.
 type Options struct {
-	Now     func() time.Time
-	Logger  *slog.Logger
-	Metrics *metrics.Registry
+	Now    func() time.Time
+	Logger *slog.Logger
+	// Signals are made once in a process, since a registry would write a second set beside the first.
+	Signals *Signals
 }
 
 // Engine answers calls from the stores of one connection. Any number of engines can work on the same
 // stores at one time.
 type Engine struct {
-	stores Stores
-	now    func() time.Time
-	logger *slog.Logger
-	groups *groups
-	mail   *mailbox.Box
+	stores  Stores
+	now     func() time.Time
+	logger  *slog.Logger
+	signals *Signals
+	groups  *groups
+	mail    *mailbox.Box
+	pass    passMemory
 }
 
 // New is an engine on these stores.
 func New(stores Stores, options Options) *Engine {
 	return &Engine{
-		stores: stores, now: options.Now, logger: options.Logger,
+		stores: stores, now: options.Now, logger: options.Logger, signals: options.Signals,
 		groups: newGroups(stores.Groups, options.Now),
 		mail:   newMail(stores, options),
 	}
