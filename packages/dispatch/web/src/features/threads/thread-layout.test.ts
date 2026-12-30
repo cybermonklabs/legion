@@ -140,3 +140,22 @@ test("a steady fold belongs to its thread: another thread opens with its own new
   steady.rerender({ replies: [...WITH_A_NEW_REPLY, { id: "reply-8" }], threadId: "thread-2" });
   expect(ids(steady.result.current.shown)).toEqual(["reply-6", "reply-7", "reply-8"]);
 });
+
+test("a steady fold opens down to replies that turn out to be unread, and stays there once they are read", () => {
+  const unreadFrom = (unread: ReadonlySet<string>) => ({
+    collapse: true,
+    order: "oldest" as const,
+    replies: REPLIES,
+    unread,
+  });
+  const steady = renderHook(
+    ({ unread }: { unread: ReadonlySet<string> }) =>
+      useSteadyThreadLayout(true, "thread-1", unreadFrom(unread)),
+    { initialProps: { unread: new Set<string>() } }
+  );
+  expect(ids(steady.result.current.shown)).toEqual(["reply-5", "reply-6"]);
+  steady.rerender({ unread: new Set(["reply-3", "reply-4", "reply-5", "reply-6"]) });
+  expect(ids(steady.result.current.shown)).toEqual(["reply-3", "reply-4", "reply-5", "reply-6"]);
+  steady.rerender({ unread: new Set() });
+  expect(ids(steady.result.current.shown)).toEqual(["reply-3", "reply-4", "reply-5", "reply-6"]);
+});

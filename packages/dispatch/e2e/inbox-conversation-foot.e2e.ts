@@ -15,7 +15,13 @@ import {
   withOpenedAsk,
 } from "./api";
 import { displayChoice, openDisplayMenu, shutDisplayMenu } from "./filters";
-import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
+import {
+  dragDividerTo,
+  expectUnreadFromTheFirst,
+  inboxPane,
+  readingView,
+  selectRow,
+} from "./inbox-pane";
 import { seedApprovalWithMarks } from "./inbox-pane-scroll";
 import {
   agentRowId,
@@ -1377,6 +1383,43 @@ for (const kind of ["question", "thread"] as const) {
   });
 }
 
+for (const kind of ["approval", "decision", "question"] as const) {
+  // SLOW(>=2s): one open ask seeded with the reader's reply and five tall answers after it, then read to its end.
+  test(`at 1440 px an open ${kind}'s conversation opens at the first answer to the reader's own reply, marks each unread one until the newest has been in view for a second, and sends no read mark`, async ({
+    page,
+  }) => {
+    const seeded = await seedKind(kind, 0);
+    const say = (body: string, author: typeof agent | typeof reader) =>
+      createComment("FOOT-1", { ask_id: seeded.row, body }, author);
+    await say("Which window does the ledger use?", reader);
+    for (let place = 1; place <= 5; place++) {
+      await say(`${replyText(place)}\n\n${WORDS}\n\n${WORDS}`, agent);
+    }
+    const sent: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET" && /\/me\/(threads|marks)\b/.test(request.url())) {
+        sent.push(`${request.method()} ${new URL(request.url()).pathname}`);
+      }
+    });
+
+    const card = await openItem(page, WINDOWS[0] as Config, seeded);
+    await openTheConversation(card);
+    await expectUnreadFromTheFirst(foot(card), 5, "Reply 1");
+
+    const replies = foot(card).locator("[data-foot-replies]");
+    await replies.hover();
+    await page.mouse.wheel(0, 5_000);
+    await expect(
+      replies.locator("[data-reply-unread]"),
+      "the replies are read once the newest has been in view"
+    ).toHaveCount(0);
+    await line(card).click();
+    await expect(conversation(card)).toHaveAttribute("data-foot-conversation", "line");
+    await expect(line(card).locator("[data-foot-line-unread-mark]")).toHaveCount(0);
+    expect(sent, "the open ask's thread is marked read by nobody").toEqual([]);
+  });
+}
+
 const ARRIVES = "The mirror hands a refused lease back after 60 seconds, and the ledger logs it.";
 
 // SLOW(>=2s): one long approval seeded and read in its middle, then a reply posted to it.
@@ -1392,6 +1435,10 @@ test("S4 at 1440 px: a reply that arrives while the approval is open changes its
   );
   await line(card).click();
   await expect(foot(card).getByText(AGENT_ANSWERS), "the read reply").toBeVisible();
+  await expect(
+    foot(card).locator("[data-reply-unread]"),
+    "the reply is read once it has been in view for a second"
+  ).toHaveCount(0);
   await line(card).click();
   await expect(conversation(card)).toHaveAttribute("data-foot-conversation", "line");
   const mark = line(card).locator("[data-foot-line-unread-mark]");

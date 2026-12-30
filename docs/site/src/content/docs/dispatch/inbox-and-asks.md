@@ -75,7 +75,9 @@ replies above it, and press it again, or press `Escape` in them, to fold them. T
 opens by itself when the item and the box leave at least 35% of the column free. After you open or
 fold one, it stays as you left it until you reload the page or send a reply: then it opens at your
 reply. Otherwise it opens at the first reply you have not read, or at the newest reply when you
-have read them all. A folded conversation is not marked read.
+have read them all. A folded conversation is not marked read. In an ask that is still open, the
+unread replies are the ones that came after your own last reply, and a reload makes them unread
+again until you reply.
 
 The first line of the card's head stays at the top of the column. Its **Previous item** and **Next
 item** buttons step through the list, and **Hide the list** gives the item the list's width until

@@ -353,6 +353,33 @@ test("the open conversation starts at the first unread reply", () => {
   }
 });
 
+for (const [who, scrolls] of [
+  ["goes to the first of them while the reader has not moved", false],
+  ["stays where the reader scrolled", true],
+] as const) {
+  test(`when the replies turn out to be unread after it opened, the conversation ${who}`, () => {
+    const restore = layReplies();
+    const queries = client();
+    const pane = (unread: readonly number[]) => (
+      <Pane queries={queries}>{drawnReplies([1, 2, 3, 4, 5, 6], unread)}</Pane>
+    );
+    const view = render(pane([]));
+    try {
+      const area = repliesArea(view);
+      if (scrolls) {
+        fireEvent.wheel(area);
+        area.scrollTop = 40;
+        fireEvent.scroll(area);
+      }
+      view.rerender(pane([3, 4, 5, 6]));
+      expect(area.scrollTop).toBe(scrolls ? 40 : 2 * REPLY_HEIGHT);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
+
 for (const [who, author, at, moves] of [
   ["another person's reply leaves a reader who scrolled up in place", NEWEST.author, 100, false],
   ["another person's reply comes into view for a reader at the end", NEWEST.author, 362, true],

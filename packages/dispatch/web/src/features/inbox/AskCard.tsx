@@ -32,6 +32,7 @@ import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-re
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+import { useUnreadReplies } from "../threads/useUnreadReplies";
 import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
@@ -78,6 +79,7 @@ export interface AskCardProps {
   onChangeEnd?: () => void;
   markRead?: boolean;
   unread?: ReadonlySet<string>;
+  showUnread?: boolean;
   currentReplyId?: string;
   threadOn?: OpenAskOwner | null;
   children?: ReactNode;
@@ -109,6 +111,7 @@ export const AskCard = memo(function AskCard({
   onChangeEnd,
   markRead = false,
   unread,
+  showUnread = false,
   currentReplyId,
   threadOn,
   children,
@@ -169,8 +172,13 @@ export const AskCard = memo(function AskCard({
     threadId: displayedAsk.id,
     writes: threadQuery.data?.replies ?? undefined,
   });
-  const markNewest = threadRead.ref;
-  const unreadReplies = unread ?? threadRead.unread;
+  const readHere = useUnreadReplies({
+    enabled: showUnread && displayedAsk.state === "open",
+    replies: threadQuery.data?.replies ?? undefined,
+    threadId: displayedAsk.id,
+  });
+  const { ref: markNewest, unread: unreadHere } = showUnread ? readHere : threadRead;
+  const unreadReplies = unread ?? unreadHere;
   const [threadOrder] = useThreadOrder();
   const answerFirst = composerFirst(threadOrder);
   const referencedByNode =

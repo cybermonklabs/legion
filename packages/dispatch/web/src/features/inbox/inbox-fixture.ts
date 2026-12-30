@@ -40,6 +40,11 @@ export function installInboxApiMocks(): InboxApiMocks {
       edges: [],
       node: graphNode({ id: "", kind: "ask" }),
     });
+    answerRequests(
+      http.get("/api/v2/me/marks/thread/:id", ({ params }) =>
+        Response.json({ id: params.id, kind: "thread" })
+      )
+    );
   });
   afterEach(() => {
     mocks.whoAmI.mockRestore();

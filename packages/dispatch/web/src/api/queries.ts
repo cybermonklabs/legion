@@ -395,6 +395,12 @@ export const myRepliesOwnerQuery = (
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
 
+export const threadMarkQuery = (threadId: string) =>
+  queryOptions({
+    queryKey: [...myRepliesKey, "mark", threadId],
+    queryFn: () => api.getThreadMark(threadId),
+  });
+
 export const agentMessagesQuery = (sessionId: string) =>
   queryOptions({
     queryKey: ["agents", sessionId, "messages"],

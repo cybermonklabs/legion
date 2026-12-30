@@ -67,7 +67,7 @@ export function useSteadyThreadLayout<Reply extends { readonly id: string }>(
   const keepFrom = steady && kept?.threadId === threadId ? kept.from : undefined;
   const layout = threadLayout({ ...options, keepFrom });
   const from = options.replies[layout.folded.length]?.id;
-  if (steady && from !== undefined && kept?.threadId !== threadId) setKept({ from, threadId });
+  if (steady && from !== undefined && from !== keepFrom) setKept({ from, threadId });
   return layout;
 }
 

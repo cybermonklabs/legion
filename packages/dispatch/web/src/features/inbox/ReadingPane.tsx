@@ -155,6 +155,7 @@ function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
+      showUnread
       variant="full"
     />
   );
@@ -641,6 +642,7 @@ function ApprovalBody({
         initialThread={{ ask, ...ask.thread }}
         key={ask.id}
         onAnswered={onAnswered}
+        showUnread
         variant="full"
       />
     </PaneFrame>
@@ -681,6 +683,7 @@ function DecisionBody({
             initialThread={{ ask, ...ask.thread }}
             key={ask.id}
             onAnswered={onAnswered}
+            showUnread
             variant="full"
           />
         );

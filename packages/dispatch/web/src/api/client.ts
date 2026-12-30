@@ -2371,6 +2371,10 @@ export class DispatchApiClient {
     return this.send(issueStateRequest(key, input), bounds);
   }
 
+  getThreadMark(id: string) {
+    return this.read("/api/v2/me/marks/{kind}/{id}", { id, kind: "thread" });
+  }
+
   getMyAgentState() {
     return this.read("/api/v1/me/agents/state", {});
   }
