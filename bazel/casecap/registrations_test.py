@@ -229,6 +229,27 @@ class ActionBudgetTest(TestCase):
         replacement = [row(5000, name=title) for title in ("kept", "first", "second")]
         self.assertEqual(compare_target(receipt(before), receipt(replacement), 5000, literal_sites=({}, {})), [])
 
+    def test_changed_inputs_leave_unresolved_budgets_across_distinct_titles(self):
+        for limits in ((20000,), (5000, 20000), (20000, 20000), (3000, 5000)):
+            with self.subTest(limits=limits):
+                record = receipt([row(limit, name=title, line=line)
+                                  for title, line, limit in zip(("A", "B"), (2, 3), limits)])
+                self.assertEqual(compare_target(record, record, 5000), [])
+                findings = compare_target(record, record, 5000, literal_sites=({}, {}))
+                self.assertEqual(len(findings), 1, findings)
+                self.assertTrue(findings[0].startswith(f"UNKNOWN: {TARGET}:"), findings)
+                self.assertIn(ENTRY, findings[0])
+
+        at_default = receipt([row(5000, name="A"), row(5000, name="B", line=31)])
+        self.assertEqual(compare_target(at_default, at_default, 5000, literal_sites=({}, {})), [])
+
+        other = "pkg/other.test.ts"
+        separate_entries = captured(
+            [row(3000, name="A"), dict(row(5000, name="B"), entry=other, site=[other, 30, 1])],
+            (ENTRY, other),
+        )
+        self.assertEqual(compare_target(separate_entries, separate_entries, 5000, literal_sites=({}, {})), [])
+
     def test_sorted_multiplicities_bound_each_budget(self):
         cases = (
             ("dominated", [20000, 12000], [12000, 19000], []),

@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from bazel_patterns import RuleGraph
 from casecap.bun_action_timeouts import (
-    action_defaults, check, command_timeout, fixture_hook_grants, graph_commands, parse_sources,
+    OwnershipSources, action_defaults, check, command_timeout, fixture_hook_grants, graph_commands, parse_sources,
     runtime_findings, syntax_inputs,
 )
 from casecap.capture_bun_registrations_test import write_build_events
@@ -37,13 +37,138 @@ def phase_fixture_graph(target, entry, args):
 
 
 class BunActionTimeoutTest(TestCase):
-    def parse(self, sources):
-        compiler = (
+    def compiler(self):
+        return (
             Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
             if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
             else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
         )
-        return parse_sources(sources, compiler)
+
+    def parse(self, sources):
+        return parse_sources(sources, self.compiler())
+
+    def test_literal_body_edit_keeps_its_site_across_other_input_changes(self):
+        target, entry = "//pkg:test", "pkg/phase.test.ts"
+        args = ["./phase.test.ts"]
+        graph = phase_fixture_graph(target, entry, args)
+        graph.dependencies[target].append("//pkg:unrelated.txt")
+        before = 'import { test } from "bun:test";\ntest("kept", () => {}, 20000);\n'
+        after = before.replace("() => {}", '() => { console.log("cleanup"); }')
+        launches = {target: (("pkg", args), ())}
+
+        def receipt(limit):
+            return {target: {
+                "format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
+                "entries": [entry], "scopes": [], "defaults": [{"entry": entry, "worker": False, "setters": []}],
+                "rows": [{"entry": entry, "site": [entry, 2, 1], "kind": "row", "name": "kept",
+                          "suite": [], "occurrence": 1, "caller": None, "preload": False,
+                          "default": 5000, "operand": limit, "timeout": limit}],
+            }}
+
+        prior, head = receipt(20000), receipt(20000)
+        inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: before}, {entry: after},
+                                                      positions=source_positions(prior, head))
+        findings = list(runtime_findings((prior, head), (before_ids, launches), (after_ids, launches),
+                                         self.parse(inputs), graphs=(graph, graph),
+                                         changed_paths={"pkg/unrelated.txt"}))
+        self.assertEqual(findings, [])
+
+    def test_same_title_literal_sites_with_unequal_budgets_keep_what_each_callback_runs(self):
+        target, entry = "//pkg:test", "pkg/phase.test.ts"
+        args = ["./phase.test.ts"]
+        launches = {target: (("pkg", args), ())}
+
+        def compare(before, after, titles, limits, support=({}, {})):
+            lines = [number for number, text in enumerate(before.splitlines(), 1) if text.startswith("test(")]
+            seen, rows = {}, []
+            for line, title, limit in zip(lines, titles, limits, strict=True):
+                seen[title] = seen.get(title, 0) + 1
+                rows.append({"entry": entry, "site": [entry, line, 1], "kind": "row", "name": title, "suite": [],
+                             "occurrence": seen[title], "caller": None, "preload": False,
+                             "default": 5000, "operand": limit, "timeout": limit})
+            record = {target: {"format": 2, "target": target, "bun": "1.4.4", "directory": "pkg",
+                               "arguments": args, "entries": [entry], "scopes": [],
+                               "defaults": [{"entry": entry, "worker": False, "setters": []}], "rows": rows}}
+            graph = phase_fixture_graph(target, entry, args)
+            graph.dependencies[target].extend(f"//pkg:{Path(path).name}" for path in support[0])
+            contents = tuple({entry: text, **files} for text, files in zip((before, after), support, strict=True))
+            sources = tuple(OwnershipSources(set(files), files, lambda paths, files=files: {
+                path: files[path] for path in paths if path in files}, self.compiler()) for files in contents)
+            changed = {path for path in support[0].keys() | support[1].keys()
+                       if support[0].get(path) != support[1].get(path)}
+            inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: before}, {entry: after},
+                                                          positions=source_positions(record, record))
+            return list(runtime_findings((record, record), (before_ids, launches), (after_ids, launches),
+                                         self.parse(inputs), graphs=(graph, graph), changed_paths=changed,
+                                         ownership_sources=sources))
+
+        imports = 'import { test } from "bun:test";\n'
+
+        def cases(first, second, titles=("same", "same"), limits=(5000, 20000)):
+            return (imports + f'test("{titles[0]}", () => {{ {first} }}, {limits[0]});\n'
+                    f'test("{titles[1]}", () => {{ {second} }}, {limits[1]});\n')
+
+        slow, fast = 'void "slow";', 'void "fast";'
+        helpers = (imports + 'test("same", () => first(), 5000);\ntest("same", () => second(), 20000);\n'
+                   'function first() { void "slow"; }\nfunction second() { void "fast"; }\n')
+        configured = (imports + 'import { configure, work } from "./work";\nconfigure("slow first");\n'
+                      'test("same", () => work(1), 5000);\ntest("same", () => work(2), 20000);\n')
+        work = {"pkg/work.ts": 'export function configure(mode: string) { void mode; }\n'
+                               'export function work(step: number) { void step; }\n'}
+        edited = {"pkg/work.ts": work["pkg/work.ts"].replace("void step;", "void step; void step;")}
+        captured = (imports + 'const label = "slow";\n'
+                    'test("same", () => { void label; }, 5000);\ntest("same", () => { void "fast"; }, 20000);\n')
+        unknown = f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'same' in {entry}"
+        for shape, before, after, support in (
+            ("swap", cases(slow, fast), cases(fast, slow), ({}, {})),
+            ("move plus one character", cases(slow, fast), cases(fast, 'void "slow!";'), ({}, {})),
+            ("local helper bodies swap", helpers,
+             helpers.replace('first() { void "slow"; }', 'first() { void "fast"; }')
+             .replace('second() { void "fast"; }', 'second() { void "slow"; }'), ({}, {})),
+            ("entry reconfigures an import", configured, configured.replace("slow first", "fast first"),
+             (work, work)),
+            ("imported body changes", configured, configured, (work, edited)),
+            ("captured data binding", captured, captured.replace('"slow"', '"slower"'), ({}, {})),
+        ):
+            with self.subTest(shape=shape):
+                findings = compare(before, after, ("same", "same"), (5000, 20000), support)
+                self.assertEqual(len(findings), 1, findings)
+                self.assertIn(unknown, findings[0])
+                self.assertIn("Give the cases distinct titles.", findings[0])
+
+        for shape, before, after, titles, limits in (
+            ("equal budgets", cases(slow, fast, limits=(20000, 20000)),
+             cases(slow, 'void "fast!";', limits=(20000, 20000)), ("same", "same"), (20000, 20000)),
+            ("distinct titles", cases(slow, fast, ("A", "B")), cases(fast, slow, ("A", "B")), ("A", "B"),
+             (5000, 20000)),
+            ("other entry text", cases(slow, fast), cases(slow, fast) + "// unrelated note\n", ("same", "same"),
+             (5000, 20000)),
+        ):
+            with self.subTest(shape=shape):
+                self.assertEqual(compare(before, after, titles, limits), [])
+
+    def test_static_ownership_inputs_follow_reexports_and_literal_reads(self):
+        entry = "pkg/entry.test.ts"
+        files = {
+            entry: 'import { rows } from "./relay";\nconsole.log(rows);\n',
+            "pkg/relay.ts": 'export { rows } from "./data";\n',
+            "pkg/data.ts": 'export const rows = await Bun.file("./rows.json").json();\n',
+            "pkg/rows.json": "[]",
+            "pkg/unrelated.ts": "export const unrelated = true;\n",
+        }
+
+        def inputs(contents):
+            return OwnershipSources(set(contents), {}, lambda paths: {p: contents[p] for p in paths},
+                                    self.compiler())
+
+        self.assertEqual(inputs(files).closure({entry}, set(files), "pkg"),
+                         {entry, "pkg/relay.ts", "pkg/data.ts", "pkg/rows.json"})
+        self.assertIsNone(inputs(files).closure({entry}, set(files) - {entry}, "pkg"))
+        self.assertIsNone(inputs(files).closure({entry}, set(files) - {"pkg/rows.json"}, "pkg"))
+        for expression in ('Bun.file(path).json()', 'import("./data")', 'require(path)'):
+            with self.subTest(expression=expression):
+                opaque = files | {"pkg/data.ts": f"export const rows = {expression};\n"}
+                self.assertIsNone(inputs(opaque).closure({entry}, set(opaque), "pkg"))
 
     def test_timeout_option_cannot_be_consumed_as_an_env_file_operand(self):
         before = ["--env-file", "fixture.env", "./fixed.test.ts", "--preload=./clock.ts"]
@@ -239,7 +364,12 @@ class BunActionTimeoutTest(TestCase):
                         os.environ.pop("LEGION_BUN_RECEIPT_PACKAGES", None)
                         check(graph, base, graph, problems)
                     self.assertIn("compared 1 base and 1 head receipts", output.getvalue(), problems)
-                    self.assertEqual(problems, expected)
+                    if expected:
+                        self.assertEqual(len(problems), 2, problems)
+                        self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun callbacks in {path}", problems[0])
+                        self.assertEqual(problems[1:], expected)
+                    else:
+                        self.assertEqual(problems, [])
 
             explicit = (2, "existing replay", 5000, 5000)
             Path(path).write_text(original.replace("() => {});", "() => {}, 5000);"))
@@ -309,9 +439,16 @@ class BunActionTimeoutTest(TestCase):
         timeline(before, before_ids)
         timeline(head, after_ids)
         launch = {target: (("pkg", arguments), [preload])}
-        self.assertEqual(list(runtime_findings(
+        findings = list(runtime_findings(
             ({target: before}, {target: head}),
             (before_ids, launch), (after_ids, launch), scanned,
+        ))
+        self.assertEqual(len(findings), 2, findings)
+        for finding, entry in zip(findings, entries, strict=True):
+            self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun callbacks in {entry}", finding)
+        self.assertEqual(list(runtime_findings(
+            ({target: head}, {target: head}),
+            (after_ids, launch), (after_ids, launch), scanned,
         )), [])
 
         for location in (None, [preload, 6, 1]):
@@ -447,7 +584,7 @@ class BunActionTimeoutTest(TestCase):
         self.assertEqual(len(findings), 1, findings)
         self.assertTrue(findings[0].startswith(f"UNKNOWN: head {target}:"))
 
-    def test_resolved_launch_and_equal_budgets_allow_an_argument_edit(self):
+    def test_resolved_launch_does_not_prove_an_elevated_callbacks_ownership(self):
         target, entry = "//pkg:test", "pkg/phase.test.ts"
         old_args = ["-t", "kept", "./phase.test.ts"]
         new_args = ["-t", "^kept$", "./phase.test.ts"]
@@ -480,9 +617,10 @@ class BunActionTimeoutTest(TestCase):
         inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: before}, {entry: after},
                                                       positions=source_positions(base, head))
         scanned = self.parse(inputs)
-        findings = runtime_findings((base, head), (before_ids, old_launch), (after_ids, new_launch),
-                                    scanned, graphs=(old_graph, new_graph))
-        self.assertEqual(list(findings), [])
+        findings = list(runtime_findings((base, head), (before_ids, old_launch), (after_ids, new_launch),
+                                         scanned, graphs=(old_graph, new_graph)))
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun callbacks in {entry}", findings[0])
 
     def test_duplicate_case_addresses_only_survive_unchanged_source(self):
         target, entry = "//pkg:test", "pkg/phase.test.ts"
@@ -521,10 +659,12 @@ class BunActionTimeoutTest(TestCase):
                 if after == source:
                     self.assertEqual(findings, [])
                 else:
-                    self.assertEqual(len(findings), 2, findings)
-                    self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'duplicate'",
-                                  findings[0])
-                    self.assertEqual(findings[1], refusal)
+                    # The literal sites keep their identities across the operand rename, so the
+                    # independent case's rise is a definite refusal at its own site.
+                    self.assertEqual(findings, [
+                        f"{entry}:5:1: {target}: Bun case 'independent' timeout rose from 5000 ms to 18000 ms",
+                        refusal,
+                    ])
 
     def test_changed_duplicate_registrations_with_held_budgets(self):
         target, entry = "//pkg:test", "pkg/phase.test.ts"
@@ -922,14 +1062,14 @@ class BunActionTimeoutTest(TestCase):
                 old = receipt(3, 1, [row(2, "retained", 5000, operand), row(4, other, 30000, occurrence=occurrence)])
                 current = receipt(2, 0, [row(3, "retained", 30000, operand), row(4, other, 30000, occurrence=occurrence)])
                 findings = compare(imports + first + setter + last, imports + setter + first + last, old, current)
-                if operand is None:
-                    self.assertEqual(len(findings), occurrence, findings)
-                    if occurrence == 2:
-                        self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'retained'",
-                                      findings[0])
-                    self.assertIn("Bun case budget 2 is 30000 ms", findings[-1])
+                self.assertEqual(len(findings), 2 if operand is None else 1, findings)
+                if occurrence == 2:
+                    self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'retained'",
+                                  findings[0])
                 else:
-                    self.assertEqual(findings, [])
+                    self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun callbacks in {entry}", findings[0])
+                if operand is None:
+                    self.assertIn("Bun case budget 2 is 30000 ms", findings[-1])
 
         early = declaration("retained", None, "early")
         late = declaration("retained", None, "late")
@@ -987,10 +1127,12 @@ class BunActionTimeoutTest(TestCase):
                 findings = list(runtime_findings(({target: prior}, {target: head}),
                                                  (before_ids, launches), (after_ids, launches), parsed))
                 if count == 2:
-                    self.assertEqual(findings, [
-                        f"{target}: Bun case budget 2 is 20000 ms, above the base allowance of "
+                    self.assertEqual(len(findings), 2, findings)
+                    self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun callbacks in {entry}", findings[0])
+                    self.assertEqual(
+                        findings[1], f"{target}: Bun case budget 2 is 20000 ms, above the base allowance of "
                         "5000 ms (3 head and 1 base above 5000 ms)",
-                    ])
+                    )
                 else:
                     self.assertEqual(len(findings), 1, findings)
                     self.assertIn("missing or repeated committed row registrations", findings[0])
@@ -1033,7 +1175,8 @@ class BunActionTimeoutTest(TestCase):
                     self.assertEqual(len(findings), 1, findings)
                     self.assertTrue(findings[0].startswith(f"UNKNOWN: head {target}:"), findings)
                 else:
-                    self.assertEqual(findings, [])
+                    self.assertEqual(len(findings), 1, findings)
+                    self.assertIn(f"UNKNOWN: {target}: indistinguishable Bun callbacks in {entry}", findings[0])
 
     def compare_runtime_hooks(self, path, base, head, before_hooks, after_hooks):
         target = "//pkg:test"

@@ -284,17 +284,144 @@ def action_input_delta(target, graphs, changed_paths):
 
 
 def literal_registration_sites(ids, scanned):
+    """Return the proved literal sites and their imported forwarding calls.
+
+    The fifth member of each site is the callback's body token. It is not part of the site's
+    identity. It names what the callback can run: its text with the fixed local functions it
+    reaches and the modules it imports, or the whole entry when a name it reads is not fixed.
+    """
     sites = {}
+    dispatches = {}
     for path, source in ids.items():
+        context = scanned[source].get("literalContext")
         for call in scanned[source]["calls"]:
-            if call.get("literalCallback") is None:
+            if call.get("literalCallback") is None or call.get("dispatch", False):
                 continue
             _, *titles, _ = call["id"]
-            name, callback, lexical_path = call["literalCallback"]
+            name, _, lexical_path = call["literalCallback"]
             scopes = tuple((path, *scope) for scope in call["phaseRegistration"]["scopes"])
             site = path, call["line"], call["column"]
-            sites[site] = call["kind"], tuple(titles), name, scopes, callback, tuple(lexical_path)
-    return sites
+            body = call.get("bodyInputs")
+            token = (("body", body["text"], tuple(body["modules"])) if body is not None
+                     else ("entry", context) if context is not None else ("unknown", object()))
+            sites[site] = call["kind"], tuple(titles), name, scopes, token, tuple(lexical_path)
+            if call.get("importedDispatch"):
+                dispatches[site] = call["importedDispatch"]
+    return sites, dispatches
+
+
+_MODULE_EXTENSIONS = (".tsx", ".jsx", ".ts", ".mjs", ".js", ".cjs", ".json", ".mts", ".cts")
+
+
+class OwnershipSources:
+    """Cache the static input facts for the committed files a comparison reaches."""
+
+    def __init__(self, tracked, files, load, compiler):
+        self.tracked = tracked
+        self.exports = workspace_exports(files)
+        self.load = load
+        self.compiler = compiler
+        self.cache = {}
+
+    def facts(self, paths):
+        missing = paths - self.cache.keys()
+        if missing:
+            files = self.load(missing)
+            batch = {path: [path, text] for path, text in files.items()}
+            self.cache.update(dict.fromkeys(missing))
+            if batch:
+                output = subprocess.check_output(
+                    ["node", str(CHECKER / "bun-action-timeout-ast.cjs"), str(self.compiler), "--ownership-inputs"],
+                    input=json.dumps(batch), text=True,
+                )
+                self.cache.update(json.loads(output))
+        return {path: self.cache[path] for path in paths}
+
+    def module_paths(self, importer, specifier, declared):
+        if specifier.startswith("."):
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(importer), specifier))
+        elif specifier in self.exports:
+            path = self.exports[specifier]
+        else:
+            return set() if specifier.startswith(("bun:", "node:")) else None
+        candidates = {path}
+        stem, extension = posixpath.splitext(path)
+        if extension in (".js", ".jsx", ".mjs", ".cjs"):
+            candidates.update(stem + suffix for suffix in (".ts", ".tsx", ".mts", ".cts"))
+        if not extension:
+            candidates.update(path + suffix for suffix in _MODULE_EXTENSIONS)
+            candidates.update(posixpath.join(path, "index" + suffix) for suffix in _MODULE_EXTENSIONS)
+        return (candidates & declared) or None
+
+    def proves_calls(self, importer, calls, declared, seen=frozenset()):
+        """A local import keeps its callback only if the reached export has a fixed body."""
+        for specifier, name in calls:
+            paths = self.module_paths(importer, specifier, declared)
+            if paths == set() and specifier.startswith(("bun:", "node:")):
+                continue
+            if paths is None or not paths <= self.tracked:
+                return False
+            for path, facts in self.facts(paths).items():
+                key = path, name
+                called = facts.get("functions", {}).get(name) if facts else None
+                if called is None or key in seen or not self.proves_calls(path, called, declared, seen | {key}):
+                    return False
+        return True
+
+    def closure(self, roots, declared, directory):
+        pending = set(roots)
+        if not pending <= declared:
+            return None
+        seen, inputs = set(), set()
+        while pending:
+            if not pending <= self.tracked:
+                return None
+            seen.update(pending)
+            inputs.update(pending)
+            facts = self.facts({path for path in pending if SOURCE.search(path)})
+            pending = set()
+            for path, summary in facts.items():
+                if summary is None or summary["open"]:
+                    return None
+                for specifier in summary["modules"]:
+                    resolved = self.module_paths(path, specifier, declared)
+                    if resolved is None:
+                        return None
+                    pending.update(resolved - seen)
+                for literal in summary["reads"]:
+                    if literal.startswith("/") or ":" in literal:
+                        return None
+                    read = posixpath.normpath(posixpath.join(directory, literal))
+                    if read not in declared or read not in self.tracked:
+                        return None
+                    inputs.add(read)
+        return inputs
+
+
+def ownership_impact(launches, declared, sources, changed_inputs, launch_changed):
+    """Bind unresolved rows to changed paths in their recorded registration inputs."""
+    if launch_changed:
+        changed_inputs = changed_inputs | {""}
+    cache = {}
+
+    def affected(row, side):
+        if not changed_inputs or sources is None or launch_changed:
+            return changed_inputs
+        command, preloads = launches[side]
+        related = {row["entry"], *preloads}
+        for site in (row, *row["suite"]):
+            if site["site"] is not None:
+                related.add(site["site"][0])
+            if site["caller"] is not None:
+                related.add(site["caller"][0])
+        key = side, frozenset(related)
+        if key not in cache:
+            evidence = sources[side]
+            inputs = evidence.closure(related, declared[side], command[0])
+            cache[key] = changed_inputs if inputs is None else changed_inputs & inputs
+        return cache[key]
+
+    return affected
 
 
 def worker_count(words):
@@ -506,7 +633,7 @@ def action_defaults(receipt, command, preloads, ids, scanned, *, graph=None):
 
 
 def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs=(None, None), caps=(None, None),
-                     changed_paths=()):
+                     changed_paths=(), ownership_sources=None):
     base_graph, head_graph = graphs
     before_ids, old_launches = before_sources
     after_ids, new_launches = after_sources
@@ -515,9 +642,6 @@ def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs
     global_changes = (bool(changed_paths & (GLOBAL_LAUNCH_INPUTS | {".bun-version", "bun.lock", "package.json"}))
                       or any(path.endswith(".bzl") for path in changed_paths))
     literal_sites = tuple(literal_registration_sites(ids, scanned) for ids in (before_ids, after_ids))
-    stable_entries = {path for path in before_ids.keys() & after_ids.keys()
-                      if (context := scanned[before_ids[path]]["literalContext"]) is not None
-                      and context == scanned[after_ids[path]]["literalContext"]}
     base, head = receipts
     hook_grants = fixture_hook_grants(after_ids, scanned)
     prior_hook_grants = fixture_hook_grants(
@@ -547,16 +671,31 @@ def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs
                 changed_inputs.update(sources & changed_paths)
                 launch_changed = global_changes or old_launch != new_launches[target] or graph_changed
                 proof = None
-                if launch_changed:
-                    proof = {}, {}
-                elif changed_inputs:
-                    allowed = stable_entries & changed_inputs if len(changed_inputs) == 1 else set()
-                    proof = tuple({site: identity for site, identity in sites.items() if site[0] in allowed}
-                                  for sites in literal_sites)
+                affected = None
+                if launch_changed or changed_inputs:
+                    declared = tuple(action_sources(graph, target) if graph is not None else set()
+                                     for graph in graphs)
+                    proof = []
+                    for (sites, dispatches), positions, graph, paths, evidence in zip(
+                            literal_sites, selected_paths, graphs, declared,
+                            ownership_sources or (None, None), strict=True):
+                        proved = {}
+                        for path, points in positions.items():
+                            if graph is not None and path not in paths:
+                                continue
+                            for point in points:
+                                site = path, *point
+                                calls = dispatches.get(site)
+                                if site in sites and (not calls or evidence is not None
+                                                      and evidence.proves_calls(path, calls, paths)):
+                                    proved[site] = sites[site]
+                        proof.append(proved)
+                    affected = ownership_impact((old_launch, new_launches[target]), declared,
+                                                ownership_sources, changed_inputs, launch_changed)
                 yield from compare_target(prior, receipt, threshold, hook_grants=hook_grants,
                                           case_caps=head_caps, prior_hook_grants=prior_hook_grants,
                                           prior_case_caps=prior_caps, unchanged_sources=unchanged_sources,
-                                          literal_sites=proof)
+                                          literal_sites=proof, affected=affected)
         except ValueError as error:
             yield str(error) if str(error).startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {error}"
 
@@ -647,14 +786,19 @@ def check(graph, base, previous_graph, problems):
         for revision, paths, files in zip(revisions, tracked, (old, head), strict=True):
             files.update(git_files(revision, sources & paths, problems))
         inputs, before_ids, after_ids = syntax_inputs(tracked[0], old, head, positions=positions)
-        scanned = parse_sources(inputs, timeout_compiler()) if inputs else {}
+        compiler = timeout_compiler() if inputs else None
+        scanned = parse_sources(inputs, compiler) if inputs else {}
+        ownership_sources = tuple(OwnershipSources(paths, files, lambda wanted, ref=revision: git_files(ref, wanted),
+                                                   compiler)
+                                  for revision, paths, files in zip(revisions, tracked, (old, head), strict=True))
         caps = (read_caps(old.get(str(EXCEPTIONS), ""), before_commands.keys() | unresolved_base),
                 read_caps(head.get(str(EXCEPTIONS), ""), after_commands.keys() | unresolved_head))
         changed_paths = set(map(os.fsdecode, subprocess.check_output(
             ["git", "diff", "--name-only", "--no-renames", "-z", *revisions, "--"],
         ).rstrip(b"\0").split(b"\0"))) - {""}
         problems.extend(runtime_findings(receipts, (before_ids, launches[0]), (after_ids, launches[1]),
-                                         scanned, graphs=graphs, caps=caps, changed_paths=changed_paths))
+                                         scanned, graphs=graphs, caps=caps, changed_paths=changed_paths,
+                                         ownership_sources=ownership_sources))
         if packages is not None:
             print(f"Bun registrations: runtime capture scoped to {len(packages)} touched packages")
         print(f"Bun registrations: compared {len(receipts[0])} base and {len(receipts[1])} head receipts")

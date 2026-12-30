@@ -546,6 +546,8 @@ def registration_groups(rows):
 
 
 def literal_candidates(rows, sites):
+    if not sites:
+        return {}
     candidates = defaultdict(list)
     counts = Counter(source_site(row) for row in rows)
     for index, row in enumerate(rows):
@@ -553,13 +555,13 @@ def literal_candidates(rows, sites):
         if (site not in sites or counts[site] != 1 or site[0] != row["entry"]
                 or row["preload"] or row["caller"] is not None):
             continue
-        kind, titles, name, scopes, callback, lexical_path = sites[site]
+        kind, titles, name, scopes, _, lexical_path = sites[site]
         if ((kind, name) != row_name(row)
                 or tuple(scope["title"] for scope in row["suite"]) != titles
                 or tuple(source_site(scope) for scope in row["suite"]) != scopes
                 or any(scope["caller"] is not None for scope in row["suite"])):
             continue
-        candidates[site[0], lexical_path, callback].append(index)
+        candidates[site[0], lexical_path].append(index)
     return {identity: indices[0] for identity, indices in candidates.items() if len(indices) == 1}
 
 
@@ -574,11 +576,27 @@ def registration_allowance(row, group, target, threshold, case_caps, hook_grants
     return cap if eligible == 1 else threshold
 
 
-def ownership_findings(target, old_rows, head_rows, threshold, literal_sites, case_caps, hook_grants):
-    """Check repeated titles before their registrations are reduced to invocation counts."""
+def ownership_findings(target, old_rows, head_rows, threshold, literal_sites, case_caps, hook_grants, affected):
+    """Check callback ownership before registrations are reduced to invocation counts."""
     prior_groups, current_groups = registration_groups(old_rows), registration_groups(head_rows)
+    reported_entries = set()
+    unresolved_budgets = defaultdict(set)
+    def inputs(row, side):
+        return affected(row, side) if affected is not None else {""}
+
+    def body(sites, row):
+        return sites[source_site(row)][4]
+
+    def body_inputs_changed(sites, row, side):
+        # A changed entry matters when the callback names an import, which the entry's other
+        # statements can reconfigure. Its own text and fixed local functions are in its body token.
+        token = body(sites, row)
+        names_import = token[0] != "body" or bool(token[2])
+        return any(path != row["entry"] or names_import for path in inputs(row, side))
+
     removed = [key for key in sorted(prior_groups.keys() - current_groups.keys())
-               if len(prior_groups[key]) > 1 and any(ceiling(row) > threshold for row in prior_groups[key])]
+               if len(prior_groups[key]) > 1
+               and any(ceiling(row) > threshold and inputs(row, 0) for row in prior_groups[key])]
     if removed:
         def elevated(rows):
             return Counter(limit for row in rows if (limit := ceiling(row)) > threshold)
@@ -587,19 +605,18 @@ def ownership_findings(target, old_rows, head_rows, threshold, literal_sites, ca
                         if budget_excess(elevated(prior_groups.get(key, ())), elevated(rows), threshold)}
         for entry, kind, titles, name in removed:
             if kind in raised_kinds:
+                reported_entries.add(entry)
                 display = " > ".join((*titles, name))
                 yield (f"UNKNOWN: {target}: cannot match the above-default Bun timeouts from removed repeated "
                        f"registrations for {display!r} in {entry} to higher deadlines under other titles.")
     for (entry, kind, titles, name), current in sorted(current_groups.items()):
         prior = prior_groups.get((entry, kind, titles, name), ())
-        if max(len(prior), len(current)) < 2:
-            continue
-        limits = {ceiling(row) for row in (*prior, *current)}
-        if len(limits) == 1 and max(limits) <= threshold:
-            continue
+        old_sites, new_sites = literal_sites
         old, new = (literal_candidates(rows, sites)
                     for rows, sites in zip((prior, current), literal_sites, strict=True))
         matched = old.keys() & new.keys()
+        old_matched = {old[identity] for identity in matched}
+        new_matched = {new[identity] for identity in matched}
         display = " > ".join((*titles, name))
         label = "hook" if kind == "hook" else "case"
         for identity in sorted(matched):
@@ -610,20 +627,54 @@ def ownership_findings(target, old_rows, head_rows, threshold, literal_sites, ca
                 path, line, column = source_site(after)
                 yield (f"{path}:{line}:{column}: {target}: Bun {label} {display!r} timeout rose "
                        f"from {display_timeout(allowed)} to {display_timeout(ceiling(after))}")
-        old_matched, new_matched = {old[identity] for identity in matched}, {new[identity] for identity in matched}
-        remaining = [ceiling(row) for index, row in enumerate(current) if index not in new_matched]
+        # Literal sites that share a title and carry unequal budgets keep them only while every
+        # callback runs what it ran before. A body edit or move among them could move work between
+        # the budgets without changing any site.
+        literal_rows = [(old_sites, prior[index], 0) for index in old.values()]
+        literal_rows += [(new_sites, current[index], 1) for index in new.values()]
+        body_unknown = (max(len(old), len(new)) > 1
+                        and len({ceiling(row) for _, row, _ in literal_rows}) > 1
+                        and (any(body(old_sites, prior[old[identity]]) != body(new_sites, current[new[identity]])
+                                 for identity in matched)
+                             or any(body_inputs_changed(sites, row, side) for sites, row, side in literal_rows)))
+        if body_unknown:
+            reported_entries.add(entry)
+            yield (f"UNKNOWN: {target}: indistinguishable Bun {label} registrations for {display!r} in {entry} "
+                   "share a title and unequal timeouts, and what a callback runs changed. "
+                   "Give the cases distinct titles.")
+        remaining = defaultdict(set)
+        for index, row in enumerate(current):
+            if index not in new_matched:
+                for path in inputs(row, 1):
+                    remaining[path].add(ceiling(row))
+                    unresolved_budgets[entry, path].add(ceiling(row))
         if not remaining:
             continue
-        remaining.extend(ceiling(row) for index, row in enumerate(prior) if index not in old_matched)
-        if len(set(remaining)) > 1 or max(remaining) > threshold:
+        if max(len(prior), len(current)) < 2:
+            continue
+        for index, row in enumerate(prior):
+            if index not in old_matched:
+                for path in inputs(row, 0):
+                    if path in remaining:
+                        remaining[path].add(ceiling(row))
+        if not body_unknown and any(len(budgets) > 1 or max(budgets) > threshold for budgets in remaining.values()):
+            reported_entries.add(entry)
             yield (f"UNKNOWN: {target}: indistinguishable Bun {label} registrations for {display!r} in {entry} "
                    "have unequal or above-default timeouts and their inputs changed. "
-                   "Give repeated registrations distinct titles or literal callbacks.")
+                   "Use direct literal callbacks whose inputs can be verified.")
+
+    for entry, path in sorted(unresolved_budgets):
+        budgets = unresolved_budgets[entry, path]
+        if entry not in reported_entries and (len(budgets) > 1 or max(budgets) > threshold):
+            reported_entries.add(entry)
+            yield (f"UNKNOWN: {target}: indistinguishable Bun callbacks in {entry} have unequal or "
+                   "above-default timeouts and their inputs changed. Use direct literal callbacks whose "
+                   "inputs can be verified.")
 
 
 def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None,
                    prior_hook_grants=None, prior_case_caps=None, unchanged_sources=(),
-                   literal_sites=None):
+                   literal_sites=None, affected=None):
     """Compare registration ownership when inputs changed and count the invocation budgets."""
     target = head.get("target") if isinstance(head, dict) else None
     if (not isinstance(target, str) or not valid_receipt(head, target)
@@ -644,7 +695,7 @@ def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None,
     case_caps, prior_case_caps = case_caps or {}, prior_case_caps or {}
     if literal_sites is not None:
         problems.extend(ownership_findings(target, old_rows, head["rows"], threshold, literal_sites, case_caps,
-                                           hook_grants))
+                                           hook_grants, affected))
     case_keys = case_caps.keys() | prior_case_caps.keys()
     current, head_candidates = action_budgets(head["rows"], threshold, target, case_keys, case_caps, hook_grants,
                                                unchanged_sources)

@@ -8,7 +8,7 @@ const hooks = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
 const roots = new Set([...hooks, "test", "it", "describe", "setDefaultTimeout", "jest"]);
 const retry = new Set(["retry", "repeat", "repeats"]);
 
-function scan(file, text, positions = []) {
+function syntax(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const program = ts.createProgram(
     [file],
@@ -26,7 +26,381 @@ function scan(file, text, positions = []) {
       getNewLine: () => "\n",
     }
   );
-  const types = program.getTypeChecker();
+  return { source, types: program.getTypeChecker() };
+}
+
+function inlineFunction(node) {
+  return node && (ts.isArrowFunction(node) || ts.isFunctionExpression(node));
+}
+
+function literalString(node) {
+  return node && ts.isStringLiteralLike(node) ? node.text : null;
+}
+
+function memberName(node) {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isElementAccessExpression(node)) return literalString(ts.skipOuterExpressions(node.argumentExpression));
+  return null;
+}
+
+function outerUse(node) {
+  while (node.parent?.expression === node && ts.skipOuterExpressions(node.parent) !== node.parent)
+    node = node.parent;
+  return node;
+}
+
+function callUsing(node) {
+  const use = outerUse(node);
+  return use.parent && ts.isCallExpression(use.parent) && use.parent.expression === use ? use.parent : null;
+}
+
+function valueImport(node, symbol) {
+  if (!ts.isIdentifier(node)) return null;
+  const binding = symbol(node)?.declarations?.[0];
+  if (!binding || binding.isTypeOnly) return null;
+  if (ts.isImportEqualsDeclaration(binding)) {
+    const ref = binding.moduleReference;
+    const module = ts.isExternalModuleReference(ref) ? literalString(ref.expression) : null;
+    return module === null ? null : [module, null];
+  }
+  const clause = ts.isImportClause(binding) ? binding :
+    ts.isImportSpecifier(binding) ? binding.parent.parent :
+    ts.isNamespaceImport(binding) ? binding.parent : null;
+  if (!clause || clause.isTypeOnly) return null;
+  const module = literalString(clause.parent.moduleSpecifier);
+  if (module === null) return null;
+  return [module, ts.isImportSpecifier(binding) ? (binding.propertyName ?? binding.name).text :
+    ts.isImportClause(binding) ? "default" : null];
+}
+
+function typeOnly(node) {
+  return (ts.isTypeNode(node) && (!ts.isExpressionWithTypeArguments(node) || ts.isPartOfTypeNode(node))) ||
+    ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node);
+}
+
+const consoleMethods = new Set(["log", "error", "warn", "info", "debug"]);
+const bunMethods = new Set(["file", "sleep", "sleepSync"]);
+const bunFileMethods = new Set(["arrayBuffer", "bytes", "exists", "json", "stream", "text"]);
+
+function forwardingCall(body) {
+  if (ts.isBlock(body)) {
+    const statements = body.statements.filter((statement) => !ts.isVariableStatement(statement) &&
+      !ts.isFunctionDeclaration(statement) && !ts.isEmptyStatement(statement) && !typeOnly(statement));
+    if (statements.length !== 1) return null;
+    const statement = statements[0];
+    if (!ts.isExpressionStatement(statement) && !ts.isReturnStatement(statement)) return null;
+    body = statement.expression;
+  }
+  if (!body) return null;
+  let expr = ts.skipOuterExpressions(body);
+  if (ts.isAwaitExpression(expr)) expr = ts.skipOuterExpressions(expr.expression);
+  return ts.isCallExpression(expr) ? expr : null;
+}
+
+function dispatchAnalysis(source, types) {
+  const symbol = (node) => types.getSymbolAtLocation(node);
+  const memo = new Map();
+  let writes;
+  let globalWrites;
+  function collectWrites(node) {
+    if (ts.isIdentifier(node) && ts.isAssignmentTarget(node)) {
+      const binding = ts.isShorthandPropertyAssignment(node.parent) ?
+        types.getShorthandAssignmentValueSymbol(node.parent) : symbol(node);
+      if (binding) writes.add(types.getExportSymbolOfSymbol(binding));
+      else globalWrites.add(node.text);
+    }
+    if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && ts.isAssignmentTarget(node)) {
+      const root = ts.skipOuterExpressions(node.expression);
+      if (ts.isIdentifier(root) && !symbol(root)) globalWrites.add(root.text);
+    }
+    ts.forEachChild(node, collectWrites);
+  }
+  function ensureWrites() {
+    if (writes) return;
+    writes = new Set();
+    globalWrites = new Set();
+    collectWrites(source);
+  }
+  function unchanged(name) {
+    if (name === undefined) return true;
+    ensureWrites();
+    const binding = symbol(name);
+    return binding !== undefined && !writes.has(types.getExportSymbolOfSymbol(binding));
+  }
+  function fixedBuiltin(node, name) {
+    if (!ts.isIdentifier(node) || node.text !== name || symbol(node)) return false;
+    ensureWrites();
+    return !globalWrites.has(name);
+  }
+  function bunExpectation(node) {
+    while (memberName(node) !== null) node = ts.skipOuterExpressions(node.expression);
+    if (!ts.isCallExpression(node)) return false;
+    const callee = ts.skipOuterExpressions(node.expression);
+    const imported = valueImport(callee, symbol);
+    if (imported?.[0] === "bun:test" && imported[1] === "expect") return true;
+    if (memberName(callee) !== "expect") return false;
+    const namespace = valueImport(ts.skipOuterExpressions(callee.expression), symbol);
+    return namespace?.[0] === "bun:test" && namespace[1] === null;
+  }
+  function fixedRuntimeCall(receiver, member) {
+    if (consoleMethods.has(member) && fixedBuiltin(receiver, "console")) return true;
+    if (bunMethods.has(member) && fixedBuiltin(receiver, "Bun")) return true;
+    if (bunExpectation(receiver)) return true;
+    if (!bunFileMethods.has(member) || !ts.isCallExpression(receiver)) return false;
+    const file = ts.skipOuterExpressions(receiver.expression);
+    return memberName(file) === "file" && fixedBuiltin(ts.skipOuterExpressions(file.expression), "Bun");
+  }
+  function target(node, seen = new Set()) {
+    node = ts.skipOuterExpressions(node);
+    if (inlineFunction(node)) return analyze(node);
+    if (ts.isIdentifier(node)) {
+      const binding = symbol(node);
+      if (!binding || seen.has(binding)) return null;
+      const imported = valueImport(node, symbol);
+      if (imported) return imported[1] === null ? null : [imported];
+      const decl = binding.valueDeclaration;
+      if (!decl || !unchanged(node)) return null;
+      if (ts.isFunctionDeclaration(decl) && decl.body) return analyze(decl);
+      if (ts.isFunctionExpression(decl)) return analyze(decl);
+      if (ts.isVariableDeclaration(decl) && decl.parent.flags & ts.NodeFlags.Const && decl.initializer) {
+        const initializer = ts.skipOuterExpressions(decl.initializer);
+        if (inlineFunction(initializer)) return analyze(initializer);
+        if (!ts.isIdentifier(initializer)) return null;
+        seen.add(binding);
+        return target(initializer, seen);
+      }
+      return null;
+    }
+    const member = memberName(node);
+    if (member === null) return null;
+    const receiver = ts.skipOuterExpressions(node.expression);
+    if (fixedRuntimeCall(receiver, member)) return [];
+    const imported = valueImport(receiver, symbol);
+    return imported?.[1] === null ? [[imported[0], member]] : null;
+  }
+  function analyze(fn) {
+    if (memo.has(fn)) return memo.get(fn);
+    memo.set(fn, null);
+    if (source.parseDiagnostics.length || !fn.body) return null;
+    const call = forwardingCall(fn.body);
+    const result = call ? target(call.expression) : [];
+    memo.set(fn, result);
+    return result;
+  }
+  // What a literal callback can run: its own text, the fixed local functions it reaches, and the
+  // modules of the imported bindings it names. Null when a name it reads is not a fixed function
+  // (a mutable or data binding), so the caller compares the whole entry instead.
+  function bodyInputs(callback) {
+    const parts = [callback.getText(source)];
+    const modules = new Set();
+    const seen = new Set();
+    let whole = source.parseDiagnostics.length > 0;
+    function free(root) {
+      function walk(node) {
+        if (whole || typeOnly(node)) return;
+        if (ts.isIdentifier(node)) {
+          if ((ts.isPropertyAccessExpression(node.parent) || ts.isQualifiedName(node.parent)) &&
+              node.parent.name === node) return;
+          if (!ts.isShorthandPropertyAssignment(node.parent) && ts.isDeclarationName(node)) return;
+          if (ts.isLabeledStatement(node.parent) || ts.isBreakOrContinueStatement(node.parent)) return;
+          const binding = ts.isShorthandPropertyAssignment(node.parent) ?
+            types.getShorthandAssignmentValueSymbol(node.parent) : symbol(node);
+          if (!binding) {
+            ensureWrites();
+            if (globalWrites.has(node.text)) whole = true;
+            else parts.push(`global:${node.text}`);
+            return;
+          }
+          const decl = binding.valueDeclaration ?? binding.declarations?.[0];
+          if (!decl) {
+            whole = true;
+            return;
+          }
+          if (decl.getSourceFile() === source && decl.pos >= root.pos && decl.end <= root.end) return;
+          if (seen.has(binding)) return;
+          seen.add(binding);
+          const imported = valueImport(node, (item) => item === node ? binding : symbol(item));
+          if (imported) {
+            modules.add(imported[0]);
+            parts.push(`import:${JSON.stringify(imported)}`);
+            return;
+          }
+          if (!unchanged(node)) {
+            whole = true;
+            return;
+          }
+          if (ts.isFunctionDeclaration(decl) && decl.body) {
+            parts.push(decl.getText(source));
+            free(decl);
+            return;
+          }
+          if (ts.isVariableDeclaration(decl) && decl.parent.flags & ts.NodeFlags.Const && decl.initializer &&
+              inlineFunction(ts.skipOuterExpressions(decl.initializer))) {
+            parts.push(decl.getText(source));
+            free(decl.initializer);
+            return;
+          }
+          whole = true;
+          return;
+        }
+        ts.forEachChild(node, walk);
+      }
+      walk(root);
+    }
+    free(callback);
+    return whole ? null : { text: JSON.stringify(parts), modules: [...modules].sort() };
+  }
+  return { analyze, unchanged, bodyInputs };
+}
+
+const fsModules = new Set(["fs", "fs/promises", "node:fs", "node:fs/promises"]);
+const fileReaders = new Set([
+  "access", "accessSync", "createReadStream", "exists", "existsSync", "lstat", "lstatSync",
+  "open", "openSync", "readFile", "readFileSync", "readlink", "readlinkSync", "realpath", "realpathSync",
+  "stat", "statSync",
+]);
+const unboundedReaders = new Set(["openAsBlob", "opendir", "opendirSync", "readdir", "readdirSync", "watch", "watchFile"]);
+const processModules = new Set(["process", "node:process"]);
+const unsafeProcessMembers = new Set(["chdir", "getBuiltinModule", "dlopen"]);
+const unsafeGlobals = new Set(["eval", "fetch", "Function", "Worker", "Deno", "globalThis", "global", "module"]);
+const bunValues = new Set(["env", "main", "revision", "version"]);
+const unsafeModules = new Set([
+  "bun", "bun:ffi", "bun:sqlite", "child_process", "module", "vm", "wasi", "worker_threads",
+  "node:child_process", "node:module", "node:sqlite", "node:vm", "node:wasi", "node:worker_threads",
+]);
+
+function ownershipInputs(file, text) {
+  const { source, types } = syntax(file, text);
+  const symbol = (node) => types.getSymbolAtLocation(node);
+  const valueSymbol = (node) => ts.isShorthandPropertyAssignment(node.parent) ?
+    types.getShorthandAssignmentValueSymbol(node.parent) : symbol(node);
+  const modules = new Set();
+  const reads = new Set();
+  const exported = new Map();
+  let open = source.parseDiagnostics.length > 0;
+  function edge(node, escapes = false) {
+    const specifier = literalString(node);
+    if (specifier === null) {
+      open = true;
+      return;
+    }
+    modules.add(specifier);
+    if (unsafeModules.has(specifier) ||
+        (escapes && (fsModules.has(specifier) || processModules.has(specifier)))) open = true;
+  }
+  function readPath(call) {
+    const arg = call?.arguments[0];
+    const path = arg ? literalString(ts.skipOuterExpressions(arg)) : null;
+    if (path === null) open = true;
+    else reads.add(path);
+  }
+  function staticMember(node) {
+    const use = outerUse(node);
+    return use.parent?.expression === use && memberName(use.parent) !== null ? use.parent : null;
+  }
+  function reference(node) {
+    if (ts.isImportDeclaration(node.parent) || ts.isImportSpecifier(node.parent) ||
+        ts.isImportClause(node.parent) || ts.isNamespaceImport(node.parent) ||
+        ts.isImportEqualsDeclaration(node.parent) ||
+        (!ts.isShorthandPropertyAssignment(node.parent) && ts.isDeclarationName(node))) return;
+    if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) return;
+    const imported = valueImport(node, valueSymbol);
+    const member = staticMember(node);
+    const name = member && memberName(member);
+    if (imported && fsModules.has(imported[0])) {
+      if (imported[1] === null || imported[1] === "default") {
+        const method = name === "promises" ? staticMember(member) : member;
+        if (method && fileReaders.has(memberName(method))) readPath(callUsing(method));
+        else open = true;
+      } else if (fileReaders.has(imported[1])) readPath(callUsing(node));
+      else open = true;
+    } else if (imported && processModules.has(imported[0])) {
+      if (unsafeProcessMembers.has(imported[1]) ||
+          ((imported[1] === "default" || imported[1] === null) && (!member || unsafeProcessMembers.has(name))))
+        open = true;
+    } else if (node.text === "require") {
+      const call = callUsing(node);
+      if (call?.arguments.length === 1 && !valueSymbol(node))
+        edge(ts.skipOuterExpressions(call.arguments[0]), true);
+      else open = true;
+    } else if (node.text === "Bun") {
+      if (!member || valueSymbol(node) || ts.isWriteAccess(member)) open = true;
+      else if (name === "file") readPath(callUsing(member));
+      else if (!bunMethods.has(name) && !bunValues.has(name)) open = true;
+    } else if (node.text === "process" && !valueSymbol(node)) {
+      if (!member || unsafeProcessMembers.has(name)) open = true;
+    } else if ((unsafeGlobals.has(node.text) || fileReaders.has(node.text) || unboundedReaders.has(node.text)) &&
+        !valueSymbol(node)) open = true;
+  }
+  function captureExport(name, binding, fn) {
+    if (name !== undefined) exported.set(name, exported.has(name) ? null : { binding, fn });
+  }
+  function visit(node) {
+    if (typeOnly(node)) return;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const clause = node.importClause ?? node.exportClause;
+      const bindings = clause?.namedBindings ?? clause;
+      if (node.isTypeOnly || clause?.isTypeOnly || (!clause?.name && bindings?.elements?.length &&
+          bindings.elements.every((item) => item.isTypeOnly))) return;
+      if (node.moduleSpecifier) edge(node.moduleSpecifier, ts.isExportDeclaration(node));
+      else if (ts.isImportDeclaration(node)) open = true;
+      else if (bindings && ts.isNamedExports(bindings)) {
+        for (const specifier of bindings.elements) {
+          if (specifier.isTypeOnly) continue;
+          const local = types.getExportSpecifierLocalTargetSymbol(specifier);
+          const imported = valueImport(specifier.propertyName ?? specifier.name, () => local);
+          if (imported && (fsModules.has(imported[0]) || processModules.has(imported[0]))) open = true;
+        }
+      }
+      return;
+    }
+    if (ts.isImportEqualsDeclaration(node)) {
+      if (node.isTypeOnly) return;
+      if (ts.isExternalModuleReference(node.moduleReference)) edge(node.moduleReference.expression);
+      else open = true;
+      return;
+    }
+    if (node.kind === ts.SyntaxKind.ImportKeyword || ts.isWithStatement(node) ||
+        (ts.isMetaProperty(node) && memberName(node.parent) !== "url")) open = true;
+    const member = memberName(node);
+    if (fileReaders.has(member) || unboundedReaders.has(member)) {
+      const receiver = ts.skipOuterExpressions(node.expression);
+      const base = memberName(receiver) === "promises" ? ts.skipOuterExpressions(receiver.expression) : receiver;
+      if (!fsModules.has(valueImport(base, symbol)?.[0])) open = true;
+    }
+    if (ts.isIdentifier(node)) reference(node);
+    if (node.parent === source && node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) {
+      if (ts.isFunctionDeclaration(node) && node.body) {
+        const name = node.modifiers.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword) ?
+          "default" : node.name?.text;
+        captureExport(name, node.name, node);
+      } else if (ts.isVariableStatement(node) && (node.declarationList.flags & ts.NodeFlags.Const)) {
+        for (const decl of node.declarationList.declarations) {
+          if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+          const fn = ts.skipOuterExpressions(decl.initializer);
+          if (inlineFunction(fn)) captureExport(decl.name.text, decl.name, fn);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  const functions = Object.create(null);
+  if (!open && exported.size) {
+    const dispatch = dispatchAnalysis(source, types);
+    for (const name of [...exported.keys()].sort()) {
+      const entry = exported.get(name);
+      if (!entry || !dispatch.unchanged(entry.binding)) continue;
+      const imports = dispatch.analyze(entry.fn);
+      if (imports !== null) functions[name] = imports;
+    }
+  }
+  return { modules: [...modules].sort(), reads: [...reads].sort(), open, functions };
+}
+
+function scan(file, text, positions = []) {
+  const { source, types } = syntax(file, text);
+  const dispatch = dispatchAnalysis(source, types);
   const symbol = (node) => types.getSymbolAtLocation(node);
   const valueSymbol = (node) => ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
     ? types.getShorthandAssignmentValueSymbol(node.parent) : symbol(node);
@@ -317,10 +691,6 @@ function scan(file, text, positions = []) {
     return !node.questionDotToken && imported?.[0] === "bun:test" && imported[1] === api;
   }
 
-  function inlineFunction(node) {
-    return node && (ts.isArrowFunction(node) || ts.isFunctionExpression(node));
-  }
-
   function lexicalPath(node) {
     const path = [];
     while (node !== source) {
@@ -502,6 +872,7 @@ function scan(file, text, positions = []) {
       !computedName && !spread && directBunCall(node, api) && inlineFunction(callback);
     const path = directLiteral ? lexicalPath(node) : null;
     const literalCallback = path === null ? null : [kind === "hook" ? root : label, callback.getText(source), path];
+    const importedDispatch = literalCallback === null ? null : dispatch.analyze(callback);
     if (path !== null) {
       hasLiteralCallbacks = true;
       if (operand && node.arguments.at(-1) === operand && ts.isNumericLiteral(ts.skipOuterExpressions(operand)))
@@ -525,6 +896,11 @@ function scan(file, text, positions = []) {
       scopeSite: scopePosition ? [scopePosition.line + 1, scopePosition.character + 1] : null,
       directStatement: ts.isExpressionStatement(node.parent) && node.parent.parent === directScope,
       literalCallback,
+      ...(literalCallback === null ? {} : {
+        dispatch: importedDispatch === null,
+        ...(importedDispatch?.length ? { importedDispatch } : {}),
+        bodyInputs: dispatch.bodyInputs(callback),
+      }),
       raw,
       literal,
       resolved,
@@ -552,9 +928,10 @@ function scan(file, text, positions = []) {
   };
 }
 
+const ownership = process.argv[3] === "--ownership-inputs";
 process.stdout.write(
   JSON.stringify(
     Object.fromEntries(Object.entries(input).map(([key, [file, text, positions]]) =>
-      [key, scan(file, text, positions)]))
+      [key, ownership ? ownershipInputs(file, text) : scan(file, text, positions)]))
   )
 );
