@@ -120,7 +120,7 @@ type namesTable struct {
 }
 
 func (t namesTable) keyed() bool {
-	return t.home != "" || slices.Contains(t.keys, "target_project_keys")
+	return t.home != "" || slices.Contains(t.keys, "target_project_keys") || slices.Contains(t.keys, "target_project_key")
 }
 
 func (t namesTable) has(column string) bool { return slices.Contains(t.columns, column) }
@@ -153,7 +153,7 @@ func readKeyNamesCatalog(ctx context.Context, q Queryer) (map[string]namesTable,
 	_, err = pgx.ForEachRow(rows, []any{&table.name, &table.columns, &table.types, &table.primary}, func() error {
 		held := namesTable{name: table.name, columns: slices.Clone(table.columns), types: slices.Clone(table.types), primary: slices.Clone(table.primary)}
 		if class, listed := RowSecurityClasses[held.name]; listed && (class.installed() || class.TargetOnly) {
-			for _, column := range RowSecurityColumns(RowSecurityClasses, held.name) {
+			for _, column := range rowSecurityStoredColumns(RowSecurityClasses, held.name) {
 				if held.has(column.Name) {
 					held.keys = append(held.keys, column.Name)
 				}
@@ -339,16 +339,19 @@ func (t namesTable) judged() string {
 	if slices.Contains(t.keys, "target_project_keys") {
 		targets = "coalesce(t.target_project_keys, '{}')"
 	}
+	if slices.Contains(t.keys, "target_project_key") {
+		targets += " || array_remove(array[t.target_project_key], null)"
+	}
 	if slices.Contains(t.keys, "source_rule_required") {
 		closed = append(closed, "t.source_rule_required")
 	}
-	left := []string{"'copied_project_keys'"}
+	var left []string
 	for _, column := range t.columns {
 		if kind := t.typeOf(column); slices.Contains(t.keys, column) || kind == "bytea" || kind == "tsvector" || strings.HasPrefix(kind, "vector") || strings.HasPrefix(kind, "halfvec") {
 			left = append(left, "'"+strings.ReplaceAll(column, "'", "''")+"'")
 		}
 	}
-	return home + ", " + targets + ", coalesce(" + strings.Join(closed, " or ") + ", false), (to_jsonb(t) - array[" + strings.Join(left, ", ") + "])::text"
+	return home + ", " + targets + ", coalesce(" + strings.Join(closed, " or ") + ", false), (to_jsonb(t) - array[" + strings.Join(left, ", ") + "]::text[])::text"
 }
 
 // searchTableByNames reads a whole table. It answers what the exceptions allow, and the keys of the rows that seem wrong.
@@ -498,6 +501,12 @@ var (
 // kindColumns are the columns whose value says what another column of the row holds.
 var kindColumns = []string{"type", "kind", "from_kind", "to_kind"}
 
+func isActor(value map[string]any) bool {
+	kind, _ := value["kind"].(string)
+	_, named := value["id"].(string)
+	return named && (kind == "user" || kind == "session" || kind == "system")
+}
+
 // namesIn finds each name of an item in a row's JSON: an id, an issue's key, a session, a project's key that stands alone,
 // and a pull request by its address or by a repository beside a number.
 func namesIn(row []byte, names *itemNames) ([]foundName, error) {
@@ -519,7 +528,11 @@ func namesIn(row []byte, names *itemNames) ([]foundName, error) {
 	}
 	var found []foundName
 	seen := map[nameAt]bool{}
+	inActor := false
 	add := func(place, kind string, projects projectSet, others ...projectSet) {
+		if inActor {
+			kind = "actor"
+		}
 		if at := (nameAt{prefix + place, kind, projects}); len(others) != 0 || !seen[at] {
 			seen[at] = true
 			found = append(found, foundName{at, others})
@@ -560,6 +573,10 @@ func namesIn(row []byte, names *itemNames) ([]foundName, error) {
 				walk(place+"[]", one)
 			}
 		case map[string]any:
+			if isActor(value) && !inActor {
+				inActor = true
+				defer func() { inActor = false }()
+			}
 			var repositories, numbers []string
 			for _, name := range slices.Sorted(maps.Keys(value)) {
 				at := name

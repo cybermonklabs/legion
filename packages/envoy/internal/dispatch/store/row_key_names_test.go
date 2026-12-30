@@ -7,6 +7,9 @@ import (
 	"testing"
 )
 
+// movedAlone are the cases whose Move drops the constraints and moves one row away from the rows that belong to it.
+var movedAlone = []string{"task-issue-rows", "inserted-task-issue-rows"}
+
 func TestARowHoldsTheProjectOfEachItemThatItNames(t *testing.T) {
 	proven := map[string]bool{}
 	forEachRowSecurityKeyCase(t, func(t *testing.T, database *Store, fixture rowSecurityKeyCase) {
@@ -27,7 +30,7 @@ func TestARowHoldsTheProjectOfEachItemThatItNames(t *testing.T) {
 			}
 		}
 		search("seeded")
-		if fixture.Move != nil {
+		if fixture.Move != nil && !slices.Contains(movedAlone, fixture.Name) {
 			fixture.Move(t, database)
 			search("moved")
 		}
