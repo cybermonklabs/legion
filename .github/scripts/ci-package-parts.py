@@ -47,7 +47,11 @@ def plan(packages):
             return ['tools', 'programs', 'other']
         if {'', 'scripts', API} <= packages:
             return ['tools', 'other']
-        if PROGRAMS + '/cipherd' in packages and touches('packages/daemon'):
+        cipher_daemon = PROGRAMS + '/cipherd' in packages and touches('packages/daemon')
+        if (dispatch and not cipher_daemon and PROGRAMS + '/listener' not in packages and
+                {ENVOY, ENVOY + '/internal/dispatch/delivery'} <= packages):
+            return ['programs', 'vets', 'other']
+        if cipher_daemon:
             return ['tools', 'other']
         if {PROGRAMS + '/listener', CLIENT, BUS} <= packages:
             return ['tools', 'other']
