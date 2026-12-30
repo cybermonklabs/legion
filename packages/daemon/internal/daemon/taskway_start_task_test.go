@@ -126,11 +126,9 @@ func newStartTaskRigWith(t *testing.T, claimOf supervise.Claim, found bool, laun
 	}
 	registry := taskway.NewRegistry()
 	registry.Ordered(token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
-	recorder := &endRecorder{runs: map[claim.Token]store.TaskwayRun{
-		token: {Claim: token, Generation: startTaskGeneration}}}
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true },
-		recorder, time.Now, quietLogger())
+		&endRecorder{}, time.Now, quietLogger())
 	runs.decide(launches, func(claim.Token) (supervise.Claim, bool) { return claimOf, found }, hold, authority)
 	return &startTaskRig{runs: runs, token: token, authority: authority}
 }
@@ -290,10 +288,8 @@ func TestThePauseIsLookedAtAgainAfterDispatchAnswers(t *testing.T) {
 	}
 	registry := taskway.NewRegistry()
 	registry.Ordered(token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
-	recorder := &endRecorder{runs: map[claim.Token]store.TaskwayRun{
-		token: {Claim: token, Generation: startTaskGeneration}}}
 	runs := newTaskwayRuns()
-	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, recorder, time.Now, quietLogger())
+	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
 	runs.decide(startTaskLaunches{rows: []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}},
 		claimOf, givesWork, &startTaskAuthority{eligible: true})
 	answer := runs.StartTask(context.Background(), token, "pod-8", shimwire.LauncherStartTask{ID: "ask-2", Generation: startTaskGeneration, Session: startTaskSession})

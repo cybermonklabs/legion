@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -43,7 +42,7 @@ func TestABootedCommandClaimDropsAnOldRelaunchWithoutALivingProcess(t *testing.T
 	}
 	defer release()
 	registry := taskway.NewRegistry()
-	if err := restoreAgentRuns(ctx, st, []supervise.Claim{m.Claim()}, config.Config{ACPRoles: []claim.Role{claim.RoleImplementer}}, registry); err != nil {
+	if err := restoreAgentRuns(ctx, st, []supervise.Claim{m.Claim()}, registry); err != nil {
 		t.Fatal(err)
 	}
 	if _, held := registry.AgentRun(worker); held {

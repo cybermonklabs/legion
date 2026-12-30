@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -62,10 +61,6 @@ func wantMachineState(t *testing.T, sup *supervisor, m *supervise.Machine, want 
 
 type recordsRuns struct{ err error }
 
-func (r recordsRuns) TaskwayRun(context.Context, claim.Token) (store.TaskwayRun, bool, error) {
-	return store.TaskwayRun{}, false, nil
-}
-
 func (r recordsRuns) RecordTaskwayRun(context.Context, store.TaskwayRun, time.Time) error {
 	return r.err
 }
@@ -88,9 +83,8 @@ func TestARunIsNotOrderedWhenItsRecordIsNotWritten(t *testing.T) {
 
 type readTaskwayRuns map[claim.Token]store.TaskwayRun
 
-func (r readTaskwayRuns) TaskwayRun(_ context.Context, token claim.Token) (store.TaskwayRun, bool, error) {
-	run, ok := r[token]
-	return run, ok, nil
+func (r readTaskwayRuns) TaskwayRuns(context.Context, []claim.Token) (map[claim.Token]store.TaskwayRun, error) {
+	return r, nil
 }
 
 func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
@@ -110,9 +104,8 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 		{Token: unrecorded, Role: claim.RoleImplementer, Generation: 3, Locator: agentPodLocator(unrecorded, 3)},
 		{Token: podless, Role: claim.RoleImplementer, Generation: 2},
 	}
-	cfg := config.Config{ACPRoles: []claim.Role{claim.RoleImplementer}}
 	registry := taskway.NewRegistry()
-	if err := restoreAgentRuns(t.Context(), recorded, claims, cfg, registry); err != nil {
+	if err := restoreAgentRuns(t.Context(), recorded, claims, registry); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -139,8 +132,8 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 
 type unreadableTaskwayRuns struct{ err error }
 
-func (r unreadableTaskwayRuns) TaskwayRun(context.Context, claim.Token) (store.TaskwayRun, bool, error) {
-	return store.TaskwayRun{}, false, r.err
+func (r unreadableTaskwayRuns) TaskwayRuns(context.Context, []claim.Token) (map[claim.Token]store.TaskwayRun, error) {
+	return nil, r.err
 }
 
 func TestARecordedRunThatCannotBeReadStopsTheBoot(t *testing.T) {
@@ -149,7 +142,7 @@ func TestARecordedRunThatCannotBeReadStopsTheBoot(t *testing.T) {
 	unread := errors.New("the store does not answer")
 	err := restoreAgentRuns(t.Context(), unreadableTaskwayRuns{err: unread},
 		[]supervise.Claim{{Token: token, Role: claim.RoleImplementer, Generation: 7, Locator: agentPodLocator(token, 7)}},
-		config.Config{ACPRoles: []claim.Role{claim.RoleImplementer}}, taskway.NewRegistry())
+		taskway.NewRegistry())
 	if !errors.Is(err, unread) {
 		t.Fatalf("restoreAgentRuns = %v, want the failed read", err)
 	}
@@ -281,11 +274,6 @@ func TestAStateToldBeforeTheMachinesAreThereIsToldAgainWhenThePumpStarts(t *test
 }
 
 type keptTaskwayRuns map[claim.Token]store.TaskwayRun
-
-func (r keptTaskwayRuns) TaskwayRun(_ context.Context, token claim.Token) (store.TaskwayRun, bool, error) {
-	run, held := r[token]
-	return run, held, nil
-}
 
 func (r keptTaskwayRuns) RecordTaskwayRun(_ context.Context, run store.TaskwayRun, _ time.Time) error {
 	r[run.Claim] = run
