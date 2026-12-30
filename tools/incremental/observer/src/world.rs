@@ -2652,6 +2652,7 @@ mod tests {
     #[test]
     fn what_the_work_reads_in_the_middle_of_a_long_write_is_what_the_record_says_or_a_gap() {
         use std::os::unix::fs::FileExt;
+        let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         const SIZE: usize = 256 << 20;
         let world = World::new(Settings::default(), &[], String::new());
         let at = std::env::temp_dir().join(format!("observer-long-{}", std::process::id()));
@@ -2676,8 +2677,10 @@ mod tests {
                 while answer::stamp(&answer::stat(path, true).unwrap()) == before {
                     std::hint::spin_loop();
                 }
-                // By now the time says that nothing has changed for a while.
-                std::thread::sleep(std::time::Duration::from_millis(25));
+                // By now the time says that nothing changes any more. A fast machine writes all of it in 25 ms.
+                while !mem::tells(path, answer::stamp(&answer::stat(path, true).unwrap()).ctime) {
+                    std::hint::spin_loop();
+                }
                 world.look(me, path);
                 last(&reader)
             });
@@ -2702,6 +2705,8 @@ mod tests {
     /// still says so where the descriptor is closed.
     #[test]
     fn what_somebody_writes_through_a_map_from_before_the_look_is_no_answer() {
+        // A process that another test makes has this map too until its program starts, and so holds the file open.
+        let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let world = World::new(Settings::default(), &[], String::new());
         let at = std::env::temp_dir().join(format!("observer-mapped-{}", std::process::id()));
         let path = at.as_os_str().as_encoded_bytes();
