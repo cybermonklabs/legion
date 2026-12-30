@@ -184,6 +184,7 @@ func (s *Session) Close(ctx context.Context) error {
 // Only an answer that says the agent took the message is a success. An answer this package does
 // not know is an error too, because a caller that read it as a success would lose the message.
 // Where the caller's ctx or the connection ended first, the agent may have taken the message.
+// A ctx that ends takes nothing back: no $/cancel_request follows it, as for Prompt.
 func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map[string]any) error {
 	if !s.c.steering {
 		return ErrNoSteering
@@ -199,11 +200,24 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 		return err
 	}
 
-	raw, err := s.c.Call(ctx, legionacp.MethodSteering, legionacp.SteeringParams{
-		SessionID: string(s.id),
-		Prompt:    blocks,
-		Meta:      m,
-	})
+	if ctx.Err() != nil {
+		return stopped(ctx, ErrNotSent)
+	}
+	// As for Prompt: a request that ends with the caller's ctx sends $/cancel_request.
+	replied := make(chan reply[json.RawMessage], 1)
+	go func() {
+		raw, err := s.c.Call(context.WithoutCancel(ctx), legionacp.MethodSteering, legionacp.SteeringParams{
+			SessionID: string(s.id),
+			Prompt:    blocks,
+			Meta:      m,
+		})
+		replied <- reply[json.RawMessage]{raw, err}
+	}()
+	a, ok := first(ctx, replied)
+	if !ok {
+		return stopped(ctx, nil)
+	}
+	raw, err := a.value, a.err
 	if err != nil {
 		if isMethodNotFound(err) {
 			return named(ErrNoSteering, err)

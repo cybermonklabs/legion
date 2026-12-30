@@ -9,6 +9,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -125,23 +126,100 @@ func TestADroppedMessageWaitsForTheNextTurn(t *testing.T) {
 	require.Equal(t, 2, h.turns)
 }
 
-// The launcher says that a message was dropped only where it is certain.
+// Where the launcher is not certain, it says only at the next offer that the stop holds the message.
 func TestAStopWithoutAStateForTheMessage(t *testing.T) {
+	for _, row := range []struct {
+		name, fate string
+		stop       func(*hub)
+	}{
+		{"while the program is there", "", func(h *hub) { h.end(acp.StopReasonCancelled) }},
+		{"while the program is away", "", (*hub).endUnseen},
+		{"before the answer that it took the message", "slow", func(h *hub) {
+			h.end(acp.StopReasonCancelled)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.late()
+		}},
+		{"and the launcher restarts", "", func(h *hub) {
+			h.end(acp.StopReasonCancelled)
+			h.stop()
+			h.start()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := startHub(t)
+			h.unsure = true
+			h.fates["m1"] = row.fate
+			h.begin()
+			r := join(t, h)
+			r.put("m1")
+			h.waitFor("m1")
+			row.stop(h)
+			testwait.Span(t, 500*time.Millisecond, "the message would start a turn at once, or at the next join, and nothing says that it does not")
+			h.waitFor()
+			require.Equal(t, 1, h.turns)
+			h.begin()
+			h.waitFor("m1")
+			h.save()
+			r.wantSettled("m1")
+			require.Equal(t, 2, h.turns)
+		})
+	}
+}
+
+func TestATurnThatFailsDoesNotStartAnother(t *testing.T) {
+	for _, reason := range []acp.StopReason{legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {
+		for _, noSteering := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, without steering %t", reason, noSteering), func(t *testing.T) {
+				h := startHub(t)
+				h.noSteering = noSteering
+				r := join(t, h)
+				r.put("m1")
+				h.waitFor("m1")
+				h.end(reason)
+				testwait.Span(t, 500*time.Millisecond, "the message would start the next turn at once, and nothing says that it does not")
+				h.waitFor()
+				require.Equal(t, 1, h.turns)
+				h.begin()
+				if noSteering {
+					h.end(acp.StopReasonEndTurn)
+				}
+				h.waitFor("m1")
+				h.save()
+				r.wantSettled("m1")
+			})
+		}
+	}
+}
+
+func TestAStopEndsWhileTheProgramIsAway(t *testing.T) {
 	h := startHub(t)
-	h.unsure = true
 	h.begin()
 	r := join(t, h)
 	r.put("m1")
 	h.waitFor("m1")
 	h.end(acp.StopReasonCancelled)
-	testwait.Span(t, 200*time.Millisecond, "the message would start a turn at once, and nothing says that it does not")
 	h.waitFor()
-	require.Equal(t, 1, h.turns)
-	h.begin()
+	h.stop()
+	h.shortTurn()
+	h.start()
 	h.waitFor("m1")
 	h.save()
 	r.wantSettled("m1")
-	require.Equal(t, 2, h.turns)
+	require.Equal(t, 3, h.turns, "the message has a turn of its own")
+}
+
+func TestALineOfAnEarlierConnectionSaysNothing(t *testing.T) {
+	c := NewConversation(nil, nil)
+	c.Put(Message{ID: "m1"}, func(string) {})
+	c.open[0].state = held
+	earlier, current := &handler{c}, &handler{c}
+	c.current = current
+	line := acpclient.Update{Kind: legionacp.UpdateTurnComplete, Raw: json.RawMessage(`{"update":{"stopReason":"end_turn"}}`)}
+	earlier.Update(line)
+	require.Equal(t, held, c.open[0].state)
+	current.Update(line)
+	require.Equal(t, toSend, c.open[0].state)
 }
 
 func TestTheLauncherRestarts(t *testing.T) {
@@ -204,7 +282,7 @@ func TestALateAnswerDoesNotHideThatAMessageWasDropped(t *testing.T) {
 	h.mu.Lock()
 	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": "m1", "state": messageDropped})
 	h.mu.Unlock()
-	reads("the program to read that the message was dropped", dropped)
+	reads("the program to read that the message was dropped", held)
 	h.end(acp.StopReasonCancelled)
 	h.begin()
 	reads("the program to read that the next turn began", toSend)

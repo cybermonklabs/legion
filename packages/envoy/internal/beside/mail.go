@@ -260,7 +260,6 @@ func (m *Mail) take(d *delivery, data []byte) {
 
 // put hands a message over. The caller holds m.mu.
 func (m *Mail) put(d *delivery, message Message) {
-	message.Stopped, message.Dropped = m.names.wasDropped(message.ID), func() { m.names.drop(message.ID) }
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
