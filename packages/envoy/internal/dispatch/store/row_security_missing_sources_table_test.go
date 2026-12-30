@@ -86,21 +86,23 @@ func storedBeforehand() []tableRow {
 		add("going_runs", columnValues{"id": unstoredRowID(41 + at), "author_login": unstoredLogin, "words": "stored", "context": columnValues{"project": project}})
 		add("going_plans", columnValues{"run_id": unstoredRowID(41 + at), "plan": 1})
 		add("going_requests", columnValues{"id": unstoredRowID(51 + at), "project": project, "words": "stored"})
+		add("check_results", columnValues{"id": unstoredRowID(65 + at), "issue_key": issue, "verdict": "pass"})
 	}
 	return append(rows, tableRow{"events", columnValues{"id": 101, "issue_key": "KXA-1", "seq": 1, "type": "issue.updated", "payload": columnValues{}}})
 }
 
 var homesOf = map[string]columnValues{
-	"check_results":       {"issue_key": "KXA-1"},
-	"check_states":        {"issue_key": "KXA-1"},
-	"check_state_sets":    {"issue_key": "KXA-1"},
-	"issue_facts":         {"issue_key": "KXA-1", "project_key": "KXA"},
-	"issue_filings":       {"issue_key": "KXA-1", "project_key": "KXA"},
-	"issue_links":         {"issue_key": "KXA-1", "target_key": "KXA-1"},
-	"going_run_events":    {"run_id": unstoredRowID(41)},
-	"going_request_posts": {"request_id": unstoredRowID(51)},
-	"events":              {"issue_key": "KXA-1", "seq": 5, "type": "issue.updated", "payload": columnValues{}},
-	"messages":            {"body": "words"},
+	"check_results":              {"issue_key": "KXA-1"},
+	"check_states":               {"issue_key": "KXA-1"},
+	"check_result_supersessions": {"later_result_id": unstoredRowID(65), "earlier_result_id": unstoredRowID(65)},
+	"check_state_sets":           {"issue_key": "KXA-1"},
+	"issue_facts":                {"issue_key": "KXA-1", "project_key": "KXA"},
+	"issue_filings":              {"issue_key": "KXA-1", "project_key": "KXA"},
+	"issue_links":                {"issue_key": "KXA-1", "target_key": "KXA-1"},
+	"going_run_events":           {"run_id": unstoredRowID(41)},
+	"going_request_posts":        {"request_id": unstoredRowID(51)},
+	"events":                     {"issue_key": "KXA-1", "seq": 5, "type": "issue.updated", "payload": columnValues{}},
+	"messages":                   {"body": "words"},
 }
 
 const (

@@ -33,7 +33,10 @@ type RowSecurityViewer struct {
 	Session   string
 	AllPublic string
 	FewRows   bool
-	Anonymous bool
+	// Unfinished yields whether the reader reads a row that lacks a key which the key fill still owes it. Empty means every
+	// full member, as Open says.
+	Unfinished string
+	Anonymous  bool
 }
 
 var requestRowViewer = RowSecurityViewer{
@@ -41,6 +44,11 @@ var requestRowViewer = RowSecurityViewer{
 	Open:      "(select public.dispatch_viewer_open())",
 	Parties:   "(select public.dispatch_viewer_parties())",
 	AllPublic: "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
+}
+
+func (v RowSecurityViewer) forFewRows() RowSecurityViewer {
+	v.FewRows = true
+	return v
 }
 
 func (v RowSecurityViewer) whileAllPublic(column string) string {
@@ -164,7 +172,7 @@ func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
 		session = "null::text"
 	}
 	filter, truncated, maker, makerProject := column("filter_project_keys"), column("filter_projects_truncated"), column("maker_key"), column("maker_project_key")
-	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.Open + ") else " +
+	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.readsUnfinished() + ") else " +
 		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (not " + truncated + " or (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))) and " +
 		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + viewer.seesProject(makerProject) +
 		" or " + maker + " = 'session:' || (" + session + ") or " + makerProject + " = '" + EveryProjectTarget + "' and (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[])) else " +
