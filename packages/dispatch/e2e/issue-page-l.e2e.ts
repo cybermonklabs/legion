@@ -71,6 +71,7 @@ import {
   composerKind,
   composerTarget,
   endPlace,
+  expectSentLanded,
   outlineEnd,
   panelEntry,
   placesHolding,
@@ -367,6 +368,7 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
     await expect(rowAct(await focusRow(page, seeded.openAsk), "answer")).toBeVisible();
 
     const drawnUnder = async (id: string, parent: string | null, what: string) => {
+      await expectSentLanded(page, id);
       await unfoldEveryBranch(page);
       await openEveryDeeperBranch(page);
       await expect.poll(() => parentOfRow(page, id), { message: what }).toBe(parent);
@@ -437,6 +439,7 @@ test("a reply on a resolved ask is drawn under the ask", async ({ browser }) => 
     expect(reply, "Dispatch did not store the reply with the question's ask_id").toMatchObject({
       ask_id: seeded.resolvedAsk,
     });
+    await expectSentLanded(page, reply.id);
     await unfoldEveryBranch(page);
     await openEveryDeeperBranch(page);
     await expect.poll(() => parentOfRow(page, reply.id)).toBe(seeded.resolvedAsk);
