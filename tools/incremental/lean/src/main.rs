@@ -116,6 +116,9 @@ fn run(options: Options) -> Result<u8> {
     let (lakeside, cache) = (beside("lakeside", "LAKESIDE")?, options.cache.clone());
     let loading = std::thread::spawn(move || load(&lakeside, &root, &cache));
     let mut store = Store::open_to_run(&options.store)?;
+    if let Some(why) = store.records_nothing() {
+        eprintln!("nothing is recorded: {why}");
+    }
     for refused in &store.refused {
         eprintln!("not used: {refused}");
     }

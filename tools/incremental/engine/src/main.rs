@@ -165,6 +165,9 @@ fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, St
 fn enter(options: &Options) -> Result<(World, Store, File)> {
     let _span = profile::Span::new(profile::Class::Open);
     let (world, store) = open(options, Store::open_to_run)?;
+    if let Some(why) = store.records_nothing() {
+        eprintln!("nothing is recorded: {why}");
+    }
     let lock = world.lock()?;
     put_back(&world, &store)?;
     Ok((world, store, lock))

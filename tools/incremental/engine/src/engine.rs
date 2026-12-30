@@ -4044,11 +4044,7 @@ impl<'a> Engine<'a> {
             return Ok(Err(format!("it says that it made {:?}, which is no path below the project", path.path)));
         }
         // A link of the host's checkout is its copy of a content, kept as that content, as a copy or a hard link would be.
-        let put = if self.world.leads_into_checkout(&at) {
-            self.store.put_through(&at, search)
-        } else {
-            self.store.put(&at, search)
-        };
+        let put = self.store.put_output(&at, search, self.world.leads_into_checkout(&at));
         let content = match put {
             Ok(content) => content,
             // Where the output itself can't be read, only its unit fails. Any other error is the store's.

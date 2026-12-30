@@ -2490,10 +2490,10 @@ pub fn copy(from: &Path, to: Option<&Path>) -> io::Result<String> {
 
 /// The digest of a file, which is also copied to `to`, and whether somebody has it open for writing. `see` sees each part of
 /// its bytes.
-pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<(String, bool)> {
+pub fn take_in(path: &Path, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<(String, bool)> {
     reading(path, || {
         let (file, is_written_to) = open(path)?;
-        Ok((copy_from(file, Some(to), see)?, is_written_to))
+        Ok((copy_from(file, to, see)?, is_written_to))
     })
 }
 

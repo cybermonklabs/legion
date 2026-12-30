@@ -15,7 +15,7 @@ use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -151,6 +151,8 @@ pub enum Withdrawal {
 pub struct Withdrawn {
     /// The number. It only goes up. A result is given out only under the number under which it was decided.
     pub number: u64,
+    /// How many of them only this run knows ([`Store::records_nothing`]). They are counted in the number, and no file has them.
+    here: u64,
     off: Option<String>,
     lost: Option<u64>,
     records: HashMap<String, String>,
@@ -163,7 +165,7 @@ impl Withdrawn {
         let names = fs::read_dir(&dir).on(dir.display())?.map(|entry| entry.map(|entry| entry.file_name()));
         let names = names.collect::<io::Result<Vec<_>>>().on(dir.display())?;
         let numbers = names.iter().filter_map(|name| name.to_str()?.parse::<u64>().ok());
-        let numbers: BTreeSet<u64> = numbers.filter(|number| *number > seen.number).collect();
+        let numbers: BTreeSet<u64> = numbers.filter(|number| *number > seen.number - seen.here).collect();
         for number in numbers {
             let path = dir.join(number.to_string());
             let withdrawal = match fs::read(&path) {
@@ -172,20 +174,25 @@ impl Withdrawn {
                 Err(error) => return Err(error).on(path.display()),
             };
             let withdrawn = Rc::make_mut(seen);
-            if number != withdrawn.number + 1 {
-                withdrawn.lost = Some(withdrawn.number + 1);
+            let next = withdrawn.number - withdrawn.here + 1;
+            if number != next {
+                withdrawn.lost = Some(next);
             }
-            withdrawn.number = number;
+            withdrawn.number = number + withdrawn.here;
             match withdrawal {
-                Some(Withdrawal::Record { id, why }) => {
-                    withdrawn.records.insert(id, why);
-                }
-                Some(Withdrawal::Off { why }) => withdrawn.off = Some(why),
-                Some(Withdrawal::On) => (withdrawn.off, withdrawn.lost) = (None, None),
-                None => withdrawn.lost = Some(withdrawn.number),
+                Some(withdrawal) => withdrawn.take(withdrawal),
+                None => withdrawn.lost = Some(number),
             }
         }
         Ok(())
+    }
+
+    fn take(&mut self, withdrawal: Withdrawal) {
+        match withdrawal {
+            Withdrawal::Record { id, why } => drop(self.records.insert(id, why)),
+            Withdrawal::Off { why } => self.off = Some(why),
+            Withdrawal::On => (self.off, self.lost) = (None, None),
+        }
     }
 
     /// Why no record at all may be used, where that is so.
@@ -225,6 +232,8 @@ struct Waiting {
 /// A store in a directory.
 pub struct Store {
     dir: PathBuf,
+    /// Where nothing can be written in `dir`.
+    shut: Option<Shut>,
     /// The stores whose results serve here too ([`Store::also_from`]).
     others: Vec<PathBuf>,
     records: HashMap<String, Vec<Rc<Record>>>,
@@ -281,20 +290,38 @@ pub struct Packed {
 impl Store {
     /// Opens the directory, and makes it if it is not there.
     pub fn open(dir: &Path) -> Result<Self> {
-        Self::open_with(dir, Takes::All)
+        Self::open_with(dir, Takes::All, None)
     }
 
     /// Opens it for an engine that is made next. That one takes in the records of its own version alone, and what it needs of
     /// the others ([`Store::meet`]).
+    ///
+    /// Where this user has no right to write there, or nobody can as on a file system that is only read, the engine keeps and
+    /// puts back what is there and records nothing ([`Store::records_nothing`]). Any other error is one.
     pub fn open_to_run(dir: &Path) -> Result<Self> {
-        Self::open_with(dir, Takes::None)
+        let Some(why) = why_shut(dir) else { return Self::open_with(dir, Takes::None, None) };
+        let beside = Apart::new()?;
+        let there = if Self::is_whole(dir)? { dir.to_owned() } else { beside.path().to_owned() };
+        Self::open_with(&there, Takes::None, Some(Shut { why, beside }))
     }
 
-    fn open_with(dir: &Path, takes: Takes) -> Result<Self> {
+    /// Why nothing that this engine does is recorded, in one line with the path: a caller can say it. What a run records
+    /// and withdraws holds for this run alone then, and each decision in it is the one with a store that can be written.
+    pub fn records_nothing(&self) -> Option<&str> {
+        self.shut.as_ref().map(|shut| shut.why.as_str())
+    }
+
+    /// Where this writes what is for the run alone. Nobody else looks for that where nothing can be written.
+    fn beside(&self) -> &Path {
+        self.shut.as_ref().map_or(&self.dir, |shut| shut.beside.path())
+    }
+
+    fn open_with(dir: &Path, takes: Takes, shut: Option<Shut>) -> Result<Self> {
+        let to = shut.as_ref().map_or(dir, |shut| shut.beside.path());
         for part in PARTS {
-            fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
+            fs::create_dir_all(to.join(part)).on(to.join(part).display())?;
         }
-        let layers = dir.join("layers");
+        let layers = to.join("layers");
         if layers.is_file() {
             remove(&layers)?;
         }
@@ -302,6 +329,7 @@ impl Store {
         let dir = dir.canonicalize().on(dir.display())?;
         let mut store = Self {
             dir,
+            shut,
             others: Vec::new(),
             records: HashMap::new(),
             takes,
@@ -437,10 +465,10 @@ impl Store {
     /// store: a look writes no store where no run ever made one. Nothing is kept from it, and none of its records can serve.
     pub fn open_for_look(dir: &Path) -> Result<(Self, Option<Apart>)> {
         if Self::is_whole(dir)? {
-            return Ok((Self::open_to_run(dir)?, None));
+            return Ok((Self::open_with(dir, Takes::None, None)?, None));
         }
         let apart = Apart::new()?;
-        Ok((Self::open_to_run(&apart.0)?, Some(apart)))
+        Ok((Self::open_with(&apart.0, Takes::None, None)?, Some(apart)))
     }
 
     /// The newest record of a good run of this unit, to be carried to another machine. A directory that has this file below
@@ -676,6 +704,13 @@ impl Store {
         if records.is_empty() {
             return Ok(());
         }
+        if self.shut.is_some() {
+            // It counts in this run as if it was written: a later decision goes by the last run of a unit, whatever that gave.
+            let at_ms = millis(SystemTime::now()).max(self.newest + 1);
+            let (name, _) = file::write_records(&self.facts, maker, at_ms, &records);
+            self.add_all(&name, maker, at_ms, records);
+            return Ok(());
+        }
         let last = self.writes_alone();
         let at_ms = millis(SystemTime::now()).max(self.last_time(last.as_ref())? + 1);
         if let Some(last) = &last {
@@ -685,10 +720,14 @@ impl Store {
         let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records);
         self.replace(&self.dir.join("records").join(&name), &bytes)?;
         self.files.insert(name.clone());
+        self.add_all(&name, maker, at_ms, records);
+        Ok(())
+    }
+
+    fn add_all(&mut self, name: &str, maker: &Rc<Maker>, at_ms: u64, records: Vec<Record>) {
         for (place, record) in records.into_iter().enumerate() {
             self.add(Record { id: format!("{name}:{place}"), at_ms, maker: maker.clone(), ..record });
         }
-        Ok(())
     }
 
     /// The file [`LAST_TIME`]. It keeps other processes from writing records until it is closed. It is not the lock of a
@@ -736,6 +775,9 @@ impl Store {
     }
 
     fn replace(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        if self.shut.is_some() {
+            return Ok(());
+        }
         let _span = Span::new(Class::Write);
         let scratch = self.scratch();
         fs::write(&scratch, bytes).on(scratch.display())?;
@@ -880,7 +922,8 @@ impl Store {
 
     /// Keeps the keys that a run used, and gives the name of their object.
     pub fn put_keys(&self, groups: &[Group]) -> Result<String> {
-        self.put_object(Object::List(&views::write_groups(groups)), &mut Search::nothing()).on("the keys of a run")
+        self.put_object(Object::List(&views::write_groups(groups)), &mut Search::nothing(), true)
+            .on("the keys of a run")
     }
 
     /// The keys with this name, or `None` where they are gone or not as they were.
@@ -896,12 +939,16 @@ impl Store {
 
     /// The key of this store ([`key_in`]).
     pub fn key(&self) -> Result<hidden::Key> {
-        key_in(&self.dir)
+        match self.shut {
+            // The key of somebody else can not be read. No value that is hidden with it is found to be the same then.
+            Some(_) => key_there(&self.dir).ok().flatten().map_or_else(hidden::Key::random, Ok),
+            None => key_in(&self.dir),
+        }
     }
 
     /// Where the store writes what it has not finished, and where [`moment_in`] can learn the time of its file system.
     pub fn clock_dir(&self) -> PathBuf {
-        self.dir.join("scratch")
+        self.beside().join("scratch")
     }
 
     /// Waits until the file system gives another time than now, and gives that. What changed before has an earlier time.
@@ -943,6 +990,13 @@ impl Store {
 
     /// Withdraws, and gives the new number.
     pub fn withdraw(&self, what: &Withdrawal) -> Result<u64> {
+        if self.shut.is_some() {
+            let mut seen = self.withdrawn.borrow_mut();
+            let withdrawn = Rc::make_mut(&mut seen);
+            withdrawn.take(what.clone());
+            (withdrawn.here, withdrawn.number) = (withdrawn.here + 1, withdrawn.number + 1);
+            return Ok(withdrawn.number);
+        }
         let scratch = self.scratch();
         fs::write(&scratch, serde_json::to_vec(what).on("the withdrawal")?).on(scratch.display())?;
         fs::File::open(&scratch).and_then(|file| file.sync_all()).on(scratch.display())?;
@@ -959,14 +1013,14 @@ impl Store {
     }
 
     fn object(&self, digest: &str) -> PathBuf {
-        self.dir.join("objects").join(digest)
+        self.beside().join("objects").join(digest)
     }
 
     /// Where an object with this digest is to be read: in this store, or in one of the others where only that has it.
     fn object_of_any(&self, digest: &str) -> PathBuf {
         let own = self.object(digest);
-        let of_others =
-            || self.others.iter().map(|dir| dir.join("objects").join(digest)).find(|object| object.exists());
+        let others = self.shut.iter().map(|_| &self.dir).chain(&self.others);
+        let of_others = || others.map(|dir| dir.join("objects").join(digest)).find(|object| object.exists());
         if own.exists() { own } else { of_others().unwrap_or(own) }
     }
 
@@ -1031,7 +1085,8 @@ impl Store {
 
     /// Writes when records were used last, to a day.
     pub fn keep_uses(&self) -> Result<()> {
-        for name in std::mem::take(&mut *self.used.borrow_mut()) {
+        let used = std::mem::take(&mut *self.used.borrow_mut());
+        for name in used.into_iter().filter(|_| self.shut.is_none()) {
             let path = self.dir.join("records").join(name);
             let now = SystemTime::now();
             // Another process can take it out at any moment. Whoever has it open can still say when it was used.
@@ -1057,29 +1112,36 @@ impl Store {
     /// answers it, or `None` where nothing is there. A symbolic link is kept as the link, where it leads in its content: what
     /// it leads to is no part of the output, and whoever reads through it asks for that.
     pub fn put(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
-        if fs::symlink_metadata(path).is_ok_and(|there| there.is_symlink()) {
+        self.put_as(path, search, false, true)
+    }
+
+    /// As [`Store::put`], for an output of a unit that ran. With `is_through` a symbolic link at the path is kept as what it
+    /// leads to: where a host's checkout put it there. Where nothing is recorded, nobody puts it back later, and it can be
+    /// large: then its content is worked out and not copied.
+    pub fn put_output(&self, path: &Path, search: &mut Search, is_through: bool) -> Result<Option<String>> {
+        self.put_as(path, search, is_through, self.shut.is_none())
+    }
+
+    fn put_as(&self, path: &Path, search: &mut Search, is_through: bool, copies: bool) -> Result<Option<String>> {
+        if !is_through && fs::symlink_metadata(path).is_ok_and(|there| there.is_symlink()) {
             let to = fs::read_link(path).on(path.display())?;
             search.whole(to.as_os_str().as_bytes());
             return Ok(Some(world::link_content(to.as_os_str().as_bytes())));
         }
-        self.put_through(path, search)
-    }
-
-    /// As [`Store::put`], but a symbolic link at the path is kept as what it leads to: where a host's checkout put it there.
-    pub fn put_through(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
-        match world::content(path, &mut |object| self.put_object(object, search)) {
+        match world::content(path, &mut |object| self.put_object(object, search, copies)) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error).on(path.display()),
         }
     }
 
-    fn put_object(&self, object: Object, search: &mut Search) -> io::Result<String> {
+    fn put_object(&self, object: Object, search: &mut Search, copies: bool) -> io::Result<String> {
         let scratch = self.scratch();
         let digest = match object {
             Object::File(path) => {
                 search.begin();
-                let (digest, is_written_to) = world::take_in(path, &scratch, &mut |part| search.part(part))?;
+                let to = copies.then_some(&*scratch);
+                let (digest, is_written_to) = world::take_in(path, to, &mut |part| search.part(part))?;
                 if is_written_to {
                     self.written_to.borrow_mut().push(path.to_owned());
                 }
@@ -1087,11 +1149,15 @@ impl Store {
             }
             Object::List(bytes) => {
                 search.whole(bytes);
-                fs::write(&scratch, bytes)?;
+                if copies {
+                    fs::write(&scratch, bytes)?;
+                }
                 world::digest(bytes)
             }
         };
-        fs::rename(&scratch, self.object(&digest))?;
+        if copies {
+            fs::rename(&scratch, self.object(&digest))?;
+        }
         Ok(digest)
     }
 
@@ -1199,7 +1265,7 @@ impl Store {
     /// file is as it was.
     pub fn keep_original(&self, path: &Path, was: &[u8], made: &[u8]) -> Result<PathBuf> {
         let name = path.as_os_str().as_bytes();
-        let (scratch, place) = (self.scratch(), self.dir.join("originals").join(world::digest(name)));
+        let (scratch, place) = (self.scratch(), self.beside().join("originals").join(world::digest(name)));
         fs::create_dir(&scratch).on(scratch.display())?;
         for (part, bytes) in [("path", name), ("was", was), ("made", made)] {
             fs::write(scratch.join(part), bytes).on(scratch.display())?;
@@ -1211,7 +1277,7 @@ impl Store {
 
     /// Lets one engine at a time begin that shares a project with others. The lock ends with the file that this gives.
     pub fn begins_alone(&self) -> Result<fs::File> {
-        let dir = self.dir.join("originals");
+        let dir = self.beside().join("originals");
         let lock = || fs::File::open(&dir).and_then(|file| file.lock().map(|()| file));
         lock().on(dir.display())
     }
@@ -1219,7 +1285,7 @@ impl Store {
     /// Puts the files of this project back that a check changed and that it could not put back, because it was killed. Gives
     /// each that somebody edited since then or removed, with where its old content is, and leaves it alone.
     pub fn put_back(&self, root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
-        let dir = self.dir.join("originals");
+        let dir = self.beside().join("originals");
         let mut edited = Vec::new();
         for entry in fs::read_dir(&dir).on(dir.display())? {
             let place = entry.on(dir.display())?.path();
@@ -1250,12 +1316,12 @@ impl Store {
 
     /// The directory of the notes of halves, which [`Store::clean`] removes.
     pub fn halves(&self) -> PathBuf {
-        self.dir.join("halves")
+        self.beside().join("halves")
     }
 
     /// Removes what engines left in this project that were killed while they put an output back or wrote a file whole.
     pub fn clean(&self, root: &Path) -> Result<()> {
-        let dir = self.dir.join("halves");
+        let dir = self.beside().join("halves");
         for entry in fs::read_dir(&dir).on(dir.display())? {
             let note = entry.on(dir.display())?.path();
             // Another engine may be done with its note by now, or work on its half at this moment.
@@ -1659,7 +1725,7 @@ impl Store {
     /// Notes that units rest on what their last so many runs asked ([`Unit::carry_runs`](crate::message::Unit::carry_runs)).
     /// Who collects has no plug-in to ask. The largest number of all who used this store counts, so each has a file of its own.
     pub fn rests_on_runs(&self, runs: usize) -> Result<()> {
-        if runs <= self.most_runs()? {
+        if runs <= self.most_runs()? || self.shut.is_some() {
             return Ok(());
         }
         let dir = self.dir.join("runs");
@@ -1947,6 +2013,34 @@ pub fn remove(path: &Path) -> Result<()> {
 fn is_shut(error: &io::Error) -> bool {
     use ErrorKind::{PermissionDenied, QuotaExceeded, ReadOnlyFilesystem, StorageFull};
     matches!(error.kind(), PermissionDenied | QuotaExceeded | ReadOnlyFilesystem | StorageFull)
+}
+
+/// A store in which nothing can be written.
+struct Shut {
+    /// The path, and what the system says of it.
+    why: String,
+    beside: Apart,
+}
+
+/// Why nothing can be written in this store, where that is for want of the right or because of the file system. Nothing is
+/// written to find out. For a part that is not there yet it is asked where that would be made.
+fn why_shut(dir: &Path) -> Option<String> {
+    ["", "layers"].into_iter().chain(PARTS).find_map(|part| {
+        let part = if part.is_empty() { dir.to_owned() } else { dir.join(part) };
+        let part = if part.is_absolute() { part } else { Path::new(".").join(part) };
+        // What is there and is no directory is another error.
+        let at = part.ancestors().find(|at| at.exists()).filter(|at| at.is_dir())?;
+        let name = CString::new(at.as_os_str().as_bytes()).ok()?;
+        let rights = libc::W_OK | libc::X_OK;
+        // SAFETY: the name ends with a zero byte and lives until the call returns.
+        if unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), rights, libc::AT_EACCESS) } == 0 {
+            return None;
+        }
+        let error = io::Error::last_os_error();
+        let is_shut = matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem);
+        let text = error.to_string();
+        is_shut.then(|| format!("{}: {}", at.display(), text.split(" (os error").next().unwrap_or_default()))
+    })
 }
 
 /// The key of the store in this directory, where one is there: nothing is made.

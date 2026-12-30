@@ -591,5 +591,9 @@ Other engines can use the store meanwhile, and it can be killed at any moment: o
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.
 Several can share a store.
+Where this user may not write in the store, or nobody can because the file system is read-only, a run keeps and puts back what is there and runs the rest.
+It decides as with a store that it can write in, records nothing, and says so in one line: `nothing is recorded: <path>: <reason>`.
+What it withdraws holds for that run alone.
+A host that has the engine as its library gets the path and the reason from `Store::records_nothing` once the store is open.
 A program that writes a file through a memory map may leave its times as they were, and the engine then does not see the change.
 The engine compares file times, so the store and the project have to be on file systems with the same clock.
