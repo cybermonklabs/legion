@@ -1,6 +1,15 @@
 package main
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
 
 // TestTheTargetServerTakesEachReplicasRows writes at multiple 3 the rows whose constraints a plain
 // copy of the source's columns breaks: a pull-scope mark, whose transaction id has no default, a
@@ -155,4 +164,146 @@ values ('50000000-0000-4000-8000-000000000001', 1, '{}', '{}', 9001, '{9002,9001
 		join workflow_plan_cancellation_answers a on a.plan_id = md5('50000000-0000-4000-8000-000000000001:' || n)::uuid::text
 		join loadtest_copy.event_map f on f.old_id = 9001 and f.r = n join loadtest_copy.event_map s on s.old_id = 9002 and s.r = n order by n`,
 		"1 true true true", "2 true true true")
+}
+
+const copyNewestTupleRows = `
+insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+select r.seq + t.n, 'issue', r.issue, t.kind, t.to_kind, case t.kind when 'state' then r.said else 'other' end,
+	case when r.said = 'newer' and t.kind <> 'cites' then timestamptz '2020-01-01 01:00Z' else timestamptz '2020-01-01 00:00Z' end,
+	'{"kind":"user","id":"fixture@example.invalid"}', 0, r.said = 'older' or t.kind = 'state'
+from (values (1, 10000, 'WORK-1', 'older'), (3, 20000, 'WORK-1', 'newer'), (4, 20020, 'WORK-9', 'newer'), (5, 20010, 'WORK-9', 'older')
+	union all select 2, 10000 + 10 * n, 'between', 'older' from generate_series(1, 100) n) r (stored, seq, issue, said)
+cross join (values (1, 'state', 'value'), (2, 'mentions', 'page'), (3, 'cites', 'page')) t (n, kind, to_kind)
+order by r.stored, r.seq, t.n;`
+
+// TestEachReplicasNewestTupleIsItsSources writes at multiple 3 an older and a newer tuple of a
+// value, of a relation the newer one ends, and of such a relation whose tuples share one time. The
+// newer ones of WORK-1 lie in a later part of graph_tuples than the older ones, and that part is
+// written first, as one of the connections that share the parts can do. Those of WORK-9 lie before
+// the older ones in one part, and a hash join reads them in that order. The server takes the newest
+// by seq, so each replica answers as its source does. The key is then as small as one built at once.
+func TestEachReplicasNewestTupleIsItsSources(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	mp := openReplicas(t, 3, copyNewestTupleRows, "issues", "graph_tuples")
+	var newer int64
+	if err := mp.db.Pool.QueryRow(ctx, `select min((ctid::text::point)[0])::bigint from loadtest_copy.src_graph_tuples where seq between 20001 and 20003`).Scan(&newer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mp.runStep(ctx, copyStepReplicate+" shards", "", 0, func(tx pgx.Tx) error {
+		if err := mp.cutShards(ctx, tx, copyStepReplicate, "graph_tuples", newer); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update loadtest_copy.shards set number = -number where use = 'replicate' and table_name = 'graph_tuples'`)
+		return err
+	}); err != nil {
+		t.Fatalf("cut graph_tuples into parts, the last one first: %v", err)
+	}
+	wantReplicas(t, mp, `with placed as (
+			select t.from_id, t.kind, t.seq, s.ctid as place, p.number as part
+			from graph_tuples t join loadtest_copy.src_graph_tuples s on s.seq = t.seq
+			join loadtest_copy.shards p on p.use = 'replicate' and p.table_name = 'graph_tuples'
+				and (s.ctid::text::point)[0] >= p.from_block and (s.ctid::text::point)[0] < p.upto_block
+			where t.from_id in ('WORK-1', 'WORK-9'))
+		select concat_ws(' ', o.from_id, count(*), 'newer part first', bool_and(n.part < o.part), 'newer row first in one part', bool_and(n.part = o.part and n.place < o.place))
+		from placed o join placed n on n.from_id = o.from_id and n.kind = o.kind and n.seq > o.seq group by o.from_id order by o.from_id`,
+		"WORK-1 3 newer part first t newer row first in one part f", "WORK-9 3 newer part first f newer row first in one part t")
+	if _, err := mp.db.Pool.Exec(ctx, `do $$ begin
+		execute format('alter database %I set enable_mergejoin = off', current_database());
+		execute format('alter database %I set enable_nestloop = off', current_database());
+	end $$`); err != nil {
+		t.Fatal(err)
+	}
+	mp.db.Pool.Reset()
+	writeReplicas(t, mp, "issues", "graph_tuples")
+	for _, issue := range []string{"WORK-1", "WORK-9", "WORK-10", "WORK-18", "WORK-19", "WORK-27"} {
+		state, _, err := graphstore.CurrentValue(ctx, mp.db.Pool, "issue", issue, "state")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mentions, err := graphstore.CurrentOut(ctx, mp.db.Pool, "issue", issue, []string{"mentions"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cites, err := graphstore.AsOfOut(ctx, mp.db.Pool, "issue", issue, time.Now(), []string{"cites"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state != "newer" || len(mentions) != 0 || len(cites) != 0 {
+			t.Errorf("%s answers the state %q, %d mentions and %d cites, want its newer state and neither relation", issue, state, len(mentions), len(cites))
+		}
+	}
+	wantReplicas(t, mp, `select concat_ws(' ', count(*) filter (where s.seq is null), max(t.seq) = 3 * min(n.span), max(t.seq) < nextval('graph_tuples_seq_seq'))
+		from graph_tuples t cross join loadtest_copy.number_spans n
+		left join loadtest_copy.src_graph_tuples s on s.seq = (t.seq - 1) % n.span + 1
+		where n.table_name = 'graph_tuples'`, "0 t t")
+	if _, err := mp.db.Pool.Exec(ctx, `create unique index loadtest_built_at_once on graph_tuples (seq)`); err != nil {
+		t.Fatal(err)
+	}
+	const larger = `select (pg_relation_size('graph_tuples_pkey') > pg_relation_size('loadtest_built_at_once'))::text`
+	wantReplicas(t, mp, larger, "true")
+	tuples, _ := copyIndexSets(copyOptions{})
+	if err := mp.rebuildNumberKeys(ctx, newLogger("copy"), tuples); err != nil {
+		t.Fatal(err)
+	}
+	wantReplicas(t, mp, larger, "false")
+}
+
+// TestEachNumberOfAReplicaFollowsItsSources spans each replicated table of a target server. A column
+// that a sequence of its own numbers has a span, which the insert of a replica adds to the source's
+// number, so no table is left to the order its rows are written in. events alone has none, since
+// its map numbers each replica's events. A sequence that belongs to no column is refused, and so is
+// a copy that holds some of a table's replicas, whose rows an earlier build numbered as it wrote them.
+func TestEachNumberOfAReplicaFollowsItsSources(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	target := openFillCompatibilityDatabase(t, "f860341")
+	meta, err := loadCopyTableMeta(ctx, target.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp := &copyMultiplier{db: target, progress: copyProgress{pool: target.Pool, copyID: "numbers"}, rec: &copyRecord{Multiple: 3}, meta: meta}
+	if err := mp.progress.ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tables, _ := copyReplicatedTables(meta)
+	if err := mp.maps(ctx, tables); err != nil {
+		t.Fatalf("map the replicated tables: %v", err)
+	}
+	for _, tc := range []struct{ do, undo, refusal string }{
+		{`alter sequence graph_tuples_seq_seq owned by none`, `alter sequence graph_tuples_seq_seq owned by graph_tuples.seq`,
+			"graph_tuples.seq takes its numbers from a sequence that is not its own"},
+		{`insert into loadtest_copy_progress (copy_id, step, table_name, replica) values ('numbers', 'replicate shard', 'graph_tuples#0', 1)`,
+			`delete from loadtest_copy_progress where step = 'replicate shard'`, "some of the replicas of graph_tuples, not all"},
+	} {
+		if _, err := target.Pool.Exec(ctx, tc.do); err != nil {
+			t.Fatal(err)
+		}
+		if err := mp.reserveNumbers(ctx, tables); err == nil || !strings.Contains(err.Error(), tc.refusal) {
+			t.Fatalf("after %s the spans of the replicas' numbers ended with %v, want a refusal saying %q", tc.do, err, tc.refusal)
+		}
+		if _, err := target.Pool.Exec(ctx, tc.undo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mp.reserveNumbers(ctx, tables); err != nil {
+		t.Fatalf("span the replicas' numbers: %v", err)
+	}
+	var numbered []string
+	for _, table := range tables {
+		for _, c := range meta[table].Columns {
+			if !c.Serial || table == "events" {
+				continue
+			}
+			numbered = append(numbered, table+"."+c.Name)
+			if expr, _ := columnExpr(table, copyRules[table], c); !strings.Contains(expr, "loadtest_copy.number_spans") {
+				t.Errorf("a replica's insert writes %s.%s as %q, which adds no span", table, c.Name, expr)
+			}
+		}
+	}
+	if !slices.Contains(numbered, "graph_tuples.seq") {
+		t.Fatalf("the replicated tables' numbered columns are %v, want graph_tuples.seq among them", numbered)
+	}
+	slices.Sort(numbered)
+	wantReplicas(t, mp, `select table_name || '.' || column_name from loadtest_copy.number_spans order by (table_name || '.' || column_name) collate "C"`, numbered...)
 }
