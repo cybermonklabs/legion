@@ -104,6 +104,10 @@ func (s *server) tryIntent(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
+	if !state.done {
+		intent.FirstTriedAt = state.firstTried
+	}
+	intent.FoundNobody = state.foundNobody
 	switch {
 	case state.laterRelease:
 		return model.IntentOutcome{LeftToLaterRelease: true}, nil
@@ -186,7 +190,7 @@ func (s *server) tryIntent(
 	if state.firstTried == nil {
 		firstTryWritten = stamped
 	}
-	state.firstTried, intent.FirstTriedAt = stamped, stamped
+	state.firstTried = stamped
 	now, err = s.relayNow(ctx)
 	if err != nil {
 		_, cleanupErr := s.endUnsentTry(ctx, intent, attempt, state, firstTryWritten, limit, sendBy, fence)
@@ -222,7 +226,9 @@ func (s *server) tryIntent(
 			return model.IntentOutcome{}, err
 		}
 		deadline := state.deadline(intent, attempt.createdAt(), now)
-		if s.intentShouldRetry(intent, attempt.createdAt(), deadline, outcome, now) {
+		tried := intent
+		tried.FirstTriedAt = state.firstTried
+		if s.intentShouldRetry(tried, attempt.createdAt(), deadline, outcome, now) {
 			return s.recordIntentRetry(ctx, intent, outcome, fence)
 		}
 	}
@@ -321,6 +327,11 @@ type relayAttemptState struct {
 	claim         attemptClaim
 	firstTried    *time.Time
 	connectedOnly bool
+	foundNobody   bool
+}
+
+func (s relayAttemptState) nothingLeft(intent model.DeliveryIntent) bool {
+	return s.firstTried == nil || s.foundNobody && rolesend.LastingCause(deref(intent.LastError)) == ""
 }
 
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
@@ -401,7 +412,7 @@ func (s *server) settleRelayIntent(
 		if err := s.deps.Events.LockOwners(ctx, tx, attempt.ownerEvent()); err != nil {
 			return model.IntentOutcome{}, err
 		}
-		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent.Target, in); err != nil {
+		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent, in); err != nil {
 			return model.IntentOutcome{}, err
 		}
 		intentState, lastError = in.intentState, in.failure
@@ -455,6 +466,11 @@ func (s *server) settleRelayIntent(
 			Role: routeRole(intent.Target), Known: *in.undelivered, Post: attempt.post(), Attempts: []int{intent.Attempt},
 		}); err != nil {
 			return model.IntentOutcome{}, err
+		}
+	}
+	if intentState == model.IntentQueued && lastError == nil && routeRole(intent.Target) != "" {
+		if cause := rolesend.LastingCause(earlierCause(intent)); cause != "" {
+			lastError = &cause
 		}
 	}
 	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment); err != nil {
@@ -519,9 +535,9 @@ func commitSettledIntent(
 }
 
 func keptDeliveryExpired(
-	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string, in relaySettle,
+	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, intent model.DeliveryIntent, in relaySettle,
 ) (relaySettle, error) {
-	role := routeRole(target)
+	role := routeRole(intent.Target)
 	if role == "" || in.attemptState != model.DeliveryStateQueued || in.envelopeID == nil {
 		return in, nil
 	}
@@ -531,7 +547,9 @@ func keptDeliveryExpired(
 		return in, err
 	}
 	in.intentState, in.attemptState, in.envelopeID = model.IntentFailed, model.DeliveryStateFailed, nil
-	in.failure, in.undelivered = new(model.KeptDeliveryExpiredError(forwardUnconfirmed)), new(rolesend.TellExpiry(forwardUnconfirmed))
+	kept := earlierCause(intent)
+	in.failure = new(cmp.Or(rolesend.LastingCause(kept), model.KeptDeliveryExpiredError(forwardUnconfirmed)))
+	in.undelivered = new(rolesend.TellExpiry(kept, forwardUnconfirmed))
 	return in, nil
 }
 

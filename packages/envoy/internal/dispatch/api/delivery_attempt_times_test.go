@@ -912,12 +912,13 @@ func TestAnOvertakenMentionSaysWhetherItMayHaveBeenDelivered(t *testing.T) {
 		mayHave = "superseded by a later attempt of this mention; it may already have been delivered"
 	)
 	for _, row := range []struct {
-		name, session          string
-		tried, swept, noIntent bool
-		reason                 string
+		name, session                  string
+		tried, nobody, swept, noIntent bool
+		reason                         string
 	}{
 		{name: "the relay ends one it never tried", session: "s-takes", reason: notSent},
 		{name: "the relay ends one it tried", session: "s-outage", tried: true, reason: mayHave},
+		{name: "the relay ends one whose stopped try had found no session", session: "s-takes", nobody: true, reason: notSent},
 		{name: "the sweep ends one that was never tried", session: "s-takes", swept: true, reason: notSent},
 		{name: "the sweep ends one that was tried", session: "s-outage", tried: true, swept: true, reason: mayHave},
 		{name: "the sweep ends one that an older build left with no intent", session: "s-takes", swept: true, noIntent: true, reason: mayHave},
@@ -937,6 +938,10 @@ func TestAnOvertakenMentionSaysWhetherItMayHaveBeenDelivered(t *testing.T) {
 				if outcome := relayFirst(); !outcome.Retry {
 					t.Fatalf("the first try answered %+v, want it to be tried again", outcome)
 				}
+			}
+			if row.nobody {
+				exec(t, `update comment_deliveries set session_id = null, resolve_error = 'no live session' where comment_id = $1`, comment)
+				exec(t, `update delivery_intents set first_tried_at = now() where post_id = $1`, comment)
 			}
 			retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
 				map[string]any{"delivery": "steer", "target": target}, "alice")
