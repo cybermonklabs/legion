@@ -245,13 +245,14 @@ func (f *CodeFlow) exchange(ctx context.Context, redirectURL, code, nonce string
 	if err != nil {
 		readErr := answered.ReadErr()
 		whole := answered.Status != 0 && readErr == nil
+		refused := printedAnswer(err, issuer.config.Endpoint.TokenURL)
 		switch {
 		case whole && !oauthrefusal.Outage(answered.Status):
-			return Session{}, fmt.Errorf("oidc: exchange code: %w", err)
+			return Session{}, fmt.Errorf("oidc: exchange code: %w", refused)
 		case !whole && callerGone(ctx, errors.Join(err, readErr)):
-			return Session{}, fmt.Errorf("oidc: exchange code: %w: %w", ctx.Err(), err)
+			return Session{}, fmt.Errorf("oidc: exchange code: %w: %w", ctx.Err(), refused)
 		}
-		return Session{}, fmt.Errorf("oidc: exchange code: %w: %w", ErrIssuerUnavailable, err)
+		return Session{}, fmt.Errorf("oidc: exchange code: %w: %w", ErrIssuerUnavailable, refused)
 	}
 	session, err := f.session(ctx, issuer, token)
 	if err != nil {
@@ -261,6 +262,17 @@ func (f *CodeFlow) exchange(ctx context.Context, redirectURL, code, nonce string
 		return Session{}, ErrNonce
 	}
 	return session, nil
+}
+
+func printedAnswer(err error, tokenURL string) error {
+	var answer *oauth2.RetrieveError
+	switch {
+	case !errors.As(err, &answer):
+		return err
+	case answer.ErrorCode == "" || answer.ErrorURI != "":
+		return redact.Class(err)
+	}
+	return redact.CauseAt(err, tokenURL, tokenURL)
 }
 
 func callerGone(ctx context.Context, err error) bool {
@@ -320,10 +332,11 @@ func (f *CodeFlow) Refresh(ctx context.Context, refreshToken string) (Session, e
 	requestCtx := context.WithValue(ctx, oauth2.HTTPClient, f.refreshClient)
 	token, err := issuer.config.TokenSource(requestCtx, &oauth2.Token{RefreshToken: refreshToken}).Token()
 	if err != nil {
+		refused := printedAnswer(err, issuer.config.Endpoint.TokenURL)
 		if oauthrefusal.EndsGrant(err) {
-			return Session{}, fmt.Errorf("oidc: refresh: %w: %w", ErrGrantRefused, err)
+			return Session{}, fmt.Errorf("oidc: refresh: %w: %w", ErrGrantRefused, refused)
 		}
-		return Session{}, fmt.Errorf("oidc: refresh: %w: %w", ErrIssuerUnavailable, err)
+		return Session{}, fmt.Errorf("oidc: refresh: %w: %w", ErrIssuerUnavailable, refused)
 	}
 	session, err := f.session(ctx, issuer, token)
 	if err != nil {
@@ -359,10 +372,10 @@ func (f *CodeFlow) Revoke(ctx context.Context, refreshToken string) error {
 	var body struct {
 		Error string `json:"error"`
 	}
-	if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&body) != nil || body.Error == "" {
+	if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&body) != nil || redact.Code(body.Error) == "" {
 		return fmt.Errorf("oidc: revoke: the issuer answered HTTP %d", response.StatusCode)
 	}
-	return fmt.Errorf("oidc: revoke: the issuer answered HTTP %d %s", response.StatusCode, body.Error)
+	return fmt.Errorf("oidc: revoke: the issuer answered HTTP %d %s", response.StatusCode, redact.Code(body.Error))
 }
 
 func (f *CodeFlow) session(ctx context.Context, issuer *codeFlowIssuer, token *oauth2.Token) (Session, error) {

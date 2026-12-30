@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -18,28 +19,28 @@ func (s *server) prepareRunLaunch(write *runReportWrite) error {
 	if err := s.prepareTaskLaunchHead(write); err != nil {
 		return err
 	}
-	if s.deps.GitHub == nil {
+	if s.Deps.GitHub == nil {
 		return nil
 	}
-	write.reviewComparisonSupported = s.deps.ConflictWorker != nil
+	write.reviewComparisonSupported = s.Deps.ConflictWorker != nil
 	request := write.request
-	input := v2Body[report.Binding](request)
+	input := core.V2Body[report.Binding](request)
 	if input.TeamRun == "" {
 		return nil
 	}
-	team, err := runReportUUID("team_run", input.TeamRun)
+	team, err := core.RunReportUUID("team_run", input.TeamRun)
 	if err != nil {
 		return err
 	}
-	if _, err := runReportUUID("binding_id", input.BindingID); err != nil {
+	if _, err := core.RunReportUUID("binding_id", input.BindingID); err != nil {
 		return err
 	}
 	number, err := runReportLaunchNumber(request)
 	if err != nil {
 		return err
 	}
-	ctx := taskDependencyContext(request.Context(), write.writer.callerProject)
-	pool, err := s.readyPool()
+	ctx := core.TaskDependencyContext(request.Context(), write.writer.CallerProject)
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
 	}
@@ -49,7 +50,7 @@ func (s *server) prepareRunLaunch(write *runReportWrite) error {
 	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var role, roleType, project string
 		err := tx.QueryRow(ctx, `select coalesce(task->>'role', ''), coalesce(task->>'type', ''), team_project
-			from workflow_task_attempts where issue_key = $1 and id = $2 and team_run = $3`, write.issue, write.run, team).
+			from workflow_task_attempts where issue_key = $1 and id = $2 and team_run = $3`, write.Issue, write.Run, team).
 			Scan(&role, &roleType, &project)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -57,17 +58,17 @@ func (s *server) prepareRunLaunch(write *runReportWrite) error {
 		if err != nil {
 			return err
 		}
-		if !report.IsReviewTaskRole(role, roleType) || !write.writer.provesProjectDaemon(project) {
+		if !report.IsReviewTaskRole(role, roleType) || !write.writer.ProvesProjectDaemon(project) {
 			return nil
 		}
-		if err := taskSourceScope(ctx, tx, write.writer, write.issue); err != nil {
+		if err := core.TaskSourceScope(ctx, tx, write.writer, write.Issue); err != nil {
 			return err
 		}
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, write.issue)
+		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, write.Issue)
 		if err != nil {
 			return err
 		}
-		a := workflow.Attempt(write.run)
+		a := workflow.Attempt(write.Run)
 		if a == nil || a.TeamRun != team || !workflow.LaunchAllowed(a) {
 			return nil
 		}
@@ -126,7 +127,7 @@ func (s *server) proveReviewLaunch(ctx context.Context, write *runReportWrite, p
 	if err != nil {
 		return
 	}
-	client := s.deps.GitHub
+	client := s.Deps.GitHub
 	repositoryID := identity.Observed.RepositoryID
 	var token string
 	if compare {
@@ -156,7 +157,7 @@ func (s *server) proveReviewLaunch(ctx context.Context, write *runReportWrite, p
 	}
 	comparison.RepositoryID = repositoryID
 	write.reviewComparisonPullID = identity.Observed.PullID
-	answer, err := s.deps.ConflictWorker.ReviewComparison(ctx, conflicts.ReviewRequest{
+	answer, err := s.Deps.ConflictWorker.ReviewComparison(ctx, conflicts.ReviewRequest{
 		ReviewSubject: conflicts.ReviewSubject{Repo: comparison.Repository, RepositoryID: repositoryID,
 			Base: comparison.Base, Head: comparison.Head, Previous: comparison.Previous},
 		FetchToken: token,
@@ -192,11 +193,11 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 			return nil, err
 		}
 		if identity == nil || !identity.CanPost {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 		next.RepositoryID, next.PullID = identity.Observed.RepositoryID, identity.Observed.PullID
 		if *proof != next {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 	}
 	comparison := write.reviewComparison
@@ -215,15 +216,15 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 			current.RepositoryID > 0 && current.RepositoryID != repositoryID ||
 			pullID > 0 && current.PullRequestID != pullID ||
 			next.PullID > 0 && current.RepositoryID != repositoryID {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 	}
 	if opening != nil && !opening.MatchesIdentity(next.RepositoryID, next.PullID) {
-		return nil, errReportStale
+		return nil, core.ErrReportStale
 	}
 	if attempt.PreparedPlacement != nil && number == 1 {
 		if (placement.RepositoryID != 0 || placement.PullID != 0) && next != *placement {
-			return nil, errReportStale
+			return nil, core.ErrReportStale
 		}
 		return placement, nil
 	}

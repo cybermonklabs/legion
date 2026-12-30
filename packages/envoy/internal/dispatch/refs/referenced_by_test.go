@@ -421,7 +421,7 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 }
 
 // The documents whose excerpts a page read gives footnotes to are the ones today's whole read
-// gives them to (api's readGraphFootnotes, footnoteDocumentsMax): the first max documents, in
+// gives them to (core's ReadGraphFootnotes, FootnoteDocumentsMax): the first max documents, in
 // the order of the whole read's edges of every kind, among the edges whose excerpt is cut from a
 // document's block and calls a footnote (`[^`), a document's own mention carrying the excerpt the
 // route stores on it (StoredExcerptsOf). The seed holds 21 such documents, past the bound of 16,

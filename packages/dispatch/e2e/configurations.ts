@@ -136,6 +136,7 @@ const clockSpecNames: readonly string[] = [
   "nested-directive",
   "referenced-by-clocks",
   "textarea-list-newline-timing",
+  "threads-large",
 ];
 
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts$`);

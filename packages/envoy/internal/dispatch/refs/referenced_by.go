@@ -272,8 +272,8 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 // reader's access rule, whose excerpt is cut from a document's block and calls a footnote
 // (FootnotedDocumentBlock): a block node whose parent is a document, and a document's own
 // mention whose stored excerpt names a block the reader may see (SetDocumentMentionExcerpts). These
-// are the documents today's whole read gives footnotes to (api's readGraphFootnotes and
-// footnoteDocumentsMax), each counted at the first such edge of it, but for a document of a source
+// are the documents today's whole read gives footnotes to (core's ReadGraphFootnotes and
+// FootnoteDocumentsMax), each counted at the first such edge of it, but for a document of a source
 // the reader may not read, which takes no place. It reads only the candidates whose stored excerpt
 // calls a footnote (footnoteCandidatesStatement), checks them as a page's rows are checked, and
 // stops at max documents.

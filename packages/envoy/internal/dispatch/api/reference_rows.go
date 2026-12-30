@@ -9,12 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var referencedByRowsList = listBounds{Default: 20, Max: 200}
+var referencedByRowsList = core.ListBoundsForAPI{Default: 20, Max: 200}
 
 type referencedByFilter struct {
 	To       string   `query:"to" required:"true"`
@@ -24,7 +25,7 @@ type referencedByFilter struct {
 }
 
 type referencedByRowsV2Query struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 	referencedByFilter
 }
 
@@ -39,10 +40,10 @@ type referencedBySourceRead struct {
 }
 
 type referencedByRowsV2 struct {
-	Node    graphNodeRead            `json:"node"`
-	Sources []referencedBySourceRead `json:"sources"`
-	More    bool                     `json:"more"`
-	logPage[graphEdgeRead]
+	Node                             core.GraphNodeRead       `json:"node"`
+	Sources                          []referencedBySourceRead `json:"sources"`
+	More                             bool                     `json:"more"`
+	core.LogPage[core.GraphEdgeRead] `dispatch:"private"`
 }
 
 type referencedByCountV2 struct {
@@ -50,12 +51,12 @@ type referencedByCountV2 struct {
 }
 
 func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[referencedByRowsV2Query](r)
+	query := core.V2Query[referencedByRowsV2Query](r)
 	ctx, listing, who, ok := s.referencedByListing(w, r, query.referencedByFilter)
 	if !ok {
 		return
 	}
-	trees := wantsDisplayTrees(r)
+	trees := core.WantsDisplayTrees(r)
 	var page refs.ReferencedByPage
 	list := graphEdgeList{}
 	footnoted := []refs.Edge(nil)
@@ -75,49 +76,45 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if page.Node.Kind == "" {
-		s.writeHandlerError(w, r, referencedByIssueMissing(query.To))
+		s.WriteHandlerError(w, r, referencedByIssueMissing(query.To))
 		return
 	}
 	node, items, err := s.shapeGraphReads(ctx, page.Node, list, footnoted, trees)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if items == nil {
-		items = []graphEdgeRead{}
+		items = []core.GraphEdgeRead{}
 	}
 	answer := referencedByRowsV2{
 		Node:    node,
 		Sources: make([]referencedBySourceRead, len(page.Sources)),
 		More:    page.More,
-		logPage: logPage[graphEdgeRead]{Items: items, Limit: query.Limit, Offset: query.Offset},
+		LogPage: core.LogPage[core.GraphEdgeRead]{Items: items, Limit: query.Limit, Offset: query.Offset},
 	}
 	for index, source := range page.Sources {
 		answer.Sources[index] = referencedBySourceRead{Key: source.Key, Nodes: source.Nodes, Rows: source.Rows}
 	}
-	WriteJSON(w, http.StatusOK, answer)
-}
-
-type referenceReadHooks struct {
-	afterViewer func()
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 var referenceSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 func (s *server) inReferenceSnapshot(ctx context.Context, listing *refs.ReferencedByQuery, read func(context.Context, pgx.Tx) error) (context.Context, error) {
 	held := ctx
-	err := s.inSettingsReadWith(ctx, referenceSnapshot, jitOff, func(tx pgx.Tx) error {
-		viewing, viewer, err := snapshotViewerOf(ctx, tx)
+	err := s.InSettingsReadWith(ctx, referenceSnapshot, jitOff, func(tx pgx.Tx) error {
+		viewing, viewer, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
 		held, listing.Viewer = viewing, viewer
-		if hooks := s.referenceReadHooks; hooks != nil && hooks.afterViewer != nil {
-			hooks.afterViewer()
+		if hooks := s.ReferenceReadHooks; hooks != nil && hooks.AfterViewer != nil {
+			hooks.AfterViewer()
 		}
 		return read(held, tx)
 	})
@@ -125,7 +122,7 @@ func (s *server) inReferenceSnapshot(ctx context.Context, listing *refs.Referenc
 }
 
 func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) {
-	filter := v2Query[referencedByCountV2Query](r).referencedByFilter
+	filter := core.V2Query[referencedByCountV2Query](r).referencedByFilter
 	ctx, listing, who, ok := s.referencedByListing(w, r, filter)
 	if !ok {
 		return
@@ -140,61 +137,61 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 		return err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !found {
-		s.writeHandlerError(w, r, referencedByIssueMissing(filter.To))
+		s.WriteHandlerError(w, r, referencedByIssueMissing(filter.To))
 		return
 	}
-	WriteJSON(w, http.StatusOK, referencedByCountV2{Count: count})
+	core.WriteJSON(w, http.StatusOK, referencedByCountV2{Count: count})
 }
 
 func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, filter referencedByFilter) (context.Context, refs.ReferencedByQuery, model.Actor, bool) {
-	actor, _, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return nil, refs.ReferencedByQuery{}, model.Actor{}, false
 	}
 	if credential := actor.Credential; credential != nil && credential.Session != "" {
-		if named := requestSession(r); named != "" && named != credential.Session {
-			refuseAnotherSession(w, r)
+		if named := core.RequestSession(r); named != "" && named != credential.Session {
+			core.RefuseAnotherSession(w, r)
 			return nil, refs.ReferencedByQuery{}, model.Actor{}, false
 		}
 	}
-	listing, err := referencedByListingOf(filter, s.deps.Origins)
+	listing, err := referencedByListingOf(filter, s.Deps.Origins)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return nil, refs.ReferencedByQuery{}, model.Actor{}, false
 	}
-	return requestWithViewer(r, actor).Context(), listing, actor, true
+	return core.RequestWithViewer(r, actor).Context(), listing, actor, true
 }
 
 func referencedByIssueMissing(to string) error {
-	return errorf(apicode.NotFound, "no issue at %s", strings.TrimSpace(to))
+	return core.Errorf(apicode.NotFound, "no issue at %s", strings.TrimSpace(to))
 }
 
 func referencedByListingOf(filter referencedByFilter, origins text.Origins) (refs.ReferencedByQuery, error) {
 	raw := strings.TrimSpace(filter.To)
 	if raw == "" {
-		return refs.ReferencedByQuery{}, errorf(apicode.InvalidReference, "to is required: the dispatch:// reference of an issue")
+		return refs.ReferencedByQuery{}, core.Errorf(apicode.InvalidReference, "to is required: the dispatch:// reference of an issue")
 	}
-	ref, err := parseRequestRef(raw, origins)
+	ref, err := core.ParseRequestRef(raw, origins)
 	if err != nil {
 		return refs.ReferencedByQuery{}, err
 	}
 	if ref.Kind != "issue" {
-		return refs.ReferencedByQuery{}, errorf(apicode.InvalidReference, "%q names a %s; to names an issue, whose Referenced by list this reads", raw, ref.Kind)
+		return refs.ReferencedByQuery{}, core.Errorf(apicode.InvalidReference, "%q names a %s; to names an issue, whose Referenced by list this reads", raw, ref.Kind)
 	}
 	if filter.Surface == "" {
-		return refs.ReferencedByQuery{}, errorf(apicode.InvalidQuery, "surface is required: header or details")
+		return refs.ReferencedByQuery{}, core.Errorf(apicode.InvalidQuery, "surface is required: header or details")
 	}
 	edgeKinds, named := refs.ReferencedByEdgeKinds(filter.Kind)
 	if !named {
-		return refs.ReferencedByQuery{}, errorf(apicode.InvalidQuery, "kind is required: the edge kinds the page draws")
+		return refs.ReferencedByQuery{}, core.Errorf(apicode.InvalidQuery, "kind is required: the edge kinds the page draws")
 	}
 	nodeKinds, named := refs.ReferencedByNodeKinds(filter.NodeKind)
 	if !named {
-		return refs.ReferencedByQuery{}, errorf(apicode.InvalidQuery, "node_kind is required: the citing node kinds the page draws")
+		return refs.ReferencedByQuery{}, core.Errorf(apicode.InvalidQuery, "node_kind is required: the citing node kinds the page draws")
 	}
 	target, _ := refs.TargetOf(ref)
 	return refs.ReferencedByQuery{
@@ -207,7 +204,7 @@ func footnotedEdges(ctx context.Context, q refs.BatchQueryer, who model.Actor, l
 	if !slices.ContainsFunc(edges, func(edge refs.Edge) bool { _, calls := refs.FootnotedDocumentBlock(edge.GraphEdge); return calls }) {
 		return edges, nil
 	}
-	documents, err := refs.ReferencedByFootnoteDocuments(ctx, q, who, listing, footnoteDocumentsMax)
+	documents, err := refs.ReferencedByFootnoteDocuments(ctx, q, who, listing, core.FootnoteDocumentsMax)
 	if err != nil {
 		return nil, err
 	}
