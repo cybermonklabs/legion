@@ -641,8 +641,10 @@ var searchMeaningScan = []string{
 	searchClientConnectionCheck,
 	`set local hnsw.ef_search = 400`,
 	`set local hnsw.iterative_scan = relaxed_order`,
-	`set local plan_cache_mode = force_custom_plan`,
+	searchCustomPlans,
 }
+
+const searchCustomPlans = `set local plan_cache_mode = force_custom_plan`
 
 var searchKeywordScan = []string{
 	searchClientConnectionCheck,
@@ -905,8 +907,11 @@ func (s *Server) BeginMeaningRead(ctx context.Context, parameters SearchParamete
 }
 
 func (p SearchParameters) readScan(scan []string) []string {
-	if p.Versions != nil || p.builtin {
+	if p.Versions != nil {
 		return scan
+	}
+	if p.builtin {
+		return append(slices.Clip(scan), searchCustomPlans)
 	}
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
@@ -1731,7 +1736,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	var read searchBM25Read
 	if parameters.Versions == nil {
 		step := SearchTraceOf(ctx).startBM25()
-		read, err = readBM25By(ctx, tx, parameters, deadline)
+		read, err = readBM25By(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+searchCustomPlans)
 		step.finishBM25(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)

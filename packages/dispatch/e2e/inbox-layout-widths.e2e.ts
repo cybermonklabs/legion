@@ -634,6 +634,46 @@ test.describe("the middle-width Inbox", () => {
     }
   });
 
+  // SLOW(>=2s): a seeded Inbox loaded and its options opened by touch at three widths.
+  test("each toolbar button in Inbox options has the shared height and a 44 px press square of its own with a filter on, at 390, 768 and 1023 px", async ({
+    page,
+  }) => {
+    const { asks, firstIssue } = await seedQuestions(2);
+    await seedCommentThread(
+      firstIssue,
+      "The mirror's window moved an hour later last night, and nobody said why.",
+      "The window moves back tonight."
+    );
+    const buttons = ["panel-trigger", "bar-action", "display-menu", "more-menu"].map(
+      (control) => `[role="dialog"][aria-label="Inbox options"] [data-control="${control}"]`
+    );
+    for (const [width, high] of [
+      [390, 36],
+      [768, 28],
+      [PHONE_LAYOUT_WIDTH, 28],
+    ] as const) {
+      await page.setViewportSize({ height: 768, width });
+      await page.goto("/?type=question,reply");
+      await expect(page.locator("[data-inbox-row]")).toHaveCount(asks.length + 1);
+      await page.getByRole("button", { exact: true, name: "Inbox options" }).tap();
+      const drawn = page.locator(buttons.join(", ")).filter({ visible: true });
+      await expect(
+        drawn.and(page.getByRole("button", { exact: true, name: "Mark all read" })),
+        `${width}px: the unread reply offers Mark all read`
+      ).toBeVisible();
+      await expect(drawn, `${width}px: Filter, Mark all read, View and More`).toHaveCount(4);
+      await nextFrames(page);
+      const heights = await drawn.evaluateAll((faces) =>
+        faces.map((face) => Math.round(face.getBoundingClientRect().height))
+      );
+      expect(heights, `${width}px: the four heights`).toEqual([high, high, high, high]);
+      const findings: string[] = [];
+      for (const button of buttons)
+        findings.push(...(await designFindings(page, button, "presses")));
+      expect(findings, `${width}px: presses on each of the four`).toEqual([]);
+    }
+  });
+
   // SLOW(>=2s): seed a real Inbox, exercise the compressed toolbar and minimum divider at both widths.
   test("Search, active filters and compose fit the split list at its minimum width", async ({
     page,
