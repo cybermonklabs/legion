@@ -32,9 +32,8 @@ import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
 import { readFailed } from "./api/page-error";
-import { readWhoAmI, userAgentStateQuery, whoAmIQuery } from "./api/queries";
+import { readWhoAmI, type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askAfterSignInNews, signInToldAt } from "./api/query-client";
-import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
   armHandOff,
@@ -473,7 +472,7 @@ function NavigationContents({
   onSignOut: () => void;
   signOutError: string | undefined;
   signOutPending: boolean;
-  user: AuthenticatedUser;
+  user: SignedInUser;
 }): ReactNode {
   const signOutFooter = useRef<HTMLDivElement>(null);
   const signOutButton = useRef<HTMLButtonElement>(null);
@@ -643,7 +642,7 @@ function LiveUpdatesStopped(): ReactNode {
   );
 }
 
-function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
+function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [inboxDrawer, setInboxDrawer] = useState<"unopened" | "open" | "closed">("unopened");
@@ -1248,7 +1247,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   );
 }
 
-function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
+function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
   const queryClient = useQueryClient();
   const login = user.login;
   useEffect(() => {
