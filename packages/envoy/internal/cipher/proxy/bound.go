@@ -486,7 +486,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// answer as a new request of the grant is answered, and the refusal stands only where that read
 	// lets the request go on.
 	refuseRead := func(status int, code, reason string) {
-		if bodyRead && secret != nil {
+		// MUTANT: a refusal decided on a held body is answered with no read after it.
+		if false && bodyRead && secret != nil {
 			slot := ""
 			if bound {
 				slot = chosen.slot
