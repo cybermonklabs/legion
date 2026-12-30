@@ -180,12 +180,13 @@ The three share one module, which pins their dependency versions, and one image;
 - A direct write that splits or judges block-schema content owns its schema check at the transaction boundary (`docs.UnderTransactionSchema`, `FenceTransactionSchema`).
   Its callback stages the whole decision, including refusals, and releases an uncommitted attempt before repeating it once under an installed schema.
   Two movements refuse the request with retryable 503 and no committed rows or events.
+  A close is the exception: the read of its checks repeats once by itself, so a close can still be stored after two movements, judged under one schema.
   The check runs after every other step of the transaction, with only the database's COMMIT left to send, because a step that runs a statement gives an install time to land.
   A real database commit attempt is final, even if its response is lost.
   A callback can run several times, so it sets again each value that it leaves outside itself.
   The callback holds every refusal and every read that block content decides: the checks of a close, the blocks of a selected plan, and the approval that the source of a taken task needs.
   No block schema changes what GitHub answers, so a close and a plan selection read GitHub once and share the answers between their repeats.
-  An accepted run report and a merge gate round read GitHub again when they repeat.
+  An accepted run report, a merge gate round, a check result and a task launch that names no revision read GitHub again when they repeat.
   Background item and document indexes use the same transaction fence but leave overtaken work owed for the next tick after the first movement.
   Edit notices and issue task counts compare the schema directly before their commits: an overtaken notice stays due for the next sweep, and an overtaken batch of counts is counted again in its pass.
   A check-state round writes CI expiry, whole-read requests and supersession marks outside its publication fence, each in a lease-fenced transaction of its own.
