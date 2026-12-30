@@ -148,8 +148,8 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 	}{
 		"its own identity": {row: Recorded{Version: 2, Identity: own}},
 		"a null name, filled with the first identity the file declares": {row: Recorded{Version: 2, Unnamed: true}, fixes: []Fix{{Version: 2, To: earlier}}},
-		"an empty name that is not null":                                {row: Recorded{Version: 2, Identity: Identity{Checksum: own.Checksum}}, refused: []string{`version 2 is recorded as "" sha256 "` + own.Checksum + `"`, "no replaces line can name what this row records"}},
-		"a name and a null checksum":                                    {row: Recorded{Version: 2, Identity: Identity{Name: own.Name}}, refused: []string{`version 2 is recorded as "0002_second.up.sql" sha256 ""`, "no replaces line can name what this row records"}},
+		"an empty name that is not null":                                {row: Recorded{Version: 2, Identity: Identity{Checksum: own.Checksum}}, refused: []string{`version 2 is recorded as "" sha256 "` + own.Checksum + `"`, "need not keep its data, reset it (drop it, create it empty and let the server migrate it)", "no replaces line can name what this row records"}},
+		"a name and a null checksum":                                    {row: Recorded{Version: 2, Identity: Identity{Name: own.Name}}, refused: []string{`version 2 is recorded as "0002_second.up.sql" sha256 ""`, "need not keep its data, reset it (drop it, create it empty and let the server migrate it)", "no replaces line can name what this row records"}},
 		"a replaced identity":                                           {row: Recorded{Version: 2, Identity: earlier}},
 		"a version with no file":                                        {row: Recorded{Version: 7, Identity: other}},
 		"another name": {row: Recorded{Version: 2, Identity: other}, refused: []string{"version 2 is recorded as " + other.String(), "file of version 2 is " + own.String(), "after the replaces lines it has", "-- replaces: " + other.String(),

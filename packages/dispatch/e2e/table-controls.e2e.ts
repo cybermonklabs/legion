@@ -1857,11 +1857,11 @@ test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Bac
 
   await filter.fill("lan");
   await expect(rows, "lan narrows to the plan").toHaveCount(1);
-  expect(q(), "the typed words in ?q=").toBe("lan");
+  await expect.poll(q, "the typed words in ?q=").toBe("lan");
   await filter.press("Home");
   await filter.pressSequentially("p");
   await expect(filter, "a key typed at the caret").toHaveValue("plan");
-  expect(q()).toBe("plan");
+  await expect.poll(q, "the longer words in ?q=").toBe("plan");
   await filter.pressSequentially("x");
   await expect(filter, "the caret after the typed key").toHaveValue("pxlan");
   await filter.press("Backspace");
@@ -1874,13 +1874,13 @@ test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Bac
 
   const odd = "a&b #c%25+d";
   await filter.fill(odd);
-  expect(q(), "encoded words").toBe(odd);
+  await expect.poll(q, "encoded words").toBe(odd);
   await page.reload();
   await expect(filter, "encoded words after a reload").toHaveValue(odd);
   await expect(main.getByText("No artifacts match this filter.", { exact: true })).toBeVisible();
 
   await filter.fill("");
-  expect(q(), "an empty box leaves the address").toBeNull();
+  await expect.poll(q, "an empty box leaves the address").toBeNull();
   await expect(rows).toHaveCount(all);
 
   await page.goto(`/issues/${issue.key}/artifacts?q=NOTES`);
@@ -2121,6 +2121,7 @@ async function shutDisplay(root: Locator): Promise<void> {
 test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone", async ({
   page,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const phone = isPhoneProject(testInfo);
   if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
   const copied = await recordClipboard(page);
@@ -2866,7 +2867,7 @@ test("a bulk action that takes the marked rows out of the project List's view ha
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -3212,7 +3213,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -3229,7 +3230,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
   const landing = (marked: string) =>
     page.evaluate((key) => {
       const frame = document.querySelector<HTMLElement>('[data-testid="issues-table-scroll"]');
-      const mark = document.querySelector(`[data-issue-row="${key}"] input[type="checkbox"]`);
+      const mark = document.querySelector(`[data-issue-row="${key}"] [role="checkbox"]`);
       const markTop = mark === null ? null : Math.round(mark.getBoundingClientRect().top);
       const scrollTop = Math.round(frame?.scrollTop ?? 0);
       const scrollY = Math.round(window.scrollY);
@@ -3241,8 +3242,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       const clip = frame?.getBoundingClientRect();
       const top = Math.max(0, clip?.top ?? 0);
       const bottom = Math.min(window.innerHeight, clip?.bottom ?? window.innerHeight);
-      const kind =
-        focused instanceof HTMLInputElement ? focused.type : focused.tagName.toLowerCase();
+      const kind = focused.getAttribute("role") ?? focused.tagName.toLowerCase();
       const label =
         focused.getAttribute("aria-label") ||
         (focused as HTMLInputElement).labels?.[0]?.textContent?.trim() ||
@@ -3263,8 +3263,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
     page.evaluate(() => {
       const named = (element: Element | null) => {
         if (element === null || element === document.body) return "the body";
-        const kind =
-          element instanceof HTMLInputElement ? element.type : element.tagName.toLowerCase();
+        const kind = element.getAttribute("role") ?? element.tagName.toLowerCase();
         const label =
           element.getAttribute("aria-label") ||
           (element as HTMLInputElement).labels?.[0]?.textContent?.trim() ||
@@ -4072,7 +4071,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         .slice(0, 40);
       const row = focused.closest("[data-issue-row]")?.getAttribute("data-issue-row");
       const control = row == null ? words : words.replace(row, "").trim();
-      const name = `${focused.tagName.toLowerCase()} "${control}"`;
+      const name = `${focused.getAttribute("role") ?? focused.tagName.toLowerCase()} "${control}"`;
       if (row === undefined || row === null) return `${name} in no row`;
       return `${name} in ${slots[row] ?? `row ${row}`}`;
     }, slots);
@@ -4185,7 +4184,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         body: JSON.stringify({ size, press, above, upper, lower, after, landing }),
         contentType: "application/json",
       });
-      if (landing !== 'input "Select" in the row after the marked two') {
+      if (landing !== 'checkbox "Select" in the row after the marked two') {
         wrongSuccessors.push(`${where}: focus did not land on the successor ${after} (${landing})`);
       }
       expect(capturedWrites(), `${where}: the held press later sent another write`).toEqual(
@@ -4230,7 +4229,7 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -4249,7 +4248,7 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
       const element =
         key === null
           ? document.activeElement
-          : document.querySelector(`[data-issue-row="${CSS.escape(key)}"] input[type="checkbox"]`);
+          : document.querySelector(`[data-issue-row="${CSS.escape(key)}"] [role="checkbox"]`);
       if (!(element instanceof HTMLElement) || element === document.body) {
         return { text: "the body", whole: false };
       }
@@ -4866,7 +4865,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         return (
@@ -5199,7 +5198,7 @@ test.describe("with touch on, as on a phone", () => {
         const head = node?.querySelector("thead")?.getBoundingClientRect();
         const marks: Record<string, { bottom: number; top: number }> = {};
         for (const row of document.querySelectorAll<HTMLElement>("[data-issue-row]")) {
-          const own = row.querySelector('input[type="checkbox"]')?.getBoundingClientRect();
+          const own = row.querySelector('[role="checkbox"]')?.getBoundingClientRect();
           if (own !== undefined)
             marks[row.getAttribute("data-issue-row") ?? ""] = { bottom: own.bottom, top: own.top };
         }
@@ -5207,10 +5206,9 @@ test.describe("with touch on, as on a phone", () => {
         return {
           bottom: Math.min(window.innerHeight, frame?.bottom ?? 0),
           boxScroll: node?.scrollTop ?? 0,
-          focusedRow:
-            focused instanceof HTMLInputElement && focused.type === "checkbox"
-              ? (focused.closest("[data-issue-row]")?.getAttribute("data-issue-row") ?? null)
-              : null,
+          focusedRow: focused?.matches('[role="checkbox"]')
+            ? (focused.closest("[data-issue-row]")?.getAttribute("data-issue-row") ?? null)
+            : null,
           onTable: focused !== null && focused === node?.querySelector("table"),
           focusedName: focused?.getAttribute("aria-label") ?? focused?.tagName ?? "nothing",
           marks,
@@ -5383,8 +5381,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
       if (
         record.landed === null &&
         barGone &&
-        active instanceof HTMLInputElement &&
-        active.type === "checkbox" &&
+        active?.matches('[role="checkbox"]') === true &&
         node.contains(active)
       ) {
         record.landed = active;

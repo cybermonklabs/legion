@@ -1,0 +1,14 @@
+# nats-session-list-held-without-the-reserve: a list is free at its login's end by the auth service's clock, when the hub can still hold the connection.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestAnotherListIsTakenOnceTheLastLoginAndTheReserveAreOver/one-login
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -106,7 +106,7 @@
+ 
+ func (s Store) store(ctx context.Context, session string, l List, lasts time.Duration) (string, error) {
+ 	var id string
+-	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
++	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, newID(), l.Access, l.projects(), l.Identity, lasts).Scan(&id)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		return "", nil
+ 	}

@@ -91,6 +91,13 @@ TOOLS = {
         "CLUSTERED_HUB_NATS_SERVER": "//bazel/tools:nats_server_2_15_4",
         "CLUSTERED_HUB_RELOADER": "//bazel/tools:nats_server_config_reloader",
     }),
+    "codegraph": struct(
+        path = ["//bazel/tools:codegraph"],
+        data = [
+            "@codegraph_cli_checkout//:members.txt",
+            "@codegraph_cli_checkout//:store",
+        ],
+    ),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
@@ -151,6 +158,14 @@ TOOLS = {
         path = ["//bazel/tools:lean", "//bazel/tools:lake"],
         files = {"MODELS_LAKE": "//bazel/tools:lake"},
         data = ["//bazel/tools:lean_toolchain"],
+    ),
+    "lean_machcsl_r24": struct(
+        files = {"LEAN_READER_R24": "//bazel/tools:lean_machcsl_r24"},
+        data = ["//bazel/tools:lean_machcsl_r24_toolchain"],
+    ),
+    "lean_machcsl_r26": struct(
+        files = {"LEAN_READER_R26": "//bazel/tools:lean_machcsl_r26"},
+        data = ["//bazel/tools:lean_machcsl_r26_toolchain"],
     ),
     "loopback_libpq": struct(files = {"LOOPBACK_LIBPQ": "@postgresql//:libpq"}),
     "nats_servers": struct(files = {

@@ -1,0 +1,503 @@
+// Package agentruntest is a scripted agent program for tests. On the wire and on the disk it does
+// what Claude Code 2.1.355 did behind @agentclientprotocol/claude-agent-acp 0.120.1. A test says
+// what the model does in each turn. A prompt that comes during a turn waits for its end.
+package agentruntest
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
+)
+
+// Model is the name of the model that each turn reports.
+const Model = "claude-scripted-1"
+
+// Agent is the scripted agent. ConfigDir is the directory that Claude Code keeps its conversations
+// under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
+// Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
+//
+// One Agent can serve one run after the other, as a program that starts again does.
+type Agent struct {
+	ConfigDir string
+	Play      func(*Turn) Outcome
+	Refuse    func(prompt string) *acp.RequestError
+
+	mu       sync.Mutex
+	requests []Request
+	live     *live
+}
+
+// Request is one message that the agent got from its client.
+type Request struct {
+	Method string
+	Params json.RawMessage
+}
+
+// Text gives the text blocks of a prompt, joined.
+func (r Request) Text() string {
+	var prompt acp.PromptRequest
+	if json.Unmarshal(r.Params, &prompt) != nil {
+		return ""
+	}
+	return textOf(prompt.Prompt)
+}
+
+// Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
+// API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
+// Code's own result, as when it died. CostUSD is what this turn cost. Then is a turn that the agent
+// starts itself right after this one, before it takes another prompt.
+type Outcome struct {
+	Stop    acp.StopReason
+	Error   *acp.RequestError
+	Status  int
+	Silent  bool
+	CostUSD float64
+	Then    func(*Turn) Outcome
+}
+
+// Overloaded is the outcome of a turn after Claude Code has given up on an overloaded model.
+func Overloaded() Outcome {
+	return Outcome{Status: 529, Error: &acp.RequestError{
+		Code:    -32603,
+		Message: "Internal error: API Error: 529 Overloaded",
+		Data:    json.RawMessage(`{"errorKind":"server_error"}`),
+	}}
+}
+
+// Requests gives all messages that the agent got, in all its runs, oldest first.
+func (a *Agent) Requests() []Request {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.requests)
+}
+
+// Prompts gives the texts of all prompts that the agent got, in all its runs, oldest first.
+func (a *Agent) Prompts() []string {
+	var texts []string
+	for _, request := range a.Requests() {
+		if request.Method == acp.AgentMethodSessionPrompt {
+			texts = append(texts, request.Text())
+		}
+	}
+	return texts
+}
+
+// Work lets the agent start a turn itself, as Claude Code does when a job in the background ends. It
+// returns when the turn has ended.
+func (a *Agent) Work(play func(*Turn) Outcome) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	if turn := served.take("task-notification", nil); turn != nil {
+		turn.run(play)
+	}
+}
+
+// Serve speaks ACP on conn until its input ends, and returns when each turn has ended with it.
+func (a *Agent) Serve(conn io.ReadWriter) error {
+	ctx, end := context.WithCancel(context.Background())
+	served := &live{agent: a, ctx: ctx, out: conn}
+	a.mu.Lock()
+	a.live = served
+	a.mu.Unlock()
+	defer served.turns.Wait()
+	defer end()
+
+	input := bufio.NewReader(conn)
+	for {
+		line, err := input.ReadBytes('\n')
+		if err != nil {
+			if err == io.EOF || err == io.ErrClosedPipe {
+				return nil
+			}
+			return err
+		}
+		var message struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(line, &message); err != nil {
+			return fmt.Errorf("the client sent no JSON: %w", err)
+		}
+		if message.Method == "" {
+			continue
+		}
+		a.mu.Lock()
+		a.requests = append(a.requests, Request{Method: message.Method, Params: message.Params})
+		a.mu.Unlock()
+		served.handle(message.ID, message.Method, message.Params)
+	}
+}
+
+type live struct {
+	agent *Agent
+	ctx   context.Context
+	turns sync.WaitGroup
+
+	writing sync.Mutex
+	out     io.Writer
+
+	mu    sync.Mutex
+	store store
+	total float64
+	turn  *Turn
+	idle  chan struct{}
+}
+
+func (l *live) send(message map[string]any) {
+	message["jsonrpc"] = "2.0"
+	line, err := json.Marshal(message)
+	if err != nil {
+		panic(err)
+	}
+	l.writing.Lock()
+	defer l.writing.Unlock()
+	_, _ = l.out.Write(append(line, '\n'))
+}
+
+func (l *live) reply(id json.RawMessage, result any) {
+	l.send(map[string]any{"id": id, "result": result})
+}
+
+func (l *live) refuse(id json.RawMessage, refusal *acp.RequestError) {
+	l.send(map[string]any{"id": id, "error": refusal})
+}
+
+func (l *live) update(update map[string]any) {
+	l.send(map[string]any{"method": acp.ClientMethodSessionUpdate, "params": map[string]any{
+		"sessionId": l.store.conversation, "update": update,
+	}})
+}
+
+func (l *live) raw(message map[string]any) {
+	message["session_id"] = l.store.conversation
+	l.send(map[string]any{"method": "_claude/sdkMessage", "params": map[string]any{
+		"sessionId": l.store.conversation, "message": message,
+	}})
+}
+
+func (l *live) handle(id json.RawMessage, method string, params json.RawMessage) {
+	var asked struct {
+		Session string             `json:"sessionId"`
+		Prompt  []acp.ContentBlock `json:"prompt"`
+	}
+	if err := json.Unmarshal(params, &asked); err != nil {
+		l.refuse(id, &acp.RequestError{Code: -32602, Message: err.Error()})
+		return
+	}
+	switch method {
+	case acp.AgentMethodInitialize:
+		l.reply(id, map[string]any{
+			"protocolVersion": 1,
+			"agentCapabilities": map[string]any{
+				"loadSession":         true,
+				"promptCapabilities":  map[string]any{"image": true, "embeddedContext": true},
+				"sessionCapabilities": map[string]any{"resume": map[string]any{}, "close": map[string]any{}},
+			},
+			"agentInfo":   map[string]any{"name": "agentruntest", "version": "1"},
+			"authMethods": []any{},
+		})
+	case acp.AgentMethodSessionNew:
+		l.store = store{directory: l.agent.ConfigDir, conversation: uuid.NewString()}
+		l.reply(id, map[string]any{"sessionId": l.store.conversation})
+	case acp.AgentMethodSessionLoad, acp.AgentMethodSessionResume:
+		kept := store{directory: l.agent.ConfigDir, conversation: asked.Session}
+		rows, err := kept.rows()
+		if err != nil {
+			l.refuse(id, &acp.RequestError{Code: -32002, Message: "Resource not found: " + asked.Session})
+			return
+		}
+		l.store = kept
+		l.total = 0
+		for _, row := range rows {
+			if row.Type == "cost-state" {
+				l.total = row.Cost
+			}
+			if method == acp.AgentMethodSessionLoad {
+				l.replay(row)
+			}
+		}
+		l.reply(id, map[string]any{})
+	case acp.AgentMethodSessionSetConfigOption:
+		l.reply(id, map[string]any{"configOptions": []any{}})
+	case acp.AgentMethodSessionPrompt:
+		if refuse := l.agent.Refuse; refuse != nil {
+			if refusal := refuse(textOf(asked.Prompt)); refusal != nil {
+				l.refuse(id, refusal)
+				return
+			}
+		}
+		l.turns.Go(func() {
+			turn := l.take("human", asked.Prompt)
+			if turn == nil {
+				return
+			}
+			turn.answer = id
+			play := l.agent.Play
+			if play == nil {
+				play = func(turn *Turn) Outcome { return turn.Reply("OK") }
+			}
+			turn.run(play)
+		})
+	case acp.AgentMethodSessionCancel:
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.turn != nil {
+			l.turn.cancel()
+		}
+	default:
+		l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
+	}
+}
+
+func (l *live) replay(row row) {
+	switch {
+	case row.Type == "user" && row.Parent != "":
+		l.update(map[string]any{
+			"sessionUpdate": "user_message_chunk", "content": acp.TextBlock(row.text()),
+			"_meta": map[string]any{"claudeCode": map[string]any{"parentToolUseId": row.Parent}},
+		})
+	case row.Type == "user" && row.Origin.Kind == "human":
+		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(row.text())})
+	case row.Type == "user":
+		for _, part := range row.parts() {
+			if part.Type == "tool_result" {
+				l.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": part.Call, "status": "completed"})
+			}
+		}
+	case row.Type == "assistant":
+		for _, part := range row.parts() {
+			switch part.Type {
+			case "text":
+				l.update(map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": row.ID, "content": acp.TextBlock(part.Text)})
+			case "tool_use":
+				l.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": part.ID, "status": "pending", "kind": "execute", "title": part.Input["command"]})
+			}
+		}
+	}
+}
+
+func (l *live) take(origin string, prompt []acp.ContentBlock) *Turn {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for l.turn != nil {
+		idle := l.idle
+		l.mu.Unlock()
+		select {
+		case <-idle:
+		case <-l.ctx.Done():
+		}
+		l.mu.Lock()
+		if l.ctx.Err() != nil {
+			return nil
+		}
+	}
+	l.idle = make(chan struct{})
+	l.turn = l.newTurn(origin, prompt)
+	return l.turn
+}
+
+func (l *live) newTurn(origin string, prompt []acp.ContentBlock) *Turn {
+	ctx, cancel := context.WithCancel(l.ctx)
+	return &Turn{Prompt: prompt, live: l, id: uuid.NewString(), origin: origin, ctx: ctx, cancel: cancel}
+}
+
+func (t *Turn) run(play func(*Turn) Outcome) {
+	for play != nil {
+		t.live.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"})
+		if t.Prompt != nil {
+			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "queued"})
+			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "started"})
+		}
+		outcome := play(t)
+		if t.live.ctx.Err() != nil {
+			return
+		}
+		t.end(outcome)
+		t, play = t.live.next(outcome.Then != nil), outcome.Then
+	}
+}
+
+func (l *live) next(own bool) *Turn {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if own {
+		l.turn = l.newTurn("task-notification", nil)
+	} else {
+		l.turn = nil
+		close(l.idle)
+	}
+	return l.turn
+}
+
+// Turn is one turn of the agent. Prompt is empty for a turn that the agent started itself.
+type Turn struct {
+	Prompt []acp.ContentBlock
+
+	live   *live
+	id     string
+	origin string
+	answer json.RawMessage
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// Text gives the text blocks of the prompt, joined.
+func (t *Turn) Text() string { return textOf(t.Prompt) }
+
+// Show writes the prompt into the conversation, as Claude Code does before it asks the model.
+func (t *Turn) Show() {
+	t.live.store.write(map[string]any{
+		"type": "user", "uuid": t.id, "origin": map[string]any{"kind": "human"},
+		"message": map[string]any{"role": "user", "content": written(t.Prompt)},
+	})
+}
+
+// Say sends a piece of the model's answer, and writes it into the conversation.
+func (t *Turn) Say(text string) {
+	id := uuid.NewString()
+	t.live.store.write(map[string]any{
+		"type": "assistant", "uuid": id,
+		"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": text}}},
+	})
+	t.live.update(map[string]any{"sessionUpdate": "agent_message_chunk", "messageId": id, "content": acp.TextBlock(text)})
+}
+
+// Call starts a tool call with this command, and gives its ID.
+func (t *Turn) Call(command string) string {
+	id := callID()
+	t.live.store.write(map[string]any{
+		"type": "assistant", "uuid": uuid.NewString(),
+		"message": map[string]any{"role": "assistant", "content": []any{map[string]any{
+			"type": "tool_use", "id": id, "name": "Bash", "input": map[string]any{"command": command},
+		}}},
+	})
+	t.announce(id, command)
+	return id
+}
+
+// Announce starts a tool call with this command and tells the client of it, as Call does, but writes
+// nothing into the conversation: so it is when Claude Code ends before it has written the call. It
+// gives the ID of the call.
+func (t *Turn) Announce(command string) string {
+	id := callID()
+	t.announce(id, command)
+	return id
+}
+
+func callID() string { return "toolu_" + strings.ReplaceAll(uuid.NewString(), "-", "") }
+
+func (t *Turn) announce(id, command string) {
+	t.live.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": id, "status": "pending", "kind": "execute", "title": "Terminal"})
+	t.live.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "title": command})
+}
+
+// Answer ends a tool call.
+func (t *Turn) Answer(call string) {
+	t.live.store.write(map[string]any{
+		"type": "user", "uuid": uuid.NewString(),
+		"message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": call, "content": "done"}}},
+	})
+	t.Close(call)
+}
+
+// Close tells the client that a tool call has its answer, as Answer does, but writes nothing into the
+// conversation: so it is when Claude Code ends before it has written the answer.
+func (t *Turn) Close(call string) {
+	t.live.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"})
+}
+
+// Instruct writes the prompt of a subagent that this tool call started into the conversation.
+func (t *Turn) Instruct(call, text string) {
+	t.live.store.write(map[string]any{
+		"type": "user", "uuid": uuid.NewString(), "isSidechain": true, "parent_tool_use_id": call,
+		"message": map[string]any{"role": "user", "content": written([]acp.ContentBlock{acp.TextBlock(text)})},
+	})
+}
+
+// Reply shows the prompt, says text and completes the turn.
+func (t *Turn) Reply(text string) Outcome {
+	if t.Prompt != nil {
+		t.Show()
+	}
+	t.Say(text)
+	return Outcome{}
+}
+
+// Done ends when the client cancels the turn, and with the connection.
+func (t *Turn) Done() <-chan struct{} { return t.ctx.Done() }
+
+// Until waits for ready, or for the end of Done where that comes first.
+func (t *Turn) Until(ready <-chan struct{}) {
+	select {
+	case <-ready:
+	case <-t.ctx.Done():
+	}
+}
+
+// Hold works until the client cancels the turn or the connection ends.
+func (t *Turn) Hold() Outcome {
+	<-t.ctx.Done()
+	return Outcome{Stop: acp.StopReasonCancelled}
+}
+
+// Dismiss answers the prompt as cancelled while the turn still works. So does the adapter when a stop
+// comes before Claude Code has shown the prompt. The result of the turn follows with its outcome.
+func (t *Turn) Dismiss() {
+	t.live.reply(t.answer, map[string]any{"stopReason": acp.StopReasonCancelled})
+	t.answer = nil
+}
+
+func (t *Turn) end(outcome Outcome) {
+	defer t.cancel()
+	l := t.live
+	l.total += outcome.CostUSD
+	if outcome.Status != 0 {
+		l.raw(map[string]any{"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error_status": outcome.Status})
+	}
+	if !outcome.Silent {
+		l.update(map[string]any{"sessionUpdate": "usage_update", "used": 1, "size": 2, "_meta": map[string]any{"_claude/model": Model}})
+		result := map[string]any{
+			"type": "result", "subtype": "success", "is_error": outcome.Error != nil, "total_cost_usd": l.total,
+			"origin": map[string]any{"kind": t.origin},
+		}
+		if t.Prompt != nil {
+			result["user_message_uuids"] = []string{t.id}
+		}
+		if outcome.Status != 0 {
+			result["api_error_status"] = outcome.Status
+		}
+		l.raw(result)
+		l.store.write(map[string]any{"type": "cost-state", "totalCostUSD": l.total})
+	}
+
+	switch {
+	case t.answer == nil:
+	case outcome.Error != nil:
+		l.refuse(t.answer, outcome.Error)
+	case outcome.Stop != "":
+		l.reply(t.answer, map[string]any{"stopReason": outcome.Stop})
+	default:
+		l.reply(t.answer, map[string]any{"stopReason": acp.StopReasonEndTurn})
+	}
+	l.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
+}
+
+func textOf(blocks []acp.ContentBlock) string {
+	var texts []string
+	for _, block := range blocks {
+		if block.Text != nil {
+			texts = append(texts, block.Text.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}

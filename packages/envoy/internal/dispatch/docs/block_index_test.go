@@ -127,6 +127,14 @@ func holderOf(t *testing.T, service *Service, artifactID, reference string) stri
 	return blocks[holder].ID
 }
 
+func blockOffsetsOf(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {
+	offsets := make([]pmdoc.BlockOffset, len(blocks))
+	for index, block := range blocks {
+		offsets[index] = pmdoc.BlockOffset{ID: block.ID, Type: block.Type, From: block.From, To: block.To, Attributes: block.Attributes}
+	}
+	return offsets
+}
+
 type blockPair struct {
 	BlockID, ToKind, ToID string
 	CreatedVersion        int

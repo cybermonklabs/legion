@@ -40,7 +40,7 @@
 #### Checks and pushes
 
 - **Targeted runs.** Take turns with subagents on targeted checks. Use separate test databases and ports. Keep tests and migrations off the database named by `OMP_SESSION_SQL_DSN_FILE`.
-- **CI.** Run only needed CI jobs by hand. Speed up slow checks without dropping them or moving them. Do not repeat passed runs on unchanged inputs. A merge queue runs only the slow suites its own selection chooses, not every suite the pull request omitted.
+- **CI.** Run only needed CI jobs by hand. Speed up slow checks without dropping them or moving them. Do not repeat passed runs on unchanged inputs. Rerun a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error) once, with `gh run rerun <run-id> --failed`, or without `--failed` where the repository's guide says to rerun all jobs; restart any other red run only as **Restarting CI** says. A merge queue runs only the slow suites its own selection chooses, not every suite the pull request omitted.
 - **Merge checks.** `merge-window` (Legion merge order), `merge-bot` and `Dispatch verification` (Legion verification) report merge state.
   Only the role that merges or enqueues waits on a required merge check.
   A required `merge-bot` check passes just before the merge. No run or a failed run of `merge-bot` is not a failed CI job. Dispatch posts no `merge-bot` check if the trunk does not require it.
@@ -161,7 +161,7 @@
   The role then writes the wait's end time and follows the wait.
 - **CI reads.** Read runs, attempts, jobs and conclusions from the event store, and read them from GitHub only where the GitHub App budget above allows.
   `tq sql "SELECT job_id, name, status, conclusion FROM events.ci_jobs_public WHERE run_id = <run id> AND run_attempt = <attempt> ORDER BY action_rank DESC LIMIT 1 BY job_id"` lists an attempt's jobs, and `events.ci_runs_public` holds the attempt's own status and conclusion.
-  Read each completed job's log and each artifact from GitHub at most once per pod, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` or `artifact-<artifact id>.zip`; read that copy if it exists.
+  Read each completed job's log and each artifact from GitHub at most once per pod, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`); read that copy if it exists.
   Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
   If you made the claim, download the file to a temporary name in that directory and rename it to the copy; if any step fails, write the reason to a temporary file in `<copy>.claim` and rename it to `<copy>.claim/error`.
   If the claim was there, wait in the shell, up to 5 minutes, until the copy or that error exists, checking only those local files (not a CI read); read the copy if it exists, and if neither exists at the end, write `timeout` to that error in the same way.

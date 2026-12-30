@@ -147,9 +147,9 @@ func (t *receiveTerm) settled(m *nats.Msg) {
 
 func (t *receiveTerm) publishAnswer(m *nats.Msg, kind durableReplyKind, delay time.Duration) error {
 	if t.receiver == nil {
-		return publishDurableAnswer(nil, m, kind, delay)
+		return publishDurableAnswer(nil, "", m, kind, delay)
 	}
-	return publishDurableAnswer(t.receiver.client, m, kind, delay)
+	return publishDurableAnswer(t.receiver.client, t.receiver.consumer, m, kind, delay)
 }
 
 func (t *receiveTerm) answer(m *nats.Msg, kind durableReplyKind, delay time.Duration) error {
