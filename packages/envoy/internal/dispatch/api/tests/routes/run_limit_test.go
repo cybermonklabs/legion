@@ -310,8 +310,8 @@ func TestARewriteStillWithTheModelFailsAtItsRequestsLimit(t *testing.T) {
 		return calls, calls == 1
 	})
 	runs.Set(apitest.FakeClockEpoch.Add(contracts.IdempotencyRunLimit))
-	if reason := rig.WaitRewrite(id, model.RewriteFailed); reason != core.AskRewriteStoppedForTest {
-		t.Errorf("the rewrite failed for %q, want %q", reason, core.AskRewriteStoppedForTest)
+	if reason := rig.WaitRewrite(id, model.RewriteFailed); reason != apitest.AskRewriteStopped {
+		t.Errorf("the rewrite failed for %q, want %q", reason, apitest.AskRewriteStopped)
 	}
 	if failed := apitest.CountRows(t, rig.Database, `select count(*) from events where type = 'ask.rewrite_failed' and payload->>'id' = $1`, id); failed != 0 {
 		t.Errorf("the rewrite appended %d ask.rewrite_failed events after its request's limit, want none", failed)

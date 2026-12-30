@@ -138,7 +138,10 @@ func TestEveryListenerModeReadsThePrivacyAnswerButOnlyDispatchWritesIt(t *testin
 			return map[string]bus.ProjectPrivacy{"PRIV": {Explained: true, Newest: revision, NewestState: state}}, nil
 		}
 	}
-	synced, err := old.Sync(ctx, newestSwitch(1, "committed"))
+	prepared := func(context.Context, []bus.MissingProject) (map[string]bus.ProjectPrivacy, error) {
+		return newestSwitch(1, "committed")(ctx, nil)
+	}
+	synced, err := old.Sync(ctx, newestSwitch(1, "committed"), prepared)
 	require.NoError(t, err)
 	require.Equal(t, []string{"PRIV"}, synced.Put)
 	synced, err = old.Sync(ctx, newestSwitch(2, "cancelled"))
