@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -335,6 +336,11 @@ func newScopedBusRig(t *testing.T, scope string) (*busRig, *testnatscallout.Hub)
 	cfg := workflowConfig(t, "")
 	hub := testnatscallout.Start(t, "daemon/-/"+scope+"="+tokenAccount, readServiceToken,
 		testnatscallout.DaemonProjects(tokenAccount, cfg.Project))
+	return newScopedBusRigOn(t, cfg, hub), hub
+}
+
+func newScopedBusRigOn(t *testing.T, cfg config.Config, hub *testnatscallout.Hub) *busRig {
+	t.Helper()
 	cfg.NatsURLs = []string{hub.URL()}
 	cfg.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
 	cfg.ScopedNATSIntake = true
@@ -347,7 +353,16 @@ func newScopedBusRig(t *testing.T, scope string) (*busRig, *testnatscallout.Hub)
 	}); err != nil {
 		t.Fatalf("create the notification stream: %v", err)
 	}
-	return newBusRigOn(newLiveProofThrough(t, cfg, js, true)), hub
+	return newBusRigOn(newLiveProofThrough(t, cfg, js, true))
+}
+
+func showGatedRoot(r *busRig, issue int) {
+	r.t.Helper()
+	key := r.key(issue)
+	r.gatedRoot(key, "spec-"+key, 1)
+	r.board.sequence(key, "A1", 1)
+	r.board.feed(key, 1)
+	r.store(r.issueUpdated(key, "in_progress", 1))
 }
 
 func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, issue int) {
@@ -407,11 +422,7 @@ func TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect(t *testing.T) {
 			t.Parallel()
 			r, hub := newScopedBusRig(t, scope)
 			for issue := 1; issue <= 2; issue++ {
-				key := r.key(issue)
-				r.gatedRoot(key, "spec-"+key, 1)
-				r.board.sequence(key, "A1", 1)
-				r.board.feed(key, 1)
-				r.store(r.issueUpdated(key, "in_progress", 1))
+				showGatedRoot(r, issue)
 			}
 			r.boot()
 			if lines := linesNaming(r.logs.String(), "legion daemon connects to NATS", `"scopedIntake":true`); len(lines) != 1 {
