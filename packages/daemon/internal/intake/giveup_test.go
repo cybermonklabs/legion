@@ -244,7 +244,7 @@ func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Cl
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	return consumerRun{spec: spec, pool: testpg.ForProject(pool), names: &issueNames{}, remade: &remadeFailures{}}
+	return consumerRun{spec: spec, pool: testpg.ForProject(pool), names: &issueNames{}, remade: &remadeFailures{}, placed: &atomic.Int64{}}
 }
 
 func TestTheNakDelayDoublesFromNakDelayToItsCap(t *testing.T) {
