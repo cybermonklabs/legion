@@ -85,7 +85,7 @@ Set `DISPATCH_NATS_DISABLED=1` only where one Dispatch process uses the database
 
 Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
 Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
-Dispatch waits up to five seconds to connect, then up to five seconds for a stream read.
+Dispatch waits up to five seconds in all for the connection and a read of the stream.
 If the stream exists, Dispatch starts.
 If NATS confirms it is missing, Dispatch exits with an error before binding a port, naming a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream.
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
@@ -533,7 +533,13 @@ To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/
 The maintenance sweep removes a conversation seven days after its newest run starts.
 It stops a run whose worker lease and remaining working time have expired.
 The server logs each terminal transition committed by the run store with `aid` set to `bar-run`.
-A build with no command-bar worker leaves new runs queued; the short-answer model does not take them.
+
+A server in the `api` role takes each queued run.
+For a run whose `line` is `do` or not set, it plans the change, waits for the person's approval, makes the approved changes and reverses them on request.
+A run whose `line` is `ask` or `file` gets one reply, which says that this service only makes changes.
+The server needs both the decision model below and the model group of [the command bar's card](#the-command-bars-card), which writes the titles of new issues.
+`GET /api/v1/going/capability` answers `can_change: true` when both are set; without either one, new runs stay queued.
+One server works on at most four runs at a time and three minutes on each, and a server that stops leaves its runs for another to finish.
 
 For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model, `DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE` to the file mounted for Dispatch.
 Keep this file out of the worker's environment.
@@ -584,6 +590,7 @@ order:
   `pass issue-last-event-fill`, `pass version-counts-fill` and `pass person-answers-fill`
   (while this build's receipt is missing),
   `pass workflow-step-order-fill` (until the fill is done),
+  `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -605,11 +612,9 @@ privilege) and the rest of class `53`, such as `53200` (out of memory). Any othe
 error ends a step-on start too. A server with the step off exits on a connection error during
 registration and does not try again.
 
-A server with the step off serves before up to six optional indexes are built, by its own `deferred index migrations` job where its roles include `worker`, or by a `worker` process
-([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
-release prerequisites on the server's shared pool, within one second, and answers `503` naming
-what is missing as the list above does (`migration <version>_<name>` for each optional index not
-yet built), or `database` when that read fails, with `outbox_inbox` beside either while the
+Until one read finds nothing missing, a server with the step off answers `/readyz` from a read of
+the release prerequisites on its shared pool, within one second: `503` naming what is missing as
+the list above does, or `database` when that read fails, with `outbox_inbox` beside either while the
 outbox's reply path is not ready.
 After the gate opens, or once that read of a server with the step off finds nothing missing,
 `/readyz` answers `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a
@@ -1282,14 +1287,10 @@ A server that closed an idle connection first could close it at the instant the 
 
 ## Running more than one copy
 
-Dispatch runs as more than one server against one database, so a new version rolls out without
-taking Dispatch away from everyone. Run the new image's `migrate` step while the old version
-serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`. With the step off, the
-new version does the release work at boot, and its `/readyz` also waits for the optional indexes
-that a process whose roles include `worker` builds in the background from its start. An optional index's migration that `/readyz` still names after
-a `worker` process logged `dispatch: apply deferred index migrations` as an error means its build failed;
-`envoy-dispatch migrate` or a restart builds it. Wait for `/readyz` to return `200` on the new
-processes before sending them traffic or stopping the old version.
+Dispatch runs as more than one server against one database, so a new version rolls out without taking Dispatch away from everyone.
+Run the new image's `migrate` step while the old version serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`.
+With the step off, the new version does the release work at boot.
+Wait for `/readyz` to return `200` on the new processes before sending them traffic or stopping the old version.
 Four things have to be true first; Dispatch checks the first for you.
 
 - **Give every server the same `DISPATCH_SIGNING_KEY`.** A sign-in made on one server is checked by
@@ -1351,11 +1352,14 @@ The [connection budgets for one server and for two servers](/legion/dispatch/ref
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
+A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections, its `IndexBuildConnections` connections for the background index builds and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
-Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
+Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
-A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
+Two kinds of connection are outside `ConnectionsPerProcess`, four at most across the deployment.
+While a process migrates a pending version, the migration runner's lock watch dials one of them beside the migration's own connection; one process migrates at a time.
+A concurrent index build that a stopping process leaves running keeps its backend past the process: at most one for each of the search, meaning-vector and owed index builds.
+A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections` and those four: `floor((max_connections - superuser_reserved_connections - 4) / ConnectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
 
@@ -1469,19 +1473,22 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
-The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
+The BM25 counts fill runs in `api` because it pauses on the answer latency that its own process's routes record.
+The keyword fill runs in `api` too, and pauses while `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` or more other clients of the database are in a transaction.
 The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
-At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
+At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
 The legacy CI reconcile and verify count as started in a process that watches the CI serving mode, also while the event-fed CI record serves and neither loop runs.
 
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
+In a process whose roles include `worker`, the owed, search and meaning-vector index builds take their sessions and lock watches from a pool of their own, two connections for each build, and `DISPATCH_POOL_SIZE_SHARED` counts those six, whether it is set or left at its default: the shared pool is the size less six, so the two pools together hold the size the shared pool alone holds in any other process, and the size's floor there is 8.
+A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run with `DISPATCH_ROLES=api`, builds the search indexes on the shared pool.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 48 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared | Every role | 48, or 42 with `worker`, beside the background index builds' 6 | 2, or 8 with `worker` | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
@@ -1497,6 +1504,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | GitHub targeted GraphQL | `api`, `worker` | 4 | — | — | `dispatch-github-graphql-targeted` |
 | Document checks | Every role | 3 | — | — | `dispatch-document-checks` |
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
+| Background index builds | `worker` | 6 | — | — | `dispatch-background-builds`; the owed index build's session sets `dispatch-index-build`, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
@@ -1676,10 +1684,11 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the `person_answers` fill, the workflow step order fill, the decisions step's first phase,
-   the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
-   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
-   are outside the anchor artifact index, zero included. After the release passes, it builds the
+   the `person_answers` fill, the workflow step order fill, the workflow task attempt keys fill,
+   the decisions step's first phase, the parent status repair (with a project in
+   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the dashboard assets'
+   publication and pruning. It logs how many asks are outside the anchor artifact index, zero
+   included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new worker processes, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -1710,14 +1719,6 @@ Concurrent migration runners take turns so a migration applies once.
 Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
-
-With the step off or unset, a server starts serving before up to six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and a process whose roles include `worker` builds them in the background from its start (the job `deferred index migrations`).
-`envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
-A database that records no version gets those the newest migration baseline covers inside that baseline, before it serves.
-A step-off server's `/readyz` names each one's migration until it is built, and, on a database that records versions, the migration baseline that covers one the database lacks until the background build records it.
-While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
-A failed build in a step-off server leaves its migration pending and does not prevent the other builds.
-Do not start a release that defers these indexes while an earlier release is still building them during startup.
 
 This version reads what ten one-time fills of earlier releases wrote as complete, runs none of them, and drops the tables that recorded them.
 A database that `legion-envoy-v51.5.9` or a later release created has no older rows and needs no fill, whatever the query below answers.
@@ -1840,6 +1841,33 @@ What most of the release passes leave, and how some of them fail:
   cannot apply table changes to a view. Restore a data-only backup that contains the old tables
   at the schema version it was taken from, then migrate the restored database.
   See [the aggregate view migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261229230807_workflow_step_aggregate_views.up.sql).
+- The workflow task attempt keys fill prepares the metadata that issue lists use for steps.
+  The triggers update the metadata as earlier server versions continue serving.
+  The pass locks up to 256 source rows at a time and commits each batch with its cursor.
+  If `migrate` stops during the fill, run it again with the same database.
+  A step-on server names `pass workflow-task-attempt-keys-fill` in `/readyz` until the fill is done and its triggers are `ENABLE ALWAYS`.
+  A step-off server completes the pass before it listens.
+
+  On a logical replication publisher, include `workflow_task_attempts` and exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill`.
+  The subscriber's source triggers maintain its own projection, and `migrate` fills any older attempts on that database.
+
+  For a data-only restore, stop all Dispatch processes, release passes, and replication apply on the target before restoring.
+  Exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill` from the data dump with `pg_dump --exclude-table-data` for each table.
+  After restoring the authoritative source, run the following as the schema owner.
+  It also clears any derived rows or completion marker loaded from an existing dump.
+
+  ```sql
+  begin;
+  set local lock_timeout = '500ms';
+  alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_insert;
+  alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_update;
+  alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_delete;
+  truncate public.workflow_task_attempt_keys, public.workflow_task_attempt_keys_fill;
+  insert into public.workflow_task_attempt_keys_fill default values;
+  commit;
+  ```
+
+  Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build. The build is the name the build claims for itself: the stamped commit; in a build
   that was not stamped, its Go build ID, when the first note of the executable's ELF
@@ -1952,11 +1980,32 @@ P=$(kubectl -n <namespace> get deployment <hostname> -o json | jq --arg img "$IM
 
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
-Dispatch applies each migration but an optional index's build under a lock timeout.
+Dispatch applies each migration under a lock timeout.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
-with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
-migration that declares one for a build is refused; a migration that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`), or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none. A migration that exceeds its timeout fails
-that run.
+with `SET LOCAL statement_timeout`.
+A migration that declares a statement timeout for a concurrent index build is refused; a migration
+that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`),
+or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none.
+A migration that exceeds its timeout fails that run.
+A migrate run or a start runs no marked index build, a migration marked `-- pgmigrate:non-transactional`
+whose statement is `CREATE INDEX CONCURRENTLY`, on a table larger than 64 MiB: it records the build as
+owed and goes on, and the `owed index build` job of the processes whose roles include `worker` builds the index, with no statement
+timeout and without holding a release (`packages/envoy/internal/dispatch/store/background-index-builds.md`).
+The two builds whose indexes migrations `20261124011837` and `20261124011838` drop are the exception:
+while either drop is still pending in the run, the run builds them whatever their table's size.
+The build of `20261229000827_pull_request_heads_one_row` is a third exception, always and with no budget:
+the writes of its own release name the index as their conflict target, so the release waits for the build.
+That build fails with SQLSTATE `23505`, and names the key, where two rows of `pull_request_heads` have the
+same number and repository names that differ only in letter case. The release then stops.
+So count such keys right before that release, and remove one row of each first:
+`select lower(repo), number from pull_request_heads group by 1, 2 having count(*) > 1`.
+The header of the migration's file holds the statements that remove a row with its former heads.
+After a failed build, remove the row and run `migrate` again: it drops the INVALID index and builds a new one.
+A run builds an index on a smaller table within one 30-second budget that the run's builds share, and
+records a build that the budget ends, and each later one, as owed too.
+Every server reads the owed index builds as soon as its database is open, a step-on server while it
+waits for its release prerequisites too, and then each hour, and logs
+`dispatch: an index build is overdue` for each index owed for more than 6 hours.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
 To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.

@@ -20,7 +20,7 @@ const (
 	rerankEverySearchSetting  = "DISPATCH_RERANK_EVERY_SEARCH"
 )
 
-var _ = declareSettingGroup(settingGroup{Order: 102, Settings: []setting{
+var _ = declareSettingGroup(settingGroup{Order: 109, Settings: []setting{
 	{Name: rerankerSetting, Required: "no", Description: "Set to `azure` to reorder the top 50 results of a full search that asks for it through a federated Azure AI Foundry deployment; `DISPATCH_RERANK_EVERY_SEARCH=on` reorders those of every full search. A search whose every word is a key such as `SAIL-1` of a project its caller can read, and a search of a bare run ID, one number of 10 or more digits with no kind named, keep their order. Leave unset to keep the fused order. `reverse` is a test control that only dispatchd-test, the build with `-tags testhooks`, takes: it reverses those results without a model call, and reads `DISPATCH_RERANK_TIMEOUT` and no Azure setting."},
 	{Name: rerankerEndpointSetting, Required: "when `DISPATCH_RERANKER=azure`", Description: "Base URL of the Azure reranking account, not the embedding account. Use HTTPS, or HTTP on a `.svc.cluster.local` host."},
 	{Name: rerankerDeploymentSetting, Required: "when `DISPATCH_RERANKER=azure`", Description: "Deployment name in the Azure reranking account."},

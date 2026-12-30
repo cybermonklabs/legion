@@ -13,10 +13,9 @@ import (
 )
 
 const (
-	startStreamConnectWait = 5 * time.Second
-	startStreamReadWait    = 5 * time.Second
-	streamFollowEvery      = 10 * time.Second
-	streamFollowRead       = 5 * time.Second
+	startStreamCheck  = 5 * time.Second
+	streamFollowEvery = 10 * time.Second
+	streamFollowRead  = 5 * time.Second
 )
 
 type streamState uint32
@@ -33,17 +32,14 @@ type streamStartReader interface {
 }
 
 func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk clock.Timeouts, log *slog.Logger) (state streamState, notFound error) {
-	connectCtx, cancelConnect := clk.WithTimeout(ctx, startStreamConnectWait)
-	connected := publisher.AwaitConnected(connectCtx)
-	cancelConnect()
-	if !connected {
+	checkCtx, cancel := clock.WithShownTimeout(clk, ctx, startStreamCheck)
+	defer cancel()
+	if !publisher.AwaitConnected(checkCtx) {
 		log.Info("dispatch: NATS did not answer at start; serving, and the stream is read once it answers")
 		return streamUnknown, nil
 	}
 
-	readCtx, cancelRead := clock.WithShownTimeout(clk, ctx, startStreamReadWait)
-	exists, err := publisher.StreamExists(readCtx)
-	cancelRead()
+	exists, err := publisher.StreamExists(checkCtx)
 	if err != nil {
 		log.Warn("dispatch: could not read the NATS stream at start; serving, and the stream is read again while the bus answers", "stream", notificationStreamName, "error", err)
 		return streamUnknown, nil
