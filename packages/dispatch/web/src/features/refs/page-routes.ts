@@ -252,21 +252,12 @@ export function threadsTabOn(search: string): boolean {
   return new URLSearchParams(search).get(THREADS_TAB.name) === THREADS_TAB.value;
 }
 
-export function threadsTabRoute(
-  pathname: string,
-  search: string,
-  threads = threadsTabOn(search)
-): boolean {
+export function threadsTabRoute(pathname: string, threads: boolean): boolean {
   return threads && parseIssuePath(pathname)?.kind === "threads";
 }
 
-export function unknownToShell(
-  pathname: string,
-  search: string,
-  newPage = false,
-  threads = threadsTabOn(search)
-): boolean {
-  return !newPage && !threads && parseIssuePath(pathname)?.kind === "threads";
+export function unknownToShell(pathname: string, threads: boolean): boolean {
+  return !threads && parseIssuePath(pathname)?.kind === "threads";
 }
 
 export function marginlessThreads(pathname: string, newPage = false): boolean {

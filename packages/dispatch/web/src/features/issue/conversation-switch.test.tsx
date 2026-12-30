@@ -5,7 +5,11 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import { type TreeIssue, useConversationHere } from "../conversation-tree/tree-here";
+import {
+  type TreeIssue,
+  useConversationHere,
+  useThreadsHere,
+} from "../conversation-tree/tree-here";
 import { useConversationPage, useThreadsRuledOut } from "./conversation-switch";
 
 const KEY = "CORE-1";
@@ -81,5 +85,53 @@ test("with the tree turned off, an issue with no parent that works in its tree d
     "off, ?conversation=tree": TREE,
     "off, ?threads=1": { ...TODAY, threads: true, threadsRuledOut: false },
     "on, nothing asked": TREE,
+  });
+});
+
+function unknownAt(search: string, stored: { page?: string; conversation?: string }): boolean {
+  const pages = "dispatch.issue.page:alice";
+  if (stored.page === undefined) window.localStorage.removeItem(pages);
+  else window.localStorage.setItem(pages, stored.page);
+  if (stored.conversation === undefined) window.localStorage.removeItem(STORED);
+  else window.localStorage.setItem(STORED, stored.conversation);
+  const client = new QueryClient();
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(issueQuery(KEY).queryKey, { ...TOP, key: KEY } as never);
+  const pathname = `/issues/${KEY}/threads`;
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[pathname + search]}>{children}</MemoryRouter>
+    </QueryClientProvider>
+  );
+  const hook = renderHook(
+    () => [
+      useThreadsHere(pathname, search).unknownToShell,
+      useConversationHere(pathname, search).unknownToShell,
+    ],
+    { wrapper }
+  );
+  try {
+    const [threads, shell] = hook.result.current;
+    expect(shell, `the shell and the Threads answer at ${search}`).toBe(threads);
+    return threads === true;
+  } finally {
+    hook.unmount();
+    window.localStorage.removeItem(pages);
+  }
+}
+
+test("the shell knows a Threads address where the page draws the Threads tab, and on the new page, and no other", () => {
+  expect({
+    "today stored": unknownAt("", { conversation: "today" }),
+    "today stored, ?threads=1": unknownAt("?threads=1", { conversation: "today" }),
+    "today stored, ?conversation=tree": unknownAt("?conversation=tree", { conversation: "today" }),
+    "the rule": unknownAt("", {}),
+    "the new page stored": unknownAt("", { conversation: "today", page: "outline" }),
+  }).toEqual({
+    "today stored": true,
+    "today stored, ?threads=1": false,
+    "today stored, ?conversation=tree": false,
+    "the rule": false,
+    "the new page stored": false,
   });
 });

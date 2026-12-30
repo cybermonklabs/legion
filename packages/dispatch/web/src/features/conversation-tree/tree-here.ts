@@ -6,9 +6,11 @@ import type { Artifact, AuthenticatedUser, IssueDetails } from "../../api/types"
 import { useIssuePageChoice } from "../issue-page/choice";
 import {
   conversationAskedOf,
+  type IssueRoute,
   isTreeModeKind,
   parseIssuePath,
   threadsTabOn,
+  unknownToShell,
 } from "../refs/page-routes";
 import { useUserPreference } from "../shell/userPreference";
 import { conversationTreeKey } from "./conversation-wire";
@@ -112,6 +114,18 @@ export function conversationTreeDrawn(
   return works || (typeof issue?.parent !== "string" && (issue?.closed_at ?? null) === null);
 }
 
+export function conversationTreeAnswered(
+  asked: ConversationAsked,
+  issue: TreeIssue | undefined,
+  works: boolean,
+  filled: boolean | undefined,
+  failed: boolean
+): boolean | undefined {
+  const waits = asked === "tree" && typeof issue?.parent === "string" && !works;
+  if (waits && filled === undefined && !failed) return undefined;
+  return conversationTreeDrawn(asked, issue, works, filled);
+}
+
 export function conversationViewsDrawn(
   asked: ConversationAsked,
   works: boolean,
@@ -123,40 +137,59 @@ export function conversationViewsDrawn(
   return treeViewsDrawn(true, specHeld, requirement, failed);
 }
 
-export function threadsShown(search: string, treeDrawnHere: boolean): boolean {
+export function threadsShown(search: string, treeDrawnHere: boolean): boolean;
+export function threadsShown(
+  search: string,
+  treeDrawnHere: boolean | undefined
+): boolean | undefined;
+export function threadsShown(
+  search: string,
+  treeDrawnHere: boolean | undefined
+): boolean | undefined {
   return threadsTabOn(search) || treeDrawnHere;
 }
 
-export interface ConversationHere {
+export interface ThreadsHere {
   readonly threads: boolean;
+  readonly unknownToShell: boolean;
+}
+
+export interface ConversationHere extends ThreadsHere {
   readonly tree: boolean;
 }
 
-const NO_ISSUE_HERE: ConversationHere = { threads: false, tree: false };
+const NO_ISSUE_HERE: ConversationHere = { threads: false, tree: false, unknownToShell: false };
 
-type IssueHere = TreeIssue & { readonly specHeld: boolean };
-
-function issueHere(issue: IssueDetails): IssueHere {
+function issueHere(issue: IssueDetails): TreeIssue {
   const read: TreeIssue = issue;
   return {
     closed_at: read.closed_at,
     conversation_nodes: read.conversation_nodes === true,
     parent: read.parent,
-    specHeld: holdsSpecDocument(primarySpec(issue)),
   };
+}
+
+function specHere(issue: IssueDetails): boolean {
+  return holdsSpecDocument(primarySpec(issue));
 }
 
 interface TreeHere {
   readonly filled: boolean;
-  readonly requirement: boolean;
   readonly works: boolean;
 }
 
 function treeHere(read: ConversationPages): TreeHere {
-  return { filled: holdsNodes(read), requirement: holdsRequirement(read), works: holdsWork(read) };
+  return { filled: holdsNodes(read), works: holdsWork(read) };
 }
 
-export function useConversationHere(pathname: string, search: string): ConversationHere {
+interface DrawnHere extends ThreadsHere {
+  readonly asked: ConversationAsked;
+  readonly drawn: boolean;
+  readonly route: IssueRoute;
+  readonly works: boolean;
+}
+
+function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   const [pageChoice] = useIssuePageChoice();
   const route = pageChoice === "outline" ? undefined : parseIssuePath(pathname, search);
   const key = route?.key;
@@ -166,15 +199,39 @@ export function useConversationHere(pathname: string, search: string): Conversat
     enabled: false,
     queryKey: conversationTreeKey(key ?? ""),
     select: treeHere,
-  });
-  if (route === undefined) return NO_ISSUE_HERE;
-  const works = worksInTree(issue, tree.data?.works);
-  const drawn = conversationTreeDrawn(asked, issue, works, tree.data?.filled);
+  }).data;
+  if (route === undefined) return undefined;
+  const works = worksInTree(issue, tree?.works);
+  const drawn = conversationTreeDrawn(asked, issue, works, tree?.filled);
   const threads = threadsShown(search, drawn);
-  if (route.kind === "conversation") return { threads, tree: drawn };
-  if (!isTreeModeKind(route.kind)) return { threads, tree: false };
-  const failed = tree.isError && tree.data === undefined;
-  const specHeld = issue?.specHeld ?? true;
-  const views = conversationViewsDrawn(asked, works, specHeld, tree.data?.requirement, failed);
-  return { threads, tree: views === "tree" };
+  return { asked, drawn, route, threads, unknownToShell: unknownToShell(pathname, threads), works };
+}
+
+export function useThreadsHere(pathname: string, search: string): ThreadsHere {
+  const here = useDrawnHere(pathname, search);
+  return here === undefined
+    ? NO_ISSUE_HERE
+    : { threads: here.threads, unknownToShell: here.unknownToShell };
+}
+
+export function useConversationHere(pathname: string, search: string): ConversationHere {
+  const here = useDrawnHere(pathname, search);
+  const key = here?.route.key;
+  const specHeld = useQuery({ ...issueQuery(key), enabled: false, select: specHere }).data;
+  const requirement = useQuery<ConversationPages, Error, boolean>({
+    enabled: false,
+    queryKey: conversationTreeKey(key ?? ""),
+    select: holdsRequirement,
+  });
+  if (here === undefined) return NO_ISSUE_HERE;
+  const { asked, drawn, route, threads, works } = here;
+  if (route.kind === "conversation") {
+    return { threads, tree: drawn, unknownToShell: here.unknownToShell };
+  }
+  if (!isTreeModeKind(route.kind)) {
+    return { threads, tree: false, unknownToShell: here.unknownToShell };
+  }
+  const failed = requirement.isError && requirement.data === undefined;
+  const views = conversationViewsDrawn(asked, works, specHeld ?? true, requirement.data, failed);
+  return { threads, tree: views === "tree", unknownToShell: here.unknownToShell };
 }

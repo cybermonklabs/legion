@@ -43,7 +43,7 @@ import {
 } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { issueCoverageQuery, standingResultsQuery } from "../../api/queries";
+import { issueCoverageQuery, issueQuery, standingResultsQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
 import type {
   Agent,
@@ -60,6 +60,7 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
+import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
 import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
@@ -1987,6 +1988,233 @@ test("IssuePage renders a not-found view for Threads' addresses without fetching
   } finally {
     getIssueSpy.mockRestore();
     getMyStateSpy.mockRestore();
+  }
+});
+
+const TREE_READ = "/api/v2/issues/{key}/tree";
+
+function answerTreeRead(answer: () => Promise<unknown>) {
+  const sendGet = api.get.bind(api);
+  return spyOn(api, "get").mockImplementation(((path: string, ...rest: unknown[]) =>
+    path === TREE_READ
+      ? answer()
+      : (sendGet as (...args: unknown[]) => unknown)(path, ...rest)) as never);
+}
+
+function watchForNotFound(): { seen: () => boolean; stop: () => void } {
+  let seen = false;
+  const look = () => {
+    if (screen.queryByRole("heading", { name: "Page not found" }) !== null) seen = true;
+  };
+  const observer = new MutationObserver(look);
+  observer.observe(document.body, { childList: true, subtree: true });
+  return {
+    seen: () => {
+      look();
+      return seen;
+    },
+    stop: () => observer.disconnect(),
+  };
+}
+
+const childIssue: IssueDetails = { ...issue, parent: "CORE-0" };
+
+function answerThreadsTab() {
+  const none = () => Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
+  const page = () => Response.json({ before: null, remaining: 0, threads: [] });
+  answerRequests(
+    http.get("/api/v1/issues/:key/messages", page),
+    http.get("/api/v1/issues/:key/asks", page),
+    http.get("/api/v1/asks/:id", none),
+    http.get("/api/v1/issues/:key/messages/:id", none),
+    http.get("/api/v1/handoffs/:id", none),
+    http.get("/api/v2/issues/:key/tree", () => Response.json(conversationPage([])))
+  );
+  return spyOn(api, "getInbox").mockResolvedValue([]);
+}
+
+test("an unanchored comment link that asks for the tree lands on its thread in Threads with the tree still asked, whatever the reader stored or the server turned off", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: shortIdComment,
+    replies: [],
+  });
+  try {
+    for (const [search, treeOff] of [
+      ["?conversation=tree", false],
+      ["?conversation=tree&threads=1", false],
+      ["?conversation=tree", true],
+    ] as const) {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+      const view = renderIssuePage(
+        `/issues/CORE-1/comments/${WHOLE_ID}${search}`,
+        undefined,
+        undefined,
+        queryClient
+      );
+      if (treeOff) {
+        act(() =>
+          queryClient.setQueryData(["whoami"], {
+            conversation_tree_off: true,
+            kind: "user",
+            login: "alice",
+          })
+        );
+      }
+      try {
+        await waitFor(() =>
+          expect(screen.getByTestId("current-route").textContent).toBe(
+            `/issues/CORE-1/threads/${WHOLE_ID}${search}`
+          )
+        );
+        expect(
+          await screen.findByRole("tab", { name: /^Threads/u, selected: true }),
+          `the link with ${search} and the tree ${treeOff ? "off" : "on"} opens Threads`
+        ).not.toBeNull();
+        expect(screen.queryByRole("heading", { name: "Page not found" })).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's Threads address that asks for the tree stays loading until the tree read answers, then opens Threads when the tree holds a post", async () => {
+  const restore = stubIssuePage(childIssue);
+  const getInbox = answerThreadsTab();
+  const tree = Promise.withResolvers<unknown>();
+  const getTree = answerTreeRead(() => tree.promise);
+  const notFound = watchForNotFound();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage(
+    "/issues/CORE-1/threads?conversation=tree",
+    undefined,
+    undefined,
+    queryClient
+  );
+  try {
+    await waitFor(() => expect(getTree).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(queryClient.getQueryState(issueQuery("CORE-1").queryKey)?.status).toBe("success")
+    );
+    await afterFrameAndTasks();
+    expect(notFound.seen(), "the page refused Threads before the tree read answered").toBe(false);
+    expect(screen.getByText("Loading issue…")).not.toBeNull();
+
+    await act(async () => {
+      tree.resolve(
+        conversationPage([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })])
+      );
+      await tree.promise;
+    });
+    expect(await screen.findByRole("tab", { name: /^Threads/u, selected: true })).not.toBeNull();
+    expect(notFound.seen(), "the page refused Threads before the tree read answered").toBe(false);
+  } finally {
+    notFound.stop();
+    view.unmount();
+    getTree.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's comment link that asks for the tree draws no page until the tree read answers, then lands on its thread in Threads", async () => {
+  const restore = stubIssuePage(childIssue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: shortIdComment,
+    replies: [],
+  });
+  const tree = Promise.withResolvers<unknown>();
+  const getTree = answerTreeRead(() => tree.promise);
+  const view = renderIssuePage(`/issues/CORE-1/comments/${WHOLE_ID}?conversation=tree`);
+  try {
+    await waitFor(() => expect(getComment).toHaveBeenCalledWith(WHOLE_ID));
+    await waitFor(() => expect(getTree).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(screen.queryByRole("tablist", { name: "Issue detail" })).not.toBeInTheDocument();
+    expect(screen.getByText("Loading issue…")).not.toBeNull();
+
+    await act(async () => {
+      tree.resolve(
+        conversationPage([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })])
+      );
+      await tree.promise;
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe(
+        `/issues/CORE-1/threads/${WHOLE_ID}?conversation=tree`
+      )
+    );
+    expect(await screen.findByRole("tab", { name: /^Threads/u, selected: true })).not.toBeNull();
+  } finally {
+    view.unmount();
+    getTree.mockRestore();
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's Threads address that asks for the tree ends on Page not found, not on loading, when the tree read fails or holds nothing", async () => {
+  const restore = stubIssuePage(childIssue);
+  try {
+    for (const [name, answer] of [
+      ["fails", () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no tree" }))],
+      ["holds nothing", () => Promise.resolve(conversationPage([]))],
+    ] as const) {
+      const getTree = answerTreeRead(answer);
+      const view = renderIssuePage("/issues/CORE-1/threads?conversation=tree");
+      try {
+        expect(
+          await screen.findByRole("heading", { name: "Page not found" }),
+          `the page when the tree read ${name}`
+        ).not.toBeNull();
+        expect(getTree).toHaveBeenCalled();
+        expect(screen.queryByText("Loading issue…")).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+        getTree.mockRestore();
+      }
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("Threads opens behind a plain link on an issue with no parent under the rule, and behind ?threads=1 on today's page", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  try {
+    for (const [path, stored] of [
+      ["/issues/CORE-1/threads", null],
+      ["/issues/CORE-1/threads?threads=1", "today"],
+    ] as const) {
+      if (stored === null) window.localStorage.removeItem("dispatch.conversation.page:alice");
+      else window.localStorage.setItem("dispatch.conversation.page:alice", stored);
+      const view = renderIssuePage(path);
+      try {
+        expect(
+          await screen.findByRole("tab", { name: /^Threads/u, selected: true }),
+          `Threads at ${path}`
+        ).not.toBeNull();
+        expect(screen.queryByRole("heading", { name: "Page not found" })).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getInbox.mockRestore();
+    restore();
   }
 });
 
