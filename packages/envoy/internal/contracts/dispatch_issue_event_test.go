@@ -67,7 +67,7 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 				if err := json.Unmarshal([]byte(stored), &payload); err != nil {
 					t.Fatal(err)
 				}
-				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, sees, func() bool { return true }, nil)
+				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, sees, func() bool { return true }, func() bool { return true }, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -103,7 +103,7 @@ func TestACutKindIsNamedOnlyToAReaderOfEveryProject(t *testing.T) {
 				t.Fatal(err)
 			}
 			projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(cut), payload,
-				func(string) bool { return true }, reader.seesEverything, nil)
+				func(string) bool { return true }, func() bool { return true }, reader.seesEverything, nil)
 			if err != nil || string(projected) != reader.want {
 				t.Errorf("the event is replaced by %q (%v), want %q", projected, err, reader.want)
 			}

@@ -77,7 +77,7 @@ func TestUndecodedPayloadWithholdsTheSameMembersAsDecoded(t *testing.T) {
 		if _, leaked := sent["thread_logins"]; leaked {
 			t.Fatalf("undecoded=%v: leaked routing logins", undecoded)
 		}
-		projected, err := contracts.ProjectableDispatchEvent("issue.updated").Apply(published.Payload, sent, func(project string) bool { return project == "TEST" }, func() bool { return false }, func() bool { return false })
+		projected, err := contracts.ProjectableDispatchEvent("issue.updated").Apply(published.Payload, sent, func(project string) bool { return project == "TEST" }, func() bool { return false }, func() bool { return false }, func() bool { return false })
 		if err != nil {
 			t.Fatal(err)
 		}
