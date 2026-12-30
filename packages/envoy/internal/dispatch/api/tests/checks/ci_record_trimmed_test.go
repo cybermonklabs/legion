@@ -48,11 +48,6 @@ type ciTrimRun struct {
 	RunAttempt  int    `json:"run_attempt,omitempty"`
 }
 
-// The length of the padding of each run's URL. A run of the long padding is about three times the
-// size of a run of the short one, so a head of such runs reaches the record's bound after about a
-// third as many dispatches. A delivery cuts a URL to 2,048 runes (contracts.NormalizeCIObservation's
-// maxEnvelopeTextRunes), so no real run is as long as the long padding; these tests write their runs
-// to the store directly, and the trim reads no URL.
 const (
 	ciTrimShortPad = 1900
 	ciTrimLongPad  = 5900
@@ -68,6 +63,7 @@ type ciTrimHead struct {
 }
 
 func newCITrimHead(t *testing.T, pad int) *ciTrimHead {
+	t.Helper()
 	return &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cirecord.SuiteFacts{}, pad: pad}
 }
 
@@ -267,8 +263,6 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			t.Fatal("trimmed attempt 1 should not cover the runs of attempt 2")
 		}
 	})
-	// The short padding: with the long one the record is near its bound after most of the 32
-	// dispatches, and each write and each comparison reads the whole record, so the test runs longer.
 	h := newCITrimHead(t, ciTrimShortPad)
 
 	proving := contracts.CIOKEvidenceEnd.Add(-24 * time.Hour)
