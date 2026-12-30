@@ -1,0 +1,25 @@
+package core_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+func TestZZWriteDefaultRender(t *testing.T) {
+	text, err := defaultRenderInput(t).Render(hubHeader)
+	require.NoError(t, err)
+	for _, barrier := range []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier} {
+		text = strings.ReplaceAll(text, `, "`+barrier+`"`, "")
+	}
+	reads := `, "` + strings.Join(controlReads, `", "`) + `"`
+	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
+	text = strings.Replace(strings.NewReplacer(reads, "", replies, "").Replace(text), "  timeout: 2\n", "", 1)
+	require.NoError(t, os.WriteFile(filepath.Join("testdata", defaultRenderGolden), []byte(text), 0o644))
+}
