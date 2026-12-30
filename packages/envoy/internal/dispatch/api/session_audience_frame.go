@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -18,16 +19,16 @@ func (s *server) sessionAudienceFrame(ctx context.Context, frame []byte, session
 	if !bytes.Contains(frame, []byte(`"thread_logins"`)) {
 		return frame, nil
 	}
-	beginEvent, endEvent, ok := topLevelMember(frame, "event")
+	beginEvent, endEvent, ok := core.TopLevelMember(frame, "event")
 	if !ok {
 		return frame, nil
 	}
 	event := frame[beginEvent:endEvent]
-	beginPayload, endPayload, ok := topLevelMember(event, "payload")
+	beginPayload, endPayload, ok := core.TopLevelMember(event, "payload")
 	if !ok {
 		return frame, nil
 	}
-	begin, end, ok := topLevelMember(event[beginPayload:endPayload], "thread_logins")
+	begin, end, ok := core.TopLevelMember(event[beginPayload:endPayload], "thread_logins")
 	if !ok {
 		return frame, nil
 	}
@@ -54,7 +55,7 @@ func (s *server) sessionAudienceFrame(ctx context.Context, frame []byte, session
 		project := owner.Project
 		if project == "" && (owner.IssueKey != nil || owner.ArtifactID != nil) {
 			var err error
-			project, _, err = graphstore.ScopeOf(ctx, s.deps.Store.Pool, owner.IssueKey, owner.ArtifactID)
+			project, _, err = graphstore.ScopeOf(ctx, s.Deps.Store.Pool, owner.IssueKey, owner.ArtifactID)
 			if err != nil {
 				return nil, err
 			}
@@ -79,7 +80,7 @@ func (s *server) sessionAudiencePeople(ctx context.Context, project, session str
 	if project == "" {
 		return people[:0], nil
 	}
-	q := s.deps.Store.Pool
+	q := s.Deps.Store.Pool
 	rows, err := q.Query(ctx, `
 		select tied.login, coalesce(person.member_kind, ''), coalesce(`+
 		accessrule.PersonSeesProjectSQLIn("public.", "tied.login", "person.member_kind", "p")+`, false)
@@ -114,7 +115,7 @@ func (s *server) sessionAudiencePeople(ctx context.Context, project, session str
 			continue
 		}
 		viewer := model.Viewer{Person: owner.login, Restricted: true, Sees: []string{project}}
-		names, err := projectNamedPeople(ctx, q, viewer, project, people)
+		names, err := core.ProjectNamedPeople(ctx, q, viewer, project, people)
 		if err != nil {
 			return nil, err
 		}
