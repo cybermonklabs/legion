@@ -63,6 +63,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			state.exitBoot()
 		}
 		if repair != nil {
+			repair.RegisterMetrics(state.met)
 			reconcile.WithCIRepair(repair)
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
