@@ -217,6 +217,7 @@ type DispatchArgs struct {
 	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
 	NatsReplicas            *int   `pulumi:"natsReplicas,optional"`
 	StreamMaxBytes          *int   `pulumi:"streamMaxBytes,optional"`
+	StreamsOperatorMade     *bool  `pulumi:"streamsOperatorMade,optional"`
 	SenderMessagesPerMinute *int   `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int   `pulumi:"senderMessageBurst,optional"`
 	ConsumerNames           string `pulumi:"consumerNames,optional"`
@@ -704,6 +705,7 @@ type dispatchSettings struct {
 	frontDoorReplicas, listenerReplicas         int
 	natsInCluster                               bool
 	natsReplicas, streamMaxBytes                int
+	streamsOperatorMade                         bool
 	senderMessagesPerMinute, senderMessageBurst int
 	consumerNames                               string
 	replaceUnderHold                            bool
@@ -1061,6 +1063,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"natsInCluster", args.NatsInCluster != nil},
 		{"natsReplicas", args.NatsReplicas != nil},
 		{"streamMaxBytes", args.StreamMaxBytes != nil},
+		{"streamsOperatorMade", args.StreamsOperatorMade != nil},
 		{"senderMessagesPerMinute", args.SenderMessagesPerMinute != nil},
 		{"senderMessageBurst", args.SenderMessageBurst != nil},
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
@@ -2087,6 +2090,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 		s.streamMaxBytes = *args.StreamMaxBytes
 	}
+	s.streamsOperatorMade = args.StreamsOperatorMade != nil && *args.StreamsOperatorMade
 	if s.senderMessagesPerMinute, s.senderMessageBurst, err = core.CheckSenderLimit("", args.SenderMessagesPerMinute, args.SenderMessageBurst); err != nil {
 		return dispatchSettings{}, err
 	}

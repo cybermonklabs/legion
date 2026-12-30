@@ -27,6 +27,7 @@
 # TYPE envoy_listener_proxy_refusals_total counter
 # TYPE envoy_listener_record_writes_total counter
 # TYPE envoy_listener_registrations_total counter
+# TYPE envoy_listener_reports_dropped_total counter
 # TYPE envoy_listener_requests_total counter
 # TYPE envoy_listener_start_time_seconds gauge
 # TYPE envoy_listener_wakes_without_project_total counter

@@ -3,9 +3,10 @@ body: |-
   A person's Send in an agent's live view no longer stays below the session's later rows until a
   reload. In the page that sent it, once a stored read holds it, a steer or aside Send that no row
   carries waits below the session's streamed rows until Dispatch's accept window has passed since
-  its latest delivery attempt opened, by Dispatch's clock, and then stands at its stored place,
-  where a reload draws it at once; when a row that carries it arrives, late or not, it stands at
-  that row.
+  its latest delivery attempt opened, by the page's reading of Dispatch's clock, and then stands
+  at its stored place, where a reload draws it at once; when a row that carries it arrives, late
+  or not, it stands at that row. A computer that slept, or a Send not yet answered, can keep it
+  below for longer.
 time: 2026-12-28T22:56:30Z
 custom:
   Issue: LINUX-2501
