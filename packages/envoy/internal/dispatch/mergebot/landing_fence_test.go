@@ -122,7 +122,7 @@ func windowTakesTheLease(t *testing.T, r *stagingRig) func() {
 
 func sweptProcess(t *testing.T, r *stagingRig, g *landingGitHub) *stagingRig {
 	t.Helper()
-	next := &stagingRig{s: r.s, p: r.p, g: r.g, d: r.d, builder: r.builder, tokens: r.tokens, group: r.group, readiness: r.readiness}
+	next := &stagingRig{s: r.s, p: r.p, g: r.g, d: r.d, builder: r.builder, tokens: r.tokens, group: r.group, readiness: r.readiness, finish: r.finish}
 	next.b = &mergebot.Bot{Modes: r.b.Modes, Stacks: r.b.Stacks, Store: r.s, Stagings: r.s, StagingGitHub: g, Builder: r.builder, Tokens: r.tokens,
 		BuildTester: r.b.BuildTester, NewStagingTester: r.b.NewStagingTester,
 		Teller: r.b.Teller, Writes: g, WindowLease: landingLease(r.p), Log: slog.New(slog.NewTextHandler(&next.logs, nil))}
@@ -459,6 +459,12 @@ func TestMergeBotALaterLandingWaitsForAnEarlierLandingsSuccess(t *testing.T) {
 	}
 	dutytest.LoseLease(t, r.p, "merge-window")
 	next.step(t)
+	// The later staging is a build-service staging: one look sends it, the build service's result
+	// arrives, and the next look judges it.
+	if all := next.all(t); len(all) == 2 && all[1].Verdict == "" {
+		next.finish(all[1], nil)
+		next.step(t)
+	}
 	all := next.all(t)
 	if len(all) != 2 || all[1].Verdict != mergebot.StagingPassed {
 		t.Fatalf("setup: want a later passed staging, got %+v", all)

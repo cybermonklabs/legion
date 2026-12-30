@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type ProjectControllerInput struct {
@@ -114,7 +116,7 @@ func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) 
 		return nil, false
 	}
 	if session != nil {
-		WarnOfALoneCR(r, field, *session)
+		apiform.WarnLoneCR(r.Context(), field, *session)
 		trimmed := strings.TrimSpace(*session)
 		if trimmed == "" || trimmed != *session {
 			return nil, false
