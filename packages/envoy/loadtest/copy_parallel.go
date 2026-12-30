@@ -52,8 +52,9 @@ var copyOwedTriggers = []string{"check_states_owe_verification_approval"}
 
 // copyWrittenVersionTriggers fill in the version a comment or an ask was written at
 // (written_version) where its insert names none, from what its document or its approval request says
-// now. A replica's is its source's, and a source that names none does not know it.
-var copyWrittenVersionTriggers = []string{"asks_written_version", "comments_written_version"}
+// now. A replica's is its source's, and a source that names none does not know it. The launch
+// trigger names the team's last event at the insert, and a replica's is the one at its source's launch.
+var copyWrittenVersionTriggers = []string{"asks_written_version", "comments_written_version", "workflow_run_launch_team_lifecycle"}
 
 // pauseQuietTriggers commits the triggers' pause, which every connection of the multiply then
 // reads, and keeps the mode of each for resumeQuietTriggers.

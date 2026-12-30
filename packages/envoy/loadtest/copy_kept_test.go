@@ -33,18 +33,22 @@ func scrubbedField(t *testing.T, kept copyKept, field, value string, seed uint64
 // TestEachKeptFieldOfAWritersWordKeepsOnlyItsFixedSet scrubs, as each rule's private rows are
 // scrubbed, one value its rule keeps and one it replaces for each kept field whose value a person or
 // a plan's author chooses: a handoff's phase, which the handoff route takes as any lower-case slug
-// (contracts.HandoffPhasePattern); a step's or a claim's role, which a result names as any slug of
-// at most 32 characters; an interaction's source, an attribute name any supertag can hold; and an
-// upload's media type, whose parameters the uploader writes. A value of the field's fixed set stays
+// (contracts.HandoffPhasePattern); a step's, a task's or a claim's role, which a result names as any
+// slug of at most 32 characters; a task's type, which a plan names as any such slug; an
+// interaction's source, an attribute name any supertag can hold; and an upload's media type, whose
+// parameters the uploader writes. A value of the field's fixed set stays
 // as written, the media type loses its parameters, a type with no subtype, which the upload's parse
 // also takes, is the uploader's word, and any other value reads, in every row that holds it, as one
 // made-up value of its length.
 func TestEachKeptFieldOfAWritersWordKeepsOnlyItsFixedSet(t *testing.T) {
 	t.Parallel()
 	const custom = "acme-merger"
-	for _, c := range []struct {
-		table, field, keep, want, replace string
-	}{
+	type keptCase struct{ table, field, keep, want, replace string }
+	var tasks []keptCase
+	for _, table := range copyTaskTables {
+		tasks = append(tasks, keptCase{table, "role", "tester", "tester", custom}, keptCase{table, "type", "testing", "testing", custom})
+	}
+	for _, c := range append(tasks, []keptCase{
 		{"events", "phase", "implement", "implement", custom},
 		{"events", "role", "planner", "planner", custom},
 		{"events", "role", "verification", "verification", custom},
@@ -56,7 +60,7 @@ func TestEachKeptFieldOfAWritersWordKeepsOnlyItsFixedSet(t *testing.T) {
 		{"graph_nodes", "source", "going_runs", "going_runs", custom},
 		{"events", "mime", `application/pdf; name="Proprietary Harbor"`, "application/pdf", "Proprietary Harbor"},
 		{"events", "mime", "text/markdown", "text/markdown", custom},
-	} {
+	}...) {
 		kept := copyKept{fields: copyRules[c.table].KeptJSONFields, seed: 23}
 		if got := scrubbedField(t, kept, c.field, c.keep, 1); got != c.want {
 			t.Errorf("%s.%s holds %q after the scrub of %q, want %q", c.table, c.field, got, c.keep, c.want)
@@ -70,6 +74,9 @@ func TestEachKeptFieldOfAWritersWordKeepsOnlyItsFixedSet(t *testing.T) {
 		}
 	}
 }
+
+// copyTaskTables hold a stored task, attempt or import whose fields copyTaskKeptFields keeps.
+var copyTaskTables = []string{"workflow_plan_cancellation_answers", "workflow_task_attempts", "workflow_task_import_continuations", "workflow_task_imports"}
 
 // TestEachServerWrittenKeptFieldIsKeptByItsOwnRuleAlone scrubs, for each kept field whose value
 // only the server's or the Legion daemon's own code writes, a value of the server's under the rule
@@ -101,6 +108,14 @@ func TestEachServerWrittenKeptFieldIsKeptByItsOwnRuleAlone(t *testing.T) {
 		"legion_current.state":       "working",
 		"legion_observations.kind":   "gate",
 		"legion_observations.state":  "idle",
+	}
+	for _, table := range copyTaskTables {
+		writers[table+".role"], writers[table+".type"] = true, true
+		cases[table+".workspace"] = "worktree"
+		cases[table+".team_issue"], cases[table+".child_issue"] = "TEAM-1", "TEAM-2"
+		for _, field := range []string{"attempt", "previous_attempt", "team_run", "fixes_defect"} {
+			cases[table+"."+field] = "126904ab-c3d4-4567-89ab-cdef01234567"
+		}
 	}
 	none := copyKept{fields: copyRules["legion_event_parts"].KeptJSONFields, seed: 29}
 	for _, name := range slices.Sorted(maps.Keys(cases)) {

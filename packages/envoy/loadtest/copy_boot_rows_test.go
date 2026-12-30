@@ -206,7 +206,8 @@ func runCopyKeywordFill(t *testing.T, ctx context.Context, database *store.Store
 // startup_database.go), then, for each Work of the server's boot work (bootwork.Works), the server's
 // own code that does it (copyBootWork), failing naming a Work it neither runs nor says why it does
 // not. Each fill reads the record a migration inserted: a copy that empties one stops the boot, or
-// stops that fill for good. Once they ran, the copy owes none of the Works the test ran. The
+// stops that fill for good. A Work whose table the schema has dropped has nothing to run. Once they
+// ran, the copy owes none of the Works the test ran. The
 // embedder's token bucket and the suggestion sweep's cursor, which no fill reads, are each one row,
 // the cursor at the copy's newest event.
 func TestTheServersFillsRunOnTheCopy(t *testing.T) {
@@ -234,6 +235,11 @@ func TestTheServersFillsRunOnTheCopy(t *testing.T) {
 		case entry.run != nil && entry.skip != "":
 			t.Errorf("copyBootWork both runs %s and says why it does not (%q)", work.Name, entry.skip)
 		case entry.run != nil:
+			if present, err := work.Present(ctx, database.Pool); err != nil {
+				t.Fatal(err)
+			} else if !present {
+				continue
+			}
 			ran[work.Name] = true
 			if err := entry.run(t, ctx, database); err != nil {
 				t.Errorf("the server's %s (%s) fails on the copy: %v", work.Name, work.What, err)

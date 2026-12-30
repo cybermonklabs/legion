@@ -162,9 +162,6 @@ func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logg
 		if err := mp.checkIndexesBuilt(ctx, tx, set); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "update search_items_fill set kind = 'message', id = '', done = true, completed_at = now()"); err != nil {
-			return fmt.Errorf("record the search items fill done: %w", err)
-		}
 		_, err := tx.Exec(ctx, "drop schema if exists "+copyScratchSchema+" cascade")
 		return err
 	})

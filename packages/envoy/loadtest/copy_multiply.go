@@ -346,6 +346,20 @@ var copyWrittenAfter = map[string][]string{
 	"artifact_reviews":              {"artifact_versions", "artifact_version_forms"},
 }
 
+// copyOwnUUIDs name the UUID a table's rows are known by where it is not the whole primary key: each
+// replica's row holds one of its own, in that column and wherever another row names it.
+var copyOwnUUIDs = map[string]string{
+	"issue_close_requests":         "request_id",
+	"workflow_people_waits":        "id",
+	"workflow_run_launches":        "binding_id",
+	"workflow_task_attempts":       "id",
+	"workflow_task_failure_rounds": "id",
+	"workflow_task_imports":        "import_id",
+	"workflow_task_slots":          "release_id",
+	"workflow_task_take_requests":  "request_id",
+	"workflow_task_waits":          "id",
+}
+
 func copyReplicatedTables(meta map[string]*copyTableMeta) (order []string, deferred map[string][]string) {
 	var tables []string
 	for name, rule := range copyRules {
@@ -443,6 +457,9 @@ $f$;
 create function loadtest_copy.ev(bigint, integer) returns bigint language sql stable as $f$
 	select coalesce((select m.new_id from loadtest_copy.event_map m where m.old_id = $1 and m.r = $2), $1)
 $f$;
+create function loadtest_copy.evs(bigint[], integer) returns bigint[] language sql stable as $f$
+	select case when $1 is null then null else array(select loadtest_copy.ev(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
+$f$;
 create function loadtest_copy.vec(vector, integer) returns vector language sql immutable as $f$
 	select case when $1 is null then null else (
 		with n as (
@@ -530,6 +547,7 @@ $f$;
 `
 
 func copyEventPayloadFunctionsSQL() string {
+	keys := slices.Concat(copyPayloadEventIDKeys, copyNewerPayloadEventIDKeys)
 	return `
 create function loadtest_copy.evp_walk(p jsonb, r integer, listed boolean) returns jsonb language plpgsql stable as $f$
 begin
@@ -539,7 +557,7 @@ begin
 			return to_jsonb(loadtest_copy.ev((p #>> '{}')::bigint, r));
 		end if;
 	when 'object' then
-		return (select coalesce(jsonb_object_agg(k.key, loadtest_copy.evp_walk(k.value, r, k.key = any('{` + strings.Join(copyPayloadEventIDKeys, ",") + `}'::text[]))), '{}'::jsonb)
+		return (select coalesce(jsonb_object_agg(k.key, loadtest_copy.evp_walk(k.value, r, k.key = any('{` + strings.Join(keys, ",") + `}'::text[]))), '{}'::jsonb)
 			from jsonb_each(p) k);
 	when 'array' then
 		return (select coalesce(jsonb_agg(loadtest_copy.evp_walk(a.value, r, listed) order by a.o), '[]'::jsonb)
@@ -551,7 +569,7 @@ begin
 end
 $f$;
 create function loadtest_copy.evp(jsonb, integer) returns jsonb language sql stable as $f$
-	select case when $1::text ~ '"(` + strings.Join(copyPayloadEventIDKeys, "|") + `)": ' then loadtest_copy.evp_walk($1, $2, false) else $1 end
+	select case when $1::text ~ '"(` + strings.Join(keys, "|") + `)": ' then loadtest_copy.evp_walk($1, $2, false) else $1 end
 $f$;`
 }
 
@@ -890,9 +908,10 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 					return fmt.Errorf("uuid set of workflow_nodes: %w", err)
 				}
 			}
-			if table == "workflow_run_launches" {
-				if _, err := tx.Exec(ctx, `insert into loadtest_copy.uuid_set select binding_id from workflow_run_launches on conflict do nothing`); err != nil {
-					return fmt.Errorf("uuid set of workflow_run_launches: %w", err)
+			if column := copyOwnUUIDs[table]; column != "" {
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into loadtest_copy.uuid_set select %[1]s from %[2]s where %[1]s is not null on conflict do nothing`,
+					quoteIdent(column), quoteIdent(table))); err != nil {
+					return fmt.Errorf("uuid set of %s: %w", table, err)
 				}
 			}
 			if table == "events" {
@@ -1194,6 +1213,10 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	case table == "workflow_tuples" && c.Name == "to_id":
 		return `case when t.kind = 'session' and t.to_kind = 'value'
 			then loadtest_copy.ses(t.to_id, $1) else loadtest_copy.ids(t.to_id, $1) end`, true
+	case table == "workflow_run_launches" && c.Name == "scope_end":
+		return "loadtest_copy.sesj(loadtest_copy.idsj(t.scope_end, $1), $1)", true
+	case c.Name == "contents" && (table == "workflow_task_imports" || table == "workflow_task_import_continuations"):
+		return "loadtest_copy.evp(loadtest_copy.sesj(loadtest_copy.idsj(t.contents, $1), $1), $1)", true
 	case table == "graph_nodes" && c.Name == "id":
 		return "loadtest_copy.node(t.kind, t.id, $1)", true
 	case table == "graph_tuples" && (c.Name == "from_id" || c.Name == "to_id"):
@@ -1210,6 +1233,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	switch {
 	case in(rule.EventIDCols) && c.UDT == "int8":
 		return fmt.Sprintf("loadtest_copy.ev(%s, $1)", col), true
+	case in(rule.EventIDCols) && c.UDT == "_int8":
+		return fmt.Sprintf("loadtest_copy.evs(%s, $1)", col), true
 	case in(rule.KeyCols) || c.Name == rule.IssueKeyCol:
 		switch {
 		case c.UDT == "_text":
@@ -1343,6 +1368,9 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 		where += " and (" + rule.ReplicaWhere + ")"
 	}
 	stmt := fmt.Sprintf("insert into %s (%s) select %s %s where %s", quoteIdent(meta.Name), strings.Join(cols, ", "), strings.Join(exprs, ", "), from, where)
+	if meta.Name == "workflow_run_reports" {
+		stmt += " order by t.seq"
+	}
 	if !pkWritten {
 		return stmt
 	}
@@ -1561,6 +1589,9 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 		return err
 	}
 	if err := settlePersonAnswers(ctx, tx); err != nil {
+		return err
+	}
+	if err := settleWorkflowSteps(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {
