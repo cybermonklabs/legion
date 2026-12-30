@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -784,4 +785,105 @@ func peerEditUpdate(room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) (*crdt.D
 		return peer, update, fmt.Errorf("edit peer document: %w", err)
 	}
 	return peer, update, nil
+}
+
+func TestProbeSettlementOfUnstorableText(t *testing.T) {
+	t.Parallel()
+	const openID, closedID = "00000000-0000-4000-8000-0000000000f1", "00000000-0000-4000-8000-0000000000f2"
+	raw := func(from, to string) func([]byte) []byte {
+		return func(update []byte) []byte { return bytes.ReplaceAll(update, []byte(from), []byte(to)) }
+	}
+	for _, probe := range []struct {
+		name, markID, blockID, words string
+		wire                         func([]byte) []byte
+	}{
+		{name: "control"},
+		{name: "mark id with a null character", markID: "a\x00b"},
+		{name: "mark id with invalid UTF-8", markID: "XQXQ", wire: raw("XQXQ", "\xff\xfe\xffQ")},
+		{name: "block id with a null character", blockID: "b\x00c"},
+		{name: "block id with invalid UTF-8", blockID: "XQXQ", wire: raw("XQXQ", "\xff\xfe\xffQ")},
+		{name: "commented words with a null character", words: "be\x00ta"},
+		{name: "commented words with invalid UTF-8", words: "XQXQ", wire: raw("XQXQ", "\xff\xfe\xffQ")},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Alpha beta.\n\nOutro.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			held := persistedProofTree(t, service.store, artifactID).Children[0].ID()
+			for id, resolved := range map[string]bool{openID: false, closedID: true} {
+				anchor, err := json.Marshal(model.Anchor{ArtifactID: artifactID, MarkID: id, Version: 1, Quote: "beta", BlockID: &held})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := service.store.Pool.Exec(context.Background(), `
+					insert into comments (id, issue_key, author, body, anchor, resolved, resolved_by, resolved_at)
+					values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Probe', $2, $3,
+						case when $3 then '{"kind":"user","id":"alice"}'::jsonb end, case when $3 then now() end)
+				`, id, anchor, resolved); err != nil {
+					t.Fatalf("insert the comment %s: %v", id, err)
+				}
+			}
+			send := func(edit func(*pmdoc.Node) *pmdoc.Node) {
+				room := service.srv.GetDoc(artifactID)
+				_, update := peerEdit(t, room, edit)
+				if probe.wire != nil {
+					changed := probe.wire(update)
+					t.Logf("PROBE %s: the update differs on the wire: %t", probe.name, !bytes.Equal(changed, update))
+					update = changed
+				}
+				if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
+					t.Logf("PROBE %s: the room refuses the update: %v", probe.name, err)
+				}
+			}
+			send(func(tree *pmdoc.Node) *pmdoc.Node {
+				words := probe.words
+				if words == "" {
+					words = "beta"
+				}
+				marks := []pmdoc.Mark{
+					{Type: string(MarkComment), Attrs: testRecordMarkAttrs(openID, "user:alice")},
+					{Type: string(MarkComment), Attrs: testRecordMarkAttrs(closedID, "user:alice")},
+				}
+				if probe.markID != "" {
+					marks = append(marks, pmdoc.Mark{Type: string(MarkComment), Attrs: testRecordMarkAttrs(probe.markID, "user:alice")})
+				}
+				first := tree.Children[0]
+				first.Children = []*pmdoc.Node{
+					{Type: "text", Text: "Alpha "}, {Type: "text", Text: words, Marks: marks}, {Type: "text", Text: "."},
+				}
+				if probe.blockID != "" {
+					first.SetID(probe.blockID)
+				}
+				return tree
+			})
+			waitForLandedAppends(t, service, artifactID)
+			tx, ledger := joinProbe(t, service)
+			closeErr := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+			ledger.Discard()
+			if err := tx.Rollback(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			var newest int
+			if err := service.store.Pool.QueryRow(context.Background(), `select max(number) from artifact_versions where artifact_id = $1`, artifactID).Scan(&newest); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := service.store.Pool.Query(context.Background(), `select id::text, anchor::text from comments where anchor->>'artifact_id' = $1 order by id`, artifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id, anchor string
+				if err := rows.Scan(&id, &anchor); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("PROBE %s: comment %s: %s", probe.name, id[len(id)-2:], anchor)
+			}
+			t.Logf("PROBE %s: close prepared: %v", probe.name, closeErr)
+			t.Logf("PROBE %s: newest version after the settlement: %d", probe.name, newest)
+		})
+	}
 }

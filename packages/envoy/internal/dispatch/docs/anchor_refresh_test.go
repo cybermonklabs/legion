@@ -828,9 +828,14 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 	for _, closed := range []struct {
 		name, table, insert string
 		kind                MarkKind
+		besideMarkID        string
 	}{
 		{name: "a resolved comment", table: "comments", kind: MarkComment, insert: resolvedCommentInsert},
 		{name: "an answered ask", table: "asks", kind: MarkAsk, insert: answeredAskInsert},
+		{
+			name: "a resolved comment beside a mark whose id no row can hold", table: "comments",
+			kind: MarkComment, insert: resolvedCommentInsert, besideMarkID: "c-\x00",
+		},
 	} {
 		t.Run(closed.name, func(t *testing.T) {
 			t.Parallel()
@@ -854,6 +859,13 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 			})
 
 			editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
+			if closed.besideMarkID != "" {
+				editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					outro := tree.Children[len(tree.Children)-1].Children[0]
+					outro.Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: testRecordMarkAttrs(closed.besideMarkID, "user:alice")}}
+					return tree
+				})
+			}
 			waitForLandedAppends(t, service, artifactID)
 			if _, err := namedVersion(t, service, artifactID, "Named before the settlement", alice); err != nil {
 				t.Fatalf("name a version before the settlement: %v", err)
@@ -861,6 +873,15 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 			if block, cleared := anchorBlockAndClear(t, service, closed.table, id); block != "" || cleared != held {
 				t.Fatalf("after the named version %s names the block %q and records cleared_block_id %q, want none and the clear of %q: its mark lies in the second holder of the repeated id",
 					closed.name, block, cleared, held)
+			}
+
+			tx, ledger := joinProbe(t, service)
+			if err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
+				t.Errorf("prepare the close before the settlement: %v", err)
+			}
+			ledger.Discard()
+			if err := tx.Rollback(context.Background()); err != nil {
+				t.Fatalf("roll the prepared close back: %v", err)
 			}
 
 			settleCurrentGeneration(t, service, artifactID)
