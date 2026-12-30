@@ -35,7 +35,7 @@ const marked = { ...follow("t", "T"), wasFollowed: true } as const;
 const lower = () => {
   const state = saved(answer(remembered(hostList()), stored(list(10, ["T"]))));
   return answer(
-    heartbeat(state, state.listAnswers, knownMail({ log_id: "l1", list_seq: 9n })),
+    heartbeat(state, state, knownMail({ log_id: "l1", list_seq: 9n })),
     changed(list(9))
   );
 };
@@ -179,7 +179,7 @@ test("a queued completion is still a mark for a new start's changed answer", () 
   state = pageEnded(state);
   state = heartbeat(
     state,
-    state.listAnswers,
+    state,
     knownMail({ log_id: "l1", list_seq: 11n, replaces_wanted: true })
   );
   state = answer(state, changed(list(3, [], "l2")));
@@ -194,7 +194,7 @@ for (const wasSaved of [false, true]) {
       state = saved(
         heartbeat(
           state,
-          state.listAnswers,
+          state,
           knownMail({
             log_id: "l1",
             list_seq: null,
@@ -274,7 +274,7 @@ for (const request of ["wish", "query"] as const) {
   test(`changed under another log signs in before the ${request} without a heartbeat`, () => {
     let state = signed(request === "wish" ? [unfollow("end-t", "T")] : []);
     if (request === "query")
-      state = heartbeat(state, state.listAnswers, knownMail({ log_id: "l1", list_seq: 12n }));
+      state = heartbeat(state, state, knownMail({ log_id: "l1", list_seq: 12n }));
     state = answer(state, changed(list(8, ["T"], "l2")));
     expect(state.firstList).toEqual({ log_id: "l1", list_seq: 10n });
     expect(nextList(state, 0)).toMatchObject({
@@ -316,7 +316,7 @@ test("replaces_wanted during a callback-only question signs in before its pendin
   let state = lower();
   state = heartbeat(
     state,
-    state.listAnswers,
+    state,
     knownMail({ log_id: "l1", list_seq: 9n, replaces_wanted: true })
   );
   expect(isHostAsked(state)).toBe(true);

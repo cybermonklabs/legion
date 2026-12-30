@@ -60,7 +60,7 @@ test("rule 7: replaces_wanted while the host is asked after a lower list owes a 
   state = answer(change(state, [follow("x", "X")]), changed(list(9)));
   expect(isHostAsked(state)).toBe(true);
   const word = knownMail({ log_id: "l1", list_seq: 9n, replaces_wanted: true });
-  state = heartbeat(state, state.listAnswers, word);
+  state = heartbeat(state, state, word);
   expect(isHostAsked(state)).toBe(true);
   state = saved(wholeListAfterMark(state, "not-known"));
   expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: { list_seq: 9n } });
@@ -76,7 +76,7 @@ test.each([
   ({ named, isAskedAgain }) => {
     const sent = send(remembered());
     const word = knownMail({ log_id: "l1", list_seq: named });
-    const beaten = heartbeat(sent.state, sent.state.listAnswers, word);
+    const beaten = heartbeat(sent.state, sent.state, word);
     const state = saved(takeAnswer(beaten, sent.call, stored(list(12, ["T"])), 0, () => 0));
     expect(nextList(state, 0) !== undefined).toBe(isAskedAgain);
   }

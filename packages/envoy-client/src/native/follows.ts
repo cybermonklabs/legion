@@ -53,6 +53,7 @@ export interface Follows extends NewsQueue {
   readonly calls: number;
   readonly open?: ListCall;
   readonly listAnswers: number;
+  readonly savedNews: number;
   readonly answeredCall: number;
   readonly otherList?: { readonly after: number; readonly listSeq: bigint | null };
   readonly list?: SessionList;
@@ -72,6 +73,9 @@ export interface Follows extends NewsQueue {
   readonly endIsOut: boolean;
 }
 
+/** What had been answered and saved when a call went out: its answer is older than all that came since. */
+export type ListMoment = Pick<Follows, "listAnswers" | "savedNews">;
+
 export function newFollows(options: SessionMailOptions): Follows {
   return change(
     {
@@ -89,6 +93,7 @@ export function newFollows(options: SessionMailOptions): Follows {
       version: 0,
       calls: 0,
       listAnswers: 0,
+      savedNews: 0,
       answeredCall: 0,
       news: [],
       newsCount: 0,
@@ -261,6 +266,7 @@ export function saveNews(state: Follows, id: number): Follows {
       ? {}
       : { pathChangeSaved: entry.news.pathChangeSaved }),
     news: state.news.slice(1),
+    savedNews: id,
     ...(listAsk === undefined || entry.endsAsk === listAsk ? {} : { listAsk }),
     ...(entry.news.listWasAsked ? { listWasAsked: true } : {}),
     ...(entry.news.listAskIsOver ? { listWasAsked: false } : {}),
@@ -291,10 +297,10 @@ function heard(state: Follows, word: Extract<HeartbeatMail, { readonly state: "k
 
 export function heartbeat(
   state: Follows,
-  listAnswers: number,
+  sent: ListMoment,
   word: Extract<HeartbeatMail, { readonly state: "known" }>
 ): Follows {
-  if (state.endIsOut || listAnswers !== state.listAnswers) return state;
+  if (state.endIsOut || sent.listAnswers !== state.listAnswers) return state;
   const next = heard(state, word);
   return queueNews(next, { takenOff: unsavedRemovals(next, word.taken_off) });
 }

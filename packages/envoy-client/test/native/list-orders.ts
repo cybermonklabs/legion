@@ -7,6 +7,7 @@ import {
   heartbeat,
   isHostAsked,
   type ListCall,
+  type ListMoment,
   newFollows,
   pastGaps,
   reconnect,
@@ -160,6 +161,10 @@ class Library {
   get answers(): number {
     return this.#state.listAnswers;
   }
+  get moment(): ListMoment {
+    const { listAnswers, savedNews } = this.#state;
+    return { listAnswers, savedNews };
+  }
   get isHostAsked(): boolean {
     return isHostAsked(this.#state);
   }
@@ -195,8 +200,8 @@ class Library {
   reconnect(): void {
     this.#state = reconnect(this.#state);
   }
-  heartbeat(answers: number, mail: KnownMail): void {
-    this.#state = heartbeat(this.#state, answers, mail);
+  heartbeat(sent: ListMoment, mail: KnownMail): void {
+    this.#state = heartbeat(this.#state, sent, mail);
   }
   pastGaps(): void {
     this.#state = pastGaps(this.#state);
@@ -417,7 +422,7 @@ export class ListOrder {
   #tries: Try[] = [];
   #isOut = false;
   #saving?: NewsEntry;
-  #beats: { readonly answers: number; readonly fence: number; readonly mail: KnownMail }[] = [];
+  #beats: { readonly answers: number; readonly fence: ListMoment; readonly mail: KnownMail }[] = [];
   #answers = 0;
   #hasGap = false;
 
@@ -561,7 +566,7 @@ export class ListOrder {
       case "a heartbeat goes out":
         this.#beats.push({
           answers: this.#answers,
-          fence: this.#library.answers,
+          fence: this.#library.moment,
           mail: service.beats(),
         });
         return true;
