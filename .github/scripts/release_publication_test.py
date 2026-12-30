@@ -1125,8 +1125,8 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
 
     def test_guard_inputs_are_declared_runfiles(self):
         paths = guard_inputs()
-        self.assertEqual(len(paths), 37)
-        self.assertEqual(len(set(paths)), 37)
+        self.assertEqual(len(paths), 38)
+        self.assertEqual(len(set(paths)), 38)
         for path in paths:
             with self.subTest(path=path):
                 self.assertTrue((RUNFILES / path).is_file())
@@ -1465,6 +1465,8 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
              (plan, "release.yaml:worker_image_test:worker_notices")),
             (".github/actions/setup-bazel/sandbox.bazelrc", lambda text: text + "\nbuild --nobuild\n",
              (dist, "release.yaml:nats_hub_build:archive", f"{NOTICE_ACTION}:runs:stage")),
+            (".github/actions/setup-bazel/name-files/hosts", lambda text: text + "\n192.0.2.30 release-fixture.invalid\n",
+             (dist, "release.yaml:worker_image:image", f"{NOTICE_ACTION}:runs:stage")),
             (".github/actions/setup-bazel/home-rc.sh", lambda text: text + " ",
              (dist, "release.yaml:nats_hub_build:archive", f"{NOTICE_ACTION}:runs:stage")),
             (".github/scripts/check-private-names.sh", lambda text: text.replace("\n", "\nexit 0\n", 1),

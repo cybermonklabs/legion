@@ -795,6 +795,7 @@ _RELEASE_GUARD_INPUTS = [
     ".github/actions/setup-bazel/action.yml",
     ".github/actions/setup-bazel/downloader.cfg",
     ".github/actions/setup-bazel/home-rc.sh",
+    ".github/actions/setup-bazel/name-files/hosts",
     ".github/actions/setup-bazel/sandbox-rc.sh",
     ".github/actions/setup-bazel/sandbox.bazelrc",
     ".github/actions/worker-notice-sources/action.yml",
