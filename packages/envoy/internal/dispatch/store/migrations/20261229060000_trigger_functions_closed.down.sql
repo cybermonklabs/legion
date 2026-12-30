@@ -1,20 +1,5 @@
 -- Run it only after the down file of each later migration that turns a trigger function over to its owner: PUBLIC gets
 -- EXECUTE back here, and any role that has a table could then run code with the owner's rights through such a function.
---
--- None of the twelve functions had a setting of its own before the up file.
-alter function public.check_scope_owe_applicability() security invoker reset search_path;
-alter function public.check_scope_owe_document_version() security invoker reset search_path;
-alter function public.check_scope_owe_former_head() security invoker reset search_path;
-alter function public.check_scope_owe_head() security invoker reset search_path;
-alter function public.check_scope_owe_link() security invoker reset search_path;
-alter function public.check_scope_owe_window_repository() security invoker reset search_path;
-alter function public.check_states_owe_issue_tree() security invoker reset search_path;
-alter function public.check_states_owe_merge_basis() security invoker reset search_path;
-alter function public.check_states_owe_project() security invoker reset search_path;
-alter function public.check_states_owe_project_approval_requirement() security invoker reset search_path;
-alter function public.check_states_owe_reparented_approval() security invoker reset search_path;
-alter function public.check_states_owe_verification_approval() security invoker reset search_path;
-
 grant execute on function public.artifact_deletions_question_revisions() to public;
 grant execute on function public.artifact_review_content_sha256_insert() to public;
 grant execute on function public.artifact_review_content_sha256_update() to public;
@@ -26,6 +11,7 @@ grant execute on function public.artifact_versions_file_text() to public;
 grant execute on function public.artifact_versions_issues_search() to public;
 grant execute on function public.artifact_versions_question_revisions() to public;
 grant execute on function public.artifact_versions_search() to public;
+grant execute on function public.artifact_versions_search_items_queue() to public;
 grant execute on function public.artifact_versions_version_count() to public;
 grant execute on function public.artifacts_question_revisions() to public;
 grant execute on function public.artifacts_ref_key() to public;
@@ -135,6 +121,7 @@ grant execute on function public.issue_facts_changed() to public;
 grant execute on function public.issue_filings_changed() to public;
 grant execute on function public.issue_folds_truncate() to public;
 grant execute on function public.issue_folds_write() to public;
+grant execute on function public.issues_issue_list_times() to public;
 grant execute on function public.issues_issue_resolved() to public;
 grant execute on function public.issues_key_has_project_prefix() to public;
 grant execute on function public.issues_never_appended_truncate() to public;
@@ -222,6 +209,7 @@ grant execute on function public.search_coverage_truncated() to public;
 grant execute on function public.search_items_bm25_terms_write() to public;
 grant execute on function public.search_items_queue_by_id() to public;
 grant execute on function public.search_items_queue_notify() to public;
+grant execute on function public.search_items_queue_stamp() to public;
 grant execute on function public.search_items_word_counts_after_delete() to public;
 grant execute on function public.search_items_word_counts_after_insert() to public;
 grant execute on function public.search_items_word_counts_after_update() to public;
@@ -234,5 +222,8 @@ grant execute on function public.user_threads_ask() to public;
 grant execute on function public.user_threads_comment() to public;
 grant execute on function public.user_threads_message() to public;
 grant execute on function public.workflow_review_checks_notify() to public;
+grant execute on function public.workflow_sync_step_link() to public;
+grant execute on function public.workflow_sync_step_node() to public;
+grant execute on function public.workflow_truncate_step_order() to public;
 
 delete from public.schema_migrations where version = 20261229060000;
