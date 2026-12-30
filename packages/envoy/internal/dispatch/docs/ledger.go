@@ -614,6 +614,7 @@ func (l *Ledger) Commit(ctx context.Context) error {
 
 // CommitReading is Commit with a last read of the written transaction before it commits.
 func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
+	defer store.HoldTurn(l.tx)()
 	if err := l.writes.CommitReading(ctx, read); err != nil {
 		return err
 	}
@@ -724,28 +725,16 @@ func (l *Ledger) noteAppended() {
 }
 
 func (l *Ledger) takeRoomCursors() {
-	taken := make(map[*RoomFlush]bool, len(l.flushes))
+	for _, flush := range l.flushes {
+		l.inFlight = recordInFlightRun(l.inFlight, flush.cursor, flush.appended(nil), inFlightHeld)
+	}
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
 		if write.point.cursor != nil && write.point.cursor.historyGeneration() == write.generation {
-			if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
-				taken[flush] = true
-				l.recordInFlight(flush.cursor, flush.appended(write.versions))
-			} else {
-				l.recordInFlight(write.point.cursor, write.versions)
-			}
+			l.inFlight = recordInFlightRun(l.inFlight, write.point.cursor, write.versions, inFlightUnpublished)
 		}
 		l.inFlight = append(l.inFlight, l.service.tookResidentVersions(artifactID, write.generation, write.versions)...)
 	}
-	for _, flush := range l.flushes {
-		if !taken[flush] {
-			l.recordInFlight(flush.cursor, flush.appended(nil))
-		}
-	}
-}
-
-func (l *Ledger) recordInFlight(cursor *roomCursor, versions []persistence.Version) {
-	l.inFlight = recordInFlightRun(l.inFlight, cursor, versions)
 }
 
 type roomCapture struct {

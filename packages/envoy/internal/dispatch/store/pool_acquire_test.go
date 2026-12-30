@@ -137,7 +137,7 @@ func TestASearchableWriteOnEachPoolLogsItsCommit(t *testing.T) {
 
 func everyPool(p *Pool) []*pgxpool.Pool {
 	return []*pgxpool.Pool{
-		p.pool, p.rooms, p.roomAppends, p.health, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction,
+		p.pool, p.rooms, p.documentChecks, p.roomAppends, p.health, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction,
 		p.horizon, p.textTrees, p.githubGraphQLBulk, p.githubGraphQLTargeted,
 	}
 }

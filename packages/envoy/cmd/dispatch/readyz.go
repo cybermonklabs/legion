@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -248,11 +249,7 @@ func openStepDatabase(ctx context.Context, boot bootConfig, leaseCallers *store.
 				return
 			}
 			slog.Warn("dispatch: open database; retrying", "error", err)
-			timer := time.NewTimer(readinessPollPeriod)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
+			if clock.Real().Sleep(ctx, readinessPollPeriod) != nil {
 				return
 			}
 		}

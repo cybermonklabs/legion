@@ -23,6 +23,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		{"requests", sharedPoolSize - defaultSystemPoolSize},
 		{"system", sharedPoolSize},
 		{"rooms", RoomsPoolSize},
+		{"document-checks", DocumentChecksPoolSize},
 		{"room-appends", roomAppendsPoolSize},
 		{"health", healthPoolSize},
 		{"listen", listenerPoolSize},

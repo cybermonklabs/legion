@@ -1,6 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7180
 package outbox
 
 import (

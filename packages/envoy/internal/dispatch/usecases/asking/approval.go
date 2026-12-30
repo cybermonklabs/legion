@@ -29,7 +29,7 @@ var ApprovalOptions = []model.AskOption{
 type ApprovalRequest struct {
 	Summary string
 	// Hold takes the lock of the owner of the document that leads the request, and reads which
-	// documents the request names.
+	// documents the request names. It is a Server.BeginInTurn's hold.
 	Hold func(ctx context.Context, tx store.Tx) (Requested, error)
 	// Judge refuses a request for documents that a person may not be asked to approve. open is
 	// the open request that the new one renews, or nil. For an open one Judge returns whom it
@@ -70,11 +70,11 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 	var ask asks.Ask
 	var appended []*model.Event
 	var opened bool
-	committed, err := a.withDocuments(ctx, a.readingBack(read, &ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		requested, err := request.Hold(ctx, tx)
-		if err != nil {
-			return err
-		}
+	var requested Requested
+	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		requested, err = request.Hold(ctx, tx)
+		return err
+	}, a.readingBack(read, &ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		if requested.Approved {
 			return errApprovedAlready
 		}

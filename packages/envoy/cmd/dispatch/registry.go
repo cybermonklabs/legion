@@ -65,10 +65,8 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 		default:
 			return nil, err
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(readinessPollPeriod):
+		if err := clock.Real().Sleep(ctx, readinessPollPeriod); err != nil {
+			return nil, err
 		}
 	}
 }

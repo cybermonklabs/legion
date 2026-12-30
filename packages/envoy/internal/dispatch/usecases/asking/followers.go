@@ -44,16 +44,13 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read 
 	}
 	undo, undoes := ctx.Value(undoKey{}).(Undo)
 	var appended []*model.Event
-	committed, err := a.withoutDocuments(ctx, func(ctx context.Context, tx store.Tx) error {
+	var lock store.OwnerLock
+	committed, err := a.withoutDocuments(ctx, a.holding(follow.AskID, ToFollow, &lock), func(ctx context.Context, tx store.Tx) error {
 		if err := readBack(ctx, tx); err != nil || !undoes {
 			return err
 		}
 		return undo.Keep(ctx, tx, follow)
 	}, func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error {
-		lock, err := a.Server.HoldAsk(ctx, tx, follow.AskID, ToFollow)
-		if err != nil {
-			return err
-		}
 		if undoes {
 			if err := undo.Check(ctx, tx, follow); err != nil {
 				return err
@@ -102,11 +99,8 @@ func RefuseUnfollowing(follows bool) error {
 func (a *Asks) HandTo(ctx context.Context, askID, login string, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
 	var event *model.Event
-	committed, err := a.withoutDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error {
-		lock, err := a.Server.HoldAsk(ctx, tx, askID, ToChange)
-		if err != nil {
-			return err
-		}
+	var lock store.OwnerLock
+	committed, err := a.withoutDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(_ store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error {
 		current, err := asks.Locked(ctx, unsent, lock, askID)
 		if err != nil {
 			return err

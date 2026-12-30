@@ -38,10 +38,9 @@ type Agent struct {
 // the run goes on with, as Daemon.Changed told it. When it is empty, the runner opens a new one,
 // whatever the journal has.
 //
-// Directory is the directory that the agent works in. Environment is the whole environment of the
-// two commands that the runner itself starts: SkillInstaller, the path of activate-role, which
-// installs the skills of RoleType before each start of the program, and Dispatch, the path of the
-// dispatch command, which sends a saved report again.
+// Directory is the directory that the agent works in. Environment is the whole environment of the one
+// command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
+// skills of RoleType before each start of the program.
 //
 // NewTries is how many times in a row the runner tries again after a model error.
 //
@@ -56,7 +55,6 @@ type Settings struct {
 	Environment    []string
 	SkillInstaller string
 	RoleType       string
-	Dispatch       string
 	NewTries       int
 	Socket         string
 	Journal        string
@@ -128,6 +126,10 @@ type State struct {
 // A report or a wait that came while no turn ran counts for the next turn, and when that turn fails, it
 // gets no new try.
 //
+// SendReport passes a saved report on, as its file has it. It returns the final answer, of Dispatch or
+// of the daemon itself, and an error while there is none. The runner passes the report on again until
+// there is one, and asks for no task before that.
+//
 // DeclareWait passes a saved wait on. It returns Dispatch's final answer, and an error while there
 // is none. The error is ErrWaitNotTaken when this daemon takes no waits. The wait then stays saved,
 // and the runner passes it on again until a daemon takes it.
@@ -137,6 +139,7 @@ type State struct {
 type Daemon interface {
 	StartTask(ctx context.Context) (StartAnswer, error)
 	TurnEnded(ctx context.Context, end journal.End) error
+	SendReport(ctx context.Context, report json.RawMessage) (status int, body string, err error)
 	DeclareWait(ctx context.Context, wait launcherwire.SavedWait) (status int, body string, err error)
 	Changed(state State)
 }
