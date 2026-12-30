@@ -47,8 +47,6 @@ func BlockPlacementUnplacedForTest(v *blockPlacement) bool { return v.unplaced }
 
 var BlockTextContentForTest = blockTextContent
 
-var BodyTypesForTest = BodyTypes
-
 var CheckTextsAtTheCutStatementForTest = checkTextsAtTheCutStatement
 
 type CommentEventThreadForTest = CommentEventThread
