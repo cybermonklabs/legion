@@ -36,7 +36,8 @@ import (
 // answer for a role, before the first item that it has put off comes again.
 //
 // End is how long an end, or a release, waits for the host's answers and their receipts, and Farewell how long an
-// end then waits for the answer to the session's last heartbeat.
+// end then waits for the answers to the session's last calls. An end with a deadline of its own gives a session that
+// has mail of its own all the time that is left for them.
 type Times struct {
 	Repeat, RepeatMost                        time.Duration
 	PauseLeast                                time.Duration
@@ -100,6 +101,9 @@ type Config struct {
 	Mail             *SessionMail
 }
 
+// ErrNoEnd says that End did not end the list of the session's topics, since a Stop or a Close came before it.
+var ErrNoEnd = errors.New("nativeclient: the session was stopped before, so its topics stay")
+
 // Session is a session of an agent on the native path: it stays present, holds the roles that its host
 // wants, takes in its own mail where Config.Mail says so, and gives the host their mail and its own. It ends by
 // Stop, End or Close alone.
@@ -129,6 +133,7 @@ type Session struct {
 	allDone     chan struct{}
 	shown       bool
 	saidEnd     bool
+	forGood     bool
 	openBeat    chan struct{}
 	openAtEnd   chan struct{}
 	beatRefused string
@@ -546,21 +551,30 @@ func (s *Session) roleEnded(h *holder) {
 	}
 }
 
-// Stop stops the program in order. It starts no item any more, waits for the host's answers to those that
-// it has and for their receipts, says goodbye, and releases no role: a later session of the agent takes
-// them over at once. The topics of the session's own mail stay, so that mail waits for its next program. It ends
-// within Times.End and Times.Farewell together, or by the deadline of ctx where
-// that is sooner. The goodbye keeps a share of that time, since without it the agent's next session waits
-// until this one no longer counts as live. It ends in Close, so no method of the host may call it, and one
+// Stop stops the program in order. It starts no item any more, waits for the host's answers to those that it has
+// and for their receipts, says goodbye, and releases no role: a later session of the agent takes them over at
+// once. The topics of the session's own mail stay, so that mail waits for its next program. It ends within
+// Times.End and Times.Farewell together, or by the deadline of ctx where that is sooner. The goodbye keeps a share
+// of that time and goes again until it is answered or the time is over, since without it the agent's next session
+// waits until this one no longer counts as live. It ends in Close, so no method of the host may call it, and one
 // that does not return holds it up beyond every bound.
 //
 // A second Stop or End waits for the first one, or cuts it off by its own ctx.
 func (s *Session) Stop(ctx context.Context) { s.ends(ctx, false) }
 
 // End ends the session for good: it does what Stop does, and ends the list of the session's topics too, so the
-// service keeps no mail for it any more. For a session without Config.Mail the two are the same. After a Stop the
-// session is closed, and End does nothing more: to end it for good, the host starts it again and calls End.
-func (s *Session) End(ctx context.Context) { s.ends(ctx, true) }
+// service keeps no mail for it any more. For a session without Config.Mail the two are the same. During and
+// after a Stop, and after a Close, it ends no list and says ErrNoEnd: the host then starts the session again and
+// calls End.
+func (s *Session) End(ctx context.Context) error {
+	s.ends(ctx, true)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mail != nil && !s.forGood {
+		return ErrNoEnd
+	}
+	return nil
+}
 
 func (s *Session) ends(ctx context.Context, forGood bool) {
 	wait, farewell := s.times.End, s.times.Farewell
@@ -571,7 +585,9 @@ func (s *Session) ends(ctx context.Context, forGood bool) {
 	}
 	s.mu.Lock()
 	first := !s.ending
-	s.ending = true
+	if first {
+		s.ending, s.forGood = true, forGood && s.ctx.Err() == nil
+	}
 	none := len(s.roles) == 0
 	s.mu.Unlock()
 	defer s.Close()
@@ -597,6 +613,9 @@ func (s *Session) ends(ctx context.Context, forGood bool) {
 		return
 	}
 	s.within(ctx, until.Sub(s.clock.Now()), s.mail.ready)
+	if by, ok := ctx.Deadline(); ok {
+		farewell = by.Sub(s.clock.Now())
+	}
 	until = s.clock.Now().Add(farewell)
 	if forGood {
 		s.mail.endList(farewell)

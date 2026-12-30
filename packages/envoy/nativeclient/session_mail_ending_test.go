@@ -2,6 +2,7 @@ package nativeclient_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -300,6 +301,29 @@ func TestSessionMail_ALostEndGoesAgain(t *testing.T) {
 	}
 }
 
+func TestSessionMail_TheEndsHaveAllTheTimeOfTheHost(t *testing.T) {
+	t.Parallel()
+	eachEnd(t, func(t *testing.T, r *mailRig, forGood bool, last []string) {
+		r.config.Times.Redial, r.config.Times.HeartbeatMost = 200*time.Millisecond, 200*time.Millisecond
+		r.signedIn(topicOne)
+		after(17 * time.Second)
+		r.svc.roles.lose(errors.New("the network is away"))
+		after(500 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		e := r.ends(ctx, forGood)
+		after(2700 * time.Millisecond)
+		r.svc.roles.lose(nil)
+		after(time.Minute)
+		if d := e.lasts(); d > 5*time.Second {
+			t.Errorf("the end lasts %s, want no more than the host's five seconds", d)
+		}
+		if n := len(r.svc.state().presence); n != 0 || (r.svc.state().list == nil) != forGood {
+			t.Errorf("%d presences are left and the list is %+v, want both ended where the session is over: %s", n, r.svc.state().list, r.logs)
+		}
+	})
+}
+
 func TestSessionMail_CloseIsACrash(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "with an open item", func(t *testing.T, r *mailRig) {
@@ -396,16 +420,42 @@ func TestSessionMail_AnEndAfterAStopNeedsAnotherStart(t *testing.T) {
 		r.signedIn(topicOne)
 		r.Stop(context.Background())
 		calls := len(r.svc.state().requests)
-		r.End(context.Background())
+		if err := r.End(context.Background()); !errors.Is(err, nativeclient.ErrNoEnd) {
+			t.Errorf("the end after the stop says %v, want that it is not taken", err)
+		}
 		after(time.Minute)
 		if is := r.svc.state(); len(is.requests) != calls || is.list == nil {
 			t.Fatalf("%d calls went after the stop, and the list is %+v, want none and the list as it was", len(is.requests)-calls, is.list)
 		}
 		r.start()
 		after(time.Second)
-		r.End(context.Background())
+		if err := r.End(context.Background()); err != nil {
+			t.Errorf("the end of the next program says %v, want that it is taken", err)
+		}
 		if is := r.svc.state(); is.list != nil || len(is.presence) != 0 {
 			t.Errorf("the list %+v and the presences %v are left", is.list, is.presence)
+		}
+	})
+	playsMail(t, "the stop still runs", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		r.svc.stores("one")
+		after(time.Second)
+		stop := r.ends(context.Background(), false)
+		after(time.Second)
+		ended := make(chan error, 1)
+		go func() { ended <- r.End(context.Background()) }()
+		after(time.Second)
+		r.host.nth(1).answer(nativeclient.Handled)
+		stop.lasts()
+		if err := <-ended; !errors.Is(err, nativeclient.ErrNoEnd) || r.svc.state().list == nil {
+			t.Errorf("the end beside the stop says %v, and the list is %+v, want that it is not taken and the list as it was", err, r.svc.state().list)
+		}
+	})
+	playsMail(t, "the session is closed", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		r.Close()
+		if err := r.End(context.Background()); !errors.Is(err, nativeclient.ErrNoEnd) {
+			t.Errorf("the end after the close says %v, want that it is not taken", err)
 		}
 	})
 }

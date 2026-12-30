@@ -824,7 +824,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The rules number their calls and the wire does not: each request has a random id, since two calls of one session answer below one prefix and an earlier program's answers can still arrive there.
   A live text whose headers are damaged is never refused: its number leads to a read, which brings the whole message.
   New rights cut the connection off in the step that publishes them, and what arrived over it afterwards counts for nothing.
-  An end has two parts with a time for each: first the open items, their receipts and a sign-in that is out, then the ends of the presence and of the list side by side, so a host that never answers cannot cost the session its goodbye.
+  An end has two parts: first the open items, their receipts and a sign-in that is out, then the ends of the presence and of the list side by side.
+  The second part keeps a share of the time, so a host that never answers cannot cost the session its goodbye.
+  Where the host names the time of the end, the second part also has what the first one leaves, so a network that is away for a moment does not cost it either.
   What the operator reads (`MailStatus`, and the log's word that the mail stands still, in `mailwatch.go`) is worked out beside the rules, and no rule reads it.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
