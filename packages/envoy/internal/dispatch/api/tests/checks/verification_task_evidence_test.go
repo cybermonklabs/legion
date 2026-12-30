@@ -140,21 +140,37 @@ func countedKinds(answer verificationAnswer, kind string) []verificationCounted 
 
 // TestTheVerificationDecisionReadsTheTaskEvidenceTheGateReads decides acme/widgets#70 under a task
 // plan with no acceptance task, at one head beside the merge gate. #70's head names no Legion
-// branch and no step record names it: its task attempts' launches do. Before review reports, both
-// fail on review's missing check. Once review passes, the gate passes and the decision counts
-// review's report as join's attestation, with its session, attempt and report, and fails on the
-// acceptance alone: on a Legion pull request the architect's acceptance run must accept it (spec
-// R25 (3)), where the gate reads a plan with no acceptance task as accepted. The assignee's
-// acceptance of #70 counts for nothing, as #70 is a Legion pull request.
+// branch and no step record names it: its task attempts' launches do. As a control, the assignee
+// accepts #70 before any task run names it: #70 is not a Legion pull request, and the decision
+// counts the assignee's acceptance. Before review reports, both fail on review's missing check.
+// Once review passes, the gate passes and the decision counts review's report as join's
+// attestation, with its session, attempt and report, and fails on the acceptance alone: on a Legion
+// pull request the architect's acceptance run must accept it (spec R25 (3)), where the gate reads a
+// plan with no acceptance task as accepted. Then the assignee's acceptance of #70 counts for
+// nothing, as #70 is a Legion pull request.
 func TestTheVerificationDecisionReadsTheTaskEvidenceTheGateReads(t *testing.T) {
 	t.Parallel()
 	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review")))
+	if _, err := r.Database.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.Issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	id := workflowstore.AcceptanceStepID(r.Issue.Key, apitest.SettlementRepo, apitest.SettlementPull, taskVerificationHead)
+	apitest.WantStatus(t, "the assignee accepts #70", apitest.DispatchRequest(t, r.Handler, http.MethodPut, "/api/v2/issues/"+r.Issue.Key+"/steps/"+id, map[string]any{
+		"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed",
+		"ended_at": apitest.At(15), "repo": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "end_commit": taskVerificationHead,
+	}, "alice"), http.StatusOK)
+	decided := r.decided(t)
+	if accepted := countedKinds(decided, "acceptance"); decided.LegionPR || len(accepted) != 1 || accepted[0].ID != id || accepted[0].Commit != taskVerificationHead {
+		t.Fatalf("with no task run that names #70: the decision %+v; want #70 off Legion, counting the assignee's acceptance %s at %s", decided, id, taskVerificationHead)
+	}
+
 	r.join(t)
 	review := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "review"))
 	reviewer := r.Worker(t, "session-review")
 	binding := r.ConfirmAt(t, review, reviewer, taskVerificationHead)
 
-	gated, decided := r.gated(t), r.decided(t)
+	gated := r.gated(t)
+	decided = r.decided(t)
 	missingReview := slices.ContainsFunc(decided.Missing, func(m verificationMissing) bool {
 		return m.Kind == "attestation" && strings.HasPrefix(m.Detail, "task_check:") && strings.Contains(m.Detail, "task review")
 	})
@@ -167,21 +183,9 @@ func TestTheVerificationDecisionReadsTheTaskEvidenceTheGateReads(t *testing.T) {
 	wantAttestation := []verificationCounted{{Kind: "attestation", ID: reviewed.ID, Commit: taskVerificationHead,
 		Source: "session " + reviewer.Token + " (attempt " + review + ", report " + reviewed.ID + ")", Detail: "task review (reviewer) attests join: pass"}}
 	if !gatePasses(gated) || decided.Pass || !decided.LegionPR || !slices.Equal(decided.Missing, []verificationMissing{noTaskAcceptance}) ||
-		!slices.Equal(countedKinds(decided, "attestation"), wantAttestation) {
-		t.Fatalf("after review passes: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting %+v and missing %+v",
+		!slices.Equal(countedKinds(decided, "attestation"), wantAttestation) || len(countedKinds(decided, "acceptance")) != 0 {
+		t.Fatalf("after review passes: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting %+v, no acceptance, and missing %+v",
 			gated, decided, wantAttestation, noTaskAcceptance)
-	}
-
-	if _, err := r.Database.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.Issue.Key); err != nil {
-		t.Fatal(err)
-	}
-	id := workflowstore.AcceptanceStepID(r.Issue.Key, apitest.SettlementRepo, apitest.SettlementPull, taskVerificationHead)
-	apitest.WantStatus(t, "the assignee accepts #70", apitest.DispatchRequest(t, r.Handler, http.MethodPut, "/api/v2/issues/"+r.Issue.Key+"/steps/"+id, map[string]any{
-		"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed",
-		"ended_at": apitest.At(15), "repo": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "end_commit": taskVerificationHead,
-	}, "alice"), http.StatusOK)
-	if decided = r.decided(t); decided.Pass || !decided.LegionPR || !slices.Equal(decided.Missing, []verificationMissing{noTaskAcceptance}) {
-		t.Fatalf("with the assignee's acceptance of #70: %+v; want a Legion pull request still missing %+v", decided, noTaskAcceptance)
 	}
 }
 
