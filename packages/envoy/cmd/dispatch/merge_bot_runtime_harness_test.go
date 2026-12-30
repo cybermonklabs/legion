@@ -110,6 +110,8 @@ type runtimeRun struct {
 	SHA, Branch, Event, Title, Status, Conclusion string
 	Attempt                                       int
 	Push                                          int
+	// Base is the comparison base CI computes for a staging push (ci.yaml, "Find the comparison base").
+	Base string
 }
 type runtimeCheck struct {
 	ID         int64         `json:"id"`
