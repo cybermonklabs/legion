@@ -18,6 +18,7 @@ workspace_sources(name = "tree")
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
+# gazelle:build_tags recipientorder
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
 # gazelle:build_tags versionmeasure
@@ -1284,6 +1285,23 @@ dispatch_build_inner(
 
 # keep
 dispatch_build_inner(
+    name = "dispatch_recipient_order_inner",
+    of = "dispatch_test",
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    ],
+    gotags = _TWOBUILD_GOTAGS + [
+        "multiprocess",
+        "recipientorder",
+    ],
+)
+
+# keep
+dispatch_build_inner(
     name = "dispatch_basebuild_inner",
     of = "dispatch_test",
     data = [
@@ -1388,6 +1406,96 @@ _CURRENT_DECLARE = {
     "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
     "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
 }
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_unset_recipients_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitUnset",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_committed_route_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherKeepsAHeadCommittedRouteAfterItMoves",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_previous_publisher_committed_follower_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestThePreviousPublisherKeepsAHeadCommittedFollowerAfterItLeaves",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_head_publisher_previous_order_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_head_successor_previous_order_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_recipient_order_previous"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_recipient_order_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestAHeadSuccessorOrdersPreviousEventsAfterALostRecord",
+)
 
 # keep
 dispatch_next_release_edits(
