@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,8 +26,6 @@ func TestTheJoinWaitsForAHeldSnippetFetchUntilTheExitDeadlineCancelsItAndKeepsNo
 	testwait.Bubble(t, func(t testing.TB) {
 		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
-		var joins atomic.Int32
-		*core.GitHubSnippetFilesJoinedForTest(api.ServerGithubSnippetsForTest(served)) = func(string) { joins.Add(1) }
 		noneKept := func() (core.GitHubSnippetFile, bool, error) { return core.GitHubSnippetFile{}, false, nil }
 		started := make(chan struct{})
 		ended := make(chan error, 1)
@@ -61,16 +58,14 @@ func TestTheJoinWaitsForAHeldSnippetFetchUntilTheExitDeadlineCancelsItAndKeepsNo
 		if err := testwait.Receive(t, "the held snippet fetch's end", ended); !errors.Is(err, context.Canceled) {
 			t.Fatalf("the held snippet fetch ended with %v, want %v", err, context.Canceled)
 		}
+		synctest.Wait()
 		fetched := false
 		_, err := api.ServerGithubSnippetsForTest(served).Shared(t.Context(), "held", noneKept, func(core.GitHubSnippetFile, error) {}, func(context.Context) (core.GitHubSnippetFile, error) {
 			fetched = true
 			return core.GitHubSnippetFile{Content: "fetched past the exit deadline"}, nil
 		})
-		if joined := joins.Load(); joined != 0 {
-			t.Fatalf("a read of the key once the cancelled fetch ended joined it %d times and answered %v: the cancelled fetch's error was kept as the key's answer", joined, err)
-		}
 		if fetched || !errors.Is(err, core.ErrShuttingDown) {
-			t.Fatalf("a read of the key once admission stopped fetched=%t and answered %v, want no fetch and %v", fetched, err, core.ErrShuttingDown)
+			t.Fatalf("a read of the key once admission stopped fetched=%t and answered %v, want no fetch and %v, and not the cancelled fetch's error", fetched, err, core.ErrShuttingDown)
 		}
 	})
 }

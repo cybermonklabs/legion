@@ -142,8 +142,6 @@ var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
-const DownloadCacheControlForTest = downloadCacheControl
-
 var ErrNoRequestViewerForTest = ErrNoRequestViewer
 
 var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
@@ -293,8 +291,6 @@ var V2AsOfForTest = v2AsOf
 var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name
 
 var V2ReaderSeesEveryProjectForTest = v2ReaderSeesEveryProject
-
-const VersionCacheControlForTest = VersionCacheControl
 
 var WholeDurationUnitsForTest = WholeDurationUnits
 

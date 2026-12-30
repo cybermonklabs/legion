@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The read of the webhook marks goes on past a CI record that the NATS server lists and cannot read. Its
+  WARN names the revisions, and Dispatch keeps the marks of the records it did read. The read ends also
+  while new writes to the CI bucket never pause. Before, it went on for as long as they came, up to its
+  limit of 30 seconds, and then failed. It now stops soon after the newest write that the bucket held at
+  its start, and the next read goes on from there.
+time: 2026-12-28T13:10:00Z
+custom:
+  Issue: INFRA-7328
