@@ -30,7 +30,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -640,7 +639,7 @@ func startManagedAirlockRelay(ctx context.Context, released releasedEnv, release
 		return "", nil, cannotStart
 	}
 	cmd := exec.CommandContext(ctx, executable, managedAirlockRelayCommand, strconv.Itoa(os.Getpid()))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	relayInOwnSession(cmd)
 	procgroup.EndWithParent(cmd)
 	cmd.Stdin = bytes.NewReader(config)
 	replyPipe, err := cmd.StdoutPipe()
