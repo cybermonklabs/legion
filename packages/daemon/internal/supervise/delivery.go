@@ -589,6 +589,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 }
 
 func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Context, runtime.Conn) error, asking bool) error {
+	if p := m.claim.Pending; p != nil && p.Relaunch() && p.SendFailures > 0 {
+		return nil
+	}
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
