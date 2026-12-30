@@ -9,8 +9,9 @@
 --
 -- search_upkeep_try_slots is for a transaction that must not wait: it takes the slots of p_slots
 -- that no other transaction holds and returns them. SKIP LOCKED passes over a held row. It cannot
--- see a row that another writer has yet to commit, and an insert of that row waits, so the insert
--- runs under a lock_timeout of 1 ms. When that ends it, the slots with no row are left out.
+-- see a row that another writer has yet to commit, and an insert of that row waits, so the insert of
+-- the missing rows runs under a lock_timeout of 1 ms. When that ends it, the insert runs again for
+-- one slot at a time, so only the slots that the other writers create are left out.
 --
 -- search_upkeep_preserve_truncated_markdown waits for every writer. At read committed a SHARE lock
 -- on the slots does that, since each writer holds ROW EXCLUSIVE there to its commit, and the next
@@ -34,23 +35,34 @@ create function public.search_upkeep_try_slots(p_slots int[]) returns int[]
 language plpgsql as $$
 declare
   v_taken int[];
+  v_missing int[];
+  v_slot int;
   v_lock_timeout text := pg_catalog.current_setting('lock_timeout');
 begin
-  if exists (
-    select from pg_catalog.unnest(p_slots) as asked (slot)
-    where not exists (select from public.search_upkeep_window_slots s where s.slot = asked.slot)
-  ) then
+  v_missing := array(
+    select distinct asked.slot from pg_catalog.unnest(p_slots) as asked (slot)
+    where asked.slot is not null
+      and not exists (select from public.search_upkeep_window_slots s where s.slot = asked.slot)
+    order by asked.slot
+  );
+  if pg_catalog.cardinality(v_missing) <> 0 then
     begin
       perform pg_catalog.set_config('lock_timeout', '1ms', true);
       insert into public.search_upkeep_window_slots (slot, touched)
-      select distinct asked.slot, 0
-      from pg_catalog.unnest(p_slots) as asked (slot)
-      where not exists (select from public.search_upkeep_window_slots s where s.slot = asked.slot)
-      order by asked.slot
+      select missing.slot, 0 from pg_catalog.unnest(v_missing) as missing (slot) order by missing.slot
       on conflict (slot) do nothing;
       perform pg_catalog.set_config('lock_timeout', v_lock_timeout, true);
     exception when lock_not_available then
-      null;
+      foreach v_slot in array v_missing loop
+        begin
+          perform pg_catalog.set_config('lock_timeout', '1ms', true);
+          insert into public.search_upkeep_window_slots (slot, touched) values (v_slot, 0)
+          on conflict (slot) do nothing;
+          perform pg_catalog.set_config('lock_timeout', v_lock_timeout, true);
+        exception when lock_not_available then
+          null;
+        end;
+      end loop;
     end;
   end if;
   with free as materialized (

@@ -213,6 +213,7 @@ func TestATryOfSlotsTakesTheFreeOnesWithoutWaiting(t *testing.T) {
 		{"one held, one free", []int32{11, 10, 11}, []int32{11}},
 		{"one held, one with no row", []int32{21, 10}, []int32{21}},
 		{"one another writer creates, one free", []int32{20, 11}, []int32{11}},
+		{"one another writer creates, two with no row", []int32{22, 20, 19}, []int32{19, 22}},
 		{"every one held", []int32{10, 20}, []int32{}},
 		{"none", []int32{}, []int32{}},
 	} {
