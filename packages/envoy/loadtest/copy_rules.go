@@ -343,20 +343,12 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "the keyword fill's single cursor row; kept and moved to the copy's newest event after multiplying search_text_versions so the server's fill resumes past the copied log",
 	},
-	"search_items_fill": {
-		Table:        copyRuleGlobal,
-		MetaTextCols: []string{"kind"},
-		IDCols:       []string{"id"},
-		Why: "the search-items fill's single cursor row (migration 20261201082431); kept, not emptied, " +
-			"because a build that still runs the fill reads store.ErrSearchItemsFillGone without it. The copy's " +
-			"search-items step records it done, since it has written every item's row by then (copy_search_items.go)",
-	},
 	"search_items_bm25_terms_fill": {
 		Table:        copyRuleGlobal,
 		MetaTextCols: []string{"kind"},
 		IDCols:       []string{"id"},
-		Why: "the BM25 counts fill's single progress row (migration 20261218160046), in search_items_fill's " +
-			"shape; kept as the clone holds it, because truncating it removes the singleton row and leaves the " +
+		Why: "the BM25 counts fill's single progress row (migration 20261218160046); " +
+			"kept as the clone holds it, because truncating it removes the singleton row and leaves the " +
 			"server's fill with store.ErrBM25CountsFillGone. The copy empties search_items_bm25_terms with " +
 			"search_items, and search_items_bm25_terms_insert writes each long item's counts again as the " +
 			"copy's search-items step writes the item's row, so a fill the clone recorded done is still " +
@@ -368,87 +360,12 @@ var copyRules = map[string]copyTableRule{
 			"as the clone holds it, since the copy's server reads it at boot to decide whether a missing BM25 index " +
 			"makes a move to BM25 (store.SettleSearchRanking)",
 	},
-	"priority_members_fill": {
-		Table:   copyRuleGlobal,
-		KeyCols: []string{"cursor"},
-		Why: "the priority-members fill's single progress row (migration 20261203101734); kept as the " +
-			"clone holds it, because truncating it removes the singleton row and leaves the server's " +
-			"fill with store.ErrPriorityMembersProgressGone. On a clone whose production already ran " +
-			"the fill, done stays true and every replica's rows came from the three triggers during " +
-			"replication. On a clone that the copy's own migrations brought to this release, done " +
-			"stays false and the server's boot fill (store.FillPriorityMembers) walks every issue, " +
-			"replicas included, until done is true",
-	},
-	"issue_sessions_fill": {
-		Table:       copyRuleGlobal,
-		IssueKeyCol: "issue_key",
-		Why: "the issue-sessions fill's single progress row (migration 20261204124952), there while the " +
-			"fill is owed and deleted by its last batch; kept as the clone holds it, because an emptied " +
-			"row tells the server's fill (store.FillIssueSessions) at its first read that nothing is owed, " +
-			"so the fill would never run over the clone's events stored before the triggers. On a clone " +
-			"whose production already ran the fill, the row is gone, the server's fill returns at its " +
-			"first read, and every replica's pairs came from events_issue_sessions_inserted as the copy " +
-			"wrote each replica's events. On a clone that the copy's own migrations brought to this " +
-			"release, the migration seeded the row with a null cursor because the clone's events held " +
-			"rows, so the server's boot fill walks every event in (issue_key, seq) order from the first, " +
-			"replicas included, upserting each pair's earliest created_at under the insert trigger's " +
-			"guard, and deletes the row once done",
-	},
-	"issue_resolved_fill": {
-		Table:   copyRuleGlobal,
-		KeyCols: []string{"cursor"},
-		Why: "the issue_resolved fill's single progress row (migration 20261205103102); kept as the clone " +
-			"holds it, because truncating it removes the singleton row and leaves the server's fill with " +
-			"store.ErrIssueResolvedProgressGone, which stops the fill for good and keeps every resolved " +
-			"listing on the walk. On a clone whose production already ran the fill, done stays true and " +
-			"every replica's row came from issues_issue_resolved_insert and issue_components_issue_resolved " +
-			"during replication. On a clone that the copy's own migrations brought to this release, done " +
-			"stays false and the server's boot fill (store.FillIssueResolved) recomputes every issue in key " +
-			"order, replicas included, until done is true; the listings read the walk until then",
-	},
-	"priority_members_fields_fill": {
-		Table:   copyRuleGlobal,
-		KeyCols: []string{"cursor"},
-		Why: "the progress row of the fill of the issue values priority_members stores (migration " +
-			"20261206010102); kept as the clone holds it, because truncating it removes the singleton row " +
-			"and leaves the server's fill with store.ErrPriorityMembersFieldsProgressGone, which stops the " +
-			"fill for good and keeps the priorities read on the values of issues. On a clone whose " +
-			"production already ran the fill, done stays true and every replica's row came with its " +
-			"replica issue's values from priority_members_recompute, which the three triggers of " +
-			"priority_members call during replication. On a clone that the copy's own migrations brought " +
-			"to this release, done stays false and the server's boot fill " +
-			"(store.FillPriorityMembersFields) writes each issue's values onto its rows in place, replicas " +
-			"included, and deletes the rows of issues that are gone, until done is true; the priorities " +
-			"read takes the values from issues until then",
-	},
-	"document_search_backfill": {
-		Table: copyRuleGlobal,
-		Why: "the document_search fill's one progress row (migration 20261101182501), which only that " +
-			"migration inserts; kept as the clone holds it, because the server's boot reads it before it " +
-			"serves (store.FillDocumentSearch) and exits where it is gone",
-	},
-	"embeddings_project_key_backfill": {
-		Table:        copyRuleGlobal,
-		MetaTextCols: []string{"kind"},
-		IDCols:       []string{"id"},
-		Why: "the embeddings project_key fill's one progress row (migration 20261109120100), which only " +
-			"that migration inserts; kept as the clone holds it, because the fill reads it " +
-			"(store.FillEmbeddingProjectKeys) and stops for good where it is gone, and a project-scoped " +
-			"meaning search reads its done",
-	},
 	"embeddings_rate_limit": {
 		OwnTimes: true,
 		Table:    copyRuleGlobal,
 		Why: "the embedder's one token-bucket row (migration 0078), which only that migration inserts and " +
 			"the server only updates (embedqueue.reserveTokens); kept as the clone holds it, since a " +
 			"reservation that finds no row logs an error and skips the shared budget",
-	},
-	"session_titles_backfill": {
-		Table:  copyRuleGlobal,
-		IDCols: []string{"session_id"},
-		Why: "the session_titles fill's progress row (migration 20261117100016), there while the fill is " +
-			"owed and deleted by its last batch; kept as the clone holds it, because an emptied row tells " +
-			"the boot's fill (store.FillSessionTitles) that nothing is owed",
 	},
 	"refs_one_source_seed_cursor": {
 		Table:        copyRuleGlobal,
@@ -476,10 +393,6 @@ var copyRules = map[string]copyTableRule{
 			"clone holds them, since truncating them leaves the pod view no metric it reads or refreshes again",
 	},
 
-	"access_events_scrubbed": {
-		Table: copyRuleOmit,
-		Why:   "one-time backfill marker of a historical access-event scrub",
-	},
 	"agent_read_tokens": {
 		Table: copyRuleOmit,
 		Why:   "credentials: production read tokens are not carried into a load-test copy",
@@ -495,10 +408,6 @@ var copyRules = map[string]copyTableRule{
 	"block_index_event_cursors": {
 		Table: copyRuleOmit,
 		Why:   "process row: one server build's block-index event cursor",
-	},
-	"broker_revocations": {
-		Table: copyRuleOmit,
-		Why:   "credentials: the secrets broker's revocation queue",
 	},
 	"doc_compaction_owed": {
 		Table: copyRuleOmit,
@@ -565,10 +474,6 @@ var copyRules = map[string]copyTableRule{
 	"owner_lock_legacy_mark": {
 		Table: copyRuleOmit,
 		Why:   "one-time backfill marker of the fleet owner-lock rollout",
-	},
-	"parent_status_fix": {
-		Table: copyRuleOmit,
-		Why:   "one-time backfill marker of a parent-status migration",
 	},
 	"pull_request_attribution_moves": {
 		Table: copyRuleOmit,
@@ -1233,10 +1138,6 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleGlobal,
 		MetaTextCols: []string{"kind", "model"},
 		Why:          "search coverage base counts; the statement triggers on the tables the copy writes add each replica's rows to search_coverage_deltas",
-	},
-	"search_coverage_filled": {
-		Table: copyRuleGlobal,
-		Why:   "marker that the coverage base counts are filled, kept with them",
 	},
 	"session_projects_filled": {
 		Table: copyRuleGlobal,
@@ -2454,11 +2355,6 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"rank_order"},
 		Why:           "each project's rank order setting, kept once per project as projects is",
 	},
-	"priority_members_order_fill": {
-		Table:   copyRuleGlobal,
-		KeyCols: []string{"cursor"},
-		Why:     "the priority members' order fill's one cursor row, kept so the copy's server finds the fill as the clone left it",
-	},
 	"word_records_cursor": {
 		Table: copyRuleGlobal,
 		Why:   "the word records' one event cursor, kept so the copy's server resumes where the clone's stopped",
@@ -2807,24 +2703,6 @@ var copyRules = map[string]copyTableRule{
 			"windows. A graph that stands through the multiply took each replica's window at its insert, and the mark leaves " +
 			"that entry dead until a vacuum's index pass or a rebuild of the graph, as a mark of the repeat pass does",
 	},
-	"meaning_vectors_hidden_copies": {
-		Table: copyRuleOmit,
-		Why: "the copies of one owner that one transaction removed from a partition's graph and no finished rebuild has covered " +
-			"(migration 20261222230010), by the partition's name and the removal's xid8, which sum toward a rebuild want " +
-			"(meaning_vectors_count_removal): production's removals, under transaction IDs of production's instance, of entries " +
-			"the graphs the restore builds again from the dump's rows do not hold. Kept, a row above every clean horizon of the " +
-			"copy would never be deleted and would count toward each later removal's sum, so a removal on the copy far below " +
-			"store.MeaningVectorRebuildCopies would want a rebuild of the graph at the multiple; emptied, the copy counts its own " +
-			"removals alone",
-	},
-	"meaning_vectors_shrink_seen": {
-		Table: copyRuleOmit,
-		Why: "an observation of production's statements that removed 10 or more windows of an owner still of its partition " +
-			"(migration 20261222230010), by partition, owner, net windows and xid8, which no read of the server reads: a person " +
-			"reads it to decide the rebuild want's second caller (store.MeaningVectorShrinkObservedCopies), and the maintenance " +
-			"pass deletes its rows after 30 days (store.SweepMeaningVectorShrinkSeen). The copy keeps none, so its rows are the " +
-			"run's own observations",
-	},
 	"meaning_vectors_stale_sweep": {
 		Table:        copyRuleGlobal,
 		IDCols:       []string{"after_owner"},
@@ -2851,67 +2729,6 @@ var copyRules = map[string]copyTableRule{
 		Why: "unlogged: the one epoch of the server's current start, by production's pg_postmaster_start_time (migration " +
 			"20261221080933); the copy keeps none, so the copy's first prewarm pass makes its own " +
 			"(store.MeaningVectorResidencyEpoch) and no residency row of production's counts",
-	},
-	"index_upkeep": {
-		Table: copyRuleOmit,
-		Why: "the index upkeep's record of each HNSW graph of a table it keeps (migration 20261222230000): its OID and file " +
-			"node, size and population, its table's n_tup_upd and n_tup_del at its last rebuild or first sight, an undecided " +
-			"rebuild's backend and instance start, and the xid8 horizon of its last rebuild, each of production's instance. The " +
-			"copy's graphs are other objects, each under another OID and file node: the restore builds each again from the dump's " +
-			"rows, prepare drops them before the multiply (cluster/scratch.sh's prepare_drop_meaning_graphs) and the copy's " +
-			"server builds them after it, and the restored instance counts its tables' updates and deletes from 0. Kept, " +
-			"a partition's counters below its baseline would make each partition's graph due at once (indexupkeep.Due, " +
-			"counters_reset), a rebuild at the multiple that production does not owe; emptied, the upkeep's first pass records " +
-			"each graph at the copy's size, population and counters, and makes none due by its counters, since " +
-			"index_upkeep_tables keeps the server's ownership of each table's option. A cycle production had due at the dump is " +
-			"index_upkeep_tables', which the copy keeps. Its names name a private project's partition by the key the copy renames",
-	},
-	"index_upkeep_tables": {
-		Table:        copyRuleGlobal,
-		TextCols:     []string{"table_name", "rebuilt", "held"},
-		MetaTextCols: []string{"cleanup_readings", "cleanup_phase"},
-		PKCols:       []string{"table_name"},
-		PrivateScrubWhere: `exists (select 1 from unnest($1::text[]) k (key)
-			where t.table_name = 'public.' || public.meaning_vectors_partition_name(k.key)
-			   or lower(coalesce(t.held::text, '')) ~ (public.meaning_vectors_partition_name(k.key) || '([^a-z0-9]|$)'))`,
-		Why: "the index upkeep's record of each table it keeps (migration 20261222230000), the meaning_vectors partitions " +
-			"among them, one row each, kept once as the clone holds it, since a replica holds no table of its own: whether the " +
-			"server owns the table's vacuum_index_cleanup, which the restore leaves off where production's upkeep set it off " +
-			"(the dump's table options), the state of its due cycle, and an undecided cleanup's backend, instance start and " +
-			"vacuum count. Emptied, the copy's upkeep would first see each kept partition with its option off and not its own, " +
-			"and make each graph due at once (indexupkeep.Due, option_off), a rebuild of every partition's graph at the " +
-			"multiple. Kept, a server whose setting names the table keeps the option off and takes production's cycle as the " +
-			"dump holds it: a row with cycle_due_at stays due, and a cycle that had rebuilt graphs and not started its cleanup " +
-			"starts again from its first graph, since production's last_rebuild_at is older than the 3-hour restart window " +
-			"(indexupkeep.StaleCycle), so where production had a due cycle at the dump, the copy rebuilds those graphs at the " +
-			"multiple. A server whose setting does not name the table resets its option and forgets the row at its first pass, " +
-			"since production's named_at is older than indexupkeep.NamedSettle. The first pass decides an undecided cleanup as " +
-			"one a restart ended, by its instance start. A private project's partition, which the copy drops when it renames " +
-			"the key (scrubPrivateIDs), is named by the key, its name followed by no letter or digit, so a private key that " +
-			"begins a public key names none of the public partition's names: the partition's row, and a row whose hold names " +
-			"it, has its name, rebuilt graphs and hold replaced, so it names no table and the copy's first pass forgets it. The " +
-			"scrub replaces every text column of a row its rule matches and cannot clear a hold alone, so a public partition " +
-			"whose hold names a private one, as a give-way's statement or a failure can, loses its name with the hold: the " +
-			"copy forgets its record and first sees the partition again, its option off and not its own, and makes its graphs " +
-			"due at once (indexupkeep.Due, option_off), a rebuild of that partition's graphs at the multiple that production " +
-			"does not owe",
-	},
-	"index_upkeep_state": {
-		Table:        copyRuleGlobal,
-		MetaTextCols: []string{"gauge", "gauge_error"},
-		Why: "the index upkeep's one state row, which only its migration inserts (20261222230000) and each pass reads first, " +
-			"so every pass fails where it is gone: the gauge's configuration and health, which the copy's server writes again " +
-			"where its gauge differs, the operator's pause, and whose turn it is between a want and a cycle; kept as the clone " +
-			"holds it, so the copy's upkeep is paused where production's is",
-	},
-	"index_upkeep_wants": {
-		Table: copyRuleOmit,
-		Why: "one row for each transaction that wanted a rebuild of a table's graphs (store.WantIndexUpkeep, " +
-			"meaning_vectors_count_removal), by its xid8, which the upkeep serves with a rebuild whose snapshot is past it and " +
-			"deletes once the table's clean horizon passes it: transaction IDs of production's instance, which the restored " +
-			"instance's do not order with. Kept, a want above the copy's xmin would stand for good and one below it would start " +
-			"a rebuild of the partition's graph at the multiple at once, for dead entries a graph the restore built does not " +
-			"hold; emptied, the copy owes no rebuild until a removal on the copy wants one",
 	},
 	"merge_bot_staging_cancels": {
 		Table:        copyRuleGlobal,

@@ -33,6 +33,7 @@ go_library(
     srcs = [
         "batch.go",
         "batch_read.go",
+        "commit_to_ack.go",
         "controller_wake.go",
         "delivered_graph.go",
         "dispatch_form.go",

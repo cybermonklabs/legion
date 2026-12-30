@@ -650,7 +650,7 @@ func mergeStateReadDue(key string, value []byte, now time.Time) bool {
 	if json.Unmarshal(value, &r) != nil || mergestate.Key(r.PullRequest) != key {
 		return false
 	}
-	return mergestate.CheckNumbers([]string{r.Number}) == nil && r.Due(now)
+	return mergestate.CheckPulls([]mergestate.PullRequest{r.PullRequest}) == nil && r.Due(now)
 }
 
 func streamLimits(ctx context.Context, js nats.JetStreamContext, stream string) (string, error) {

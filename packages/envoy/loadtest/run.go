@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"math/rand/v2"
@@ -28,7 +29,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -2864,7 +2864,6 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 				out.LastSent = &sent
 			}
 		}
-		rs := out.Routes[r.route]
 		if rs.Status == nil {
 			rs.Status = map[string]int{}
 		}
