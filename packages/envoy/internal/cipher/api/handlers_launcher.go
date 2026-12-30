@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -202,14 +203,21 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 // tag names a Google group with no read two hours old or newer (requests.RequesterGroupUnread), at
 // its release and at a request that would reuse it: the list may still name the session's person,
 // so the grant is paused, not ended, and the session sends the call again; the log line names the
-// name. Each way the answer names the operation alone, as every unavailable answer does
-// (answerUnavailable). Any other err it leaves to the caller. op names the operation.
+// name. The answer names the operation alone, as every unavailable answer does
+// (answerUnavailable), but for that paused grant: its answer names the secret and its unread
+// groups too, and ends in "try again", so the caller knows which group's read it waits for. Any
+// other err it leaves to the caller. op names the operation.
 func rosterUnavailable(w http.ResponseWriter, op string, err error) bool {
 	if !errors.Is(err, podperson.ErrRosterUnavailable) {
 		return false
 	}
 	logUnavailable(op, err)
 	w.Header().Set("Retry-After", "30")
+	var unread requests.RequesterGroupUnread
+	if errors.As(err, &unread) {
+		writeError(w, http.StatusServiceUnavailable, "ROSTER_UNAVAILABLE", op+" failed: "+unread.Error()+"; try again")
+		return true
+	}
 	answerUnavailable(w, "ROSTER_UNAVAILABLE", op)
 	return true
 }

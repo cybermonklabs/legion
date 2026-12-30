@@ -16,7 +16,7 @@ import (
 // ROSTER_UNAVAILABLE, which a command sends again, and never 407 GRANT_NOT_LIVE, which it reads as
 // final and stops on. The grant is not ended: the broker leaves it for the read that recovers. A
 // grant one of whose names has a requesters group with no fresh read is refused the same way, in
-// words that name that name: requests.RequesterGroupUnread, which requests'
+// words that name that name and the group: requests.RequesterGroupUnread, which requests'
 // TestRoleReaderGrantChecksCurrentPlacementAndGroup and TestAStaleRequestersGroupPausesItsGrants
 // show AirlockConnection and AirlockValues answer. Each row is read both ways the proxy reads a
 // grant: the connection read of a CONNECT, and the values read of a call to the bound host. The
@@ -38,8 +38,8 @@ func TestAnAirlockRefusalOfAStaleRosterIsUnavailable(t *testing.T) {
 		says   string
 	}{
 		{"a stale roster", stale, http.StatusServiceUnavailable, codeRosterUnavailable, "try again"},
-		{"an unread requesters group", requests.RequesterGroupUnread{Name: "TEAM_READER"}, http.StatusServiceUnavailable, codeRosterUnavailable,
-			"TEAM_READER's requesters name a group whose members the broker has not read in the last two hours; the grant is paused, not ended, until a fresh read of that group; try again"},
+		{"an unread requesters group", requests.RequesterGroupUnread{Name: "TEAM_READER", Groups: "approvers@example.com"}, http.StatusServiceUnavailable, codeRosterUnavailable,
+			"TEAM_READER's requesters name the group approvers@example.com, whose members the broker has not read in the last two hours; the grant is paused, not ended, until a fresh read of that group; try again"},
 		{"the control: an ended grant", requests.ErrGrantNotLive, http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error()},
 		{"the control: a grant the broker found ended", &requests.EndedGrantError{GrantID: "grant-1", Reason: &requests.EndedGrant{GrantID: "grant-1", Why: requests.GrantRevoked}},
 			http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error()},

@@ -630,7 +630,7 @@ func TestAJoinedConnectionSurvivesAnUnreadRequestersGroup(t *testing.T) {
 		why    error
 		closed bool
 	}{
-		{"an unread requesters group", requests.RequesterGroupUnread{Name: workerName}, false},
+		{"an unread requesters group", requests.RequesterGroupUnread{Name: workerName, Groups: "readers@example.com"}, false},
 		{"the control: an ended grant", ended, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

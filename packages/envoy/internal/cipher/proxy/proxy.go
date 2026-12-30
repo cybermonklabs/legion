@@ -120,6 +120,8 @@ type GrantSource interface {
 	// whole, even where the name it holds is one its session's operator withheld. A command holds
 	// the placeholders of every grant its session has, so a host such a grant binds is read
 	// (sessionBinds), and a placeholder of such a grant is swapped on one connection (handledFor).
+	// A grant paused because its requesters group has no fresh read is answered with Paused set,
+	// not left out, and a request handled for it is refused 503 (serveBound).
 	// Every error of it is a read that did not happen, or a refusal of the whole enrollment
 	// (grantRefusal).
 	ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exceptGrantID string, names []string) ([]requests.AirlockConnection, error)
@@ -738,8 +740,8 @@ const (
 //     that cannot be told, and the call can be made again.
 //   - A grant one of whose names has a requesters group the broker has not read in the last two
 //     hours (requests.RequesterGroupUnread) is paused, not ended: 503 ROSTER_UNAVAILABLE, in words
-//     that name that name and end in "try again", so the command makes the call again and no call
-//     the grant carries ends (carryRead). A person's pod whose roster group has no fresh read
+//     that name that name and its unread groups and end in "try again", so the command makes the
+//     call again and no call the grant carries ends (carryRead). A person's pod whose roster group has no fresh read
 //     (podperson.ErrRosterUnavailable) is 503 ROSTER_UNAVAILABLE as well, in fixed words that name
 //     nothing of the person.
 //   - A read of a broker process that could not use the committed policy revision, after the one

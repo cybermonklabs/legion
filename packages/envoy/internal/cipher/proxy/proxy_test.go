@@ -1330,7 +1330,7 @@ func TestAStoredValueIsReadAgainWithinTenMinutes(t *testing.T) {
 		r := newRig(t, Options{Clock: fake})
 		read := fake.Now()
 		carried(t, r, "/v1/first")
-		unread := requests.RequesterGroupUnread{Name: workerName}
+		unread := requests.RequesterGroupUnread{Name: workerName, Groups: "readers@example.com"}
 		r.grants.refuseValues(unread)
 		fake.Set(read.Add(tenMinutes - time.Minute))
 		carried(t, r, "/v1/second")
@@ -1340,8 +1340,8 @@ func TestAStoredValueIsReadAgainWithinTenMinutes(t *testing.T) {
 		fake.Set(read.Add(tenMinutes))
 		sent := len(r.requests())
 		answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/third", "Authorization", "Bearer "+workerPlaceholder)
-		if answer.StatusCode != http.StatusServiceUnavailable || answer.Header.Get(codeHeader) != codeRosterUnavailable || !strings.Contains(body, unread.Error()) {
-			t.Fatalf("the call ten minutes after the read of a grant whose requesters group is unread = %d, %s %q (%s); want 503 %s naming %s", answer.StatusCode, codeHeader, answer.Header.Get(codeHeader), body, codeRosterUnavailable, workerName)
+		if answer.StatusCode != http.StatusServiceUnavailable || answer.Header.Get(codeHeader) != codeRosterUnavailable || !strings.Contains(body, unread.Error()) || !strings.Contains(body, unread.Groups) {
+			t.Fatalf("the call ten minutes after the read of a grant whose requesters group is unread = %d, %s %q (%s); want 503 %s naming %s and %s", answer.StatusCode, codeHeader, answer.Header.Get(codeHeader), body, codeRosterUnavailable, workerName, unread.Groups)
 		}
 		if got := r.requests()[sent:]; len(got) != 0 {
 			t.Fatalf("the service was sent %+v; want nothing while the grant is paused", got)

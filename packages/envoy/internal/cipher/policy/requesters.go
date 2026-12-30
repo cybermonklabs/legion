@@ -74,6 +74,22 @@ func (secret Secret) lists(r Requester, groups record.Groups) (listed, unread bo
 	return false, unread
 }
 
+// UnreadRequesterGroups is the address of each group name's requesters tag names whose members
+// the set's group reader has not read in the last two hours (record.GroupStanding, not fresh), in
+// the tag's order: the groups that make RequesterRestriction answer ReasonRequesterGroupUnread for
+// a person no other entry lists. A paused grant's refusal names them (requests'
+// RequesterGroupUnread), so whoever reads it knows which group's read to look for. It is nil for a
+// name the set does not serve, and for one whose requesters name no such group.
+func (s *Set) UnreadRequesterGroups(name string) []string {
+	var unread []string
+	for _, entry := range s.Secrets[name].requesterNames() {
+		if group, _, fresh, ok := record.GroupStanding(s.Groups(), entry, ""); ok && !fresh {
+			unread = append(unread, group)
+		}
+	}
+	return unread
+}
+
 // RequesterFault is which condition of the requesters rules refuses a secret's requesters tag,
 // as RequesterRule answers it. TagRules turns every fault but RequesterFaultNone into the one
 // load reason ReasonRequestersNotOwner, so the fault is what tells those conditions apart for a

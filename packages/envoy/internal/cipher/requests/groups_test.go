@@ -441,8 +441,8 @@ func TestAStaleRequestersGroupPausesItsGrants(t *testing.T) {
 	f.directory.MarkStale(approversGroup)
 	paused := func(what string, err error) {
 		t.Helper()
-		if !errors.Is(err, podperson.ErrRosterUnavailable) || errors.Is(err, ErrGrantNotLive) || !strings.Contains(fmt.Sprint(err), "LISTED_TOKEN") {
-			t.Fatalf("%s while the requesters group is stale = %v, want the pause naming LISTED_TOKEN (podperson.ErrRosterUnavailable), never ErrGrantNotLive", what, err)
+		if !errors.Is(err, podperson.ErrRosterUnavailable) || errors.Is(err, ErrGrantNotLive) || !strings.Contains(fmt.Sprint(err), "LISTED_TOKEN") || !strings.Contains(fmt.Sprint(err), approversGroup) {
+			t.Fatalf("%s while the requesters group is stale = %v, want the pause naming LISTED_TOKEN and its group %s (podperson.ErrRosterUnavailable), never ErrGrantNotLive", what, err, approversGroup)
 		}
 	}
 	_, err := f.m.Values(ctx, grantID, f.member, ReleaseCall{})
