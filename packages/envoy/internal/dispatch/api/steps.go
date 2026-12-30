@@ -411,5 +411,15 @@ func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSte
 		}
 		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step)
 	}
+	for index := range read.Tasks {
+		kept := read.Tasks[index].Steps[:0]
+		for _, step := range read.Tasks[index].Steps {
+			if step.Role == "reviewer" && step.Result == "failed" {
+				continue
+			}
+			kept = append(kept, step)
+		}
+		read.Tasks[index].Steps = kept
+	}
 	return read, nil
 }
