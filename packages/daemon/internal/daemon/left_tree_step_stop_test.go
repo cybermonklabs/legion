@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -61,11 +62,21 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := start
+	read := dispatch.Issue{Key: childKey, Project: child.Project, Status: "todo", HandedOver: true,
+		Labels: []string{dispatch.LegionLabel}, LastSeq: child.LastDispatchSeq + 1}
+	event := issueUpdatedEvent(child.Project, childKey, int(read.LastSeq), map[string]any{
+		"status": read.Status, "labels": read.Labels, "changed": []string{"status", "labels"},
+	}, start.Format(time.RFC3339Nano))
+	event["actor"] = map[string]string{"kind": "session", "id": dispatch.DaemonSession(childKey)}
+	raw, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
 	runner := &outbox{
 		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
-		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: childKey, Status: "todo", HandedOver: true, Labels: []string{"legion"}}},
+		dispatch: &outboxDispatch{issue: read, events: []json.RawMessage{raw}},
 		handlers: []intake.Handler{engine, admission}, now: func() time.Time { return clock },
 		log: quietLogger(),
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -115,8 +126,11 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("finish the root and fence the child's hand-over: %v", err)
 	}
-	seq := child.LastDispatchSeq + 1
-	applyFact(t, pool, "outbox", "handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1, Seq: seq, TodoMoveSeq: seq}, engine, admission)
+	handover, err := runner.handoverFact(ctx, childKey, record.HandOverStatusWrite(read.Status, child.Status, rootKey, root.Generation), read)
+	if err != nil {
+		t.Fatalf("read the hand-over's todo from Dispatch history: %v", err)
+	}
+	applyFact(t, pool, "outbox", "handover:"+childKey, handover, engine, admission)
 	var carried *record.Issue
 	var stopped claim.Role
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -129,17 +143,32 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	}); err != nil || carried == nil || carried.Tree != childKey || carried.Generation != 2 || stopped != claim.RoleImplementer {
 		t.Fatalf("the handed-over child = %+v (its stopped step's role %q), %v; want its own tree at generation 2, held for its stopped task", carried, stopped, err)
 	}
-	var restarts int
-	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = 'implementer'`, childKey).Scan(&restarts); err != nil || restarts != 1 {
-		t.Fatalf("the hand-over queued %d starts of the stopped step's implementer, %v; want one: this test is of that start", restarts, err)
+	named, err := record.SuperviseClaimNamed(runner.project, childKey, claim.RoleImplementer, implementer)
+	if err != nil {
+		t.Fatalf("name the carried implementer's claim: %v", err)
 	}
+	retained := mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "start", Tree: carried.Tree, Role: claim.RoleImplementer,
+		Claim: named, Generation: carried.Generation, Readmission: carried.Readmitted()}, clock)
+	enqueueOutbox(t, pool, records, retained)
+	var startRow int64
+	if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise' and payload = $2::jsonb`,
+		childKey, retained.Payload).Scan(&startRow); err != nil {
+		t.Fatalf("read the retained start of the stopped implementer: %v", err)
+	}
+	lastStart := machine.Claim().LastStartRow
 
 	for range 4 {
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the outbox: %v", err)
 		}
 		clock = clock.Add(5 * time.Minute)
+	}
+	var pending bool
+	if err := pool.QueryRow(ctx, `select exists(select from outbox where id = $1)`, startRow).Scan(&pending); err != nil || pending {
+		t.Fatalf("retained start %d still pending = %t, %v; want the outbox to settle it", startRow, pending, err)
+	}
+	if got := machine.Claim().LastStartRow; got != lastStart {
+		t.Fatalf("the stopped implementer's last start moved from %d to %d while settling row %d", lastStart, got, startRow)
 	}
 	architect := mustClaimToken(t, childKey, claim.RoleArchitect)
 	var launched bool
