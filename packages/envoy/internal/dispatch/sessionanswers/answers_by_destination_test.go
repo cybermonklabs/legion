@@ -214,6 +214,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	listed, rows := lists(), publishedRows()
 	recordOnDispatchsForm(f)
 	f.exec(`delete from event_recipients where reason = $1`, model.RecipientReasonPublished)
+	f.exec(`delete from event_recipients_catch_up`)
 	f.send()
 	catchUp(t, f)
 	if again := publishedRows(); len(rows) == 0 || !slices.Equal(again, rows) {
