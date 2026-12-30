@@ -308,7 +308,7 @@ Its state is plain data without a function, so a search can copy it at any momen
 Fan-out's own store has its place in the log and the last list it read for each session.
 Fan-out copies by that list until the log gives it a later one; it does not infer the list from the service's answer.
 How late it reads changes nothing: what stood in the log before a message, and how old that list was when the message was stored, decide on its copy.
-After the log came back it goes on at the lowest end that the log has had since, and so skips nothing that it has not read.
+After the log came back it goes on at the lowest end that the log has had since.
 Where a later one was not written on the list that fan-out had read, it puts a gap of its own before its first copy, and knows nothing of the service's gap for the same loss.
 So one lost list can be told more than once, and fan-out tells it once.
 Each stored list has two numbers: the name that callers see, which a renewal keeps, and its own place in the log, by which the stores are compared.
@@ -320,7 +320,7 @@ A `list` is admitted before anything is written: one that is answered `unavailab
 Fan-out's place in the log is one of the facts below which no list may be written, and no return of another store sets it back.
 The service knows that the log lacks the list in force only by the log's new identity, by fan-out's row, which names another list although fan-out has passed this one, by a newer entry that stands no higher than the number in the records, or by a write that the log refuses, a renewal included.
 Until then every call goes by the copy in the records.
-From then on the list goes back in with its gap, and no call is decided by it until it stands again.
+From then on the list goes back in with its gap, and no call is decided by it until it stands again and the log has reached the number on record for it.
 A receipt moves the session's place before a loss is noted, so a copy that it confirms owes no gap.
 
 ## Decisions
