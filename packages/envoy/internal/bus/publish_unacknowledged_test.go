@@ -59,8 +59,8 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		defer cancel()
 		_, err := client.PublishAckWithin(ended, unacknowledgedEnvelope(topic))
-		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrUnacknowledged) {
-			t.Fatalf("a publish under an ended context = %v, want the context's error and no ErrUnacknowledged", err)
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrUnacknowledged) || !bus.PublishUnanswered(err) {
+			t.Fatalf("a publish under an ended context = %v, want the context's error, no ErrUnacknowledged and the publish unanswered", err)
 		}
 		if _, err := client.PublishAckWithin(testwait.Context(t), unacknowledgedEnvelope(topic)); err != nil {
 			t.Fatalf("the live publish after it on %s: %v", topic, err)
@@ -102,8 +102,9 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		cancel()
 		err := testwait.Receive(t, "the publish whose context ended after its send to return", published)
 		thaw()
-		if !errors.Is(err, bus.ErrUnacknowledged) || !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("a publish to a server whose answer was held = %v, want ErrUnacknowledged around the context's error", err)
+		if !errors.Is(err, bus.ErrUnacknowledged) || !bus.PublishUnanswered(err) ||
+			!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a publish to a server whose answer was held = %v, want ErrUnacknowledged around the context's error and the publish unanswered", err)
 		}
 		if stored := storedOn(t, topic); stored != 1 {
 			t.Fatalf("the stream holds %d messages on %s, want the one the unacknowledged publish stored", stored, topic)
@@ -336,8 +337,8 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 		_, err := client.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
-		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrUnacknowledged) {
-			t.Fatalf("a publish while the client reconnects = %v, want the context's error and no ErrUnacknowledged", err)
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrUnacknowledged) || !bus.PublishUnanswered(err) {
+			t.Fatalf("a publish while the client reconnects = %v, want the context's error, no ErrUnacknowledged and the publish unanswered", err)
 		}
 		server.Start(t)
 		testwait.Until(t, "the stream to answer again after its server started", func() (string, bool) {
