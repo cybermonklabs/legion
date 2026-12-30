@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -29,29 +30,29 @@ type handoffBody struct {
 func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err := answerHandoffBodies(ids, stored, wantsDisplayTrees(r))
+	answer, err := answerHandoffBodies(ids, stored, core.WantsDisplayTrees(r))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func parseHandoffBodyIDs(values []string) ([]string, error) {
 	switch {
 	case len(values) > 1:
-		return nil, errorf(apicode.InvalidQuery,
+		return nil, core.Errorf(apicode.InvalidQuery,
 			"ids is given once, its handoff ids separated by commas")
 	case len(values) == 0 || values[0] == "":
-		return nil, errorf(apicode.InvalidQuery,
+		return nil, core.Errorf(apicode.InvalidQuery,
 			"ids is required: the handoff ids to read, separated by commas, 1 to %d of them", contracts.HandoffBodiesMaxIDs)
 	}
 	parts := strings.Split(values[0], ",")
@@ -61,7 +62,7 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 	for index, part := range parts {
 		id := strings.TrimSpace(part)
 		if id == "" {
-			return nil, errorf(apicode.InvalidQuery, "ids holds an empty id")
+			return nil, core.Errorf(apicode.InvalidQuery, "ids holds an empty id")
 		}
 		if parsed, err := uuid.Parse(id); err == nil {
 			id = parsed.String()
@@ -69,23 +70,23 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 			notUUID = id
 		}
 		if asked[id] {
-			return nil, errorf(apicode.InvalidQuery, "ids names %s twice", id)
+			return nil, core.Errorf(apicode.InvalidQuery, "ids names %s twice", id)
 		}
 		asked[id] = true
 		ids[index] = id
 	}
 	if len(ids) > contracts.HandoffBodiesMaxIDs {
-		return nil, errorf(apicode.InvalidQuery,
+		return nil, core.Errorf(apicode.InvalidQuery,
 			"ids names at most %d handoff ids (%d named)", contracts.HandoffBodiesMaxIDs, len(ids))
 	}
 	if notUUID != "" {
-		return nil, errorf(apicode.HandoffIDInput, "ids holds %q: %s", notUUID, idPathProblem("handoff"))
+		return nil, core.Errorf(apicode.HandoffIDInput, "ids holds %q: %s", notUUID, core.IdPathProblem("handoff"))
 	}
 	return ids, nil
 }
 
 func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string) (map[string]string, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
@@ -134,12 +135,12 @@ func answerHandoffBodies(ids []string, stored map[string]string, trees bool) (ha
 		sizes = append(sizes, size)
 	}
 	if trees {
-		reads := make([]handoffRead, len(entries))
-		shapeBuilt(true, func(reader *displayTreeReader) {
+		reads := make([]core.HandoffRead, len(entries))
+		core.ShapeBuilt(true, func(reader *core.DisplayTreeReader) {
 			for index, entry := range entries {
 				if entry.Body != nil {
 					reads[index].Body = *entry.Body
-					reads[index].shape(reader)
+					reads[index].Shape(reader)
 				}
 			}
 		})
