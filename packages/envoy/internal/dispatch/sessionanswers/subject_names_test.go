@@ -28,6 +28,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	const session = answersReader
 	for name, form := range map[string]string{
 		"under its project":                      contracts.AgentSubject("TEST", session),
+		"under no project":                       contracts.AgentSubject(contracts.NoProject, session),
 		"under a project projects does not hold": contracts.AgentSubject("ZZ", session),
 		"under a wildcard project":               contracts.AgentTopicPrefix + "*." + session,
 		"on Dispatch's form":                     native.DispatchAgentPrefix + "TEST." + session,
