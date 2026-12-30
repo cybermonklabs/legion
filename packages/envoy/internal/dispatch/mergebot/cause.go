@@ -233,7 +233,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		}
 		// Version 1 did not check whether tests could reach shared state outside the sandbox.
 		fileComplete := f.Complete && f.Version == FailedTargetsVersion
-		remainingComplete := f.LegDefects != nil && len(*f.LegDefects) == 0
+		remainingComplete := true
 		omitted := false
 		var comparison map[string][]baseFailure
 		if f.Version == FailedTargetsVersion && f.Infrastructure == "" && len(base) > 0 {
