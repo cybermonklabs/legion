@@ -1054,6 +1054,25 @@ describe("a call that started subagents", () => {
     ]);
   });
 
+  test("learns a child from a list the runtime holds back, and sends its call's result once when the next list goes out", () => {
+    const { published, publisher } = harness(delegate);
+    publisher.record(SUBJECT, task, false);
+    publisher.record(SUBJECT, done, false);
+    publisher.noteSubagents([reader]);
+    publisher.noteSubagents([{ ...reader, state: "completed" }]);
+    publisher.noteSubagents([]);
+    expect(published.filter(({ kind }) => kind === "subagents")).toEqual([]);
+    expect(results(published)).toHaveLength(1);
+    publisher.setSubagents(SUBJECT, []);
+    expect(results(published).map(({ result }) => result.view)).toEqual([
+      undefined,
+      {
+        children: [{ agent: "scout", id: "reader", state: "completed", title: "Read the parser" }],
+        kind: "subagent",
+      },
+    ]);
+  });
+
   test("leaves a result as the runtime describes it when no child names its call, and forgets the children on reset", () => {
     const { published, publisher } = harness(delegate);
     publisher.record(SUBJECT, task, false);
