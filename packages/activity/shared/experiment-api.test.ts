@@ -2102,18 +2102,43 @@ describe("the comparison's answer", () => {
   test.each([
     ["a selection", aSelection],
     ["a period", aPeriod],
-  ] as const)("%s's role has its work and the reason that work is not known", (_, object) => {
-    const roles = (members: object) =>
-      compares(
-        object.with({
-          roles: [{ role: "prover", work_ms: 9_000_000, work_ms_reason: null, ...members }],
-        })
-      );
-    expect(roles({})).toBe(true);
-    expect(roles({ work_ms_reason: "x" })).toBe(false);
-    expect(roles({ extra: 1 })).toBe(false);
-    expect(compares(object.with({ roles: [] }))).toBe(true);
-  });
+  ] as const)(
+    "%s's role has its work, and a null work never travels without its reason",
+    (_, object) => {
+      const roles = (members: object) =>
+        compares(
+          object.with({
+            roles: [{ role: "prover", work_ms: 9_000_000, work_ms_reason: null, ...members }],
+          })
+        );
+      expect(roles({})).toBe(true);
+      expect(
+        roles({ work_ms: null, work_ms_reason: "No session of the role has a known split." })
+      ).toBe(true);
+      expect(roles({ work_ms: null, work_ms_reason: null })).toBe(false);
+      expect(roles({ extra: 1 })).toBe(false);
+      expect(compares(object.with({ roles: [] }))).toBe(true);
+    }
+  );
+
+  test.each([
+    ["a selection", aSelection],
+    ["a period", aPeriod],
+  ] as const)(
+    "%s's role keeps its known work beside a session read that stops before the window's end, as the window's own work does",
+    (_, object) => {
+      const shortRead =
+        "The session records were read only to 2026-12-26T03:30:00Z, before the window's end.";
+      expect(
+        compares(
+          object.with({
+            roles: [{ role: "prover", work_ms: 9_000_000, work_ms_reason: shortRead }],
+          })
+        )
+      ).toBe(true);
+      expect(compares(object.with({ work_ms_reason: shortRead }))).toBe(true);
+    }
+  );
 
   test("a change date makes the form before_after, and its absence two_selections", () => {
     const formed = (form: string, change_at: string | null) =>

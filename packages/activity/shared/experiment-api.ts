@@ -714,11 +714,15 @@ const selectionNumbers = {
   tools_unknown: reason,
   tools_work_unknown: reason,
   tools_reason: reason,
-  /** Each role's `parts.work`, and that part's reason in the role's `parts_unknown`. */
+  /**
+   * Each role's `parts.work`, and that part's reason in the role's `parts_unknown`. Like the
+   * window's own `work_ms_reason`, it also names a session read that stops before the window's end,
+   * beside the work as read, since that work comes from the same session records.
+   */
   roles: z.array(
     withReasons(
       z.strictObject({ role: name, work_ms: milliseconds.nullable(), work_ms_reason: reason }),
-      [{ reason: "work_ms_reason", numbers: ["work_ms"], exactly: true }]
+      [{ reason: "work_ms_reason", numbers: ["work_ms"] }]
     )
   ),
 };
