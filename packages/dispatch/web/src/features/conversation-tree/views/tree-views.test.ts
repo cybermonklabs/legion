@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import { assembleTree, rowIdOf } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
-import { KEY, READER, treeNode } from "../tree-fixtures";
+import { answered, KEY, READER, treeNode } from "../tree-fixtures";
 import { decisionEntries, furtherSources, specGroups, verificationEntries } from "./tree-views";
 import { VIEW_IDS, VIEW_ROWS, viewNodes } from "./view-fixtures";
 import { storyNodes } from "./view-story-fixture";
@@ -105,4 +105,31 @@ test("a decision lists every requirement below its answer, through a rejected pr
     VIEW_ROWS.r2,
     rowIdOf("requirement", deep.id),
   ]);
+});
+
+const DECISIONS_BUDGET_MS = 1_000;
+
+test("Decisions lists forty thousand requirements of one answer in one pass", () => {
+  const count = 40_000;
+  const question = answered(treeNode({ id: "a-many", kind: "ask", text: "Which?" }), {
+    text: "All of them.",
+  });
+  const requirements = Array.from({ length: count }, (_, index) =>
+    treeNode(
+      {
+        id: `r-${index}`,
+        kind: "requirement",
+        made_at: "2026-12-20T12:00:00Z",
+        state: "settled",
+        text: `Requirement ${index}.`,
+      },
+      question
+    )
+  );
+  const tree = assembleTree([question, ...requirements]);
+  const started = performance.now();
+  const entries = decisionEntries(tree);
+  expect(performance.now() - started).toBeLessThan(DECISIONS_BUDGET_MS);
+  expect(entries[0]?.requirements).toHaveLength(count);
+  expect(entries[0]?.requirements.at(-1)).toBe(rowIdOf("requirement", `r-${count - 1}`));
 });

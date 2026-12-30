@@ -106,7 +106,9 @@ export function decisionEntries(tree: AssembledTree): readonly DecisionEntry[] {
   for (const row of requirements) {
     for (const source of new Set([answerAbove(tree, row), ...furtherSources(tree, row)])) {
       if (source === null) continue;
-      ledTo.set(source, [...(ledTo.get(source) ?? []), row.id]);
+      const led = ledTo.get(source);
+      if (led === undefined) ledTo.set(source, [row.id]);
+      else led.push(row.id);
     }
   }
   return rowsOf(tree, "question")
