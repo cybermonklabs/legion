@@ -1775,6 +1775,15 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 	return tx, nil
 }
 
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginInTurn(ctx, opening)
+}
+
 // readyPool is the pool a route reads through before it opens its transaction, with the
 // refusal begin would make when there is no database.
 func (s *Server) ReadyPool() (*store.Pool, error) {
