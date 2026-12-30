@@ -42,6 +42,19 @@ func putBackARetakenConfirmation(ctx context.Context, tx pgx.Tx, token claim.Tok
 	return nil
 }
 
+func putBackWhatAConfirmationTold(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) error {
+	var told []byte
+	err := tx.QueryRow(ctx, `select kept_decisions from pending_task_deliveries
+		where claim_token = $1 and delivery_id = $2 and confirmed_at is not null for update`, string(token), delivery).Scan(&told)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read what the confirmation of delivery %s on %s told: %w", delivery, token, err)
+	}
+	return putBackARetakenConfirmation(ctx, tx, token, delivery, told)
+}
+
 func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, kept []byte) error {
 	if len(kept) == 0 {
 		return nil
@@ -109,9 +122,15 @@ func releaseKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, del
 	return released, nil
 }
 
-// ReleaseDelivery gives back what delivery holds for the claim token. It answers whether it held anything, and
-// the claim's tree then.
-func (s *Store) ReleaseDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) (tree string, released bool, err error) {
+// ReleaseDelivery gives back what delivery holds for the claim token. With takenBack it first owes again the
+// decisions that the stored confirmation of delivery told. It answers whether it gave anything back, and the
+// claim's tree then.
+func (s *Store) ReleaseDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, takenBack bool) (tree string, released bool, err error) {
+	if takenBack {
+		if err := putBackWhatAConfirmationTold(ctx, tx, token, delivery); err != nil {
+			return "", false, err
+		}
+	}
 	if released, err = releaseKeptDecisions(ctx, tx, token, delivery); err != nil || !released {
 		return "", false, err
 	}

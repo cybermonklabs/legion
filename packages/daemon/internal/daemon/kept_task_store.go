@@ -69,7 +69,7 @@ func (s keptTaskStore) givenBackByALaunch(ctx context.Context, token claim.Token
 		return d, nil
 	}
 	err := s.st.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {
-		tree, released, err := s.st.ReleaseDelivery(ctx, tx, token, d.ID)
+		tree, released, err := s.st.ReleaseDelivery(ctx, tx, token, d.ID, d.ConfirmedAt.IsZero())
 		if err != nil || !released {
 			return err
 		}

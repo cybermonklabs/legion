@@ -341,6 +341,8 @@ func TestBothApprovalStepsAndTheirWayBackKeepWhatIsOwed(t *testing.T) {
 		{name: "a pending task names another document of the same step", seed: together(spec, pendingTaskNaming("LEGION-1",
 			`{"step":"spec","artifact":"artifact-replaced","approved":2,"latest":3}`)), refused: []string{"LEGION-1", "artifact-replaced", "outbox:77"}},
 		{name: "a pending task names the stored approval itself", seed: together(spec, pendingTaskNaming("LEGION-1", namedApproval("spec", 2, 3)))},
+		{name: "a task whose turn began names an approval that is stored no more", seed: together(pendingTaskNaming("LEGION-1", namedApproval("spec", 2, 3)),
+			`update pending_task_deliveries set confirmed_at = now()`)},
 		{name: "a pending task names no document, and the stored approval has one", seed: together(spec, pendingTaskNaming("LEGION-1", `{"approved":2,"latest":3}`)),
 			refused: []string{"LEGION-1", "artifact-spec", "outbox:77"}},
 		{name: "a pending task names a document, and the stored approval has none", seed: together(spec, `update readmitted_approvals set artifact = ''`,
