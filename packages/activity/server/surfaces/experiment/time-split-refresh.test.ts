@@ -3,11 +3,16 @@ import { workTimeClassification } from "../../../shared/timeline";
 import { type SurfaceStepContext, surfaceStepBudgetMs } from "../../model";
 import { surfaceGenerationRead } from "../../model/surface-steps";
 import { partsUnknownOf, type SessionInput, splitSession } from "../../model/time-split";
+import { nullPairSessions, nullPairs } from "../../model/unlisted.fixture";
 import { cutHostsSql } from "../../sources/cut-guard";
 import type { StoreReader } from "../../sources/store";
 import * as assembly from "../../sources/time-split-assemble";
 import { day, experimentModel, hour } from "./read.fixture";
-import { changedTimeSplitSessionsSql, experimentTimeSplitRefresh } from "./time-split-refresh";
+import {
+  changedTimeSplitSessionsSql,
+  dropStaleReadsSql,
+  experimentTimeSplitRefresh,
+} from "./time-split-refresh";
 
 const legionReason = "no Legion launch event for this worker session";
 
@@ -194,4 +199,22 @@ test("an admission snapshot that names an issue refuses the project's admission 
   expect(
     (await admissionOf(false)).map((answer) => "rows" in answer && answer.rows.length)
   ).toEqual([1]);
+});
+
+test("the stale-read delete keeps each read a member pair with a null could name, as NOT IN does", () => {
+  using model = experimentModel();
+  const add = model.db.query(
+    "INSERT INTO experiment_time_split_reads VALUES (?, ?, 0, 10, NULL, NULL, NULL, 0)"
+  );
+  for (const [host, session] of nullPairSessions) add.run(host, session);
+  model.db.run(dropStaleReadsSql, [0, nullPairs, "[]"]);
+  expect(
+    model.db
+      .query("SELECT host, session_id FROM experiment_time_split_reads ORDER BY host, session_id")
+      .values()
+  ).toEqual([
+    ["box-1", "listed"],
+    ["box-1", "named-by-null"],
+    ["box-9", "any"],
+  ]);
 });

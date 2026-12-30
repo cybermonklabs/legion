@@ -13,7 +13,12 @@ import { routes } from "../surfaces/timeline";
 import { TimelineRead } from "../surfaces/timeline/read";
 import { migrations } from "../surfaces/timeline/storage";
 import { type Model, openModel, openReadModel } from "./index";
-import { IssueTimelineReadError, issueTimelineReplayVisibility } from "./issue-timeline";
+import {
+  IssueTimelineReadError,
+  issueTimelineReplayVisibility,
+  stageIssueTimeline,
+  stageTimelineMarksSql,
+} from "./issue-timeline";
 
 test.each(["project", "repository", "repository with rejected update", "legacy project"] as const)(
   "holds saved Timeline marks after the source withdraws %s visibility proof",
@@ -1015,5 +1020,39 @@ test("a saved project hold preserves exact marker origins through a withdrawal s
     });
   } finally {
     upgraded.close();
+  }
+});
+
+test("the staged marks leave out a saved version that a staged version with a null could replace, as NOT IN does", () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const { db } = model;
+    const cut = { from: 0, to: 100, observedAt: 200, previous: null };
+    // An empty first answer makes the stage table as a refresh does.
+    stageIssueTimeline(db, cut, null, {
+      base: null,
+      checkpoint: { cursor: "c1", visibilityGeneration: "v1", observedAt: 200 },
+      replacements: [],
+    } as unknown as Parameters<typeof stageIssueTimeline>[3]);
+    const mark = (id: string) =>
+      JSON.stringify([{ id, at: 50, kind: "stage.review", label: id, href: null }]);
+    const save = db.query("INSERT INTO issue_timeline_versions VALUES (?, ?, 'v1', ?)");
+    save.run("DEMO", "DEMO-1", mark("stage-saved-1"));
+    save.run("DEMO", "DEMO-2", mark("stage-saved-2"));
+    save.run("DEMO", "DEMO-3", mark("stage-saved-3"));
+    const stage = db.query("INSERT INTO stage_issue_timeline_versions VALUES (?, ?, 'v2', ?)");
+    stage.run("DEMO", "DEMO-1", mark("stage-new-1"));
+    // `(NULL, 'DEMO-2')` could equal the saved DEMO-2 version, so NOT IN leaves that version out.
+    stage.run(null, "DEMO-2", "[]");
+    db.run("DELETE FROM stage_markers");
+    db.run(stageTimelineMarksSql, [1, cut.from, cut.to]);
+    expect(
+      db.query("SELECT issue_key, id FROM stage_markers ORDER BY issue_key, id").values()
+    ).toEqual([
+      ["DEMO-1", "stage-new-1"],
+      ["DEMO-3", "stage-saved-3"],
+    ]);
+  } finally {
+    model.close();
   }
 });

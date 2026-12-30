@@ -7,10 +7,12 @@ import {
   surfaceGenerationRead,
   writeSurfaces,
 } from "../../model/surface-steps";
+import { nullPairSessions, nullPairs } from "../../model/unlisted.fixture";
 import { cutHostsSql, cutSessionsSql } from "../../sources/cut-guard";
 import { type Params, StoreIncompleteError, type StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import {
+  dropUnkeptSessionsSql,
   experimentMessageMigrations,
   experimentMessageRefresh,
   experimentMessageSurface,
@@ -455,4 +457,24 @@ describe("the proof that a member with no model call and no tool call was idle",
     ]).toEqual([0, 1, 0, 1, 0, "0", "0"]);
     bare.close();
   });
+});
+
+test("the unkept-session delete keeps each session a kept pair with a null could name, as NOT IN does", () => {
+  const model = openModel(":memory:", [...migrations, ...experimentMessageMigrations]);
+  try {
+    const add = model.db.query("INSERT INTO experiment_message_sessions VALUES (?, ?, 0, 0)");
+    for (const [host, session] of nullPairSessions) add.run(host, session);
+    model.db.run(dropUnkeptSessionsSql, [nullPairs]);
+    expect(
+      model.db
+        .query("SELECT host, session_id FROM experiment_message_sessions ORDER BY host, session_id")
+        .values()
+    ).toEqual([
+      ["box-1", "listed"],
+      ["box-1", "named-by-null"],
+      ["box-9", "any"],
+    ]);
+  } finally {
+    model.close();
+  }
 });

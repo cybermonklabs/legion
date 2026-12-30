@@ -7,6 +7,7 @@ import type {
   VisibleProject,
 } from "../sources/types";
 import type { WriteGeneration } from "./surface-steps";
+import { unlisted } from "./unlisted";
 
 export const issueTimelineRefusal = "The issue timeline visibility receipt ";
 
@@ -383,6 +384,34 @@ export function requireIssueTimelineReceipt(
   return answer;
 }
 
+const replacedIssues = unlisted(
+  "replaced",
+  "SELECT project, issue_key FROM stage_issue_timeline_versions",
+  ["v.project", "v.issue_key"]
+);
+
+/**
+ * Stages each issue's marks in the cut [?2, ?3) from its staged version and, when ?1, from its
+ * saved version where no version of it is staged.
+ */
+export const stageTimelineMarksSql = `WITH ${replacedIssues.ctes}, histories AS (
+    SELECT project, issue_key, marks FROM stage_issue_timeline_versions
+    UNION ALL
+    SELECT v.project, v.issue_key, v.marks FROM issue_timeline_versions v
+    WHERE ?1 AND ${replacedIssues.test}
+  ), marks AS (
+    SELECT project, issue_key, value ->> '$.id' AS id, value ->> '$.at' AS at,
+      value ->> '$.kind' AS kind, value ->> '$.label' AS label, value ->> '$.href' AS href
+    FROM histories, json_each(marks) WHERE value ->> '$.at' >= ?2 AND value ->> '$.at' < ?3
+  ), ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY issue_key, id
+      ORDER BY CASE WHEN kind GLOB 'stage.*' THEN project END,
+        at DESC, kind DESC, label DESC, coalesce(href, '') DESC) AS choice
+    FROM marks
+  )
+  INSERT INTO stage_markers
+  SELECT issue_key, id, at, kind, label, href, NULL, NULL FROM ranked WHERE choice = 1`;
+
 export function stageIssueTimeline(
   db: Database,
   cut: ReadCut,
@@ -430,26 +459,7 @@ export function stageIssueTimeline(
       }
       stage.run(project, issueKey, version, JSON.stringify(marks));
     }
-    db.run(
-      `WITH histories AS (
-        SELECT project, issue_key, marks FROM stage_issue_timeline_versions
-        UNION ALL
-        SELECT project, issue_key, marks FROM issue_timeline_versions WHERE ?1
-          AND (project, issue_key) NOT IN (SELECT project, issue_key FROM stage_issue_timeline_versions)
-      ), marks AS (
-        SELECT project, issue_key, value ->> '$.id' AS id, value ->> '$.at' AS at,
-          value ->> '$.kind' AS kind, value ->> '$.label' AS label, value ->> '$.href' AS href
-        FROM histories, json_each(marks) WHERE value ->> '$.at' >= ?2 AND value ->> '$.at' < ?3
-      ), ranked AS (
-        SELECT *, row_number() OVER (PARTITION BY issue_key, id
-          ORDER BY CASE WHEN kind GLOB 'stage.*' THEN project END,
-            at DESC, kind DESC, label DESC, coalesce(href, '') DESC) AS choice
-        FROM marks
-      )
-      INSERT INTO stage_markers
-      SELECT issue_key, id, at, kind, label, href, NULL, NULL FROM ranked WHERE choice = 1`,
-      [base !== null ? 1 : 0, cut.from, cut.to]
-    );
+    db.run(stageTimelineMarksSql, [base !== null ? 1 : 0, cut.from, cut.to]);
   })();
 
   return (written, generationId) => {

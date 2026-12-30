@@ -10,6 +10,7 @@ import {
 import { envoyFilter } from "../../model/envoy-publishers";
 import { ceilMs, type ExactWindow, floorMs } from "../../model/time-ns";
 import { type SessionInput, type Span, splitSession } from "../../model/time-split";
+import { unlisted } from "../../model/unlisted";
 import {
   cutGuard,
   type OpenLoadWait,
@@ -92,6 +93,16 @@ export const changedTimeSplitSessionsSql = `/* experiment:time-split:changed */
   )
   GROUP BY host, sessionId
   ORDER BY host, sessionId`;
+
+const listed = (n: number) =>
+  `SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?${n})`;
+const listedMembers = unlisted("members", listed(2), ["r.host", "r.session_id"]);
+
+/** Drops the session reads that end at or before ?1, those of sessions not in the member list ?2,
+ * and those in the list ?3; each list is a JSON array of `[host, session]` pairs. */
+export const dropStaleReadsSql = `WITH ${listedMembers.ctes}
+  DELETE FROM experiment_time_split_reads AS r
+  WHERE r.read_to <= ?1 OR ${listedMembers.test} OR (r.host, r.session_id) IN (${listed(3)})`;
 
 // The store sends a 64-bit integer as a JSON string, inside tuples and arrays too.
 const int = z
@@ -707,25 +718,19 @@ export function experimentTimeSplitRefresh(
           .map(({ member }) => [member.host, member.sessionId])
       );
       const memberList = JSON.stringify(members.map(({ host, sessionId }) => [host, sessionId]));
-      const listed = (n: number) =>
-        `SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?${n})`;
       return (writer, generation) => {
         if (kept === null) {
           writer.run("DELETE FROM experiment_time_split_reads");
           writer.run("DELETE FROM experiment_time_split_hours");
         }
-        writer.run(
-          `DELETE FROM experiment_time_split_reads
-           WHERE read_to <= ?1 OR (host, session_id) NOT IN (${listed(2)})
-             OR (host, session_id) IN (${listed(3)})`,
-          [windowStart, memberList, dropped]
-        );
+        writer.run(dropStaleReadsSql, [windowStart, memberList, dropped]);
         writer.run("UPDATE experiment_time_split_reads SET read_from = ?1 WHERE read_from < ?1", [
           windowStart,
         ]);
         writer.run(
-          `DELETE FROM experiment_time_split_hours WHERE hour < ? OR (host, session_id) NOT IN (
-             SELECT host, session_id FROM experiment_time_split_reads
+          `DELETE FROM experiment_time_split_hours AS h WHERE hour < ? OR NOT EXISTS (
+             SELECT 1 FROM experiment_time_split_reads r
+             WHERE r.host = h.host AND r.session_id = h.session_id
            )`,
           [windowStart]
         );

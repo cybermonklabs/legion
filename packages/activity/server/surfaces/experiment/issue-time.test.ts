@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
-import type { Model } from "../../model";
+import { type Model, openModel } from "../../model";
+import { nullPairSessions, nullPairs } from "../../model/unlisted.fixture";
 import type { StoreReader } from "../../sources/store";
-import { experimentIssueTimeSurface, issueCoverageSql } from "./issue-time";
+import { migrations } from "./index";
+import { dropStaleSessionsSql, experimentIssueTimeSurface, issueCoverageSql } from "./issue-time";
 import { day, hour } from "./read.fixture";
 import {
   parityHours,
@@ -211,4 +213,20 @@ test("a session that is no longer a member, and hours before the window, leave t
       ([, sessionId, at]) => sessionId === "sess-b" || (at as number) < day.from + 2 * hour
     )
   ).toEqual([]);
+});
+
+test("the stale-session delete keeps each session a member pair with a null could name, as NOT IN does", () => {
+  const model = openModel(":memory:", migrations);
+  try {
+    const add = model.db.query("INSERT INTO experiment_issue_time_sessions VALUES (?, ?, 0, 10)");
+    for (const [host, session] of nullPairSessions) add.run(host, session);
+    model.db.run(dropStaleSessionsSql, [0, nullPairs]);
+    expect(readRanges(model).map(([host, session]) => [host, session])).toEqual([
+      ["box-1", "listed"],
+      ["box-1", "named-by-null"],
+      ["box-9", "any"],
+    ]);
+  } finally {
+    model.close();
+  }
 });

@@ -826,8 +826,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const refreshActivityBoundary = db.query(`INSERT OR IGNORE INTO stage_activity_boundary
     SELECT a.host, a.session_id FROM activity a
     WHERE a.at >= ?1 AND a.at < ?2
-    AND (a.host, a.session_id) NOT IN (SELECT host, session_id FROM changed_sessions)
-    AND (a.host, a.session_id) NOT IN (SELECT host, session_id FROM stage_held_sessions)
+    AND NOT EXISTS (SELECT 1 FROM changed_sessions c WHERE c.host = a.host AND c.session_id = a.session_id)
+    AND NOT EXISTS (
+      SELECT 1 FROM stage_held_sessions h WHERE h.host = a.host AND h.session_id = a.session_id
+    )
     AND EXISTS (
       SELECT 1 FROM activity b WHERE b.host = a.host AND b.session_id = a.session_id
         AND b.at >= ?2 AND b.at < ?3
@@ -870,6 +872,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const missingLinkedKeys =
     "SELECT host, session_id FROM stage_session_rows WHERE state GLOB 'linked_*'";
   const heldLinkedKeys = `${missingLinkedKeys} INTERSECT ${heldKeys}`;
+  // A row-value NOT IN reads the whole list again for each row it does not find (`unlisted`).
+  const notMissingLinked = (row: string) => `NOT EXISTS (
+    SELECT 1 FROM stage_session_rows s
+    WHERE s.host = ${row}.host AND s.session_id = ${row}.session_id AND s.state GLOB 'linked_*'
+  )`;
   const keepHeldMemberships = (previousGeneration: string) => {
     db.run(`INSERT INTO stage_membership_claims (${tableColumns.membership_claims})
       SELECT ${tableColumns.membership_claims} FROM membership_claims c
@@ -921,8 +928,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     []
   >(
     `SELECT host, state, json_group_array(session_id) AS sessions FROM (
-      SELECT host, state, session_id FROM stage_session_rows
-      WHERE (host, session_id) NOT IN (${heldKeys})
+      SELECT host, state, session_id FROM stage_session_rows r
+      WHERE NOT EXISTS (
+        SELECT 1 FROM stage_held_sessions h WHERE h.host = r.host AND h.session_id = r.session_id
+      )
       ORDER BY host, state, session_id
     ) GROUP BY host, state ORDER BY state, host`
   );
@@ -1109,7 +1118,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     LEFT JOIN changed_sessions d ON (d.host, d.session_id) = (m.host, m.session_id)
     LEFT JOIN uncounted_work u ON (u.host, u.session_id) = (m.host, m.session_id)
     LEFT JOIN stage_coverage c ON c.source = 'transcripts' AND c.host = m.host
-    WHERE (${filter}) AND (m.host, m.session_id) NOT IN (${missingLinkedKeys})
+    WHERE (${filter}) AND ${notMissingLinked("m")}
     ORDER BY m.host, m.session_id`;
   type WorkCandidate = SessionKey & {
     revision: string | null;
@@ -1170,7 +1179,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     FROM (${memberSessions}) m LEFT JOIN stage_interval_revisions r USING (host, session_id)
     WHERE (?1 = 0 OR EXISTS (
       SELECT 1 FROM changed_sessions d WHERE d.host = m.host AND d.session_id = m.session_id
-    )) AND (m.host, m.session_id) NOT IN (${missingLinkedKeys})
+    )) AND ${notMissingLinked("m")}
     AND NOT EXISTS (
       SELECT 1 FROM stage_session_work_coverage c WHERE c.host = m.host AND c.session_id = m.session_id
     )
@@ -1347,7 +1356,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         OR (g.uncounted_work_generation_id IS g.id AND u.cause = 'recovery_unavailable'
           AND (?1 < h.from_at OR min(?2, w.complete_through) > h.to_at))
       )
-      AND (h.host, h.session_id) NOT IN (${missingLinkedKeys})
+      AND ${notMissingLinked("h")}
       AND NOT EXISTS (
         SELECT 1 FROM stage_previous_work_spans p WHERE (p.host, p.session_id) = (h.host, h.session_id)
       )
@@ -1528,9 +1537,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             : changedKeys;
         db.query(`DELETE FROM ${table} WHERE (host, session_id) IN (${replaced})`).run();
         if (table === "activity")
-          db.query(`DELETE FROM activity WHERE at >= ? AND at < ?
+          db.query(`DELETE FROM activity AS a WHERE at >= ? AND at < ?
             AND (host, session_id) IN (SELECT host, session_id FROM stage_activity_boundary)
-            AND (host, session_id) NOT IN (SELECT host, session_id FROM stage_cut_held)
+            AND NOT EXISTS (
+              SELECT 1 FROM stage_cut_held h WHERE h.host = a.host AND h.session_id = a.session_id
+            )
           `).run(cut.from, Math.floor(cut.from / 60_000) * 60_000 + 60_000);
       } else {
         db.query(`DELETE FROM ${table}`).run();
@@ -1555,12 +1566,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run("INSERT INTO cut_held_sessions SELECT host, session_id, data_at FROM stage_cut_held");
     if (incremental && previous) {
       db.run(
-        `DELETE FROM session_cut_notes WHERE generation_id <> ? OR (host, session_id) IN (
+        `WITH members AS MATERIALIZED (
+          SELECT host, session_id FROM memberships UNION SELECT host, session_id FROM experiment_memberships
+        )
+        DELETE FROM session_cut_notes AS n WHERE generation_id <> ? OR (host, session_id) IN (
         SELECT host, session_id FROM changed_sessions
         UNION SELECT host, session_id FROM stage_changed_work
-      ) OR (host, session_id) NOT IN (
-        SELECT host, session_id FROM memberships UNION SELECT host, session_id FROM experiment_memberships
-      )`,
+      ) OR NOT EXISTS (SELECT 1 FROM members m WHERE m.host = n.host AND m.session_id = n.session_id)`,
         [previous.id]
       );
       db.run("UPDATE session_cut_notes SET generation_id = ?", [id]);
@@ -2730,9 +2742,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             SELECT host, session_id, reason FROM session_cut_notes n
             WHERE n.state = 'approximate'
               AND (n.host, n.session_id) IN (${memberSessions})
-              AND (n.host, n.session_id) NOT IN (
-                SELECT host, session_id FROM changed_sessions
-                UNION SELECT host, session_id FROM stage_changed_work
+              AND NOT EXISTS (
+                SELECT 1 FROM changed_sessions c WHERE c.host = n.host AND c.session_id = n.session_id
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM stage_changed_work w WHERE w.host = n.host AND w.session_id = n.session_id
               )`);
         for (const { host, state, sessions } of sessionRowsByHost.all())
           coverage.run(

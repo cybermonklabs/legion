@@ -79,8 +79,10 @@ export function publishCoreReplicaRead(
   unavailable: ReadonlySet<string>,
   full: boolean
 ) {
-  db.query(`DELETE FROM replica_retained_sessions
-    WHERE (host, session_id) NOT IN (${retainedSessions})`).run();
+  db.query(`WITH retained AS MATERIALIZED (${retainedSessions})
+    DELETE FROM replica_retained_sessions AS s WHERE NOT EXISTS (
+      SELECT 1 FROM retained k WHERE k.host = s.host AND k.session_id = s.session_id
+    )`).run();
   if (full) {
     const recovered = pendingReplicaSources(db, coreReplicaRead).filter(
       (source) => !unavailable.has(source)

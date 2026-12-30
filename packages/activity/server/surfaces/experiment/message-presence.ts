@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { Migration, RefreshStep, SurfaceStepContext, WriteGeneration } from "../../model";
+import { unlisted } from "../../model/unlisted";
 import {
   type CutGuard,
   cutGuard,
@@ -86,6 +87,17 @@ export const changedMessageSessionsSql = `/* experiment:messages:changed */
       AND ifNull(scope, '') != 'usage'
   )
   ORDER BY host, sessionId`;
+
+const keptSessions = unlisted(
+  "kept",
+  "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1)",
+  ["s.host", "s.session_id"]
+);
+
+/** Drops the read sessions that are not in the list ?1: a JSON array of `[host, session]`
+ * pairs. */
+export const dropUnkeptSessionsSql = `WITH ${keptSessions.ctes}
+  DELETE FROM experiment_message_sessions AS s WHERE ${keptSessions.test}`;
 
 /**
  * Each UTC hour from `{from}` in which the store holds a message of the given sessions, of any
@@ -332,15 +344,11 @@ export function experimentMessageRefresh(
           writer.run("DELETE FROM experiment_message_sessions");
           writer.run("DELETE FROM experiment_message_hours");
         }
+        writer.run(dropUnkeptSessionsSql, [keep]);
         writer.run(
-          `DELETE FROM experiment_message_sessions WHERE (host, session_id) NOT IN (
-            SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)
-          )`,
-          [keep]
-        );
-        writer.run(
-          `DELETE FROM experiment_message_hours WHERE hour < ? OR (host, session_id) NOT IN (
-            SELECT host, session_id FROM experiment_message_sessions
+          `DELETE FROM experiment_message_hours AS h WHERE hour < ? OR NOT EXISTS (
+            SELECT 1 FROM experiment_message_sessions s
+            WHERE s.host = h.host AND s.session_id = h.session_id
           )`,
           [windowStart]
         );

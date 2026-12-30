@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { Migration, RefreshStep, SurfaceStepContext, WriteGeneration } from "../../model";
+import { unlisted } from "../../model/unlisted";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut, SessionKey } from "../../sources/types";
 
@@ -60,6 +61,17 @@ export const issueCoverageSql = `/* experiment:issue-time:coverage */
   SELECT toUnixTimestamp64Milli(marker_through) AS markerThrough,
     toUnixTimestamp64Milli(first_complete_from) AS completeFrom
   FROM events.session_issue_time_coverage`;
+
+const listedMembers = unlisted(
+  "members",
+  "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?2)",
+  ["s.host", "s.session_id"]
+);
+
+/** Drops the kept sessions read only before ?1, and those not in the member list ?2: a JSON
+ * array of `[host, session]` pairs. */
+export const dropStaleSessionsSql = `WITH ${listedMembers.ctes}
+  DELETE FROM experiment_issue_time_sessions AS s WHERE s.read_to < ?1 OR ${listedMembers.test}`;
 
 /**
  * The split rows of the given sessions in each of `hours`, each hour a call of the view: its
@@ -249,19 +261,15 @@ export function experimentIssueTimeRefresh(store: StoreReader): RefreshStep {
           writer.run("DELETE FROM experiment_issue_time_sessions");
           writer.run("DELETE FROM experiment_issue_time");
         }
-        writer.run(
-          `DELETE FROM experiment_issue_time_sessions WHERE read_to < ?1 OR (host, session_id) NOT IN (
-            SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?2)
-          )`,
-          [windowStart, memberList]
-        );
+        writer.run(dropStaleSessionsSql, [windowStart, memberList]);
         writer.run(
           "UPDATE experiment_issue_time_sessions SET read_from = max(read_from, ?) WHERE read_from < ?",
           [windowStart, windowStart]
         );
         writer.run(
-          `DELETE FROM experiment_issue_time WHERE hour < ? OR (host, session_id) NOT IN (
-            SELECT host, session_id FROM experiment_issue_time_sessions
+          `DELETE FROM experiment_issue_time AS t WHERE hour < ? OR NOT EXISTS (
+            SELECT 1 FROM experiment_issue_time_sessions s
+            WHERE s.host = t.host AND s.session_id = t.session_id
           )`,
           [windowStart]
         );
