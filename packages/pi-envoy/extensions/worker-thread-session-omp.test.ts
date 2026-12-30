@@ -8,6 +8,7 @@ import {
   deliveryFor,
   messageStream,
   ompRoot,
+  pluginCall,
   type Request,
   serveStandin,
   spawnRpc,
@@ -153,7 +154,7 @@ test.skipIf(omp === undefined && !onActions)(
           if (firstTurns.size === SUBAGENTS) allInFlight.resolve();
           await allInFlight.promise;
           return reply([
-            call("envoy_send", {
+            pluginCall(request, "envoy_send", {
               session_id: TARGET_SESSION,
               message: `${subagentMark(turn)} reports in.`,
             }),
@@ -196,6 +197,7 @@ test.skipIf(omp === undefined && !onActions)(
       "  maxConcurrency: 16",
       "tools:",
       "  xdev: false",
+      "  commands: false",
     ]);
 
     const frames: object[] = [];

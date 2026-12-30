@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Dispatch search stands still less often while PostgreSQL maintains its keyword indexes.
+  `pg_textsearch` keeps a `bm25` index in segments and joins them from time to time. It makes a join
+  inside the write that fills the last segment, and no other write becomes searchable until that
+  join ends. On a large index the server role's 30 s `statement_timeout` can end the join before it
+  is done, and a later write then starts it again. The `worker` processes now make these joins
+  beside the writes, one at a time, in transactions of their own with a limit of 4 minutes, and a
+  write leaves the join to them while they work on its index. This makes joins inside writes rarer
+  and does not end them. A join of more than 5 s logs `dispatch: joined segments of a search index`.
+  After two joins in a row on one index that did not finish, an ERROR line names the index, and that
+  process leaves the index alone for an hour. The job is `search index compaction`, and each join
+  holds the lease `search-index-compaction`. It needs no setting, and it does nothing on a database
+  without `pg_textsearch`.
+time: 2026-12-29T12:15:00Z
+custom:
+  Issue: INFRA-7302

@@ -1,0 +1,73 @@
+//go:build testhooks
+
+package rest_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func recordedMessages(recorder *logtest.Recorder, level slog.Level) []string {
+	own := []string{api.IndexesRetiredLineForTest, api.IndexRetirementHeldLineForTest, api.IndexRetirementDeferredLineForTest, api.IndexRetirementFailedLineForTest}
+	var messages []string
+	for _, record := range recorder.Records() {
+		if record.Level == level && slices.Contains(own, record.Message) {
+			messages = append(messages, record.Message)
+		}
+	}
+	return messages
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
+func TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	answers := []error{
+		fmt.Errorf("%w: a lock wait timed out", store.ErrIndexRetirementDeferred),
+		errors.New("the catalog could not be read"),
+		nil,
+	}
+	tries := 0
+	retire := func(context.Context) ([]string, error) {
+		err := answers[tries]
+		tries++
+		return nil, err
+	}
+	fake := clocktest.New(time.Now())
+	const retry = time.Minute
+	serving := make(chan struct{})
+	close(serving)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		api.RunIndexRetirementOnForTest(context.Background(), fake, retire, retry, serving)
+	}()
+	for try := 1; try < len(answers); try++ {
+		fake.AwaitArmed(t, fmt.Sprintf("the retirement's wait after its try %d", try), 1)
+		fake.Advance(retry)
+	}
+	testwait.Receive(t, "the retirement to end at the try that answers", done)
+	if tries != len(answers) {
+		t.Fatalf("the task tried %d times; want %d", tries, len(answers))
+	}
+	if warned := recordedMessages(records, slog.LevelWarn); !slices.Equal(warned, []string{api.IndexRetirementDeferredLineForTest}) {
+		t.Fatalf("the task warned %q; want [%q]", warned, api.IndexRetirementDeferredLineForTest)
+	}
+	if failed := recordedMessages(records, slog.LevelError); !slices.Equal(failed, []string{api.IndexRetirementFailedLineForTest}) {
+		t.Fatalf("the task logged errors %q; want [%q]", failed, api.IndexRetirementFailedLineForTest)
+	}
+	if info := recordedMessages(records, slog.LevelInfo); len(info) != 0 {
+		t.Fatalf("the task logged %q at INFO; want nothing, since no try dropped an index", info)
+	}
+}

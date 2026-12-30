@@ -38,6 +38,8 @@ type pathHost struct {
 type pathHostEvent struct {
 	Event           string  `json:"event"`
 	Path            string  `json:"path"`
+	Problem         string  `json:"problem"`
+	ListDiffers     string  `json:"listDiffers"`
 	Trade           int     `json:"trade"`
 	TradedAtMs      float64 `json:"tradedAtMs"`
 	PublishesNative *bool   `json:"publishesNative"`
@@ -199,4 +201,39 @@ func TestATypeScriptHostComesBackOnItsSessionsPathByItself(t *testing.T) {
 	}
 	host.end(t)
 	control.end(t)
+}
+
+func TestATypeScriptHostWithAnotherListComesInByItselfOnceTheFirstOneIsFree(t *testing.T) {
+	t.Parallel()
+	const refusalsWhileItWaits, tokensAtItsStart, tokensAtItsSecondRefusal = 3, 1, 1
+	s := newPathStandWithDeployedTimes(t)
+	s.startWithEntries(t, twoLists()...)
+	p, end := s.sessionWithAHeldList(t, "ses_host_that_waits")
+	host := p.startHost(t, s.brokers[1], false)
+	t.Cleanup(func() { t.Logf("the host said:\n%s", host.Output.String()) })
+
+	waited, events := host.await(t, "the hub to refuse the waiting host again and again", func(events []pathHostEvent) int {
+		refusals := 0
+		return slices.IndexFunc(events, func(e pathHostEvent) bool {
+			if e.Event == "refused" {
+				refusals++
+			}
+			return refusals == refusalsWhileItWaits
+		})
+	})
+	for _, event := range events[:waited+1] {
+		if event.Event != "refused" || event.Path != "native" || event.Problem != "another_list" || event.ListDiffers != "projects" {
+			t.Errorf("while the first list is held the host says %+v, want a refusal of a token for native that names another_list and projects", event)
+		}
+	}
+	end()
+	free := time.Now()
+	in, events := host.admittedOn(t, "native", waited)
+	if took := time.Since(free); took > time.Minute {
+		t.Errorf("the host was in %s after the first list was free, want one minute at most", took)
+	}
+	if asked, want := events[in].Trade, tokensAtItsStart+tokensAtItsSecondRefusal; asked > want {
+		t.Errorf("the host came in with its token %d, want at most %d: %d at its start and %d at its second refusal", asked, want, tokensAtItsStart, tokensAtItsSecondRefusal)
+	}
+	host.end(t)
 }

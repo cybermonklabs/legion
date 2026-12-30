@@ -184,6 +184,39 @@ test("both event views name the stopped issue and its write, and claim no stop o
   }
 });
 
+test("both event views tell of a stop without the issue that the reader may not know", () => {
+  for (const [cause, issueView, activityView] of [
+    [
+      "backlog",
+      "Stop notice: an issue moved to backlog, icebox or triage",
+      "moved an issue to backlog, icebox or triage; its stop notice reached this issue",
+    ],
+    [
+      "label_removed",
+      "Stop notice: legion label removed from an issue",
+      "removed the legion label from an issue; its stop notice reached this issue",
+    ],
+    [
+      "cancelled",
+      "Stop notice: an issue closed as cancelled",
+      "closed an issue as cancelled; its stop notice reached this issue",
+    ],
+  ] as const) {
+    const stopped: DispatchEvent = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-28T00:00:00Z",
+      id: 9,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { cause },
+      seq: 9,
+      type: "issue.stopped",
+    };
+    expect(eventDescription(stopped)).toEqual([issueView]);
+    expect(activityDescription(stopped)).toEqual([activityView]);
+  }
+});
+
 test("both event views explain attribution moves and keep retained events readable", () => {
   for (const reason of [undefined, 'the body\'s trailer "Dispatch: CORE-2"']) {
     for (const endpoints of [

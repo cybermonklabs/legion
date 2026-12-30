@@ -84,7 +84,13 @@ describe("envoy OMP extension", () => {
         branchReads += 1;
         return branch;
       },
-      getEntries: () => [...branch, sibling],
+      getEntries: () => [
+        ...branch,
+        sibling,
+        ...fixture.lines.filter(
+          (line) => Reflect.get(line, "customType") !== AGENT_STREAM_BRANCH_ENTRY
+        ),
+      ],
       getEntry: (id: string) => branch.find((entry) => entry.id === id),
       getLeafId: () => branch.at(-1)?.id ?? null,
     };
@@ -152,6 +158,7 @@ describe("envoy OMP extension", () => {
         frames: [],
         kind: "history",
         session_id: session,
+        transcriptSources: { kind: "incomplete", sessions: [] },
         v: 1,
       });
       expect(branchReads).toBe(readsAfterReplay);
@@ -176,6 +183,7 @@ describe("envoy OMP extension", () => {
         ],
         kind: "history",
         session_id: session,
+        transcriptSources: { kind: "incomplete", sessions: [] },
         v: 1,
       });
       expect(historyBodyReads).toBe(1);
@@ -271,7 +279,7 @@ describe("envoy OMP extension", () => {
         sessionManager: {
           ...base.sessionManager,
           getBranch: () => branch,
-          getEntries: () => branch,
+          getEntries: () => [...branch, ...fixture.lines],
         },
       };
       await envoyExtension(fixture.pi);
@@ -399,7 +407,7 @@ describe("envoy OMP extension", () => {
     const manager = {
       ...base.sessionManager,
       getBranch: () => branch,
-      getEntries: () => branch,
+      getEntries: () => [...branch, ...fixture.lines],
       getEntry: (id: string) => branch.find((each) => each.id === id),
       getLeafId: () => branch.at(-1)?.id ?? null,
     };

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,10 +35,8 @@ type taskFixNoticeSource struct {
 	event   model.Event
 }
 
-const taskFixFindingIntentPrefix = "task-ci-finding:"
-
 func taskFixFindingIntentKey(run, receipt string, fix *workflowstore.TaskAttempt) string {
-	return fmt.Sprintf("%s%s:%s:%s:%d", taskFixFindingIntentPrefix, run, receipt, fix.ID, fix.LatestLaunch().Number)
+	return fmt.Sprintf("%s%s:%s:%s:%d", core.TaskFixFindingIntentPrefix, run, receipt, fix.ID, fix.LatestLaunch().Number)
 }
 
 func appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, before workflowstore.TaskNoticeBasis, findings ...taskFixNoticeSource) ([]model.Event, error) {
@@ -67,7 +66,7 @@ func appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 		if len(failures) == 0 {
 			continue
 		}
-		architect, err := currentTaskArchitect(ctx, tx, issue)
+		architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
 		if err != nil {
 			return nil, err
 		}
@@ -121,7 +120,7 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			ID: uuid.NewString(), IssueKey: issue, Author: actor, Target: &target,
 			Body: notice.body, CreatedAt: createdAt,
 		}
-		node, err := planMessageNode(ctx, tx, message.ID, message.IssueKey, nil, actor, message.Target, createdAt)
+		node, err := core.PlanMessageNode(ctx, tx, message.ID, message.IssueKey, nil, actor, message.Target, createdAt)
 		if err != nil {
 			return nil, err
 		}
@@ -152,21 +151,21 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		if notice.sourceID != 0 {
 			delivery, session = "btw", notice.session
 		}
-		intent := deliveryIntentInsert{
-			postKind: model.IntentPostMessage, postID: message.ID, target: target, attempt: 1,
-			eventOwner: messageEventOwnerKey(message, target), addressee: notice.session,
-			reason: model.IntentReasonDirect, delivery: delivery, dedupeID: model.MessageIdempotencyKey(message.ID, delivery),
+		intent := core.DeliveryIntentInsert{
+			PostKind: model.IntentPostMessage, PostID: message.ID, Target: target, Attempt: 1,
+			EventOwner: core.MessageEventOwnerKey(message, target), Addressee: notice.session,
+			Reason: model.IntentReasonDirect, Delivery: delivery, DedupeID: model.MessageIdempotencyKey(message.ID, delivery),
 		}
 		if notice.dedupeID != "" {
-			intent.dedupeID = notice.dedupeID
+			intent.DedupeID = notice.dedupeID
 		}
 		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 			batch.Queue("insert task notice message", `
 				insert into messages (id, issue_key, author, body, target, created_at)
 				values ($1, $2, $3, $4, $5, $6)`, message.ID, issue, author, message.Body, target, createdAt)
 			index.For(message.ID, createdAt).Queue(batch)
-			payload := (messageReplyThread{}).payload(message, model.ReferenceChanges{})
-			if err := broker.QueueAppend(batch, messageEvent(message, "message.created", actor, payload), func(event model.Event) {
+			payload := (core.MessageReplyThread{}).Payload(message, model.ReferenceChanges{})
+			if err := broker.QueueAppend(batch, core.MessageEvent(message, "message.created", actor, payload), func(event model.Event) {
 				emitted = append(emitted, event)
 			}); err != nil {
 				return err
@@ -180,14 +179,14 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 				values ($1, 1, $2, $3, 'pending', now(), $4)`, message.ID, delivery, session, author)
 			if notice.sourceID == 0 {
 				var intents []string
-				queueLatestEventDeliveryIntent(batch, intent, &intents)
+				core.QueueLatestEventDeliveryIntent(batch, intent, &intents)
 			}
 			return nil
 		}); err != nil {
 			return nil, err
 		}
 		if notice.sourceID != 0 {
-			if _, _, err := insertDeliveryIntentTx(ctx, tx, intent, &notice.sourceID, notice.sourceSeq, createdAt); err != nil {
+			if _, _, err := core.InsertDeliveryIntentTx(ctx, tx, intent, &notice.sourceID, notice.sourceSeq, createdAt); err != nil {
 				return nil, err
 			}
 		}
@@ -295,7 +294,7 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
 	if len(notices) == 0 {
 		return nil, nil
 	}
-	architect, err := currentTaskArchitect(ctx, tx, issue)
+	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
 	if err != nil || architect == "" {
 		return nil, err
 	}

@@ -361,6 +361,10 @@ test("Release keeps the focus while its release is out, refuses a press, and a s
       "aria-disabled",
       "true"
     );
+    expect(button, "Release does not read busy while its release is out").toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
     await view.user.keyboard("{Enter}");
     expect(
       release,
@@ -414,6 +418,9 @@ test("the failed release's Retry keeps the focus while the release is out and fa
       retry,
       "Retry does not refuse a press while the release it sent again is out"
     ).toHaveAttribute("aria-disabled", "true");
+    expect(retry, "Retry does not say why it takes no press").toHaveAccessibleDescription(
+      ANSWER_LINES.saving_release
+    );
     await view.user.keyboard("{Enter}");
     expect(release, "a press of Retry while its release is out sent another").toHaveBeenCalledTimes(
       2

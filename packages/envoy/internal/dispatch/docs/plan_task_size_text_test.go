@@ -2,13 +2,35 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+func elementOfBlock(fragment *crdt.YXmlFragment, id string) (*crdt.YXmlElement, int, error) {
+	var found *crdt.YXmlElement
+	at := -1
+	fragment.EachChild(func(index int, child crdt.XMLNode) bool {
+		element, ok := child.(*crdt.YXmlElement)
+		if !ok {
+			return true
+		}
+		if value, _ := element.GetAttributeValue(pmdoc.BlockIDAttr); value == id {
+			found, at = element, index
+			return false
+		}
+		return true
+	})
+	if found == nil {
+		return nil, -1, fmt.Errorf("the document holds no top-level block %q", id)
+	}
+	return found, at, nil
+}
 
 func setLiveAttribute(t *testing.T, service *Service, artifactID, id, name string, value any) {
 	t.Helper()

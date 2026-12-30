@@ -75,7 +75,7 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "bus.Client.DeployedStreamCaptures", reaches: reachDecision},
 	{cause: causeFilterUnconfirmed, what: "a consumer filter write whose fence ends unconfirmed: left unjudged, on an older interest row, the session's lock not free, or a step that did not answer, an unsubscribe's or the admin route's refollow and the unsubscribe route's retry among them",
 		arises: "any listener's settle, refollow, takeover narrowing, repair or relay settle (fenceFilterWrite, storedFilterWrite)", reaches: reachRevision | reachLocal},
-	{cause: causeConsumerMissing, what: "the consumer missing at the relay: paused with no consumer, a grant refused at a restart, an edge run ended with no admission, a run that ended",
+	{cause: causeConsumerMissing, what: "the consumer missing at the relay: a restart that found none, a grant refused at a restart, an edge run ended with no admission, a run that ended",
 		arises: "the relay, which runs only in the task that holds the durable binding (sessionRelays.restartFailed, relayRun.ended)", reaches: reachLocal},
 	{cause: causeConsumerMissingOffRelay, what: "the consumer missing, met outside the relay: a filter step that finds no consumer, or a delete's repair whose Ensure was answered with an error",
 		arises: "any listener (storedFilterStep; repairRegistered after tryDelete)", reaches: reachRevision},
@@ -236,7 +236,7 @@ func (k *keptRegistration) sameRequest(body listenerwire.SubscribeRequest) bool 
 		k.body.Dir == body.Dir && k.body.Title == body.Title &&
 		slices.Equal(k.body.Capabilities, body.Capabilities) &&
 		k.body.ClientInstanceID == body.ClientInstanceID &&
-		before.Consumer == now.Consumer && before.Epoch == now.Epoch &&
+		before.Consumer == now.Consumer && before.Epoch == now.Epoch && before.ConfirmsGap == now.ConfirmsGap &&
 		(now.Consumer || k.body.Plugin == body.Plugin && k.body.PluginVersion == body.PluginVersion)
 }
 

@@ -13,9 +13,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type laneRig struct {
@@ -68,9 +68,9 @@ func (r *laneRig) controls() []laneRow {
 func (r *laneRig) published() uint64 {
 	r.t.Helper()
 	subject := contracts.CILaneControlSubject()
-	info, err := r.js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
+	info, err := r.js.StreamInfo(testnatsstream.NotificationsStream, &nats.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
-		r.t.Fatalf("read %s's subjects: %v", bus.Stream, err)
+		r.t.Fatalf("read %s's subjects: %v", testnatsstream.NotificationsStream, err)
 	}
 	return info.State.Subjects[subject]
 }
@@ -334,4 +334,32 @@ func TestCILaneReadBackReportsTheIntakesParkedControl(t *testing.T) {
 	}
 	rig.wantRows("after the competing control", laneActivation(1, "act-1", laneEvidence()), competing)
 	rig.wantPublished("after the competing control and the command's own", 3)
+}
+
+// ci-lane reads its NATS credential through Dispatch's settings table: an empty seed file gets the
+// table's refusal, which names no path, a blank seed, seed file or token file setting is set but
+// empty, and nothing is published.
+// Mutants: the connection reads the environment's credential (the refusal names the file's path;
+// fails); a blank setting read as unset (the activation connects and applies; fails).
+func TestCILaneReadsTheCredentialThroughTheSettingsTable(t *testing.T) {
+	empty := writeFile(t, "empty.seed", "")
+	for name, row := range map[string]struct{ variable, value, want string }{
+		"an empty seed file":                        {"NATS_NKEY_SEED_FILE", empty, "NATS_NKEY_SEED_FILE names a file that is empty, and NATS_NKEY_SEED is not read in its place"},
+		"a blank seed file setting":                 {"NATS_NKEY_SEED_FILE", "   ", "NATS_NKEY_SEED_FILE is set but empty"},
+		"a blank seed":                              {"NATS_NKEY_SEED", "", "NATS_NKEY_SEED is set but empty"},
+		"a token file setting of white space alone": {"NATS_SERVICE_TOKEN_FILE", "   ", "NATS_SERVICE_TOKEN_FILE is set but empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newLaneRig(t)
+			rig.env[row.variable] = row.value
+			code, out, errOut := rig.lane("", "activate", "--generation", "1", "--id", "act-1", "--evidence", rig.evidenceFile(laneEvidence()))
+			if code == 0 || !strings.Contains(errOut, row.want) {
+				t.Fatalf("activate with %s exited %d, want non-zero and %q:\n%s%s", name, code, row.want, out, errOut)
+			}
+			if strings.Contains(out+errOut, empty) {
+				t.Errorf("ci-lane wrote the seed file's path %q:\n%s%s", empty, out, errOut)
+			}
+			rig.wantPublished("after the refused activation", 0)
+		})
+	}
 }

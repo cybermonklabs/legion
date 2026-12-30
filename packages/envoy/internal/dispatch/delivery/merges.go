@@ -262,8 +262,9 @@ func (a HoldAnswer) String() string {
 // (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical` say the
 // commit holds the merge) is asked, and its answer stored in commit_holds and kept for good, a no
 // as a yes is, since two commits never change. GitHub's 422 `not_available`, a diff it cannot
-// build, is such a no, which CommitOnBranch answers as it answers `ahead`. A read that fails is
-// stored nowhere and answers HoldUnknown, so the next read asks GitHub again: a 403 or a 404 (the
+// build, and its 404 `No common ancestor between`, two unrelated histories, are each such a no, which
+// CommitOnBranch answers as it answers `ahead`. A read that fails is stored nowhere and answers
+// HoldUnknown, so the next read asks GitHub again: a 403 or any other 404 (the
 // App cannot read the repository, or the repository does not hold one of the commits) as a rate
 // limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
 // its own (readBranchCommit), since one repository reaches here under GitHub's spelling and under
