@@ -19,10 +19,9 @@ body: |-
   surviving run unresolved and says the result is incomplete before any count, also
   where that writer marked the list complete while it left out a run or a newer
   result.
-  Webhook-owned heads request a full listing through the held-head backoff,
-  including after publication, and settle again once it restores the list, which
-  keeps a run that the listing leaves out. Recovery keeps canonical hashes and
-  unchanged legacy verification.
+  A head whose only fault is such a list asks for no read. It settles again once a full
+  listing, read for another reason, restores the list, which keeps a run that the listing
+  leaves out. Recovery keeps canonical hashes and unchanged legacy verification.
   A settlement reports one record of its commit, as before: where a commit is
   recorded under two names of its repository, one can lack a failure that the
   other holds.
@@ -32,7 +31,8 @@ body: |-
   until its end or the completion of its check suite is recorded, or until a run or a commit
   status of the head has failed or a run was cancelled. A held head asks through the held-head backoff for that count, for
   a suite's end and for a run that the suite counts, also where no webhook wrote its
-  record. The reconciler's listing now records that count. A record keeps the
+  record. Where only reruns lack runs, it stops asking six hours after its last event.
+  The reconciler's listing now records that count. A record keeps the
   name-level hash of its verified settlement beside its new run-level one, which
   adds no deployment order of its own.
   A check run that the record holds under two names counts under the last one. Where

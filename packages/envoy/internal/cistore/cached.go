@@ -27,7 +27,7 @@ type cachedRecord struct {
 	waiting          bool
 	rerun            bool
 	stopped          bool
-	owesCensus       bool
+	rerunsAlone      bool
 	owesMembership   bool
 	owesResult       bool
 	snapshot         [sha256.Size]byte
@@ -36,7 +36,7 @@ type cachedRecord struct {
 func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	view := projectRuns(st)
 	snapshot := st.snapshotOf(view)
-	runs, loose := observedAndLoose(st, view.runs)
+	runs := observedRuns(st, view.runs)
 	gaps := membershipGaps(st, runs, verdictApp)
 	ready := readyWithRuns(st, runs)
 	return cachedRecord{
@@ -57,7 +57,7 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		waiting:          waitsWithRuns(st, runs) && st.Webhook,
 		rerun:            ready && len(gaps) > 0 && st.Webhook && len(shortReruns(gapsOf(st, suiteRuns(st, verdictApp)))) > 0,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
-		owesCensus:       st.Webhook && (!st.RunsWhole || loose) && !st.Overflowed,
+		rerunsAlone:      len(shortReruns(gaps)) == len(gaps),
 		owesMembership:   !st.SettledEmitted && !st.Overflowed && len(gaps) > 0,
 		owesResult:       st.Webhook && !st.Overflowed && lacksAResult(runs),
 		snapshot:         snapshot,

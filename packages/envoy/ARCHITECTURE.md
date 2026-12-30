@@ -44,7 +44,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Publication of a settlement also needs the membership of a first attempt: GitHub's own run count of its completed suite, where an absent count is not known and holds the head, and a supplied zero is complete, at any attempt, where the record holds no job of that attempt; beside a job, it needs the attempt's end, and a zero later than that end leaves the suite's jobs unresolved.
   A workflow run with no job holds it until the run or its suite ends, while nothing failed.
-  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff below; nothing answers it once `ci-lane serve` stops the polling.
+  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff; nothing answers it once `ci-lane serve` stops the polling.
+  Where reruns short of their runs are its only gaps, the asks end six hours after its last event.
   Dispatch's record watch marks each write that this rule does not settle (`SettlementReady`).
   Label-only facts, unchanged redelivery, and later news of a superseded run that the record already holds, in retained history alone, do not rearm settlement.
   A change of which recorded runs are replaced settles the head once more, a replaced run that is current again included, since no consumer may keep a result that the record has reversed.
@@ -76,9 +77,8 @@ The three share one module, which pins their dependency versions, and one image;
   A full listing reaches every record of the head under a name that differs in letter case, in one write each, and carries only what GitHub listed.
   A run that a record holds and a full listing leaves out is kept, one that only a per-App row or a concluded run held included, since a listing that leaves it out proves no replacement.
   An incomplete record carries no head by itself; an existing full-head reconciler listing brings the head's completed suites and the runs the verdict rule leaves out, which their suites still count.
-  A webhook-owned head with an incomplete census requests that listing through the existing held-head backoff, even after a prior settlement.
-  Dispatch's legacy CI polling answers that request; after `ci-lane serve` stops the polling, nothing restores the listing, and the head's settlements stay incomplete.
-  Complete heads and unmarked records owe no completeness read; verification stops and retry deadlines still apply.
+  An incomplete census alone asks for no read, before a settlement or after it, since that settlement already says that it is incomplete; a head that something else holds still asks for what holds it.
+  So its settlements stay incomplete until a read made for another reason brings the listing, such as the whole read that Dispatch asks for to decide a check of an issue.
   Recovery advances the publication generation and restarts the quiet period even when run evidence is unchanged, while canonical hashes and matching verified-settlement evidence remain compatible.
   A settlement verified under the earlier name-level snapshot keeps its standing until its record changes, so an upgrade withdraws no verified result.
   A verified settlement keeps the name-level hash as well, the one form an earlier reader of the record checks, so the run-level hash beside it adds no deployment order of its own.

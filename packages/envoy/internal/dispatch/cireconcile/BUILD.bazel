@@ -64,6 +64,7 @@ go_test(
         "parent_pull_request_test.go",
         "pass_test.go",
         "passes_test.go",
+        "read_cost_test.go",
         "replicas_test.go",
         "rerun_jobs_test.go",
         "rollup_wire_test.go",

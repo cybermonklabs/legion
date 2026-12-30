@@ -216,7 +216,7 @@ func (r scheduleReason) String() string {
 }
 
 func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReason, int64) {
-	if st.SettledEmitted && !st.owesCensus && !st.owesResult {
+	if st.SettledEmitted && !st.owesResult {
 		return reasonIdle, 0
 	}
 	if verifyStopped(st, now) {

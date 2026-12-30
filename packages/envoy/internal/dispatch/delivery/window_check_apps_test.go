@@ -3,6 +3,8 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -290,6 +292,49 @@ func TestLegacyWindowPolicyIgnoresDistinctRunReporting(t *testing.T) {
 	failed, passed, _, _ = windowCheckResults(reduceWindowChecks(nil, settlement))
 	if !slices.Equal(failed, []string{"test"}) || len(passed) != 0 {
 		t.Fatalf("legacy failed-group control did not change the verdict: failed=%v passed=%v", failed, passed)
+	}
+}
+
+func TestTheWindowTakesNoReplacedRunOfARecordForARunningOne(t *testing.T) {
+	t.Parallel()
+	const actions = 15368
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced %t", replaced), func(t *testing.T) {
+			t.Parallel()
+			run := func(name string, id int, attempt int, fields map[string]any) map[string]any {
+				check := map[string]any{"name": name, "check_run_id": id, "url": fmt.Sprintf("https://github.com/acme/widgets/actions/runs/9/job/%d", id),
+					"app_id": fmt.Sprint(actions), "suite_id": "501", "run_attempt": attempt}
+				maps.Copy(check, fields)
+				return check
+			}
+			first := run("test", 101, 1, map[string]any{"status": "in_progress", "started_at": "2026-12-20T09:00:00Z", "observed_at": "2026-12-20T09:00:00Z"})
+			lint := run("lint", 201, 2, map[string]any{"status": "completed", "conclusion": "success", "started_at": "2026-12-20T10:01:00Z",
+				"completed_at": "2026-12-20T10:05:00Z", "observed_at": "2026-12-20T10:05:00Z"})
+			record := legacyWindowAppsRecord(t, "h1", func(wire map[string]any) {
+				ofOtherApp := map[string]any{"name": "test", "check_run_id": 300, "status": "completed", "conclusion": "success", "app_id": "5341240",
+					"started_at": "2026-12-20T09:01:00Z", "completed_at": "2026-12-20T09:05:00Z", "observed_at": "2026-12-20T09:05:00Z"}
+				checks, runs := map[string]any{"test": ofOtherApp}, map[string]any{"test": []any{first, ofOtherApp}}
+				attempts := []any{map[string]any{"number": 1, "started_at": "2026-12-20T08:59:00Z"}}
+				suite := map[string]any{"id": "501", "app_id": fmt.Sprint(actions), "status": "in_progress", "observed_at": "2026-12-20T08:59:00Z"}
+				if replaced {
+					checks["lint"], runs["lint"] = lint, []any{lint}
+					attempts = append(attempts, map[string]any{"number": 2, "started_at": "2026-12-20T10:00:00Z", "ended_at": "2026-12-20T10:06:00Z"})
+					maps.Copy(suite, map[string]any{"status": "completed", "conclusion": "success", "observed_at": "2026-12-20T10:06:00Z", "latest_runs": 1})
+				}
+				maps.Copy(wire, map[string]any{"checks": checks, "runs": runs, "runs_whole": true, "webhook": true, "suites": map[string]any{"501": suite},
+					"checks_by_app": map[string]any{"test": map[string]any{fmt.Sprint(actions): map[string]any{"check_run_id": 101, "status": "in_progress", "observed_at": "2026-12-20T09:00:00Z"}}},
+					"suite_facts":   map[string]any{"501": map[string]any{"path": ".github/workflows/ci.yaml", "event": "pull_request", "run_id": "9", "attempts": attempts}}})
+			})
+			sum := cirecord.SummaryOf(record)
+			if slices.Contains(sum.SupersededRunIDs, 101) != replaced {
+				t.Fatalf("the record names %v as replaced, want run 101 among them: %t", sum.SupersededRunIDs, replaced)
+			}
+			want := []mergewindow.CheckRun{{Name: "test", App: actions, Running: !replaced}}
+			got := slices.DeleteFunc(legacyWindowCheckRuns(sum), func(run mergewindow.CheckRun) bool { return run.Name != "test" || run.App != actions })
+			if !slices.Equal(got, want) {
+				t.Fatalf("the window reads the runs %+v of App %d, want %+v", got, actions, want)
+			}
+		})
 	}
 }
 

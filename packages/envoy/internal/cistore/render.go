@@ -192,6 +192,7 @@ func summaryOf(s State) (sum Summary, reported, current []projectedRun) {
 		ConcludedRuns:    concludedRuns,
 	}
 	seen := observed(s, view)
+	sum.keepHoldingStatus(observedRuns(s, view.runs))
 	sum.reportRuns(s, seen)
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))
@@ -204,6 +205,22 @@ func summaryOf(s State) (sum Summary, reported, current []projectedRun) {
 		sum.SupersededSettlement = "true"
 	}
 	return sum, seen.runs, view.runs
+}
+
+func (s *Summary) keepHoldingStatus(runs []projectedRun) {
+	holding := map[uint64]bool{}
+	for _, run := range runs {
+		if run.holds() {
+			holding[uint64(run.CheckRunID)] = true
+		}
+	}
+	for _, refs := range [][]CheckRunRef{s.CheckRuns, s.CheckRunsByApp} {
+		for i, ref := range refs {
+			if !holding[ref.ID] {
+				refs[i].Status = ""
+			}
+		}
+	}
 }
 
 func (s *Summary) reportRuns(st State, view runView) {
@@ -254,11 +271,6 @@ func (s *Summary) groupUnfinishedNames(runs, eligible []projectedRun) {
 	}
 	names := slices.Concat(s.Running.Checks, s.Queued.Checks)
 	s.Running, s.Queued = group(nil), group(nil)
-	for _, refs := range [][]CheckRunRef{s.CheckRuns, s.CheckRunsByApp} {
-		for i := range refs {
-			refs[i].Status = ""
-		}
-	}
 	for _, name := range s.Passed.Checks {
 		if untold[name] {
 			names = append(names, name)
