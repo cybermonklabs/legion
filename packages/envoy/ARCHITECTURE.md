@@ -424,6 +424,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
 
+- Package `api`'s refusals write through `internal/dispatch/apirefusal`, as `{code, error}` or as an RFC 9457 problem, in the form their route declares (`RefusalForm`).
+  Every `/api/v2` route takes the plain form from its module's defaults until its declaration states the problem form, and only a row the rules of `/api/v2` bind may state it.
+  The router's refusals that write through `apirefusal` follow the version of the path.
+  The route's refusal policy and the test binary's check of each refusal body against the committed document hold only the routes in the problem form.
+
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
   Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry.
@@ -1067,10 +1072,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The listener's log holds no text of a message: no summary, no payload and no value that a decoder could not read.
   The names of topics, roles, repositories, checks and statuses stay, and so do the ids of messages and sessions.
   A log line gives the error of a JSON decode through `contracts.DecodeFault`, which says what is wrong and, where the decoder names it, at which byte, because Go's own error quotes the number, the character or the time it stopped at.
-  A GitHub id that is no number reads `not-a-number`, never empty, because a suite whose App id is empty counts as one that can hold a head (`contracts.GithubSuiteCanHold`).
+  A number from GitHub that `internal/contracts` reads (`nestedNumberString`) is `not-a-number` where GitHub sent something else, because one that is absent or null reads empty, and a suite whose App id is empty counts as one that can hold a head (`contracts.GithubSuiteCanHold`).
+  The exception is a value that `githubIdentityValue` reads for the lines `github delivery identity`, `github published` and `github recorded`: where GitHub sent text, the line holds that text, cut by `githubLogBodyField`.
   `TestNoLineOfTheListenersLogHoldsTheTextOfAMessage` (`cmd/listener/log_text_test.go`) sends marked messages through the listener and reads every log.
-  `TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer` does the same with the answers of a CI repair.
-  A new way to handle a message that writes a line of its own needs a marked message there.
+  `TestNoLineOfTheListenersWebhooksHoldsTheTextOfADelivery` does the same with deliveries from GitHub and Slack, and `TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer` with the answers of a CI repair.
+  `TestAReportStoredWhileItsAnswerWasLostIsStoredOnce` and `TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack` send marked messages too, for the lines of a report that was stored although its answer was lost, and of a CI repair answer that was written, handed back or refused.
+  `TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject` does so for the line of a send that stays on the session's agent subject, and `TestTheFanoutSkipsAMessageStoredBeforeASessionsConsumerStarts` for that of a message stored before a session's consumer starts.
+  A new way to handle a message that writes a line of its own needs a marked message in one of these tests.
 
 - The listener never creates a bucket it copies (`bus.CopiedBuckets`), since recreating one under running writers loses writes the old bucket acknowledged.
   A missing copied bucket is named on `/healthz`, and the listener answers 503 for writes that need it.
@@ -1174,7 +1182,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Such a reader answers the server's flow control itself, on a `$JS.FC.` subject that names its own stream and consumer alone, and never for a message that carries an acknowledgement address.
 
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
-  So Dispatch, the listener, the intake receiver, the broker on the connection of its wake lane and the daemon redial as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
+  A service that signs in with a platform token logs in again before then (`natscred.Service`'s keeper): 2 minutes before the shortest login a hub that draws login lengths can give ends (`natscred.ShortestCalloutLife`), on the same token until that token is due for its own renewal 10 minutes before it expires, and after that only on a later token, since each login on a token with less left would end sooner than the one before.
+  A connection of Dispatch, the listener, the intake receiver, the broker on the connection of its wake lane or the daemon that the hub ends anyway, or that loses its link, redials as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
   The listener's first waits stop at half a second, because its delivery lease would otherwise end during a short loss of the link.
   `bus.WithConnectInBackground` sets that rule, and so do the listener on each of its connections, Dispatch's `ci-backfill`, and the daemon where it signs in with its service token.
   A connection with that rule stays open however often a server refuses it (`nats.IgnoreAuthErrorAbort`), because not everything opened on it moves to a new one: the listener's store of used broker tokens would refuse every token until a restart.
