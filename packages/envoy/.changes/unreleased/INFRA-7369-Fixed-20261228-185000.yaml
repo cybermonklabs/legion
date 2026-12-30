@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A document that Dispatch could not read, and that a new upload or a rebuild replaced while the
+  block index looked at it, gets its blocks and its search text. The index stored it as empty and
+  looked at it again only after its next version.
+time: 2026-12-28T18:50:00Z
+custom:
+  Issue: INFRA-7369
