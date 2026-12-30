@@ -453,9 +453,6 @@ function refindScrollers(screen: number): Map<HTMLElement, FoundUnder> {
   return found;
 }
 
-// The scrollers in `found` that stand at their end. Read this before any mark comes off: a read of
-// a scroller's place or sizes while its room is off lays it out without the room, which moves a
-// reader inside the room to the shorter end, and that reader would then count as at the end.
 function standingAtEnd(found: ReadonlyMap<HTMLElement, FoundUnder>): Set<HTMLElement> {
   const atEnd = new Set<HTMLElement>();
   for (const [scroller, { byDocument }] of found) {

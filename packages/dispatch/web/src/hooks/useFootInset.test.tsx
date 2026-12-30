@@ -703,9 +703,6 @@ test("a list the reader moved 80 px up from its end before the pass keeps its pl
   });
 });
 
-// As a browser does, the box lays itself out again at each read of its place or its sizes, and
-// then holds its place within the end it has at that moment: a read made while its end room is
-// off moves a reader in that room up to the end without it.
 function clampedWithRoom(client: number, content: number) {
   return (element: HTMLElement | null) => {
     if (element === null) return;
