@@ -79,8 +79,8 @@ func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 				t.Fatalf("the correction of %s as the server stored it = changed %t, read as another build's %t, want %t:\nstored    %+v\ncorrected %+v",
 					candidate, changed, anotherBuildsDurable(info), c.changed, info.Config, corrected.Config)
 			}
-			if corrected.Config.MaxDeliver != durableMaxDeliver {
-				t.Fatalf("the corrected durable has max deliver %d, want the listener's %d", corrected.Config.MaxDeliver, durableMaxDeliver)
+			if corrected.Config.MaxDeliver != -1 {
+				t.Fatalf("the corrected durable has max deliver %d, want -1, no limit", corrected.Config.MaxDeliver)
 			}
 		})
 	}
@@ -132,8 +132,8 @@ func TestTheHoldersCorrectionKeepsAPauseOnTheFixedDurable(t *testing.T) {
 		t.Fatalf("read %s after its correction: %s, %v", current, reply.Data, err)
 	}
 	after := read.Config
-	if after.MaxDeliver != durableMaxDeliver {
-		t.Fatalf("control: %s's max deliver after the correction = %d, want %d: the correction sent no update", current, after.MaxDeliver, durableMaxDeliver)
+	if after.MaxDeliver != -1 {
+		t.Fatalf("control: %s's max deliver after the correction = %d, want -1: the correction sent no update", current, after.MaxDeliver)
 	}
 	if after.PauseUntil == nil || !after.PauseUntil.Equal(pauseUntil) {
 		t.Fatalf("%s's pause after the correction = %v, want %v: the correction unpaused it", current, after.PauseUntil, pauseUntil)

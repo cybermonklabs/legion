@@ -240,7 +240,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			sends := 0
-			_, err = publishHeld(ctx, nil, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+			_, err = publishHeld(ctx, nil, item.Topic, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
 				sends++
 				if sends == 2 {
 					cancel()
@@ -254,7 +254,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}
-		_, err := publishHeld(context.Background(), reader, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+		_, err := publishHeld(context.Background(), reader, item.Topic, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
 			return bus.StoredAck{Sequence: 7, Duplicate: true, Resent: resent}, nil
 		}, &requestRecord{}, requestSender{}, &item)
 		return err

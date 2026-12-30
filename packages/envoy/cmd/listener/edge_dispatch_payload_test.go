@@ -44,6 +44,15 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
+func smallCopy(t *testing.T, frame []byte) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame, &item); err != nil {
+		t.Fatal(err)
+	}
+	return withPayload(t, frame, model.StandInFrame(item.Payload))
+}
+
 func withTopic(t *testing.T, frame []byte, topic string) []byte {
 	t.Helper()
 	var item contracts.Envelope
@@ -558,6 +567,7 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 		of      string
 		keys    []string
 		allowed []string
+		standIn []string
 	}{
 		{"the event", "model.Event", frames.EventKeys, directMessageEventKeys},
 		{"the message", "model.MessageEventPayload", frames.MessageEventKeys, directMessageKeys},
@@ -988,6 +998,38 @@ func TestListenerScopesSourceSessionWithTheWorkflowActor(t *testing.T) {
 						}
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestASmallCopyHidesAPrivateProjectsWriterAsTheWholeCopyDoes(t *testing.T) {
+	t.Parallel()
+	subject := contracts.LegacyAgentSubject(payloadSession)
+	origin := &model.ActorOrigin{SessionTitle: "the private plan"}
+	for _, writer := range []struct {
+		name  string
+		actor model.Actor
+	}{
+		{"named by its project", model.Actor{Kind: "session", ID: "ses_private_writer", Origin: origin, Project: new("PRIV")}},
+		{"named by the session it acts through", model.Actor{Kind: "session", ID: "ses_private_writer", Origin: origin, Act: &model.ActorAct{Session: "legion-daemon:PRIV"}}},
+	} {
+		t.Run(writer.name, func(t *testing.T) {
+			event := issueEvent("PUB", "workflow.task.changed", map[string]string{"issue": "PUB-1", "work": strings.Repeat("a", model.StandInFieldBytes)})
+			event.Actor = writer.actor
+			whole := routed(t, event, subject, "")
+			for name, data := range map[string][]byte{"the whole copy": whole, "the small copy": smallCopy(t, whole)} {
+				verdict := edgeFrameVerdict(nil, []string{"PUB"}, storedScope(payloadSession, subject, data))
+				if verdict.action != framePass || verdict.projected == nil {
+					t.Fatalf("%s is judged {action %d, reason %q, cut %t}, want it passed with its writer cut", name, verdict.action, verdict.reason, verdict.projected != nil)
+				}
+				var shown contracts.Envelope
+				if err := json.Unmarshal(*verdict.projected, &shown); err != nil {
+					t.Fatalf("decode %s: %v", name, err)
+				}
+				if strings.Contains(shown.Payload, writer.actor.ID) || strings.Contains(shown.Payload, "PRIV") {
+					t.Errorf("%s shows a reader without the project its writer: %s", name, shown.Payload)
+				}
 			}
 		})
 	}
