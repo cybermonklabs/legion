@@ -27,6 +27,9 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 		timed.Name(core.CredentialBrokerToken, nil, r)
 		actor, human, err := s.BrokerTokenActor(r)
 		timed.Stop()
+		if err == nil {
+			core.HoldCaller(r.Context(), actor, human)
+		}
 		decided := core.ResolvedCaller{Actor: actor, Human: human, Err: err}
 		handler(w, r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKey{}, decided)))
 	}
