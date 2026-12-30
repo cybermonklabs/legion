@@ -84,7 +84,7 @@ import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
-import { settledState } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -1758,6 +1758,20 @@ test("the labels' count names every label the line does not draw whole after the
         await file.promise;
         await route.fallback();
       });
+      await held.addInitScript(() => {
+        const state = window as unknown as { __held: boolean; __queue: (() => void)[] };
+        state.__held = false;
+        state.__queue = [];
+        const Real = window.ResizeObserver;
+        window.ResizeObserver = class extends Real {
+          constructor(callback: ResizeObserverCallback) {
+            super((entries, observer) => {
+              if (state.__held) state.__queue.push(() => callback(entries, observer));
+              else callback(entries, observer);
+            });
+          }
+        };
+      });
       const swapping = await held.newPage();
       await swapping.setViewportSize(DESKTOP);
       await gotoIssue(swapping, `/issues/${seeded.key}/conversation`);
@@ -1769,9 +1783,23 @@ test("the labels' count names every label the line does not draw whole after the
         })
         .toEqual(["loading"]);
 
-      await holdLabelsAtTheirChips(swapping);
+      await swapping.evaluate(() => {
+        (window as unknown as { __held: boolean }).__held = true;
+        document.fonts.dispatchEvent(new Event("loadingdone"));
+      });
+      await expect(swapping.getByTestId("issue-header-labels")).toHaveClass(/\binvisible\b/);
+      const holding = holdLabelsAtTheirChips(swapping);
+      await swapping.waitForTimeout(1_000);
+      await swapping.evaluate(() => {
+        const state = window as unknown as { __held: boolean; __queue: (() => void)[] };
+        state.__held = false;
+        for (const run of state.__queue.splice(0)) run();
+      });
+      await holding;
       await framesDrawn(swapping, 4);
-      const inTheFallback = await labelsAgainstTheCount(swapping);
+      const inTheFallback = await settledValue("the labels in the fallback", () =>
+        labelsAgainstTheCount(swapping)
+      );
       expect(inTheFallback.whole, "the line draws no label in the fallback").toBeGreaterThan(0);
       expect(inTheFallback.cut, "a label is cut in the fallback").toEqual([]);
       expect(
@@ -1786,7 +1814,9 @@ test("the labels' count names every label the line does not draw whole after the
         })
         .toEqual(["loaded"]);
       await framesDrawn(swapping, 4);
-      const inTheFace = await labelsAgainstTheCount(swapping);
+      const inTheFace = await settledValue("the labels in the loaded face", () =>
+        labelsAgainstTheCount(swapping)
+      );
       expect(inTheFace.cut, `a label is cut once ${TYPEFACE} has loaded`).toEqual([]);
       expect(
         inTheFace.whole + inTheFace.left,
