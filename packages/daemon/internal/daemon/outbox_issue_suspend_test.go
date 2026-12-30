@@ -806,6 +806,7 @@ func checkReopenedMembers(t *testing.T) {
 		}
 	}
 
+	daemon.worker.readAdmittedTask(member.Key) // TESTER CONTROL: a read before the re-admission
 	if daemon.readAsked(member.Key, 0) {
 		t.Fatalf("the issue worker holds or applied a read of %s's tasks before the re-admission, want none: the re-admission asks for it", member.Key)
 	}
