@@ -19,15 +19,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type bootConfig struct {
+	bootTestSettings
 	DatabaseURL                   string
 	Roles                         dispatchroles.Set
 	PoolSizes                     store.PoolSizes
@@ -71,10 +72,9 @@ type bootConfig struct {
 	SignInGroup                   string
 	SignInDomain                  string
 	NATSDisabled                  bool
+	NATSCredential                natscred.Credential
 	NATSReplicas                  int
 	MachineID                     string
-	TestHooksEnabled              bool
-	ExtraLeaseCaller              string
 	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
@@ -91,7 +91,6 @@ type bootConfig struct {
 	HorizonStallAfter             time.Duration
 	HorizonWarnEvery              time.Duration
 	EditNoticeQuiet               time.Duration
-	MigrateTestRetryBudget        time.Duration
 	CIReconcileInterval           time.Duration
 	CIReconcileAtStart            bool
 	CIReconcilePassDeadline       clock.Deadline
@@ -99,12 +98,9 @@ type bootConfig struct {
 	DBSizeInterval                time.Duration
 	DBSizeRetry                   time.Duration
 	IntakeTakeDeadline            clock.Deadline
-	DeliveryShortHolds            bool
-	DeliveryStandbyReports        bool
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
 	LeaseInterval                 time.Duration
-	SafeDeleteHooks               *safedeletehooks.Switches
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration
 	MaintenanceSweepInterval      time.Duration
@@ -113,7 +109,6 @@ type bootConfig struct {
 	HNSWFreezeInterval            time.Duration
 	ProcessHeartbeat              time.Duration
 	SearchFillReadTimeout         time.Duration
-	CoverageStatementTimeout      time.Duration
 	SearchFillLockTimeout         time.Duration
 	BootRepairRetry               time.Duration
 	SearchFillStandbyRetry        time.Duration
@@ -126,10 +121,8 @@ type bootConfig struct {
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration
 	OIDCDiscoveryRetry            time.Duration
-	OIDCGiveUp                    clock.Deadline
 	ListenerRosterUncached        bool
 	EmbedderOff                   bool
-	CreateStaged                  bool
 	ReconcileAtStart              bool
 	PoolBudget                    int
 	PoolIdle                      time.Duration
@@ -140,7 +133,6 @@ type bootConfig struct {
 	DecisionsStepInterval     time.Duration
 	VersionPassInterval       time.Duration
 	ArchitectureImportAtStart bool
-	DeliveryCommit            string
 	MergeBotFast              bool
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string

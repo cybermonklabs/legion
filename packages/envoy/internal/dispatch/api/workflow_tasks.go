@@ -521,7 +521,7 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	err = s.authorizeTaskLaunch(r.Context(), target, number, core.V2Query[report.TaskLaunchQuery](r).Task, writer, r.Header)
+	text, err := s.authorizeTaskLaunch(r.Context(), target, number, core.V2Query[report.TaskLaunchQuery](r).Task, writer, r.Header)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -529,16 +529,17 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, report.TaskLaunchEligibility{Eligible: true})
+	core.WriteJSON(w, http.StatusOK, report.TaskLaunchEligibility{Eligible: true, TaskText: &text})
 }
 
-func (s *server) authorizeTaskLaunch(ctx context.Context, target core.RunReportTarget, number int64, task string, writer core.IssueWriter, headers http.Header) error {
+func (s *server) authorizeTaskLaunch(ctx context.Context, target core.RunReportTarget, number int64, task string, writer core.IssueWriter, headers http.Header) (report.SavedTaskText, error) {
+	var text report.SavedTaskText
 	pool, err := s.ReadyPool()
 	if err != nil {
-		return err
+		return text, err
 	}
 	ctx = core.TaskDependencyContext(ctx, writer.CallerProject)
-	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := core.TaskSourceScope(ctx, tx, writer, target.Issue); err != nil {
 			return err
 		}
@@ -546,31 +547,44 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target core.RunReportT
 		if err != nil {
 			return err
 		}
-		attempt := workflow.Attempt(target.Run)
-		slot, _ := workflow.MatchTask(task)
-		if attempt == nil || slot == nil || attempt.TaskKey != slot.Key {
-			return errReportMissing
-		}
-		latest := attempt.LatestLaunch()
-		retainedOutside := workflow.RetainsOutsideLaunch(attempt, number)
-		if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || workflow.RevokedByFold(attempt) || attempt.Report != nil ||
-			latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil ||
-			!workflow.Open && !workflow.HeldRetro(attempt) && !retainedOutside {
-			return core.ErrReportStale
-		}
-		ready := slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number)
-		if err := authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {
+		if _, err := authorizeCurrentTaskLaunch(ctx, tx, workflow, target, number, task, writer, headers); err != nil {
 			return err
 		}
-		if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
-			return err
-		}
-		teamIssue := attempt.TeamIssue
-		if teamIssue == "" {
-			teamIssue = target.Issue
-		}
-		return requireUnstoppedTaskLaunch(ctx, tx, target, number, teamIssue)
+		text, err = workflowstore.ReadTaskTextTimes(ctx, tx, target.Issue, target.Run, number)
+		return err
 	})
+	return text, err
+}
+
+// authorizeCurrentTaskLaunch refuses a launch that may not work on task any more, and a caller that is
+// neither its worker nor its daemon. It answers whether the launch's inputs are ready, which it
+// requires of the daemon alone: a worker still hears of changes while its inputs are not.
+func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, target core.RunReportTarget, number int64,
+	task string, writer core.IssueWriter, headers http.Header) (bool, error) {
+	attempt := workflow.Attempt(target.Run)
+	slot, _ := workflow.MatchTask(task)
+	if attempt == nil || slot == nil || attempt.TaskKey != slot.Key {
+		return false, errReportMissing
+	}
+	latest := attempt.LatestLaunch()
+	retainedOutside := workflow.RetainsOutsideLaunch(attempt, number)
+	if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || workflow.RevokedByFold(attempt) || attempt.Report != nil ||
+		latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil ||
+		!workflow.Open && !workflow.HeldRetro(attempt) && !retainedOutside {
+		return false, core.ErrReportStale
+	}
+	ready := slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number)
+	if err := authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {
+		return false, err
+	}
+	if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
+		return false, err
+	}
+	teamIssue := attempt.TeamIssue
+	if teamIssue == "" {
+		teamIssue = target.Issue
+	}
+	return ready, requireUnstoppedTaskLaunch(ctx, tx, target, number, teamIssue)
 }
 
 func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, teamIssue string) error {
@@ -910,6 +924,10 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
+	}
+	confirmation.TaskText, err = bindTaskText(ctx, write.tx, workflow, a.ID, number, input.TaskText, confirmation)
+	if err != nil {
+		return nil, err
 	}
 	return confirmation, nil
 }
