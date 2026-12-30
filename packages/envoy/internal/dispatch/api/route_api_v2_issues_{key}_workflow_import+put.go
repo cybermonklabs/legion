@@ -34,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[workflowstore.TaskWorkflowImport](r)
 	graphWrite := slices.ContainsFunc(input.Plan.Tasks, func(task report.PlanTask) bool {
-		return len(task.QualifiedNeeds) != 0 || task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
+		return task.ChildIssue != "" || len(task.QualifiedNeeds) != 0 || task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
 	})
 	s.mutateTaskGraph(w, r, "", false, graphWrite, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.ProvesProjectDaemon(workflow.Project) {
@@ -67,6 +67,9 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 				return nil, false, err
 			}
 		}
+		if err := checkImportedTaskDependencyInputs(core.TaskDependencyContext(ctx, writer.CallerProject), tx, workflow.Issue, input.Plan.Tasks); err != nil {
+			return nil, false, err
+		}
 		if input.PersonWait != nil {
 			if err := s.importTaskPersonWait(ctx, tx, workflow.Issue, *input.PersonWait); err != nil {
 				return nil, false, err
@@ -95,6 +98,30 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 		}
 	}
 	return assertPlanDependencyGraph(ctx, tx, &candidate)
+}
+
+func checkImportedTaskDependencyInputs(ctx context.Context, tx pgx.Tx, issue string, tasks []report.PlanTask) error {
+	if !slices.ContainsFunc(tasks, func(task report.PlanTask) bool { return len(task.DependencyInputs) != 0 }) {
+		return nil
+	}
+	fresh, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	for _, supplied := range tasks {
+		if len(supplied.DependencyInputs) == 0 {
+			continue
+		}
+		task := fresh.PlanTask(supplied.ID)
+		if task == nil {
+			return workflowstore.ErrTaskStale
+		}
+		computed, ready := fresh.DependencyInputs(*task)
+		if !ready || !slices.Equal(computed, supplied.DependencyInputs) {
+			return workflowstore.ErrTaskStale
+		}
+	}
+	return nil
 }
 
 func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {

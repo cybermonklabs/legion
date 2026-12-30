@@ -556,6 +556,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 
 	named := make([]string, 0, 3+len(inheriting))
 	if fold != nil {
+		if err := fold.verifyTarget(ctx, tx, call.Writer); err != nil {
+			return IssueWriteResult{}, err
+		}
 		named = append(named, fold.target)
 	}
 	if parent != nil && !parentAbsent {

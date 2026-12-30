@@ -3478,7 +3478,7 @@ it and the role still resumes for it. Then a listener other than an edge one pro
 relay subject and reads it by the send route's rule (`judgeSession`): a plugin that answers runs,
 so the message is neither offered nor woken for, and is sent back for the same wait within the
 deferral cap below, the 64 messages this listener holds back at once (acknowledged and counted
-`skipped` with no wait to take, at the stream's 20th and last delivery, or with no slot left, which
+`skipped` with no wait to take, at its 20th delivery, or with no slot left, which
 also logs the cap's WARN), so a running session's next registration delivers it from its consumer
 and one that stops answering meanwhile is decided again; a probe that fails logs WARN `listener
 could not probe the session's relay subject` and is sent back the same way, neither offered nor

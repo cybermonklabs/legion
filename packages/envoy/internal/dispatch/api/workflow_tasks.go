@@ -215,9 +215,22 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		return
 	}
 	defer tx.Rollback(ctx)
-	if teamIssue != "" && teamIssue != key && core.LegionProjectOf(teamIssue) != writer.CallerProject {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
-		return
+	if teamIssue != "" && teamIssue != key {
+		if core.LegionProjectOf(teamIssue) != writer.CallerProject {
+			s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
+			return
+		}
+		project := ""
+		if !core.HidesIssue(ctx, teamIssue) {
+			if project, _, err = core.IssueProject(ctx, tx, teamIssue); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+		}
+		if project == "" {
+			s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportForbidden, "the take requires the executing team's proven current architect session"))
+			return
+		}
 	}
 	lock := store.LockDeliveryEvidence
 	if graphWrite {
@@ -561,12 +574,12 @@ func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunR
 	var eligible bool
 	err := tx.QueryRow(ctx, `
 		with lifecycle as (
-			select id, seq, stops_work from workflow_task_issue_lifecycle where issue_key = $4
+			select id, seq, stops_work, false as cancelled_close from workflow_task_issue_lifecycle where issue_key = $4
 			union all
-			select id, seq, true from events where issue_key = $4 and
+			select id, seq, true, type = 'issue.closed' from events where issue_key = $4 and
 				(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled')
 		)
-		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle order by seq desc limit 1), true))
+		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle where not cancelled_close order by seq desc limit 1), true))
 			and (l.launch is null or (l.team_lifecycle_event_id is not null
 				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)))
 		from issues team left join workflow_run_launches l on l.issue_key = $1 and l.run_id = $2 and l.launch = $3
