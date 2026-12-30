@@ -293,7 +293,7 @@ type LoadedDocument struct {
 
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, generation, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stamp, generation, err := p.loadStored(ctx, room, refuseUncutRows, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil || doc == nil {
 			return err

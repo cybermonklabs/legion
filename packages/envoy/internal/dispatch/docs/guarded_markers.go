@@ -44,7 +44,16 @@ func rangeColumns(ranges []guardedRange) (clients, clocks, lengths []int64) {
 type guardedCuts struct {
 	rows  map[int64]map[crdt.ClientID][]crdt.ClockRange
 	parts map[int64][]byte
+	uncut uncutRows
 }
+
+// uncutRows is what a read does with a stored row that its guarded ranges cannot be cut from.
+type uncutRows bool
+
+const (
+	refuseUncutRows uncutRows = false
+	passUncutRows   uncutRows = true
+)
 
 func (c *guardedCuts) add(version int64, client int64, clock, length int64) {
 	if c.rows == nil {
@@ -128,6 +137,9 @@ func (c *guardedCuts) split(version int64, update []byte) (kept, guarded []byte,
 
 func (c *guardedCuts) cut(version int64, update []byte) ([]byte, error) {
 	kept, guarded, err := c.split(version, update)
+	if err != nil && c.uncut == passUncutRows {
+		return update, nil
+	}
 	if err != nil || guarded == nil {
 		return kept, err
 	}

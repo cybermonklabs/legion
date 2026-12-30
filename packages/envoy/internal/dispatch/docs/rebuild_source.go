@@ -26,10 +26,11 @@ type RebuildSource struct {
 var errNoStoredText = errors.New("the stored updates hold no document text")
 
 // RebuildSource answers an error only where the rebuild must be refused: the updates could not be
-// read, or they hold content that this build does not know.
+// read, or they hold content that this build does not know. It does not find such content in an edit
+// that still waits for an earlier one: the rebuild leaves that edit out, and its log counts it.
 func (p *PgVersioned) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
 	source := RebuildSource{Refused: errNoStoredText}
-	_, _, err := p.loadStored(ctx, room, func(_ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	_, _, err := p.loadStored(ctx, room, passUncutRows, func(_ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		source, err = readRebuildSource(updates, p.maxPendingItems)
 		if err != nil || source.Doc == nil {
 			return err
@@ -47,17 +48,22 @@ func (p *PgVersioned) RebuildSource(ctx context.Context, room string) (RebuildSo
 		}
 		if err != nil {
 			logTo(p.logger).Warn("dispatch: a rebuild leaves out the guarded part of a document's stored updates", "room", room, "error", LoggedError(err))
-			return nil
 		}
 		if unknown != nil {
 			return newerContent(unknown)
 		}
-		source.waiting = waitingContentIn(source.Doc, guarded, refused)
+		if err == nil {
+			source.waiting = waitingContentIn(source.Doc, guarded, refused)
+		}
+		if source.Refused != nil {
+			_, unread := treeOf(source.Doc)
+			source.Doc = nil
+			if errors.Is(unread, ErrDocNewerContent) {
+				return unread
+			}
+		}
 		return nil
 	})
-	if errors.Is(err, ErrDocumentUnloadable) {
-		return RebuildSource{Refused: err}, nil
-	}
 	if err != nil {
 		return RebuildSource{}, err
 	}
@@ -135,7 +141,9 @@ func countStoredWaiting(ctx context.Context, tx pgx.Tx, room string, head int64,
 		}
 		ids, err := crdt.ContentIDsFromUpdateV1(update)
 		if err != nil {
-			return waiting, err
+			// What this row left waiting stays in remaining, so the count is then unknown.
+			first = false
+			continue
 		}
 		inserts := crdt.IntersectIDSets(remaining.Inserts, ids.Inserts)
 		deletes := crdt.IntersectIDSets(remaining.Deletes, ids.Deletes)
@@ -211,19 +219,11 @@ func readCapRebuildWaiting(ctx context.Context, tx pgx.Tx, room string, head int
 	return counted
 }
 
+// readRebuildSource goes on past an update that does not apply, and then answers both Refused and
+// what the others give in Doc, since newer content in any of them refuses the rebuild.
 func readRebuildSource(updates updateSource, maxPending int) (RebuildSource, error) {
 	source := RebuildSource{Doc: newCappedDocumentCopy(maxPending), Clients: make(crdt.StateVector)}
 	place := 0
-	refuse := func(cause error) error {
-		if source.Doc == nil {
-			return nil
-		}
-		if _, err := treeOf(source.Doc); errors.Is(err, ErrDocNewerContent) {
-			return err
-		}
-		source.Doc, source.Refused = nil, cause
-		return nil
-	}
 	err := updates(func(update []byte) error {
 		place++
 		if _, to, err := crdt.ParseUpdateMeta(update); err == nil {
@@ -231,17 +231,11 @@ func readRebuildSource(updates updateSource, maxPending int) (RebuildSource, err
 				source.Clients[client] = max(source.Clients[client], clock)
 			}
 		}
-		if source.Doc == nil {
-			return nil
-		}
-		if err := decodeStoredState(source.Doc, update); err != nil {
-			return refuse(fmt.Errorf("apply stored update %d: %w", place, err))
+		if err := decodeStoredState(source.Doc, update); err != nil && source.Refused == nil {
+			source.Refused = fmt.Errorf("apply stored update %d: %w", place, err)
 		}
 		return nil
 	})
-	if errors.Is(err, ErrDocumentUnloadable) {
-		err = refuse(err)
-	}
 	if err != nil {
 		return RebuildSource{}, err
 	}
@@ -258,7 +252,7 @@ type storedDocument struct {
 }
 
 func storedText(source RebuildSource, maxItems int) (held storedDocument, refused, err error) {
-	if source.Doc == nil {
+	if source.Refused != nil {
 		return storedDocument{}, source.Refused, nil
 	}
 	if source.Doc.GetXmlFragment(fragmentName).Len() == 0 {

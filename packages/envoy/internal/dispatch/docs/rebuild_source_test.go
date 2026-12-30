@@ -51,7 +51,7 @@ func newerElementUpdate(t *testing.T) []byte {
 func TestRebuildSourceReadsWhatTheStoredUpdatesStillGive(t *testing.T) {
 	t.Parallel()
 	first, second, third := sourceUpdates(t)
-	newer, undecodable := newerElementUpdate(t), []byte{0xff}
+	undecodable := []byte{0xff}
 	unread := errors.New("the database went away")
 	for _, test := range []struct {
 		name    string
@@ -67,9 +67,6 @@ func TestRebuildSourceReadsWhatTheStoredUpdatesStillGive(t *testing.T) {
 		{name: "one waits for an update that is missing", updates: [][]byte{first, third}, text: "One.\n", clients: []crdt.ClientID{1, 3}},
 		{name: "there is no update", refused: errNoStoredText.Error()},
 		{name: "the read fails", updates: [][]byte{first}, ends: unread, fails: unread},
-		{name: "the history stops at an update that cannot be cut", updates: [][]byte{first}, ends: fmt.Errorf("%w: cut", ErrDocumentUnloadable), refused: "cut", clients: []crdt.ClientID{1}},
-		{name: "newer content stands before an update that does not decode", updates: [][]byte{newer, undecodable}, fails: ErrDocNewerContent},
-		{name: "newer content stands before an update that cannot be cut", updates: [][]byte{newer}, ends: fmt.Errorf("%w: cut", ErrDocumentUnloadable), fails: ErrDocNewerContent},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -92,8 +89,8 @@ func TestRebuildSourceReadsWhatTheStoredUpdatesStillGive(t *testing.T) {
 				t.Errorf("the source names the clients %v, want %v", clients, test.clients)
 			}
 			if test.refused != "" {
-				if source.Doc != nil || source.Refused == nil || !strings.Contains(source.Refused.Error(), test.refused) {
-					t.Fatalf("the source is %+v, want no document and a refusal naming %q", source, test.refused)
+				if source.Refused == nil || !strings.Contains(source.Refused.Error(), test.refused) {
+					t.Fatalf("the source is %+v, want a refusal naming %q", source, test.refused)
 				}
 				return
 			}
@@ -784,13 +781,38 @@ func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		markdown *string
-		store    func(*testing.T, *store.Store, string)
+		// unreadable is whether the stored history itself fails to load; the test holds the others unloadable.
+		unreadable bool
+		store      func(*testing.T, *store.Store, string)
 	}{
-		{"with no new text", nil, inOrder(false)},
-		{"with the text that a person gives", &markdown, inOrder(false)},
-		{"with an update after it that does not decode", nil, inOrder(true)},
-		{"in an edit stored before the one it follows", nil, afterAnotherEdit(false)},
-		{"in an edit that the server held back for the one it follows", nil, afterAnotherEdit(true)},
+		{"with no new text", nil, false, inOrder(false)},
+		{"with the text that a person gives", &markdown, false, inOrder(false)},
+		{"with an update after it that does not decode", nil, true, inOrder(true)},
+		{"in an update after one that does not decode", nil, true, func(t *testing.T, database *store.Store, artifactID string) {
+			t.Helper()
+			first, second, _ := sourceUpdates(t)
+			appendUpdates(t, NewPgVersioned(database), artifactID, first, second, newerElementUpdate(t))
+			breakStoredUpdate(t, database, artifactID, 2)
+		}},
+		{"in an edit stored before the one it follows", nil, false, afterAnotherEdit(false)},
+		{"in an edit that the server held back for the one it follows", nil, false, afterAnotherEdit(true)},
+		{"in an edit that the server held back, with an update after it that does not decode", nil, true, func(t *testing.T, database *store.Store, artifactID string) {
+			t.Helper()
+			afterAnotherEdit(true)(t, database, artifactID)
+			last, _, _ := sourceUpdates(t)
+			appendUpdates(t, NewPgVersioned(database), artifactID, last)
+			breakStoredUpdate(t, database, artifactID, 4)
+		}},
+		{"beside an edit that the server held back and that does not decode", nil, true, func(t *testing.T, database *store.Store, artifactID string) {
+			t.Helper()
+			history, persist := makeGuardedHistory(t, false), NewPgVersioned(database)
+			appendUpdates(t, persist, artifactID, history.base)
+			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, history.update); err != nil {
+				t.Fatalf("append the edit that the server holds back: %v", err)
+			}
+			appendUpdates(t, persist, artifactID, newerElementUpdate(t))
+			breakStoredUpdate(t, database, artifactID, 2)
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -798,7 +820,7 @@ func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 			artifactID := createDocument(t, database, "One.\n")
 			test.store(t, database, artifactID)
 			service, held, _ := newUnloadableService(t, database)
-			held.broken.Store(true)
+			held.broken.Store(!test.unreadable)
 			history, saved := historyCountOf(t, service, artifactID), savedVersionsOf(t, service, artifactID)
 
 			_, _, err := rebuildDocument(t, service, artifactID, test.markdown)
@@ -824,29 +846,34 @@ func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 
 func TestARebuildStartsFromTheSavedVersionWhereTheStoredUpdatesGiveNoDocument(t *testing.T) {
 	t.Parallel()
-	_, _, waiting := sourceUpdates(t)
+	first, _, waiting := sourceUpdates(t)
 	noText := crdt.New(crdt.WithClientID(5))
 	other := noText.GetMap("other")
 	noText.Transact(func(txn *crdt.Transaction) { other.Set(txn, "key", "value") })
+	page := copyPageDocument(t, first, 6)
+	fragment := page.GetXmlFragment(fragmentName)
+	newer := docspeer.Transact(page, func(txn *crdt.Transaction) {
+		fragment.InsertElement(txn, fragment.Len(), crdt.NewYXmlElement("element_of_a_later_build"))
+	})
 	for _, test := range []struct {
-		name   string
-		update []byte
-		broken bool
+		name          string
+		update, waits []byte
+		broken        bool
 	}{
-		{"a tree outside the schema", outsideSchemaUpdate(t), false},
-		{"no text", crdt.EncodeStateAsUpdateV1(noText, nil), false},
-		{"an update that does not decode", outsideSchemaUpdate(t), true},
+		{"a tree outside the schema", outsideSchemaUpdate(t), waiting, false},
+		{"no text", crdt.EncodeStateAsUpdateV1(noText, nil), waiting, false},
+		{"an update that does not decode, with newer content in the edit that waits for it", first, newer, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "Saved.\n")
-			appendUpdates(t, NewPgVersioned(database), artifactID, test.update, waiting)
+			appendUpdates(t, NewPgVersioned(database), artifactID, test.update, test.waits)
 			if test.broken {
 				breakStoredUpdate(t, database, artifactID, 1)
 			}
 			service, held, logs := newUnloadableService(t, database)
-			held.broken.Store(true)
+			held.broken.Store(!test.broken)
 
 			report, written, err := rebuildDocument(t, service, artifactID, nil)
 			if err != nil {
@@ -864,9 +891,7 @@ func TestARebuildStartsFromTheSavedVersionWhereTheStoredUpdatesGiveNoDocument(t 
 				t.Fatalf("the rebuild logged %q, want its source and the reason", line)
 			}
 			if test.broken {
-				if !strings.Contains(line, "waiting_edits_known=false") || strings.Contains(line, "waiting_items=") || strings.Contains(line, "waiting_edits=") {
-					t.Fatalf("the rebuild logged %q, want no count of what waited, since the stored updates give none", line)
-				}
+				requireWaitingLog(t, line, 1, 1, 1, 0)
 			} else if !strings.Contains(line, "waiting_items=") || strings.Contains(line, "waiting_items=0") {
 				t.Fatalf("the rebuild logged %q, want the items that waited", line)
 			}
@@ -918,6 +943,10 @@ func TestRebuildSourceLeavesOutGuardedRanges(t *testing.T) {
 		requireSource(t, report, FromSavedVersion, 1)
 		if text, err := service.Text(context.Background(), artifactID); err != nil || text != "Earlier.\n" {
 			t.Fatalf("the rebuilt document reads %q (%v), want its saved version", text, err)
+		}
+		retired, err := readRetiredClients(context.Background(), database.Pool, artifactID)
+		if want := map[crdt.ClientID]struct{}{70: {}, 71: {}}; err != nil || !maps.Equal(retired, want) {
+			t.Fatalf("the rebuild recorded the old clients %v (%v), want those of the updates that decode, %v", retired, err, want)
 		}
 	})
 }
