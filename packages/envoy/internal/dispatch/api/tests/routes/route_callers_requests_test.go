@@ -571,7 +571,7 @@ func callerTourWrites() map[string]testserver.TourStep {
 		}
 	}
 	steps := maps.Clone(chosen)
-	table := testserver.ReadOnlyTable()
+	table := composedTable(true)
 	for _, route := range table {
 		if route.Version != core.ApiV1ForTest || route.Method == http.MethodGet {
 			continue

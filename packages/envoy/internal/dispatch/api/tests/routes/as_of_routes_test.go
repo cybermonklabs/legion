@@ -128,6 +128,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
 		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
+		Register:               registerGitHubRoutes,
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
@@ -148,7 +149,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
 	walked, refused, undeclared, answered := 0, 0, 0, 0
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range composedTable(true) {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
@@ -228,10 +229,10 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 // up into the next second, and the handler runs under that cut.
 func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	t.Parallel()
-	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: registerGitHubRoutes})
 	const name = "GET /api/v1/issues/{key}"
 	var route core.ApiRouteForTest
-	for _, row := range testserver.ReadOnlyTable() {
+	for _, row := range composedTable(true) {
 		if row.Method+" "+row.Pattern == name {
 			route = row
 		}

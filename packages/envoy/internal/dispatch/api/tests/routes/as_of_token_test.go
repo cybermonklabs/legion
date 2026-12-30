@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
-	rig := testserver.NewAsOfRig(t)
+func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, inventory routeInventory) {
+	rig := inventory.asOfRig(t)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	rig.Settle(t)
 	cut := rig.Cut(t)
@@ -48,11 +48,11 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	t.Logf("the cut is %s; the token's as_of is none, %s, %s and %q", cut, earlier, later, apitest.MalformedAsOf)
 
 	rows := map[string]testserver.AsOfRow{}
-	for _, row := range testserver.AsOfEqualityRows {
+	for _, row := range inventory.asOf {
 		rows[row.Route] = row
 	}
 	answers := 0
-	reads := testserver.DeclaredReads(declarationsOf(routes))
+	reads := testserver.DeclaredReads(declarationsOf(inventory.routes))
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
 		if reads[name].AsOf != routing.AsOfAnswers {
 			continue
@@ -128,13 +128,13 @@ func cutTokenAnswerDifference(want, got apitest.AsOfAnswer) string {
 
 func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: registerGitHubRoutes})
 	caller := testserver.NewBrokerCaller(t)
 	clock := apitest.DatabaseClock(t, rig.Database)
 	cut := asof.CutAt(clock.Add(-time.Hour))
 	const token = "a-cut-token-walking-the-table"
 	credential := testserver.SayCutToken(t, rig, caller, token, cut)
-	table := testserver.ReadOnlyTable()
+	table := composedTable(true)
 	mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served))
 
 	for _, pass := range []struct{ name, asOf string }{
