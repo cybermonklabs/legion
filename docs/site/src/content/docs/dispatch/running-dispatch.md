@@ -1834,7 +1834,8 @@ Concurrent creates can deadlock when that build serves beside a build that takes
 PostgreSQL then aborts one request with `40P01`, and that request answers 500.
 #13801 also makes a task write (a take, a close, an open or an import) take the owner lock of the issue in its path before it finds that the issue exists, and makes a take also lock the team issue it names before it finds that one, which breaks the rule that a release whose create takes no owner lock on its new issue relies on.
 A release that holds only one of the two repairs is still excluded.
-A build that carries the regression of `993265ea`, tagged or untagged and however it is composed, is excluded too, until the deployment's release record of that build links an independent qualification of both repairs at that build's own source.
+A build that contains `993265ea`, tagged or untagged, stays excluded until the deployment's release record of that build links an independent qualification of both repairs at that build's own source.
+A build that shows the same regression from another composition is excluded too.
 A release that holds both repairs qualifies no other build: each later source needs a qualification of its own, and a missing or incomplete record makes no build a rollback target, whatever another rollback entry names.
 Do not deploy a build that holds #6846 beside an excluded build, and where such a build serves, do not deploy or roll back to an excluded build; this holds in staging too.
 Dispatch can start against a

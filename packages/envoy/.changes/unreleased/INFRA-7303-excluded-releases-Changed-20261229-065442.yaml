@@ -6,7 +6,8 @@ body: |-
   PostgreSQL then aborts one request with 40P01, and that request answers 500.
   #13801 also makes a task write take the owner lock of the issue in its path before it finds that the issue exists, and makes a take also lock the team issue it names before it finds that one.
   A release that holds only one of the two repairs is still excluded.
-  A build that carries the regression of 993265ea, tagged or untagged and however it is composed, is excluded until its release record links a qualification of both repairs at its own source, and a missing or incomplete record makes no build a rollback target.
+  A build that contains 993265ea, tagged or untagged, stays excluded until its release record links an independent qualification of both repairs at its own source, and a build that shows the same regression from another composition is excluded too.
+  A missing or incomplete record makes no build a rollback target.
   A build that holds #6846 is not deployed beside an excluded build, and where it serves, no excluded build is deployed or rolled back to, in staging too.
   The rollback floor remains legion-envoy-v56.2.3 (d9a8040c67e0).
 time: 2026-12-29T06:54:42Z
