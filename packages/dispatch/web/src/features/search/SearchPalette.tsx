@@ -757,11 +757,11 @@ function PaletteDialog({
   const changeBar = usePlanBar({
     asks,
     canChange: capability?.can_change === true,
-    context: scope.context,
     inputRef,
     keyOrTitle: keyOrTitle || actionNamed,
     login,
     onReturn: setQuery,
+    place: scope.place,
     typed: query,
     words: searchText,
   });
@@ -1141,7 +1141,13 @@ function PaletteDialog({
         placeholder={
           changeBar.box?.placeholder ?? boxPlaceholder(asks, capability?.can_change === true)
         }
-        scope={scope.chip}
+        scope={
+          changeBar.place === undefined
+            ? scope.chip
+            : changeBar.place.scope === undefined
+              ? undefined
+              : { scope: changeBar.place.scope, widen: undefined }
+        }
         value={changeBar.box?.value ?? query}
       />
       {runOpen ? (

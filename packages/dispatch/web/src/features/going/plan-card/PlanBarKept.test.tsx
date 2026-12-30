@@ -1,8 +1,9 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
-import { ApiError } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
+import { issue as issueFixture } from "../../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   ASKED,
@@ -352,5 +353,38 @@ test("a run Escape stops before Dispatch gives its id is stopped once the id com
     expect(screen.queryByTestId("plan-run")).toBeNull();
   } finally {
     bar.restore();
+  }
+});
+
+test("an open run's chip names the run's own place, offers no wider one, and its follow-up goes there", async () => {
+  const getIssue = spyOn(api, "getIssue").mockImplementation(async (key: string) => ({
+    ...issueFixture,
+    key,
+    number: Number(key.split("-")[1]),
+    project: "DEMO",
+  }));
+  const bar = openBar();
+  try {
+    bar.reopen({ path: "/issues/DEMO-7" });
+    await flush();
+    expect(screen.getByTestId("search-scope").textContent).toContain("DEMO-7");
+    await planSeen(bar);
+    bar.reopen({ path: "/issues/DEMO-9" });
+    await flush();
+    expect(screen.getByTestId("search-scope").textContent).toContain("DEMO-9");
+    await bar.user.click(screen.getByRole("button", { name: "Open" }));
+    await flush();
+    expect(screen.getByTestId("search-scope").textContent).toContain("DEMO-7");
+    expect(screen.queryByRole("button", { name: /whole project/u })).toBeNull();
+    await typeWords(bar, "and DEMO-16 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    const started = writes(bar, "POST", "/api/v2/going-runs");
+    expect(Reflect.get(started.at(-1) as object, "context")).toEqual(
+      expect.objectContaining({ issue: "DEMO-7" })
+    );
+  } finally {
+    bar.restore();
+    getIssue.mockRestore();
   }
 });

@@ -7,6 +7,7 @@ import { ACTION_BOUND_MS } from "../../../components/focus-place";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   ASKED,
+  ASKER,
   type Bar,
   box,
   flush,
@@ -24,9 +25,9 @@ import {
   wordsOf,
   writes,
 } from "./plan-bar-fixture";
-import { changePlan, planRow } from "./plan-fixture";
+import { changePlan, changeRun, planRow } from "./plan-fixture";
 import type { PlanRow } from "./run-api";
-import { resetKeptRun } from "./run-store";
+import { keepRun, resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -207,7 +208,7 @@ test("a plan rejected after a row was made shows what was made, and Undo", async
   }
 });
 
-test("an approval refused for the sign-in says what to do, and Start over plans the same words again", async () => {
+test("an approval refused for the sign-in shows Dispatch's own sentence, and Start over plans the same words again", async () => {
   const bar = openBar();
   bar.answers.set(`PUT ${REVIEW}`, () => {
     throw new ApiError(409, {
@@ -220,9 +221,9 @@ test("an approval refused for the sign-in says what to do, and Start over plans 
     await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
     await flush();
     expect(runView().textContent).toContain(
-      "This plan can no longer be approved with your present sign-in. Start over to plan it again."
+      "The run's original credential no longer permits approval."
     );
-    expect(runView().textContent).not.toContain("credential");
+    expect(runView().textContent).not.toContain("present sign-in");
     expect(screen.queryByRole("button", { name: "Leave this run" })).toBeNull();
     await bar.user.click(screen.getByRole("button", { name: "Start over" }));
     await flush();
@@ -472,6 +473,51 @@ test("words sent while the changes are made wait in the box, and the bar says so
     expect(box().value).toBe("also set DEMO-16 to P2");
     expect(runView().textContent).toContain("Your words wait in the box");
     expect(writes(bar, "POST", "/api/v2/going-runs")).toHaveLength(1);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Leave this run takes the run's line away", async () => {
+  const bar = openBar();
+  bar.answers.set(`PUT ${REVIEW}`, () => {
+    throw new ApiError(409, { code: "LOGIN_CHANGED", error: "the sign-in changed" });
+  });
+  try {
+    await planSeen(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Reject" }));
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Leave this run" }));
+    await flush();
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    expect(screen.queryAllByTestId("kept-run").map((line) => line.textContent)).toEqual([]);
+  } finally {
+    bar.restore();
+  }
+});
+
+const APPROVAL_KEPT =
+  "Your approval is kept. Dispatch makes the changes when changes are on again.";
+
+test("an approved plan that waits while changes are off says the approval is kept, not that the changes are being made", async () => {
+  const bar = openBar({ canChange: false });
+  const approved = threeRows.map((row) => ({ ...row, state: "approved" as const }));
+  try {
+    bar.runs.set(
+      "run-1",
+      changeRun({
+        plan: changePlan(approved, { state: "approved" }),
+        state: "queued",
+        words: ASKED,
+      })
+    );
+    act(() => keepRun({ id: "run-1", login: ASKER, typed: ASKED }));
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Open" }));
+    await flush();
+    expect(planFoot().textContent).toBe(APPROVAL_KEPT);
+    expect(runView().textContent).not.toContain("Making the change");
+    expect(within(runView()).getByRole("status").textContent).toBe(APPROVAL_KEPT);
   } finally {
     bar.restore();
   }

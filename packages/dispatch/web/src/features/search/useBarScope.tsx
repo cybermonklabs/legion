@@ -3,7 +3,7 @@ import { type KeyboardEvent, useState } from "react";
 import { usePageAddress } from "../../lib/page-address";
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import { useProjectArtifact } from "../document/useProjectArtifact";
-import type { RunContext } from "../going/plan-card/run-api";
+import type { RunContext, RunPlace } from "../going/plan-card/run-api";
 import { documentRouteOf, parseAgentLivePath } from "../refs/page-routes";
 import {
   type BarScopeLevel,
@@ -29,6 +29,7 @@ export interface BarScope {
   readonly context: RunContext;
   readonly handleKey: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   readonly narrows: boolean;
+  readonly place: RunPlace;
   readonly targets: BarTargets;
   readonly widens: boolean;
 }
@@ -60,19 +61,20 @@ export function useBarScope(): BarScope {
     issue: pageIssue,
     project: pageProject,
   });
+  const context: RunContext = {
+    block: targets.block === undefined ? "" : (cursor?.id ?? ""),
+    issue: targets.issue ?? "",
+    issues: pageIssues,
+    path: address.pathname,
+    project: targets.project ?? "",
+    session: pageSession,
+  };
   return {
     chip:
       scope === undefined
         ? undefined
         : { scope, widen: widens ? () => setScopeLevel("project") : undefined },
-    context: {
-      block: targets.block === undefined ? "" : (cursor?.id ?? ""),
-      issue: targets.issue ?? "",
-      issues: pageIssues,
-      path: address.pathname,
-      project: targets.project ?? "",
-      session: pageSession,
-    },
+    context,
     handleKey: (event) => {
       if (event.key === "Tab" && !event.shiftKey && narrows) {
         setScopeLevel("block");
@@ -91,6 +93,7 @@ export function useBarScope(): BarScope {
       return false;
     },
     narrows,
+    place: { context, scope },
     targets,
     widens,
   };

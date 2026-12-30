@@ -2154,3 +2154,43 @@ test("words lost at a stop stay named when only an earlier turn carries the same
     bar.restore();
   }
 });
+
+test("a correction keeps the Undo of a change made before the plan waited again", async () => {
+  const bar = openBar();
+  const rows: PlanRow[] = [planRow(0), planRow(1, { issue: "DEMO-16", item: "DEMO-16" })];
+  bar.answers.set(`PUT ${REVIEW}`, () =>
+    changePlan(
+      rows.map((row) => ({ ...row, state: "approved" as const })),
+      { state: "approved" }
+    )
+  );
+  bar.answers.set(`PUT ${stateOf("run-1")}`, () => {
+    const ended = {
+      ...runOf(bar, "run-1"),
+      state: "stopped" as const,
+      stop_reason: "STOPPED: its person stopped it",
+      undoable: true,
+    };
+    bar.runs.set("run-1", ended);
+    return ended;
+  });
+  try {
+    await planSeen(bar, changePlan(rows));
+    await bar.user.click(screen.getByRole("button", { name: "Approve 2 changes" }));
+    await flush();
+    await showPlan(
+      bar,
+      changePlan([{ ...planRow(0), state: "done" }, rows[1] as PlanRow], { version: "v2" })
+    );
+    await tick(700, 100);
+    await typeWords(bar, "and DEMO-17 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await tick(300, 50);
+    const earlier = runView().querySelector<HTMLElement>('[data-plan-earlier="run-1"]');
+    if (earlier === null) throw new Error("the run that made a change left the results");
+    expect(within(earlier).getByRole("button", { name: "Undo" })).toBeDefined();
+  } finally {
+    bar.restore();
+  }
+});

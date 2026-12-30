@@ -1138,10 +1138,13 @@ test("rows Undo reversed wear the undo mark, a sent message says it stays sent, 
     { ...comment, state: "done" as const },
     { ...message, state: "done" as const },
   ];
-  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({
-    lines: [{ fields: [{ field: "comment", message: "reversed", ok: true }], plan: 1, row: 0 }],
-    run: "run-1",
-  }));
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
+    return {
+      lines: [{ fields: [{ field: "comment", message: "reversed", ok: true }], plan: 1, row: 0 }],
+      run: "run-1",
+    };
+  });
   try {
     await startRun(bar);
     bar.runs.set("run-1", {
@@ -1297,10 +1300,10 @@ test("a filed issue's chips end its sentence, and an assignee who is the asker i
 
 test("a plan whose only row is a sent message says nothing was undone after Undo", async () => {
   const bar = openBar();
-  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({
-    lines: [{ fields: [], plan: 1, row: 0 }],
-    run: "run-1",
-  }));
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
+    return { lines: [{ fields: [], plan: 1, row: 0 }], run: "run-1" };
+  });
   try {
     await startRun(bar);
     bar.runs.set("run-1", {

@@ -50,7 +50,7 @@ import {
   rowView,
   type ValueChange,
 } from "./plan-rows";
-import type { ChangePlan, ChangeRun, PlanRow, RowSource, UndoAnswer } from "./run-api";
+import type { ChangePlan, ChangeRun, PlanRow, RowSource, UndoAnswer, UndoLine } from "./run-api";
 import { forgetRun } from "./run-store";
 import { phaseOf, useRunRead } from "./useRun";
 
@@ -96,6 +96,7 @@ export interface RunModel {
   readonly ticks: Ticks;
   readonly undo: UndoAnswer | undefined;
   readonly undoable: boolean;
+  readonly waitsForChanges: boolean;
   readonly words: string;
   readonly worked: number | undefined;
   readonly approve: () => void;
@@ -111,6 +112,17 @@ export const PLAN_TICK_ATTRIBUTE = "data-plan-tick";
 const LEFT_OUT = /^Left out:/u;
 
 const PLAN_MOVED_WORDS = "The plan changed before your approval, and nothing was approved.";
+
+export const APPROVAL_KEPT =
+  "Your approval is kept. Dispatch makes the changes when changes are on again.";
+
+const PLAN_HIDDEN = "Something in this plan is hidden from you now, so Dispatch does not show it.";
+
+const HIDDEN_UNDO = "Undo reverses the changes it made on the issues you can see.";
+
+const UNDO_AGAIN = "Undo tries again each change that Dispatch can still reverse.";
+
+const UNDO_UNREAD = "Undo sent. Dispatch did not say what it reversed.";
 
 const ISSUE_KEY = new RegExp(`\\b(${issueKeyPattern})\\b`, "gu");
 
@@ -573,8 +585,8 @@ function markOf(
   }
 }
 
-function runningRow(rows: readonly PlanRow[], phase: RunPhase): number | undefined {
-  if (phase !== "landing") return undefined;
+function runningRow(rows: readonly PlanRow[], making: boolean): number | undefined {
+  if (!making) return undefined;
   const done = new Set(rows.filter((row) => row.state === "done").map((row) => row.row));
   const approved = rows.filter((row) => row.state === "approved");
   const ready = approved.find((row) => (row.needs ?? []).every((need) => done.has(need)));
@@ -768,13 +780,27 @@ export function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: Un
     case "none":
       return "Nothing undone";
     case "unread":
-      return "Undo sent. Dispatch did not say what it reversed.";
+      return UNDO_UNREAD;
     case "part": {
       const done = rows.filter((row) => row.state === "done");
       const undone = done.filter((row) => reversalOf(row, plan, undo) === "undone").length;
       return `Undone ${undone} of ${done.length} ${done.length === 1 ? "change" : "changes"}`;
     }
   }
+}
+
+function lineUndone(line: UndoLine): boolean {
+  const fields = line.fields ?? [];
+  return fields.length > 0 && fields.every((field) => field.ok);
+}
+
+export function hiddenUndoneWords(undo: UndoAnswer): string {
+  const lines = undo.lines ?? [];
+  if (lines.length === 0) return UNDO_UNREAD;
+  const undone = lines.filter(lineUndone).length;
+  if (undone === lines.length) return "Undone";
+  if (undone === 0) return "Nothing undone";
+  return `Undone ${undone} of ${lines.length} ${lines.length === 1 ? "change" : "changes"}`;
 }
 
 function notMadeSentence(rows: readonly PlanRow[], plan: ChangePlan): string | undefined {
@@ -838,7 +864,9 @@ function PlanFoot({
       );
       break;
     case "landing":
-      body = (
+      body = model.waitsForChanges ? (
+        <span className={textSecondaryOnSurface}>{APPROVAL_KEPT}</span>
+      ) : (
         <span className={`inline-flex h-9 items-center gap-2 md:h-7 ${textSecondaryOnSurface}`}>
           <Spinner />
           Making the changes…
@@ -848,37 +876,39 @@ function PlanFoot({
     case "rejected":
       body = <span className={textSecondaryOnSurface}>Rejected. Nothing changed.</span>;
       break;
-    default:
-      body =
-        model.undo !== undefined ? (
-          <span className={textPrimaryOnSurface}>{undoneWords(rows, plan, model.undo)}</span>
-        ) : (
-          <>
-            <span className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className={textPrimaryOnSurface}>
-                {plan.state === "rejected"
+    default: {
+      const { undo } = model;
+      body = (
+        <>
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className={textPrimaryOnSurface}>
+              {undo !== undefined
+                ? undoneWords(rows, plan, undo)
+                : plan.state === "rejected"
                   ? `${resultWords(plan)}. You rejected the rest.`
                   : resultWords(plan)}
-              </span>
-              {notMade === undefined ? null : (
-                <span className={`text-xs ${dangerText}`} data-plan-not-made="">
-                  {notMade}
-                </span>
-              )}
-              {model.undoable ? (
-                <span className={`text-xs ${textMutedOnSurface}`}>
-                  {undoSentence(rows)}
-                  {sent ? " Undo leaves a sent message sent." : ""}
-                </span>
-              ) : null}
             </span>
+            {notMade === undefined || undo !== undefined ? null : (
+              <span className={`text-xs ${dangerText}`} data-plan-not-made="">
+                {notMade}
+              </span>
+            )}
             {model.undoable ? (
-              <Button onClick={model.undoRun} pending={model.busy === "undo"} variant="secondary">
-                Undo
-              </Button>
+              <span className={`text-xs ${textMutedOnSurface}`}>
+                {undo !== undefined
+                  ? UNDO_AGAIN
+                  : `${undoSentence(rows)}${sent ? " Undo leaves a sent message sent." : ""}`}
+              </span>
             ) : null}
-          </>
-        );
+          </span>
+          {model.undoable ? (
+            <Button onClick={model.undoRun} pending={model.busy === "undo"} variant="secondary">
+              Undo
+            </Button>
+          ) : null}
+        </>
+      );
+    }
   }
   return (
     <div
@@ -900,7 +930,7 @@ export function PlanList({
   readonly plan: ChangePlan;
 }): ReactNode {
   const rows = plan.rows ?? [];
-  const running = runningRow(rows, model.phase);
+  const running = runningRow(rows, model.phase === "landing" && !model.waitsForChanges);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (inputMethodKey(event)) return;
     const ticks = [
@@ -935,7 +965,9 @@ export function PlanList({
         : model.phase === "rejected" || plan.state === "rejected"
           ? "Plan · rejected"
           : model.phase === "landing"
-            ? "Plan · approved · making the changes"
+            ? model.waitsForChanges
+              ? "Plan · approved · waiting"
+              : "Plan · approved · making the changes"
             : "Plan · approved";
   return (
     <section
@@ -949,7 +981,9 @@ export function PlanList({
       >
         <span className={`font-semibold ${textSecondaryOnSurface}`}>{header}</span>
         <span className={textMutedOnSurfaceMuted}>
-          {model.phase === "landing" ? `${made} of ${asked} made` : planCount(rows)}
+          {model.phase === "landing" && !model.waitsForChanges
+            ? `${made} of ${asked} made`
+            : planCount(rows)}
         </span>
       </header>
       <ol className="min-w-0">
@@ -1116,6 +1150,46 @@ function RequestHeading({
   );
 }
 
+function HiddenPlan({ model }: { readonly model: RunModel }): ReactNode {
+  const { undo } = model;
+  const kept = (undo?.lines ?? []).flatMap((line) =>
+    (line.fields ?? []).filter((field) => !field.ok).map(keptWords)
+  );
+  return (
+    <div
+      className={`flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border px-3 py-2 text-sm ${borderDefault}`}
+      data-plan-hidden=""
+    >
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        {undo === undefined ? null : (
+          <span className={textPrimaryOnSurface}>{hiddenUndoneWords(undo)}</span>
+        )}
+        {kept.map((words) => (
+          <span className={`text-xs ${inlineWarningText}`} key={words}>
+            {words}
+          </span>
+        ))}
+        <span className={textSecondaryOnSurface}>
+          {model.undoable ? `${PLAN_HIDDEN} ${HIDDEN_UNDO}` : PLAN_HIDDEN}
+        </span>
+      </span>
+      {model.undoable ? (
+        <Button onClick={model.undoRun} pending={model.busy === "undo"} variant="secondary">
+          Undo
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function hiddenShown(model: RunModel): boolean {
+  return (
+    model.plan === undefined &&
+    model.phase === "result" &&
+    (model.undoable || model.undo !== undefined)
+  );
+}
+
 export function TurnView({
   model,
   turn,
@@ -1127,6 +1201,7 @@ export function TurnView({
     <div className="flex min-w-0 flex-col gap-3" data-plan-earlier={turn} tabIndex={-1}>
       <RequestHeading corrections={model.corrections} words={model.words} />
       {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
+      {hiddenShown(model) ? <HiddenPlan model={model} /> : null}
       {model.note === undefined ? null : (
         <p className={`min-w-0 text-sm ${dangerText}`}>{model.note}</p>
       )}
@@ -1204,6 +1279,7 @@ export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
       phase === "failure" ? null : (
         <PlanList model={model} now plan={plan} />
       )}
+      {hiddenShown(model) ? <HiddenPlan model={model} /> : null}
       {phase === "question" && model.reply !== undefined ? (
         <div className="flex min-w-0 items-start gap-2">
           <span className="inline-flex h-5 shrink-0 items-center">

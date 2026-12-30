@@ -1,13 +1,13 @@
 import type { Choices } from "./plan-review";
 import type { TurnFacts } from "./plan-turns";
-import type { RunContext } from "./run-api";
+import type { RunPlace } from "./run-api";
 
 export interface KeptRun {
-  readonly context?: RunContext;
   readonly draft?: string;
   readonly facts?: TurnFacts;
   readonly id: string;
   readonly login: string;
+  readonly place?: RunPlace;
   readonly typed: string;
 }
 

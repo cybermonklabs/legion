@@ -30,6 +30,7 @@ import {
   runGone,
   stopChangeRun,
   type UndoAnswer,
+  type UndoLine,
   unanswered,
   undoChangeRun,
 } from "./run-api";
@@ -92,12 +93,14 @@ export function errorWords(error: unknown, whenSilent: string): string {
 export type StuckWay = "leave" | "new";
 
 interface Refusal {
+  readonly ownWords: boolean;
   readonly signIn: { readonly way: StuckWay; readonly words: string } | undefined;
   readonly silent: string;
   readonly unanswered: string;
 }
 
 const APPROVAL: Refusal = {
+  ownWords: true,
   signIn: {
     way: "new",
     words:
@@ -109,6 +112,7 @@ const APPROVAL: Refusal = {
 };
 
 const REJECTION: Refusal = {
+  ownWords: false,
   signIn: {
     way: "leave",
     words:
@@ -119,6 +123,7 @@ const REJECTION: Refusal = {
 };
 
 const UNDO: Refusal = {
+  ownWords: false,
   signIn: undefined,
   silent: "The undo did not reach Dispatch.",
   unanswered: "Dispatch did not answer the undo.",
@@ -161,7 +166,9 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
   const state = run.state;
   const reason = run.stop_reason ?? "";
   const code = reasonCode(reason);
-  const made = (plan?.rows ?? []).some((row) => row.state === "done");
+  const made =
+    (plan === undefined && (run.undoable || (run.reversals ?? []).length > 0)) ||
+    (plan?.rows ?? []).some((row) => row.state === "done");
   if (plan?.state === "rejected" || (state === "stopped" && code === "PLAN_REJECTED")) {
     return { ended, failure: undefined, own: false, phase: made ? "result" : "rejected" };
   }
@@ -179,7 +186,7 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
           );
   const failure =
     own && !made && ending !== undefined ? { ...ending, text: STOPPED_BEFORE_CHANGES } : ending;
-  if (plan !== undefined && (plan.state === "done" || plan.state === "approved" || made)) {
+  if (made || (plan !== undefined && (plan.state === "done" || plan.state === "approved"))) {
     return { ended, failure, own, phase: "result" };
   }
   if (state === "done") return { ended, failure: undefined, own: false, phase: "question" };
@@ -199,13 +206,32 @@ function changedOf(plan: ChangePlan | undefined, approved: ChangePlan | undefine
   return returned.length === 0 ? moved : new Set([...moved, ...returned]);
 }
 
+function lineKey(line: UndoLine): string {
+  return `${line.plan}:${line.row}`;
+}
+
+export function undoShown(
+  run: ChangeRun | undefined,
+  answer: UndoAnswer | undefined
+): UndoAnswer | undefined {
+  const stored = run?.reversals ?? [];
+  if (answer === undefined && stored.length === 0) return undefined;
+  const kept = new Set(stored.map(lineKey));
+  const fresh = (answer?.lines ?? []).filter((line) => !kept.has(lineKey(line)));
+  return { lines: [...stored, ...fresh], run: answer?.run ?? run?.id ?? "" };
+}
+
+export interface Ended {
+  readonly undoable: boolean;
+}
+
 export interface Run extends Phase {
   readonly approve: () => void;
   readonly changed: ReadonlySet<number>;
   readonly choices: Choices | undefined;
   readonly edit: (row: number, words: string) => void;
   readonly edits: RowEdits;
-  readonly endBeforeNext: () => Promise<boolean>;
+  readonly endBeforeNext: () => Promise<Ended | undefined>;
   readonly fresh: boolean;
   readonly gone: boolean;
   readonly holdRead: () => void;
@@ -222,6 +248,7 @@ export interface Run extends Phase {
   readonly stop: () => void;
   readonly ticks: Ticks;
   readonly toggle: (row: number, tick: boolean) => void;
+  readonly undo: UndoAnswer | undefined;
   readonly undoRun: () => void;
 }
 
@@ -372,7 +399,11 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     const told = (moved: boolean) =>
       patchOf(forId, () => ({
         busy: undefined,
-        note: moved ? undefined : (refusal.signIn?.words ?? refusalWords(error, refusal)),
+        note: moved
+          ? undefined
+          : refusal.ownWords
+            ? errorWords(error, refusal.signIn?.words ?? refusal.silent)
+            : (refusal.signIn?.words ?? refusalWords(error, refusal)),
         stuck: moved ? undefined : (refusal.signIn?.way ?? "leave"),
       }));
     queryClient
@@ -473,21 +504,23 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     );
   };
 
-  const endBeforeNext = (): Promise<boolean> => {
-    if (id === undefined) return Promise.resolve(true);
-    const ending = phase.ended || gone ? Promise.resolve() : stopChangeRun(id, login);
-    patchOf(id, () => ({ busy: "follow", note: undefined }));
-    return ending.then(
-      () => true,
-      (error: unknown) => {
-        patchOf(id, () => ({
-          busy: undefined,
-          note: errorWords(error, "Dispatch could not end the change before the next one."),
-        }));
-        reread();
-        return false;
-      }
-    );
+  const endBeforeNext = (): Promise<Ended | undefined> => {
+    if (id === undefined) return Promise.resolve({ undoable: false });
+    const forId = id;
+    patchOf(forId, () => ({ busy: "follow", note: undefined }));
+    if (gone) return Promise.resolve({ undoable: false });
+    if (phase.ended) return Promise.resolve({ undoable: run?.undoable === true });
+    const readEnded = (ended: ChangeRun | undefined): Ended => ({
+      undoable: ended?.undoable === true,
+    });
+    return stopChangeRun(forId, login).then(readEnded, (error: unknown) => {
+      patchOf(forId, () => ({
+        busy: undefined,
+        note: errorWords(error, "Dispatch could not end the change before the next one."),
+      }));
+      reread();
+      return undefined;
+    });
   };
 
   return {
@@ -519,6 +552,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     stop,
     ticks,
     toggle: (at, tick) => choose((now) => ({ ticks: setTick(rows, now.ticks, at, tick) })),
+    undo: undoShown(run, local.undo),
     undoRun,
   };
 }
