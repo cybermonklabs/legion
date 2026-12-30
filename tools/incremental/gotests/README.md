@@ -108,6 +108,7 @@ Such a test is kept when only that changes.
 Without `--watch` the engine records nothing, so nothing of such a run is ever kept.
 A test that has a good record from an earlier recorded run is still kept.
 The others run as `go test` runs them: from the binary that `go test` builds, and those of one package together in one process.
+Only the tests whose record names something that changed since start before the rest of their package, in a process of their own.
 So a test can pass there because of what another one left in the process, and fail once it is recorded, where it has a process of its own. The recorded result counts.
 
 ## A test that skips itself

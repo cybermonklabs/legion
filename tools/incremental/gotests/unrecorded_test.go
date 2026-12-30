@@ -74,7 +74,7 @@ func TestTwo(t *testing.T) {
 // In one process a test can pass because of what another one left there. Such a result is never kept: the recorded run gives the
 // test a process of its own, and it fails.
 func TestATestThatPassesBecauseOfItsNeighbourIsNotKept(t *testing.T) {
-	engine, store := program(t), t.TempDir()
+	engine := program(t)
 	for what, way := range map[string]struct{ leaves, needs string }{
 		"a variable":  {`os.Setenv("LEFT_BEHIND", "x")`, `os.Getenv("LEFT_BEHIND") == "x"`},
 		"a directory": {`os.Chdir("below")`, `there("only-here.txt")`},
@@ -103,6 +103,8 @@ func TestBNeeds(t *testing.T) {
 	}
 }
 `})
+		// A test of which something that its record has changed starts before the others, in a process of its own.
+		store := t.TempDir()
 		for _, one := range []struct {
 			what  string
 			blind bool
