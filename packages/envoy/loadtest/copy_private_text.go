@@ -518,6 +518,27 @@ func publicRepositoriesSQL() string {
 	return repositoryOwnersSQL(`select repo from named where not private order by 1`)
 }
 
+func readCopyRepositories(ctx context.Context, pool *store.Pool, privateProjects []string) (private, public []string, documented map[string]bool, err error) {
+	rows, err := pool.Query(ctx, privateRepositoriesSQL(), privateProjects)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("read the private repositories: %w", err)
+	}
+	if private, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, nil, nil, fmt.Errorf("read the private repositories: %w", err)
+	}
+	if documented, err = privateDocumentRepositories(ctx, pool, privateProjects); err != nil {
+		return nil, nil, nil, err
+	}
+	rows, err = pool.Query(ctx, publicRepositoriesSQL(), privateProjects)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("read the repositories a public owner names: %w", err)
+	}
+	if public, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, nil, nil, fmt.Errorf("read the repositories a public owner names: %w", err)
+	}
+	return private, public, documented, nil
+}
+
 const copyRepositoryImageDraws = 64
 
 func copyRepositoryImage(seed uint64, repo string, attempt int) string {
@@ -552,25 +573,9 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 		return renamesOf(), reseedDocuments(ctx, database, saved.Reseed)
 	}
 	pool := database.Pool
-	rows, err := pool.Query(ctx, privateRepositoriesSQL(), privateProjects)
-	if err != nil {
-		return nil, fmt.Errorf("read the private repositories: %w", err)
-	}
-	repos, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the private repositories: %w", err)
-	}
-	documented, err := privateDocumentRepositories(ctx, pool, privateProjects)
+	repos, public, documented, err := readCopyRepositories(ctx, pool, privateProjects)
 	if err != nil {
 		return nil, err
-	}
-	rows, err = pool.Query(ctx, publicRepositoriesSQL(), privateProjects)
-	if err != nil {
-		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
-	}
-	public, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
 	}
 	byTable, err := keptTextColumns(ctx, pool)
 	if err != nil {

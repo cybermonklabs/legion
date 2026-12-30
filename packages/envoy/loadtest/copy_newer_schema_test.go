@@ -14,7 +14,8 @@ import (
 )
 
 // copySchemas are the schemas a dump of production may hold: this branch's own, the one that
-// Dispatch 58.2.1 leaves, and that one with the table person_answers of a later release.
+// Dispatch 58.2.1 leaves, and that one with the table person_answers and the column
+// merge_window_passes.missing_facts of later releases.
 var copySchemas = []struct {
 	name          string
 	newer, newest bool
