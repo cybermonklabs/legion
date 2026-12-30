@@ -127,6 +127,11 @@ pub enum Gap {
         /// The name of the output.
         output: String,
     },
+    /// The plug-in does not let an output be put in its place.
+    OutputRefused {
+        /// The name of the output.
+        output: String,
+    },
     /// The place of an output is an output of another unit too, wholly or in part.
     OutputShared {
         /// The name of the output.
@@ -202,6 +207,7 @@ impl From<&Unplaced> for Excluded {
         let gap = match unplaced.step {
             Step::Put => Gap::OutputUnput { output },
             Step::Read => Gap::OutputUnread { output },
+            Step::Refused => Gap::OutputRefused { output },
         };
         Self::new(NotUsed::Output(gap), unplaced.to_string())
     }

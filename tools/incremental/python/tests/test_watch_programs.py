@@ -27,12 +27,12 @@ import json, os, sys, incremental_watch as watch
 from incremental_watch import _library
 
 root, scratch, stages, before, library = os.getcwd(), sys.argv[1], json.loads(sys.argv[2]), *sys.argv[3:]
-raw, read = [], _library.read
+raw, read = [], _library.Notes.read
 def kept(notes):
     found = read(notes)
     raw.append([kind + text for kind, text in found[0]])
     return found
-_library.read = kept
+_library.Notes.read = kept
 watch.install(own=[], keep=scratch + "/kept", library=library)
 if before:
     exec(before)
@@ -960,11 +960,11 @@ def forms_of(value: str) -> dict[str, bytes]:
 def test_no_value_of_a_variable_is_written(root: pathlib.Path, library: str) -> None:
     copies = """
         import shutil
-        before_copy = _library.read
+        before_copy = _library.Notes.read
         def copied(notes):
-            shutil.copy(notes, f"{scratch}/{len(raw)}.copy")
+            shutil.copy(notes.path, f"{scratch}/{len(raw)}.copy")
             return before_copy(notes)
-        _library.read = copied
+        _library.Notes.read = copied
     """
     asks = compiled(root.parent, '#include <stdlib.h>\nint main(void) { return !getenv("LEVEL"); }')
     records, raw = do(
@@ -998,6 +998,160 @@ def test_no_value_of_a_variable_is_written(root: pathlib.Path, library: str) -> 
         if form in data
     ]
     assert shown == []
+
+
+# A library that keeps a helper, which stages ask for files. (What a module of the project keeps counts for the later stages
+# anyway.) The helper reads by itself, or by a program that it starts for each file.
+TOOL = """
+import os, subprocess
+
+helper = None
+def start(line):
+    global helper
+    pipe = subprocess.PIPE
+    helper = subprocess.Popen(["sh", "-c", line], stdin=pipe, stdout=pipe, text=True)
+    if line.endswith("&"):
+        helper.wait()
+def ask(path):
+    print(path, file=helper.stdin, flush=True)
+    return helper.stdout.readline().strip()
+def end():
+    helper.stdin.close()
+    assert helper.stdout.read() == ""
+    helper.wait()
+"""
+LOOP = "while read path; do read line < $path; echo $line; done"
+HELPERS = {
+    "its programs, as a child": "exec xargs -n 1 cat",
+    "its programs, left behind": "exec 3<&0; xargs -n 1 cat <&3 &",
+    "itself, as a child": LOOP + "; exit",
+    "itself, left behind": f"exec 3<&0; ({LOOP}) <&3 &",
+}
+
+
+@pytest.fixture
+def tool(root: pathlib.Path) -> Callable[..., list[watch.Record]]:
+    for name in ("words.txt", "notes/one.txt"):
+        (root / name).write_text(name + "\n")
+    return lambda library, *texts, before="": do(
+        root,
+        library,
+        *texts,
+        before=f"import types; sys.modules['tool'] = tool = types.ModuleType('tool'); exec({TOOL!r}, vars(tool))\n"
+        + textwrap.dedent(before),
+    )[0]
+
+
+@pytest.mark.parametrize("line", HELPERS.values(), ids=HELPERS)
+def test_what_a_process_that_an_earlier_stage_left_reads_counts_for_the_stage_that_asks_it(
+    library: str, line: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    ask = "import tool; assert tool.ask({0!r}) == {0!r}"
+    first, second, third, last = tool(
+        library,
+        f"import tool; tool.start({line!r}); "
+        + ask.format("notes/one.txt").removeprefix("import tool; "),
+        ask.format("words.txt"),
+        ask.format("notes/one.txt"),
+        "1",
+    )
+    assert (first["files"], second["files"]) == (["notes/one.txt"], ["words.txt"])
+    assert "notes/one.txt" in third["files"], (
+        "it was read for the first stage, and again for this one"
+    )
+    assert "notes/one.txt" not in last["files"]
+    goes_on = _stage._GOES_ON.partition("{")[0]
+    assert [
+        what for one in (first, second, third, last) for what in one["unheard"] if goes_on in what
+    ] == []
+
+
+def test_what_a_process_reads_between_two_stages_counts_for_the_next_one(
+    library: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    before = """
+    begin = watch.begin
+    def asks_before_it_begins(*given, **more):
+        if tool.helper:
+            assert tool.ask("words.txt") == "words.txt"
+        begin(*given, **more)
+    watch.begin = asks_before_it_begins
+    """
+    first, second = tool(
+        library, f"import tool; tool.start({LOOP!r}); tool.ask('notes/one.txt')", "1", before=before
+    )
+    assert (first["files"], second["files"]) == (["notes/one.txt"], ["words.txt"])
+    assert first["began"] < second["as_of"]["words.txt"] < second["began"]
+
+
+@pytest.mark.parametrize("way", ["as a child", "left behind"])
+def test_what_a_forked_process_reads_after_its_stage_counts_for_the_next_one(
+    library: str, way: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    forks = f"""
+    import os, tool
+    (asked, ask), (answered, answer) = os.pipe(), os.pipe()
+    if os.fork() == 0:
+        if {way == "left behind"} and os.fork():
+            os._exit(0)
+        os.read(asked, 1)
+        os.write(answer, open("words.txt", "rb").read())
+        os._exit(0)
+    if {way == "left behind"}:
+        os.wait()
+    tool.helper = ask, answered
+    """
+    asks = "import os, tool; os.write(tool.helper[0], b'x'); assert os.read(tool.helper[1], 99) == b'words.txt\\n'"
+    first, second = tool(library, forks, asks)
+    assert (first["files"], second["files"]) == ([], ["words.txt"])
+    assert second["missed"] == []
+
+
+def test_a_stage_that_forks_beside_a_process_that_goes_on_is_heard_in_full(
+    library: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    forks = "import os; os.fork() or os._exit(len(open('words.txt').read()) and 0); os.wait()"
+    line = HELPERS["itself, left behind"]
+    first, second = tool(library, f"import tool; tool.start({line!r})", forks)
+    assert second["files"] == ["words.txt"]
+    assert second["unheard"] == []
+
+
+def test_a_program_that_nobody_hears_is_said_for_each_stage_beside_it(
+    root: pathlib.Path, library: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    text = """
+    static long call(long n, long a, long b, long c) {
+        long answer;
+        __asm__ volatile("syscall" : "=a"(answer) : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory");
+        return answer;
+    }
+    void _start(void) { char one; while (call(0, 0, (long)&one, 1) == 1) call(1, 1, (long)&one, 1); call(60, 0, 0, 0); }
+    """
+    alone = compiled(root.parent, text, "-static", "-nostdlib", "-ffreestanding")
+    starts = f"import tool; tool.start('exec 3<&0; {alone} <&3 &'); assert tool.ask('a') == 'a'"
+    first, second, third = tool(library, starts, "import tool; tool.ask('b'); tool.end()", "1")
+    said = _stage._GOES_ON.format(alone)
+    assert [said in one["unheard"] for one in (first, second, third)] == [False, True, False]
+    assert not any(said in one["missed"] for one in (first, second, third))
+
+
+def test_the_notes_go_once_nobody_can_write_into_them(
+    root: pathlib.Path, library: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    lists = "import os; print(len([one for one in os.listdir(%r) if one.endswith('.notes')]), file=open('there', 'a'))"
+    lists %= str(root.parent / "scratch")
+    line = HELPERS["itself, left behind"]
+    soon = "import time; time.sleep(0.3)"  # the kernel lets go of what an ended process had a moment after its pipes
+    tool(
+        library,
+        f"import tool; tool.start({line!r}); {lists}",
+        lists,
+        f"import tool; {lists}; tool.end()",
+        soon,
+        lists,
+    )
+    assert (root / "there").read_text().split() == ["1", "2", "2", "1"]
 
 
 def test_no_notes_stay_behind(root: pathlib.Path, stages: Stages) -> None:

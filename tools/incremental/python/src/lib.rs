@@ -14,7 +14,7 @@ use incremental::engine::Engine;
 use incremental::foreseen::{Entry, StartPut};
 use incremental::hidden::Key;
 use incremental::message::{
-    Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Unplaced, Use, Why,
+    Claim, Do, Given, Handed, Kept, Observer, PutAnswer, Question, Ran, ToPut, Unplaced, Use, Why,
 };
 use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
@@ -139,6 +139,8 @@ struct Inside {
     hears_put_backs: bool,
     /// Whether the host wants to hear what an output holds that a run would put back ([`Plugin::foresees`]).
     foresees: bool,
+    /// Whether the host says of each output that a run would put back whether it is put back ([`Plugin::before_put`]).
+    asks_before_put: bool,
 }
 
 fn python(error: impl std::fmt::Display) -> Error {
@@ -420,6 +422,31 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
+    fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
+        if !self.asks_before_put {
+            return Ok(None);
+        }
+        let _span = Span::new(Class::Plugin);
+        let outputs: Vec<(&str, &std::ffi::OsStr, Option<&std::ffi::OsStr>)> = puts
+            .iter()
+            .map(|put| {
+                (
+                    put.name.as_str(),
+                    put.at.as_os_str(),
+                    put.file.as_deref().map(Path::as_os_str),
+                )
+            })
+            .collect();
+        Python::attach(|py| {
+            let answers = self
+                .host
+                .bind(py)
+                .call_method1("before_put", (unit, outputs))?;
+            PyResult::Ok(Some(depythonize::<Vec<PutAnswer>>(&answers)?))
+        })
+        .map_err(python)
+    }
+
     fn restart(&mut self) -> Result<()> {
         // Trial: the units of a host cannot be ended from here yet.
         Err(python("it cannot start anew"))
@@ -435,6 +462,8 @@ struct Asked {
     does_run: bool,
     /// Whether a call that runs nothing keeps the digests of the files that it read ([`Engine::keep_digests`]).
     saves: bool,
+    /// The file in which the host keeps the stamps of the files that were read, where it names one ([`Store::keep_stamps_in`]).
+    stamps: Option<PathBuf>,
     store: PathBuf,
     root: PathBuf,
     wanted: Vec<String>,
@@ -456,6 +485,8 @@ struct Asked {
     checkouts: Vec<PathBuf>,
     /// What the start of the run writes before any unit, which a status foresees ([`StartPut`]).
     start: Vec<(PathBuf, StartPut)>,
+    /// The directories whose owner write bit the start of the run sets, which a status foresees.
+    writable: Vec<PathBuf>,
 }
 
 /// What became of a unit: how, its name, and why.
@@ -486,11 +517,16 @@ fn whole(
 ) -> Result<Vec<Told>> {
     let open = Span::new(Class::Open);
     // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
-    let (mut store, _apart) = if asked.does_run {
+    let (mut store, apart) = if asked.does_run {
         (Store::open_to_run(&asked.store)?, None)
     } else {
         Store::open_for_look(&asked.store)?
     };
+    // A look where no store is writes none of the host's files either.
+    if let (Some(path), None) = (&asked.stamps, &apart) {
+        store.keep_stamps_in(path.clone());
+    }
+    let _apart = apart;
     let key = match asked.key.clone() {
         None if !asked.does_run => Some(store::key_for_look(&asked.store)?),
         key => key,
@@ -519,6 +555,8 @@ fn whole(
     let hears_put_backs =
         Python::attach(|py| host.bind(py).hasattr("outputs_come_back")).map_err(python)?;
     let foresees = Python::attach(|py| host.bind(py).hasattr("foresees")).map_err(python)?;
+    let asks_before_put =
+        Python::attach(|py| host.bind(py).hasattr("before_put")).map_err(python)?;
     let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
     let put_back = || store.put_back(world.root());
@@ -588,6 +626,7 @@ fn whole(
         hears_later,
         hears_put_backs,
         foresees,
+        asks_before_put,
     };
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
@@ -599,7 +638,7 @@ fn whole(
         };
         ends.into_iter().map(told).collect()
     } else {
-        let now = status_from(&mut engine, &asked.wanted, asked.start)?;
+        let now = status_from(&mut engine, &asked.wanted, asked.start, asked.writable)?;
         if asked.saves {
             engine.keep_digests();
         }
@@ -647,6 +686,16 @@ fn whole(
 /// may read and not change, and else `None`. It comes before the host is asked anything of a unit behind that one, so that a
 /// host that lists a directory for an answer lists it as the run finds it.
 ///
+/// A host that has the method `before_put` says of the outputs of a unit that the run would put back whether it does,
+/// before anything of the unit is written, in a call that runs and in one that runs nothing alike: `host.before_put(unit,
+/// outputs)`, with each output as `(name, path, file)`, where `file` is the store's file of what would be put there where
+/// it is one file, which the host may read and not change, and else `None`, gives for each in order `"put"`, which says that
+/// what stands there may go, a symbolic link too, `{"refuse": words}`, where nothing of the unit is put back and it fails
+/// with these words ([`Unplaced`], step `"refused"`), or `{"leave": note}`, where what stands there stays as it is and the
+/// unit is kept, and the note is said once as a warning of the logger `incremental`. It is asked only where an output is
+/// not in its place. For a host without the method each is put back, but nothing is put over a symbolic link that stands
+/// where the result has a file or a directory: the unit runs.
+///
 /// `checkouts` names the directories of the host's own cache. A symbolic link into one of them where an output is, which the
 /// host's checkout put there, is its copy of a content: a `ran` line's output is kept as that content, and a result whose
 /// output is not in its place is put back over such a link ([`World::checking_out`]).
@@ -654,13 +703,18 @@ fn whole(
 /// `start` says, to a call that runs nothing, what the start of the run writes before any unit: each as `(path, what,
 /// with)`, where the path is where the entry stands, through no link, and `what` is `"gone"` (it is removed, with all below
 /// it), `"dir"` (a directory that holds what is given below it and nothing else), `"file"` or `"program"` (a file with the
-/// bytes of the file `with`, which the owner may run where it is a program) or `"link"` (a link that leads to `with`). Each
-/// unit is decided from what lies there then, and the host is to answer its own questions from it too. Nothing of it is
-/// written. A call that runs refuses it: its start writes before it is called.
+/// bytes of the file `with`, which the owner may run where it is a program), `"link"` (a link that leads to `with`) or
+/// `"writable"` (the directory there gets its owner write bit, and what is in it stays). Each unit is decided from what lies
+/// there then, and the host is to answer its own questions from it too. Nothing of it is written. A call that runs refuses
+/// it: its start writes before it is called.
+///
+/// `stamps` names the file in which the host keeps the stamps of the files that were read, for runs and for calls that run
+/// nothing; the store's own are then neither read nor written. A file that is not there, can not be read or is damaged is
+/// as none, and one that can not be written is not written: a stamp is only a reason not to read a file again.
 ///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new()))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -687,33 +741,37 @@ fn settle(
     saves: bool,
     checkouts: Vec<PathBuf>,
     start: Vec<(PathBuf, String, Option<PathBuf>)>,
+    stamps: Option<PathBuf>,
 ) -> PyResult<Py<PyAny>> {
     if does_run && !start.is_empty() {
         return Err(PyValueError::new_err(
             "a run is not told what its start writes: it writes it before the engine is called",
         ));
     }
-    let start = start
-        .into_iter()
-        .map(|(path, what, with)| {
-            let put = match (what.as_str(), with) {
-                ("gone", None) => StartPut::Gone,
-                ("dir", None) => StartPut::Dir,
-                ("file", Some(from)) => StartPut::File(from, false),
-                ("program", Some(from)) => StartPut::File(from, true),
-                ("link", Some(to)) => {
-                    StartPut::Link(std::os::unix::ffi::OsStrExt::as_bytes(to.as_os_str()).to_vec())
-                }
-                (what, with) => {
-                    return Err(PyValueError::new_err(format!(
-                        "{}: the start writes no {what:?} with {with:?}",
-                        path.display()
-                    )));
-                }
-            };
-            Ok((path, put))
-        })
-        .collect::<PyResult<Vec<_>>>()?;
+    let mut writable = Vec::new();
+    let mut puts = Vec::new();
+    for (path, what, with) in start {
+        let put = match (what.as_str(), with) {
+            ("writable", None) => {
+                writable.push(path);
+                continue;
+            }
+            ("gone", None) => StartPut::Gone,
+            ("dir", None) => StartPut::Dir,
+            ("file", Some(from)) => StartPut::File(from, false),
+            ("program", Some(from)) => StartPut::File(from, true),
+            ("link", Some(to)) => {
+                StartPut::Link(std::os::unix::ffi::OsStrExt::as_bytes(to.as_os_str()).to_vec())
+            }
+            (what, with) => {
+                return Err(PyValueError::new_err(format!(
+                    "{}: the start writes no {what:?} with {with:?}",
+                    path.display()
+                )));
+            }
+        };
+        puts.push((path, put));
+    }
     let began = Instant::now();
     let (since, then) = moment(loaded_since);
     let loaded = (since, then, depythonize(&loaded)?);
@@ -728,6 +786,7 @@ fn settle(
     let asked = Asked {
         does_run,
         saves,
+        stamps,
         store,
         root,
         wanted,
@@ -743,7 +802,8 @@ fn settle(
         key: key_of(key)?,
         plain,
         checkouts,
-        start,
+        start: puts,
+        writable,
     };
     let told = py.detach(|| whole(asked, host, from, clock));
     if profile::is_on() {

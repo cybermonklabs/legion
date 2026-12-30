@@ -30,7 +30,7 @@ const HARMLESS: &[c_long] = &[
     SYS_timerfd_create, SYS_timerfd_settime, SYS_timerfd_gettime, SYS_memfd_create,
     // sockets whose peer was seen at connect, or that listen
     SYS_accept, SYS_accept4, SYS_recvfrom, SYS_recvmsg, SYS_recvmmsg, SYS_shutdown, SYS_getsockname,
-    SYS_getpeername, SYS_setsockopt, SYS_getsockopt,
+    SYS_getpeername, SYS_getsockopt,
     // memory
     SYS_mmap, SYS_mprotect, SYS_munmap, SYS_brk, SYS_mremap, SYS_msync, SYS_mincore, SYS_madvise, SYS_mlock,
     SYS_mlock2, SYS_munlock, SYS_mlockall, SYS_munlockall, SYS_membarrier, SYS_pkey_alloc, SYS_pkey_free,
@@ -187,6 +187,9 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     #[allow(clippy::unnecessary_cast)] // musl gives these another type than glibc
     let (attach, seize) = (PTRACE_ATTACH as u32, PTRACE_SEIZE as u32);
     block(&mut p, SYS_ptrace, &[i(LD, 0, 0, 16), i(JEQ, 2, 0, attach), i(JEQ, 1, 0, seize), go, no]);
+    // setsockopt stops where it says whether a socket for every address of IPv6 is one for IPv4 too.
+    let (level, what) = (IPPROTO_IPV6 as u32, IPV6_V6ONLY as u32);
+    block(&mut p, SYS_setsockopt, &[i(LD, 0, 0, 24), i(JEQ, 0, 2, level), i(LD, 0, 0, 32), i(JEQ, 1, 0, what), go, no]);
     // Runs of neighbouring numbers. Linux 5.11 and later caches the answer for each number that
     // these decide alone, so a harmless call does not run the program at all.
     let mut nrs: Vec<u32> = HARMLESS.iter().map(|n| *n as u32).collect();
@@ -264,6 +267,14 @@ mod tests {
                 wants,
                 "fcntl {what}"
             );
+        }
+        for (level, what, wants) in [
+            (IPPROTO_IPV6, IPV6_V6ONLY, RET_USER_NOTIF),
+            (IPPROTO_IPV6, IPV6_UNICAST_HOPS, RET_ALLOW),
+            (IPPROTO_TCP, IPV6_V6ONLY, RET_ALLOW),
+        ] {
+            let args = [3, level as u64, what as u64, 0, 4, 0];
+            assert_eq!(filter.answer(SYS_setsockopt as u32, ARCH_X86_64, args), wants, "option {what} of {level}");
         }
         // What gives rights away stops, and what cannot is not waited for.
         for call in [SYS_setuid, SYS_setresgid, SYS_setgroups, SYS_capset, SYS_fchdir] {

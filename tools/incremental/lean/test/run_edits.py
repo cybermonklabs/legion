@@ -43,6 +43,7 @@ import pathlib
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -93,6 +94,26 @@ def settings(*also, **more):
     return {name: os.environ[name] for name in KEEP + also if name in os.environ} | more
 
 
+# How many seconds one build may take. These projects are small, and one that has not ended then does not end.
+LIMIT = 900
+
+
+def within(command, limit=LIMIT, **started_with):
+    """Runs a command to its end, or for so many seconds. Then it is killed with all that it started, and has ended by that signal."""
+    text = {name: subprocess.PIPE for name in ("stdout", "stderr") if name not in started_with}
+    with subprocess.Popen(command, start_new_session=True, text=True, **text, **started_with) as started:
+        try:
+            out, err = started.communicate(timeout=limit)
+            return subprocess.CompletedProcess(command, started.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            os.killpg(started.pid, signal.SIGKILL)
+            out, err = started.communicate()
+            return subprocess.CompletedProcess(command, -signal.SIGKILL, out, f"{err or ''}\nerror: it did not end within {limit} s\n")
+        except BaseException:
+            os.killpg(started.pid, signal.SIGKILL)
+            raise
+
+
 class Builds:
     def __init__(self, options, work=None):
         self.work = pathlib.Path(work or options.work).resolve()
@@ -108,9 +129,9 @@ class Builds:
             LAKE_USAGE_FIRST_QUESTIONS="1",
         )
 
-    def run(self, command, cwd, env):
+    def run(self, command, cwd, env, limit=LIMIT):
         began = time.monotonic()
-        done = subprocess.run([*self.wrap, *command], cwd=cwd, env=self.env | env, capture_output=True, text=True, check=False)
+        done = within([*self.wrap, *command], limit, cwd=cwd, env=self.env | env)
         return done, time.monotonic() - began
 
 
@@ -283,6 +304,8 @@ class Build:
 
     def stopped(self):
         """Why this build can't be judged, if it can't."""
+        if self.exit < 0:
+            return f"it ended by the signal {-self.exit}: {self.said[-600:]}"
         if self.exit and not any("errors" in parts for parts in self.parts.values()):
             return f"it ended with {self.exit} and named no module that failed: {self.said[-600:]}"
         return None
@@ -321,7 +344,7 @@ class Program:
         self.set, self.words = dict(word.split("=", 1) for word in words[:count]), words[count:]
         self.is_lake = pathlib.Path(self.words[0]).name.endswith("lake")
         self.tree, self.store, self.cache = (self.dir / part for part in ("tree", "store", "cache"))
-        self.jobs = options.jobs
+        self.jobs, self.limit = options.jobs, LIMIT
         # `Builds` only for the environment and the command that wraps all others
         self.builds = Builds(options, self.dir)
         self.builds.env.pop("LAKE_USAGE_FIRST_QUESTIONS")
@@ -349,7 +372,7 @@ class Program:
             # Lake takes no fault in a store that is not a test's own
             (self.cache / "usage/v1").mkdir(parents=True, exist_ok=True)
             (self.cache / "usage/v1/FOR-TESTS-ONLY.planted-faults-allowed").touch()
-        done, took = self.builds.run([word.format(**fields) for word in self.words], self.tree, env)
+        done, took = self.builds.run([word.format(**fields) for word in self.words], self.tree, env, self.limit)
         lines = of_modules(done.stdout)
         ran = {found[2].replace("«", "").replace("»", ""): f"{found[1]}: {found[3]}" for found in lines if found[1] in ("ran", "failed")}
         restored = {found[2].replace("«", "").replace("»", "") for found in lines if found[1] == "restored"}

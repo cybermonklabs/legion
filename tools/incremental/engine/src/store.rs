@@ -13,7 +13,7 @@ use crate::views::{self, Digest, ViewNo, Views};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -233,8 +233,6 @@ pub struct Store {
     checked: RefCell<HashSet<String>>,
     used: RefCell<BTreeSet<String>>,
     written_to: RefCell<Vec<PathBuf>>,
-    /// Whether nothing may be written yet ([`Store::shut`]).
-    is_shut: Cell<bool>,
     /// The questions and notes of all that was read.
     pub facts: Facts,
     /// The files of records that were refused when the store was opened, with the reason.
@@ -242,6 +240,8 @@ pub struct Store {
     /// Of those that are damaged the one that was written or used last: when that was, in milliseconds since 1970, and its
     /// path. Nobody knows of which units it had a record. One that another version wrote is not damaged.
     pub damaged: Option<(u64, String)>,
+    /// The file of the stamps where the host named one ([`Store::keep_stamps_in`]); else `stamps` in the store.
+    stamps_in: Option<PathBuf>,
 }
 
 /// A record by itself ([`Store::packed`]).
@@ -295,38 +295,13 @@ impl Store {
             checked: RefCell::default(),
             written_to: RefCell::default(),
             used: RefCell::default(),
-            is_shut: Cell::new(false),
             facts: Facts::default(),
             refused: Vec::new(),
             damaged: None,
+            stamps_in: None,
         };
         store.read_all(&store.dir.clone(), None)?;
         Ok(store)
-    }
-
-    /// Lets nothing be written, neither into the store nor from it into a project, until [`Store::unshut`]: the run began on
-    /// a guess. Whoever writes all the same gets an error with which the run begins once more without the guess. Not among
-    /// these is what says nothing of the project: the empty file that shows the clock, and the key of a new store.
-    pub fn shut(&self) {
-        self.is_shut.set(true);
-    }
-
-    /// Ends [`Store::shut`].
-    pub fn unshut(&self) {
-        self.is_shut.set(false);
-    }
-
-    /// Whether nothing may be written yet.
-    pub fn is_shut(&self) -> bool {
-        self.is_shut.get()
-    }
-
-    /// Has to come first in all that writes.
-    pub(crate) fn may_write(&self) -> Result<()> {
-        if self.is_shut() {
-            return Err(Error::guessed_wrong("something was to be written before it was known what the project is"));
-        }
-        Ok(())
     }
 
     /// Takes in the records of this version, where the store was opened for an engine that is made next.
@@ -574,7 +549,6 @@ impl Store {
 
     fn replace(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         let _span = Span::new(Class::Write);
-        self.may_write()?;
         let scratch = self.scratch();
         fs::write(&scratch, bytes).on(scratch.display())?;
         fs::rename(&scratch, path).on(path.display())
@@ -601,20 +575,45 @@ impl Store {
         self.read(&layers_of(maker), |facts, bytes| file::read_layers(facts, maker, asker_no, bytes))
     }
 
-    /// The stamps of files that were kept last.
+    /// The stamps of files that were kept last. Of a file that the host named, one that is not there, can not be read or is
+    /// damaged is as none: a stamp is only a reason not to read a file again.
     pub fn stamps(&mut self) -> Result<Stamps> {
-        self.read("stamps", |_, bytes| file::read_stamps(bytes))
+        let Some(path) = &self.stamps_in else {
+            return self.read("stamps", |_, bytes| file::read_stamps(bytes));
+        };
+        let _span = Span::new(Class::Layers);
+        let Ok(bytes) = fs::read(path) else { return Ok(Stamps::default()) };
+        profile::bytes(Class::Layers, bytes.len());
+        Ok(file::read_stamps(&bytes).unwrap_or_default())
     }
 
-    /// Keeps these stamps in place of those before.
+    /// Keeps these stamps in place of those before. Into a file that the host named they go beside it first, so that they
+    /// come into its place in one step on its own file system; where that can not be written, they are not kept, and that
+    /// is no error.
     pub fn keep_stamps(&self, stamps: &Stamps) -> Result<()> {
-        self.replace(&self.dir.join("stamps"), &file::write_stamps(stamps))
+        let Some(path) = &self.stamps_in else {
+            return self.replace(&self.dir.join("stamps"), &file::write_stamps(stamps));
+        };
+        let _span = Span::new(Class::Write);
+        let mut name = path.file_name().unwrap_or_default().to_owned();
+        name.push(".");
+        name.push(scratch_in(Path::new("")).as_os_str());
+        let beside = path.with_file_name(name);
+        if fs::write(&beside, file::write_stamps(stamps)).and_then(|()| fs::rename(&beside, path)).is_err() {
+            let _ = fs::remove_file(&beside);
+        }
+        Ok(())
+    }
+
+    /// Reads and keeps the stamps in this file of the host's from now on, and not in the store. They are absolute paths of
+    /// one checkout: in a store that several share they would only grow and help nobody else.
+    pub fn keep_stamps_in(&mut self, path: PathBuf) {
+        self.stamps_in = Some(path);
     }
 
     /// Keeps these layers in place of those before. Somebody can have removed their directory during the run, since they only
     /// save time, and that ends no run.
     pub fn keep_layers(&self, maker: &Maker, askers: &[Rc<String>], layers: &Map<Key, Layer>) -> Result<()> {
-        self.may_write()?;
         let (dir, path) = (self.dir.join("layers"), self.dir.join(layers_of(maker)));
         let bytes = file::write_layers(&self.facts, maker, askers, layers);
         self.replace(&path, &bytes).or_else(|_| {
@@ -756,7 +755,6 @@ impl Store {
 
     /// Withdraws, and gives the new number.
     pub fn withdraw(&self, what: &Withdrawal) -> Result<u64> {
-        self.may_write()?;
         let scratch = self.scratch();
         fs::write(&scratch, serde_json::to_vec(what).on("the withdrawal")?).on(scratch.display())?;
         fs::File::open(&scratch).and_then(|file| file.sync_all()).on(scratch.display())?;
@@ -845,7 +843,6 @@ impl Store {
 
     /// Writes when records were used last, to a day.
     pub fn keep_uses(&self) -> Result<()> {
-        self.may_write()?;
         for name in std::mem::take(&mut *self.used.borrow_mut()) {
             let path = self.dir.join("records").join(name);
             let now = SystemTime::now();
@@ -881,7 +878,6 @@ impl Store {
 
     /// As [`Store::put`], but a symbolic link at the path is kept as what it leads to: where a host's checkout put it there.
     pub fn put_through(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
-        self.may_write()?;
         match world::content(path, &mut |object| self.put_object(object, search)) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -916,7 +912,6 @@ impl Store {
     /// unit's own ([`crate::engine::Engine::dir_is_its_own`]); else it stays, with all that is in it, and the refusal
     /// says `EISDIR`, as an open of a directory does.
     pub fn restore(&self, content: &str, path: &Path, dir_goes: bool) -> Result<std::result::Result<bool, Refused>> {
-        self.may_write()?;
         let Some(parent) = path.parent() else {
             let error = io::Error::new(ErrorKind::InvalidInput, "it has no directory");
             return Ok(Err(Refused { path: path.to_owned(), error }));
@@ -1014,7 +1009,6 @@ impl Store {
     /// Keeps the content of a file of the project before a check gives it another one. Gives where, to be removed once the
     /// file is as it was.
     pub fn keep_original(&self, path: &Path, was: &[u8], made: &[u8]) -> Result<PathBuf> {
-        self.may_write()?;
         let name = path.as_os_str().as_bytes();
         let (scratch, place) = (self.scratch(), self.dir.join("originals").join(world::digest(name)));
         fs::create_dir(&scratch).on(scratch.display())?;
@@ -1036,7 +1030,6 @@ impl Store {
     /// Puts the files of this project back that a check changed and that it could not put back, because it was killed. Gives
     /// each that somebody edited since then or removed, with where its old content is, and leaves it alone.
     pub fn put_back(&self, root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
-        self.may_write()?;
         let dir = self.dir.join("originals");
         let mut edited = Vec::new();
         for entry in fs::read_dir(&dir).on(dir.display())? {
@@ -1063,7 +1056,6 @@ impl Store {
     /// Gives a file of the project this content at once: what is at its path is the old content or the new one, also where
     /// the engine is killed. It keeps its permissions.
     pub fn write_whole(&self, path: &Path, bytes: &[u8]) -> Result<()> {
-        self.may_write()?;
         write_whole(&self.halves(), path, bytes)
     }
 
@@ -1074,7 +1066,6 @@ impl Store {
 
     /// Removes what engines left in this project that were killed while they put an output back or wrote a file whole.
     pub fn clean(&self, root: &Path) -> Result<()> {
-        self.may_write()?;
         let dir = self.dir.join("halves");
         for entry in fs::read_dir(&dir).on(dir.display())? {
             let note = entry.on(dir.display())?.path();
@@ -1233,7 +1224,6 @@ pub struct Collected {
 impl Store {
     /// Removes the files of records that were refused when the store was opened. Another version may have written them.
     pub fn drop_refused(&mut self) -> Result<()> {
-        self.may_write()?;
         let dir = self.dir.join("records");
         for entry in fs::read_dir(&dir).on(dir.display())? {
             let path = entry.on(dir.display())?.path();
@@ -1262,7 +1252,6 @@ impl Store {
     ///
     /// So `collect(Duration::ZERO, _)` still empties the store, and a unit that lives keeps the results the caller promised.
     pub fn collect(&mut self, age: Duration, newest: usize) -> Result<Collected> {
-        self.may_write()?;
         self.take_waiting(true);
         if let Some(refused) = self.refused.first() {
             let what = "nothing is removed, because a file cannot be read and may name what is in use";

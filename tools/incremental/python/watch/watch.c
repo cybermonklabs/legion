@@ -15,6 +15,7 @@
 //          40  uint64 known[4096]   programs and libraries that were looked at: a hash of the stamp of the file or of its
 //                                   build id, whose lowest 3 bits say what was found (`enum verdict`)
 //       32808  int64  began         when the stage began, by the system's clock in nanoseconds
+//       32816  uint64 turn          how many stages are over since then: a process that goes on notes for each what it used
 //
 // Then the records, each at a multiple of 8: uint32 size (of kind and text, without the padding), char kind, text. Bit 31
 // of size is set as the place is taken; when kind and text are there, size is written again without it, with release
@@ -83,7 +84,7 @@
 // - constructors that run before this library's, a program that was linked without the C library, and whoever reads
 //   /proc/<process>/environ, see INCREMENTAL_WATCH and this library in LD_PRELOAD;
 // - what a library does while it is loaded into the process of a stage: its functions come into its tables after that;
-// - a process that outlives watch_end of its stage writes notes that the reader of the stage may have read already;
+// - what a process that outlives watch_end of its stage answers a later one from its memory (what it uses anew is noted);
 // - a library that dlopen looks for by a name without a slash, along its own search path, and does not find;
 // - an open for writing that posix_spawn_file_actions_addopen gives the child through a symbolic link: it is noted for the
 //   link, since the child opens it.
@@ -155,6 +156,7 @@ struct notes {
     _Atomic uint64_t used, ready, lost, first;
     _Atomic uint64_t known[KNOWN];
     int64_t began;
+    _Atomic uint64_t turn;
 };
 static const char MAGIC[8] = "WATCH\0\0\1";
 static const char WATCH[] = "INCREMENTAL_WATCH=";
@@ -396,7 +398,8 @@ static void say(char kind, long process, int dir, const char *path) {
     say_whole(kind, (struct part){number, size}, dir, path, NULL);
 }
 
-// What each process has noted already, so that a loop notes a path once: a table of hashes, which a hash may push out.
+// What each process has noted already, so that a loop notes a path once: a table of hashes, which a hash may push out. It
+// holds for one turn: what a process uses again after its stage is over is noted again, for the stage that goes on then.
 
 #define NOTED 65536
 static _Atomic(_Atomic uint64_t *) noted;
@@ -417,15 +420,21 @@ static uint64_t hash_of(uint64_t hash, const char *text, size_t size) {
     return hash;
 }
 
+static uint64_t in_this_turn(uint64_t hash) {
+    struct place *p = enter();
+    if (p) hash ^= atomic_load_explicit(&p->notes->turn, memory_order_relaxed), leave();
+    return hash ? hash : 1;
+}
+
 static int seen_before(uint64_t hash) {
     _Atomic uint64_t *table = noted_table();
-    if (!hash) hash = 1;
+    hash = in_this_turn(hash);
     return table && atomic_exchange_explicit(&table[hash >> 48], hash, memory_order_relaxed) == hash;
 }
 
 static void forget(uint64_t hash) {
     _Atomic uint64_t *table = atomic_load(&noted);
-    if (!hash) hash = 1;
+    hash = in_this_turn(hash);
     if (table) atomic_compare_exchange_strong_explicit(&table[hash >> 48], &hash, 0, memory_order_relaxed, memory_order_relaxed);
 }
 
@@ -441,6 +450,7 @@ static void forget_the_other_side(uint64_t seed, char kind, const char *whole, s
 
 static int is_seen(uint64_t hash) {
     _Atomic uint64_t *table = noted_table();
+    hash = in_this_turn(hash);
     return table && atomic_load_explicit(&table[hash >> 48], memory_order_relaxed) == hash;
 }
 
@@ -2831,8 +2841,9 @@ OUT int watch_begin(const char *notes) {
     return 0;
 }
 
-/// Stops noting in this process. The file stays for the reader. Threads and forked processes of the stage may still write
-/// into it, never into the notes of the next stage that they can be told apart from.
+/// Stops noting in this process. The file stays for the reader. Threads, forked processes and programs of the stage may
+/// still write into it, never into the notes of the next stage that they can be told apart from. A program that one of them
+/// starts finds the file by its name, and so does one that needs more room.
 OUT void watch_end(void) {
     int before = errno;
     end();

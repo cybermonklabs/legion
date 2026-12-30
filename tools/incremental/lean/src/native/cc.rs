@@ -4,8 +4,7 @@
 //! compile (its `-###` output) with the shared libraries each loads, the headers in each directory that it searches outside
 //! the toolchain, and the macros that it predefines. A link's identity holds the driver, every program that it runs for
 //! the link with `collect2`'s linkers, and the files that the link reads outside the toolchain. The toolchain's own files
-//! are in its digest. Each is found once for a run, and once more after Lake has loaded the project where the run began before
-//! that, and before what a step made is recorded.
+//! are in its digest. Each is found once for a run, and once more before what a step made is recorded.
 //!
 //! A change that comes and is undone between two of these times is not seen, where the step ran in between: then what another
 //! C compiler made is kept. Only a program or a shared library is seen then, by its stamp ([`replaced`]). To close this, each
@@ -17,7 +16,6 @@ use super::Tools;
 use crate::digests::Digests;
 use crate::project::hex;
 use crate::toolchain::{Stamp, stamp_of};
-use incremental::profile;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -27,16 +25,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::thread::JoinHandle;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 type Res<T> = std::result::Result<T, String>;
 
 /// What was found of the tools, each thing once.
 #[derive(Default)]
 struct Found {
-    /// The tools of the project that Lake loaded, and its toolchain, where this was begun for them ([`loaded`]).
-    of: OnceLock<(Tools, PathBuf)>,
     /// By what was asked.
     memo: Mutex<HashMap<String, Res<String>>>,
     /// The questions of other modules, each with how its answer is found.
@@ -51,7 +46,7 @@ struct Found {
 type Find = Arc<dyn Fn(&Tools, &Path) -> Res<String> + Send + Sync>;
 
 /// What this run goes by.
-static NOW: LazyLock<Mutex<Arc<Found>>> = LazyLock::new(Mutex::default);
+static NOW: LazyLock<Arc<Found>> = LazyLock::new(Arc::default);
 
 thread_local! {
     /// Where the answer goes that this thread finds.
@@ -60,20 +55,6 @@ thread_local! {
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn now() -> Arc<Found> {
-    locked(&NOW).clone()
-}
-
-/// What this run goes by where it asks with these tools. A run that began with a guess asks with those of the guess until it
-/// compares the two, also after the load. They can be others than Lake loaded, and then what they are is not for who starts over.
-fn now_with(tools: &Tools, sysroot: &Path) -> Arc<Found> {
-    let now = now();
-    if now.of.get().is_none_or(|(of, at)| of == tools && at == sysroot) {
-        return now;
-    }
-    locked(&BEFORE).as_ref().map(|(before, _)| before.clone()).unwrap_or_default()
 }
 
 fn here() -> Arc<Found> {
@@ -111,59 +92,21 @@ fn asked(
     sysroot: &Path,
     find: impl Fn(&Tools, &Path) -> Res<String> + Send + Sync + 'static,
 ) -> Res<String> {
-    let now = now_with(tools, sysroot);
-    let find = locked(&now.asked).entry(key.clone()).or_insert_with(|| Arc::new(find)).clone();
-    HERE.set(now);
+    let find = locked(&NOW.asked).entry(key.clone()).or_insert_with(|| Arc::new(find)).clone();
+    HERE.set(NOW.clone());
     memo(key, || find(tools, sysroot))
-}
-
-/// Finds in `anew` what was asked of `then`, and gives whether one of the answers is another one.
-fn again(then: &Found, anew: Arc<Found>, tools: &Tools, sysroot: &Path) -> bool {
-    HERE.set(anew);
-    let asked = locked(&then.asked).clone();
-    asked.into_iter().any(|(key, find)| {
-        let was = locked(&then.memo).get(&key).cloned();
-        was != Some(memo(key, || find(tools, sysroot)))
-    })
 }
 
 /// Whether the tools are others than this run goes by. All is found once more from nothing. No list of what was looked at
 /// serves for that: a C compiler does not say what it looked for and did not find, and that can have come.
 pub(super) fn is_another(tools: &Tools, sysroot: &Path) -> bool {
     AGAIN.fetch_add(1, Relaxed);
-    again(&now(), Arc::default(), tools, sysroot)
-}
-
-/// What the run went by before Lake had loaded the project, and what finds that once more.
-static BEFORE: Mutex<Option<(Arc<Found>, JoinHandle<()>)>> = Mutex::new(None);
-
-/// Lake has loaded the project, which has these tools. What is asked from now on is found from nothing, as in a run that begins
-/// now, and so is what was asked before, beside the rest of the run.
-pub(super) fn loaded(tools: &Tools, sysroot: &Path) {
-    let anew = Arc::new(Found { of: (tools.clone(), sysroot.to_path_buf()).into(), ..Found::default() });
-    let before = std::mem::replace(&mut *locked(&NOW), anew.clone());
-    let asked = locked(&before.asked).clone();
-    if asked.is_empty() {
-        return;
-    }
-    let (tools, sysroot) = (tools.clone(), sysroot.to_path_buf());
-    let find = move || {
-        HERE.set(anew);
-        // The run can still be at the first answer to one of these, so nothing is compared here.
-        for (key, find) in asked {
-            let _ = memo(key, || find(&tools, &sysroot));
-        }
-        profile::event_at("the C tools are found once more");
-    };
-    *locked(&BEFORE) = Some((before, std::thread::spawn(find)));
-}
-
-/// Whether the tools are others than the run went by before that.
-pub(super) fn was_another(tools: &Tools, sysroot: &Path) -> bool {
-    let Some((before, finds)) = locked(&BEFORE).take() else { return false };
-    // Where that thread did not come to an answer, it is found here.
-    let _ = finds.join();
-    again(&before, now(), tools, sysroot)
+    HERE.set(Arc::default());
+    let asked = locked(&NOW.asked).clone();
+    asked.into_iter().any(|(key, find)| {
+        let was = locked(&NOW.memo).get(&key).cloned();
+        was != Some(memo(key, || find(tools, sysroot)))
+    })
 }
 
 fn stamp(file: &Path) {
@@ -178,8 +121,7 @@ fn stamp(file: &Path) {
 /// identity. An output that a tool made after that is not of the tool that its identity says, also where the tool is there
 /// again as it was, which [`is_another`] does not see.
 pub(super) fn replaced() -> Option<PathBuf> {
-    let now = now();
-    let stamps = locked(&now.stamps);
+    let stamps = locked(&NOW.stamps);
     stamps.iter().find(|(file, then)| stamp_of(file) != *then).map(|(file, _)| file.clone())
 }
 

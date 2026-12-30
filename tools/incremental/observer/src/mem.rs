@@ -3,7 +3,7 @@
 use crate::answer::errno;
 use crate::span::Files;
 use libc::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
@@ -122,8 +122,8 @@ const OPENS: [c_long; 5] = [SYS_open, SYS_openat, SYS_openat2, SYS_creat, SYS_op
 fn is_opening(tid: i32) -> bool {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{tid}/stat")) else { return false };
     let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next();
-    // It has ended, or it is stopped, and then it waits for the tracer with a call that nobody has read yet.
-    if state.is_none_or(|state| "ZXTt".contains(state)) {
+    // It has ended or is ending, or it is stopped, and then it waits for the tracer with a call that nobody has read yet.
+    if state.is_none_or(|state| "ZXTt".contains(state)) || state_in(&stat).is_some_and(|(_, is_ending)| is_ending) {
         return false;
     }
     match std::fs::read_to_string(format!("/proc/{tid}/syscall")) {
@@ -195,7 +195,7 @@ fn add_held(pid: i32, by: Instant, held: &mut Files) -> Option<()> {
                     add_open(&name.path(), held)?;
                 }
             }
-            Err(_) if is_dead(*tid) => {}
+            Err(_) if is_ending(*tid) => {}
             Err(_) => return None,
         }
     }
@@ -208,7 +208,7 @@ fn add_held(pid: i32, by: Instant, held: &mut Files) -> Option<()> {
     };
     match threads.iter().find_map(maps) {
         Some((tid, maps)) => add_mapped(tid, &maps, held),
-        None => is_dead(pid).then_some(()),
+        None => is_over(pid).then_some(()),
     }
 }
 
@@ -357,8 +357,12 @@ pub fn sockaddr(tid: i32, at: u64, len: usize) -> Result<Vec<u8>, i32> {
 
 /// Whether a process has the network that the recorder has.
 pub fn has_our_network(tid: i32) -> bool {
-    let ours = link("/proc/self/ns/net");
-    ours.is_ok() && ours == link(&format!("/proc/{tid}/ns/net"))
+    shares_our_network(tid) == Ok(true)
+}
+
+/// The same, with the error where nobody can tell.
+pub fn shares_our_network(tid: i32) -> Result<bool, i32> {
+    Ok(link("/proc/self/ns/net")? == link(&format!("/proc/{tid}/ns/net"))?)
 }
 
 /// The kernel's number for a socket, the same for every process that holds it.
@@ -404,7 +408,7 @@ pub fn program(pid: i32) -> Option<(u64, u64)> {
 }
 
 /// The parent of a process, and what [`program`] says of it, in one look.
-fn look(pid: i32) -> Option<(i32, (u64, u64))> {
+pub fn look(pid: i32) -> Option<(i32, (u64, u64))> {
     let of = |thread: &str| {
         let text = std::fs::read_to_string(format!("/proc/{thread}/stat")).ok()?;
         let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(1);
@@ -475,16 +479,41 @@ impl Orphans<'_> {
     }
 }
 
-/// The processes that began at this time or later and still run, below `by`, or as one of these orphans, with when each began.
+/// The processes that began at this time or later and still can do something, below `by`, or as one of these orphans, with when
+/// each began.
 pub fn started_below(by: i32, at: u64, orphans: &Orphans) -> Vec<(i32, u64)> {
     let all = tree();
-    let is_below = |pid: i32| {
-        up(&all, pid, |at, parent, began| if parent == by { Some(true) } else { orphans.has(at, parent, began) })
+    // None where one above it has ended by now. It has another parent then, and what was said of that one says nothing.
+    let is_below = |pid: i32, look: &dyn Fn(i32) -> Option<(i32, u64)>| {
+        let mut at = pid;
+        for _ in 0..256 {
+            let Some((parent, began)) = look(at) else {
+                return if is_gone(at) { None } else { Some(false) }; // `/proc` can hide one that is there
+            };
+            if parent == by || parent == 0 {
+                return Some(parent == by);
+            }
+            if let Some(is_one) = orphans.has(at, parent, began) {
+                return (!is_one || at == pid || !is_over(at)).then_some(is_one);
+            }
+            at = parent;
+        }
+        None
     };
-    // A process that has ended and that its parent did not bury yet can answer nobody.
-    let runs = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|text| !text.contains(") Z "));
-    let is_left = |pid: i32, began: u64| began + 1 >= at && is_below(pid) && runs(pid);
-    all.iter().filter(|(pid, (_, began))| is_left(**pid, *began)).map(|(pid, (_, began))| (*pid, *began)).collect()
+    let is_left = |pid: i32| {
+        // The first look is one at all of them.
+        let mut is_one = is_below(pid, &|one| all.get(&one).copied().or_else(|| process(one)));
+        for _ in 0..64 {
+            if is_one.is_some() || is_over(pid) {
+                break;
+            }
+            std::thread::yield_now();
+            is_one = is_below(pid, &process);
+        }
+        is_one.unwrap_or(true) && !is_over(pid)
+    };
+    let new = all.iter().map(|(pid, (_, began))| (*pid, *began)).filter(|(_, began)| began + 1 >= at);
+    new.filter(|(pid, _)| is_left(*pid)).collect()
 }
 
 /// The orphans of some work, which this process was given (`PR_SET_CHILD_SUBREAPER`), with all below them. They have a
@@ -526,6 +555,11 @@ pub fn signals(tid: i32, key: &str) -> Option<u64> {
     u64::from_str_radix(line.trim(), 16).ok()
 }
 
+/// Whether this thread may take a port that not everybody may take (`CAP_NET_BIND_SERVICE`).
+pub fn may_take_any_port(tid: i32) -> bool {
+    signals(tid, "CapEff").is_none_or(|all| all & 1 << 10 != 0)
+}
+
 pub fn status(pid: i32, key: &str) -> Option<i32> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.trim().parse().ok())
@@ -537,7 +571,7 @@ pub fn may_less(tid: i32) -> bool {
     static ME: std::sync::LazyLock<Option<(String, bool)>> = std::sync::LazyLock::new(|| who("self"));
     match &*ME {
         Some((_, false)) => false,
-        Some((me, true)) => who(&tid.to_string()).is_none_or(|(it, _)| it != *me) && !is_dead(tid),
+        Some((me, true)) => who(&tid.to_string()).is_none_or(|(it, _)| it != *me) && !is_ending(tid),
         None => true,
     }
 }
@@ -561,8 +595,14 @@ pub fn group(tid: i32) -> i32 {
     status(tid, "Tgid").unwrap_or(tid)
 }
 
-/// The thread's process and every process above it, up to and without the recorder, each with what [`program`] says of
-/// it. The kernel uses its numbers again, so a caller forgets these at each mark.
+/// Whether this thread is one of this process now, and not of another one that got its number. It is false also where nobody
+/// may know it.
+pub fn is_of(tid: i32, pid: i32) -> bool {
+    unsafe { syscall(SYS_tgkill, pid, tid, 0) == 0 }
+}
+
+/// The thread's process and every process above it, up to and without the recorder, each with what [`program`] says of it.
+/// [`crate::ends`] keeps the same.
 pub fn parents(tid: i32) -> Vec<(i32, Option<(u64, u64)>)> {
     let me = std::process::id() as i32;
     let mut chain = Vec::new();
@@ -585,22 +625,50 @@ pub fn threads(pid: i32) -> impl Iterator<Item = i32> {
 }
 
 /// Whether a process has ended, also where nobody has buried it yet. Its first thread can end before the others.
-fn has_ended(pid: i32) -> bool {
+pub fn has_ended(pid: i32) -> bool {
     is_dead(pid) && threads(pid).all(is_dead)
 }
 
-/// Whether the process that had this number at that time has ended. Another one can have it by now.
-pub fn is_over(pid: i32, at: u64) -> bool {
-    is_dead(pid) || process(pid).is_none_or(|(_, began)| began > at)
+/// Whether the process that had this number at that time does nothing any more. Another one can have it by now.
+pub fn is_over_since(pid: i32, at: u64) -> bool {
+    is_over(pid) || process(pid).is_none_or(|(_, began)| began > at)
+}
+
+/// Whether a process does nothing any more: each thread of it has ended or is ending ([`is_ending`]).
+pub fn is_over(pid: i32) -> bool {
+    is_ending(pid) && threads(pid).all(is_ending)
 }
 
 /// Whether a thread has ended, also where nobody has buried it yet.
 pub fn is_dead(tid: i32) -> bool {
-    let state = |text: String| text[text.rfind(')')? + 1..].split_ascii_whitespace().next().map(str::to_owned);
-    match std::fs::read_to_string(format!("/proc/{tid}/stat")) {
-        Ok(text) => matches!(state(text).as_deref(), Some("Z" | "X")),
-        Err(_) => true,
-    }
+    state(tid).0
+}
+
+/// Whether a thread has ended, or is ending and so makes no call any more. By then the kernel can have taken its memory and its
+/// directory from it, so that a look at it says nothing of what it was.
+pub fn is_ending(tid: i32) -> bool {
+    let (is_dead, is_ending) = state(tid);
+    is_dead || is_ending
+}
+
+/// Whether a thread has ended, and whether the kernel is about to end it.
+fn state(tid: i32) -> (bool, bool) {
+    // Nothing is there of one that is buried.
+    std::fs::read_to_string(format!("/proc/{tid}/stat"))
+        .map_or((true, true), |text| state_in(&text).unwrap_or_default())
+}
+
+fn state_in(text: &str) -> Option<(bool, bool)> {
+    const PF_EXITING: u64 = 4;
+    // The name of its program comes before that, and can hold anything.
+    let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace();
+    let is_dead = matches!(words.next()?, "Z" | "X");
+    Some((is_dead, words.nth(5)?.parse::<u64>().ok()? & PF_EXITING != 0))
+}
+
+/// Whether the kernel has no such thread any more. It says so itself, since `/proc` can hide a thread that is there.
+pub fn is_gone(tid: i32) -> bool {
+    unsafe { syscall(SYS_tkill, tid, 0) == -1 && errno() == ESRCH }
 }
 
 /// For a test here that starts a process, and one that counts who has a socket: until its program starts, the new process
@@ -643,37 +711,88 @@ pub fn disown(pid: i32) {
 
 /// The processes that made a call, by their number and when they began, with the recorder that heard it. The kernel gives the
 /// orphans of all works to this one program, and only this says whose one is.
-static HEARD: std::sync::Mutex<BTreeMap<(i32, u64), usize>> = std::sync::Mutex::new(BTreeMap::new());
+///
+/// A process can live without a call. It has the memory of its maker, whose call for it was heard, and the kernel picks the
+/// place of the stack anew for each program. So `stacks` has these places, each with the recorders that heard it.
+struct AllHeard {
+    /// The recorders that there are now.
+    recorders: BTreeSet<usize>,
+    processes: BTreeMap<(i32, u64), usize>,
+    stacks: BTreeMap<u64, BTreeSet<usize>>,
+}
 
-/// What one recorder of this program heard. It is forgotten with the recorder.
+static HEARD: std::sync::Mutex<AllHeard> =
+    std::sync::Mutex::new(AllHeard { recorders: BTreeSet::new(), processes: BTreeMap::new(), stacks: BTreeMap::new() });
+
+impl AllHeard {
+    fn is_anothers(&self, me: usize, pid: i32, (began, stack): (u64, u64)) -> bool {
+        match self.processes.get(&(pid, began)) {
+            Some(who) => *who != me,
+            None => self.stacks.get(&stack).is_some_and(|all| !all.contains(&me)),
+        }
+    }
+}
+
+/// What one recorder of this program heard.
 pub struct Heard(usize);
 
 impl Default for Heard {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        let me = Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        Self::all().recorders.insert(me.0);
+        me
     }
 }
 
 impl Heard {
-    fn all() -> std::sync::MutexGuard<'static, BTreeMap<(i32, u64), usize>> {
+    fn all() -> std::sync::MutexGuard<'static, AllHeard> {
         HEARD.lock().unwrap_or_else(|held| held.into_inner())
     }
 
-    /// This process made a call here.
-    pub fn hears(&self, pid: i32, began: u64) {
-        Self::all().insert((pid, began), self.0);
+    /// This process made a call here. `now` is when it began, and where the stack of its program begins or 0
+    /// ([`program`]).
+    pub fn hears(&self, pid: i32, (began, stack): (u64, u64)) {
+        let mut all = Self::all();
+        all.processes.insert((pid, began), self.0);
+        if stack != 0 {
+            all.stacks.entry(stack).or_default().insert(self.0);
+        }
     }
 
-    /// Whether another recorder of this program heard this process, so that it is of another work.
-    pub fn is_anothers(&self, pid: i32, began: u64) -> bool {
-        Self::all().get(&(pid, began)).is_some_and(|who| *who != self.0)
+    /// Whether this process is of the work of another recorder of this program.
+    pub fn is_anothers(&self, pid: i32, now: (u64, u64)) -> bool {
+        Self::all().is_anothers(self.0, pid, now)
     }
 }
 
+/// A process can outlive the recorder of its work, and is no other recorder's then either. So those stay that still run.
 impl Drop for Heard {
     fn drop(&mut self) {
-        Self::all().retain(|_, who| *who != self.0);
+        {
+            let mut all = Self::all();
+            all.recorders.remove(&self.0);
+            if all.recorders.is_empty() {
+                all.processes.clear();
+                all.stacks.clear();
+                return;
+            }
+        }
+        // Without the lock, since this reads of each process below this program.
+        let here = below(std::process::id().cast_signed()).into_iter();
+        let here: BTreeMap<i32, (u64, u64)> = here.filter_map(|pid| Some((pid, program(pid)?))).collect();
+        let AllHeard { recorders, processes, stacks } = &mut *Self::all();
+        for (pid, (began, stack)) in &here {
+            if stacks.get(stack).is_some_and(|who| who.iter().eq([&self.0])) {
+                processes.entry((*pid, *began)).or_insert(self.0);
+            }
+        }
+        let runs = |(pid, began): &(i32, u64)| here.get(pid).is_some_and(|now| now.0 == *began);
+        processes.retain(|one, who| recorders.contains(who) || runs(one));
+        stacks.retain(|_, who| {
+            who.remove(&self.0);
+            !who.is_empty()
+        });
     }
 }
 
@@ -762,7 +881,8 @@ pub fn age_ms(t: (i64, i64)) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::*;
+    use std::io::Read;
 
     #[test]
     fn a_path_is_the_same_however_it_is_written() {
@@ -780,6 +900,201 @@ mod tests {
             ("/a/..", "/a/.."),
         ] {
             assert_eq!(String::from_utf8(clean(written.as_bytes())).unwrap(), path, "{written}");
+        }
+    }
+    #[test]
+    fn a_process_that_never_made_a_call_is_of_the_recorder_that_heard_its_maker() {
+        use std::process::{Command, Stdio};
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        // Both sides of the pipe are the shell once more, with its memory, and they only wait.
+        let start = || {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", "echo ok; read one | read two; :"]).stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut shell = shell.spawn().unwrap();
+            shell.stdout.as_mut().unwrap().read_exact(&mut [0; 3]).unwrap();
+            let pid = shell.id().cast_signed();
+            let made = loop {
+                match below(pid)[..] {
+                    [one, other] => break [one, other],
+                    _ => std::thread::yield_now(),
+                }
+            };
+            (shell, pid, made)
+        };
+        let ((mut shell, pid, made), (mut stranger, _, strangers)) = (start(), start());
+        let now = |pid: i32| program(pid).unwrap();
+        let (own, other, both) = (Heard::default(), Heard::default(), Heard::default());
+        other.hears(pid, now(pid));
+        both.hears(-1, now(pid));
+        let is = |who: &Heard, pids: [i32; 2]| pids.map(|pid| who.is_anothers(pid, now(pid)));
+        assert_eq!(is(&own, made), [true; 2]);
+        assert_eq!(is(&other, made), [false; 2]);
+        assert_eq!(is(&both, made), [false; 2], "a program that both heard is for each its own");
+        assert_eq!(is(&own, strangers), [false; 2], "nobody heard its maker");
+        drop(both);
+        drop(other);
+        assert_eq!(is(&own, made), [true; 2], "they outlive the recorder of their work");
+        assert_eq!(is(&own, strangers), [false; 2]);
+        let was = (made[0], now(made[0]));
+        for shell in [&mut shell, &mut stranger] {
+            drop(shell.stdin.take());
+            shell.wait().unwrap();
+        }
+        drop(Heard::default());
+        assert!(!own.is_anothers(was.0, was.1), "nothing is kept of one that has ended");
+    }
+
+    #[test]
+    fn the_state_of_a_thread_stands_behind_the_name_of_its_program() {
+        let text = |name: &str, state: &str, flags: u64| format!("7 ({name}) {state} 1 7 7 0 -1 {flags} 0 0 0 0 0 0\n");
+        for (text, is) in [
+            (text("sh", "S", 0x40_4000), (false, false)),
+            (text("sh", "R", 0x40_0004), (false, true)),
+            (text("sh", "Z", 0x40_800c), (true, true)),
+            (text("sh", "X", 0x40_800c), (true, true)),
+            (text("a) Z 1 7 7 0 -1 4 (b", "S", 0x40_4000), (false, false)),
+        ] {
+            assert_eq!(state_in(&text), Some(is), "{text}");
+        }
+        assert_eq!(state(std::process::id().cast_signed()), (false, false));
+        assert_eq!(state(i32::MAX), (true, true));
+    }
+
+    /// Makes a process that does this and never comes back. It has nothing open but the first three.
+    fn forked(does: impl Fn()) -> i32 {
+        let pid = unsafe { fork() };
+        if pid == 0 {
+            // SAFETY: the process has only this thread, and calls nothing that takes a lock or memory.
+            unsafe { syscall(SYS_close_range, 3, u32::MAX, 0) };
+            does();
+            unsafe { _exit(0) };
+        }
+        assert!(pid > 0);
+        pid
+    }
+
+    fn end(pid: i32) {
+        unsafe {
+            kill(pid, SIGKILL);
+            waitpid(pid, std::ptr::null_mut(), __WALL);
+        }
+    }
+
+    /// The kernel takes the memory of a process first, and says only later that it has ended.
+    #[test]
+    fn a_process_without_memory_does_nothing_any_more() {
+        const LEN: usize = 128 << 20;
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let mut was_ending = 0;
+        for _ in 0..50 {
+            // Much memory in small pages, which takes the kernel a while.
+            let pid = forked(|| unsafe {
+                let at = mmap(std::ptr::null_mut(), LEN, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                madvise(at, LEN, MADV_NOHUGEPAGE);
+                (0..LEN).step_by(PAGE).for_each(|to| at.cast::<u8>().add(to).write_volatile(1));
+                raise(SIGSTOP);
+            });
+            while unsafe { waitpid(pid, std::ptr::null_mut(), WUNTRACED) } != pid {}
+            assert!(program(pid).is_some_and(|(_, stack)| stack != 0) && !is_over(pid));
+            unsafe { kill(pid, SIGKILL) };
+            while !is_dead(pid) {
+                if program(pid).is_none_or(|(_, stack)| stack == 0) {
+                    let is_dead = is_dead(pid);
+                    assert!(is_over(pid), "it has no memory any more");
+                    was_ending += usize::from(!is_dead);
+                }
+            }
+            assert!(is_over(pid) && has_ended(pid));
+            end(pid);
+            if was_ending > 0 {
+                return;
+            }
+        }
+        panic!("no look came between the end of the memory and that of the process, so nothing is known");
+    }
+
+    /// Of a process whose first thread has ended the kernel says that it has ended, and another one is at work.
+    #[test]
+    fn a_process_lives_as_long_as_one_of_its_threads() {
+        extern "C" fn waits(_: *mut c_void) -> c_int {
+            loop {
+                unsafe { pause() };
+            }
+        }
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let (path, mut stack) = (std::ffi::CString::new(file).unwrap(), vec![0u128; 4096]);
+        let top = stack.as_mut_ptr_range().end;
+        let before = now();
+        let pid = forked(|| unsafe {
+            open(path.as_ptr(), O_RDONLY);
+            let shares = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_SYSVSEM | CLONE_THREAD;
+            if clone(waits, top.cast(), shares, std::ptr::null_mut()) > 0 {
+                syscall(SYS_exit, 0);
+            }
+        });
+        while !is_dead(pid) {
+            std::thread::yield_now();
+        }
+        let is_there = (has_ended(pid), is_over(pid));
+        let me = std::process::id().cast_signed();
+        let orphans = Orphans { first: -1, is_adopted: &|_, _| false, is_others: &|_| false };
+        let left = started_below(me, before, &orphans);
+        let open = held(&Holders { own: vec![pid], around: Vec::new(), others: Vec::new() });
+        end(pid);
+        assert_eq!(is_there, (false, false));
+        assert!(left.iter().any(|(one, _)| *one == pid), "{left:?}");
+        use std::os::unix::fs::MetadataExt;
+        let of = std::fs::metadata(file).unwrap();
+        assert!(open.is_some_and(|open| open.contains(&(of.dev(), of.ino()))), "what it has open");
+        assert!(has_ended(pid) && is_over(pid));
+    }
+
+    /// Between two looks a process can get another parent, and then what is known of the first one says nothing of it.
+    #[test]
+    fn whose_an_orphan_is_nobody_says_by_a_process_that_ended_in_the_middle() {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        assert_eq!(unsafe { prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }, 0);
+        // Only a process with one filter more than this program is taken for one of a work.
+        let filters = || unsafe {
+            let mut allow = sock_filter { code: (BPF_RET | BPF_K) as u16, jt: 0, jf: 0, k: SECCOMP_RET_ALLOW };
+            let program = sock_fprog { len: 1, filter: &raw mut allow };
+            match prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+                + prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &raw const program)
+            {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        };
+        for is_anothers in [true, false] {
+            let before = now();
+            let mut shell = Command::new("sh");
+            shell.args(["-c", "sleep 99 & echo $!; read stop"]).stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut shell = unsafe { shell.pre_exec(filters) }.spawn().unwrap();
+            let mut said = Vec::new();
+            while said.last() != Some(&b'\n') {
+                let mut byte = [0];
+                shell.stdout.as_mut().unwrap().read_exact(&mut byte).unwrap();
+                said.push(byte[0]);
+            }
+            let made: i32 = String::from_utf8(said).unwrap().trim().parse().unwrap();
+            let (top, shell) = (shell.id().cast_signed(), std::cell::RefCell::new(shell));
+            let is_others = |one: i32| {
+                if one == top {
+                    let mut shell = shell.borrow_mut();
+                    shell.kill().unwrap();
+                    shell.wait().unwrap();
+                }
+                one == made && is_anothers
+            };
+            let orphans = Orphans { first: -1, is_adopted: &|_, _| false, is_others: &is_others };
+            let left = started_below(-1, before, &orphans);
+            let has_ended = is_dead(top);
+            end(made);
+            assert!(has_ended, "nobody asked for the one above it");
+            assert_eq!(left.iter().any(|(one, _)| *one == made), !is_anothers, "{left:?}");
         }
     }
 }

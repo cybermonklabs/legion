@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 
-from run_edits import UNIT, built, compare, settings
+from run_edits import UNIT, built, compare, settings, within
 
 # A message of Lean's own, in `libleanshared.so`, and a module that puts it into its outputs
 SAYS, SAYS_ELSE = b"declaration uses `", b"declaration USES `"
@@ -95,14 +95,14 @@ def main():
         """What became of each module, how the build ended, what it said, and how long it took."""
         command = [options.program, "run", "--store", work / store, "--root", tree, "--jobs", str(options.jobs)]
         began = time.monotonic()
-        done = subprocess.run(list(map(str, command)), env=env, capture_output=True, text=True, check=False)
+        done = within(list(map(str, command)), env=env)
         lines = (UNIT.match(line) for line in done.stdout.splitlines())
         ends = {found[2]: found[1] for found in lines if found}
         return ends, done.returncode, done.stdout + done.stderr, time.monotonic() - began
 
     def lake(tree):
         cache = work / f"{tree.name}-cache"
-        return subprocess.run(["lake", "build"], cwd=tree, env=env | {"LAKE_CACHE_DIR": str(cache)}, capture_output=True, text=True, check=False)
+        return within(["lake", "build"], cwd=tree, env=env | {"LAKE_CACHE_DIR": str(cache)})
 
     done = subprocess.run([toolchain / "bin/lean", "--verify-toolchain"], env=env, capture_output=True, text=True, check=False)
     check("the copy is a toolchain", done.returncode == 0, done.stderr[-300:])

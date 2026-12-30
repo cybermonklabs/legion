@@ -16,6 +16,10 @@ use std::rc::Rc;
 /// The number of a unit that makes something.
 type MakerNo = u32;
 
+/// Set in the number of a maker of a place that the plug-in named ([`Unit::writes`]), and not of one that a result names.
+/// A unit that reads such a place is ordered after it, which a read that only turned out so never is.
+const SAID: MakerNo = 1 << 31;
+
 /// The makers of a directory and of those above it. `None` where there is none, as for most.
 type Above = Option<Rc<[MakerNo]>>;
 
@@ -95,11 +99,14 @@ pub struct Reads {
     above: Map<Vec<u8>, Above>,
     /// How many questions were compared with the outputs.
     compared: usize,
+    /// Whether a call left the questions of its units out, as nobody made anything yet.
+    left_out: bool,
 }
 
 impl Reads {
     /// The units that make something that each of these units asked about by its path when it ran, as far as the results of
-    /// all these units say what each makes. Every result counts that a decision can use, since an older one can come back.
+    /// all these units say what each makes, and the plug-in where each writes ([`Unit::writes`]). Every result counts that a
+    /// decision can use, since an older one can come back. Each with whether the plug-in says that it writes there.
     ///
     /// `rests_on` gives, for a question that falls on no path of its own, the questions on which its answer rests
     /// ([`Engine::reads`](crate::engine::Engine::reads)).
@@ -113,11 +120,13 @@ impl Reads {
         makers: impl Iterator<Item = &'u str>,
         touched: &BTreeMap<String, Vec<PathBuf>>,
         rests_on: impl Fn(&str, QuestionNo) -> Vec<QuestionNo>,
-    ) -> BTreeMap<String, BTreeSet<String>> {
+    ) -> BTreeMap<String, BTreeMap<String, bool>> {
         makers.for_each(|maker| self.take(store, world, maker));
         touched.iter().for_each(|(unit, paths)| self.take_touched(unit, paths));
+        units.iter().for_each(|unit| self.take_writes(world, unit));
         let mut reads = BTreeMap::new();
         if self.made.is_empty() {
+            self.left_out |= !units.is_empty();
             return reads;
         }
         let looks = world.looks_number();
@@ -126,7 +135,7 @@ impl Reads {
         }
         let mut ways = Ways::new(world);
         for unit in units {
-            let (mut lists, mut found) = (Set::default(), BTreeSet::new());
+            let (mut lists, mut found) = (Set::default(), BTreeSet::<MakerNo>::new());
             for list in records(store, &unit.unit).flat_map(|record| &record.notes) {
                 // Records share lists.
                 if !lists.insert(list.as_ptr()) {
@@ -151,10 +160,16 @@ impl Reads {
                     }
                 }
             }
-            let found = found.into_iter().map(|maker| self.makers.get(maker)).filter(|maker| **maker != unit.unit);
-            let found: BTreeSet<String> = found.cloned().collect();
-            if !found.is_empty() {
-                reads.insert(unit.unit.clone(), found);
+            let mut makers: BTreeMap<String, bool> = BTreeMap::new();
+            for maker in found {
+                let name = self.makers.get(maker & !SAID);
+                if *name == unit.unit {
+                    continue;
+                }
+                *makers.entry(name.clone()).or_default() |= maker & SAID != 0;
+            }
+            if !makers.is_empty() {
+                reads.insert(unit.unit.clone(), makers);
             }
         }
         reads
@@ -172,7 +187,7 @@ impl Reads {
         let mut reads = BTreeMap::new();
         let mut ways = Ways::new(world);
         for unit in units {
-            let mut found = BTreeSet::new();
+            let mut found: BTreeSet<MakerNo> = BTreeSet::new();
             let notes = records(store, &unit.unit).flat_map(|record| &record.notes).flat_map(|list| list.iter());
             let asked: Set<QuestionNo> = notes.map(|note| store.facts.notes.get(*note).question).collect();
             for question in asked {
@@ -186,7 +201,8 @@ impl Reads {
                     found.extend(&self.of[&rest].falls);
                 }
             }
-            let found = found.into_iter().map(|maker| self.makers.get(maker)).filter(|maker| **maker != unit.unit);
+            let found =
+                found.into_iter().map(|maker| self.makers.get(maker & !SAID)).filter(|maker| **maker != unit.unit);
             let found: BTreeSet<String> = found.cloned().collect();
             if !found.is_empty() {
                 reads.insert(unit.unit.clone(), found);
@@ -204,7 +220,8 @@ impl Reads {
     /// can be a link, or have one in it.
     pub fn lead_as_before<'u>(&self, store: &Store, world: &World, makers: impl Iterator<Item = &'u str>) -> bool {
         let makers: BTreeSet<&str> = makers.collect();
-        let falls = |one: &Compared| one.falls.iter().any(|maker| makers.contains(self.makers.get(*maker).as_str()));
+        let falls =
+            |one: &Compared| one.falls.iter().any(|maker| makers.contains(self.makers.get(*maker & !SAID).as_str()));
         let mut ways = Ways::new(world);
         let mut on_them = self.of.iter().filter(|(_, one)| falls(one));
         on_them.all(|(question, one)| ways.of(store.facts.questions.get(*question)) == one.at)
@@ -219,7 +236,16 @@ impl Reads {
         makers: impl Iterator<Item = &'u str>,
     ) -> Vec<String> {
         makers.for_each(|maker| self.take(store, world, maker));
-        self.falls(at).into_iter().map(|maker| self.makers.get(maker).clone()).collect()
+        let falls: BTreeSet<MakerNo> = self.falls(at).into_iter().map(|maker| maker & !SAID).collect();
+        falls.into_iter().map(|maker| self.makers.get(maker).clone()).collect()
+    }
+
+    /// Each question that a record of a unit of an earlier call asks, with where it asks where that was worked out with the
+    /// looks of now. `None` where a call left the questions of its units out.
+    pub fn asked<'s>(&'s self, world: &World) -> Option<impl Iterator<Item = (QuestionNo, Option<Option<&'s At>>)>> {
+        let now = world.looks_number().filter(|now| Some(*now) == self.looks);
+        let is_now = move |one: &Compared| now.is_some() && one.turn == self.turn;
+        (!self.left_out).then(|| self.of.iter().map(move |(no, one)| (*no, is_now(one).then_some(one.at.as_ref()))))
     }
 
     /// How many questions were compared with the outputs of the project, each time that it was done.
@@ -239,6 +265,23 @@ impl Reads {
         for kept in done.flat_map(|record| record.outputs.values()) {
             let Kept::Path(path, _) = kept else { continue };
             let Some(at) = world.places().at(path) else { continue };
+            for at in ways.of_output(at).as_output() {
+                self.add(maker, at);
+            }
+        }
+    }
+
+    /// Takes the places at which the plug-in says that a run of this unit, or of those that it makes, can write
+    /// ([`Unit::writes`]), as if a result of it named them, with [`SAID`]. They count for who reads from whom, and for nothing
+    /// else.
+    fn take_writes(&mut self, world: &World, unit: &Unit) {
+        if unit.writes.is_empty() {
+            return;
+        }
+        let maker = self.makers.number(unit.unit.clone()) | SAID;
+        let mut ways = Ways::new(world);
+        for below in &unit.writes {
+            let Some(at) = world.places().at(below) else { continue };
             for at in ways.of_output(at).as_output() {
                 self.add(maker, at);
             }

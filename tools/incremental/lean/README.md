@@ -156,7 +156,6 @@ A file or directory that a compile makes for itself under a random name is no in
 - `test/toolchain.py` writes to files of a copy of the toolchain, before and during a build, and builds with it beside `lake build`.
   With the fault `trusting` of `test/programs/planted.lean` its check of a file that changes during a build fails.
 - `test/faulty_edits.py` shows that `test/run_edits.py` can fail: with each of these faults, some edit must leave something else than a build from nothing does.
-- `test/gate.py` shows that the tests in `tests/cost.rs` of a run that begins before Lake has loaded the project can fail: each comparison that such a run makes is taken away once (`test/faults.py`), and the test that is there for it must fail in each of five rounds.
 - `programs/replay.lean` decides captured builds of another project from their records, and holds each answer against Lake's.
 - `programs/captured.lean` serves the same captured builds as a plug-in, so that the engine decides them itself.
 - `programs/viewcost.lean` measures what it takes to find what each module of a captured build sees.

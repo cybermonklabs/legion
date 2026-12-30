@@ -41,7 +41,7 @@ import time
 import faults
 import rights
 import toolchain
-from run_edits import LAKE, Lane, Program, built, by_module, named
+from run_edits import LAKE, LIMIT, Lane, Program, built, by_module, named
 
 TOML = 'name = "garden"\ndefaultTargets = ["Garden"]\n'
 LIB = '\n[[lean_lib]]\nname = "Garden"\n'
@@ -267,7 +267,7 @@ class Case:
     without which Lake can't build it: then nothing is built from nothing either, and the case is not judged. `because` names, by a
     change, modules that have to compile after it, each with a part of the reason that `leanplug` has to give, or none. `waits` names, by
     a change, modules that ran in the build after it before something else that they read changed: they do not start again in that
-    build, and `leanplug` has to say that the next one starts them."""
+    build, and `leanplug` has to say that the next one starts them. A build that takes more than `limit` seconds has gone wrong."""
 
     what: str
     files: dict
@@ -285,6 +285,7 @@ class Case:
     needs: tuple = ()
     because: dict = dataclasses.field(default_factory=dict)
     waits: dict = dataclasses.field(default_factory=dict)
+    limit: int = LIMIT
 
 
 OPENED = 'let h ← IO.FS.Handle.mk "{}" .read\n  discard <| h.{}\n'.format
@@ -360,16 +361,19 @@ run_cmd do
 {}  unless (← System.FilePath.pathExists "shared/done") do
     IO.FS.writeFile "shared/done" "done"
 """.format
-# The same for the rights to a file alone: one module sets them, and the other says whether it can open the file to write.
+# The same for the rights to a file alone: one module sets them, once for each turn that its source names, and the other says whether
+# it can open the file to write.
 SHUTS = """import Lean.Elab.Command
 
 run_cmd do
-  IO.FS.createDirAll "shared"
-  unless (← System.FilePath.pathExists "shared/one") do
-    IO.FS.writeFile "shared/one" "one"
-  IO.setAccessRights "shared/one" {{ user := {{ read := true, write := {} }} }}
-  unless (← System.FilePath.pathExists "shared/done") do
-    IO.FS.writeFile "shared/done" "done"
+  unless (← System.FilePath.pathExists "shared/turn-{1}") do
+    IO.FS.createDirAll "shared"
+    unless (← System.FilePath.pathExists "shared/one") do
+      IO.FS.writeFile "shared/one" "one"
+    IO.setAccessRights "shared/one" {{ user := {{ read := true, write := {0} }} }}
+    IO.FS.writeFile "shared/turn-{1}" ""
+    unless (← System.FilePath.pathExists "shared/done") do
+      IO.FS.writeFile "shared/done" "done"
 """.format
 WAITS = """import Lean.Elab.Command
 open Lean Elab Command
@@ -464,7 +468,7 @@ def peeks(what, steps, acts, **settings):
     """A case in which each module of `acts` reads an output of a later module, and then does this."""
     looks_for = lambda older: {f"Garden/{name}.lean": PEEKS(older) + act for name, act in acts.items()}
     both = also(fill, write("Garden/Late.lean", late("late_two", *acts)), *(write(name, text) for name, text in looks_for("late_one").items()))
-    return Case(what, files(**{"Garden/Late.lean": late("late_one", *acts)}, **looks_for("late_none")), steps(both), first=[fill], lake=False, found_by=("files",), **settings)
+    return Case(what, files(**{"Garden/Late.lean": late("late_one", *acts)}, **looks_for("late_none")), steps(both), first=[fill], lake=False, **{"found_by": ("files",)} | settings)
 
 
 def changes_meanwhile(what, look, was, change, place, because, fault="during", **more):
@@ -517,6 +521,12 @@ def fill(one):
 def gives_unsaid(lists, act="pure ()"):
     """`Give`, which does this once these modules have listed `shared`."""
     return "".join(f"import Garden.{name}\n" for name in lists) + f"import Lean.Elab.Command\n\n{BY_RENAME}\nrun_cmd do\n  {act}\n"
+
+
+def below(more):
+    """Two modules that list `shared`, and `Give`, which imports both and puts a file there."""
+    give = gives_unsaid(["List", "More"], 'put "shared/two"')
+    return {"Garden/List.lean": COUNTS + more, "Garden/More.lean": "import Garden.List\n" + COUNTS + more, "Garden/Give.lean": give + more}
 
 
 def is_there(one):
@@ -832,7 +842,7 @@ CASES = {
         kept=dict.fromkeys(("they do it again", "they do it once more"), ("Garden.A", "Garden.B", "Garden.List")),
         # as in `written-beside`
         lake=False,
-        found_by=("unlooked",),
+        found_by=("unlooked", "all-again"),
     ),
     "lists-and-acts-once": Case(
         "compile-time code lists a directory and then writes or moves a file once, and after it a file comes there that nobody says",
@@ -853,6 +863,26 @@ CASES = {
         lake=False,
         found_by=("unlooked",),
     ),
+    # Each needs what the other does: `Give` imports both, and writes where they look. So they do not fit each other before a second build,
+    # and each build has to end.
+    "lists-where-its-importer-writes": Case(
+        "compile-time code lists a directory, and a module that imports it puts a file there that nobody says",
+        files(**below("")) | {"shared/one": ""},
+        [
+            ("nothing changes", is_there),
+            ("nor now", nothing),
+            ("the file is gone", also(remove("shared/two"), is_there)),
+            ("nothing changes after it", is_there),
+            ("all three change", also(is_there, *writes(below("-- again\n")))),
+        ],
+        waits={"before a change": ("Garden.List", "Garden.More")},
+        # Where the file is gone, what they said before it was there comes back, and what they said of it does so after `Give`.
+        kept=dict.fromkeys(("nor now", "the file is gone"), ("Garden.A", "Garden.B", "Garden.List", "Garden.More")),
+        # as in `written-beside`
+        lake=False,
+        found_by=("all-again",),
+        limit=120,
+    ),
     "reads-a-later-output": peeks(
         "compile-time code reads an output of a module that compiles after it, which it does not import, and then writes or moves a file once",
         lambda both: [
@@ -867,6 +897,7 @@ CASES = {
         because=dict.fromkeys(("nothing changes", "nothing changes after it"), {"Garden.Marks": RAN_TWICE, "Garden.Moves": "no question stands for `rename`"}),
         kept=dict.fromkeys(("nothing changes", "nothing changes after it"), ("Garden.A", "Garden.B", "Garden.Peek", "Garden.Late"))
         | dict.fromkeys(("nor now", "nor then"), ("Garden.A", "Garden.B", "Garden.Peek", "Garden.Late", "Garden.Marks")),
+        found_by=("files", "leftover"),
     ),
     # Here the second compile fails, where a build from nothing has only one. That is known, and `leanplug` has to say it.
     "reads-a-later-output-and-fails": peeks(
@@ -905,12 +936,16 @@ CASES = {
     ),
     "rights-beside": Case(
         "compile-time code changes nothing but the rights to a file that compile-time code of another module opens",
-        files(**{"Garden/Give.lean": SHUTS("true"), "Garden/Open.lean": OPENS}),
+        files(**{"Garden/Give.lean": SHUTS("true", 1), "Garden/Open.lean": OPENS}),
         [
+            # In the first build the file comes while `Open` waits for it. Here nobody touches it, so the record of `Open` is whole.
             ("nothing changes", nothing),
-            ("nobody may write it", write("Garden/Give.lean", SHUTS("false"))),
-            ("and its owner may", write("Garden/Give.lean", SHUTS("true"))),
+            ("nobody may write it", write("Garden/Give.lean", SHUTS("false", 2))),
+            ("nothing changes after it", nothing),
         ],
+        # So `Open` is kept until `Give` has set the rights, and only they can have it compile then. Lean writes down that nothing was
+        # there for `Open` then, so it starts at once in each later build, and a third change of the rights would come beside it.
+        because={"nobody may write it": {"Garden.Open": '"opens","shared/one"'}},
         # Lake keeps `Garden.Open`: it compares what a module read before anything of this build ran, and never the rights.
         lake=False,
         rights=True,
@@ -1386,6 +1421,7 @@ class World:
             subprocess.run(["chmod", "-R", "u+rwX", one.tree], check=True)
         shutil.rmtree(one.dir / "elsewhere", ignore_errors=True)
         one.clear()
+        one.limit = case.limit
         outside = one.tree.parent / "outside"
         shutil.rmtree(outside, ignore_errors=True)
         toolchain = str(one.builds.toolchain)
@@ -1500,6 +1536,8 @@ def main():
     options.of_faults = {fault for name in options.cases or CASES for fault in CASES[name].found_by} if options.faults else set()
     if unknown := options.of_faults - faults.names().keys():
         sys.exit(f"there is no fault {sorted(unknown)}")
+    if unnamed := faults.OF_SURROUNDINGS - {fault for case in CASES.values() for fault in case.found_by}:
+        sys.exit(f"no case names the fault {sorted(unnamed)}, so nothing shows that a case finds it")
     controls = dict(options.control) | {name: f"LEANPLUG_FAULT={name} {options.faults}" for name in sorted(options.of_faults)}
     options.programs = {name: [*LAKE[name], "lake", "build", "-v"] for name in options.lake if name != "none"} | dict(options.program) | controls
     work = pathlib.Path(options.work).resolve()
