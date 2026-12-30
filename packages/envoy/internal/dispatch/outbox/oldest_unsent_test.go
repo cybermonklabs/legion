@@ -278,7 +278,7 @@ func TestTheOldestUnsentAgeLeavesOutALaterReleasesDeliveries(t *testing.T) {
 		requireOldestUnsent(t, unsent, want, true, state)
 	}
 
-	laterExec(t, rig.database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	laterExec(t, rig.database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	direct := seedLaterDirectPost(t, rig.database)
 	carried := seedLaterCarriedPost(t, rig.database)
 	paired, _ := seedLaterMirroredPair(t, rig.database, rig, carried, laterRaced)

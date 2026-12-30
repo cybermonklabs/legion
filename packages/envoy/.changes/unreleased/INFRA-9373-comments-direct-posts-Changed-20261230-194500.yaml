@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch's `comments` table gets three columns, `direct_session_id`, `broadcast_id` and
+  `broadcast_position`, and four indexes, `comments_direct_session_created`,
+  `comments_broadcast_position`, `comments_naming_no_node` and `comments_direct_roots`. No code
+  reads or writes them yet: a later release, which keeps direct messages and broadcasts as
+  comments, reads them from its start, and on a table larger than 64 MiB the job `owed index
+  build` needs time to build the indexes. Let that job finish before you deploy the later
+  release: `dispatch: built an owed index` names each index it built. The check
+  `comments_one_owner` becomes `comments_one_owner_or_session`, which admits a comment of exactly
+  one issue, document or session; a comment of none of them is refused as before.
+time: 2026-12-30T19:45:00Z
+custom:
+    Issue: INFRA-9373
