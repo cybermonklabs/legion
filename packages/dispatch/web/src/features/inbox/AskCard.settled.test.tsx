@@ -1,7 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
 
-import type { Ask, AskRead } from "../../api/types";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import type { Ask, AskRead, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
@@ -33,6 +34,54 @@ const withdrawn = answeredAsk({
   },
   state: "resolved",
 });
+
+function reply(id: string, createdAt: string): Comment {
+  return {
+    anchor: null,
+    ask_id: "ask-1",
+    author: { id: "session-1", kind: "session" },
+    body: `Reply ${id}`,
+    created_at: createdAt,
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+    ...commentDeliveryFields(),
+  };
+}
+
+for (const [state, ask] of [
+  ["open", answeredAsk({ answer: null, state: "open" })],
+  ["answered", answeredAsk()],
+  ["withdrawn", withdrawn],
+] as const) {
+  test(`a framed card's ${state} ask marks each unread reply as the comment and agent threads do`, async () => {
+    const read = {
+      ...thread(ask),
+      replies: [reply("reply-1", "2026-10-08T01:00:00Z"), reply("reply-2", "2026-10-08T02:00:00Z")],
+    };
+    const { view } = renderCard(
+      <AskCard ask={ask} head={HEAD} initialThread={read} unread={new Set(["reply-2"])} />
+    );
+    try {
+      const replyOf = async (id: string) => {
+        const words = await screen.findByText(`Reply ${id}`);
+        const drawn = words.closest<HTMLElement>("[data-reply]");
+        if (drawn === null) throw new Error(`${id} is drawn outside a reply`);
+        return drawn;
+      };
+      expect(within(await replyOf("reply-2")).getByRole("img", { name: "Unread" })).toBeTruthy();
+      expect(within(await replyOf("reply-1")).queryByRole("img", { name: "Unread" })).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 for (const [state, ask] of [
   ["answered", answeredAsk()],

@@ -86,6 +86,7 @@ import {
   useReplyDraftSelected,
 } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
+import { UnreadDot } from "./UnreadDot";
 import { UnsentText } from "./UnsentText";
 
 const AskReply = memo(function AskReply({
@@ -95,6 +96,7 @@ const AskReply = memo(function AskReply({
   markRef,
   owner,
   threadOn,
+  unread = false,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
@@ -102,6 +104,7 @@ const AskReply = memo(function AskReply({
   markRef?: DwellRef;
   owner?: DocumentOwner;
   threadOn?: OpenAskOwner | null;
+  unread?: boolean;
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
   const tooltips = useTooltips();
@@ -129,6 +132,7 @@ const AskReply = memo(function AskReply({
           data-quote-skip=""
         >
           <AskAvatar actor={comment.author} />
+          {unread ? <UnreadDot /> : null}
           <span className="min-w-0 whitespace-nowrap [&_a]:whitespace-normal" data-reply-byline="">
             <AgentName actor={comment.author} inline />
             <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
@@ -545,6 +549,7 @@ export function AskThread({
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
             threadOn={threadOn}
+            unread={unread?.has(comment.id) === true}
           />
         ))}
       </ul>
@@ -565,6 +570,7 @@ export function AskThread({
               key={comment.id}
               owner={owner}
               threadOn={threadOn}
+              unread={unread?.has(comment.id) === true}
             />
           ))}
         </ul>

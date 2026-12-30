@@ -37,7 +37,6 @@ import {
   quoteBodyText,
   textMutedOnCanvas,
   textPrimaryOnSurfaceMuted,
-  unreadDotBg,
 } from "../../theme/classes";
 import {
   borderDefault,
@@ -96,6 +95,7 @@ import { ApprovalLines } from "./ReadingPaneHead";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
+import { UnreadDot } from "./UnreadDot";
 
 export interface ThreadTurn {
   readonly id: string;
@@ -173,13 +173,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${pageQuietText}`}
         >
           <AskAvatar actor={turn.author} />
-          {unread ? (
-            <span
-              aria-label="Unread"
-              className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-              role="img"
-            />
-          ) : null}
+          {unread ? <UnreadDot /> : null}
           <span className="flex min-w-0 items-center whitespace-nowrap" data-reply-byline="">
             <AgentName actor={turn.author} className={BYLINE_NAME} inline />
             <span className="shrink-0 whitespace-pre">
