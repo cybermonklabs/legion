@@ -293,8 +293,8 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
-func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	contract := testserver.NewTourContract(t)
 	steps := testserver.TourSteps()
 	first := map[string]testserver.TourStep{}

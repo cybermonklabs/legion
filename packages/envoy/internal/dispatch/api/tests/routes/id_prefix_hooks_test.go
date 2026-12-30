@@ -88,7 +88,7 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 	}
 
 	t.Run("/api/v2", func(t *testing.T) {
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 		steps := testserver.TourSteps()
 		stepOf := func(name, param string) (testserver.TourStep, bool) {
 			var first *testserver.TourStep
