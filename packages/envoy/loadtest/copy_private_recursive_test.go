@@ -207,6 +207,10 @@ func TestCopyPrivatePredicateBindings(t *testing.T) {
 			if _, err := table.publicWords(ctx, tx, []string{"wrenbinding"}, nil); err != nil {
 				t.Fatal(err)
 			}
+			_, inPrivate := table.wordCounts()
+			if _, err := countedWords(ctx, tx, inPrivate, []string{"wrenbinding"}, []string(nil)); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := tx.Exec(ctx, table.rewritten(), []string(nil)); err != nil {
 				t.Fatal(err)
 			}
@@ -229,6 +233,10 @@ func TestCopyPrivatePredicateBindings(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := table.publicWords(ctx, tx, []string{"wrenbinding"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, inPrivate := table.wordCounts()
+		if _, err := countedWords(ctx, tx, inPrivate, []string{"wrenbinding"}, []string(nil)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(ctx, table.rewritten(), []string(nil)); err != nil {
@@ -256,7 +264,7 @@ func TestCopyPrivatePredicateBindings(t *testing.T) {
 	})
 	t.Run("unowned selection", func(t *testing.T) {
 		table := copyIDTable{name: "session_titles", columns: []copyRepoColumn{{name: "session_id", typ: "text"}}}
-		if _, err := database.Pool.Exec(ctx, table.rewritten(), []string{"wrenbinding"}); err != nil {
+		if _, err := database.Pool.Exec(ctx, table.rewritten(), []string{"wrenbinding"}, []string{"wrenbinding@example.com"}); err != nil {
 			t.Fatal(err)
 		}
 	})
