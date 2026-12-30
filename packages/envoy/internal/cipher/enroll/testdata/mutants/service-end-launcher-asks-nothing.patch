@@ -1,0 +1,16 @@
+# service-end-launcher-asks-nothing: a launcher's proof is taken after the end of its pod or its account.
+# package: ./internal/cipher/enroll/
+# must fail: TestAnOlderReleasesRowOfAnEndedPodGivesNothing
+# must fail: TestAMachineLoginIsServedByWhenItRunsOut
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -311,9 +311,6 @@
+ 	if !proof.MatchesPresentedKey(ctx, thumbprint) {
+ 		return thumbprint, true, nil
+ 	}
+-	if ended, err := s.loginEnded(ctx, s.loginOrigin(subject, podUID, expiresAt)); err != nil || ended {
+-		return "", false, err
+-	}
+ 	if subject != nil {
+ 		if *service == podperson.LoginService {
+ 			snapshot := s.Persons.Snapshot(s.issuerName(issuer), *subject, loginOperator(operator))

@@ -1,0 +1,15 @@
+# service-end-grants-token-needs-an-origin: a token that the broker makes for a grant is refused, since it comes from no platform token.
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/a_Google_account
+# package: ./internal/cipher/oauth/
+# must fail: TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant
+--- a/packages/envoy/internal/cipher/oauth/minted.go
++++ b/packages/envoy/internal/cipher/oauth/minted.go
+@@ -28,7 +28,6 @@
+ 	}
+ 	session := oauthstore.NewExchangeSession()
+ 	session.Subject, session.Username = grant.Subject, grant.Principal
+-	session.Origin = oauthstore.Origin{Own: oauthstore.OwnGrant}
+ 	session.SetClaims(grant.Claims)
+ 	session.SetDPoPJWKThumbprint(jkt)
+ 	session.SetExpiresAt(oauth2.AccessToken, grant.ExpiresAt)

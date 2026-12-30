@@ -1,0 +1,14 @@
+# service-end-renewal-locks-its-row-first: a renewal holds its enrollment while it waits for the end, and the end waits for that enrollment.
+# package: ./internal/cipher/enroll/
+# must fail: TestAnEndMeetsNoWriterHeadOn/a_pod
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -1100,7 +1100,7 @@
+ func (s *Service) admitRenewal(ctx context.Context, tx pgx.Tx, id string) (login uuid.UUID, live bool, err error) {
+ 	var kind, runtimeID string
+ 	err = tx.QueryRow(ctx, `select kind, runtime_id, launcher_credential_id from enrollments
+-		where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at)`, id).Scan(&kind, &runtimeID, &login)
++		where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at) for update`, id).Scan(&kind, &runtimeID, &login)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		return uuid.Nil, false, ErrNotLive
+ 	}
