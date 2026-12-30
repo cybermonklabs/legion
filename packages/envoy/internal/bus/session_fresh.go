@@ -130,12 +130,13 @@ func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, co
 // SetDeleteFinished sets the hook told of each session whose current consumer a call of one of c's
 // session consumer handles deleted by finishing a delete an earlier call left open, with the
 // messages that consumer still owed (as SessionConsumerDelete.Owed), a delete the server accepted
-// (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info,
-// UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, KeepListed and CleanRetired, each
-// once the selection step that finished it has returned, whatever the call answers after it, and
-// SessionReadFloor, whose Info is made on a handle of c's own. Delete is not among them: its answer
-// carries that delete as its own (SessionConsumerDelete.Deleted). Every handle on c tells this one
-// hook, so no handle the client makes for itself finishes a delete that no hook decides. finished
+// (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info, Position,
+// UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, RestartAtFloorDroppingUnfollowed,
+// KeepListed and CleanRetired, each once the selection step that finished it has returned, whatever
+// the call answers after it, and SessionReadFloor, whose Info is made on a handle of c's own.
+// Delete is not among them: its answer carries that delete as its own
+// (SessionConsumerDelete.Deleted). Every handle on c tells this one hook, so no handle the client
+// makes for itself finishes a delete that no hook decides. finished
 // runs on the caller's goroutine, which can hold the caller's locks, so it must return at once. A
 // delete finished before the hook is set is told to none, so a caller sets it before its first
 // call on c, as it sets ObserveNames. Nothing calls it in the fixed mode, which keeps no record.

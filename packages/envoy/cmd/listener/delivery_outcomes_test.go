@@ -2154,6 +2154,16 @@ func TestRecordsKeptAfterWithheldDonesStartAFloorReadPastTheBound(t *testing.T) 
 	}
 }
 
+func holdFloorReads(relays *sessionRelays, record *relayRecord) (release func()) {
+	setReadAt := func(at time.Time) {
+		relays.framesMu.Lock()
+		defer relays.framesMu.Unlock()
+		record.floorReadAt = at
+	}
+	setReadAt(relays.clk().Now().Add(relays.floorReadInterval))
+	return func() { setReadAt(time.Time{}) }
+}
+
 func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) {
 	t.Parallel()
 	const (

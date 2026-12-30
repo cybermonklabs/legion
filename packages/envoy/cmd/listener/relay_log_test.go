@@ -452,7 +452,7 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 		drive func(t *testing.T, c relayEndCase, lines *cmdtest.LockedBuffer) (runs []string)
 		want  []string
 	}{
-		{name: "a new epoch between the first run's restart and its start",
+		{name: "a new epoch between the first run's start and the line of that start",
 			drive: func(t *testing.T, c relayEndCase, lines *cmdtest.LockedBuffer) []string {
 				rig, sessionID := c.rig, c.sessionID
 				locks, held := &rig.deps.consumers.locks, make(chan struct{})
@@ -461,16 +461,14 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 				rig.relays.setOwned(true)
 				testwait.Receive(t, "the first run to read the session's topics under its lock", held)
 				t.Cleanup(release)
-				first := rig.awaitRelay(t, sessionID, "record its restart", func(view relayView) bool { return view.restarted })
-				unstarted(t, rig, sessionID)
+				first := rig.awaitRelay(t, sessionID, "record its start", func(view relayView) bool { return view.restarted && view.started })
 				rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 				second := rig.awaitRelay(t, sessionID, "pass to the new epoch's run", func(view relayView) bool { return view.owner != first.owner })
 				c.gate.holdLoop(t, rig.relays)
-				unstarted(t, rig, sessionID)
 				replaced := relayRecordsIn(lines.String(), relayEventRunReplaced, map[string]any{"session_id": sessionID, "run_id": second.owner})
 				starts := relayRecordsIn(lines.String(), relayEventStart, map[string]any{"session_id": sessionID})
 				if len(replaced) != 1 || len(starts) != 0 {
-					t.Errorf("before the first run's start the relay wrote the replacements %v and the starts %v, want one replacement and no start", replaced, starts)
+					t.Errorf("before the line of the first run's start the relay wrote the replacements %v and the starts %v, want one replacement and no start", replaced, starts)
 				}
 				c.gate.release()
 				release()

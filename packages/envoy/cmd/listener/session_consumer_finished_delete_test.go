@@ -309,33 +309,11 @@ func TestAFinishedDeleteCountsWhatItsConsumerOwedOnce(t *testing.T) {
 			deleted, finished := metrics.New(), metrics.New()
 			deleting.deps.consumers.outcomes, finishing.deps.consumers.outcomes = newDeliveryOutcomes(deleted), newDeliveryOutcomes(finished)
 			sessionID := "ses_finished_owed_" + id.New()
-			deleting.register(t, sessionID)
-			for range owed {
-				publish(t, deleting.harness.client, newEnvelope("agent", contracts.LegacyAgentSubject(sessionID), "owed"))
-			}
-			testwait.Eventually(t, "the session's consumer to owe both messages", func() bool {
-				info, err := deleting.consumers.Info(ctx, sessionID)
-				return err == nil && info.NumPending == owed
-			})
-			record, _ := freshSessionRecord(t, admin, sessionID)
-			row.delete(t, sessionID, record.Current)
+			row.delete(t, sessionID, registerOwed(t, deleting, admin, sessionID, owed))
 			counted := func(when string, want float64) {
 				t.Helper()
 				requireCounts(t, deleted, outcomeCounts{outcomeSeries(outcomeExpired): 0, expirySeries(expirySessionGone): 0})
-				requireCounts(t, finished, outcomeCounts{outcomeSeries(outcomeExpired): want, expirySeries(expirySessionGone): want})
-				var messages []any
-				for _, entry := range lines.Entries(t) {
-					if entry["event"] == "envoy.delivery" && entry["outcome"] == "expired" && entry["reason"] == "session_gone" && entry["recipient"] == sessionID {
-						messages = append(messages, entry["messages"])
-					}
-				}
-				var wanted []any
-				if want > 0 {
-					wanted = []any{want}
-				}
-				if !slices.Equal(messages, wanted) {
-					t.Errorf("%s the session_gone lines hold the messages %v, want %v", when, messages, wanted)
-				}
+				requireSessionGoneOnce(t, when, finished, lines, sessionID, want)
 			}
 			counted("while the delete is open", 0)
 			for _, when := range []string{"once another listener's info read finished the delete", "after the same read again"} {
@@ -347,6 +325,58 @@ func TestAFinishedDeleteCountsWhatItsConsumerOwedOnce(t *testing.T) {
 			deleting.deps.consumers.retryFailedDeletes(ctx, deleting.deps)
 			counted("after the retry by name", owed)
 		})
+	}
+	t.Run("the same listener's retry, whose read of the position finishes the delete", func(t *testing.T) {
+		lines := eventlinetest.Install(t, eventline.Listener, "finished-deletes", time.Hour)
+		retrying, met := freshSweepRig(t, uri), metrics.New()
+		relays := startUnownedRelayRig(t, retrying.sessionConsumerRig, uri, nil).relays
+		known := openKnownSessionsOn(t, retrying.harness.client.Conn, time.Now)
+		retrying.deps.known, retrying.deps.delivery.known, relays.cfg.known = known, known, known
+		watch := watchFinishedDeletes(stopping, retrying.deps.consumers, retrying.deps)
+		t.Cleanup(watch.running.Wait)
+		retrying.deps.consumers.outcomes = newDeliveryOutcomes(met)
+		sessionID := "ses_finished_owed_" + id.New()
+		current := registerOwed(t, retrying, admin, sessionID, owed)
+		leaveDeleteOpen(t, retrying, admin, sessionID, current, func() { retrying.deregister(t, sessionID, "") })
+		requireSessionGoneOnce(t, "while the delete is open", met, lines, sessionID, 0)
+		for _, when := range []string{"after the retry by name", "after the next retry"} {
+			retrying.deps.consumers.retryFailedDeletes(ctx, retrying.deps)
+			if left := consumersOf(t, admin, sessionID); slices.Contains(left, current) {
+				t.Fatalf("%s the stream still holds %s", when, current)
+			}
+			requireSessionGoneOnce(t, when, met, lines, sessionID, owed)
+		}
+	})
+}
+
+func registerOwed(t *testing.T, rig *sweepRig, admin *natsgo.Conn, sessionID string, owed uint64) (current string) {
+	t.Helper()
+	rig.register(t, sessionID)
+	for range owed {
+		publish(t, rig.harness.client, newEnvelope("agent", contracts.LegacyAgentSubject(sessionID), "owed"))
+	}
+	testwait.Eventually(t, "the session's consumer to owe every message", func() bool {
+		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+		return err == nil && info.NumPending == owed
+	})
+	record, _ := freshSessionRecord(t, admin, sessionID)
+	return record.Current
+}
+
+func requireSessionGoneOnce(t *testing.T, when string, met *metrics.Registry, lines *eventlinetest.Lines, sessionID string, want float64) {
+	t.Helper()
+	requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): want, expirySeries(expirySessionGone): want})
+	var messages, wanted []any
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.delivery" && entry["outcome"] == "expired" && entry["reason"] == "session_gone" && entry["recipient"] == sessionID {
+			messages = append(messages, entry["messages"])
+		}
+	}
+	if want > 0 {
+		wanted = []any{want}
+	}
+	if !slices.Equal(messages, wanted) {
+		t.Errorf("%s the session_gone lines hold the messages %v, want %v", when, messages, wanted)
 	}
 }
 

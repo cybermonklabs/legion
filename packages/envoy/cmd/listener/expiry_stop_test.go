@@ -84,16 +84,6 @@ func (r *expiryStopRig) awaitFloorRead(t *testing.T, record *relayRecord) {
 	})
 }
 
-func holdFloorReads(relays *sessionRelays, record *relayRecord) (release func()) {
-	setReadAt := func(at time.Time) {
-		relays.framesMu.Lock()
-		defer relays.framesMu.Unlock()
-		record.floorReadAt = at
-	}
-	setReadAt(relays.clk().Now().Add(relays.floorReadInterval))
-	return func() { setReadAt(time.Time{}) }
-}
-
 func (r *expiryStopRig) endRelay(t testing.TB) {
 	t.Helper()
 	r.relays.setOwned(false)
