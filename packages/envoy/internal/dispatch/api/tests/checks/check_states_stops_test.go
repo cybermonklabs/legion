@@ -181,7 +181,7 @@ func (s *stopsRun) Upload() {
 	s.rig.Verification = s.rig.Upload(s.t, s.rig.Issue, text)
 }
 
-func (s *stopsRun) writeHead(head int, open bool) {
+func (s *stopsRun) WriteHead(head int, open bool) {
 	s.open[head] = open
 	state := "closed"
 	if open {
@@ -238,7 +238,7 @@ func (s *stopsRun) change() {
 		s.runCI(ci, head, conclusion)
 		s.step("CI's run %d of %s at head %d is a %s", 9000+s.runID, ci, head, conclusion)
 	case kind < 17:
-		s.writeHead(head, !s.open[head])
+		s.WriteHead(head, !s.open[head])
 		s.step("head %d is open: %v", head, s.open[head])
 	case kind < 19:
 		s.drafts[ordinary]++
@@ -359,7 +359,7 @@ func TestAReaderOfTheEventsAloneIsRightWhereverASettleStops(t *testing.T) {
 			s.read = apitest.LastEventID(t, s.rig.Database)
 			s.Upload()
 			for head := 1; head <= stopsHeads; head++ {
-				s.writeHead(head, head < stopsHeads)
+				s.WriteHead(head, head < stopsHeads)
 				s.Result("n1", head, "pass", false)
 				s.runCI("c1", head, "success")
 			}
