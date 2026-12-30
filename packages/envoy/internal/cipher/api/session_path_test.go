@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/openanswer"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -133,7 +134,8 @@ func newPathRig(t *testing.T, store *fakePaths, configure func(*api.Deps)) *path
 	first := []string{"first"}
 	tokens := natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{holdNATSAudience})}}
 	deps := api.Deps{
-		NATSHold: api.NATSHold{OperatorAccount: inCluster(holdOperatorAccount), OperatorIssuers: first},
+		OpenAnswers: openanswer.New(nobodyEnded),
+		NATSHold:    api.NATSHold{OperatorAccount: inCluster(holdOperatorAccount), OperatorIssuers: first},
 		SessionPaths: api.SessionPaths{
 			Store: store, Rules: sessionpath.Rules{Offer: sessionpath.Offered}, Token: tokens.Verify,
 			Movers: config.NATSCallout{Services: services}.SessionMovers(),

@@ -64,7 +64,8 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 
 // writeAppOperationRefusal answers err, an App operation's failure before or in reading GitHub's
 // answer, with the broker's own refusal, and logs its cause beside the caller and the operation:
-// a caller that left first, 503 REQUEST_ENDED, counted cancelled with no line; a caller no binding
+// a caller that left first, 503 REQUEST_ENDED, counted cancelled with no line; a caller that the operator
+// ended before the request was sent, as refuseJudged answers it; a caller no binding
 // names, 503 APP_OPERATIONS_UNBOUND; a binding the broker cannot make, 503 APP_SOURCE_UNSERVED,
 // APP_SOURCE_UNREADABLE or APP_BINDING_MISMATCH; no JSON Web Token because Cloud KMS signed none,
 // 503 KMS_UNAVAILABLE, with no other key signing in its place; no JSON Web Token for another cause,
@@ -79,6 +80,7 @@ func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName
 	case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the caller ended the request before the App operation was answered")
+	case refuseJudged(w, err):
 	case errors.Is(err, appops.ErrUnbound):
 		logUnavailable(op, err, attrs...)
 		writeError(w, http.StatusServiceUnavailable, "APP_OPERATIONS_UNBOUND", fmt.Sprintf("BROKER_GITHUB_APP_OPERATIONS binds the caller %q to no App", callerName))

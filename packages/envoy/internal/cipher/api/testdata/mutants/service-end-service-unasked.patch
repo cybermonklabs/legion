@@ -1,0 +1,15 @@
+# service-end-service-unasked: a service's own routes do not ask whether the service has ended.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndedServiceIsRefusedOnEveryRoute
+--- a/packages/envoy/internal/cipher/api/server.go
++++ b/packages/envoy/internal/cipher/api/server.go
+@@ -918,9 +918,6 @@
+ 			fmt.Sprintf("BROKER_POD_OPERATORS maps the ServiceAccount %s to a person, or it is a person's pod's, and a person's account calls no service route", account.Subject))
+ 		return caller{}, false
+ 	}
+-	if s.refuseServiceEnded(w, r, accountOrigin(account)) {
+-		return caller{}, false
+-	}
+ 	return caller{service: account}, true
+ }
+ 

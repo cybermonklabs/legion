@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 // Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
@@ -314,6 +315,9 @@ func (s Store) note(ctx context.Context, session string, stored storedPath, hold
 	if !news {
 		return true, nil
 	}
+	if serviceends.Judge(ctx) != nil {
+		return true, nil
+	}
 	tag, err := s.Pool.Exec(ctx, s.updateNote(), session, stored.link, holder, programs, actor, used)
 	if err != nil {
 		return false, fmt.Errorf("sessionpath: store what a program can run: %w", err)
@@ -404,6 +408,9 @@ func (s Store) insertPath() string {
 }
 
 func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, programs []Path) (bool, error) {
+	if err := serviceends.Judge(ctx); err != nil {
+		return false, fmt.Errorf("sessionpath: store a session's first path: %w", err)
+	}
 	tag, err := s.Pool.Exec(ctx, s.insertPath(), l.Session, path, link, l.Holder, programs, l.Actor)
 	if err != nil {
 		return false, fmt.Errorf("sessionpath: store a session's first path: %w", err)
