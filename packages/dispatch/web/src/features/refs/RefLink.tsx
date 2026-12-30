@@ -590,6 +590,15 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       anchor.replaceWith(...anchor.childNodes);
       continue;
     }
+    if (path !== undefined && reads === "words" && !href.startsWith("dispatch://")) {
+      const authored = new URL(href, anchor.baseURI);
+      const rendered = new URL(path, anchor.baseURI);
+      if (authored.search !== rendered.search || authored.hash !== rendered.hash) {
+        anchor.setAttribute("href", `${authored.pathname}${authored.search}${authored.hash}`);
+        anchor.setAttribute("data-dispatch-authored-link", authored.href);
+        continue;
+      }
+    }
     let link: HTMLElement = anchor;
     if (path === undefined) {
       link = document.createElement("span");

@@ -109,7 +109,7 @@ function destination(href: string): string {
 
 const LINKED_PICTURE = "img[data-link], [data-dispatch-picture], [data-dispatch-doc-picture]";
 
-function pictureAddress(address: string, node: Element): string {
+function readerAddress(address: string, node: Element): string {
   if (address === "" || URL.canParse(address)) return address;
   return URL.canParse(address, node.baseURI) ? new URL(address, node.baseURI).href : address;
 }
@@ -334,10 +334,8 @@ export function readSelectionMarkdown(range: Range, root: Node) {
     }
     const address =
       anchor.getAttribute("data-dispatch-href") ?? (authored || anchor.getAttribute("href") || "");
-    const href =
-      linked === null
-        ? address
-        : pictureAddress(authored === null ? (reference ?? address) : address, anchor);
+    const target = linked !== null && authored === null ? (reference ?? address) : address;
+    const href = linked === null && target.startsWith("/") ? target : readerAddress(target, anchor);
     const image = linked === null || linked.matches("img") ? linked : linked.querySelector("img");
     if (linked !== null && image !== null && range.intersectsNode(image)) {
       const source =
@@ -348,7 +346,7 @@ export function readSelectionMarkdown(range: Range, root: Node) {
       const alt = escapeMarkdownText(
         image.getAttribute("alt") ?? linked.getAttribute("data-picture-caption") ?? ""
       );
-      const picture = `![${alt}](${destination(pictureAddress(source, image))})`;
+      const picture = `![${alt}](${destination(readerAddress(source, image))})`;
       writer.append(href === "" ? picture : `[${picture}](${destination(href)})`, ctx, anchor);
       return;
     }

@@ -15,6 +15,16 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+function atReader<T>(path: string, read: () => T): T {
+  const previous = window.location.href;
+  window.history.replaceState(null, "", path);
+  try {
+    return read();
+  } finally {
+    window.history.replaceState(null, "", previous);
+  }
+}
+
 function markdownOf(html: string, select?: (root: HTMLElement) => Range, drawn = true): string[] {
   const root = document.createElement("div");
   if (drawn) root.className = "dispatch-markdown";
@@ -210,6 +220,33 @@ test.each(["plan", "conversation"])("a quoted authored link still opens its %s t
   expect(quote).toEqual([`[*design*](${origin}${path})`]);
 });
 
+test("quoting an authored Plan link keeps the selected task query", () => {
+  const quote = atReader("/issues/PANE-5/plan", () =>
+    markdownOf('<p>Open the <a href="?task=t2"><em>Review task</em></a>.</p>', (root) => {
+      collectReferenceAnchors(root);
+      expect(root.querySelector("a")?.href).toBe("http://dispatch.test/issues/PANE-5/plan?task=t2");
+      return between(root, "task", "task");
+    })
+  );
+  expect(quote).toEqual(["[*task*](http://dispatch.test/issues/PANE-5/plan?task=t2)"]);
+});
+
+test.each([
+  ["/issues/PANE-5/plan", "?task=t2", "http://dispatch.test/issues/PANE-5/plan?task=t2"],
+  [
+    "/issues/PANE-5/artifacts/spec?v=2",
+    "#b-chart",
+    "http://dispatch.test/issues/PANE-5/artifacts/spec?v=2#b-chart",
+  ],
+])("a quoted native link resolves against the reader at %s", (reader, href, target) => {
+  const quote = atReader(reader, () =>
+    markdownOf(`<p><a href="${href}"><strong>Review task</strong></a></p>`, (root) =>
+      between(root, "task", "task")
+    )
+  );
+  expect(quote).toEqual([`[**task**](${target})`]);
+});
+
 test("a Dispatch reference drawn as a chip posts as the reference", () => {
   expect(
     markdownOf(
@@ -251,26 +288,35 @@ test("quoting a failed linked picture keeps the selected fallback words and its 
 });
 
 test("quoting a linked picture resolves both relative addresses against the source reader", () => {
-  const source = new URL("./chart.png", document.baseURI).href;
-  const target = new URL("#chart", document.baseURI).href;
-  expect(
+  const quote = atReader("/issues/PANE-5/artifacts/spec?v=2", () =>
     markdownOf('<p><a href="#chart"><img data-link="#chart" src="./chart.png" alt="chart"></a></p>')
-  ).toEqual([`[![chart](${source})](${target})`]);
+  );
+  expect(quote).toEqual([
+    "[![chart](http://dispatch.test/issues/PANE-5/artifacts/chart.png)](http://dispatch.test/issues/PANE-5/artifacts/spec?v=2#chart)",
+  ]);
 });
 
-test("a rendered linked picture keeps the exact saved block after it is quoted", () => {
-  const path = "/issues/PANE-5/artifacts/spec?v=2#b-chart";
-  const source = "https://example.com/chart.png";
-  const html = `<p><a href="${path}"><img data-link="${path}" src="${source}" alt="chart"></a></p>`;
-  const quoted = markdownOf(html, (root) => {
-    const [reference] = collectReferenceAnchors(root);
-    expect(reference?.anchor.getAttribute("href")).toBe(path);
-    const range = document.createRange();
-    range.selectNodeContents(root);
-    return range;
-  });
-  expect(quoted).toEqual([`[![chart](${source})](dispatch://PANE-5/artifact/spec#b-chart@v2)`]);
-});
+test.each(["/issues/PANE-5/artifacts/spec?v=2#b-chart", "#b-chart"])(
+  "a rendered linked picture keeps the exact saved block at %s after it is quoted",
+  (href) => {
+    const source = "https://example.com/chart.png";
+    const html = `<p><a href="${href}"><img data-link="${href}" src="${source}" alt="chart"></a></p>`;
+    const quote = atReader("/issues/PANE-5/artifacts/spec?v=2", () =>
+      markdownOf(html, (root) => {
+        const [reference] = collectReferenceAnchors(root);
+        expect(reference?.anchor.getAttribute("href")).toBe(
+          "/issues/PANE-5/artifacts/spec?v=2#b-chart"
+        );
+        const range = document.createRange();
+        range.selectNodeContents(root);
+        return range;
+      })
+    );
+    expect(quote).toEqual([
+      "[![chart](https://example.com/chart.png)](dispatch://PANE-5/artifact/spec#b-chart@v2)",
+    ]);
+  }
+);
 
 test("each list item is a block with its own mark, numbered by its place in the list", () => {
   expect(markdownOf("<ul><li><p>one</p></li><li><p>two <code>2</code></p></li></ul>")).toEqual([
