@@ -235,7 +235,7 @@ func watchWriteSteps(t *testing.T, service *Service) *writeStepWatch {
 		}
 		watch.fresh = false
 		watch.installs++
-		if err := pmdoc.Install(calloutWithOneMoreDefault(t, watch.installs)); err != nil {
+		if err := pmdoc.Install(calloutWithOneMoreDefault(t)); err != nil {
 			t.Errorf("install %d, which adds a default to every callout: %v", watch.installs, err)
 		}
 	})
@@ -246,13 +246,13 @@ func watchWriteSteps(t *testing.T, service *Service) *writeStepWatch {
 	return watch
 }
 
-func calloutWithOneMoreDefault(t *testing.T, number int) pmdoc.BlockSchema {
+func calloutWithOneMoreDefault(t *testing.T) pmdoc.BlockSchema {
 	t.Helper()
 	schema := installedSchema(t)
 	for index := range schema.Types {
 		if typ := &schema.Types[index]; typ.Name == "callout" {
 			typ.Attributes = append(typ.Attributes, pmdoc.BlockAttribute{
-				Name:                 fmt.Sprintf("added%d", number),
+				Name:                 fmt.Sprintf("added%d", len(typ.Attributes)),
 				BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeString, Default: "yes"},
 			})
 		}
