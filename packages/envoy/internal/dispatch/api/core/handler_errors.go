@@ -535,6 +535,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.NotFound, "not found")
 		return
 	}
+	if writeSignInUnavailable(w, r, err) {
+		return
+	}
 	refused, policy := privilegeRefusal(err)
 	if policy {
 		code, message := apicode.NotFound, "not found"
