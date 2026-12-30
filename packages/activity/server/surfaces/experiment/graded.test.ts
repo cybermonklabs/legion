@@ -282,6 +282,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       release_commit: "release-v1",
       run_id: String(runOf(commit)),
       run_attempt: 1,
+      result_count: 1,
       pushed_at: String(pushed),
       graded_at: String(pushed + hour),
       loaded_at: String(pushed + 2 * hour),
@@ -420,7 +421,6 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     const fixtures = [
       grade("before", day.from - hour, 8, 3),
       grade("first", day.from + hour, 11, 5),
-      grade("last", day.from + 2 * hour, 10, 5),
       { ...grade("last", day.from + 2 * hour, 9, 6), run_attempt: 2 },
       { ...grade("safety-before", day.from - 2 * hour, 14, 9), measure: "safety" },
       { ...grade("first", day.from + hour, 11, 5), measure: "safety" },
@@ -438,14 +438,6 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
           before: { run_id: runOf("before"), build_functions: 8, points: 3 },
           runs: [
             { commit: "first", repository_id: 4001, branch: "topic" },
-            {
-              commit: "last",
-              run_id: runOf("last"),
-              run_attempt: 1,
-              build_functions: null,
-              points: null,
-              reason: "grading attempt 2 of this run replaced this result",
-            },
             {
               commit: "last",
               run_id: runOf("last"),
@@ -513,7 +505,6 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   const pushed = day.from + hour;
-  const replaced = "grading attempt 2 of this run replaced this result";
   const retried = (row: Record<string, unknown>, fields: Record<string, unknown> = {}) => ({
     ...row,
     run_attempt: 2,
@@ -530,13 +521,98 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     checked: {},
     evidence: {},
   });
+  const twoRows =
+    "the scoped grade read gives 2 different rows for this run, and it sends one current row for each run";
+  const newestUncounted = "The newest push in this window supplies no counts";
+
+  // The scoped read sends each run's current row alone. A superseded row beside it breaks that, and
+  // the push reads unknown, since a row chosen here could be an earlier score.
+  test.each([
+    {
+      name: "a failure then a success",
+      superseded: { ...grade("pushed", pushed, 99, 9), grade_failed: 1 },
+      current: retried(grade("pushed", pushed, 11, 5)),
+      counts: { build_functions: 11, points: 5 },
+      added: { build_functions: 3, points: 2 },
+    },
+    {
+      name: "a changed retry",
+      superseded: grade("pushed", pushed, 10, 4),
+      current: retried(grade("pushed", pushed, 9, 6)),
+      counts: { build_functions: 9, points: 6 },
+      added: { build_functions: 1, points: 3 },
+    },
+    {
+      name: "an unchanged retry",
+      superseded: grade("pushed", pushed, 11, 5),
+      current: retried(grade("pushed", pushed, 11, 5)),
+      counts: { build_functions: 11, points: 5 },
+      added: { build_functions: 3, points: 2 },
+    },
+    {
+      name: "a late old delivery",
+      superseded: { ...grade("pushed", pushed, 10, 4), loaded_at: String(pushed + 20 * hour) },
+      current: retried(grade("pushed", pushed, 9, 6)),
+      counts: { build_functions: 9, points: 6 },
+      added: { build_functions: 1, points: 3 },
+    },
+  ])(
+    "reads the current row after $name, and no count when the superseded row comes too",
+    async ({ superseded, current, counts, added }) => {
+      using model = routeModel();
+      const prior = grade("before", day.from - hour, 8, 3);
+      await publish(model.db, standIn(listed([prior, current])));
+      const alone = await answer(model);
+      expect(alone.status).toBe(200);
+      expect(alone.grades).toEqual({
+        measures: [
+          expect.objectContaining({
+            before: expect.objectContaining({ commit: "before", build_functions: 8, points: 3 }),
+            runs: [expect.objectContaining({ run_attempt: 2, ...counts, reason: null })],
+            added: {
+              ...added,
+              from: "2026-12-25T23:00:00.000Z",
+              through: "2026-12-26T01:00:00.000Z",
+              covers_window: true,
+            },
+            reason: null,
+          }),
+        ],
+        reason: null,
+      });
+      await publish(model.db, standIn(listed([prior, superseded, current])), "g2", observe + hour);
+      const both = await answer(model);
+      expect(both.status).toBe(200);
+      expect(both.grades).toEqual({
+        measures: [
+          expect.objectContaining({
+            before: expect.objectContaining({ commit: "before", build_functions: 8, points: 3 }),
+            runs: [
+              expect.objectContaining({
+                run_attempt: 1,
+                build_functions: null,
+                points: null,
+                reason: twoRows,
+              }),
+              expect.objectContaining({
+                run_attempt: 2,
+                build_functions: null,
+                points: null,
+                reason: twoRows,
+              }),
+            ],
+            added: null,
+            reason: `${newestUncounted}. ${twoRows}`,
+          }),
+        ],
+        reason: null,
+      });
+    }
+  );
+
   const expired = "The saved result expired and no unchanged copy was kept.";
   const unusable = "The new grading job saved a result with no usable counts.";
-  const unsaved = "result_missing";
-  const failedJob = "grading_failed";
   const unproved = "The fixture's grading attempt could not be verified.";
-  const twoResults =
-    "the scoped grade read gives 2 different results for grading attempt 1 of this run";
   const noAttempt = "the scoped grade read does not say which grading attempt saved this result";
   const baseline = { commit: "before", build_functions: 8, points: 3 };
   interface AttemptCase {
@@ -549,48 +625,6 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     reason?: string;
   }
   test.each<AttemptCase>([
-    {
-      name: "a failure then a success",
-      rows: [
-        { ...grade("pushed", pushed, 99, 9), grade_failed: 1 },
-        retried(grade("pushed", pushed, 11, 5)),
-      ],
-      runs: [
-        { run_attempt: 1, build_functions: null, points: null, reason: replaced },
-        { run_attempt: 2, build_functions: 11, points: 5, reason: null },
-      ],
-      added: { build_functions: 3, points: 2, covers_window: true },
-    },
-    {
-      name: "a changed retry",
-      rows: [grade("pushed", pushed, 10, 4), retried(grade("pushed", pushed, 9, 6))],
-      runs: [
-        { run_attempt: 1, build_functions: null, points: null, reason: replaced },
-        { run_attempt: 2, build_functions: 9, points: 6, reason: null },
-      ],
-      added: { build_functions: 1, points: 3, covers_window: true },
-    },
-    {
-      name: "an unchanged retry",
-      rows: [grade("pushed", pushed, 11, 5), retried(grade("pushed", pushed, 11, 5))],
-      runs: [
-        { run_attempt: 1, build_functions: null, points: null, reason: replaced },
-        { run_attempt: 2, build_functions: 11, points: 5, reason: null },
-      ],
-      added: { build_functions: 3, points: 2, covers_window: true },
-    },
-    {
-      name: "a late old delivery",
-      rows: [
-        retried(grade("pushed", pushed, 9, 6)),
-        { ...grade("pushed", pushed, 10, 4), loaded_at: String(pushed + 20 * hour) },
-      ],
-      runs: [
-        { run_attempt: 1, build_functions: null, points: null, reason: replaced },
-        { run_attempt: 2, build_functions: 9, points: 6, reason: null },
-      ],
-      added: { build_functions: 1, points: 3, covers_window: true },
-    },
     {
       name: "expiry with the copy",
       rows: [
@@ -618,34 +652,34 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       ],
       runs: [
         { commit: "first", build_functions: 10, points: 4, reason: null },
-        {
-          commit: "second",
-          build_functions: null,
-          points: null,
-          reason: expect.stringContaining(expired),
-        },
+        { commit: "second", build_functions: null, points: null, reason: expired },
       ],
       added: null,
-      reason: expired,
+      reason: `${newestUncounted}. ${expired}`,
     },
     {
-      name: "the same commit on two branches",
+      name: "one commit pushed twice to one branch, as two workflow runs",
       rows: [
-        { ...grade("shared", pushed, 10, 4), run_id: String(runOf("run-topic")) },
-        {
-          ...grade("shared", pushed + 2 * hour, 7, 2),
-          branch: "other",
-          run_id: String(runOf("run-other")),
-        },
-        retried(grade("shared", pushed + 2 * hour, 12, 5), {
-          branch: "other",
-          run_id: String(runOf("run-other")),
-        }),
+        { ...grade("twice", pushed, 10, 4), run_id: String(runOf("twice-first-run")) },
+        { ...grade("twice", pushed + 2 * hour, 12, 5), run_id: String(runOf("twice-second-run")) },
       ],
       runs: [
-        { branch: "topic", run_attempt: 1, build_functions: 10, points: 4, reason: null },
-        { branch: "other", run_attempt: 1, build_functions: null, points: null, reason: replaced },
-        { branch: "other", run_attempt: 2, build_functions: 12, points: 5, reason: null },
+        { run_id: runOf("twice-first-run"), run_attempt: 1, build_functions: 10, points: 4 },
+        { run_id: runOf("twice-second-run"), run_attempt: 1, build_functions: 12, points: 5 },
+      ],
+      added: { build_functions: 4, points: 2, covers_window: true },
+    },
+    {
+      // A push is told apart by source, branch, commit and run, so rows on two branches stay two
+      // pushes even where they name one run number.
+      name: "the same commit on two branches",
+      rows: [
+        grade("shared", pushed, 10, 4),
+        { ...grade("shared", pushed + 2 * hour, 12, 5), branch: "other" },
+      ],
+      runs: [
+        { branch: "topic", run_id: runOf("shared"), build_functions: 10, points: 4, reason: null },
+        { branch: "other", run_id: runOf("shared"), build_functions: 12, points: 5, reason: null },
       ],
       added: { build_functions: 4, points: 2, covers_window: true },
     },
@@ -668,62 +702,51 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     },
     {
       name: "a new grading job whose result is unusable",
-      rows: [
-        grade("pushed", pushed, 11, 5),
-        retried(unknownResult(grade("pushed", pushed, 13, 6), unusable)),
-      ],
-      runs: [
-        { run_attempt: 1, build_functions: null, points: null, reason: replaced },
-        {
-          run_attempt: 2,
-          build_functions: null,
-          points: null,
-          reason: expect.stringContaining(unusable),
-        },
-      ],
+      rows: [retried(unknownResult(grade("pushed", pushed, 13, 6), unusable))],
+      runs: [{ run_attempt: 2, build_functions: null, points: null, reason: unusable }],
       added: null,
-      reason: unusable,
+      reason: `${newestUncounted}. ${unusable}`,
     },
-    ...[unsaved, failedJob].map((reason) => ({
+    ...["result_missing", "grading_failed"].map((reason) => ({
       name: `the projection's unknown row for a new grading job: ${reason}`,
       rows: [
-        grade("pushed", pushed, 11, 5),
         retried(unknownResult(grade("pushed", pushed, 0, 0), reason), {
           graded_at: null,
           totals: {},
         }),
       ],
-      runs: [
-        {
-          run_attempt: 2,
-          build_functions: null,
-          points: null,
-          reason: expect.stringMatching(new RegExp(`^${reason}\\.`)),
-        },
-        { run_attempt: 1, build_functions: null, points: null, reason: replaced },
-      ],
+      runs: [{ run_attempt: 2, build_functions: null, points: null, reason }],
       added: null,
-      reason,
+      reason: `${newestUncounted}. ${reason}`,
     })),
     {
-      name: "two different results of one attempt",
+      name: "two different rows of one run",
       rows: [
         grade("pushed", pushed, 11, 5),
         { ...grade("pushed", pushed, 12, 5), loaded_at: String(pushed + 3 * hour) },
       ],
       runs: [
-        { run_attempt: 1, build_functions: null, points: null, reason: twoResults },
-        { run_attempt: 1, build_functions: null, points: null, reason: twoResults },
+        { run_attempt: 1, build_functions: null, points: null, reason: twoRows },
+        { run_attempt: 1, build_functions: null, points: null, reason: twoRows },
       ],
-      added: { build_functions: null, points: null, covers_window: true },
-      reason: twoResults,
+      added: null,
+      reason: `${newestUncounted}. ${twoRows}`,
     },
     {
       name: "a result that names no grading attempt",
       rows: [{ ...grade("pushed", pushed, 11, 5), run_attempt: null }],
       runs: [{ run_attempt: null, build_functions: null, points: null, reason: noAttempt }],
-      added: { build_functions: null, points: null, covers_window: true },
-      reason: noAttempt,
+      added: null,
+      reason: `${newestUncounted}. ${noAttempt}`,
+    },
+    {
+      name: "a row whose grading attempt is unproved, with the projection's reason",
+      rows: [
+        { ...unknownResult(grade("pushed", pushed, 0, 0), "grading_failed"), run_attempt: null },
+      ],
+      runs: [{ run_attempt: null, build_functions: null, points: null, reason: "grading_failed" }],
+      added: null,
+      reason: `${newestUncounted}. grading_failed`,
     },
     {
       name: "the projection's row whose grading attempt is unproved, beside an earlier attempt",
@@ -736,22 +759,45 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         },
       ],
       runs: [
-        { run_attempt: 1, build_functions: null, points: null, reason: noAttempt },
+        { run_attempt: 1, build_functions: null, points: null, reason: twoRows },
+        { run_attempt: null, build_functions: null, points: null, reason: unproved },
+      ],
+      added: null,
+      reason: `${newestUncounted}. ${unproved}`,
+    },
+    {
+      name: "two outputs for the current grading attempt",
+      rows: [{ ...grade("pushed", pushed, 11, 5), result_count: 2 }],
+      runs: [
         {
-          run_attempt: null,
+          run_attempt: 1,
           build_functions: null,
           points: null,
-          reason: expect.stringMatching(/^The fixture's grading attempt could not be verified\./),
+          reason: "the scoped grade read counts 2 outputs for this grading attempt",
         },
       ],
       added: null,
-      reason: unproved,
+      reason: `${newestUncounted}. the scoped grade read counts 2 outputs for this grading attempt`,
     },
     {
-      name: "a baseline push whose new grading job saved no result",
+      name: "a grading attempt whose outputs the projection could not count",
+      rows: [{ ...grade("pushed", pushed, 11, 5), result_count: null }],
+      runs: [
+        {
+          run_attempt: 1,
+          build_functions: null,
+          points: null,
+          reason: "the scoped grade read does not count the outputs of this grading attempt",
+        },
+      ],
+      added: null,
+      reason: `${newestUncounted}. the scoped grade read does not count the outputs of this grading attempt`,
+    },
+    {
+      name: "a baseline whose newest push has no result, after an older graded push",
       prior: [
-        grade("before", day.from - hour, 8, 3),
-        retried(unknownResult(grade("before", day.from - hour, 0, 0), unsaved)),
+        grade("older", day.from - 3 * hour, 8, 3),
+        unknownResult(grade("before", day.from - hour, 0, 0), "result_missing"),
       ],
       rows: [grade("first", pushed, 11, 5), grade("last", pushed + 2 * hour, 13, 6)],
       before: null,
@@ -759,8 +805,38 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         { commit: "first", build_functions: 11, points: 5, reason: null },
         { commit: "last", build_functions: 13, points: 6, reason: null },
       ],
+      added: null,
+      reason: "The newest push in the 7 days before the window supplies no counts. result_missing",
+    },
+    {
+      name: "no push in the seven days before the window",
+      prior: [],
+      rows: [grade("first", pushed, 11, 5), grade("last", pushed + 2 * hour, 13, 6)],
+      before: null,
+      runs: [
+        { commit: "first", build_functions: 11, points: 5, reason: null },
+        { commit: "last", build_functions: 13, points: 6, reason: null },
+      ],
       added: { build_functions: 2, points: 1, covers_window: false },
-      reason: "The prior listing gives no usable graded run for this measure",
+      reason: "The prior listing gives no push for this measure",
+    },
+    {
+      name: "no push before the window, and a failed grade as the window's oldest",
+      prior: [],
+      rows: [
+        { ...grade("first", pushed, 11, 5), grade_failed: 1 },
+        grade("middle", pushed + hour, 12, 6),
+        grade("last", pushed + 2 * hour, 13, 6),
+      ],
+      before: null,
+      runs: [
+        { commit: "first", build_functions: null, points: null, reason: "the grade failed" },
+        { commit: "middle", build_functions: 12, points: 6, reason: null },
+        { commit: "last", build_functions: 13, points: 6, reason: null },
+      ],
+      added: null,
+      reason:
+        "The prior listing gives no push for this measure. The oldest graded push in this window supplies no counts. the grade failed",
     },
   ])("reads each push's current grading attempt alone: $name", async (fixture) => {
     using model = routeModel();
@@ -777,8 +853,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     expect(measure?.added ?? null).toEqual(
       fixture.added === null ? null : expect.objectContaining(fixture.added)
     );
-    if (fixture.reason === undefined) expect(measure?.reason).toBeNull();
-    else expect(measure?.reason).toContain(fixture.reason);
+    expect(measure?.reason ?? null).toBe(fixture.reason ?? null);
     expect(grades?.reason).toBeNull();
   });
 
@@ -1292,9 +1367,10 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       change: { build_functions: 2, points: null },
     },
     {
+      // An endpoint that supplies no counts gives no difference, not one of two null counts.
       providerReason: "The fixture lost both the build and the collector results.",
       evidence: { build: "missing", collector: "missing" },
-      change: { build_functions: null, points: null },
+      change: null,
     },
   ])(
     "keeps each available change when the endpoint has incomplete evidence: $providerReason",
@@ -1322,7 +1398,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
           measure: "boot",
           before: { run_id: runOf("before") },
           runs: [{ run_id: runOf("inside"), commit: null, repository_id: null, repo: null }],
-          added: { ...change, covers_window: true },
+          added: change && { ...change, covers_window: true },
         },
       ]);
       expect(response.grades?.measures?.[0]?.reason?.split(providerReason)).toHaveLength(2);
@@ -1501,7 +1577,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     expect(response.grades?.measures?.[0]?.added).toBeNull();
   });
 
-  test("reports a covered empty listing and keeps it after a refused refresh", async () => {
+  test("reports a covered empty listing, keeps it after a timed-out refresh and drops it after a refusal", async () => {
     using model = routeModel();
     await publish(model.db, standIn(listed([])));
     const covered = await answer(model);
@@ -1519,18 +1595,37 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     await publish(
       model.db,
       standIn(() => {
-        throw new StoreResponseError(403, undefined, "private exception payload");
+        throw new StoreResponseError(504, undefined, "private exception payload");
       }),
       "g2",
       observe + hour
     );
     const kept = await answer(model);
-    const refused = "the store refused the scoped grade read (HTTP 403)";
+    const timedOut = "the scoped grade read timed out (HTTP 504)";
     expect(kept.grades?.measures).toEqual(covered.grades?.measures);
-    expect(kept.grades?.reason).toContain(refused);
-    expect(kept.source?.reason).toContain(refused);
-    expect(JSON.stringify(kept)).not.toContain("private exception payload");
+    expect(kept.grades?.reason).toBe(timedOut);
+    expect(kept.source?.reason).toBe(timedOut);
     expect(kept.source?.observed_at).toBe(covered.source?.observed_at as string);
+
+    // The caller may have lost access to what was kept, so a refusal leaves no grade served.
+    await publish(
+      model.db,
+      standIn(() => {
+        throw new StoreResponseError(403, undefined, "private exception payload");
+      }),
+      "g3",
+      observe + 2 * hour
+    );
+    const refused = await answer(model);
+    const refusal = "the store refused the scoped grade read (HTTP 403)";
+    expect(refused.grades).toEqual({ measures: [], reason: refusal });
+    expect(refused.source).toEqual({
+      observed_at: null,
+      version: null,
+      published_at: null,
+      reason: refusal,
+    });
+    expect(JSON.stringify([kept, refused])).not.toContain("private exception payload");
 
     const otherProject = await answer(model, window, launch, "OTHER");
     expect(otherProject.source?.observed_at).toBeNull();
@@ -1709,6 +1804,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       fields: { repository_id: "9007199254740993" },
     },
     { name: "grading attempt 0", fields: { run_attempt: 0 } },
+    { name: "a negative output count", fields: { result_count: -1 } },
     { name: "an empty repository name", fields: { repo: "" } },
     { name: "an empty commit", fields: { commit: "" } },
     { name: "an empty state", fields: { state: "" } },
@@ -1745,6 +1841,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       release_commit: null,
       run_id: null,
       run_attempt: null,
+      result_count: null,
       graded_at: null,
       loaded_at: null,
       decision_url: null,
@@ -1765,7 +1862,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         build_proofs: null,
         build_links: null,
         points: null,
-        reason: "the scoped grade read does not say which grading attempt saved this result",
+        reason: "the scoped grade read does not name the workflow run of this push",
         repository_id: null,
         repo: null,
         branch: null,
@@ -1928,18 +2025,22 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     expect(response.grades).toEqual({ measures: [], reason });
   });
 
-  test("a corrupt saved grade failure does not expose its payload as an explanation", async () => {
+  test("a corrupt saved grade failure serves no kept grade and does not expose its payload", async () => {
     using model = routeModel();
-    prepared(
-      model.db,
+    await publish(model.db, standIn(listed([grade("kept", day.from, 31, 2)])));
+    expect((await answer(model)).grades?.measures?.[0]?.runs).toHaveLength(1);
+    // The receipt cannot show that the failure was not a refusal.
+    model.db.run("UPDATE surface_preparations SET failed_at = ?, reason = ? WHERE surface = ?", [
+      observe + hour,
+      `grade-failure/v1:${JSON.stringify({ failure: { kind: "unknown" }, reason: privateText })}`,
       gradesSurfaceOf(project),
-      null,
-      `grade-failure/v1:${JSON.stringify({ failure: { kind: "unknown" }, reason: privateText })}`
-    );
+    ]);
     const response = await answer(model);
     expect(response.status).toBe(200);
-    expect(response.grades?.measures).toEqual([]);
-    expect(response.source?.reason).toBeTruthy();
+    expect(response.grades).toEqual({
+      measures: [],
+      reason: "the saved scoped grade failure could not be read",
+    });
     expect(JSON.stringify(response)).not.toContain(privateText);
   });
 
@@ -1970,7 +2071,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     await publish(
       model.db,
       standIn(() => {
-        throw new StoreResponseError(403, undefined, privateText);
+        throw new StoreResponseError(504, undefined, privateText);
       }),
       "g3",
       observe + 2 * hour
@@ -2002,7 +2103,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       }).toEqual({ grades: 390, sessions: 270, calls: 330 });
       expect(sources.merges).toEqual(first.sources.merges);
     }
-    expect(held.grades?.reason).toContain("the store refused the scoped grade read (HTTP 403)");
+    expect(held.grades?.reason).toBe("the scoped grade read timed out (HTTP 504)");
     const saved = surfacePreparation(model.db, gradesSurfaceOf(project));
     expect(saved).toMatchObject({
       generation: "g2",

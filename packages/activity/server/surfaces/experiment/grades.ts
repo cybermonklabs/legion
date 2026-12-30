@@ -13,10 +13,19 @@ import { scopedHourPieces } from "./scoped-hours";
 import { hourMs } from "./storage";
 
 const gradesView = "events.experiment_grade_facts_scoped";
+// The projection's times are `DateTime64(3, 'UTC')` (LINUX-2194 plan v418, line 304); reading each
+// as epoch milliseconds keeps them exact, and a column of another type fails the read rather than
+// being decoded as a time. `ci_run` is not read: it is the projection's own check that the result
+// came from the grading job ("If a result exists, its `ci_run` must agree", line 306), and Activity
+// has no form of it to verify.
 const gradesSql = `SELECT kind, project, measure, experiment_id, run_key, state, reason,
-  covered_from, covered_until, listed_at, repository_id, repo, branch, \`commit\`, release_slug,
-  release_commit, run_id, run_attempt, pushed_at, graded_at, loaded_at, decision_url,
-  grade_failed, checked, totals, evidence
+  toUnixTimestamp64Milli(covered_from) AS covered_from,
+  toUnixTimestamp64Milli(covered_until) AS covered_until,
+  toUnixTimestamp64Milli(listed_at) AS listed_at, repository_id, repo, branch, \`commit\`,
+  release_slug, release_commit, run_id, run_attempt,
+  toUnixTimestamp64Milli(pushed_at) AS pushed_at, toUnixTimestamp64Milli(graded_at) AS graded_at,
+  toUnixTimestamp64Milli(loaded_at) AS loaded_at, result_count, decision_url, grade_failed,
+  checked, totals, evidence
 FROM ${gradesView}
   (project = {project:String}, experiment_id = {experiment_id:String},
     since = {since:Int64}, until = {until:Int64})`;
@@ -122,6 +131,7 @@ const rows = z.discriminatedUnion("kind", [
     pushed_at: instant,
     graded_at: instant,
     loaded_at: instant.optional(),
+    result_count: integer.refine((value) => value >= 0).nullable(),
     decision_url: word.optional(),
     grade_failed: z.union([z.boolean(), z.literal(0), z.literal(1)]).nullable(),
     checked: z.record(z.string(), z.union([z.number(), z.string(), z.null()])),
@@ -183,16 +193,27 @@ function gradeFailure(reason: string, failure: GradeFailure): SurfacePreparation
 }
 
 /**
- * The reason in a scoped grade failure receipt, or the plain reason an older writer kept. A
- * receipt that does not parse gives no text of its own, which may be a provider's payload.
+ * The reason in a scoped grade failure receipt, or the plain reason a failure with no receipt kept,
+ * and whether the earlier read may still be served. A refusal leaves it unknown ("A piece that is
+ * missing, refused or not covered makes that read unknown", INFRA-9398's API design), since the
+ * caller may no longer be allowed what was kept ("Recheck revocation for both paths", LINUX-2194
+ * plan v418, line 308). So does a receipt that does not parse, which cannot show it was not a
+ * refusal and gives no text of its own, since that may be a provider's payload.
  */
-export function gradeRefreshReason(saved: string | null | undefined): string | null {
-  if (!saved?.startsWith(receiptPrefix)) return saved ?? null;
+export function gradeRefresh(
+  saved: string | null | undefined
+): { reason: string | null; keepsRead: true } | { reason: string; keepsRead: false } {
+  if (!saved?.startsWith(receiptPrefix)) return { reason: saved ?? null, keepsRead: true };
   try {
     const parsed = receiptSchema.safeParse(JSON.parse(saved.slice(receiptPrefix.length)));
-    if (parsed.success) return parsed.data.reason;
+    if (parsed.success) {
+      const { reason, failure } = parsed.data;
+      return failure.kind === "refused"
+        ? { reason, keepsRead: false }
+        : { reason, keepsRead: true };
+    }
   } catch {}
-  return "the saved scoped grade failure could not be read";
+  return { reason: "the saved scoped grade failure could not be read", keepsRead: false };
 }
 
 function safeGradeError(error: unknown): SurfacePreparationError {

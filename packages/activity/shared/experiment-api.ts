@@ -325,11 +325,12 @@ const gradeRunSchema = withReasons(
 /**
  * One measure of the grades; no number is summed across measures. `runs` is an empty list only
  * when a complete listing covers every source of the window: otherwise it is null, and so is
- * `added`. `before` is the measure's newest `graded` run in the seven days before the window.
- * `added` runs from its first endpoint, `before` or else the window's oldest `graded` run, to the
- * current grading attempt of the window's newest push. When that attempt is not graded, `added` is
- * null with its reason, and no older push or attempt stands in (LINUX-2194 plan v418, lines 306 and
- * 308).
+ * `added`. `before` is the current grading attempt of the measure's newest push in the seven days
+ * before the window, null with that push's reason when it supplies no counts. `added` runs from
+ * `before`, or, when the seven days give no push, from the window's oldest `graded` run, to the
+ * current grading attempt of the window's newest push. When either endpoint supplies no counts,
+ * `added` is null with its reason, and no older push or attempt stands in (LINUX-2194 plan v418,
+ * lines 306 and 308).
  */
 const gradeMeasureSchema = withReasons(
   z.strictObject({

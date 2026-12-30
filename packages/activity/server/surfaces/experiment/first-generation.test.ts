@@ -293,7 +293,7 @@ test.each([
     const experiment = "exp-a";
     const scopedReads: { project: string; experiment: string; since: number; until: number }[] = [];
     const gradeReplicaProbes: string[] = [];
-    let refuseGrades = false;
+    let failGrades: number | undefined;
     const pushedAt = cut.from - 3_600_000;
     const upstream = Bun.serve({
       hostname: "127.0.0.1",
@@ -317,8 +317,9 @@ test.each([
           until: Number(form.get("param_until")),
         };
         scopedReads.push(scope);
-        if (scope.project !== fixtureProject || scope.experiment !== experiment || refuseGrades)
+        if (scope.project !== fixtureProject || scope.experiment !== experiment)
           return new Response(null, { status: 403 });
+        if (failGrades !== undefined) return new Response(null, { status: failGrades });
         const attribution = {
           project: scope.project,
           experiment_id: scope.experiment,
@@ -349,6 +350,7 @@ test.each([
               release_commit: null,
               run_id: "1",
               run_attempt: 1,
+              result_count: 1,
               pushed_at: pushedAt,
               graded_at: pushedAt + 1,
               loaded_at: pushedAt + 2,
@@ -400,21 +402,29 @@ test.each([
           runs: statusMissing ? null : [],
           added: null,
         });
-        refuseGrades = true;
-        await model.refresh(
-          { ...sources, proveReplica: store.proveReplica },
-          { ...cut, observedAt: cut.observedAt + 2 },
-          signal,
-          [gradesRefresh(store, fixtureProject)]
-        );
-        const held = await readPage();
+        const failedRefresh = async (status: number, observedAt: number) => {
+          failGrades = status;
+          await model.refresh(
+            { ...sources, proveReplica: store.proveReplica },
+            { ...cut, observedAt },
+            signal,
+            [gradesRefresh(store, fixtureProject)]
+          );
+          return readPage();
+        };
+        const held = await failedRefresh(504, cut.observedAt + 2);
         expect(held.grades.measures).toEqual(page.grades.measures);
         expect(held.sources.grades).toMatchObject({
           observed_at: page.sources.grades.observed_at,
           version: "2026-12-27T07:15:00.000Z",
         });
-        const refused = "the store refused the scoped grade read (HTTP 403)";
-        expect(held.grades.reason).toBe(reason === null ? refused : `${refused}. ${reason}`);
+        const timedOut = "the scoped grade read timed out (HTTP 504)";
+        expect(held.grades.reason).toBe(reason === null ? timedOut : `${timedOut}. ${reason}`);
+        // A refusal may mean the caller lost access, so nothing kept is served.
+        const refused = await failedRefresh(403, cut.observedAt + 3);
+        const refusal = "the store refused the scoped grade read (HTTP 403)";
+        expect(refused.grades).toEqual({ measures: [], reason: refusal });
+        expect(refused.sources.grades).toMatchObject({ observed_at: null, reason: refusal });
       }
     } finally {
       model.close();

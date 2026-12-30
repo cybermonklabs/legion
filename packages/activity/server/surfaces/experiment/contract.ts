@@ -144,14 +144,14 @@ const gradeRunSchema = z.strictObject({
   decisionUrl: z.string().nullable(),
   /**
    * Checked build counts require build evidence and checked points require collector evidence.
-   * A run without a standing successful grade supplies no counts, and neither does a result that
-   * a later grading attempt of its run replaced.
+   * A run without a standing successful grade supplies no counts, and neither does a run whose
+   * row does not show which grading job supplied one output.
    */
   functions: count.nullable(),
   proofs: count.nullable(),
   links: count.nullable(),
   points: count.nullable(),
-  /** Why the run or any count is unknown. */
+  /** The projection's reason as it was sent, or, when it sent none, why a count is unknown. */
   reason: z.string().min(1).nullable(),
   totals: z.strictObject({
     functions: count.nullable(),
@@ -172,13 +172,16 @@ const gradeMeasureSchema = z.strictObject({
       reason: z.string().nullable(),
     })
   ),
-  /** The newest push in the preceding seven days whose current grading attempt is graded. */
+  /**
+   * The newest push in the preceding seven days, read as its current grading attempt; null when
+   * that push supplies no counts, and no older push stands in.
+   */
   before: gradeRunSchema.nullable(),
   /** Null when the measure's listing is incomplete. An empty array is a known empty window. */
   runs: z.array(gradeRunSchema).nullable(),
   /**
-   * From `before`, or else the window's oldest graded push, to the window's newest push; null when
-   * that push's current grading attempt is not graded.
+   * From `before` to the window's newest push, or from the window's oldest graded push when the
+   * preceding seven days give no push; null when either endpoint supplies no counts.
    */
   added: gradeChangeSchema.nullable(),
   reason: z.string().min(1).nullable(),
