@@ -68,14 +68,14 @@ func TestOnlyADispatchEventLosesTheListenersFields(t *testing.T) {
 	}
 }
 
-func TestAReaderWhoLeavesAnUnknownQuoteStillGetsNoCountOfAHiddenProject(t *testing.T) {
+func TestAReaderWhoKeepsAnUnknownQuoteStillGetsNoCountOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	data := stored(t, lane, "dispatch", issueEvent("comment.created", `"issue_key":"ACME-1",`, `{"body":"See these",
 		"reply_block":{"node":"comment/00000000-0000-4000-8000-000000010021","text":"an earlier build's quote"},
 		"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"],
 		"references_changed_truncated_projects":{"issue":{"PRIV":101}}}`))
 	reader := only("ACME")
-	reader.LeavesUnknownQuote = true
+	reader.SeesUnknownQuote = func() bool { return true }
 	shown, err := Read(data).Cut(reader)
 	if err != nil {
 		t.Fatal(err)

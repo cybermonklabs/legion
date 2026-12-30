@@ -100,7 +100,7 @@ func TestAStaleClaimCompletionCannotReplaceANewerReceivingCredential(t *testing.
 	if _, _, err := registry.PutWithin(ctx, "receiving-claim", SessionEntry{MachineID: "listener-a", AdmissionToken: "second", Projects: second.Credential.Projects, Receiving: &second}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.ClaimCredentialWithin(ctx, "receiving-claim", registration, first.Credential.Projects, true, first); err != nil {
+	if err := registry.ClaimCredentialWithin(ctx, "receiving-claim", registration, TokenProjects{Named: first.Credential.Projects}, true, first); err != nil {
 		t.Fatal(err)
 	}
 	stored, found, err := registry.StoredByWriter(ctx, "receiving-claim")
@@ -134,7 +134,7 @@ func TestReceivingReportSettlementDoesNotCancelCredentialNarrowing(t *testing.T)
 			t.Fatalf("read the registration to settle: found=%t err=%v", found, err)
 		}
 		registration := claimRegistrationOf(stored)
-		if err := other.ClaimCredentialWithin(ctx, "settlement-narrowing", registration, credential.Projects, true,
+		if err := other.ClaimCredentialWithin(ctx, "settlement-narrowing", registration, TokenProjects{Named: credential.Projects}, true,
 			ReceivingCredential{Credential: credential, Settled: true}); err != nil {
 			t.Fatal(err)
 		}
@@ -192,7 +192,7 @@ func TestANarrowingLeavesTheReceivingCredentialUnreported(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := registry.ClaimCredentialWithin(ctx, sessionID, claimRegistrationOf(stored), both, true, *row.claimed); err != nil {
+				if err := registry.ClaimCredentialWithin(ctx, sessionID, claimRegistrationOf(stored), TokenProjects{Named: both}, true, *row.claimed); err != nil {
 					t.Fatal(err)
 				}
 			}

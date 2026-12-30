@@ -45,7 +45,7 @@ type passedLane struct {
 }
 
 func passedEntry() session.SessionEntry {
-	return session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, AdmissionToken: id.New(), Projects: []string{"INFRA"}, BrokerToken: true,
+	return session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, AdmissionToken: id.New(), Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli(),
 		Receiving: &session.ReceivingCredential{Credential: listenerwire.SessionCredential{Person: "holder@example.com", Projects: []string{"INFRA"}, Broker: true}}}
 }
 

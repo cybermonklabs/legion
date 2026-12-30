@@ -158,9 +158,9 @@ func (r *receivingReports) finish(sessionID string, credential listenerwire.Sess
 
 func receivingCredential(r *http.Request) listenerwire.SessionCredential {
 	caller, broker := brokerCaller(r)
-	credential := listenerwire.SessionCredential{Person: fold.Login(caller.Person), Projects: registeringProjects(r), Broker: broker}
-	if (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1 {
-		credential.HeldTo = caller.Projects[0]
+	credential := listenerwire.SessionCredential{Person: fold.Login(caller.Person), Projects: registeringProjects(r).Named, Broker: broker}
+	if (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(credential.Projects) == 1 {
+		credential.HeldTo = credential.Projects[0]
 	}
 	return credential
 }
@@ -363,11 +363,9 @@ func (cfg listenerDeliveryHandlerConfig) judgePrivateProjects(sessionID string, 
 	if err != nil {
 		return recipientUndecided, err
 	}
-	verdict := cfg.private.withholds(cfg.sessions, sessionID, record, func() copyScope {
-		scope := copyScopeOf(sessionID, subject, origin, data)
-		scope.dispatchJudges = cfg.dispatchJudges()
-		return scope
-	})
+	scope := copyScopeOf(sessionID, subject, origin, data)
+	scope.dispatchJudges = cfg.dispatchJudges()
+	verdict := cfg.private.withholds(cfg.sessions, scope)
 	switch verdict.action {
 	case framePass:
 		return recipientAllowed, nil

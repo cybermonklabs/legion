@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -92,19 +93,83 @@ func TestAnUnknownPrivacyAnswerRefusesWhatActsForAPersonOrProjectItCannotPlace(t
 	requireUnplacedRefusal(t, rig.subscribe(t, fleetToken, fleet, privTopic), "a personless token's registration of PRIV's topic")
 	requireUnplacedRefusal(t, rig.claimAs(t, fleetToken, fleet, privRole), "a personless token's claim of PRIV's role")
 
-	for name, call := range rig.services(t) {
-		sessionID := "ses_" + strings.ReplaceAll(strings.ToLower(name), " ", "_")
-		requireStatus(t, call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", privTopic)),
-			http.StatusOK, "a registration on "+name)
-		if row := listed(t, call(http.MethodGet, "/v1/sessions", ""))[privOwner]; row.Title != unplacedTitle || row.Dir != unplacedDir {
-			t.Errorf("%s lists PRIV's session with title %q and directory %q, want both as while the answer is known", name, row.Title, row.Dir)
-		}
-	}
-
 	answer.read = bus.ReadPrivacyAnswer
 	answer.refresh(t.Context())
 	requireStatus(t, rig.subscribe(t, intruder, privIntruder, infraTopic), http.StatusOK, "the same registration once the answer returns")
 	requireStatus(t, rig.sendTo(t, intruder, privIntruder), http.StatusOK, "the same send once the answer returns")
+}
+
+func TestAnUnknownPrivacyAnswerRefusesACallerWithoutATokenOnlyWhatNamesAProjectItCannotPlace(t *testing.T) {
+	t.Parallel()
+	const teamTopic = "notifications.team.review"
+	rig, answer, _ := unplacedPrivacyRig(t)
+	services := rig.services(t)
+	sessionOf := func(name string) string { return "ses_" + strings.ReplaceAll(strings.ToLower(name), " ", "_") }
+	namesPRIV := func(name string) map[string]*httptest.ResponseRecorder {
+		t.Helper()
+		call, sessionID := services[name], sessionOf(name)
+		return map[string]*httptest.ResponseRecorder{
+			"a registration of PRIV's topic": call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", privTopic)),
+			"a claim of PRIV's role":         call(http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, privRole)),
+			"a publish to PRIV's role": call(http.MethodPost, "/v1/messages/publish",
+				fmt.Sprintf(`{"topic":%q,"source_session":%q,"message":"for PRIV"}`, contracts.RoleTopicPrefix+privRole, sessionID)),
+			"a send to PRIV's session": call(http.MethodPost, sendRoute,
+				fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV"}`, privOwner, sessionID)),
+		}
+	}
+	for name, call := range services {
+		sessionID := sessionOf(name)
+		requireStatus(t, call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", teamTopic)),
+			http.StatusOK, name+"'s registration of a topic of no project")
+		requireStatus(t, call(http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, strings.ReplaceAll(strings.ToLower(name), " ", "-")+"-lead")),
+			http.StatusOK, name+"'s claim of a role of no project")
+		requireStatus(t, call(http.MethodPost, "/v1/messages/publish", fmt.Sprintf(`{"topic":%q,"source_session":%q,"message":"for the team"}`, teamTopic, sessionID)),
+			http.StatusOK, name+"'s publish to a topic of no project")
+		requireStatus(t, call(http.MethodPost, sendRoute, fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for itself"}`, sessionID, sessionID)),
+			http.StatusOK, name+"'s send to a session of no project")
+		for asked, refused := range namesPRIV(name) {
+			requireUnplacedRefusal(t, refused, asked+" by "+name)
+		}
+		identifier := listenerwire.SessionInfo{SessionID: privOwner, Capabilities: []string{}, Topics: []string{}, Roles: []string{}}
+		if row := listed(t, call(http.MethodGet, "/v1/sessions", ""))[privOwner]; !reflect.DeepEqual(row, identifier) {
+			t.Errorf("%s lists PRIV's session as %+v, want its identifier alone", name, row)
+		}
+	}
+	const dispatches = "ses_registered_by_dispatch"
+	requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(dispatches, "epoch-1", privTopic)),
+		http.StatusOK, "Dispatch's registration of PRIV's topic")
+	if row := listed(t, rig.callDispatch(t, http.MethodGet, "/v1/sessions", ""))[privOwner]; row.Title != unplacedTitle || row.Dir != unplacedDir {
+		t.Errorf("Dispatch lists PRIV's session with title %q and directory %q, want both", row.Title, row.Dir)
+	}
+
+	rig.makePrivate(t, "PRIV")
+	for name, call := range services {
+		refused := namesPRIV(name)
+		for asked, reason := range map[string]string{
+			"a registration of PRIV's topic": edgeTopicNotInProject,
+			"a claim of PRIV's role":         edgeRoleNotInProject,
+			"a publish to PRIV's role":       edgeTopicNotInProject,
+		} {
+			requireEdgeRefusal(t, refused[asked], http.StatusForbidden, reason, asked+", which the list holds, by "+name)
+		}
+		requireStatus(t, refused["a send to PRIV's session"], http.StatusNotFound, "a send to the session of PRIV, which the list holds, by "+name)
+		if row, shown := listed(t, call(http.MethodGet, "/v1/sessions", ""))[privOwner]; shown {
+			t.Errorf("%s lists the session of PRIV, which the list holds, as %+v", name, row)
+		}
+	}
+
+	rig.makePublic(t, "PRIV")
+	answer.read = bus.ReadPrivacyAnswer
+	answer.refresh(t.Context())
+	for name, call := range services {
+		if row := listed(t, call(http.MethodGet, "/v1/sessions", ""))[privOwner]; row.Title != unplacedTitle || row.Dir != unplacedDir {
+			t.Errorf("once the answer returns, %s lists PRIV's session with title %q and directory %q, want both", name, row.Title, row.Dir)
+		}
+		answered := namesPRIV(name)
+		for _, asked := range []string{"a registration of PRIV's topic", "a publish to PRIV's role", "a send to PRIV's session"} {
+			requireStatus(t, answered[asked], http.StatusOK, "once the answer returns, "+asked+" by "+name)
+		}
+	}
 }
 
 func TestATokenThatNamesNoProjectReadsOnlyTheIdentifiersOfSessionsNobodyCanPlace(t *testing.T) {
@@ -360,14 +425,14 @@ func TestTheListOfPrivateProjectsDecidesBeforeTheUnknownPrivacyAnswer(t *testing
 		unplaced bool
 	}{
 		{"notifications.role.PUB." + privRole, acting, true, false},
-		{"notifications.dispatch.issue.>", acting, true, false},
+		{"notifications.dispatch.issue.>", acting, false, false},
 		{"notifications.dispatch.issue.PUB.>", acting, false, true},
 		{"notifications.dispatch.issue.PUB.>", infra, false, false},
 		{"notifications.dispatch.issue.PUB.>", nameless, false, true},
 	} {
 		refused, err := row.hold.topicRefused(privIntruder, row.topic)
 		if refused != row.refused || errors.Is(err, errPrivateProjectsUnknown) != row.unplaced || (err != nil) != row.unplaced {
-			t.Errorf("topicRefused(%s) for %v = %t, %v; want refused %t, unplaced %t", row.topic, row.hold.named, refused, err, row.refused, row.unplaced)
+			t.Errorf("topicRefused(%s) for %v = %t, %v; want refused %t, unplaced %t", row.topic, row.hold.allowed, refused, err, row.refused, row.unplaced)
 		}
 	}
 	unread := holdOn(newPrivateProjects(nil, logging.New("test")), http.MethodGet)

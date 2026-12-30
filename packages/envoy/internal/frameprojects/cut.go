@@ -16,12 +16,13 @@ import (
 
 // Reader is who a message is cut for.
 type Reader struct {
-	Session                        string
-	Sees                           func(project string) bool
-	SeesUnplaced, SeesUnknownQuote func() bool
-	SeesResult                     func(project string) bool
-	KeepsUnsourced                 bool
-	LeavesUnknownQuote             bool
+	Session           string
+	Sees              func(project string) bool
+	SeesUnplaced      func() bool
+	SeesUnknownQuote  func() bool
+	SeesCutReferences func() bool
+	SeesResult        func(project string) bool
+	KeepsUnsourced    bool
 }
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
@@ -82,13 +83,8 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	}
 	followerEvent := slices.Contains(followerEventTypes, kind)
 	originalBody := payload["body"]
-	seesUnknownQuote, cutsHidden := reader.SeesUnknownQuote, false
-	if reader.LeavesUnknownQuote {
-		cutsHidden = contracts.HideReferenceCuts(payload, reader.SeesUnknownQuote)
-		seesUnknownQuote = func() bool { return true }
-	}
 	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(event["payload"], payload, reader.Sees,
-		seesUnknownQuote, reader.seesUnplaced)
+		reader.SeesUnknownQuote, reader.SeesCutReferences, reader.seesUnplaced)
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
@@ -114,7 +110,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 		event["actor"] = json.RawMessage(`{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`)
 		actorHidden = true
 	}
-	if cutsHidden || sessionsHidden || resultsHidden || recipientsHidden {
+	if sessionsHidden || resultsHidden || recipientsHidden {
 		if projected, err = contracts.EncodeInStoredOrder(event["payload"], payload); err != nil {
 			return nil, ErrDispatchProjectUnread
 		}

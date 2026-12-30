@@ -1273,7 +1273,7 @@ func main() {
 			private.absent)
 	}
 	met.NewGaugeFunc("envoy_privacy_answer_unknown",
-		"1 while the listener holds no valid privacy answer younger than 30 s on both the monotonic and wall clocks, so requests that need it are answered 503 private_projects_unknown and Dispatch frames wait; 0 while it holds one",
+		"1 while the listener holds no valid privacy answer younger than 30 s on both the monotonic and wall clocks, so it answers 503 private_projects_unknown to an act of a broker token that names a person, and to an act for a project that neither the caller's own broker token names nor the list of private projects holds, from a caller with the shared bearer too, and Dispatch frames wait; 0 while it holds one",
 		privacy.unknown)
 	copiesRead := &firstReadiness{}
 	deliveryConfig := listenerDeliveryHandlerConfig{

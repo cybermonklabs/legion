@@ -139,7 +139,7 @@ func cutForProjects(scope copyScope, projects []string) frameVerdict {
 		return framePasses()
 	}
 	return cutFrame(text, frameprojects.Reader{
-		Session: scope.reader, LeavesUnknownQuote: scope.dispatchJudges,
+		Session: scope.reader, SeesUnknownQuote: func() bool { return scope.dispatchJudges },
 		Sees: func(project string) bool { return project != "" && slices.Contains(projects, project) },
 	})
 }
