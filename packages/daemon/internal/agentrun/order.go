@@ -145,7 +145,7 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.countEarly(t)
-	t.ending = r.ending(t, response, failure)
+	t.ending, t.reason = r.ending(t, response, failure), response.StopReason
 	if !t.resulted && t.ending.Reason != launcherwire.EndReasonInterrupted {
 		r.calls = nil
 	}
@@ -266,7 +266,7 @@ func (r *runner) saveNext() (more bool, err error) {
 	over := t != nil && t.ending != nil
 	if over && !t.told {
 		t.told = true
-		r.hub.TurnEnded(t.id, t.messageID(), stopReason(t.ending.Reason))
+		r.hub.TurnEnded(t.id, t.messageID(), t.stopReason())
 	}
 	r.mu.Unlock()
 	if !over {

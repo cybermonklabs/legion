@@ -21,8 +21,7 @@ const (
 
 type message struct {
 	actor   string
-	turn    string
-	done    <-chan struct{}
+	turn    *turn
 	going   bool
 	dropped bool
 }
@@ -65,7 +64,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (string, *acp.Reques
 			a.mu.Unlock()
 			return "", internal(err)
 		}
-		a.messages[m.ID] = &message{actor: m.Actor, turn: t.id, done: t.done, going: true}
+		a.messages[m.ID] = &message{actor: m.Actor, turn: t, going: true}
 		session := a.session
 		a.mu.Unlock()
 
@@ -114,7 +113,7 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 				a.mu.Unlock()
 				return "", internal(err)
 			}
-			held = &message{actor: m.Actor, turn: a.turn.id, done: a.turn.done}
+			held = &message{actor: m.Actor, turn: a.turn}
 			a.messages[m.ID] = held
 		case t != nil:
 			a.mu.Unlock()
@@ -127,10 +126,10 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 			continue
 		}
 		a.mu.Unlock()
-		if refusal := await(ctx, held.done); refusal != nil {
+		if refusal := await(ctx, held.turn.done); refusal != nil {
 			return "", refusal
 		}
-		return a.stopReason(held.turn), nil
+		return held.turn.stopReason(), nil
 	}
 }
 
@@ -206,7 +205,7 @@ func (r *runner) drop(t *turn, id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	m := r.messages[id]
-	if m == nil || m.turn != t.id || !t.stopped {
+	if m == nil || m.turn != t || !t.stopped {
 		return false
 	}
 	m.dropped = true
@@ -225,15 +224,18 @@ func (r *runner) turnFor(t *turn, m acphub.Message) bool {
 		r.log.Error("the turn for a message that the last one did not read did not start", "message", m.ID, "turn", t.id, "error", err)
 		return false
 	}
-	r.messages[m.ID] = &message{actor: m.Actor, turn: r.turn.id, done: r.turn.done}
+	r.messages[m.ID] = &message{actor: m.Actor, turn: r.turn}
 	return true
 }
 
 func (r *runner) writer(id string) string {
+	if id == "" {
+		return legionacp.ActorLegion
+	}
 	if m := r.messages[id]; m != nil {
 		return m.actor
 	}
-	return legionacp.ActorLegion
+	return ""
 }
 
 func await(ctx context.Context, ready <-chan struct{}) *acp.RequestError {

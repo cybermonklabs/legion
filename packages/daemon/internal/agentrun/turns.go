@@ -41,6 +41,7 @@ type turn struct {
 	result       *journal.Ending
 	over         bool
 	ending       *journal.Ending
+	reason       acp.StopReason
 	told         bool
 	counted      bool
 	keys         []string
@@ -384,6 +385,7 @@ func (r *runner) lookForPrompt(t *turn) bool {
 func (r *runner) prove(id, message string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	proven := r.journal.Message(message).State == journal.MessageStarted
 	if err := r.failure(r.journal.Shown(id, message)); err != nil {
 		r.log.Error("the proof of a message is not saved", "turn", id, "error", err)
 		return false
@@ -393,7 +395,9 @@ func (r *runner) prove(id, message string) bool {
 			t.shown = true
 		}
 	}
-	r.hub.MessageState(message, legionacp.MessageSaved)
+	if !proven {
+		r.hub.MessageState(message, legionacp.MessageSaved)
+	}
 	r.notify()
 	return true
 }

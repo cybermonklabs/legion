@@ -109,6 +109,7 @@ func (r *runner) nextItem() func() {
 			switch err := r.begin(it.id, it.blocks); {
 			case err == nil:
 				it.turn = r.turn
+				r.messages[it.id] = &message{actor: legionacp.ActorLegion, turn: r.turn}
 			case errors.Is(err, journal.ErrStarted):
 				r.went(it, false)
 			default:

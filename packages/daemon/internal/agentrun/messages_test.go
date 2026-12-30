@@ -122,7 +122,7 @@ func TestAMessageDuringATurnGoesIntoItOnce(t *testing.T) {
 		writer.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 		writer.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 		pass(time.Minute)
-		seen := []string{"m-1: Do it., by legion", "m-1 is saved", "m-81: Use main., by " + ana}
+		seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana}
 		watcher.saw(seen...)
 		close(read)
 		pass(time.Minute)
@@ -265,7 +265,7 @@ func TestAStopDropsAMessageThatTheModelDidNotRead(t *testing.T) {
 		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 		v.stop(turn)
 		pass(10 * time.Second)
-		seen := []string{"m-1: Do it., by legion", "m-1 is saved", "m-81: Use main., by " + ana, "m-81 is dropped"}
+		seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana, "m-81 is dropped"}
 		v.saw(seen...)
 		v.steer("m-81", "Use main.", legionacp.OutcomePromptRequired)
 		seen = append(seen, "m-81 is dropped", "answer "+fmt.Sprint(v.asked))
@@ -276,7 +276,7 @@ func TestAStopDropsAMessageThatTheModelDidNotRead(t *testing.T) {
 		pass(time.Second)
 		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 		pass(10 * time.Second)
-		v.saw(append(seen, "m-2: Go on., by legion", "m-2 is saved", "m-81: Use main., by "+ana, "m-81 is saved")...)
+		v.saw(append(seen, "m-2: Go on., by ", "m-2 is saved", "m-81: Use main., by "+ana, "m-81 is saved")...)
 	})
 }
 
@@ -322,7 +322,7 @@ func TestAMessageThatATurnDidNotReadGetsATurn(t *testing.T) {
 		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 		pass(time.Minute)
 		wantPrompts(t, r, "Do it.", "Use main.")
-		v.saw("m-1: Do it., by legion", "m-1 is saved", "m-81: Use main., by "+ana, "m-81 is saved")
+		v.saw("m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by "+ana, "m-81 is saved")
 	})
 }
 

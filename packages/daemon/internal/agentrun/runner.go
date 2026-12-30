@@ -43,7 +43,7 @@ const (
 	retryDelay   = 5 * time.Second
 	killTimeout  = 10 * time.Second
 	closeTimeout = 10 * time.Second
-	leaveTimeout = time.Second
+	leaveTimeout = 5 * time.Second
 )
 
 // Run runs the agent until ctx or the program ends, and returns when no process of the program is
@@ -220,10 +220,15 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	r.prompts.Wait()
 	r.interrupt()
 	r.caughtUp(life)
-	r.letGo(ctx, clients, left)
+	r.letGo(ctx, clients)
+	leave := time.After(leaveTimeout)
 	r.tellOnce(life)
 	if ran {
 		r.tellReports(ctx)
+	}
+	select {
+	case <-left:
+	case <-leave:
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -231,17 +236,13 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	return err
 }
 
-func (r *runner) letGo(ctx context.Context, clients net.Listener, left <-chan struct{}) {
+func (r *runner) letGo(ctx context.Context, clients net.Listener) {
 	reason := legionacp.EndedProgram
 	if ctx.Err() != nil {
 		reason = legionacp.EndedStopped
 	}
 	r.hub.Close(reason)
 	_ = clients.Close()
-	select {
-	case <-left:
-	case <-time.After(leaveTimeout):
-	}
 }
 
 func (r *runner) tellReports(ctx context.Context) {

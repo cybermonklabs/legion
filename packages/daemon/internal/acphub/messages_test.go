@@ -130,14 +130,13 @@ func TestTheLineOfAMessageNamesItsWriter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
 		c, _ := r.join("watch")
-		for _, writer := range []string{ana, ""} {
-			r.hub.Message(acphub.Message{ID: "m-81", Actor: writer, Blocks: []acp.ContentBlock{acp.TextBlock("Use main.")}})
-		}
+		r.hub.Message(acphub.Message{ID: "m-81", Actor: ana, Blocks: []acp.ContentBlock{acp.TextBlock("Use main.")}})
+		r.hub.Message(acphub.Message{ID: "m-80", Blocks: []acp.ContentBlock{acp.TextBlock("Use main.")}})
 		r.hub.MessageState("m-81", legionacp.MessageSaved)
 		r.hub.Refused(acphub.Message{ID: "m-82", Actor: ana, Blocks: []acp.ContentBlock{acp.TextBlock("/plan do this")}}, legionacp.ReasonPlanMode)
 		for _, want := range []string{
 			`{"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"},"content":{"text":"Use main.","type":"text"},"messageId":"m-81","sessionUpdate":"user_message_chunk"}`,
-			`{"content":{"text":"Use main.","type":"text"},"messageId":"m-81","sessionUpdate":"user_message_chunk"}`,
+			`{"content":{"text":"Use main.","type":"text"},"messageId":"m-80","sessionUpdate":"user_message_chunk"}`,
 			`{"messageId":"m-81","sessionUpdate":"_message_state","state":"saved"}`,
 			`{"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"},"messageId":"m-82","prompt":[{"text":"/plan do this","type":"text"}],"reason":"plan_mode","sessionUpdate":"_message_state","state":"refused"}`,
 		} {

@@ -20,9 +20,11 @@ import (
 
 const (
 	takeTimeout = 30 * time.Second
+	takeStep    = time.Second
 	largestLine = 10 << 20
 	liveBytes   = 64 << 10
 	mostAnswers = 64
+	largeLine   = 64 << 10
 	partBytes   = 1 << 20
 )
 
@@ -78,7 +80,11 @@ func (c *client) read(ctx context.Context) {
 		c.works(1)
 		c.handle(ctx, asked)
 		c.works(-1)
-		if !c.room(ctx) {
+		most := mostAnswers
+		if len(lines.Bytes()) > largeLine {
+			most = 1
+		}
+		if !c.room(ctx, most) {
 			return
 		}
 	}
@@ -96,12 +102,12 @@ func (c *client) works(change int) {
 	}
 }
 
-func (c *client) room(ctx context.Context) bool {
+func (c *client) room(ctx context.Context, most int) bool {
 	for {
 		c.hub.mu.Lock()
 		waiting, changed := len(c.out)+c.open, c.hub.changed
 		c.hub.mu.Unlock()
-		if waiting < mostAnswers {
+		if waiting < most {
 			return true
 		}
 		select {
@@ -376,9 +382,7 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 		if len(c.out) > 0 && (!behind || c.out[0].after < c.next) {
 			next := c.out[0]
 			c.out = c.out[1:]
-			if len(c.out) == mostAnswers-1 {
-				h.notify()
-			}
+			h.notify()
 			h.mu.Unlock()
 			return next.text, nil
 		}
@@ -405,18 +409,27 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 }
 
 func (c *client) send(data []byte) error {
-	for len(data) > 0 {
-		if err := c.conn.SetWriteDeadline(time.Now().Add(takeTimeout)); err != nil {
+	for idle := time.Duration(0); len(data) > 0; {
+		if err := c.conn.SetWriteDeadline(time.Now().Add(takeStep)); err != nil {
 			return err
 		}
 		written, err := c.conn.Write(data)
-		if err != nil && written == 0 {
-			return fmt.Errorf("it took nothing for %v: %w", takeTimeout, err)
-		}
 		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
 			return err
 		}
-		data = data[written:]
+		if data = data[written:]; written > 0 {
+			idle = 0
+			continue
+		}
+		if idle += takeStep; idle >= takeTimeout || c.hub.ended() {
+			return fmt.Errorf("it took nothing for %v: %w", idle, err)
+		}
 	}
 	return nil
+}
+
+func (h *Hub) ended() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.closed
 }
