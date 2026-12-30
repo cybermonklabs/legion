@@ -627,9 +627,7 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 	releaseOnce()
 
 	snapshot := conn.Snapshot(t, "t")
-	var read struct {
-		SessionTitles map[string]string `json:"session_titles"`
-	}
+	var read core.DeliveryTimelineWithMeasuresForTest
 	if err := json.Unmarshal(snapshot.Body, &read); err != nil {
 		t.Fatalf("decode the snapshot: %v", err)
 	}

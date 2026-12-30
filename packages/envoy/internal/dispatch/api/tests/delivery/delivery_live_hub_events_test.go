@@ -68,7 +68,7 @@ func TestAHubActsOnACommittedEventWhileALowerWriteIsOpen(t *testing.T) {
 	}
 	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
 	low, err := deps.Events.Append(ctx, open, core.OwnerEventForTest(core.IssueOwnerForTest(held), "issue.updated", model.Actor{Kind: "user", ID: "alice"},
-		map[string]any{"key": held, "title": "Held no more", "status": "todo"}))
+		model.IssueEventPayload{Issue: model.Issue{Key: held, Title: "Held no more", Status: "todo"}}))
 	if err != nil {
 		t.Fatalf("append the event of the write that stays open: %v", err)
 	}

@@ -464,22 +464,38 @@ func insertCommentEvent(t *testing.T, database *store.Store, eventType string, a
 func TestAFillStopsAtAnEventItsRulesCannotRead(t *testing.T) {
 	t.Parallel()
 	key := textversionstest.Project + "-1"
+	owner, alice := model.Event{IssueKey: &key}, model.Actor{Kind: "user", ID: "alice"}
+	edited := func(event model.Event, payload string) func(*testing.T, *store.Store, *events.Broker) int64 {
+		return func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
+			var id int64
+			textversionstest.Commit(t, database, func(tx pgx.Tx) {
+				appended, err := broker.Append(t.Context(), tx, event)
+				if err != nil {
+					t.Fatalf("append the unreadable event: %v", err)
+				}
+				if _, err := tx.Exec(t.Context(), `update events set payload = `+payload+` where id = $1`, appended.ID); err != nil {
+					t.Fatalf("make the event's payload unreadable by %s: %v", payload, err)
+				}
+				id = appended.ID
+			})
+			return id
+		}
+	}
 	for _, unreadable := range []struct {
 		name   string
 		insert func(t *testing.T, database *store.Store, broker *events.Broker) int64
 	}{
-		{"a comment with no body", func(t *testing.T, database *store.Store, broker *events.Broker) int64 {
-			var event int64
-			textversionstest.Commit(t, database, func(tx pgx.Tx) {
-				appended, err := broker.Append(t.Context(), tx, model.Event{IssueKey: &key, Type: "comment.created",
-					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString(), "issue_key": key}})
-				if err != nil {
-					t.Fatalf("append the unreadable event: %v", err)
-				}
-				event = appended.ID
-			})
-			return event
-		}},
+		{"a comment with no body", edited(model.CommentCreated.New(owner, alice,
+			model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString(), IssueKey: &key}}), `payload - 'body'`)},
+		{"an issue's create with no title", edited(model.IssueCreated.New(owner, alice, model.IssueEventPayload{Issue: model.Issue{Key: key}}), `payload - 'title'`)},
+		{"an issue's update with no title", edited(model.IssueUpdated.New(owner, alice, model.IssueEventPayload{Issue: model.Issue{Key: key}}), `payload - 'title'`)},
+		{"an issue's update whose title is a number", edited(model.IssueUpdated.New(owner, alice, model.IssueEventPayload{Issue: model.Issue{Key: key}}), `payload || '{"title":7}'`)},
+		{"a document's version with no document", edited(model.ArtifactVersion.New(owner, alice,
+			model.ArtifactVersionEventPayload{Version: model.Version{Number: 3}}), `payload - 'artifact_id'`)},
+		{"a document's version with no number", edited(model.ArtifactVersion.New(owner, alice,
+			model.ArtifactVersionEventPayload{ArtifactID: uuid.NewString()}), `payload #- '{version,number}'`)},
+		{"a document's version whose number is text", edited(model.ArtifactVersion.New(owner, alice,
+			model.ArtifactVersionEventPayload{ArtifactID: uuid.NewString()}), `payload || '{"version":{"number":"3"}}'`)},
 		{"a comment that names an issue and no project", func(t *testing.T, database *store.Store, _ *events.Broker) int64 {
 			return insertCommentEvent(t, database, "comment.created", nil,
 				map[string]any{"id": uuid.NewString(), "issue_key": key, "body": "The keys rotate."})
@@ -528,7 +544,7 @@ func TestAnIssueWithAnEmptyPrimaryDocumentIDHasVersionsThatNameNone(t *testing.T
 	key := textversionstest.Issue
 	event := func(eventType, title string) model.Event {
 		return model.Event{IssueKey: &key, Type: eventType, Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"key": key, "title": title, "primary_artifact_id": ""}}
+			Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Title: title}}}
 	}
 	ids := textversionstest.CommitEvents(t, database, broker,
 		event("issue.created", "Rotate the signing keys"), event("issue.updated", "Rotate the signing keys, then audit"))
@@ -559,17 +575,16 @@ func TestOnlyAnIDTheFillCastsMustBeAUUID(t *testing.T) {
 	issueEvent := func(eventType string) func(primary string) model.Event {
 		return func(primary string) model.Event {
 			return model.Event{IssueKey: &key, Type: eventType, Actor: actor,
-				Payload: map[string]any{"key": key, "title": "Audit the verifiers", "primary_artifact_id": primary}}
+				Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Title: "Audit the verifiers", PrimaryArtifactID: primary}}}
 		}
 	}
 	artifactVersion := func(artifactID string) model.Event {
-		return model.Event{IssueKey: &key, Type: "artifact.version", Actor: actor,
-			Payload: map[string]any{"artifact_id": artifactID, "version": map[string]any{"number": 1, "size": 40}}}
+		return model.ArtifactVersion.New(model.Event{IssueKey: &key}, actor,
+			model.ArtifactVersionEventPayload{ArtifactID: artifactID, Version: model.Version{Number: 1, Size: new(40)}})
 	}
 	post := func(eventType string, cut bool) func(id string) model.Event {
 		return func(id string) model.Event {
-			return model.Event{IssueKey: &key, Type: eventType, Actor: actor, Payload: map[string]any{
-				"id": id, "issue_key": key, "body": "The verifiers read the old key until Monday.", "body_truncated": cut}}
+			return textversionstest.PostEvent(key, eventType, id, "The verifiers read the old key until Monday.", cut)
 		}
 	}
 	type testCase struct {
@@ -1039,4 +1054,82 @@ func logLineOf(record map[string]any) logLine {
 	batched, _ := record["events"].(float64)
 	entries, _ := record["entries"].(float64)
 	return logLine{Msg: msg, First: int64(first), Cursor: int64(cursor), Events: int(batched), Entries: int64(entries)}
+}
+
+func TestAnEventStartsAVersionOnlyWithItsStoredText(t *testing.T) {
+	t.Parallel()
+	for _, read := range []struct {
+		member string
+		kinds  []string
+	}{
+		{"body", []string{"comment.created", "comment.edited", "message.created", "message.edited"}},
+		{"question", []string{"ask.opened", "ask.edited", "ask.answered"}},
+		{"title", []string{"issue.created", "issue.updated", "issue.closed"}},
+	} {
+		for _, kind := range read.kinds {
+			for _, tc := range []struct {
+				name, member string
+				text         *string
+			}{
+				{"absent", ``, nil},
+				{"null", `,"` + read.member + `":null`, nil},
+				{"empty", `,"` + read.member + `":""`, new("")},
+				{"present", `,"` + read.member + `":"The keys rotate."`, new("The keys rotate.")},
+				{"present under a name in capitals", `,"` + strings.ToUpper(read.member) + `":"The keys rotate."`, new("The keys rotate.")},
+			} {
+				stored := event{Type: kind, Project: "KEYS", IssueKey: new("KEYS-1"), Payload: []byte(`{"id":"p-1"` + tc.member + `}`), AskBody: tc.text}
+				started, starts, err := versionRules[kind](stored, noLatest)
+				if tc.text == nil {
+					if starts || !errors.Is(err, errUnreadablePayload) || !strings.HasSuffix(err.Error(), "it has no "+read.member) {
+						t.Errorf("%s with its %s %s: version %+v (%t), %v; want an unreadable payload that has no %s", kind, read.member, tc.name, started, starts, err, read.member)
+					}
+					continue
+				}
+				if err != nil || !starts || started.Body != *tc.text {
+					t.Errorf("%s with its %s %s: version %+v (%t), %v; want the text %q", kind, read.member, tc.name, started, starts, err, *tc.text)
+				}
+			}
+		}
+	}
+	for _, kind := range []string{"comment.deleted", "message.deleted"} {
+		stored := event{Type: kind, Project: "KEYS", IssueKey: new("KEYS-1"), Payload: []byte(`{"id":"p-1"}`)}
+		if started, starts, err := versionRules[kind](stored, noLatest); err != nil || !starts || started.Body != "" {
+			t.Errorf("%s with no body: version %+v (%t), %v; want an empty version", kind, started, starts, err)
+		}
+	}
+}
+
+func TestAVersionEventMovesTheSpecOnlyWithItsDocumentAndNumber(t *testing.T) {
+	t.Parallel()
+	const document = `"artifact_id":"8f14e45f-ceea-467a-9c1e-000000000001"`
+	for _, tc := range []struct{ name, payload, missing string }{
+		{"no document", `{"version":{"number":2}}`, "artifact_id"},
+		{"a null document", `{"artifact_id":null,"version":{"number":2}}`, "artifact_id"},
+		{"no version", `{` + document + `}`, "version.number"},
+		{"a null version", `{` + document + `,"version":null}`, "version.number"},
+		{"no number", `{` + document + `,"version":{"named":true}}`, "version.number"},
+		{"a null number", `{` + document + `,"version":{"number":null}}`, "version.number"},
+		{"both", `{` + document + `,"version":{"named":true,"number":2}}`, ""},
+	} {
+		stored := event{Type: "artifact.version", Project: "KEYS", IssueKey: new("KEYS-1"), Payload: []byte(tc.payload)}
+		started, starts, err := versionRules[stored.Type](stored, noLatest)
+		if tc.missing != "" {
+			if starts || !errors.Is(err, errUnreadablePayload) || !strings.HasSuffix(err.Error(), "it has no "+tc.missing) {
+				t.Errorf("%s: version %+v (%t), %v; want an unreadable payload that has no %s", tc.name, started, starts, err, tc.missing)
+			}
+			continue
+		}
+		if err != nil || !starts || started.SpecVersion == nil || *started.SpecVersion != 2 {
+			t.Errorf("%s: version %+v (%t), %v; want the spec at version 2", tc.name, started, starts, err)
+		}
+	}
+	for _, tc := range []struct{ name, payload, fault string }{
+		{"an empty document", `{"artifact_id":"","version":{"number":2}}`, "its artifact_id is not a uuid"},
+		{"a number above 32 bits", `{` + document + `,"version":{"number":4294967298}}`, "its version.number 4294967298 is out of range"},
+	} {
+		stored := event{Type: "artifact.version", Project: "KEYS", IssueKey: new("KEYS-1"), Payload: []byte(tc.payload)}
+		if started, starts, err := versionRules[stored.Type](stored, noLatest); starts || !errors.Is(err, errUnreadablePayload) || !strings.HasSuffix(err.Error(), tc.fault) {
+			t.Errorf("%s: version %+v (%t), %v; want an unreadable payload: %s", tc.name, started, starts, err, tc.fault)
+		}
+	}
 }

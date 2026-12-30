@@ -275,20 +275,20 @@ func holdRecomputes(t *testing.T, pause *notePause) *pausePoint {
 	return point
 }
 
-func resolvedPayload(key, status string, own, resolved *int, from *string) map[string]any {
-	return map[string]any{"key": key, "status": status, "priority": own, "resolved_priority": resolved, "priority_from": from}
-}
-
-func olderPayload(key, status string, own *int) map[string]any {
-	return map[string]any{"key": key, "status": status, "priority": own}
+func resolvedPayload(key, status string, own, resolved *int, from *string) model.IssueEventPayload {
+	return model.IssueEventPayload{Issue: model.Issue{Key: key, Status: status, Priority: own, ResolvedPriority: resolved, PriorityFrom: from}}
 }
 
 // If this test fails because it is brittle, delete it.
 func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	updated := func(key string, payload map[string]any) model.Event {
-		return core.OwnerEventForTest(core.IssueOwnerForTest(key), "issue.updated", alice, payload)
+	updated := func(key string, payload model.IssueEventPayload) model.Event {
+		return model.IssueUpdated.New(model.Event{IssueKey: &key}, alice, payload)
+	}
+	heardWithoutResolved := func(t *testing.T, rig *testserver.HubRig, key string, own *int) {
+		t.Helper()
+		rig.HeardEventWithout(t, updated(key, resolvedPayload(key, "todo", own, nil, nil)), "resolved_priority")
 	}
 	for _, row := range []struct {
 		name string
@@ -339,7 +339,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			setOwnPriority(t, rig, seed.mid, new(0))
 			point := holdRecomputes(t, pause)
 			quiet := resolvedPayload(seed.child, "todo", nil, new(0), &seed.mid)
-			quiet["changed"] = []string{"priority_from"}
+			quiet.Changed = []string{"priority_from"}
 			rig.HeardEvent(t, updated(seed.child, quiet))
 			seed.require(t, rig, "after the quiet event", seed.child, true)
 			point.Wait(t, "the measures view's recompute, which the quiet event on child, in the set, marks")
@@ -349,7 +349,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			seed.require(t, rig, "before the event", seed.low, false)
 			setOwnPriority(t, rig, seed.low, new(0))
 			holdRecomputes(t, pause)
-			rig.HeardEvent(t, updated(seed.low, olderPayload(seed.low, "todo", new(0))))
+			heardWithoutResolved(t, rig, seed.low, new(0))
 			seed.require(t, rig, "after the event", seed.low, true)
 		}},
 		{"in, then a payload with no resolved_priority key and its own priority 2: out", func(t *testing.T) {
@@ -357,21 +357,21 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			seed.require(t, rig, "before the event", seed.child, true)
 			setOwnPriority(t, rig, seed.child, new(2))
 			holdRecomputes(t, pause)
-			rig.HeardEvent(t, updated(seed.child, olderPayload(seed.child, "todo", new(2))))
+			heardWithoutResolved(t, rig, seed.child, new(2))
 			seed.require(t, rig, "after the event", seed.child, false)
 		}},
 		{"in, then a payload with no resolved_priority key and its own priority null: in", func(t *testing.T) {
 			rig, pause, seed := newP0SetRig(t)
 			seed.require(t, rig, "before the event", seed.child, true)
 			holdRecomputes(t, pause)
-			rig.HeardEvent(t, updated(seed.child, olderPayload(seed.child, "todo", nil)))
+			heardWithoutResolved(t, rig, seed.child, nil)
 			seed.require(t, rig, "after the event", seed.child, true)
 		}},
 		{"out, then a payload with no resolved_priority key and its own priority null: out", func(t *testing.T) {
 			rig, pause, seed := newP0SetRig(t)
 			seed.require(t, rig, "before the event", seed.low, false)
 			holdRecomputes(t, pause)
-			rig.HeardEvent(t, updated(seed.low, olderPayload(seed.low, "todo", nil)))
+			heardWithoutResolved(t, rig, seed.low, nil)
 			seed.require(t, rig, "after the event", seed.low, false)
 		}},
 		{"in or out, then a claim or a release: unchanged, and the views marked by the state", func(t *testing.T) {
@@ -380,7 +380,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			seed.require(t, rig, "before the claims", seed.low, false)
 			start := rig.Mark()
 			for _, eventType := range []string{"issue.claimed", "issue.released"} {
-				rig.HeardEvent(t, core.OwnerEventForTest(core.IssueOwnerForTest(seed.low), eventType, alice, map[string]any{"key": seed.low}))
+				rig.HeardEvent(t, core.OwnerEventForTest(core.IssueOwnerForTest(seed.low), eventType, alice, model.IssueClaimEventPayload{Key: seed.low}))
 				seed.require(t, rig, "after "+eventType+" on low", seed.low, false)
 			}
 			rig.Settle(t)
@@ -389,7 +389,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			}
 			for _, eventType := range []string{"issue.claimed", "issue.released"} {
 				point := holdRecomputes(t, pause)
-				rig.HeardEvent(t, core.OwnerEventForTest(core.IssueOwnerForTest(seed.child), eventType, alice, map[string]any{"key": seed.child}))
+				rig.HeardEvent(t, core.OwnerEventForTest(core.IssueOwnerForTest(seed.child), eventType, alice, model.IssueClaimEventPayload{Key: seed.child}))
 				seed.require(t, rig, "after "+eventType+" on child", seed.child, true)
 				point.Wait(t, "the measures view's recompute, which "+eventType+" on child, in the set, marks")
 				point.proceed()

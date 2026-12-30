@@ -632,7 +632,7 @@ func appendLegionTitle(ctx context.Context, tx pgx.Tx, issue, title string) (int
 	appended, err := events.NewBroker().Append(ctx, tx, model.Event{
 		IssueKey: &issue, Type: "issue.updated",
 		Actor:   model.Actor{Kind: "session", ID: "ses_wakes_" + issue, Origin: &model.ActorOrigin{SessionTitle: "Legion implementer · " + issue}},
-		Payload: map[string]any{"key": issue, "title": title, "status": "in_progress"},
+		Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Title: title, Status: "in_progress"}},
 	})
 	if err != nil {
 		return 0, err
