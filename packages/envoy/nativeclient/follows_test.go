@@ -43,6 +43,8 @@ type airList struct {
 	numbers []uint64
 	givenUp bool
 	losses  uint64
+
+	isAbandoned, maySignIn bool
 }
 
 func (w *followWorld) makes(c *airList) native.SessionCallAnswer[native.SessionListResult] {
@@ -92,6 +94,10 @@ type followWorld struct {
 	toldAgain      map[string]map[uint64]bool
 	overtaken      map[uint64]int
 	overtakenAt    map[uint64]time.Time
+	overtakenLists int
+	skips          int
+	inSilence      map[string]bool
+	isPumped       bool
 	unjudged       map[string]bool
 	logs           int
 	room           int
@@ -171,7 +177,7 @@ func newFollowWorld() *followWorld {
 		disk:     followDisk{saved: followRecord{followed: followed{topics: []string{topicC}}}, pending: map[string]followChange{}, followed: map[string]bool{topicC: true}},
 		room:     9,
 		removals: map[string]int{}, toldRemovals: map[string]int{}, toldAgain: map[string]map[uint64]bool{},
-		overtaken: map[uint64]int{}, overtakenAt: map[uint64]time.Time{},
+		overtaken: map[uint64]int{}, overtakenAt: map[uint64]time.Time{}, inSilence: map[string]bool{},
 		wants: map[string]bool{topicC: true}, foreign: map[string]bool{}, told: map[string]int{},
 		write: callID(10), entries: map[uint64]string{10: callID(10)}, context: "ours", foreignContext: "ours",
 		positions: map[native.SessionListBase][]string{{LogID: "l1", ListSeq: 10, Write: callID(10)}: {topicC}},
@@ -226,11 +232,17 @@ func (w *followWorld) starts() {
 	w.core.renewed(w.context, w.now)
 	clear(w.overtaken)
 	clear(w.overtakenAt)
+	w.overtakenLists, w.skips = 0, 0
 	w.core.connect(true, w.now)
 	w.pump()
 }
 
 func (w *followWorld) pump() {
+	if w.skips > 0 {
+		w.skips--
+		return
+	}
+	w.isPumped = true
 	for range 12 {
 		due := w.core.next(w.now)
 		if w.core.closing && !w.closing {
@@ -241,7 +253,6 @@ func (w *followWorld) pump() {
 		}
 		if due.asksHost {
 			w.owesQuestion = false
-
 			if w.asked {
 				w.fails("the host is asked for its list a second time")
 			}
@@ -278,6 +289,7 @@ func (w *followWorld) pump() {
 			w.sends(*r)
 		}
 		if r == nil && due.news == nil && !due.asksHost {
+			w.endsInTime()
 			return
 		}
 	}
@@ -425,7 +437,8 @@ func (w *followWorld) derives(n followNews) {
 		has[a.topic] = a.refused == nil && !a.ends
 	}
 	for t, reason := range n.takenOff {
-		if reason == changedElsewhere && (!has[t] || explains(t, true)) {
+		c := w.disk.pending[t]
+		if reason == changedElsewhere && (!has[t] && !c.provesFollow() || explains(t, true)) {
 			w.fails("the host hears that %s is gone, and it did not have it", t)
 		}
 		has[t] = false
@@ -454,10 +467,55 @@ func (w *followWorld) derives(n followNews) {
 		}
 	}
 	for _, t := range append(slices.Collect(maps.Keys(has)), n.list.topics...) {
-		if real := slices.Contains(n.list.topics, t); has[t] != real && !explains(t, !real) && !w.timeOf(n, t).isOurs && (n.takenOn[t] == "" || !isRestored(t)) {
+		if real := slices.Contains(n.list.topics, t); has[t] != real && !explains(t, !real) && !w.timeOf(n, t).isOurs && !(w.inSilence[t] && !real) && (n.takenOn[t] == "" || !isRestored(t)) {
 			w.fails("by what it is told the host has %s %t, and the list %t: %s", t, has[t], real, saveText(&n))
 		}
 	}
+	w.staysSilent(n)
+}
+
+func (w *followWorld) staysSilent(n followNews) {
+	for _, t := range n.list.topics {
+		c, waits := w.disk.pending[t]
+		if !slices.Contains(w.disk.saved.topics, t) && n.takenOn[t] == "" {
+			w.inSilence[t] = waits && !c.ends && !c.provesFollow()
+		}
+	}
+	for t := range n.takenOn {
+		delete(w.inSilence, t)
+	}
+	for _, a := range n.answered {
+		delete(w.inSilence, a.topic)
+	}
+}
+
+func (w *followWorld) isASignInOut() bool {
+	return slices.ContainsFunc([]*airList{w.air, w.early}, func(c *airList) bool {
+		return c != nil && c.request.Start && (!c.late || c.givenUp)
+	})
+}
+
+func (w *followWorld) endsInTime() {
+	if w.over && !w.closing && !w.isASignInOut() {
+		w.fails("the end waits, and no sign-in is out")
+	}
+}
+
+func (w *followWorld) waitsForNoPage() {
+	if w.over && !w.closing && !w.stands && !w.core.mail().cannotRead && !slices.ContainsFunc(w.out, func(c *airList) bool { return c.maySignIn }) {
+		w.fails("the end waits for a page, and nothing that is out can sign the session in")
+	}
+}
+
+func (w *followWorld) signsOut() {
+	w.stands = false
+	for _, c := range w.out {
+		c.maySignIn = false
+	}
+}
+
+func (w *followWorld) isFree() bool {
+	return !w.over && w.air == nil && !w.asked && !w.token && !w.now.Before(w.quiet) && w.core.state() == listRests && (w.heldRights == "" || w.heldRights == w.context)
 }
 
 func (w *followWorld) closes() {
@@ -512,6 +570,9 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 			w.fails("a second list goes %s after the first, which has no answer", since)
 		}
 		w.early = w.air
+		if r.Start && !w.early.request.Start {
+			w.early.late, w.early.isAbandoned, w.early.maySignIn = true, true, false
+		}
 	}
 	if (r.Start || !w.stands) && !r.Whole && len(r.Add)+len(r.Remove)+len(r.Saved) > 0 {
 		w.fails("the first list under these rights carries a change: %+v", r)
@@ -541,7 +602,7 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 			w.fails("%s is named as saved, and the host has not saved it", t)
 		}
 	}
-	w.air = &airList{number: w.core.call.number, request: r, at: w.now}
+	w.air = &airList{number: w.core.call.number, request: r, at: w.now, maySignIn: true}
 	for _, t := range r.Add {
 		w.air.carries = append(w.air.carries, w.disk.pending[t].number)
 	}
@@ -680,43 +741,64 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 			w.given[number], w.settled[number] = false, w.settled[number] || isDropped
 		}
 	}
+	if isDefinite && (a.Result == nil || a.Result.Status != native.SessionListStatusStored) {
+		w.out = slices.DeleteFunc(slices.Clone(w.out), func(other *airList) bool { return other == c })
+	}
 	list := (*native.SessionList)(nil)
 	if a.Result != nil {
 		list = a.Result.List
 	}
 	isMarked := w.disk.saved.wasAsked
-	stays := w.air != nil && w.air.request.Start && !c.request.Start && list != nil && list.LogID == w.core.log
-	if isLast && w.air != nil && !stays {
+	if isLast && w.air != nil {
 		w.early, w.air = w.air, nil
 		if w.early.lost {
 			w.early = nil
 		}
 	}
 	if isLast && w.early != nil {
-		w.early.late, w.early.givenUp = true, false
+		w.early.late, w.early.givenUp, w.early.isAbandoned = true, false, false
 	}
 	if isLast {
 		w.alone = a.Refusal != nil
+	}
+	if w.over && !w.closing && a.Result != nil && c.maySignIn {
+		w.stands = a.Result.Status == native.SessionListStatusStored || w.stands && a.Result.Status != native.SessionListStatusNoList
 	}
 	switch {
 	case c.late:
 	case a.Result != nil && a.Result.Status == native.SessionListStatusNoList:
 		w.mayWhole, w.stay = true, a.Result.CameBy
+		if !w.over {
+			w.signsOut()
+		}
 	case a.Result != nil:
 		w.mayWhole, w.behind, w.stands = false, false, w.stands || a.Result.Status == native.SessionListStatusStored
 	}
-	if (!c.late || c.givenUp) && a.Result != nil && a.Result.List != nil {
+	if (!c.late || c.givenUp || c.isAbandoned) && a.Result != nil && a.Result.List != nil {
 		w.named = a.Result.List.ListID
 	}
 	w.core.answered(c.number, &a, w.now)
-	counts := w.core.answers != answers
-	if c.late && counts {
+	counts := a.Result != nil && !c.late && !w.over
+	switch isCounted := w.core.answers != answers; {
+	case w.over:
+		w.waitsForNoPage()
+	case isCounted && c.late:
 		w.fails("a second answer to one call counts")
+	case isCounted != counts:
+		w.fails("an answer counts %t, want %t: %+v", isCounted, counts, a.Result)
 	}
+	_, before := w.lastHeard()
+	isOwed := c.request.Start || !w.stands || len(c.numbers)+len(c.request.Saved) > 0 || w.heldRights != "" && w.heldRights != w.context
 	if counts && list != nil && a.Result.Status == native.SessionListStatusChanged && w.air == nil {
 		for _, number := range c.numbers {
 			w.overtaken[number]++
 			w.overtakenAt[number] = w.now
+		}
+		if isOwed {
+			w.overtakenLists++
+		}
+		if before != nil && before.LogID != list.LogID {
+			w.signsOut()
 		}
 	}
 	if counts && list != nil {
@@ -740,21 +822,21 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 			for _, number := range c.carries {
 				w.stored[number] = true
 			}
+			if len(c.request.Saved)+len(w.disk.saved.takenOff) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(w.disk.pending)), func(c followChange) bool { return !w.settled[c.number] }) {
+				w.overtakenLists = 0
+			}
 		}
 		w.isFresh = w.isFresh && held == w.heldRights
 		w.heldRights = held
 	}
-	if w.core.asksHost && w.air != nil {
-		w.early, w.air = w.air, nil
-		w.early.late, w.early.givenUp = true, w.early.request.Start
-		if w.early.lost {
-			w.early = nil
-		}
-	}
+	w.isPumped = false
 	w.pump()
+	if isFirst := counts && list != nil && a.Result.Status == native.SessionListStatusChanged && w.overtakenLists == 1; isFirst && len(c.numbers) > 0 && !c.request.Start && w.isPumped && w.isFree() && w.core.goes(w.now) {
+		w.fails("a change waits after its first \"changed\"")
+	}
 	if b := c.request.Base; counts && list != nil && a.Result.Status == native.SessionListStatusChanged && b != nil && !c.request.Whole && !w.asked && !w.over &&
 		(b.LogID == list.LogID && list.ListSeq < b.ListSeq || c.request.Start && isMarked && b.LogID != list.LogID) {
-		if w.owesQuestion = true; w.news == nil && w.failed.number == 0 {
+		if w.owesQuestion = true; w.isPumped && w.news == nil && w.failed.number == 0 {
 			w.fails("%s:%d comes for %s:%d, and the host is not asked for its topics", list.LogID, list.ListSeq, b.LogID, b.ListSeq)
 		}
 	}
@@ -801,12 +883,21 @@ func (w *followWorld) hearsList(c *airList, r *native.SessionListResult) heardLi
 
 func (w *followWorld) agent(topic string, ends bool) {
 	if !w.over {
+		_, waits := w.disk.pending[topic]
+		isFree, calls := w.isFree() && !waits && !w.core.goes(w.now) && !w.core.isBeingTold(topic), len(w.calls)
+		w.isPumped = false
 		w.agentAlone(topic, ends)
 		w.pump()
+		if isFree && w.isPumped && len(w.calls) == calls {
+			w.fails("the change of %s waits, and nothing else was owed", topic)
+		}
 	}
 }
 
 func (w *followWorld) agentAlone(topic string, ends bool) {
+	if !slices.ContainsFunc(slices.Collect(maps.Values(w.disk.pending)), func(c followChange) bool { return !c.ends && !w.settled[c.number] }) {
+		w.alone = false
+	}
 	have, waits := w.disk.pending[topic]
 	c := followChange{topic: topic, ends: ends, wasFollowed: !ends && w.disk.followed[topic]}
 	if waits {
@@ -990,6 +1081,7 @@ var followEvents = []string{
 	"a heartbeat goes out", "the heartbeat is answered", "time passes", "the host gives its list", "the host knows no list",
 	"the log loses its end", "a live copy comes", "a live copy of the old log comes",
 	"the record is read to its end", "another program stores its list", "one topic more fits", "no topic more fits", "the names are wanted", "the host ends the session",
+	"the loop is busy", "the mail says no list", "another program stays ahead",
 	"the service takes the list", "another program begins a list", "a program with other rights stores the list", "the new token comes", "the list is lost in a move",
 }
 
@@ -1025,9 +1117,34 @@ func (w *followWorld) signsInAgain(before string) {
 	if before == "" || w.core.log != "" {
 		return
 	}
+	w.signsOut()
 	for _, c := range []*airList{w.air, w.early} {
 		if c != nil && !c.late {
 			c.late, c.givenUp = true, c.request.Start
+		}
+	}
+}
+
+func (w *followWorld) isOvertakenForAMinute() {
+	lists, questions, until := len(w.calls), 0, w.now.Add(time.Minute)
+	for w.wrong == "" && !w.now.After(until) {
+		switch {
+		case w.asked:
+			questions++
+			w.happens("the host gives its list")
+		case w.token:
+			w.happens("the new token comes")
+		case w.news != nil:
+			w.happens("the host saves")
+		case w.air != nil && !w.air.lost:
+			w.writes()
+			w.wholeWanted, w.behind = false, true
+			w.happens("the list is answered")
+		case !w.happens("time passes"):
+			return
+		}
+		if n := len(w.calls) - lists; n > 8 || questions > 8 {
+			w.fails("%d lists and %d questions to the host go in %s", n, questions, w.now.Sub(until.Add(-time.Minute)))
 		}
 	}
 }
@@ -1140,6 +1257,9 @@ func (w *followWorld) happens(event string) (happened bool) {
 	case "the connection breaks", "the rights change":
 		w.core.disconnect()
 		w.air, w.early, w.beat = nil, nil, nil
+		for _, c := range w.out {
+			c.maySignIn = false
+		}
 		if event == "the rights change" {
 			w.firstOwn, w.stands, w.token, w.isFresh = listNumber{}, false, false, true
 			w.context += "+"
@@ -1185,7 +1305,7 @@ func (w *followWorld) happens(event string) (happened bool) {
 		w.core.otherLog(log)
 		w.signsInAgain(before)
 		w.pump()
-		if log == w.oldLog && w.core.log == w.log && w.core.calls != calls {
+		if w.air != nil && w.air.request.Start && log == w.oldLog && w.core.log == w.log && w.core.calls != calls {
 			w.fails("a live copy of the old log brings a sign-in")
 		}
 	case "another program stores its list":
@@ -1228,6 +1348,23 @@ func (w *followWorld) happens(event string) (happened bool) {
 		w.unjudged[topicA] = event == "A cannot be judged"
 	case "one topic more fits", "no topic more fits":
 		w.room = map[string]int{"one topic more fits": 1, "no topic more fits": 0}[event]
+	case "another program stays ahead":
+		if !w.has || w.air == nil || w.over {
+			return false
+		}
+		w.isOvertakenForAMinute()
+	case "the loop is busy":
+		if w.skips > 0 {
+			return false
+		}
+		w.skips = 2
+	case "the mail says no list":
+		if !w.core.mail().reads {
+			return false
+		}
+		w.signsOut()
+		w.core.mailHasNoList(w.now)
+		w.pump()
 	case "the names are wanted":
 		if w.names {
 			return false
@@ -1240,10 +1377,11 @@ func (w *followWorld) happens(event string) (happened bool) {
 		w.over, w.news, w.asked, w.endsBy = true, nil, false, w.now.Add(10*time.Second)
 		for _, c := range []*airList{w.air, w.early} {
 			if c != nil && !c.request.Start {
-				c.late = true
+				c.late, c.isAbandoned = true, true
 			}
 		}
 		w.core.end(w.endsBy)
+		w.waitsForNoPage()
 		w.pump()
 	case "a heartbeat goes out":
 		if w.beat != nil {
@@ -1312,6 +1450,10 @@ func (w *followWorld) happens(event string) (happened bool) {
 
 func (w *followWorld) settles() {
 	w.unjudged = map[string]bool{}
+	if w.skips > 0 {
+		w.skips = 0
+		w.pump()
+	}
 	for range 60 {
 		before := w.now
 		switch {
@@ -1436,6 +1578,8 @@ func followStarts() map[string][]string {
 		"a topic is open again":               append(slices.Clone(signedIn), "C is closed", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the host saves", "C is open again", "the agent follows C"),
 		"a sign-in is stored late":            then(signedIn, "the agent follows A", "the names are wanted", "a heartbeat goes out", "the heartbeat is answered", "time passes", "the service takes the list", "the log loses its end", "another program stores its list", "an earlier list is answered"),
 		"a sign-in is out beside a query":     then(isLower, "a heartbeat goes out", "the heartbeat is answered", "the names are wanted", "a heartbeat goes out", "the heartbeat is answered", "time passes"),
+		"a sign-in is out beside two follows": then(signedIn, "one topic more fits", "the loop is busy", "the agent follows A", "the agent follows B", "a heartbeat goes out", "the heartbeat is answered", "the names are wanted", "a heartbeat goes out", "the heartbeat is answered", "time passes"),
+		"an end was refused with a follow":    then(signedIn, "no topic more fits", "the loop is busy", "the agent ends C", "the agent follows A", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the agent follows C"),
 		"the host's own list came too late":   {"the service has no list any more", "the list is answered", "the host saves", "the host gives its list", "another program begins a list", "the list is answered", "the host saves"},
 		"a token is as old as another list":   then(signedIn, "a program with other rights stores the list", "a heartbeat goes out", "the heartbeat is answered", "the list is answered", "the new token comes", "another program follows B", "the list is answered", "the host saves", "a program with other rights stores the list"),
 		"a marked start cannot save its list": then(isLost, "the host saves", "the program starts again", "another program begins a list", "the list is answered", "the host puts it off"),

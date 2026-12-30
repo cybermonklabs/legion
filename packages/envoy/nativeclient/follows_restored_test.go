@@ -1217,3 +1217,71 @@ func TestFollows_FO21_ATopicThatCameWithoutAWordIsToldOnceItIsGone(t *testing.T)
 		}
 	})
 }
+
+func TestFollows_FO4_GoneForgetsWhatCameWithoutAWord(t *testing.T) {
+	t.Parallel()
+	saved := savedList(10, topicC, topicD)
+	saved.untold, saved.wasAsked = []string{topicD}, true
+	r := runsWith(t, saved)
+	r.brings("list start, on l1:10")
+	r.hears(noListIn(6))
+	r.f.next(r.now)
+	r.f.hostList(nil, false, r.now)
+	r.brings("save gone")
+	r.saves()
+	r.brings("list start, whole [], since the move 6, on l1:10")
+	a := changedIn(6, 14, topicD)
+	a.List.LogID = "l1"
+	r.hears(a)
+	r.brings("save l1:14 [d], on d changed_elsewhere", "list start, on l1:14")
+}
+
+func TestFollows_FO17_AnEndLeavesNoFollowOfTheLibrarysOwn(t *testing.T) {
+	t.Parallel()
+	r := sendsWhole(t, topicC)
+	r.beats("l1", 10, namesGone(topicA))
+	r.brings("save l1:10 [c], off a " + closedWord)
+	r.hears(inLater(storedList("l1", 11), topicC))
+	r.wishes(topicC, true)
+	r.brings("list remove c, on l1:11")
+	r.hears(storedList("l1", 12))
+	r.saves()
+	if due := r.f.next(r.now); due.news == nil || len(due.news.changes) != 0 || len(due.news.answered) != 2 {
+		t.Fatalf("%+v comes, want both answers and no follow to keep", due.news)
+	}
+}
+
+func TestFollows_FO21_WhatAnOwnTryBroughtInSilenceMayGoInSilence(t *testing.T) {
+	t.Parallel()
+	for _, believes := range []bool{false, true} {
+		for _, isJoined := range []bool{false, true} {
+			t.Run(fmt.Sprintf("the agent believes that it is on %t, both lists behind one save %t", believes, isJoined), func(t *testing.T) {
+				t.Parallel()
+				r := signedInWith(t, topicD)
+				if isJoined {
+					r.beats("l1", 11, namesGone(topicB))
+					r.f.next(r.now)
+				}
+				r.f.wishes(topicC, false, believes, r.now)
+				r.f.next(r.now)
+				r.now = r.now.Add(5 * time.Second)
+				r.f.next(r.now)
+				r.hears(changedList("l1", 12, topicD, topicC))
+				r.f.next(r.now)
+				if !isJoined {
+					r.saves()
+				}
+				r.now = r.now.Add(5 * time.Second)
+				r.f.next(r.now)
+				r.hears(changedList("l1", 13, topicD))
+				if isJoined {
+					r.saves()
+				}
+				want := map[bool]string{false: "save l1:13 [d]", true: "save l1:13 [d], off c changed_elsewhere"}[believes]
+				if due := r.f.next(r.now); due.news == nil || saveText(due.news) != want {
+					t.Fatalf("%+v comes, want %q", due.news, want)
+				}
+			})
+		}
+	}
+}

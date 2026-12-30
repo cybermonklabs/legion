@@ -817,9 +817,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The repeats of one list call are one call: the first answer that settles anything ends it, whichever of them it answers, and settles only what that one carried.
   So the loop hands on the answer to each of them until the call is over, and one that it gives up counts as answered with nothing.
   What the list is doing is asked in one place (`state` in `follows_recovery.go`), for a first try and for a repeat alike, so no try passes a question to the host or a save that holds the next list.
-  Once the host is asked for its topics, a sign-in that is out is given up, since its answer can be from before the list that waits for the host; it still names the list that an end of the session has to name.
+  A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name.
   A list that others always overtake goes again at once after the first `changed` and then with growing pauses.
-  The count ends only when no such list is owed any more, not at a sign-in that is stored in between: else two programs with different rights would store against each other without a pause.
+  The count and its pause end where an answer or a save is taken in and no such list is owed any more, not at a sign-in that is stored in between: else two programs with different rights would store against each other without a pause.
   The service alone counts the bytes of a call, so ends that are too long together go out again as half as many until it takes them, and a follow is dropped only if it was refused with nothing beside it.
   That a list was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.
   No other save ends it, since a crash after such a save would leave the agent without the topics that collected nothing.
@@ -830,12 +830,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The host keeps no name of the list that an end could use, so the end of a session names the newest list that an answer has named in this program.
   It waits for a sign-in that is out, since the answer can bring another name, and never sends that sign-in again: a repeat would give the ended session a list.
   Where that sign-in is still stored, a receipt that waits for a page gets one, since the session is signed in then; once the end is out, nothing else of the session goes or counts.
+  The join lets the end of the list go by itself once nothing that can still come is waited for, or at the bound, so no loop has to hold it back.
 
 - What a session of `nativeclient` tells its host about its topics comes from comparing the service's list with the one that the host has saved.
   The saved list counts as it will stand once the waiting saves are through (`willHave`): a save can fail and come again after the next answer, and what the host has by then would not show that a topic was lost.
   The host is asked for its topics only once no waiting save changes what it would give: a change that the save strikes would leave a topic that nobody asks for again, and a topic that the save brings would be missing in its answer.
   Each list is judged when it comes, against the list before it and the wishes of that moment, and lists that wait behind one save join what was found of each topic: judged at the save, an old wish would explain a later change.
   A topic that one of them lacked is told as back all the same, since its messages were not copied for a while.
+  A topic that an own try brought without a word goes without one too, unless a waiting follow says that the agent believes in it: what the host hears must not depend on how fast it saves.
+  A refusal that no change of the host asked for is told once, by what was told and with which save, not by what still waits.
   After a move the service names topics of the old path that no call carried, and it names them once, so the save of that answer already holds a follow for each one that has to wait and a notice for each refusal.
   A list of another stay is not compared, so the saved list names the topics that came with it without a word (`untold`), until the service says that the move brought them; a record without that field has none.
   An older wish of the agent explains a difference only while a call that carried it may still have been taken: else the topic comes from another program, and the agent hears of it.

@@ -13,7 +13,6 @@ func (w *coreCase) ends(forGood bool) {
 	w.t.Helper()
 	w.c.stops()
 	if forGood {
-		w.c.list.held = true
 		w.c.list.end(w.now.Add(10 * time.Second))
 	}
 	w.pump()
@@ -67,7 +66,7 @@ func TestMailCore_EN5_NoCopyStartsOnceTheSessionStops(t *testing.T) {
 			whole := copyOf(5)
 			whole.Kind = native.SessionMailCopyKindMessage
 			w.c.live(l, whole, w.now)
-			w.passes(time.Minute)
+			w.passes(5 * time.Second)
 			w.hasGiven(nameOf(1), nameOf(2))
 			if !w.c.isBusy() {
 				t.Fatal("nothing is left to do, and the receipt for copy 1 has no answer")
@@ -189,7 +188,6 @@ func TestMailCore_EN6_AReceiptAndARefusalGoWhileNoListStands(t *testing.T) {
 			continue
 		}
 		w.c.stops()
-		w.c.list.held = true
 		w.c.list.end(w.now.Add(20 * time.Second))
 		w.pump()
 		w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
@@ -205,11 +203,9 @@ func TestMailCore_EN6_AReceiptAndARefusalGoWhileNoListStands(t *testing.T) {
 		if w.c.isBusy() {
 			w.confirmReceipt()
 		}
-		if w.c.isBusy() || w.list != nil {
-			t.Fatalf("both have their answers, the end waits %t and %+v has gone before it may", w.c.isBusy(), w.list)
+		if w.c.isBusy() {
+			t.Fatal("both have their answers, and the end still waits")
 		}
-		w.c.list.letsEnd(w.now, time.Second)
-		w.pump()
 		if w.list == nil || w.list.End == "" {
 			t.Fatalf("after both answers %+v goes, want the end of the list", w.list)
 		}
@@ -267,7 +263,6 @@ func TestMailCore_EN4_AHeartbeatAfterTheEndStopsNoWaiting(t *testing.T) {
 			w.handles(nameOf(1))
 			w.reconnects("ours")
 			w.c.stops()
-			w.c.list.held = true
 			w.c.list.end(w.now.Add(20 * time.Second))
 			w.pump()
 			at := listAt(100)
@@ -291,13 +286,9 @@ func TestMailCore_EN4_NothingOfTheMailboxGoesAfterTheEnd(t *testing.T) {
 	w.hears(1)
 	w.page(pageOf(1, 1))
 	w.handles(nameOf(1))
-	w.c.stops()
-	w.c.list.held = true
-	w.c.list.end(w.now.Add(20 * time.Second))
+	w.c.ends(w.now.Add(4*time.Second), time.Second)
 	w.pump()
 	w.passes(4 * time.Second)
-	w.c.list.letsEnd(w.now, time.Second)
-	w.pump()
 	lists, receipts, reads := len(w.lists), len(w.receipts), len(w.reads)
 	for range 6 {
 		w.passes(time.Second)
@@ -358,8 +349,7 @@ func TestMailCore_EN4_OnceTheEndIsOutNothingElseCounts(t *testing.T) {
 		w.page(pageOf(1, 1))
 		w.handles(nameOf(1))
 		w.ends(true)
-		w.c.list.letsEnd(w.now, time.Second)
-		w.pump()
+		w.passes(10 * time.Second)
 		if w.list == nil || w.list.End == "" {
 			t.Fatalf("the list %+v goes, want the end", w.list)
 		}
@@ -393,8 +383,7 @@ func TestMailCore_EN4_OnceTheEndIsOutNothingElseCounts(t *testing.T) {
 			t.Fatal("no read goes")
 		}
 		w.ends(true)
-		w.c.list.letsEnd(w.now, time.Second)
-		w.pump()
+		w.passes(10 * time.Second)
 		p := pageOf(1, 1)
 		p.HostHandled = &native.SessionHandled{}
 		w.page(p)
@@ -428,4 +417,52 @@ func TestMailCore_EN4_ASignInThatNeverGoesHoldsNoPage(t *testing.T) {
 	if len(w.receipts) != receipts+1 {
 		t.Fatalf("%d receipts have gone, want one more", len(w.receipts)-receipts)
 	}
+}
+
+func TestMailCore_EN6_TheEndWaitsForNoReceiptThatCannotGo(t *testing.T) {
+	t.Parallel()
+	hasAReceipt := func(t *testing.T) *coreCase {
+		w := signedCore(t)
+		w.hears(1)
+		w.page(pageOf(1, 1))
+		w.handles(nameOf(1))
+		w.reconnects("ours")
+		return w
+	}
+	t.Run("a follow is out that cannot sign the session in", func(t *testing.T) {
+		t.Parallel()
+		w := hasAReceipt(t)
+		w.follows(topicB)
+		w.mailSaysNoList()
+		w.ends(true)
+		if w.c.isBusy() || w.list == nil || w.list.End == "" {
+			t.Fatalf("the core is busy %t and %+v goes, want the end at once", w.c.isBusy(), w.list)
+		}
+	})
+	t.Run("a follow hears after the end that no list is there", func(t *testing.T) {
+		t.Parallel()
+		w := hasAReceipt(t)
+		w.follows(topicB)
+		w.ends(true)
+		w.answer(noList())
+		w.read = nil
+		w.passes(5 * time.Second)
+		if w.c.isBusy() || w.list == nil || w.list.End == "" {
+			t.Fatalf("the core is busy %t and %+v goes, want the end", w.c.isBusy(), w.list)
+		}
+	})
+	t.Run("the sign-in hears that no list is there", func(t *testing.T) {
+		t.Parallel()
+		w := hasAReceipt(t)
+		at := listAt(100)
+		w.c.beats(followBeat{list: listNumber{at.LogID, at.ListSeq}, write: at.Write, answers: w.c.list.answers, names: true, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: 1, confirms: true}, w.now)
+		w.pump()
+		w.ends(true)
+		w.answer(noList())
+		w.read = nil
+		w.passes(5 * time.Second)
+		if w.c.isBusy() || w.list == nil || w.list.End == "" {
+			t.Fatalf("the core is busy %t and %+v goes, want the end", w.c.isBusy(), w.list)
+		}
+	})
 }

@@ -943,3 +943,71 @@ func TestFollows_FO12_ARemovalIsNewerThanAListThatStillWaitsForTheHost(t *testin
 	r.hears(changedList("l1", 6, topicC))
 	r.brings("save l1:6 [c], on c changed_elsewhere")
 }
+
+func TestFollows_FO12_AfterAWaitingListARealReturnIsTold(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.beats("l1", 9)
+	r.brings("list on l1:11")
+	r.hears(changedList("l1", 9, topicC))
+	r.brings("asks the host")
+	r.beats("l1", 5, namesGone(topicC))
+	r.brings("save l1:11 [], " + cGone)
+	r.f.hostList(nil, true, r.now)
+	r.saves()
+	r.brings("save l1:9 []", "list saved c, on l1:9")
+	r.saves()
+	r.hears(changedList("l1", 6, topicC))
+	r.brings("asks the host")
+	r.f.hostList(nil, true, r.now)
+	r.brings("save l1:6 [c], on c changed_elsewhere")
+	r.saves()
+	r.beats("l1", 7, namesGone(topicC))
+	r.f.next(r.now)
+	if len(r.f.news) != 1 || saveText(r.f.news[0]) != "save l1:6 [], "+cGone {
+		t.Fatalf("%d saves wait, want the second removal", len(r.f.news))
+	}
+}
+
+func TestFollows_MV2_OneRefusalIsToldOnceAlsoIfItsSaveIsThrough(t *testing.T) {
+	t.Parallel()
+	notTaken := func(seq uint64) native.SessionListResult {
+		a := storedList("l1", seq, topicC)
+		a.PathChangeSaved = "8.l1"
+		a.Refused = []native.SessionTopicRefusal{{Topic: topicB, Reason: native.SessionTopicReasonNotTakenOver}}
+		return a
+	}
+	r := runsWith(t, savedList(10, topicC))
+	r.brings("list start, on l1:10")
+	r.hears(notTaken(11))
+	r.brings("save l1:11 [c], not_taken_over b #0")
+	r.beats("l1", 11, wantsNames)
+	r.brings("list start, on l1:11")
+	r.saves()
+	r.hears(notTaken(12))
+	r.brings("save l1:12 [c]")
+}
+
+func TestFollows_FO21_ARefusalAfterAReturnIsANewOne(t *testing.T) {
+	t.Parallel()
+	refuses := func(seq uint64) native.SessionListResult {
+		a := storedList("l1", seq)
+		a.Refused = []native.SessionTopicRefusal{{Topic: topicC, Reason: closedWord}}
+		return a
+	}
+	r := sendsWhole(t, topicC)
+	r.hears(refuses(11))
+	r.brings("save l1:11 [], " + closedWord + " c #0")
+	r.beats("l1", 12)
+	r.brings("list on l1:11")
+	r.hears(changedList("l1", 12, topicC))
+	r.beats("l1", 0)
+	r.brings("list on l1:12")
+	r.hears(noList())
+	r.brings("list start, whole [c], on l1:12")
+	r.hears(withGap(refuses(13)))
+	r.saves()
+	r.brings("save l1:12 [c], on c changed_elsewhere")
+	r.saves()
+	r.brings("save l1:13 [], " + closedWord + " c #0, gap, slept, over")
+}

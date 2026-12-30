@@ -88,8 +88,8 @@ func (r *followRun) hears(a native.SessionListResult) {
 func (r *followRun) isOvertaken(a native.SessionListResult, pause time.Duration) {
 	r.Helper()
 	r.hears(a)
-	if at := r.now.Add(pause); r.f.call.at != at {
-		r.Fatalf("the list goes again after %s, want %s", r.f.call.at.Sub(r.now), pause)
+	if waits := max(0, r.f.owedAt.Sub(r.now)); waits != pause {
+		r.Fatalf("the list goes again after %s, want %s", waits, pause)
 	}
 	r.now = r.now.Add(pause)
 }
@@ -2310,8 +2310,7 @@ func TestFollows_LO9_TheAnswerToAnOlderCallEndsNoSignIn(t *testing.T) {
 		t.Parallel()
 		r, follow, signIn, _ := signsInBeside(t)
 		r.hearsOf(follow, changedList("l1", 12, topicC))
-		r.brings("save l1:12 [c]")
-		r.saves()
+		r.brings()
 		r.hearsOf(signIn, storedList("l1", 12, topicC))
 		r.brings("save l1:12 [c]", "list add a, on l1:12")
 	})
@@ -2319,20 +2318,25 @@ func TestFollows_LO9_TheAnswerToAnOlderCallEndsNoSignIn(t *testing.T) {
 		t.Parallel()
 		r, follow, signIn, followed := signsInBeside(t)
 		r.hearsOf(follow, storedList("l1", 12, topicC, topicA))
-		r.brings("save l1:12 [c a], " + followed)
-		r.saves()
+		r.brings()
 		r.hearsOf(signIn, changedList("l1", 12, topicC, topicA))
 		r.brings("save l1:12 [c a]", "list start, on l1:12")
+		r.saves()
+		r.hears(storedList("l1", 13, topicC, topicA))
+		r.brings("save l1:13 [c a]", "list add a, on l1:13")
+		r.saves()
+		r.hears(storedList("l1", 14, topicC, topicA))
+		r.brings("save l1:14 [c a], " + followed)
 	})
 	t.Run("the sign-in has no answer", func(t *testing.T) {
 		t.Parallel()
 		r, follow, _, _ := signsInBeside(t)
 		r.hearsOf(follow, changedList("l1", 12, topicC))
-		r.brings("save l1:12 [c]")
+		r.brings()
 		r.now = r.now.Add(10*time.Second - time.Millisecond)
 		r.brings()
 		r.now = r.now.Add(time.Millisecond)
-		r.brings("list start, on l1:12")
+		r.brings("list start, on l1:11")
 	})
 }
 
@@ -2626,7 +2630,7 @@ func TestFollows_FO21_AWishThatWasAnsweredBehindASlowSaveExplainsNothing(t *test
 		brings(r, changedList("l1", 14, topicB, topicC))
 		r.now = r.now.Add(5 * time.Second)
 		r.saves()
-		r.brings("save l1:14 [b c], on c changed_elsewhere, "+strings.Replace(followed, "followed", native.SessionCallRefusalListTooLarge, 1), "list saved a, on l1:14")
+		r.brings("save l1:14 [b c], on c changed_elsewhere, "+strings.Replace(followed, "followed", native.SessionCallRefusalListTooLarge, 1), "list add d, saved a, on l1:14")
 	})
 	t.Run("a time in later, a follow, and an end by another program", func(t *testing.T) {
 		t.Parallel()
@@ -2642,7 +2646,7 @@ func TestFollows_FO21_AWishThatWasAnsweredBehindASlowSaveExplainsNothing(t *test
 	})
 }
 
-func TestFollows_LO9_AListOfAnotherLogEndsTheSignInThatIsOut(t *testing.T) {
+func TestFollows_LO9_AnOlderCallsListOfAnotherLogChangesNothing(t *testing.T) {
 	t.Parallel()
 	r := signedInWith(t, topicC)
 	r.beats("l1", 12)
@@ -2651,6 +2655,9 @@ func TestFollows_LO9_AListOfAnotherLogEndsTheSignInThatIsOut(t *testing.T) {
 	r.beats("l1", 12, wantsNames)
 	r.now = r.now.Add(5 * time.Second)
 	r.brings("list start, on l1:11")
+	signIn := r.f.call.number
 	r.hearsOf(query, changedList("l2", 5, topicC))
+	r.brings()
+	r.hearsOf(signIn, changedList("l2", 5, topicC))
 	r.brings("save l2:5 [c]", "list start, on l2:5")
 }

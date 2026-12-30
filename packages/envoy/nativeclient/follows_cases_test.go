@@ -795,8 +795,8 @@ func TestFollows_FO21_EachOwnAnswerComparesWithTheSavedList(t *testing.T) {
 	if n == nil || n.takenOn[topicB] != changedElsewhere || n.takenOff[topicC] != changedElsewhere || n.takenOn[topicA] != "" {
 		t.Fatalf("own stored comparison = %+v", n)
 	}
-	if len(f.saved) != 0 {
-		t.Fatalf("external changes entered wire saved: %v", f.saved)
+	if saved := f.savedTopics(); len(saved) != 0 {
+		t.Fatalf("external changes entered wire saved: %v", saved)
 	}
 }
 
@@ -841,7 +841,7 @@ func TestFollows_FO24_PassiveRightsWaitIsPerPairAndNeverGatesReads(t *testing.T)
 				f.wishes(topicA, false, false, w.now)
 				at = w.now
 			case "saved":
-				f.saved = []string{topicC}
+				f.removals[topicC] = &followRemoval{topic: topicC, reason: closedWord, isTold: true}
 				at = w.now
 			case "new pair":
 				f.rights = followRights{context: "another"}
@@ -874,7 +874,7 @@ func TestFollows_FO25_EachOutgoingObligationChecksHeldRights(t *testing.T) {
 		f.rights = followRights{context: "theirs"}
 		f.restated[followContexts{"ours", "theirs"}] = w.now
 		if saved {
-			f.saved = []string{topicC}
+			f.removals[topicC] = &followRemoval{topic: topicC, reason: closedWord, isTold: true}
 		} else {
 			f.wishes(topicA, false, false, w.now)
 		}
