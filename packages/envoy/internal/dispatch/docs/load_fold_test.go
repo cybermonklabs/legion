@@ -494,6 +494,60 @@ func TestNoDecodingOfAStoredDocumentStartsOnceItsReadHasEnded(t *testing.T) {
 	}
 }
 
+type endsAtQuestion struct {
+	context.Context
+	left int
+}
+
+func (c *endsAtQuestion) Err() error {
+	if c.left == 0 {
+		return context.Canceled
+	}
+	c.left--
+	return nil
+}
+
+func TestAReadThatEndsBetweenTwoStepsOfAStoredDocumentStopsThere(t *testing.T) {
+	t.Parallel()
+	rows := rewrittenRows(t)
+	guarded := makeGuardedHistory(t, false)
+	for _, read := range []struct {
+		name  string
+		steps int
+		run   func(context.Context) error
+	}{
+		{"the fold of its rows", len(rows) + 1, func(ctx context.Context) error {
+			_, _, misread, err := fold(ctx, memoryUpdates(context.Background(), rows), maxUpdateItems)
+			return errors.Join(misread, err)
+		}},
+		{"the state with its guarded part", 2, func(ctx context.Context) error {
+			_, err := stateWithGuarded(ctx, guarded.base, guarded.update, maxUpdateItems)
+			return err
+		}},
+		{"the restoring of its guarded part", 1, func(ctx context.Context) error {
+			cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update}}
+			return cuts.restore(ctx, copyPageDocument(t, guarded.base, 73))
+		}},
+		{"the merge of its deleted items", 3, func(ctx context.Context) error {
+			state, readBack, misread, err := fold(context.Background(), memoryUpdates(context.Background(), rows), maxUpdateItems)
+			if err := errors.Join(misread, err); err != nil {
+				return err
+			}
+			_, err = NewPgVersioned(nil).mergeDeleted(ctx, state, readBack)
+			return err
+		}},
+	} {
+		for step := range read.steps {
+			if err := read.run(&endsAtQuestion{Context: context.Background(), left: step}); !errors.Is(err, context.Canceled) {
+				t.Errorf("%s, in a read that ended before step %d of %d, answered %v, want %v", read.name, step+1, read.steps, err, context.Canceled)
+			}
+		}
+		if err := read.run(context.Background()); err != nil {
+			t.Errorf("%s in a read that did not end: %v", read.name, err)
+		}
+	}
+}
+
 func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {
 	t.Helper()
 	database := storetest.Open(t)

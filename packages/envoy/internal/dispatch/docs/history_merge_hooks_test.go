@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -129,5 +130,44 @@ func TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise(t *testing.T) {
 				t.Fatalf("the compaction warned %q, want one line that says %q and names the %s", warned, keptWithoutMerge, test.differs)
 			}
 		})
+	}
+}
+
+func TestACompactionWhoseReadEndsBeforeTheMergeStoresTheDocumentWithoutIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	logs, logger := testLogger(slog.LevelWarn)
+	versioned := NewPgVersioned(database)
+	versioned.logger = logger
+	readCtx, endRead := context.WithCancel(ctx)
+	defer endRead()
+	versioned.duringHistoryMerge = func(readBack *crdt.Doc) *crdt.Doc {
+		endRead()
+		return readBack
+	}
+	artifactID := createDocument(t, database, "history")
+	history := rewrittenRows(t)
+	appendUpdates(t, versioned, artifactID, history...)
+	ageUpdatesThrough(t, database, artifactID, everyVersion, time.Hour)
+	want, _, misread, err := fold(ctx, memoryUpdates(ctx, history), maxUpdateItems)
+	if err != nil || misread != nil {
+		t.Fatalf("fold the history: %v, misread %v", err, misread)
+	}
+
+	pool, err := database.Pool.Compaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folded, _, err := versioned.readCompactionWithin(readCtx, pool, artifactID, tailRule)
+	if err != nil {
+		t.Fatalf("the compaction's read that ended before the merge: %v", err)
+	}
+	if _, err := versioned.writeCompaction(ctx, pool, artifactID, true, folded); err != nil {
+		t.Fatalf("store the compacted document: %v", err)
+	}
+	requireOneStoredRow(t, database, artifactID, want)
+	if warned := logs.String(); !strings.Contains(warned, endedBeforeMerge) {
+		t.Fatalf("the compaction warned %q, want a line that says %q", warned, endedBeforeMerge)
 	}
 }

@@ -35,7 +35,7 @@ func TestAMergedStateReadsAsTheOldOne(t *testing.T) {
 		t.Fatalf("the comment covers %q in the old state, want %q", quote, rewrittenQuote)
 	}
 
-	merged, err := NewPgVersioned(nil).mergeDeleted(state, readBack)
+	merged, err := NewPgVersioned(nil).mergeDeleted(context.Background(), state, readBack)
 	if err != nil {
 		t.Fatalf("merge the deleted items: %v", err)
 	}

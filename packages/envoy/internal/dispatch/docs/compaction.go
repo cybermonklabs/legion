@@ -203,9 +203,13 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Po
 	if folded.misread != nil {
 		return folded, compactNothing, nil
 	}
-	merged, err := p.mergeDeleted(folded.state, readBack)
+	merged, err := p.mergeDeleted(ctx, folded.state, readBack)
 	if err != nil {
-		p.log().Warn(keptWithoutMerge, "room", room, "version", *point, "error", err)
+		reason := keptWithoutMerge
+		if ctx.Err() != nil {
+			reason = endedBeforeMerge
+		}
+		p.log().Warn(reason, "room", room, "version", *point, "error", err)
 		return folded, compactNothing, nil
 	}
 	folded.state = merged
@@ -215,7 +219,10 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Po
 const keptWithoutMerge = "dispatch: a document's state does not read the same once its deleted items are merged; " +
 	"compaction stores it without the merge"
 
-func (p *PgVersioned) mergeDeleted(state []byte, readBack *crdt.Doc) ([]byte, error) {
+const endedBeforeMerge = "dispatch: a compaction's read ended before it had merged the document's deleted items; " +
+	"compaction stores the document without the merge"
+
+func (p *PgVersioned) mergeDeleted(ctx context.Context, state []byte, readBack *crdt.Doc) ([]byte, error) {
 	if parksOrGuards(readBack) {
 		return state, nil
 	}
