@@ -21,7 +21,7 @@ The socket's access line still reads `101`.
 ### A connection that closes while its statement runs
 
 The connection keeps its place in the pool until Postgres has ended the session, for up to 15 seconds more.
-On the `room-appends` pool the place is free at once.
+On the `room-appends` pool the place is free at once, except where the append was stopped while it opened its transaction or waited for the document's lock.
 So it is on the `health` pool while no other of its connections is still closing, and the connection budget counts that one.
 A statement that runs on past that is no longer counted in the pool, so the process can then hold more sessions than its connection budget allows for.
 

@@ -51,7 +51,7 @@ The product leaves out four kinds of connection:
 
 - A connection whose statement still runs 15 seconds after its connection closed, because the request that sent it ended or its own deadline passed.
   The pool counts it until then, and can open another one after that.
-  The `room-appends` pool can open another one at once.
+  The `room-appends` pool can open another one at once, except where the append was stopped while it opened its transaction or waited for the document's lock.
   The `health` pool can too, while no other of its connections is still closing, but the product counts that one.
 
 The `gcp:Dispatch` component sets both settings from its `connectionBudget` input and checks at preview that all the declared processes fit the database instance.
@@ -149,8 +149,8 @@ The wait still ends in these cases:
 - Postgres ends it, for a deadlock or at the transaction's `transaction_timeout`.
 
 The statements after the wait run under the bound that was in force before it.
-Such a wait may also read or write a few rows, such as the row that it locks.
-A statement that takes a lock and does more work than that keeps the bound in force.
+A statement that also reads or writes rows keeps the bound in force, even where it has to wait for a lock first.
+Dispatch sends a few such statements, which read or write only a few rows, as lock waits all the same.
 A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
