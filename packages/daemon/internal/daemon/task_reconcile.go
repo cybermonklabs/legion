@@ -260,12 +260,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			err = q.applyStopReached(ctx, hint, readEvent)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint, readEvent)
-		case hint.Kind == "issue.closed" && hint.ParentChanged && snapshot.Parent == nil && snapshot.Status == record.DoneStatus:
-			_, fact, readErr := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
-			if readErr != nil {
-				return readErr
-			}
-			err = q.applyTaskCloseFact(ctx, snapshot, hint.Event, fact)
 		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
 			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):
 			err = q.applyTaskCloseObservation(ctx, hint, snapshot, readEvent)
@@ -273,11 +267,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			snapshot.Status == record.DoneStatus && hint.Kind == "result.recorded"):
 			err = q.applyTaskChildResult(ctx, snapshot, hint, readEvent)
 		case hint.Lifecycle && !resumed:
-			change, fact, readErr := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
-			if readErr != nil {
-				return readErr
-			}
-			resumed, err = q.applyLifecycleEvent(ctx, snapshot, hint, change, fact)
+			resumed, err = q.applyLifecycle(ctx, snapshot, hint, readEvent)
 		case !hint.Lifecycle && taskSnapshotStops(snapshot):
 			// A read that shows a stop no delivered event applied takes it from the current facts (R53).
 			err = q.recoverTaskStopFromRead(ctx, snapshot)
@@ -1093,6 +1083,14 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 	return store.ReadOnly(ctx, q.work.pool, what, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, key)
 	})
+}
+
+func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
+	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
+	if err != nil {
+		return false, err
+	}
+	return q.applyLifecycleEvent(ctx, snapshot, hint, change, fact)
 }
 
 func (q *taskIssueQueue) applyLifecycleEvent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue) (bool, error) {

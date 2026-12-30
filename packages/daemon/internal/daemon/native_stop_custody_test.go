@@ -127,7 +127,7 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 			}}
 			queue := nativeStopQueue(t, pool, records, board)
 			snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: seq}
-			if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(key, seq)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(key, seq), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.clears {
@@ -176,7 +176,7 @@ func TestANativeControllersParkOfAVerifyingChildKeepsItsVerificationAndReleasesI
 	queue := nativeStopQueue(t, pool, records, board, engine)
 	snapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Status: "backlog", Revision: 2,
 		Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: "default/child"}}
-	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(child, 2)); err != nil {
+	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(child, 2), queue.work.dispatch.IssueEvent); err != nil {
 		t.Fatal(err)
 	}
 
@@ -228,7 +228,7 @@ func TestNativePremarkingPassesThroughAClosedChildToItsOpenGrandchild(t *testing
 	}
 	queue := nativeStopQueue(t, pool, records, board)
 	snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "backlog", Revision: 2}
-	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(root, 2)); err != nil {
+	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(root, 2), queue.work.dispatch.IssueEvent); err != nil {
 		t.Fatal(err)
 	}
 	if got := readIssue(t, pool, root).StoppedBy; got != root {

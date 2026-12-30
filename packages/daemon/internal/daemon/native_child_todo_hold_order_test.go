@@ -70,7 +70,7 @@ func newHeldChildRig(t *testing.T, log []json.RawMessage, applied int64, seed fu
 
 func (r heldChildRig) event(status string, seq int64) {
 	r.t.Helper()
-	if _, err := r.queue.applyLifecycle(r.t.Context(), r.snaps.at(status, seq), nativeLifecycleHint(writeChild, seq)); err != nil {
+	if _, err := r.queue.applyLifecycle(r.t.Context(), r.snaps.at(status, seq), nativeLifecycleHint(writeChild, seq), r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the %s of %s at its own %d: %v", status, writeChild, seq, err)
 	}
 }
