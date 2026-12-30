@@ -29,9 +29,8 @@ const (
 
 // TestTheBacklinksReadAnswersTheHistoryReader holds an issue's references read on the shape whose
 // blocks most outnumber its links: GET /api/v1/issues/{key}/references read as the person
-// (costLogin) on the fourth shape of read_cost_test.go (seedReadCostHistory), an issue whose seven
-// documents by mallory hold 50,000 blocks with pointers, beside the person's own document and 200
-// comments, a shape the read answered REFERENCES_TIMEOUT on at every reading at main 049e1bb1. Each
+// (costLogin) on the issue that seedReadCostHistory writes. Seven documents of it, by mallory, hold
+// 50,000 blocks with pointers, beside the person's own document and 200 comments. Each
 // arm also holds a project the person may not read, whose issue's 20 comments by mallory name the
 // issue read, so that each reading applies the access rule to its links: the seed writes the
 // project and its links through the arm's API and makes the project private on the arm's database,
@@ -57,9 +56,7 @@ func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 	if os.Getenv(historyReaderCostEnv) != "1" {
 		t.Skipf("set %s=1 to run it: it builds the base commit, writes 50,000 blocks into each of two databases and takes 400 timed readings", historyReaderCostEnv)
 	}
-	listener := costEnvoy(t)
-	listener.Accept(true)
-	head, base := startCostArms(t, listener.URL)
+	head, base := startCostArms(t, costEnvoy(t))
 	commits := map[*costArm]string{head: testbaseline.Git(t, ".", "rev-parse", "HEAD"), base: testbaseline.Commit(t)}
 	arms := []*costArm{head, base}
 	for _, arm := range arms {
@@ -72,19 +69,22 @@ func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 		}
 	}
 
-	shapes := map[*costArm]*readCostShape{}
+	issues := map[*costArm]string{}
 	for _, arm := range arms {
 		arm.server.call(t, http.MethodPost, "/api/v1/projects",
 			`{"key":"`+readCostProject+`","name":"The read-cost corpora"}`, http.StatusCreated)
-		shapes[arm] = seedReadCostHistory(t, arm)
-		seedHistoryReaderPrivateProject(t, arm, shapes[arm].issue)
+		issues[arm] = seedReadCostHistory(t, arm)
+		seedHistoryReaderPrivateProject(t, arm, issues[arm])
 	}
 	for _, arm := range arms {
 		costBlockIndexDrained(t, arm, historyReaderIndexWait)
 		arm.vacuumAnalyze(t)
+		blocks := arm.count(t, `select count(*) from document_blocks`)
+		if blocks < readCostHistoryRows {
+			t.Fatalf("%s holds %d document block(s), want the %d of the other person's history", arm.name, blocks, readCostHistoryRows)
+		}
 		t.Logf("%s: the issue %s; the database holds %d document block(s), %d block reference(s) and %d comment(s)",
-			arm.name, shapes[arm].issue,
-			arm.count(t, `select count(*) from document_blocks`),
+			arm.name, issues[arm], blocks,
 			arm.count(t, `select count(*) from block_refs`),
 			arm.count(t, `select count(*) from comments`))
 	}
@@ -94,8 +94,8 @@ func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 
 	statuses := map[*costArm]map[string]int{head: {}, base: {}}
 	const read = "GET /api/v1/issues/{key}/references"
-	taken := costInterleaved(t, read, shapes[head].name, costReadReadings, arms, func(arm *costArm, run int) time.Duration {
-		reading, answer := arm.timedAnswer(t, http.MethodGet, "/api/v1/issues/"+shapes[arm].issue+"/references", "")
+	taken := costInterleaved(t, read, readCostHistoryShape, costReadReadings, arms, func(arm *costArm, run int) time.Duration {
+		reading, answer := arm.timedAnswer(t, http.MethodGet, "/api/v1/issues/"+issues[arm]+"/references", "")
 		if run >= 0 {
 			status := fmt.Sprint(answer.status)
 			if code := answer.code(); answer.status != http.StatusOK && code != "" {

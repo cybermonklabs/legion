@@ -11,7 +11,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/reference-rows", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight: core.SightFilteredForAPI,
-		Read:  core.ReadNoHistoryNoted("Writes nothing itself. For a caller that sent Dispatch-Trees: 1, the document of each excerpt of the page that is cut from a document's block and calls a footnote, where that document is one of the first 16 such documents of the issue's whole list, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."),
+		Read:  core.ReadNoHistoryNoted("Writes nothing itself. For a caller that sent Dispatch-Trees: 1, the document of each excerpt of the page that is cut from a document's block and calls a footnote, where that document is one of the first 16 such documents of the issue's whole list, is read through the document service, whose cold read may queue a compaction (DocsCompactionNote)."),
 		Description: "One page of an issue's Referenced by list as one surface of the dashboard draws it. to=dispatch://<KEY> names " +
 			"the issue, and any other target is 400 INVALID_REFERENCE; surface=header lists every edge the page draws and " +
 			"surface=details also leaves out each edge whose citing item (its node, or the ask, comment or message a block of one " +

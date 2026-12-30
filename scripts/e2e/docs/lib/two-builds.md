@@ -54,7 +54,7 @@ Each item below names a function, then what it does.
 - `sign_in LOGIN`
 
   signs the person LOGIN, an email, in at the dev sign-in route of the build on `target_url` (`GET /auth/_dev/signin`, which `start_server`'s `DISPATCH_DEV_SIGNIN=1` mounts), which records them in `people` as a real sign-in does, and fails when the answer sets no session cookie.
-  Every project names a person (its `default_assignee`), and the agent bearer acts for nobody, so the proof signs its person in and names them as `default_assignee` in the agent's create of HIST
+  Every project names a person (its `default_assignee`), and the agent bearer acts for nobody, so `dispatch-historical-search-two-builds.sh` signs its person in and names them as `default_assignee` in the agent's create of its project
 
 Running the proofs at once takes a database each: each resets its own `DATABASE_URL`'s `public` schema, so one database given to two of them leaves each build migrating a schema the other emptied.
 Their ports differ, so nothing else collides.

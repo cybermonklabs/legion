@@ -13,5 +13,4 @@
   A read that answers 503 `REFERENCES_TIMEOUT` during the concurrent pass is not asked again under the same load; its item is kept aside and asked again at idle, one item and one build at a time, up to four more times before the answers are compared, and a build that still times out at idle fails the comparison.
   Each comparison runs in one Bun process, `dispatch-references-two-builds.ts`, which reads the manifest the script writes for it and takes the agent bearer from its environment.
   Its ports are 19095 (the base build), 19096 (this build) and 19097 (the fake Envoy), each refused when something already answers on it.
-  Its database must already hold the `vector` extension, which only the cluster's master role can install.
   Through `legion-remote-test` with `--postgres-data-disk`, give it `--postgres-mem 10Gi`: at the runner's default of 3Gi there, PostgreSQL is killed for memory during the first comparison, and both builds then answer 500 at whatever forms they read at that moment, with `pgconn.ConnectError` in their logs.
