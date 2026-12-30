@@ -763,20 +763,19 @@ func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 	return readClaims(ctx, tx, " where c.issue = any($1) and c.project = $2", issues, project)
 }
 
-func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time, issues []string) ([]supervise.Claim, error) {
+// RecordClaimsTx reads the claims that the whole state shows at an instant of the named issues and of the named workers.
+func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time, issues []string, workers []claim.Token) ([]supervise.Claim, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	if issues == nil {
-		issues = []string{}
-	}
-	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
-		return queryClaims(ctx, tx, `with roots as materialized (select distinct key from (`+
-			storetext.ShownRoots+`) shown_roots) select * from ((`+claimSelect+` where c.project = $1 and not c.over)
-			union all (`+claimSelect+` where c.issue = any($4) and c.project = $1 and c.over
-				and `+overClaimShown+`)) shown
-			order by token collate "C"`, project, dispatchProject, now, issues)
-	})
+	return queryClaims(ctx, tx, `with roots as materialized (
+			select distinct shown.key from (
+				select tree from issues where key = any($4)
+				union select i.tree from claims w join issues i on i.key = w.issue where w.token = any($5) and w.project = $1
+			) t cross join lateral (select key from (`+storetext.ShownRoots+`) shown_roots where key = t.tree offset 0) shown
+		)
+		`+claimSelect+` where (c.issue = any($4) or c.token = any($5)) and c.project = $1 and (not c.over or `+overClaimShownPerClaim+`)
+		order by c.token collate "C"`, project, dispatchProject, now, issues, workers)
 }
 
 func (s *Store) ClaimOfProject(ctx context.Context, project string, token claim.Token) (supervise.Claim, bool, error) {

@@ -1,6 +1,11 @@
 package versions
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
 
 // SetBeforeWriteForTest sets the hook Pass runs after a document's deltas are computed and before
 // its transaction opens, and puts back the hook before it when t ends. A test that sets it does not
@@ -9,6 +14,11 @@ func SetBeforeWriteForTest(t testing.TB, hook func(artifactID string)) {
 	before := beforeWrite
 	beforeWrite = hook
 	t.Cleanup(func() { beforeWrite = before })
+}
+
+// TakeIssueSlotForTest is takeIssueSlot for the package's external tests.
+func TakeIssueSlotForTest(ctx context.Context, tx pgx.Tx, wait LockWait, artifactID string) error {
+	return takeIssueSlot(ctx, tx, wait, artifactID)
 }
 
 // PlanRow is plan's planRow for the package's external tests. Form is "whole", "delta" or "file".

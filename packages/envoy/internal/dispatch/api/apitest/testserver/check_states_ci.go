@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -27,7 +27,7 @@ func (r *CheckStatesRig) Reconciler(t *testing.T, client *githubapp.Client, wrap
 		t.Fatalf("jetstream: %v", err)
 	}
 	logger := logging.New("reconcile")
-	requests := cistore.NewVerifyWatch(logger)
+	requests := cirecord.NewVerifyWatch(logger)
 	testcleanup.Add(t, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -36,7 +36,7 @@ func (r *CheckStatesRig) Reconciler(t *testing.T, client *githubapp.Client, wrap
 	return &cireconcile.Reconciler{
 		Pool: r.Database.Pool, GitHub: client,
 		Open: func() (cireconcile.Writer, error) {
-			writer, err := cistore.OpenWriter(r.Listener.Conn, js, logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+			writer, err := cirecord.OpenWriter(r.Listener.Conn, js, logger, requests, cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 			if err != nil {
 				return nil, err
 			}
