@@ -10639,13 +10639,11 @@ describe("envoy OMP extension", () => {
       }
       await until("the successor acknowledged the feed", () => reply(nextInbox, "done"));
       await settle();
-      const initialTurns = turnSessions.length;
+      const settledTurns = [...turnSessions];
       replacement.push(manifest, `${nextInbox}.repeat`);
       await until("the successor acknowledged the duplicate without a turn", () =>
         reply(`${nextInbox}.repeat`, "done")
       );
-      await settle();
-      expect(turnSessions).toHaveLength(initialTurns);
       const shown = sends.find(({ content }) => isFeedCard(content));
       if (shown !== undefined) {
         expect(decode(String(shown.content))).toMatchObject({
@@ -10658,10 +10656,12 @@ describe("envoy OMP extension", () => {
         expect(successorInbox[0]).toMatchObject({ event_id: `dispatch-${id}` });
         expect(successorInbox[0]).not.toHaveProperty("privateTo");
       }
+      await settle();
+      expect(turnSessions).toHaveLength(settledTurns.length);
       const predecessorAcknowledged = reply(inbox, "done");
-      const turnsForFeed = turnSessions.length;
-      const predecessorTurns = turnSessions.filter((session) => session === "ses_delivery").length;
-      const successorTurns = turnSessions.filter(
+      const turnsForFeed = settledTurns.length;
+      const predecessorTurns = settledTurns.filter((session) => session === "ses_delivery").length;
+      const successorTurns = settledTurns.filter(
         (session) => session === "ses_new_controller"
       ).length;
       if (predecessorCard && card !== undefined) expect(predecessorAcknowledged).toBe(false);
