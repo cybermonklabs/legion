@@ -1,4 +1,5 @@
-class AbandonedTaskError extends Error {}
+class AbandonedTaskError extends Error {
+}
 
 export function taskWasAbandoned(error: unknown): boolean {
   return error instanceof AbandonedTaskError;

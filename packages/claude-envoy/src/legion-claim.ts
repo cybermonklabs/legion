@@ -127,7 +127,7 @@ export function startLegionClaim(deps: {
   readonly daemon: LegionDaemonClient
   readonly client: Pick<EnvoyClient, "setRole">
   readonly clientInstanceID: string
-  readonly session: Pick<ChannelSession, "rememberRole" | "onRoleRegained">
+  readonly session: Pick<ChannelSession, "ensureRegistered" | "rememberRole" | "onRoleRegained">
   readonly signal: AbortSignal
   readonly log: (line: string) => void
   readonly stop: () => void
@@ -145,7 +145,6 @@ export function startLegionClaim(deps: {
   const env = deps.env ?? process.env
   const launcherRuns = configuredValue(env[LAUNCHER_SOCKET_VARIABLE]) !== undefined
   const roleRetryMs = deps.roleRetryMs ?? ROLE_CLAIM_RETRY_MS
-  const retryState = { conditioned: false, legacy: false }
 
   const boot = async (): Promise<LegionClaimBoot> => {
     let transcript: string | undefined
@@ -173,7 +172,7 @@ export function startLegionClaim(deps: {
       setCapability: (registered) => {
         capability = registered
       },
-      claimRole: async (role, replaces) => {
+      claimRole: async (role, replaces, retryState) => {
         const deadline = Date.now() + roleWaitMs
         let waited = false
         for (;;) {
