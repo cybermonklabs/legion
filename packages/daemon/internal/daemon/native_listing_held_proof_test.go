@@ -31,7 +31,7 @@ type listedProofSnapshots struct {
 	applied    map[string]int
 }
 
-func (s *listedProofSnapshots) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+func (s *listedProofSnapshots) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.reads == nil {

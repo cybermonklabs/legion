@@ -1530,6 +1530,13 @@ func (b *liveDispatch) reviewsOf(artifact string) string {
 	return b.reviewLists[artifact]
 }
 
+func (b *liveDispatch) feeds(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, fed := b.fed[key]
+	return fed
+}
+
 func (b *liveDispatch) servesNumberedIssueHistory(key string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
