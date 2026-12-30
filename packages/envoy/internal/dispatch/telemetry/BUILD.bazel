@@ -246,6 +246,7 @@ CONTAINER_PARTS = {
     "telemetry_containers_2_test": [
         "TestTheMigrationsApplyBeforeTheCIStreamExists",
         "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
+        "TestARunnerThatLostItsKeySendsNoFurtherStatement",
     ],
     "telemetry_containers_github_use_unclosed_process_test": [
         "TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete",
@@ -268,6 +269,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_visibility_bootstrap_test": [
         "TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown",
+        "TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow",
     ],
     "telemetry_containers_4_test": [
         "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
@@ -293,9 +295,6 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_6_test": [
         "TestStoreIngestionAndSchemaLogin",
-    ],
-    "telemetry_containers_reference_columns_test": [
-        "TestTheReferencePageListsEveryColumn",
     ],
     "telemetry_containers_7_test": [
         "TestLegionReaderReadsTheTimelineOfAPublicProjectAlone",
@@ -405,6 +404,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_public_view_isolation_projects_test": [
         "TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView",
     ],
+    "telemetry_containers_public_view_isolation_derived_test": [
+        "TestADerivedPublicViewReturnsItsPublicRowsAlone",
+    ],
+    "telemetry_containers_public_view_isolation_repository_test": [
+        "TestAPublicViewOfARepositorysCIReturnsItsSourcesRows",
+    ],
 }
 
 # keep
@@ -421,6 +426,8 @@ _PART_BUDGETS = {
     "telemetry_containers_blocker_waits_test": ("small", 60),
     "telemetry_containers_public_view_isolation_test": ("small", 60),
     "telemetry_containers_public_view_isolation_projects_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_derived_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_repository_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempt_request_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
@@ -539,6 +546,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_projects_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_derived_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_repository_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempt_request_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -603,7 +612,6 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_project_deploys_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_project_deploys_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_prompt_deliveries_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_reference_columns_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_critical_paths_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_queue_test": _MIGRATED_CLICKHOUSE,
@@ -684,6 +692,7 @@ go_test(
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",
+        "public_view_isolation_derived_test.go",
         "public_view_isolation_test.go",
         "repository_ci_test.go",
         "review_rounds_test.go",
@@ -734,9 +743,9 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",

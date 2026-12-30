@@ -2,9 +2,12 @@ import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   DELIVERY_DUPLICATE_WINDOW_MS,
 } from "../../../packages/contracts/src/dispatch-api-constants.ts";
+import type { DirectCount } from "./direct-posts.ts";
+import { directPostsReport } from "./direct-posts-report.ts";
 import { grouped } from "./grouped.ts";
 import { CASES, type Judged, type Outcome, UNSEEN, type WindowCount } from "./rule.ts";
 import { LISTS, type List, PROGRAMS, type Program } from "./session-lists.ts";
+import { PROGRAM_NAMES, table } from "./tables.ts";
 import type { TimeWindow } from "./windows.ts";
 
 export interface WindowReport extends WindowCount {
@@ -17,6 +20,7 @@ export interface WindowReport extends WindowCount {
     readonly pairs: number;
     readonly sessions: number;
   }[];
+  readonly directPosts: DirectCount;
 }
 
 export interface Report {
@@ -52,13 +56,6 @@ const LABELS: Readonly<Record<Outcome, string>> = {
   no_later_turn: "Not seen: not live, and no later turn",
 };
 const OUTCOMES = Object.keys(LABELS).filter((name): name is Outcome => name in LABELS);
-const PROGRAM_NAMES: Readonly<Record<Program, string>> = {
-  omp: "Oh My Pi",
-  claude: "Claude Code",
-  codex: "Codex",
-  other: "No plugin of ours",
-  unknown: "Not known",
-};
 const LIST_NAMES: Readonly<Record<List, string>> = {
   attached: "On the attached list",
   without: "Listed without comment-once",
@@ -67,7 +64,11 @@ const LIST_NAMES: Readonly<Record<List, string>> = {
 };
 const REPEATS: readonly Outcome[] = [...CASES, "other_repeat"];
 
-export function windowReport(window: TimeWindow, count: WindowCount): WindowReport {
+export function windowReport(
+  window: TimeWindow,
+  count: WindowCount,
+  directPosts: DirectCount
+): WindowReport {
   const groups = grouped(count.pairs, (pair) => [pair.outcome, pair.list, pair.program].join(" "));
   const read = (program: Program): number =>
     new Set(
@@ -92,6 +93,7 @@ export function windowReport(window: TimeWindow, count: WindowCount): WindowRepo
       const sessions = new Set(pairs.map((pair) => pair.sessionId)).size;
       return [{ outcome, list, program, pairs: pairs.length, sessions }];
     }),
+    directPosts,
   };
 }
 
@@ -121,10 +123,6 @@ function sum(
         (where.program === undefined || row.program === where.program)
     )
     .reduce((total, row) => total + row[of], 0);
-}
-
-function table(head: readonly string[], rows: readonly (readonly (string | number)[])[]): string {
-  return [head, head.map(() => "---"), ...rows].map((row) => `| ${row.join(" | ")} |`).join("\n");
 }
 
 function pairTable(pairs: readonly Judged[]): string {
@@ -245,6 +243,10 @@ export function renderReport(report: Report): string {
     }
   }
   lines.push(
+    ...directPostsReport({
+      after: after === null ? null : after.directPosts,
+      before: before.directPosts,
+    }),
     "",
     "## What this report cannot see",
     "",
