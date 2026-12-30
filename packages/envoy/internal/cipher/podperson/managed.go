@@ -106,10 +106,16 @@ func (p *Persons) workerFor(issuer, subject string) (ManagedWorker, bool) {
 }
 
 // LegacyOwnerLabelWindow returns the live grace window for Central Engineering.
-// An absent or closed window returns zero times. Scoped reports whether the worker is configured.
+// Managing the original issuer closes legacy fallback even outside its managed namespaces.
 func (p *Persons) LegacyOwnerLabelWindow(issuer, subject string) (cutover, until time.Time, scoped bool) {
-	worker, scoped := p.workerFor(issuer, subject)
-	if !scoped || issuer != p.Issuer || Namespace(subject) != engineeringNamespace || worker.Settings.LegacyOwnerLabelCutover == nil {
+	if p == nil {
+		return time.Time{}, time.Time{}, false
+	}
+	worker, managedIssuer := p.Workers[issuer]
+	namespace := Namespace(subject)
+	managedNamespace := slices.Contains(worker.Settings.Namespaces, namespace)
+	scoped = managedNamespace || (managedIssuer && issuer == p.Issuer)
+	if !managedNamespace || issuer != p.Issuer || namespace != engineeringNamespace || worker.Settings.LegacyOwnerLabelCutover == nil {
 		return time.Time{}, time.Time{}, scoped
 	}
 	cutover = *worker.Settings.LegacyOwnerLabelCutover

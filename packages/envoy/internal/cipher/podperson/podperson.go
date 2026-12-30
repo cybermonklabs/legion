@@ -147,7 +147,7 @@ func (p *Persons) notRostered(issuer, subject string, managed bool) string {
 	switch {
 	case p == nil || len(p.Rosters) == 0:
 		return RosterSetting + " names no namespace, so no pod acts for a person"
-	case worker && !managed && p.LegacyOwnerLabelRetired(issuer, subject):
+	case !managed && p.LegacyOwnerLabelRetired(issuer, subject):
 		return "legacy Pod owner labels are retired on this worker"
 	case !managed && p.Named[subject] != "":
 		return p.Named[subject]

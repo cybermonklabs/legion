@@ -175,6 +175,7 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 	worker := podpersontest.New()
 	type caller struct{ issuer, name, uid, token, legacy, exchange string }
 	var callers []caller
+	var research caller
 	cutover := time.Now().UTC().Truncate(time.Second).Add(-7*24*time.Hour + 10*time.Minute)
 	audience := personPodAudience
 	if service != "" {
@@ -225,7 +226,8 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 		worker.AddPod(legacy, account, namespace, name, uid, labels, personPodAudience)
 		worker.AddPod(recorded, account, namespace, name, uid, labels, exchangeAudience)
 		worker.ControlledBy(namespace, name, name, "sandbox-"+uid, cutover.Add(-time.Hour))
-		callers = append(callers, caller{podPersonCluster, name, uid, legacy, legacy, recorded})
+		research = caller{podPersonCluster, name, uid, legacy, legacy, recorded}
+		callers = append(callers, research)
 	}
 	settings := podperson.ManagedSettings{
 		API: worker.Serve(t, requesterMintedToken), Audience: personPodAudience, Namespaces: []string{"engineering"},
@@ -302,6 +304,34 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 	}
 
 	base, cli := "http://"+broker.Addr, buildAgentSecrets(t)
+	if timed {
+		t.Run("Research roster outside managed namespaces", func(t *testing.T) {
+			// Keep the Research roster and its old reader live while managing only Engineering.
+			managed, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: settings, podPersonElsewhere: settings})
+			if err != nil {
+				t.Fatal(err)
+			}
+			partialEnv := slices.DeleteFunc(slices.Clone(brokerEnv), func(entry string) bool {
+				return strings.HasPrefix(entry, "BROKER_PERSON_POD_API=") || strings.HasPrefix(entry, "BROKER_MANAGED_PERSON_PODS=")
+			})
+			partialEnv = append(partialEnv, "BROKER_PERSON_POD_API="+settings.API, "BROKER_MANAGED_PERSON_PODS="+string(managed))
+			partial := startBroker(t, brokerOptions{Binary: binary, Env: partialEnv})
+			partial.AwaitRecord(t, "group members read", map[string]any{"group": podPersonResearch, "result": "ok"})
+			partialURL := "http://" + partial.Addr
+			tokenFile := filepath.Join(t.TempDir(), "projected-token")
+			writeWhole(t, tokenFile, research.token)
+			session := requesterSession{name: research.name, runtimeID: research.uid, keyDir: filepath.Join(t.TempDir(), "keys")}
+			code, stdout, stderr := session.run(t, cli, partialURL, "enroll", "--pod", "--pod-token-file", tokenFile, "--out", session.keyDir)
+			if code == 0 || strings.TrimSpace(stdout) != "" || !strings.Contains(stderr, "ACCOUNT_NOT_LISTED") {
+				t.Errorf("an old Research Pod outside the managed namespaces enrolled with exit %d; want ACCOUNT_NOT_LISTED", code)
+			}
+			client := newLiveBroker(partial.Addr, proofKey(t))
+			status, result := client.exchange(t, exchangeForm(research.exchange, "legacy-owner-session"))
+			if status == http.StatusOK || result["access_token"] != nil {
+				t.Errorf("an old Research Pod outside the managed namespaces exchanged with HTTP %d; want a refusal", status)
+			}
+		})
+	}
 	keyRoot := t.TempDir()
 	type heldFixture struct {
 		session requesterSession
@@ -1690,19 +1720,26 @@ func TestEngineeringRolePodEnrollment(t *testing.T) {
 	if grant.State != "granted" || grant.GrantID == nil {
 		t.Fatalf("Engineering role checkout request = %s; want a grant", stdout)
 	}
+	const checkoutStarted = "fixture checkout command started"
+	checkout := []string{"GITHUB_READ=FIXTURE_TOKEN", "--target", "acme-org/checkout", "--", "sh", "-c",
+		`printf "%s\n" "$1" >&2; test -n "$HTTPS_PROXY" && exec curl --disable --fail --silent --max-time 15 --noproxy "" --proxy "$HTTPS_PROXY" -H "Authorization: Bearer $FIXTURE_TOKEN" "$2"`,
+		"checkout", checkoutStarted, "https://" + checkoutHost + checkoutPath + "?service=git-upload-pack"}
 	t.Run("proxied checkout needs the TLS route", func(t *testing.T) {
-		if code, _, stderr := runWithProxy(t, "", "GITHUB_READ=FIXTURE_TOKEN", "--target", "acme-org/checkout", "--", "true"); code == 0 || !strings.Contains(stderr, "CIPHER_AIRLOCK_TLS_URL") || len(origin.Requests()) != 0 {
-			t.Fatalf("checkout without its TLS route exited %d with stderr %q; want refusal before reaching GitHub", code, stderr)
+		code, _, stderr := runWithProxy(t, "", checkout...)
+		if code == 0 || !strings.Contains(stderr, "CIPHER_AIRLOCK_TLS_URL") || strings.Contains(stderr, checkoutStarted) || len(origin.Requests()) != 0 {
+			t.Fatalf("checkout without its TLS route exited %d; want refusal before running the command", code)
 		}
 	})
 	t.Run("proxied checkout with current Pod proof", func(t *testing.T) {
-		code, stdout, stderr := runWithProxy(t, proxyURL, "GITHUB_READ=FIXTURE_TOKEN", "--target", "acme-org/checkout", "--", "sh", "-c",
-			`test -n "$HTTPS_PROXY" && exec curl --fail --silent --show-error --max-time 15 --noproxy "" --proxy "$HTTPS_PROXY" -H "Authorization: Bearer $FIXTURE_TOKEN" "$1"`,
-			"checkout", "https://"+checkoutHost+checkoutPath+"?service=git-upload-pack")
+		code, stdout, stderr := runWithProxy(t, proxyURL, checkout...)
 		seen := origin.Requests()
-		if code != 0 || stdout != checkoutResponse || len(seen) != 1 || authorizationOf(seen) != "Bearer "+checkoutTokenValue ||
-			seen[0].Header.Get(oauthwire.ManagedPodProofHeader) != "" {
-			t.Fatalf("proxied checkout exited %d and reached GitHub %d times with stderr %q; want the ref advertisement and only the minted token", code, len(seen), stderr)
+		if code != 0 || stdout != checkoutResponse || !strings.Contains(stderr, checkoutStarted) || len(seen) != 1 {
+			t.Fatalf("proxied checkout exited %d and reached GitHub %d times; want one ref advertisement", code, len(seen))
+		}
+		header := seen[0].Header
+		if !slices.Equal(header.Values("Authorization"), []string{"Bearer " + checkoutTokenValue}) ||
+			len(header.Values("Proxy-Authorization")) != 0 || len(header.Values(oauthwire.ManagedPodProofHeader)) != 0 || len(header.Values("Cookie")) != 0 {
+			t.Fatal("checkout origin did not receive only the minted provider credential")
 		}
 	})
 	if !slices.ContainsFunc(github.Requests(), func(r proxyrulestest.Request) bool {
