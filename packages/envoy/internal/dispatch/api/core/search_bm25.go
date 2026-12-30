@@ -129,7 +129,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 	rawComment := " and not " + searchBM25StatusComment(viewer)
 	filters, unkinded := searchBM25Filters(projects, kinds, p), searchBM25Filters(projects, 0, p)
 	label := searchBM25Label(projects)
-	anyWord := label + ` and numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
+	anyWord := `(case when ` + `(jsonb_array_length(` + viewer + `::jsonb->'sees') > 1 or exists (select from projects hiding where hiding.key = s.project_key offset 0))` + ` then ` + label + ` else false end) and numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
 	nameQuery := searchBM25NameQuery(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
 	allKindMissing := missing.Has(searchBM25Index)
