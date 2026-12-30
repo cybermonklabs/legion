@@ -1,6 +1,6 @@
 {
   "runner": "playwright",
-  "target": "//packages/dispatch:e2e_full_shard_101",
+  "target": "//packages/dispatch:e2e_full_shard_3002",
   "tests": [
     {
       "id": "e2e/table-controls-interactions.stub.e2e.ts › the Inbox selection bar sits 16 px above the viewport bottom on the page and in the drawer › stub › ",

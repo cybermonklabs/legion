@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -41,14 +42,14 @@ func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Po
 	if err := pool.QueryRow(ctx, `select generation,
 		(select count(*) from applied_deliveries where effect = 'github_authority'),
 		(select count(*) from events where type = $1)
-		from github_repository_generations where repository = 'acme/widgets'`, model.GitHubRepositoryInvalidatedEvent).Scan(&generation, &effects, &notices); err != nil {
+		from github_repository_generations where repository = 'acme/widgets'`, wireevents.GitHubRepositoryInvalidatedEvent).Scan(&generation, &effects, &notices); err != nil {
 		t.Fatal(err)
 	}
 	return
 }
 
 type invalidatedEvent struct {
-	payload model.GitHubRepositoryInvalidatedEventPayload
+	payload wireevents.GitHubRepositoryInvalidatedEventPayload
 	actor   model.Actor
 	notify  bool
 	seq     int
@@ -57,7 +58,7 @@ type invalidatedEvent struct {
 func invalidatedEvents(t *testing.T, ctx context.Context, pool *store.Pool) []invalidatedEvent {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select payload, actor, notify, seq from events where type = $1 order by id`,
-		model.GitHubRepositoryInvalidatedEvent)
+		wireevents.GitHubRepositoryInvalidatedEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +95,7 @@ func requireInvalidatedEvent(t *testing.T, what string, event invalidatedEvent, 
 
 func invalidatedCounted(t *testing.T, registry *metrics.Registry) int64 {
 	t.Helper()
-	prefix := events.CommittedMetric + `{type="` + model.GitHubRepositoryInvalidatedEvent + `"} `
+	prefix := events.CommittedMetric + `{type="` + wireevents.GitHubRepositoryInvalidatedEvent + `"} `
 	for line := range strings.SplitSeq(string(registry.Text(events.CommittedMetric)), "\n") {
 		if value, found := strings.CutPrefix(line, prefix); found {
 			counted, err := strconv.ParseInt(value, 10, 64)
@@ -124,7 +125,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 			t.Fatalf("after delivery %d: generation=%d effects=%d browser events=%d, want 1, 1 and 1", index, generation, effects, notices)
 		}
 		if counted := invalidatedCounted(t, registry); counted != 1 {
-			t.Fatalf("after delivery %d the broker counted %d committed %s, want the 1 the first delivery committed", index, counted, model.GitHubRepositoryInvalidatedEvent)
+			t.Fatalf("after delivery %d the broker counted %d committed %s, want the 1 the first delivery committed", index, counted, wireevents.GitHubRepositoryInvalidatedEvent)
 		}
 	}
 	if _, err := pool.Exec(ctx, `
@@ -133,7 +134,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 			raise exception 'the test refuses this event at its commit';
 		end $$;
 		create constraint trigger refuse_invalidation after insert on events
-			deferrable initially deferred for each row when (new.type = '`+model.GitHubRepositoryInvalidatedEvent+`')
+			deferrable initially deferred for each row when (new.type = '`+wireevents.GitHubRepositoryInvalidatedEvent+`')
 			execute function refuse_invalidation();
 	`); err != nil {
 		t.Fatalf("install the commit's refusal: %v", err)
@@ -142,7 +143,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 		t.Fatalf("a delivery whose commit is refused routed %v, want %v", err, errGitHubAuthorityNotApplied)
 	}
 	if counted := invalidatedCounted(t, registry); counted != 1 {
-		t.Fatalf("a delivery whose commit was refused left the broker counting %d committed %s, want the 1 committed before it", counted, model.GitHubRepositoryInvalidatedEvent)
+		t.Fatalf("a delivery whose commit was refused left the broker counting %d committed %s, want the 1 committed before it", counted, wireevents.GitHubRepositoryInvalidatedEvent)
 	}
 	if _, err := pool.Exec(ctx, `drop trigger refuse_invalidation on events; drop function refuse_invalidation()`); err != nil {
 		t.Fatalf("remove the commit's refusal: %v", err)
@@ -154,7 +155,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 		t.Fatalf("late event: generation=%d effects=%d browser events=%d, want 2, 2 and 2", generation, effects, notices)
 	}
 	if counted := invalidatedCounted(t, registry); counted != 2 {
-		t.Fatalf("after the late event the broker counted %d committed %s, want 2", counted, model.GitHubRepositoryInvalidatedEvent)
+		t.Fatalf("after the late event the broker counted %d committed %s, want 2", counted, wireevents.GitHubRepositoryInvalidatedEvent)
 	}
 	var grants int
 	if err := pool.QueryRow(ctx, `select (select count(*) from github_repository_visibility) +
