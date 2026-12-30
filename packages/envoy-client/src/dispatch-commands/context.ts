@@ -261,13 +261,7 @@ export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolR
 export function dispatchClientFor(
   input: Pick<
     ExecuteDispatchToolInput,
-    | "config"
-    | "fetchImpl"
-    | "signal"
-    | "writeRetry"
-    | "sleep"
-    | "userAgent"
-    | "onRunWait"
+    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent" | "onRunWait"
   >,
   options: DispatchClientOptions = {}
 ): DispatchClient {

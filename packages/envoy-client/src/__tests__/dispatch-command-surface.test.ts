@@ -48,8 +48,8 @@ import {
   UUID,
   versionBody,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchResponse } from "./fake-search-response";
 import { projectDocumentPage } from "./dispatch-document-request";
+import { fakeSearchResponse } from "./fake-search-response";
 
 const GOLDEN = path.resolve(import.meta.dir, "fixtures/command-surface.json");
 const UPDATE = process.env.UPDATE_COMMAND_SURFACE === "1";
@@ -412,10 +412,9 @@ function answerFor(
   }
   if (segments[2] === "projects" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "artifacts" && method === "GET") {
-      return projectDocumentPage(
-        new URL(`${pathname}?${query}`, "http://dispatch.test"),
-        [projectDocumentBody(segments[3])]
-      );
+      return projectDocumentPage(new URL(`${pathname}?${query}`, "http://dispatch.test"), [
+        projectDocumentBody(segments[3]),
+      ]);
     }
     if (
       segments[1] === "v1" &&

@@ -1,10 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { ArtifactBlock } from "@legion/contracts";
-import { projectDocumentInventory } from "./dispatch-document-request";
-
 import { bearerCredential } from "../bearer";
 import { readDocumentBlocks } from "../dispatch-execute";
 import { DispatchClient } from "../dispatch-http";
+import { projectDocumentInventory } from "./dispatch-document-request";
 
 const SERVER = "https://dispatch.example";
 const CREDENTIAL = bearerCredential("token");
@@ -153,10 +152,7 @@ describe("readDocumentBlocks", () => {
     expect(await readDocumentBlocks(client, { issue: "DSP-1", artifact: "new.md" }, context)).toBe(
       "not-found"
     );
-    expect(requests).toEqual([
-      ISSUE_READ,
-      "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
-    ]);
+    expect(requests).toEqual([ISSUE_READ, "/api/v1/issues/DSP-1/artifacts?include_deleted=true"]);
   });
 
   test("two missing document selectors let the block reader report not-found", async () => {

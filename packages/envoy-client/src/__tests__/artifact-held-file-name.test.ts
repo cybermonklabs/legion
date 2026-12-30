@@ -8,8 +8,8 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
-import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 import { projectDocumentInventory } from "./dispatch-document-request";
+import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("artifact-held-file-name");
 

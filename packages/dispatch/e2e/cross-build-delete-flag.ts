@@ -1,11 +1,50 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { baseUrl, createIssue, createProject, getMyState, putIssueState, userHeaders } from "./api";
+import { expectPageReconnect } from "./cross-build-delete-rollback";
+import {
+  answered,
+  checkEarlierRefusal,
+  checkedStoredText,
+  checkNoLifecycleCloses,
+  closeDocumentSocketOnOffline,
+  editBatch,
+  expectEarlierPage,
+  expectTypingRefused,
+  focusReturnedPage,
+  generationControl,
+  keptWriteOf,
+  loadEarlierPage,
+  offlineCountZeroRows,
+  onA,
+  openCurrentPage,
+  openFlagControl,
+  requireEarlierBuild,
+  seedQueuedWrite,
+  setHandshake,
+  typedRows,
+  waitForReading,
+  watchCapability,
+} from "./cross-build-document-admission";
+import {
+  builds,
+  checkedStoredDocument,
+  failedRegion,
+  letBuildAServeAlone,
+  note,
+  pinContext,
+  pollReading,
+  predictDocumentScope,
+  proxiedRequests,
+  savedEditDocuments,
+  splitContext,
+  unknown,
+} from "./cross-build-test-helpers";
 import { type DocumentTransport, documentTransport, typeAtEnd } from "./editor";
+import { expectTimeout } from "./expect-timeout";
 import { pinnedTo } from "./harness-processes";
 import { type HeldRequests, holdRequests } from "./held-press";
 import { issuePage } from "./issue-page";
-import { expectTimeout } from "./expect-timeout";
 import { withIssuePage } from "./issue-page-option";
 import {
   committedKeptEdits,
@@ -38,45 +77,6 @@ import {
   watchDocumentSockets,
 } from "./witness/doc-wire";
 import { clocksIn, documentText, updateMembership } from "./witness/shadow";
-import {
-  answered,
-  checkEarlierRefusal,
-  checkedStoredText,
-  checkNoLifecycleCloses,
-  closeDocumentSocketOnOffline,
-  editBatch,
-  expectEarlierPage,
-  expectTypingRefused,
-  focusReturnedPage,
-  generationControl,
-  keptWriteOf,
-  loadEarlierPage,
-  offlineCountZeroRows,
-  onA,
-  openCurrentPage,
-  openFlagControl,
-  requireEarlierBuild,
-  seedQueuedWrite,
-  setHandshake,
-  typedRows,
-  waitForReading,
-  watchCapability,
-} from "./cross-build-document-admission";
-import {
-  builds,
-  checkedStoredDocument,
-  failedRegion,
-  letBuildAServeAlone,
-  note,
-  pollReading,
-  predictDocumentScope,
-  pinContext,
-  proxiedRequests,
-  savedEditDocuments,
-  splitContext,
-  unknown,
-} from "./cross-build-test-helpers";
-import { expectPageReconnect } from "./cross-build-delete-rollback";
 
 export const EARLIER_LIST_STALE_AGE_MS = 31_000;
 

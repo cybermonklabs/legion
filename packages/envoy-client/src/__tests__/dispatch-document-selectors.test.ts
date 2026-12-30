@@ -3,17 +3,17 @@ import { readDocumentBlocks } from "../dispatch-execute";
 import { DispatchClient } from "../dispatch-http";
 import { projectDocumentInventory } from "./dispatch-document-request";
 import {
-  type DocumentSelectorFixture,
-  type Row,
   alias,
   context,
   credential,
   cut,
+  type DocumentSelectorFixture,
   expectNoPayload,
   fixture,
   id,
   on,
   quote,
+  type Row,
   ref,
   run,
   third,

@@ -344,7 +344,10 @@ export function PendingWritesIndicator(): ReactNode {
                         {row.label} — Waiting to send
                       </span>
                       {(row.managed?.discard ?? true) ? (
-                        <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
+                        <Button
+                          onClick={() => discardWrite(writes, row)}
+                          variant="secondary-compact"
+                        >
                           {DISCARD_LABEL}
                         </Button>
                       ) : null}

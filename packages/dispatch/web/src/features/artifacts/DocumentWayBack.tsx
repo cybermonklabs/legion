@@ -411,7 +411,11 @@ export function RemoveDocument({
   );
 }
 
-export function RestoreDocument({ artifact }: { readonly artifact: RestorableDocument }): ReactNode {
+export function RestoreDocument({
+  artifact,
+}: {
+  readonly artifact: RestorableDocument;
+}): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const restore = useKeyedWrite({

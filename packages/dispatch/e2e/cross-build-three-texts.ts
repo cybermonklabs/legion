@@ -1,31 +1,5 @@
 import { Y } from "@legion/proof-editor/sync-wire";
 import { baseUrl } from "./api";
-import type { ClientClockRange } from "./document-frames";
-import { insertedText, rowsStay, type SavedEditDocument, savedTextClocks } from "./kept-edits";
-import { restoreProcesses, startProcess, stopProcess } from "./process-control";
-import { documentSockets, socketStates } from "./proxy-client";
-import {
-  deleteWrittenDocument,
-  newestVersionMarkdown,
-  restoreWrittenDocument,
-  setDocumentDeleteFlag,
-  setSafeDeleteSwitches,
-} from "./safe-delete";
-import { requireStageTyping } from "./schema-admission";
-import { expect, test, type Browser } from "./test";
-import { updateOf, watchDocumentSockets } from "./witness/doc-wire";
-import { clocksIn, documentText } from "./witness/shadow";
-import {
-  capableSocket,
-  checkedStoredDocument,
-  note,
-  pinContext,
-  predictDocumentScope,
-  savedEditDocuments,
-  splitContext,
-  syncedProbe,
-  unknown,
-} from "./cross-build-test-helpers";
 import {
   checkEarlierRefusal,
   checkedStoredText,
@@ -46,6 +20,32 @@ import {
   witnessOldReplay,
 } from "./cross-build-document-admission";
 import { originalEditor } from "./cross-build-earlier-page";
+import {
+  capableSocket,
+  checkedStoredDocument,
+  note,
+  pinContext,
+  predictDocumentScope,
+  savedEditDocuments,
+  splitContext,
+  syncedProbe,
+  unknown,
+} from "./cross-build-test-helpers";
+import type { ClientClockRange } from "./document-frames";
+import { insertedText, rowsStay, type SavedEditDocument, savedTextClocks } from "./kept-edits";
+import { restoreProcesses, startProcess, stopProcess } from "./process-control";
+import { documentSockets, socketStates } from "./proxy-client";
+import {
+  deleteWrittenDocument,
+  newestVersionMarkdown,
+  restoreWrittenDocument,
+  setDocumentDeleteFlag,
+  setSafeDeleteSwitches,
+} from "./safe-delete";
+import { requireStageTyping } from "./schema-admission";
+import { type Browser, expect, test } from "./test";
+import { updateOf, watchDocumentSockets } from "./witness/doc-wire";
+import { clocksIn, documentText } from "./witness/shadow";
 
 async function expectNoStoredTextB(
   document: SavedEditDocument,

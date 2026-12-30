@@ -17,8 +17,8 @@ import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
-  api,
   type ArtifactDeleteMode,
+  api,
   type IssueReferencePresentation,
   type IssueReferenceShape,
   REQUEST_DEADLINE_MS,

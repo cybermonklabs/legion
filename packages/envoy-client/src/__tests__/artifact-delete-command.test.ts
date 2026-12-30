@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   ArtifactDeleteFixture,
-  DELETED_AT,
   DELETE_REFUSAL,
+  DELETED_AT,
   DESIGN_ID,
   PRIMARY_REFUSAL,
   RESTORE_REFUSAL,
