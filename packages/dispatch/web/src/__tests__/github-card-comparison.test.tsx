@@ -1207,7 +1207,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       }
     }
     if (!baseline && name === 'cached-workflow') {
-      expect(intermediate?.checks).not.toBe('failure');
+      expect(intermediate?.checks).toBe('pending');
       expect(failedAfterChange).toBe(false);
       expect(verified?.checks).toBe('success');
     }
