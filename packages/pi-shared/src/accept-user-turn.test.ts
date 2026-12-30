@@ -320,7 +320,10 @@ for (const [kind, frame] of [
       });
 
     const first = host({ dispatch });
-    await expect(frameComes(first)).rejects.toBeInstanceOf(DispatchWriteUnsettledError);
+    await expect(frameComes(first)).rejects.toMatchObject({
+      name: "TakeUnansweredError",
+      cause: expect.any(DispatchWriteUnsettledError),
+    });
     losesAnswers = false;
     if (!isKept) kept = undefined;
     const takes = stored.accepts.length;

@@ -103,9 +103,12 @@ for (const { host, as } of HOSTS) {
         expect(await machine.completions()).toEqual(["failed"])
       })
 
-      test.each(["older build", "unavailable"] as const)(
-        `${name} waits out an outage (%s) with its delivery open, and is stored once with no notice`,
-        async (outage) => {
+      test.each([
+        { outage: "older build", told: ["An older build of Dispatch is running"] },
+        { outage: "unavailable", told: [] },
+      ] as const)(
+        `${name} waits out an outage ($outage) with its delivery open, and is stored once`,
+        async ({ outage, told }) => {
           const standIn = directReplyStandIn(() => outage, COMMAND)
           const { notices, relay } = await start(await machineOf(host), standIn)
 
@@ -121,7 +124,9 @@ for (const { host, as } of HOSTS) {
 
           expect(standIn.tries).toHaveLength(before + 1)
           expect(new Set(bodies(standIn))).toEqual(new Set([said]))
-          expect(notices()).toEqual([])
+          expect(notices().map(({ text }) => text)).toEqual(
+            told.map((cause) => expect.stringContaining(cause)),
+          )
         },
       )
 
