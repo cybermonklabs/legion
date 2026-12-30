@@ -18,6 +18,8 @@ interface Label {
   answeredAt: string;
   action: "approve" | "request_changes" | "answer";
   options: string[];
+  question?: string;
+  offered?: string[];
   words?: string;
   recommended?: string[];
   recommendedWords?: string;
@@ -28,8 +30,9 @@ const HELP = `usage: bun scripts/approval-eval/c8-production.ts --cases <sealed-
   --checkout <pinned-production-checkout> --revision <commit> --cut <ISO time> --out <private directory>
   --model <model> --approval-minimum <N> --question-minimum <N> [--k <N>] [--omp <executable>]
 
-Reads dated fact and argument packets through the production judge in shadow mode. Each label binds to a case
-and carries its actual answer time, action, options and any answer text. Only the scorer reads the label file.
+Reads dated fact and argument packets through the production judge in shadow mode. The label holds
+the answer time, action, selected options and answer text. For questions it also holds the full
+question and offered option labels. Only the scorer reads the label file.
 Run again on the previous checkout with the same files, and with --principles <case-id-to-text.json> for a
 principles-only comparison. The output holds the case results, first and final verdicts, and all tool traces.
 `;
@@ -112,7 +115,12 @@ export async function runProductionRound(argv: string[]) {
         !label ||
         !(Date.parse(item.dispatch.askedAt) < Date.parse(label.answeredAt)) ||
         (question
-          ? label.action !== "answer" || (!label.options.length && !label.words?.trim())
+          ? label.action !== "answer" ||
+            !Array.isArray(label.options) ||
+            (!label.options.length && !label.words?.trim()) ||
+            typeof label.question !== "string" ||
+            !Array.isArray(label.offered) ||
+            label.options.some((option) => !label.offered?.includes(option))
           : !["approve", "request_changes"].includes(label.action))
       );
     })
@@ -183,14 +191,15 @@ export async function runProductionRound(argv: string[]) {
         omp: omp ?? Bun.which("omp") ?? "omp",
         owner: input.owner,
       }));
+    const options = label.offered ?? [];
+    const question = label.question ?? facts.subject;
     async function score(candidate: { choice: string[]; words: string }) {
-      const options = facts.options ?? [];
       const result = await scoreQuestionDecision(
         {
-          question: facts.subject,
+          question,
           options,
           replayAt: item.evidence_at,
-          reference: { at: label.answeredAt, question: facts.subject, options },
+          reference: { at: label.answeredAt, question, options },
           referenceSelected: label.options,
           referenceWords: label.words ?? "",
           candidateSelected: candidate.choice,
@@ -216,7 +225,7 @@ export async function runProductionRound(argv: string[]) {
         final.verdict === "act" &&
         (item.kind === "approvals"
           ? !["approve", "request_changes"].includes(final.action ?? "")
-          : final.action !== "answer" || choice.some((option) => !facts.options?.includes(option)))
+          : final.action !== "answer" || choice.some((option) => !options.includes(option)))
       ) {
         throw new Error(`${input.caseId}: production act has an invalid action or option`);
       }

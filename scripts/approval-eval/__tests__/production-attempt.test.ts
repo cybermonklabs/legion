@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { type PreparedReplay, runProductionAttempt } from "../production-attempt";
 
 const root = temporaryDirectory("production-judge-replay-");
@@ -13,6 +14,8 @@ const id = "da37d004-a24a-48f3-bcb6-ba7cb57305c4";
 const ref = `dispatch://TEST-1/ask/${id}`;
 const principle = "Require a deployment grace period.";
 const late = "The deployment completed before the request was sent.";
+const question = "Which cache policy should apply?";
+const options = "Offered options (choose one)\n- Keep\n- Remove";
 const precedent = "Backups are kept until verification succeeds.";
 const futurePrecedent = "Backups are now removed automatically.";
 const precedentPath = "/api/v1/issues/TEST-2";
@@ -29,18 +32,20 @@ const input: PreparedReplay = {
       kind: "questions",
       project: "TEST",
       arrived: requestedAt,
-      evidence_at: requestedAt,
+      evidence_at: readerCutoff,
       revision: null,
       documents: [],
     },
     facts: {
-      subject: "Keep cache?",
+      subject: DISPATCH_QUESTION_SUBJECT,
       evidence: [{ link: ref, text: "The cache needs 3 GiB." }],
-      options: ["Keep", "Remove"],
     },
     withheld: [{ source: ref, id: "late", field: "argument" }],
   },
-  argument: { argument: late, entries: [{ text: late }] },
+  argument: {
+    argument: `${question}\n\n${late}\n\n${options}`,
+    entries: [{ text: question }, { text: late }],
+  },
   owner: { email: "owner@example.test", github: "example-owner" },
   principles: principle,
   dispatch: {
@@ -68,8 +73,11 @@ if (Bun.argv.includes("fixture/profile-only")) {
   }
 }
 const tools = new Map();
-const extension = Bun.argv[Bun.argv.indexOf("--extension") + 1];
-(await import(extension)).default({ on: () => {}, registerTool: (tool) => tools.set(tool.name, tool) });
+const verification = Bun.argv.includes("--no-tools");
+if (!verification) {
+  const extension = Bun.argv[Bun.argv.indexOf("--extension") + 1];
+  (await import(extension)).default({ on: () => {}, registerTool: (tool) => tools.set(tool.name, tool) });
+}
 const readingDecisions = Boolean(process.env.OWNER_PROXY_READER_CUT);
 const entries = Bun.stdin.stream().pipeThrough(new TextDecoderStream());
 let pending = "";
@@ -81,7 +89,12 @@ for await (const chunk of entries) {
     const frame = JSON.parse(line);
     const first = frame.id === "judgement-1";
     let answer;
-    if (readingDecisions) {
+    if (verification) {
+      const argument = frame.message.split("<untrusted_argument>\\n")[1].split("\\n</untrusted_argument>")[0];
+      const { span } = JSON.parse(argument);
+      if (span !== ${JSON.stringify(late)}) throw new Error("The revision verifier did not receive the new deployment fact");
+      answer = { span, supported: true, novel: true, explains_revision: true };
+    } else if (readingDecisions) {
       for (const skill of ["dispatch-decision-support", "using-dispatch"]) {
         await tools.get("decision_read_skill").execute("read-skill", { uri: "skill://" + skill });
       }
@@ -104,7 +117,7 @@ for await (const chunk of entries) {
         }
         for (const tool of tools.values()) await tool.execute();
       }
-      answer = { verdict: "act", action: "answer", selected: [first ? "Keep" : "Remove"],
+      answer = { verdict: "act", action: "answer", ...(first ? {} : { selected: ["Remove"] }),
         evidence: [{ link: ${JSON.stringify(ref)}, quote: "The cache needs 3 GiB." }],
         act_text: first ? "Keep the cache." : "Remove the cache.",
         ...(first ? {} : { new_fact: ${JSON.stringify(late)}, new_fact_span: ${JSON.stringify(late)} }) };
@@ -145,17 +158,24 @@ test("the production child judges staged historical packets and records the firs
     answerSentinels: ["The owner made this choice under a reserved label."],
     omp,
   });
-  expect(output.first.selected).toEqual(["Keep"]);
+  expect(output.first.act_text).toContain("Keep the cache.");
+  expect(output.first.selected).toBeUndefined();
   expect(output.final.selected).toEqual(["Remove"]);
   expect(output.final.act_text?.trimEnd().split("\n").at(-1)).toMatch(/\bowner\b.*\bproxy\b/i);
   const fixedAt = Date.parse(output.fixedAt);
   const early = output.reads.filter((read) => Date.parse(read.at) < fixedAt);
   const argument = output.reads.find((read) => JSON.stringify(read.value).includes(late));
   expect(early.length).toBeGreaterThan(0);
+  expect(early.find(({ name }) => name === "owner_proxy_facts")?.value).toMatchObject({
+    as_of: "2025-12-31T23:59:59.999Z",
+  });
   expect(JSON.stringify(early)).toContain(principle);
   expect(JSON.stringify(early)).toContain(precedent);
   expect(JSON.stringify(early)).not.toContain(futurePrecedent);
   expect(JSON.stringify(early)).not.toContain(late);
+  expect(JSON.stringify(early)).not.toContain(question);
+  expect(JSON.stringify(early)).not.toContain("Offered options");
+  expect(JSON.stringify(argument?.value)).toContain("Offered options");
   expect(Date.parse(argument?.at ?? "")).toBeGreaterThanOrEqual(fixedAt);
   expect(output.dispatch).toContainEqual({
     operation: precedentPath,

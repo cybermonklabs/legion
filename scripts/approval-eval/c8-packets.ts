@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { captureCommand } from "../../skills/owner-proxy/scripts/lib/commands.ts";
+import { DISPATCH_QUESTION_SUBJECT } from "../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import type { CaseRow } from "./build-corpus";
 import {
   approvalTargetVersion,
@@ -11,17 +12,15 @@ import {
   readCorpus,
   recordOf,
 } from "./corpus-io";
+import type { DispatchReplay } from "./judge-replay";
 import { withholdEmbeddedDispatchAsks } from "./judge-replay";
 import { recommendedOptions } from "./owner-eval";
 import { cachedCliSource, readIssueEvents } from "./owner-evidence";
-import { issueOwnerWords } from "./owner-history";
+import { issueOwnerWords, type OwnerWords } from "./owner-history";
 import { PrinciplesHistory, principlesAt } from "./owner-principles";
 import type { PreparedReplay } from "./production-attempt";
 import { renderDocument } from "./render";
 import { replayCase } from "./replay";
-
-const framing =
-  /(?:^|\n|(?<=\.)\s)(?:\*\*)?(?:recommendation|recommended option|my recommendation|my preference|rationale|why i recommend)\b/i;
 
 async function readAt(operation: string, at: string) {
   const url = new URL(operation, "https://example.invalid");
@@ -37,11 +36,19 @@ async function readAt(operation: string, at: string) {
   return JSON.parse(result.stdout.replace(/^Left out at [^\n]+: nothing\r?\n/, ""));
 }
 
-async function prepareCase(
+export function ownerEvidenceAt(words: readonly OwnerWords[], ask: string, at?: string) {
+  return words
+    .filter(
+      (word) => word.source !== ask && (at === undefined || Date.parse(word.at) < Date.parse(at))
+    )
+    .map(({ source, text }) => ({ link: source, text }));
+}
+
+export async function prepareCase(
   row: CaseRow,
   owner: PreparedReplay["owner"],
-  root: string,
-  history: unknown
+  readOwnerWords: (issue: string) => Promise<readonly OwnerWords[]>,
+  history: PrinciplesHistory
 ) {
   const { caseId, issueKey, askId, decisionRequestedAt: at, askCreatedAt, answeredAt } = row;
   if (
@@ -54,6 +61,8 @@ async function prepareCase(
   ) {
     throw new Error(`${caseId}: no dated request for this owner answer`);
   }
+  const issueCut = new Date(Date.parse(at) - 1).toISOString();
+  const evidenceAt = row.kind === "question" ? issueCut : at;
   const ref = `dispatch://${issueKey}/ask/${askId}`;
   const { ask: raw } = recordOf(await readAt(`/api/v1/asks/${askId}`, at)) ?? {};
   const ask = recordOf(raw);
@@ -67,11 +76,12 @@ async function prepareCase(
   )
     throw new Error(`${caseId}: the as-of ask does not match the unanswered corpus request`);
   const replayed = await replayCase({ ...row, answeredAt: at }, undefined, (path) =>
-    readAt(path, at)
+    readAt(path, evidenceAt)
   );
   if (!replayed.complete) throw new Error(`${caseId}: incomplete as-of document evidence`);
-  const events = await readIssueEvents(await cachedCliSource(join(root, "events")), issueKey);
-  const issue = recordOf(await readAt(`/api/v1/issues/${issueKey}`, at));
+  const ownerWords = await readOwnerWords(issueKey);
+  const issuePath = `/api/v1/issues/${issueKey}`;
+  const issue = recordOf(await readAt(issuePath, issueCut));
   if (!issue || typeof issue.title !== "string")
     throw new Error(`${caseId}: unreadable as-of issue`);
   const issueFacts = Object.fromEntries(
@@ -81,25 +91,13 @@ async function prepareCase(
     ])
   );
   const question = row.question ?? "";
-  const boundary = question.search(framing);
+  const offered = row.options.flatMap(({ label }) => (label ? [label] : []));
   const subject =
     row.kind === "approval"
       ? `Should every document in the approval request be approved? ${row.approval?.documents.map((document) => document.name).join(", ") ?? ""}`
-      : boundary < 0
-        ? question.trim()
-        : question.slice(0, boundary).trim();
-  if (!subject) throw new Error(`${caseId}: no separate subject in the as-of request`);
+      : DISPATCH_QUESTION_SUBJECT;
   const entries = [
-    ...(row.kind === "approval" || boundary >= 0
-      ? [
-          {
-            source: ref,
-            id: askId,
-            field: "question",
-            text: row.kind === "approval" ? question : question.slice(boundary).trim(),
-          },
-        ]
-      : []),
+    { source: ref, id: askId, field: "question", text: question },
     ...row.options.flatMap((option, index) =>
       option.description
         ? [
@@ -113,6 +111,19 @@ async function prepareCase(
         : []
     ),
   ].filter(({ text }) => text.length);
+  const argument =
+    row.kind === "question" && offered.length
+      ? [
+          question,
+          `Offered options (${row.multiple ? "multiple allowed" : "choose one"})\n${row.options
+            .flatMap(({ label, description }) =>
+              label ? [`- ${label}${description ? `: ${description}` : ""}`] : []
+            )
+            .join("\n")}`,
+        ]
+          .filter(Boolean)
+          .join("\n\n")
+      : entries.map(({ text }) => text).join("\n\n");
   const documents = (row.approval?.documents ?? []).map((document) => {
     const version = approvalTargetVersion(document);
     if (!document.artifactId || !document.name || version === null)
@@ -127,18 +138,18 @@ async function prepareCase(
             {
               link: `dispatch://${issueKey}/artifact/${document.artifactId}@v${document.version}`,
               text: withholdEmbeddedDispatchAsks(
-                renderDocument(document.markdown, at),
+                renderDocument(document.markdown, evidenceAt),
                 entries.map(({ text }) => text)
               ),
             },
           ]
         : []
     ),
-    ...issueOwnerWords(events, owner.email)
-      .filter((word) => Date.parse(word.at) < Date.parse(at) && word.source !== ref)
-      .map((word) => ({ link: word.source, text: word.text })),
+    ...ownerEvidenceAt(ownerWords, ref, at),
   ];
-  const support = [];
+  const support: DispatchReplay["reads"] = [
+    { operation: issuePath, at: issueCut, value: issueFacts },
+  ];
   const query = subject
     .match(/[a-z][\w-]{3,}/gi)
     ?.slice(0, 6)
@@ -152,7 +163,7 @@ async function prepareCase(
     });
     params.sort();
     const operation = `/api/v1/search?${params}`;
-    const found = recordOf(await readAt(operation, at));
+    const found = recordOf(await readAt(operation, evidenceAt));
     if (!found || !Array.isArray(found.results))
       throw new Error(`${caseId}: unreadable historical decision search`);
     const results = [];
@@ -169,7 +180,7 @@ async function prepareCase(
       )
         continue;
       const path = `/api/v1/asks/${id}`;
-      const value = recordOf(await readAt(path, at));
+      const value = recordOf(await readAt(path, evidenceAt));
       const prior = recordOf(value?.ask);
       const answer = recordOf(prior?.answer);
       if (
@@ -183,17 +194,17 @@ async function prepareCase(
         continue;
       support.push({
         operation: path,
-        at,
+        at: evidenceAt,
         value: { ask: { id, issue_key: prior.issue_key, question: prior.question, answer } },
       });
       results.push({ id, ask: { answer: { user: preview.user } } });
     }
-    support.push({ operation, at, value: { results } });
+    support.push({ operation, at: evidenceAt, value: { results } });
   }
   const prepared: PreparedReplay = {
     caseId,
     owner,
-    principles: principlesAt(PrinciplesHistory.parse(history), at)
+    principles: principlesAt(history, at)
       .entries.map(({ text }) => text)
       .join("\n"),
     facts: {
@@ -203,8 +214,8 @@ async function prepareCase(
         issue: issueKey,
         project: row.project,
         kind: row.kind === "approval" ? "approvals" : "questions",
-        arrived: new Date(askCreatedAt).toISOString(),
-        evidence_at: at,
+        arrived: new Date(row.kind === "question" ? at : askCreatedAt).toISOString(),
+        evidence_at: evidenceAt,
         revision:
           row.kind === "approval"
             ? { documents: documents.map(({ artifact_id, version }) => ({ artifact_id, version })) }
@@ -216,12 +227,11 @@ async function prepareCase(
       facts: {
         subject,
         evidence,
-        options: row.options.flatMap(({ label }) => (label ? [label] : [])),
-        multiple: row.multiple,
+        ...(row.kind === "approval" ? { options: offered, multiple: row.multiple } : {}),
       },
       withheld: entries.map(({ source, id, field }) => ({ source, id, field })),
     },
-    argument: { argument: entries.map(({ text }) => text).join("\n\n"), entries },
+    argument: { argument, entries },
     dispatch: { askedAt: at, whoami: { email: owner.email, id: owner.email }, reads: support },
   };
   const recommended = row.kind === "question" ? recommendedOptions(row) : [];
@@ -232,6 +242,7 @@ async function prepareCase(
       answeredAt,
       action: row.kind === "approval" ? row.verdict : "answer",
       options: row.selected,
+      ...(row.kind === "question" ? { question, offered } : {}),
       words: row.words ?? undefined,
       recommended,
       recommendedWords: row.options
@@ -269,14 +280,26 @@ if (import.meta.main) {
     const corpus = await readCorpus(values.corpus);
     const owner = { email: corpus.snapshot.person, github: values["owner-github"] };
     const roster: string[] = await Bun.file(values.roster).json();
-    const history: unknown = await Bun.file(values.principles).json();
+    const history = PrinciplesHistory.parse(await Bun.file(values.principles).json());
     if (!Array.isArray(roster) || !roster.length || new Set(roster).size !== roster.length)
       throw new Error("Supply a nonempty, distinct roster");
+    const source = await cachedCliSource(join(out, "events"));
+    const wordsByIssue = new Map<string, Promise<OwnerWords[]>>();
+    const readOwnerWords = (issue: string) => {
+      let words = wordsByIssue.get(issue);
+      if (!words) {
+        words = readIssueEvents(source, issue).then((events) =>
+          issueOwnerWords(events, owner.email)
+        );
+        wordsByIssue.set(issue, words);
+      }
+      return words;
+    };
     const result = new Map<string, Awaited<ReturnType<typeof prepareCase>>>();
     await pool(roster, 4, async (id) => {
       const row = corpus.byCaseId.get(id);
       if (!row) throw new Error(`The roster names an unknown case: ${id}`);
-      result.set(id, await prepareCase(row, owner, out, history));
+      result.set(id, await prepareCase(row, owner, readOwnerWords, history));
     });
     const ordered = roster.map((id) => {
       const entry = result.get(id);

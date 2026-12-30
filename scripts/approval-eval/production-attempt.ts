@@ -72,26 +72,26 @@ export async function runProductionAttempt(
 ): Promise<ProductionAttempt> {
   const { item } = input.facts;
   const requestedAt = input.dispatch.askedAt;
+  const requestedTime = Date.parse(requestedAt);
+  const arrivedTime = Date.parse(item.arrived);
+  const evidenceTime = Date.parse(item.evidence_at);
+  const dated =
+    item.kind === "questions"
+      ? arrivedTime === requestedTime && evidenceTime === requestedTime - 1
+      : arrivedTime <= requestedTime && evidenceTime === requestedTime;
   const target = dispatchAskTarget(item.item);
-  if (
-    !input.caseId ||
-    item.id !== target.id ||
-    item.issue !== target.issue ||
-    !Number.isFinite(Date.parse(requestedAt)) ||
-    item.evidence_at !== requestedAt ||
-    !(Date.parse(item.arrived) <= Date.parse(requestedAt))
-  ) {
+  if (!input.caseId || item.id !== target.id || item.issue !== target.issue || !dated) {
     throw new Error("The production packet must bind to a dated decision request");
   }
   const argument = [input.argument.argument, ...input.argument.entries.map((entry) => entry.text)];
   const readAudit = {
     caseId: input.caseId,
-    requestedAt,
+    requestedAt: item.evidence_at,
     packet: input.facts,
     answer: opts.answerSentinels,
     argument,
   };
-  const facts = new ReplayRead(requestedAt, [], { answer: opts.answerSentinels, argument });
+  const facts = new ReplayRead(item.evidence_at, [], { answer: opts.answerSentinels, argument });
   facts.packet(input.caseId, JSON.stringify(input.facts));
   facts.packet(
     "owner_proxy_instructions",
@@ -120,7 +120,11 @@ export async function runProductionAttempt(
   const shim = `#!${process.execPath}\nimport { serveHistoricalDispatch } from ${JSON.stringify(pathToFileURL(import.meta.path).href)};\nawait serveHistoricalDispatch(Bun.argv.slice(2));\n`;
   await Promise.all([
     writeFile(join(bin, "dispatch"), shim, { mode: 0o700 }),
-    writeFile(join(root, "dispatch.json"), JSON.stringify(input.dispatch), { mode: 0o600 }),
+    writeFile(
+      join(root, "dispatch.json"),
+      JSON.stringify({ ...input.dispatch, askedAt: item.evidence_at }),
+      { mode: 0o600 }
+    ),
     writeFile(join(packetDir, "facts.json"), JSON.stringify(input.facts), { mode: 0o600 }),
     writeFile(join(packetDir, "argument.json"), JSON.stringify(input.argument), { mode: 0o600 }),
     writeFile(
