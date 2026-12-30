@@ -25,10 +25,19 @@ const latticeTokenFile = "/var/run/secrets/lattice/token"
 
 const latticeRestoreNoSave = 3
 
+// LatticeScratchDir locates the pod's shared scratch on the issue volume.
+func (ws Workspace) LatticeScratchDir() string {
+	return filepath.Join(stateDirOf(ws.Dir), "scratch")
+}
+
 // LatticeSaveArgs gives vwsd the workspace name, path and pod credentials for one save.
 func LatticeSaveArgs(ws Workspace, server string) []string {
 	state := filepath.Join(stateDirOf(ws.Dir), "lattice-saves", ws.Repo.Owner(), ws.Repo.Name(), filepath.Base(ws.Dir))
-	return append(latticeVwsdArgs("save", ws, server), "--scratch-dir", "", "--state-dir", state, "--wait", "30s")
+	scratch := ""
+	if !ws.TaskCopy {
+		scratch = ws.LatticeScratchDir()
+	}
+	return append(latticeVwsdArgs("save", ws, server), "--scratch-dir", scratch, "--state-dir", state, "--wait", "30s")
 }
 
 func latticeVwsdArgs(verb string, ws Workspace, server string, options ...string) []string {
@@ -68,6 +77,12 @@ func ProvisionLattice(ctx context.Context, run Runner, request Request, server s
 	}
 	request.Steps.Begin("lattice-restore")
 	restore := latticeVwsdArgs("restore", ws, server, "--working-copy", "--replace")
+	scratch := ws.LatticeScratchDir()
+	if _, err := os.Lstat(scratch); errors.Is(err, fs.ErrNotExist) {
+		restore = append(restore, "--scratch-dir", scratch)
+	} else if err != nil {
+		return Workspace{}, err
+	}
 	result, err := runCommand(ctx, run, restore, nil, parent)
 	if err != nil || result.TimedOut || result.ExitCode != latticeRestoreNoSave {
 		if _, err := checkedResult(restore, result, err); err != nil {

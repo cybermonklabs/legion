@@ -21,8 +21,10 @@ func TestWorkspaceInitLattice(t *testing.T) {
 		name                      string
 		exit                      int
 		present, branch, imported bool
+		retainedScratch           bool
 	}{
 		{name: "restores before running jj"},
+		{name: "restores the workspace and keeps scratch from a retained volume", retainedScratch: true},
 		{name: "starts at the imported issue branch", exit: 3, branch: true, imported: true},
 		{name: "refuses an issue branch that GitHub has and Lattice has not imported", exit: 3, branch: true},
 		{name: "starts at the default line when GitHub has no issue branch", exit: 3},
@@ -33,6 +35,16 @@ func TestWorkspaceInitLattice(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			path := filepath.Join(dir, "workspaces/acme/widgets/demo-1")
+			scratch := filepath.Join(dir, "scratch")
+			note := filepath.Join(scratch, "notes.txt")
+			if tc.retainedScratch {
+				if err := os.Mkdir(scratch, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(note, []byte("retained on disk"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			token := filepath.Join(dir, "token")
 			if err := os.WriteFile(token, []byte("ghs_fixture\n"), 0o600); err != nil {
 				t.Fatal(err)
@@ -60,6 +72,15 @@ func TestWorkspaceInitLattice(t *testing.T) {
 					switch tc.exit {
 					case 0:
 						makeRepo(path)
+						if at := slices.Index(args, "--scratch-dir"); at >= 0 {
+							dest := args[at+1]
+							if err := os.Mkdir(dest, 0o700); err != nil {
+								return workspace.Result{ExitCode: 1, Stderr: err.Error()}
+							}
+							if err := os.WriteFile(filepath.Join(dest, "notes.txt"), []byte("restored from save"), 0o600); err != nil {
+								t.Fatal(err)
+							}
+						}
 						return workspace.Result{}
 					case 3:
 						return workspace.Result{ExitCode: 3, Stderr: "vwsd restore: acme/widgets has no save for workspace demo-1"}
@@ -86,6 +107,9 @@ func TestWorkspaceInitLattice(t *testing.T) {
 			code := runIn(t.Context(), []string{"legion", "workspace-init", "provision", "--lattice-server", server, "--root", dir,
 				"--issue", "DEMO-1", "--repo", "acme/widgets", "--default-branch", "main", "--credential-helper", "!legion git-credential"}, &stdout, &stderr, ws)
 			restore := []string{"/opt/lattice/bin/vwsd", "restore", "--repo", "acme/widgets", "--workspace", "demo-1", "--workspace-path", path, "--working-copy", "--replace", "--lattice-server", server, "--lattice-ca-file", "/etc/lattice/ca.crt", "--lattice-token-file", "/var/run/secrets/lattice/token"}
+			if !tc.retainedScratch {
+				restore = append(restore, "--scratch-dir", scratch)
+			}
 			if tc.exit == 1 {
 				if code == 0 || !strings.Contains(stderr.String(), "FailedPrecondition desc = expired") || len(calls) != 1 || !slices.Equal(calls[0], restore) {
 					t.Fatalf("restore failure: exit %d, calls %q, stderr %q", code, calls, &stderr)
@@ -103,6 +127,20 @@ func TestWorkspaceInitLattice(t *testing.T) {
 			}
 			if code != 0 {
 				t.Fatalf("workspace-init: exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
+			}
+			switch {
+			case tc.exit == 0 && !tc.present:
+				want := "restored from save"
+				if tc.retainedScratch {
+					want = "retained on disk"
+				}
+				if got, err := os.ReadFile(note); err != nil || string(got) != want {
+					t.Errorf("scratch file after provision = %q, %v, want %q", got, err, want)
+				}
+			default:
+				if _, err := os.Lstat(scratch); !os.IsNotExist(err) {
+					t.Errorf("provision created scratch without a saved copy: %v", err)
+				}
 			}
 			fsmonitor := []string{"jj", "config", "set", "--repo", "fsmonitor.backend", "watchman", "--ignore-working-copy", "--color=never", "-R", path}
 			if len(calls) == 0 || !slices.Equal(calls[len(calls)-1], fsmonitor) {

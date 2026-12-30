@@ -236,6 +236,41 @@ func TestLatticeSavesObserveToolWrites(t *testing.T) {
 	}
 }
 
+func TestLatticeSavesObserveScratchSubprocessWrites(t *testing.T) {
+	t.Parallel()
+	dir, _ := latticeTestWorkspaces(t)
+	root := filepath.Join(dir, "../../../..")
+	socketRoot := testtmp.Dir(t, "lattice-scratch/socket")
+	calls := make(chan workspace.Command, 8)
+	run := latticeLoopRunner(func(c workspace.Command) workspace.Result {
+		calls <- c
+		return workspace.Result{Stdout: `{"state":"RECORDED"}`}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, done := serveLattice(ctx, Config{Workspace: dir, WatchmanDir: socketRoot, containerInit: func() bool { return true }}, "https://lattice.example.test", run, t.Logf)
+	defer func() { cancel(); <-done }()
+	for _, script := range []string{
+		"mkdir -p scratch/nested && printf first > scratch/nested/tool-output",
+		"printf second >> scratch/nested/tool-output",
+	} {
+		command := exec.CommandContext(ctx, "sh", "-ec", script)
+		command.Dir = root
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("writing to scratch: %v: %s", err, output)
+		}
+		select {
+		case call := <-calls:
+			if call.Dir != dir || call.Argv[1] != "save" {
+				t.Fatalf("scratch-only write started %q in %s, want issue save in %s", call.Argv, call.Dir, dir)
+			}
+			t.Logf("scratch-only subprocess write started a save in %s", call.Dir)
+		case <-ctx.Done():
+			t.Fatalf("no issue save after scratch-only subprocess write %q", script)
+		}
+	}
+}
+
 func TestLatticeSocketReportsDurability(t *testing.T) {
 	t.Parallel()
 	dir, task := latticeTestWorkspaces(t)
@@ -248,10 +283,13 @@ func TestLatticeSocketReportsDurability(t *testing.T) {
 		defer mu.Unlock()
 		calls = append(calls, c)
 		if c.Dir == task {
-			return workspace.Result{ExitCode: 1, Stdout: `{"state":"STORED","notCaptured":["bWlzc2luZy50eHQ="]}`}
+			return workspace.Result{ExitCode: 1, Stdout: `{"state":"STORED","scratchNotSaved":true,"notCaptured":["bWlzc2luZy50eHQ="]}`}
 		}
 		if len(calls) == 3 {
 			return workspace.Result{ExitCode: 1, Stderr: "UNAVAILABLE: save unavailable"}
+		}
+		if len(calls) == 4 {
+			return workspace.Result{Stdout: `{"state":"RECORDED","scratchNotSaved":true}`}
 		}
 		return workspace.Result{Stdout: `{"state":"RECORDED"}`}
 	})
@@ -300,21 +338,27 @@ func TestLatticeSocketReportsDurability(t *testing.T) {
 	post(filepath.Dir(dir), http.StatusBadRequest)
 	answer := post(filepath.Join(task, "subdir"), http.StatusOK)
 	if answer["state"] != "stored" || !strings.Contains(fmt.Sprint(answer["notCovered"]), "missing.txt") ||
-		!strings.Contains(fmt.Sprint(answer["notCovered"]), "/legion/scratch") {
-		t.Fatalf("tool save response = %v", answer)
+		strings.Contains(fmt.Sprint(answer["notCovered"]), "/legion/scratch") {
+		t.Errorf("task tool save response with scratch carried by issue save = %v", answer)
 	}
 	failed := post(dir, http.StatusOK)
 	if failed["state"] != "local" || failed["reason"] != "save command failed" ||
-		!strings.Contains(fmt.Sprint(failed["notCovered"]), "demo-1 workspace changes") {
+		!strings.Contains(fmt.Sprint(failed["notCovered"]), "demo-1 workspace changes") ||
+		!strings.Contains(fmt.Sprint(failed["notCovered"]), "/legion/scratch") {
 		t.Fatalf("failed save response = %v", failed)
 	}
-	if again := post(dir, http.StatusOK); again["state"] != "recorded" {
-		t.Fatalf("following save response = %v", again)
+	if skipped := post(dir, http.StatusOK); skipped["state"] != "recorded" ||
+		!strings.Contains(fmt.Sprint(skipped["notCovered"]), "/legion/scratch") {
+		t.Errorf("recorded save with scratch skipped = %v", skipped)
+	}
+	again := post(dir, http.StatusOK)
+	if paths, ok := again["notCovered"].([]any); again["state"] != "recorded" || !ok || len(paths) != 0 {
+		t.Errorf("recorded save with scratch carried = %v, want an empty notCovered array", again)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(calls) != 4 || calls[0].Dir != task || calls[1].Dir != dir || calls[2].Dir != dir || calls[3].Dir != dir {
-		t.Fatalf("save calls = %v, want the task, the standalone issue workspace, and two further issue saves", calls)
+	if len(calls) != 5 || calls[0].Dir != task || calls[1].Dir != dir || calls[2].Dir != dir || calls[3].Dir != dir || calls[4].Dir != dir {
+		t.Fatalf("save calls = %v, want the task, the standalone issue workspace, and three further issue saves", calls)
 	}
 	if !slices.ContainsFunc(logs, func(line string) bool {
 		return strings.Contains(line, dir) && strings.Contains(line, "UNAVAILABLE")
@@ -324,6 +368,11 @@ func TestLatticeSocketReportsDurability(t *testing.T) {
 	want := []string{"/opt/lattice/bin/vwsd", "save", "--repo", "acme/widgets", "--workspace", "demo-1.part", "--workspace-path", task, "--lattice-server", "https://lattice.example.test", "--lattice-ca-file", "/etc/lattice/ca.crt", "--lattice-token-file", "/var/run/secrets/lattice/token", "--scratch-dir", "", "--state-dir", filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(dir)))), "lattice-saves/acme/widgets/demo-1.part"), "--wait", "30s"}
 	if !slices.Equal(calls[0].Argv, want) {
 		t.Fatalf("task save command = %q, want %q", calls[0].Argv, want)
+	}
+	root := filepath.Join(dir, "../../../..")
+	want = []string{"/opt/lattice/bin/vwsd", "save", "--repo", "acme/widgets", "--workspace", "demo-1", "--workspace-path", dir, "--lattice-server", "https://lattice.example.test", "--lattice-ca-file", "/etc/lattice/ca.crt", "--lattice-token-file", "/var/run/secrets/lattice/token", "--scratch-dir", filepath.Join(root, "scratch"), "--state-dir", filepath.Join(root, "lattice-saves/acme/widgets/demo-1"), "--wait", "30s"}
+	if !slices.Equal(calls[1].Argv, want) {
+		t.Errorf("issue save command = %q, want %q", calls[1].Argv, want)
 	}
 }
 
