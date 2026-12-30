@@ -1166,9 +1166,6 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		return Renewal{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '3s', true), set_config('idle_in_transaction_session_timeout', '3s', true)`); err != nil {
-		return Renewal{}, err
-	}
 	hold, cancel := context.WithTimeout(ctx, renewHoldTimeout)
 	defer cancel()
 
