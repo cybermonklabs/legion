@@ -18,7 +18,17 @@ export function fakeBrokerToken(answer: FakeIntrospection): string {
   return fakeBrokerTokenPrefix + Buffer.from(JSON.stringify(answer)).toString("base64url");
 }
 
-export async function jwkThumbprint(jwk: JsonWebKey): Promise<string> {
+// The members of an EC public key that its RFC 7638 thumbprint reads. A JsonWebKey is one; the
+// structural type keeps this file free of the DOM lib, which pi-legion's typecheck (through
+// api.ts) does not load.
+interface ThumbprintKey {
+  readonly crv?: string;
+  readonly kty?: string;
+  readonly x?: string;
+  readonly y?: string;
+}
+
+export async function jwkThumbprint(jwk: ThumbprintKey): Promise<string> {
   const members = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(members));
   return Buffer.from(new Uint8Array(digest)).toString("base64url");

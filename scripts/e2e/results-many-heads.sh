@@ -287,7 +287,6 @@ start_stack() {
     XDG_DATA_HOME=/nonexistent
     DATABASE_URL="$db"
     DISPATCH_AGENT_TOKEN="$agent_token"
-    "${dispatch_broker_dispatch_env[@]}"
     DISPATCH_APP_CLIENT_ID=Iv1.e2efake
     DISPATCH_APP_PEM_B64="$app_pem"
     DISPATCH_DEV_SIGNIN=1
@@ -307,9 +306,10 @@ start_stack() {
   )
   if [ -n "$dispatch_kept" ]; then
     setting_flags "${settings[@]}"
-    start_kept dispatch dispatch_port_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$server"
+    start_kept dispatch dispatch_port_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- \
+      env "${dispatch_broker_dispatch_env[@]}" "$server"
   else
-    start_with_settings dispatch "${settings[@]}" -- "$server"
+    start_with_settings dispatch "${settings[@]}" -- env "${dispatch_broker_dispatch_env[@]}" "$server"
   fi
   await_start dispatch "$dispatch_pid" 120 "envoy-dispatch to answer /healthz" \
     curl -fsS --max-time 2 "$dispatch_url/healthz"

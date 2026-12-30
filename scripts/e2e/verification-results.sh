@@ -213,7 +213,6 @@ verification_settings=(
   XDG_DATA_HOME=/nonexistent
   DATABASE_URL="$database_url"
   DISPATCH_AGENT_TOKEN="$agent_token"
-  "${dispatch_broker_dispatch_env[@]}"
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake
   DISPATCH_APP_PEM_B64="$app_pem"
   DISPATCH_DEV_SIGNIN=1
@@ -233,10 +232,12 @@ verification_settings=(
 if [ -z "$dispatch_port" ]; then
   setting_flags "${verification_settings[@]}"
   start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
-    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
+    env "${dispatch_broker_dispatch_env[@]}" "$dispatch_bin"
 else
   start_with_settings dispatch "${verification_settings[@]}" \
-    DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port" -- "$dispatch_bin"
+    DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port" -- \
+    env "${dispatch_broker_dispatch_env[@]}" "$dispatch_bin"
 fi
 dispatch_url=http://127.0.0.1:$dispatch_port
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
