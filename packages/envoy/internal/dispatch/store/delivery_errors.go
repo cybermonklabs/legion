@@ -16,7 +16,7 @@ const WithholdErrorSQL = `error = '` + WithheldReason + `', copied_project_keys 
 
 // ErrorClosesSQL says, of the row d that takes a reported error and its earlier version before, whether the error took keys
 // that the post does not have.
-const ErrorClosesSQL = `not coalesce(d.target_project_keys <@ before.target_project_keys, false)`
+const ErrorClosesSQL = `not coalesce(d.target_project_keys, '{}') <@ coalesce(before.target_project_keys, '{}')`
 
 // ReportedErrorSQL is the error of a delivery attempt, with the words that its agent reported for who may read their event.
 // row is empty or the attempt's alias with its dot.
@@ -49,7 +49,7 @@ func toldErrorsOf(table, event, post, address string) string {
 			) receipt
 			where delivery.ctid >= $1::tid and delivery.ctid < $2::tid
 				and delivery.error_author ->> 'kind' = 'session' and delivery.error <> '` + WithheldReason + `'
-				and delivery.target_project_keys <@ receipt.target_project_keys
+				and coalesce(delivery.target_project_keys, '{}') <@ coalesce(receipt.target_project_keys, '{}')
 		), changed as (
 			update public.` + table + ` delivery set ` + WithholdErrorSQL + ` = told.id
 			from told
