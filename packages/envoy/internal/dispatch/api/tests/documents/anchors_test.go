@@ -82,7 +82,7 @@ func TestBlockRangeAnchorChecksTheIntendedBlockAndOffsets(t *testing.T) {
 		}, "alice")
 	}
 	for _, refusal := range []*httptest.ResponseRecorder{post(second, 2, 8), post("removed-block", 3, 9)} {
-		if refusal.Code != http.StatusConflict {
+		if code, _ := testserver.RefusalOf(t, refusal); refusal.Code != http.StatusConflict || code != "ANCHOR_ORPHANED" {
 			t.Errorf("stale block range: status=%d body=%s", refusal.Code, refusal.Body.String())
 		}
 	}

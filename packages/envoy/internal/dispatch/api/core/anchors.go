@@ -3,8 +3,6 @@ package core
 import (
 	"context"
 	"encoding/base64"
-	"errors"
-	"log/slog"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -12,42 +10,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, *docs.VersionResult, error) {
 	if input == nil {
 		return nil, "", nil, nil
 	}
-	if input.SourceSnapshot != nil {
-		return nil, "", nil, s.verifyQuoteSnapshot(ctx, tx, owner, input, kind)
-	}
-	artifactRef := strings.TrimSpace(input.Artifact)
-	if artifactRef == "" {
-		return nil, "", nil, Errorf(apicode.InvalidAnchor, "anchor artifact is required")
-	}
-	block := input.BlockRange
-	quotePath := input.Quote != nil && input.MarkID == nil && block == nil
-	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil && block == nil
-	blockPath := block != nil && input.Quote == nil && input.MarkID == nil && input.Occurrence == nil && kind == docs.MarkComment
-	if !quotePath && !markPath && !blockPath {
-		return nil, "", nil, Errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence, mark_id, or block_range for a comment")
-	}
-	if input.Quote != nil && *input.Quote == "" {
-		return nil, "", nil, Errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
-	}
-	if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
-		return nil, "", nil, Errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
-	}
-	if blockPath && (strings.TrimSpace(block.BlockID) == "" || block.Quote == "" || block.From < 0 || block.To <= block.From) {
-		return nil, "", nil, Errorf(apicode.InvalidAnchor, "anchor block_range requires a block_id, a nonempty quote and a valid range")
-	}
-	artifact, err := s.LoadAnchorArtifact(ctx, tx, owner, artifactRef)
+	artifact, err := s.anchorDocument(ctx, tx, owner, input, kind)
 	if err != nil {
 		return nil, "", nil, err
 	}
-	if artifact.Kind != "doc" {
-		return nil, "", nil, Errorf(apicode.NotDocument, "anchors require a document artifact")
+	if input.SourceSnapshot != nil {
+		snapshot, err := quoteSnapshotBytes(*input.SourceSnapshot)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		return nil, "", nil, s.Deps.Docs.VerifyQuoteSnapshot(ctx, artifact.ID, snapshot)
 	}
 	mutation := GoingMutation(ctx)
 	if mutation != nil && kind == docs.MarkSuggestion {
@@ -62,17 +40,17 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, inpu
 
 	anchor := model.Anchor{ArtifactID: artifact.ID}
 	var anchored docs.Anchored
-	if quotePath || blockPath {
+	if input.Quote != nil || input.BlockRange != nil {
 		anchor.MarkID = rowID
 		var quote string
-		if quotePath {
+		if input.Quote != nil {
 			quote = *input.Quote
 		}
 		anchored, err = s.Deps.Docs.MarkQuote(ctx, artifact.ID, docs.MarkSpec{
 			Kind:       kind,
 			ID:         rowID,
 			By:         actor,
-			BlockRange: block,
+			BlockRange: input.BlockRange,
 		}, quote, input.Occurrence)
 		if err != nil {
 			return &anchor, artifact.Name, nil, err
@@ -103,33 +81,64 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, inpu
 	return &anchor, artifact.Name, nil, nil
 }
 
-func (s *Server) verifyQuoteSnapshot(ctx context.Context, tx pgx.Tx, owner Owner, input *model.AnchorInput, kind docs.MarkKind) error {
-	if input.Quote != nil || input.MarkID != nil || input.Occurrence != nil || input.BlockRange != nil || kind != docs.MarkComment || owner.ArtifactID == nil {
-		return Errorf(apicode.InvalidAnchor, "anchor source_snapshot requires a project document comment without a mark")
-	}
-	artifactRef := strings.TrimSpace(input.Artifact)
-	if artifactRef == "" {
-		return Errorf(apicode.InvalidAnchor, "anchor artifact is required")
-	}
-	artifact, err := s.LoadAnchorArtifact(ctx, tx, owner, artifactRef)
-	if err != nil {
-		return err
-	}
-	if artifact.Kind != "doc" {
-		return Errorf(apicode.NotDocument, "anchors require a document artifact")
-	}
-	if artifact.SessionID != nil {
-		return Errorf(apicode.InvalidAnchor, "anchor source_snapshot requires a project document comment without a mark")
-	}
-	snapshot, err := base64.StdEncoding.DecodeString(*input.SourceSnapshot)
+func quoteSnapshotBytes(value string) ([]byte, error) {
+	snapshot, err := base64.StdEncoding.DecodeString(value)
 	if err != nil || len(snapshot) == 0 {
-		return Errorf(apicode.InvalidAnchor, "anchor source_snapshot requires a base64-encoded snapshot")
+		return nil, InputErrorf("anchor.source_snapshot", apicode.InvalidAnchor, "anchor source_snapshot requires a base64-encoded snapshot")
 	}
-	return s.Deps.Docs.VerifyQuoteSnapshot(ctx, artifact.ID, snapshot)
+	return snapshot, nil
 }
 
-func (s *Server) LoadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner Owner, artifactRef string) (model.Artifact, error) {
-	return LiveArtifact(s.ReadAnchorArtifact(ctx, tx, owner, artifactRef))
+func (s *Server) anchorDocument(ctx context.Context, q Queryer, owner Owner, input *model.AnchorInput, kind docs.MarkKind) (model.Artifact, error) {
+	artifactRef := strings.TrimSpace(input.Artifact)
+	if artifactRef == "" {
+		return model.Artifact{}, InputErrorf("anchor.artifact", apicode.InvalidAnchor, "anchor artifact is required")
+	}
+	switch {
+	case input.SourceSnapshot != nil:
+		if input.Quote != nil || input.MarkID != nil || input.Occurrence != nil || input.BlockRange != nil || kind != docs.MarkComment || owner.ArtifactID == nil {
+			return model.Artifact{}, InputErrorf("anchor.source_snapshot", apicode.InvalidAnchor, "anchor source_snapshot requires a project document comment without a mark")
+		}
+	case input.BlockRange != nil:
+		block := input.BlockRange
+		if input.Quote != nil || input.MarkID != nil || input.Occurrence != nil || kind != docs.MarkComment {
+			return model.Artifact{}, InputErrorf("anchor.block_range", apicode.InvalidAnchor, "anchor block_range requires a comment without a separate quote or mark")
+		}
+		if strings.TrimSpace(block.BlockID) == "" || block.Quote == "" || block.From < 0 || block.To <= block.From {
+			return model.Artifact{}, InputErrorf("anchor.block_range", apicode.InvalidAnchor, "anchor block_range requires a block_id, a nonempty quote and a valid range")
+		}
+	default:
+		quotePath := input.Quote != nil && input.MarkID == nil
+		markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil
+		if !quotePath && !markPath {
+			refusal := Errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
+			if input.Quote == nil && input.MarkID == nil {
+				refusal.Input = "anchor.quote"
+			}
+			return model.Artifact{}, refusal
+		}
+		if input.Quote != nil && *input.Quote == "" {
+			return model.Artifact{}, Errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
+		}
+		if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
+			return model.Artifact{}, Errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
+		}
+	}
+	artifact, err := s.LoadAnchorArtifact(ctx, q, owner, artifactRef)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if artifact.Kind != "doc" {
+		return model.Artifact{}, Errorf(apicode.NotDocument, "anchors require a document artifact")
+	}
+	if input.SourceSnapshot != nil && artifact.SessionID != nil {
+		return model.Artifact{}, InputErrorf("anchor.source_snapshot", apicode.InvalidAnchor, "anchor source_snapshot requires a project document comment without a mark")
+	}
+	return artifact, nil
+}
+
+func (s *Server) LoadAnchorArtifact(ctx context.Context, q Queryer, owner Owner, artifactRef string) (model.Artifact, error) {
+	return LiveArtifact(s.ReadAnchorArtifact(ctx, q, owner, artifactRef))
 }
 
 func (s *Server) ReadAnchorArtifact(ctx context.Context, q Queryer, owner Owner, artifactRef string) (model.Artifact, error) {
@@ -155,28 +164,4 @@ func (s *Server) ReadAnchorArtifact(ctx context.Context, q Queryer, owner Owner,
 		return model.Artifact{}, Errorf(apicode.InvalidAnchor, "anchor must target this document")
 	}
 	return artifact, nil
-}
-
-func (s *Server) AnchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) {
-	if anchor == nil || anchor.BlockID == nil || *anchor.BlockID == "" {
-		return model.AnchorPosition{}, nil
-	}
-	path, err := s.Deps.Docs.BlockPath(docs.WithoutRecoveryWait(ctx), anchor.ArtifactID, *anchor.BlockID)
-	if err == nil {
-		return model.AnchorPosition{AnchorBlock: &path}, nil
-	}
-	code, documentError := documentErrorCode(err)
-	switch {
-	case ctx.Err() != nil:
-		return model.AnchorPosition{}, ctx.Err()
-	case documentError && code == apicode.DocServiceUnavailable:
-	case errors.Is(err, pmdoc.ErrTargetNotFound):
-		return model.AnchorPosition{}, nil
-	case documentError:
-	default:
-		code = apicode.InternalError
-	}
-	slog.Warn("dispatch: answer a comment or ask read without its anchor's block position",
-		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", docs.LoggedError(err))
-	return model.AnchorPosition{AnchorBlockError: code.V1Name()}, nil
 }

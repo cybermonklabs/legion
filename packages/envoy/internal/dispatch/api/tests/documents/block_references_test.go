@@ -703,7 +703,13 @@ func TestSavedQuoteSourceResolvesUnindexedVersion(t *testing.T) {
 			t.Fatalf("source disclosed on a private read: %+v", target)
 		}
 	}
-	apitest.WantStatus(t, "remove the source document", rig.AsPerson(t, http.MethodDelete, "/api/v1/artifacts/"+doc.ID, nil), http.StatusNoContent)
+	held := rig.AsPerson(t, http.MethodGet, targetPath, nil)
+	apitest.WantStatus(t, "name a private source as its reader", held, http.StatusOK)
+	heldTargets := apitest.DecodeBody[displaymodel.ReferenceTargets](t, held).Targets
+	if len(heldTargets) != 2 || heldTargets[0].Gone || heldTargets[0].Pin == nil {
+		t.Fatalf("the document's reader lost the preview before the delete mark: %+v", heldTargets)
+	}
+	apitest.MarkDeleted(t, database, doc.ID, 1)
 	deleted := rig.AsPerson(t, http.MethodGet, targetPath, nil)
 	apitest.WantStatus(t, "name a source whose document was removed", deleted, http.StatusOK)
 	deletedTargets := apitest.DecodeBody[displaymodel.ReferenceTargets](t, deleted).Targets

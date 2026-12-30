@@ -435,6 +435,10 @@ test("a comment on the Conversation tab and one in a document's margin quote int
   const card = page
     .getByRole("complementary", { name: "Review margin" })
     .locator(`[data-margin-item="${margin.id}"]`);
+  await expect(page.getByRole("article", { exact: true, name: "Document" })).toHaveAttribute(
+    "data-document-drawn",
+    "true"
+  );
   await card.getByRole("button", { name: "A retry wins back very little." }).click();
   await expect(card).toHaveAttribute("aria-expanded", "true");
   await expect(card.getByRole("textbox", { name: "Reply" })).toBeVisible();
@@ -1452,6 +1456,51 @@ test("a live project quote keeps selected words across paragraphs and links to t
     await expect(current).toHaveClass(/dispatch-mark-pulse/);
   });
 });
+
+for (const saved of [false, true]) {
+  test(`a native drag across ${saved ? "saved" : "live"} table cells quotes only the selected words`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const { artifact } = await createProjectDocument(PROJECT, {
+      name: "Table source.md",
+      content: "| First | Second |\n| --- | --- |\n| Left amber tail | Right cobalt tail |",
+    });
+    const path = `/projects/${PROJECT}/documents/${artifact.slug}${saved ? "?version=1" : ""}`;
+    await page.goto(path);
+    const table = page.locator(".ProseMirror:visible table");
+    const first = table.getByRole("cell", { name: "Left amber tail", exact: true }).locator("p");
+    await expect(first).toBeVisible();
+    await table.scrollIntoViewIfNeeded();
+    const block = await first.getAttribute("data-block-id");
+    if (block === null) throw new Error("Expected the first table paragraph's source address");
+
+    await dragOver(page, table, "amber", "cobalt");
+    await expect(table.locator(".selectedCell")).toHaveCount(0);
+    expect(await page.evaluate(() => getSelection()?.getRangeAt(0).toString())).toBe(
+      "amber tailRight cobalt"
+    );
+    await page.locator(".dispatch-action-bar:visible").getByRole("button", { name: "Quote reply" }).click();
+    const form = page.locator("[data-margin-composer]");
+    const field = form.getByRole("textbox", { name: "Comment", exact: true });
+    const source = `dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block}${saved ? "@v1" : ""}`;
+    const quote = `> amber tail | Right cobalt\n>\n> [Source document](${source})\n\n`;
+    await expectQuoted(field, quote);
+    await page.keyboard.insertText("What connects these cells?");
+    const sent = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname.endsWith(`/artifacts/${artifact.id}/comments`)
+    );
+    await form.getByRole("button", { name: "Send", exact: true }).click();
+    const response = await sent;
+    expect(response.status()).toBe(201);
+    expect(await response.json()).toMatchObject({
+      anchor: null,
+      body: `${quote}What connects these cells?`,
+    });
+  });
+}
 
 for (const change of [
   "first block replaced",
