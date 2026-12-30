@@ -54,6 +54,12 @@ type Options struct {
 	NotificationLanes     []string
 	Replicas              int
 
+	// OwnDDLWait makes MigrateSchema, on a store of two replicas, wait for the other replica
+	// itself (replicatedDDL) in place of ClickHouse's distributed DDL wait, which polls with a
+	// sleep of 50 ms more on each try. Without it, MigrateSchema sends each statement as
+	// production's telemetry.Migrate does, with ClickHouse's own wait.
+	OwnDDLWait bool
+
 	replicaNative [2]string
 	prebuilt      bool
 }
@@ -90,6 +96,7 @@ type Store struct {
 	servers         []Server
 	down            map[string]bool
 	managedReplicas bool
+	ownDDLWait      bool
 
 	heldSubjects map[string]bool
 	heldMessages map[heldMessageKey]bool
@@ -162,7 +169,7 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, ownDDLWait: options.OwnDDLWait}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -339,25 +346,27 @@ func (s *Store) Migrate(t testing.TB) []int {
 	return applied
 }
 
-// MigrateSchema applies the event store's migrations as the schema login. For a statement that
-// adds an entry to the log of the Replicated database events, ClickHouse waits for every replica
-// by polling with a sleep of 50 ms more on each try, so it answers about 50 ms after both replicas
-// applied the statement, on each of some 350 statements. On a store of two replicas the statements
-// therefore go through replicatedDDL. A statement that ClickHouse's own parser, through
-// formatQuerySingleLine, finds no ON CLUSTER in goes to the first replica with
-// distributed_ddl_task_timeout = 0, which applies it before it answers; the proxy then waits for
-// the other replica itself, and answers only after that replica, in a state ClickHouse read from
-// Keeper in that answer, holds the same database in Keeper, has a log pointer that has reached the
-// entry the first replica made, and wrote the status 0 in that entry's finished node, which is the
-// record ClickHouse's own wait reads. The wait ends, as ClickHouse's does, after the schema
-// login's distributed_ddl_task_timeout, and a statement whose other replica does not reach the
-// entry, records it as failed, or whose state cannot be read, fails. Any other statement, ON
-// CLUSTER or one the parser refuses, goes to ClickHouse unchanged and keeps its own wait and the
-// errors of its hosts.
+// MigrateSchema applies the event store's migrations as the schema login, with telemetry.Migrate.
+// Each statement keeps ClickHouse's own wait for every replica, as in production, unless the store
+// was started with Options.OwnDDLWait. For a statement that adds an entry to the log of the
+// Replicated database events, ClickHouse waits for every replica by polling with a sleep of 50 ms
+// more on each try, so it answers about 50 ms after both replicas applied the statement, on each of
+// some 350 statements. With OwnDDLWait the statements therefore go through replicatedDDL. A
+// statement that ClickHouse's own parser, through formatQuerySingleLine, finds no ON CLUSTER in
+// goes to the first replica with distributed_ddl_task_timeout = 0, which applies it before it
+// answers; the proxy then waits for the other replica itself, and answers only after that replica,
+// in a state ClickHouse read from Keeper in that answer, holds the same database in Keeper, has a
+// log pointer that has reached the entry the first replica made, and wrote the status 0 in that
+// entry's finished node, which is the record ClickHouse's own wait reads. The wait ends, as
+// ClickHouse's does, after the schema login's distributed_ddl_task_timeout, and a statement whose
+// other replica does not reach the entry, records it as failed, or whose state cannot be read,
+// fails. Any other statement, ON CLUSTER or one the parser refuses, goes to ClickHouse unchanged
+// and keeps its own wait and the errors of its hosts. OwnDDLWait on a store with no other replica
+// fails.
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
 	client := s.Client(Schema)
-	if s.managedReplicas {
+	if s.ownDDLWait {
 		client = s.replicatedDDL(t)
 	}
 	applied, err := telemetry.Migrate(t.Context(), client, telemetry.Unlocked)
