@@ -779,12 +779,6 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
   }
 }
 
-const EVERY_ISSUE_MAP: RefreshTarget = { queryKey: ["issue-map"] };
-
-function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarget[] {
-  return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
-}
-
 function issueWriteTargets(
   event: DispatchEvent,
   key: string,
@@ -797,24 +791,31 @@ function issueWriteTargets(
   const created = event.type === "issue.created";
   const closed = event.type === "issue.closed";
   const ancestors = payloadStrings(event, "ancestors");
+  const unlinked =
+    event.type === "issue.updated" && event.payload.parent === null && ancestors?.length === 0;
   const targets: RefreshTarget[] = [];
 
   if (changes === undefined || ancestors === undefined) {
-    targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
-  } else if (!created && (moved("parent") || moved("components") || moved("repo"))) {
     targets.push({ queryKey: ["issue"] });
-    targets.push(...(moved("parent") ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key)));
+  } else if (!created && ((moved("parent") && !unlinked) || moved("components") || moved("repo"))) {
+    targets.push({ queryKey: ["issue"] });
   } else {
     for (const ancestor of ancestors) {
       targets.push({ exact: true, queryKey: ["issue", ancestor] });
       targets.push({ exact: true, queryKey: ["issue", ancestor, "full"] });
     }
-    targets.push(...issueMapTargets(ancestors, key));
   }
 
   const titleOrStatus = moved("title") || moved("status");
   if (titleOrStatus) {
     targets.push(issueSummaryOf(key, event));
+    targets.push({
+      queryKey: ["issue"],
+      when: (data) =>
+        (data as IssueDetails | undefined)?.children?.some(({ blockers }) =>
+          blockers?.some((blocker) => blocker.key === key)
+        ) === true,
+    });
   }
   if (created || closed || titleOrStatus) {
     targets.push({ exact: true, queryKey: ["agents", "issue-picker"] });
@@ -1430,9 +1431,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");
-      targets.push(
-        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
-      );
+      if (ancestors !== undefined) {
+        for (const ancestor of ancestors) {
+          targets.push({ exact: true, queryKey: ["issue", ancestor] });
+        }
+      }
     }
     return targets;
   }
@@ -1614,6 +1617,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (event.type === "child.added" || event.type === "child.removed") {
+    if (event.type === "child.removed") {
+      for (const ancestor of payloadStrings(event, "ancestors") ?? []) {
+        targets.push({ exact: true, queryKey: ["issue", ancestor] });
+        targets.push({ exact: true, queryKey: ["issue", ancestor, "full"] });
+      }
+    }
     targets.push(referencePanel(issueReference));
     return targets;
   }

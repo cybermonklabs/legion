@@ -430,6 +430,8 @@ var EventDisplayTreesForTest = eventDisplayTrees
 
 const EventSelectForTest = EventSelect
 
+var LiveEventSelectForTest = LiveEventSelect
+
 func EventStreamRelayAroundReadForTest(v *EventStreamRelay) *func() (ended func()) {
 	return &v.aroundRead
 }

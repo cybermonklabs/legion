@@ -6,6 +6,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { childBranchPage } from "../../__tests__/child-branch-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
@@ -159,6 +160,9 @@ function serve(store: Store): void {
     spyOn(api, "listHandoffs").mockResolvedValue(handoffsBody as never),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getIssueChildBranch").mockImplementation(async () =>
+      childBranchPage(store.issue.key, store.issue.children ?? [])
+    ),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "The document",
       token: "sha256:document",
