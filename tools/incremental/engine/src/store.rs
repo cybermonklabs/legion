@@ -1772,48 +1772,60 @@ fn order(record: &Record) -> (u64, (&str, usize), (&str, usize)) {
 /// A place in a project, and the path below it.
 type At<'r> = (&'r str, &'r str);
 
-/// Where each output of this record is, and what it has there. A directory is none of them: the engine takes none away.
-fn files_of<'r>(record: &'r Record) -> HashMap<At<'r>, &'r str> {
-    let file = |kept: &'r Kept| match kept {
-        Kept::Path(at, content) if world::kind_of(content).0 != Kind::Tree => {
-            Some(((at.place.as_str(), at.path.as_str()), content.as_str()))
+/// Where each output of this record is, what it has there, and whether that is a directory.
+fn places_of<'r>(record: &'r Record) -> HashMap<At<'r>, (&'r str, bool)> {
+    let place = |kept: &'r Kept| match kept {
+        Kept::Path(at, content) => {
+            Some(((at.place.as_str(), at.path.as_str()), (content.as_str(), world::kind_of(content).0 == Kind::Tree)))
         }
-        _ => None,
+        Kept::Text(_) => None,
     };
-    record.outputs.values().filter_map(file).collect()
+    record.outputs.values().filter_map(place).collect()
 }
 
 /// Takes those of these records of a unit from the ones that go that alone say what a result left in a project.
 ///
-/// Where a result is put back, the engine takes away what others left at places where this one has nothing. It knows that from
-/// their records alone, whether they are complete or not, and only a file goes that is as one of them had it. So a record
-/// stays where it has an output at a place that one of those that stay has not, and none of those has the same content there.
-/// One that stays by this counts with the others then, so this goes on until none is found. Where all results of a unit have
-/// the same places, whichever is put back writes over the other one, and none stays by this. Where none of a unit would stay,
-/// as where each of its runs may miss something, the newest does: the next run can have other places.
+/// Where a result is put back, the engine takes away what others left. It knows that from their records alone, whether they are
+/// complete or not, and only what is as one of them had it goes: a file at a place where this result has nothing, and a
+/// directory at the place of an output that is none in this result, without which it could not be put back at all. Any other
+/// directory stays. So a record stays where one of those that stay would need to know what it left, and none of them has the
+/// same content there. One that stays by this counts with the others then, so this goes on until none is found. Where all
+/// results of a unit have files at the same places, whichever is put back writes over the other one, and none stays by this.
+/// Where none of a unit would stay, as where each of its runs may miss something, the newest does: the next run can have other
+/// places.
 ///
-/// Two cases are left, both with a file in one project whose record went, and a result with other places that another project
-/// made after that: all records of the unit went, since nobody used one for so long, or all had the same places until then.
+/// Two cases are left, both with a file or a directory in one project whose record went, and a result with other places that
+/// another project made after that: all records of the unit went, since nobody used one for so long, or all had the same places
+/// until then.
 fn keep_who_left_something(all: &[Rc<Record>], goes: &mut HashSet<String>) {
-    let all: Vec<(&str, HashMap<At, &str>)> = all.iter().map(|record| (record.id.as_str(), files_of(record))).collect();
-    // How many of those that stay have each place, and what they have there.
-    let mut there: HashMap<At, (usize, HashSet<&str>)> = HashMap::new();
+    let all: Vec<_> = all.iter().map(|record| (record.id.as_str(), places_of(record))).collect();
+    // Of those that stay: how many have each place, where one has something else than a directory, and what they have there.
+    let mut there: HashMap<At, usize> = HashMap::new();
+    let mut no_dirs: HashSet<At> = HashSet::new();
+    let mut said: HashSet<(At, &str)> = HashSet::new();
     let mut new: Vec<_> = all.iter().filter(|(name, _)| !goes.contains(*name)).collect();
     let mut count = 0;
     loop {
-        for (_, files) in new {
+        for (_, places) in new {
             count += 1;
-            for (at, content) in files {
-                let (records, contents) = there.entry(*at).or_default();
-                *records += 1;
-                contents.insert(content);
+            for (at, (content, is_dir)) in places {
+                *there.entry(*at).or_default() += 1;
+                said.insert((*at, content));
+                if !is_dir {
+                    no_dirs.insert(*at);
+                }
             }
         }
-        let is_known = |(at, content): (&At, &&str)| {
-            there.get(at).is_some_and(|(records, contents)| *records == count || contents.contains(content))
+        let is_needed = |at: &At, is_dir: bool| match is_dir {
+            true => count == 0 || no_dirs.contains(at),
+            false => there.get(at).is_none_or(|records| *records < count),
         };
-        let says_alone =
-            |(name, files): &&(&str, HashMap<At, &str>)| goes.contains(*name) && !files.iter().all(is_known);
+        let says_alone = |(name, places): &&(&str, HashMap<At, (&str, bool)>)| {
+            let says = |(at, (content, is_dir)): (&At, &(&str, bool))| {
+                is_needed(at, *is_dir) && !said.contains(&(*at, *content))
+            };
+            goes.contains(*name) && places.iter().any(says)
+        };
         let Some(one) = all.iter().find(says_alone) else { return };
         goes.remove(one.0);
         new = vec![one];
@@ -1821,21 +1833,29 @@ fn keep_who_left_something(all: &[Rc<Record>], goes: &mut HashSet<String>) {
 }
 
 /// Whether one of these records, which are complete and go, could be put back on the way when nobody knows any more what
-/// another result of the unit left at a place where this one has nothing ([`keep_who_left_something`]). `all` are those of the
-/// unit, and the oldest go first.
+/// another result of the unit left, or could not be for that ([`keep_who_left_something`]). `all` are those of the unit, and
+/// the oldest go first.
 fn leaves_something(all: &[Rc<Record>], goes: &HashSet<String>, go: &[Ranked]) -> bool {
     let (going, staying): (Vec<&Rc<Record>>, Vec<_>) = all.iter().partition(|record| goes.contains(&record.id));
-    let known: HashSet<(At, &str)> = staying.into_iter().flat_map(|record| files_of(record)).collect();
-    // Each place of which something goes that no other record says, and since when.
-    let mut open: HashMap<At, u64> = HashMap::new();
+    let staying = staying.into_iter().flat_map(|record| places_of(record));
+    let known: HashSet<(At, &str)> = staying.map(|(at, (content, _))| (at, content)).collect();
+    // Each place of which something goes that no other record says, with whether that is a directory, and since when.
+    let mut open: HashMap<(At, bool), u64> = HashMap::new();
     for record in going {
-        for (at, _) in files_of(record).into_iter().filter(|one| !known.contains(one)) {
-            open.entry(at).and_modify(|since| *since = record.at_ms.min(*since)).or_insert(record.at_ms);
+        for (at, (content, is_dir)) in places_of(record) {
+            if !known.contains(&(at, content)) {
+                let since = open.entry((at, is_dir)).or_insert(record.at_ms);
+                *since = record.at_ms.min(*since);
+            }
         }
     }
     go.iter().any(|(_, record)| {
-        let own = files_of(record);
-        open.iter().any(|(at, since)| *since <= record.at_ms && !own.contains_key(at))
+        let own = places_of(record);
+        let needs = |at: &At, is_dir: bool| match own.get(at) {
+            None => !is_dir,
+            Some((_, has_dir)) => is_dir && !has_dir,
+        };
+        open.iter().any(|((at, is_dir), since)| *since <= record.at_ms && needs(at, *is_dir))
     })
 }
 
