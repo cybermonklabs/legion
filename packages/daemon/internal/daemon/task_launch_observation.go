@@ -41,7 +41,6 @@ func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Cla
 	launches, err := w.bootStore.TaskClaimLaunches(ctx, c.Token)
 	if err != nil {
 		w.log.Warn("read original task launches for an observation", "claim", c.Token, "error", err)
-		return
 	}
 	seen := map[string]bool{c.Issue: true}
 	w.wakeTaskObservation(ctx, c.Issue)

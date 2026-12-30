@@ -831,13 +831,14 @@ func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, re
 func queuedCloseRetroClaim(ctx context.Context, tx pgx.Tx, retro intake.TaskCloseRetro) (claim.Token, error) {
 	var token claim.Token
 	err := tx.QueryRow(ctx, `
-		select coalesce((select l.claim_token from task_agent_launches l
-			where l.issue = team.issue and l.team_run = team.team_run and l.task_key = $2 and l.attempt = $3::uuid and l.ended_at is null
-			order by l.launch desc limit 1), $4)
+		select coalesce(open.claim_token, $4)
 		from task_issue_custody team
 		join issues i on i.key = team.issue
-		where team.issue = $1 and team.team_run = $5::uuid and i.stopped_by = ''`,
-		retro.Issue, retro.Task, retro.Attempt, retro.Claim, retro.TeamRun).Scan(&token)
+		left join lateral (select l.claim_token, l.launch from task_agent_launches l
+			where l.issue = team.issue and l.team_run = team.team_run and l.task_key = $2 and l.attempt = $3::uuid and l.ended_at is null
+			order by l.launch desc limit 1) open on true
+		where team.issue = $1 and team.team_run = $5::uuid and i.stopped_by = '' and (open.launch is null or open.launch > $6)`,
+		retro.Issue, retro.Task, retro.Attempt, retro.Claim, retro.TeamRun, retro.Over).Scan(&token)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

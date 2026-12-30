@@ -561,6 +561,8 @@ type Machine struct {
 	keptPlace wakepace.KeptPlace
 	// taskStartLet says the wake pacing let out the task process start it held; the next start spends it.
 	taskStartLet bool
+	// pacedAfterClose says the start that the wake pacing holds, or let out, outlives its issue's close.
+	pacedAfterClose bool
 
 	timers                map[TimerKind]armed
 	seq                   uint64
@@ -1167,6 +1169,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, aft
 		}
 	}
 	if err := m.paceTaskStart(); err != nil {
+		m.pacedAfterClose = afterClose
 		return err
 	}
 	var prebuilt *runtime.SpawnSpec
@@ -1941,7 +1944,8 @@ func (m *Machine) rereadOver(ctx context.Context) error {
 }
 
 func (m *Machine) evictableLocked() bool {
-	return ClaimOver(&m.claim) && !m.taskStartLet && (m.wake == nil || !m.wake.taskStart) && m.relaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+	pacedRetro := m.pacedAfterClose && (m.taskStartLet || m.wake != nil && m.wake.taskStart)
+	return ClaimOver(&m.claim) && !pacedRetro && m.relaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {

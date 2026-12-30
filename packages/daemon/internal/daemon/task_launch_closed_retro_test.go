@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,12 +14,14 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -80,20 +85,103 @@ func (p *pacedLaunchRig) refusedThenClosed() {
 
 func TestARetroQueuedWhenItsIssueClosesStarts(t *testing.T) {
 	t.Parallel()
-	for name, restart := range map[string]bool{"in the same daemon": false, "after a restart": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			p := newRetroRig(t)
-			p.refusedThenClosed()
-			if restart {
-				p.restartFrom()
-				if held, err := p.st.HeldTaskIssues(p.ctx, "LEGION"); err != nil || !slices.Contains(held, p.issue) {
-					t.Fatalf("the restarted daemon reads the held issues %v again, %v; want the closed %s among them", held, err, p.issue)
-				}
-			}
-			p.nextPacedRead(1)
-			p.started(pacedLaunchHead)
+	t.Run("in the same daemon", func(t *testing.T) {
+		t.Parallel()
+		p := newRetroRig(t)
+		p.refusedThenClosed()
+		p.nextPacedRead(1)
+		p.started(pacedLaunchHead)
+	})
+	t.Run("a month after a child closed under a root that still runs", func(t *testing.T) {
+		t.Parallel()
+		p := newRetroRig(t)
+		p.asChildOf(closedRetroRoot)
+		if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, closedRetroRoot, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatal(err)
+		}
+		p.refusedThenClosed()
+		if _, err := p.st.Pool().Exec(p.ctx, `update issues set closed_on_checks_at = now() - interval '30 days' where key = $1`, p.issue); err != nil {
+			t.Fatal(err)
+		}
+		p.nextPacedRead(1)
+		p.started(pacedLaunchHead)
+	})
+	t.Run("from the first roster of a restarted daemon", func(t *testing.T) {
+		t.Parallel()
+		p := newRetroRig(t)
+		p.refusedThenClosed()
+		p.restartFrom()
+		read := make(chan struct{}, 1)
+		queue, err := newTaskIssueQueue(p.w, p.dispatch, func(ctx context.Context, shown dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+			err := p.w.launchSelectedTask(ctx, shown, shown.Tasks[0])
+			read <- struct{}{}
+			return err
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		queue.retained = p.st.HeldTaskIssues
+		if err := queue.readRoster(p.ctx); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "the first roster to read the closed issue", read)
+		if spawns, launch := p.rt.CallsOf("Spawn"), p.launch(); len(spawns) != 1 || launch.Launch != 1 || launch.ProcessGeneration == 0 {
+			t.Fatalf("the restarted daemon started %d processes for launch %+v, want the retro's one", len(spawns), launch)
+		}
+	})
+}
+
+func (p *pacedLaunchRig) beginTreeCleanup(confirmed bool) error {
+	_, err := p.st.Pool().Exec(p.ctx, `insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at)
+		select $1, tree, 1, 'workflow', true, case when $3 then now() end from issues where key = $2
+		on conflict (project, tree) do update set cleanup_started = true, cleanup_confirmed_at = excluded.cleanup_confirmed_at`,
+		p.project, p.issue, confirmed)
+	return err
+}
+
+func TestARetroStartsNoMoreOnceTheCleanupOfItsTreeHasBegun(t *testing.T) {
+	t.Parallel()
+	for name, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
+		for when, tc := range map[string]struct {
+			confirmed, asItStarts bool
+			asked                 int
+		}{
+			"reserved before the read":                {asked: 1},
+			"confirmed before the read":               {confirmed: true, asked: 1},
+			"reserved between the read and the start": {asItStarts: true, asked: 3},
+		} {
+			t.Run(name+", "+when, func(t *testing.T) {
+				t.Parallel()
+				p := newRetroRig(t)
+				if root != "" {
+					p.asChildOf(root)
+				}
+				p.refusedThenClosed()
+				asked := 1
+				if tc.asItStarts {
+					p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return p.beginTreeCleanup(false) } })
+					p.nextPacedRead(asked)
+					asked = tc.asked
+				} else if err := p.beginTreeCleanup(tc.confirmed); err != nil {
+					t.Fatal(err)
+				}
+				p.nextPacedRead(asked)
+				p.deliverSettled()
+				if got, spawns := p.dispatch.asked(), len(p.rt.CallsOf("Spawn")); got != tc.asked || spawns != 0 || p.w.taskIssues.owesRetry() {
+					t.Fatalf("the retro got %d confirmations and %d processes, and owes a paced read: %t; want %d confirmations, no process and no further read",
+						got, spawns, p.w.taskIssues.owesRetry(), tc.asked)
+				}
+				told := 0
+				for line := range strings.Lines(p.logs.String()) {
+					if strings.Contains(line, "the cleanup of its tree has begun") && strings.Contains(line, p.issue) && strings.Contains(line, custodyTestAttempt) {
+						told++
+					}
+				}
+				if told != 1 {
+					t.Fatalf("two reads of the lost retro wrote %d lines that name its issue and its attempt, want one:\n%s", told, p.logs.String())
+				}
+			})
+		}
 	}
 }
 
@@ -133,7 +221,20 @@ func (p *pacedLaunchRig) asChildOf(root string) {
 	})
 }
 
+type closeKind string
+
+const (
+	verifiedClose closeKind = "closed on its checks"
+	personsClose  closeKind = "closed by a person"
+	listedClose   closeKind = "closed by a person and first seen in the list"
+)
+
 func (p *pacedLaunchRig) takeTheVerifiedClose() {
+	p.t.Helper()
+	p.takeTheClose(verifiedClose)
+}
+
+func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 	p.t.Helper()
 	const revision, event = pacedLaunchRevision + 1, 12
 	at := time.Now().UTC().Truncate(time.Microsecond)
@@ -145,6 +246,10 @@ func (p *pacedLaunchRig) takeTheVerifiedClose() {
 	payload := map[string]any{"key": p.issue, "status": "done", "title": "Build the fixture", "rank": "A", "labels": []string{"legion"},
 		"resolved_repo": pacedLaunchRepo, "closed_at": at,
 		"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}
+	if kind != verifiedClose {
+		actor = dispatch.Actor{Kind: "user", ID: "a-person"}
+		payload["changed"], payload["close"] = []string{"status"}, map[string]string{"disposition": "ordinary", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}
+	}
 	p.dispatch.change(func() {
 		s := p.dispatch.snapshot
 		s.Open, s.Status, s.Revision = false, "done", revision
@@ -162,13 +267,21 @@ func (p *pacedLaunchRig) takeTheVerifiedClose() {
 	})
 	engine := workflow.New(p.w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	p.w.taskIssues.lifecycleHandlers = admit.Handlers(p.w.records, "LEGION", engine, admit.New(p.w.records, engine, 1, "LEGION", quietLogger()))
+	if kind == listedClose {
+		parent, _ := payload["parent"].(string)
+		fact := intake.DispatchIssue{Key: p.issue, Parent: parent, Status: "done", Title: "Build the fixture", Rank: "A", Seq: revision,
+			HandedOver: true, ResolvedRepo: pacedLaunchRepo, Listed: true}
+		if err := p.w.applyUnseenListedStatus(p.ctx, fact); err != nil {
+			p.t.Fatalf("take the listed close: %v", err)
+		}
+	}
 	if err := p.w.taskIssues.reconcile(p.ctx, intake.IssueHint{Issue: p.issue, Revision: revision, Event: event, Kind: "issue.closed"}); err != nil {
-		p.t.Fatalf("take the verified close: %v", err)
+		p.t.Fatalf("read the issue %s: %v", kind, err)
 	}
 	testwait.Receive(p.t, "the pass that took the close to reach the launch", p.applied)
 	closed := readIssue(p.t, p.st.Pool(), p.issue)
-	if closed == nil || closed.Status != "done" || closed.ClosedOnChecksAt == nil {
-		p.t.Fatalf("after its verified close the daemon's record is %+v, want it done on its checks", closed)
+	if closed == nil || closed.Status != "done" || (closed.ClosedOnChecksAt != nil) != (kind == verifiedClose) {
+		p.t.Fatalf("%s, the daemon's record is %+v, want it done, and done on its checks only at a verified close", kind, closed)
 	}
 }
 
@@ -201,45 +314,94 @@ func (p *pacedLaunchRig) runTheClosesStops() (suspensions int) {
 
 func TestARetroThatStartsAsItsIssueClosesOutlivesTheClosesStops(t *testing.T) {
 	t.Parallel()
-	for issue, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
-		for before, refused := range map[string]bool{"refused before the close": true, "first asked for after the close": false} {
-			t.Run(issue+", "+before, func(t *testing.T) {
-				t.Parallel()
-				p := newRetroRig(t)
-				if root != "" {
-					p.asChildOf(root)
-				}
-				if refused {
-					p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
-					p.deliverSettled()
-					p.waiting(1, staleLaunch.Code)
-					p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
-				}
-				p.takeTheVerifiedClose()
-				suspensions, spawns, launch := p.runTheClosesStops(), len(p.rt.CallsOf("Spawn")), p.launch()
-				worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim)
-				if err != nil || !found {
-					t.Fatalf("read the retro's claim: found %t, %v", found, err)
-				}
-				if suspensions != 0 || spawns != 1 || worker.State != supervise.StateLaunching || worker.Locator == nil ||
-					launch.ProcessGeneration != worker.Generation || launch.EndedAt != nil {
-					t.Fatalf("after the close's stops the retro's claim is %s with process %t, its launch %+v, after %d processes and %d suspensions of its pod; want its one process running and no suspension",
-						worker.State, worker.Locator != nil, launch, spawns, suspensions)
-				}
-			})
+	refused := func(p *pacedLaunchRig) {
+		p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+		p.deliverSettled()
+		p.waiting(1, staleLaunch.Code)
+		p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+	}
+	for _, issue := range []struct {
+		name, root string
+		kinds      []closeKind
+	}{
+		{name: "a root", kinds: []closeKind{verifiedClose, personsClose, listedClose}},
+		{name: "a child", root: closedRetroRoot, kinds: []closeKind{verifiedClose, listedClose}},
+	} {
+		for before, tc := range map[string]struct {
+			state  func(*pacedLaunchRig)
+			launch uint64
+		}{
+			"first asked for after the close": {state: func(*pacedLaunchRig) {}, launch: 1},
+			"refused before the close":        {state: refused, launch: 1},
+			"waiting with its second launch":  {state: func(p *pacedLaunchRig) { refused(p); p.secondLaunchWaits() }, launch: 2},
+		} {
+			for _, kind := range issue.kinds {
+				t.Run(fmt.Sprintf("%s %s, %s", issue.name, kind, before), func(t *testing.T) {
+					t.Parallel()
+					p := newRetroRig(t)
+					if issue.root != "" {
+						p.asChildOf(issue.root)
+					}
+					tc.state(p)
+					p.takeTheClose(kind)
+					suspensions, spawns, launch := p.runTheClosesStops(), len(p.rt.CallsOf("Spawn")), p.launch()
+					worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim)
+					if err != nil || !found {
+						t.Fatalf("read the retro's claim: found %t, %v", found, err)
+					}
+					if suspensions != 0 || spawns != 1 || worker.State != supervise.StateLaunching || worker.Locator == nil ||
+						launch.Launch != tc.launch || launch.ProcessGeneration != worker.Generation || launch.EndedAt != nil {
+						t.Fatalf("after the close's stops the retro's claim is %s with process %t, its launch %+v, after %d processes and %d suspensions of its pod; want launch %d's one process running and no suspension",
+							worker.State, worker.Locator != nil, launch, spawns, suspensions, tc.launch)
+					}
+				})
+			}
 		}
 	}
 }
 
-func TestTheCloseOfATeamWithoutItsPlanKeepsNoRetro(t *testing.T) {
+func (p *pacedLaunchRig) secondLaunchWaits() {
+	p.t.Helper()
+	launch, at := p.launch(), time.Now().UTC()
+	if _, err := p.st.Pool().Exec(p.ctx, `update task_agent_launches set ended_at = now() where issue = $1 and attempt = $2::uuid and launch = 1`,
+		p.issue, custodyTestAttempt); err != nil {
+		p.t.Fatal(err)
+	}
+	if _, err := p.st.ReserveTaskLaunch(p.ctx, claim.TaskLaunch{Issue: p.issue, Task: p.task, Attempt: custodyTestAttempt, Launch: 2},
+		launch.TeamRun, launch.Claim); err != nil {
+		p.t.Fatal(err)
+	}
+	p.dispatch.change(func() {
+		p.dispatch.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1, BindingID: launch.BindingID,
+			Placement: &report.Placement{}, Retired: true, EndedAt: &at}}
+	})
+}
+
+func TestTheCloseKeepsNoRetroThatWillNotStart(t *testing.T) {
 	t.Parallel()
-	p := newRetroRig(t)
-	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
-	p.deliverSettled()
-	p.dispatch.change(func() { closeTeamPlan(p.dispatch.snapshot) })
-	p.takeTheVerifiedClose()
-	if suspensions, spawns := p.runTheClosesStops(), len(p.rt.CallsOf("Spawn")); suspensions != 1 || spawns != 0 {
-		t.Fatalf("the close wrote %d suspensions of the retro's pod and %d processes started, want one suspension and no process", suspensions, spawns)
+	for name, lose := range map[string]func(*pacedLaunchRig) error{
+		"its team closed its plan": func(p *pacedLaunchRig) error {
+			p.dispatch.change(func() { closeTeamPlan(p.dispatch.snapshot) })
+			return nil
+		},
+		"the cleanup of its tree has begun": func(p *pacedLaunchRig) error {
+			p.asChildOf(closedRetroRoot)
+			return p.beginTreeCleanup(false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newRetroRig(t)
+			p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+			p.deliverSettled()
+			if err := lose(p); err != nil {
+				t.Fatal(err)
+			}
+			p.takeTheVerifiedClose()
+			if suspensions, spawns := p.runTheClosesStops(), len(p.rt.CallsOf("Spawn")); suspensions != 1 || spawns != 0 {
+				t.Fatalf("the close wrote %d suspensions of the retro's pod and %d processes started, want one suspension and no process", suspensions, spawns)
+			}
+		})
 	}
 }
 
@@ -261,6 +423,7 @@ func TestThePodOfAClosedChildStaysUntilItsRetroReported(t *testing.T) {
 		kept    bool
 	}{
 		"the retro is queued":                      {refused: true, then: func(*pacedLaunchRig) {}, kept: true},
+		"the retro waits with its second launch":   {refused: true, then: (*pacedLaunchRig).secondLaunchWaits, kept: true},
 		"the retro runs and is idle between turns": {then: running, kept: true},
 		"Dispatch does not answer": {kept: true, then: func(p *pacedLaunchRig) {
 			running(p)

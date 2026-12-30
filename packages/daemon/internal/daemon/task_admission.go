@@ -282,6 +282,9 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		return nil
 	}
 	fact.Type = "issue.closed"
+	if fact.TaskCloseRetros, err = w.heldTaskCloseRetros(ctx, snapshot); err != nil {
+		return err
+	}
 	handlers := w.taskIssues.lifecycleHandlers
 	if len(handlers) == 0 {
 		handlers = w.handlers

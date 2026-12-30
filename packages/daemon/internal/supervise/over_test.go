@@ -68,6 +68,28 @@ func TestAMachineLeavesTheSupervisorOnlyOnceItsClaimIsOver(t *testing.T) {
 			t.Fatal("evicted the machine of a launching claim")
 		}
 	})
+	t.Run("a task start paced before the close lets its machine go at the close", func(t *testing.T) {
+		t.Parallel()
+		due := make(chan struct{}, 1)
+		h := newBareHarness(t)
+		pacedDeps(wakeRate)(&h.deps)
+		h.deps.TaskStartDue = func(Claim) { due <- struct{}{} }
+		c := queuedClaim()
+		h.token = c.Token
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(h.store.load(c.Token))
+		h.deps.WakePace.Pacer.Join(wakepace.Second)
+		if err := h.m.StartTaskProcess(h.ctx, "", false, nil); !errors.Is(err, ErrTaskStartPaced) {
+			t.Fatalf("the start behind another wake returned %v, want it paced", err)
+		}
+		h.store.leaveWorkflow(c.Issue)
+		h.must(OverMoved{Claim: c.Token})
+		if !h.m.Evict() {
+			t.Fatal("the machine of a worker whose issue closed stays for a start that never comes")
+		}
+	})
 	t.Run("a task start after the close keeps its machine until it spends its paced turn", func(t *testing.T) {
 		t.Parallel()
 		due := make(chan struct{}, 1)

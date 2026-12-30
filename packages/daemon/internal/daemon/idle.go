@@ -6,6 +6,7 @@ import (
 	"iter"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -97,18 +98,21 @@ func (w *workflowRuntime) closeLeftPods(ctx context.Context) {
 }
 
 func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
-	retro, err := w.retroOfClosedIssueStands(ctx, issue)
-	if err != nil {
-		w.log.Warn("left pod close: could not read whether the issue's retro still stands; the pod is kept", "issue", issue, "error", err)
-		return
-	}
 	now := w.clockNow().UTC()
 	var decision workflow.IdleDecision
 	var holding bool
 	var gone bool
+	retroStands := sync.OnceValues(func() (bool, error) { return w.retroOfClosedIssueStands(ctx, issue) })
 	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		view.RetroHolds = view.RetroHolds || retro
 		decision = workflow.LeftPodClose(view)
+		if decision.Close {
+			stands, err := retroStands()
+			if err != nil {
+				return store.IdleReleaseMark{}, fmt.Errorf("read whether the retro of %s still stands: %w", issue, err)
+			}
+			view.RetroHolds = view.RetroHolds || stands
+			decision = workflow.LeftPodClose(view)
+		}
 		holding = view.Holding
 		gone = false
 		if !decision.Close {
@@ -149,7 +153,7 @@ func (w *workflowRuntime) retroOfClosedIssueStands(ctx context.Context, issue st
 	if err != nil || snapshot.Open || snapshot.Status != record.DoneStatus {
 		return false, err
 	}
-	retros, err := w.heldTaskCloseRetros(snapshot)
+	retros, err := w.heldTaskCloseRetros(ctx, snapshot)
 	return len(retros) != 0, err
 }
 

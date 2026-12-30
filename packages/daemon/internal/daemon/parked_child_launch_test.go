@@ -11,20 +11,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const parkedRoot, parkedChild = "LEGION-207", "LEGION-208"
@@ -71,68 +66,35 @@ func (b *parkedChildBoard) confirmations() int {
 type parkedChildRig struct {
 	*readmitTaskRig
 	parked *parkedChildBoard
-	passes int
 }
 
 func newParkedChildRig(t *testing.T) *parkedChildRig {
 	t.Helper()
-	ctx, under := t.Context(), parkedRoot
-	pool, records := isolatedOutboxPool(t), record.NewStore()
-	issue := record.Issue{Key: parkedRoot, Repo: secondDeathRepo, DefaultBranch: "main", GitHubRepo: secondDeathRepo, Project: "LEGION",
+	under := parkedRoot
+	root := record.Issue{Key: parkedRoot, Repo: secondDeathRepo, DefaultBranch: "main", GitHubRepo: secondDeathRepo, Project: "LEGION",
 		Tree: parkedRoot, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "U", LastDispatchSeq: 5, HandedOver: true}
-	putOutboxIssue(t, pool, records, issue)
-	issue.Key, issue.Title, issue.Parent, issue.Rank = parkedChild, "Child", &under, "V"
-	putOutboxIssue(t, pool, records, issue)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutSlot(ctx, tx, record.Slot{Issue: parkedRoot, Index: 0, AdmittedAt: time.Now()}); err != nil {
-			return err
-		}
-		return records.PutSlot(ctx, tx, record.Slot{Issue: parkedChild, Index: 1, AdmittedAt: time.Now()})
-	}); err != nil {
-		t.Fatalf("put slots: %v", err)
-	}
-	st := outboxTreeStore(t, pool, parkedRoot)
-	issues := newIssueRig(t)
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	clock := &heldClock{}
-	issues.rt.Now = clock.Now
-	issues.sup.store, issues.sup.deps.Store = st, st
-	issues.sup.deps.Clock, issues.sup.deps.TaskClaim, issues.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
-	issues.sup.deps.Specs = specs{project: issues.project, stateDir: t.TempDir(), prompts: composer}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 3, "LEGION", quietLogger())
-	handlers := admit.Handlers(records, "LEGION", engine, admission)
+	child := root
+	child.Key, child.Title, child.Parent, child.Rank = parkedChild, "Child", &under, "V"
+	r := &parkedChildRig{readmitTaskRig: newReadmitTaskRigOf(t, 3, root, child)}
+	r.snapshot.Revision, r.snapshot.Labeled = 5, false
+	r.snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: parkedRoot, TaskKey: "default/child"}
+	r.parked = &parkedChildBoard{readmitTaskBoard: r.board, shown: r.snapshot, accept: 1}
+
 	repos := newRepositories("LEGION", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse(secondDeathRepo))
 	branches := newDefaultBranches(roleTokens{}, repos, "", defaultBranchTTL, time.Now)
 	branches.read[secondDeathRepo] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse(secondDeathRepo), DefaultBranch: "main"}, at: time.Now()}
-	workspace := "worktree"
-	board := &parkedChildBoard{readmitTaskBoard: newReadmitTaskBoard("LEGION"), accept: 1}
-	board.placement = report.Placement{Workspace: workspace, PlaceKey: parkedChild + "/" + readmitTaskKey,
-		Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: secondDeathHead}
-	w := &workflowRuntime{pool: pool, bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: issues.project,
-		outbox: &outbox{supervisor: issues.sup}, records: records, engine: engine, admission: admission, handlers: handlers,
-		repositories: repos, defaultBranches: branches, bootID: "parked-child", log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, board, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	r.w.dispatch, r.w.repositories, r.w.defaultBranches, r.w.bootID = r.parked, repos, branches, "parked-child"
+	r.w.handlers = r.queue.lifecycleHandlers
+	queue, err := newTaskIssueQueue(r.w, r.parked, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), handlers
-	w.taskIssues, w.life = queue, life
-	r := &parkedChildRig{parked: board, readmitTaskRig: &readmitTaskRig{t: t, ctx: ctx, root: parkedChild, st: st, rt: issues.rt, sup: issues.sup,
-		board: board.readmitTaskBoard, w: w, queue: queue,
-		snapshot: dispatch.WorkflowSnapshot{Issue: parkedChild, Project: "LEGION", Open: true, Status: "in_progress", Revision: 5,
-			Parent:       &dispatch.WorkflowTaskReference{Issue: parkedRoot, TaskKey: "default/child"},
-			PullRequests: []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: secondDeathPull, Head: secondDeathHead}}},
-		definition: dispatch.WorkflowTask{ID: readmitTaskKey, Role: "implementer", Agent: "implementer", Workspace: &workspace,
-			Repository: secondDeathRepo, PullRequest: secondDeathPull}}}
-	board.shown = r.snapshot
+	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), r.w.handlers
+	r.queue, r.w.taskIssues, r.w.life = queue, queue, life
 	return r
 }
 
@@ -202,7 +164,6 @@ func (r *parkedChildRig) listed(seq int64) {
 	if err := r.w.reconcileTaskAdmission(r.ctx, []dispatch.IssueSummary{summary}, true); err != nil {
 		r.t.Fatalf("the listing of %s at %d: %v", parkedChild, seq, err)
 	}
-	r.passes++
 	if _, err := r.w.applyOwedAdmissionPass(r.ctx, "parked-child-"+time.Now().Format(time.RFC3339Nano), intake.OwedPass{Since: time.Now()}); err != nil {
 		r.t.Fatalf("the admission pass after the listing: %v", err)
 	}

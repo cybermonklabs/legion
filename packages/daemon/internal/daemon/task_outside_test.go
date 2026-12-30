@@ -482,6 +482,7 @@ func TestATaskOfAnotherIssueStartsAtItsPacedTurn(t *testing.T) {
 					LaunchReady: true, ReadinessRevision: pacedLaunchRevision}}}
 			clock := &heldClock{at: time.Now().UTC()}
 			p.sup.deps.Clock, p.sup.deps.WakePace, p.sup.deps.TaskStartDue = clock, parkedFor(clock, time.Minute), p.w.taskStartDue
+			p.w.life = t.Context()
 
 			machines := make(map[string]*supervise.Machine)
 			for _, issue := range order {
@@ -517,8 +518,9 @@ func TestATaskOfAnotherIssueStartsAtItsPacedTurn(t *testing.T) {
 				testwait.Eventually(t, fmt.Sprintf("the task of %s to start at turn %d", issue, turn+1), func() bool {
 					return len(p.rt.CallsOf("Spawn")) > turn
 				})
-				for range order {
-					testwait.Receive(t, "the turn to read both issues whose tasks the team holds", p.applied)
+				testwait.Receive(t, "the turn to read the team's own issue", p.applied)
+				if issue != custodyTestIssue {
+					testwait.Receive(t, "the turn to read the issue of the waiting task", p.applied)
 				}
 				calls := p.rt.CallsOf("Spawn")
 				if len(calls) != turn+1 || calls[turn].Spec.Claim != machines[issue].Claim().Token {

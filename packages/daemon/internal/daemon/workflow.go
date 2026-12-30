@@ -47,6 +47,7 @@ type workflowRuntime struct {
 	records                                                 record.Store
 	architectStarts                                         sync.Map
 	admissionWaits                                          sync.Map
+	lostRetros                                              sync.Map
 	engine                                                  *workflow.Engine
 	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission

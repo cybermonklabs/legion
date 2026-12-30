@@ -131,6 +131,8 @@ type TaskCloseRetro struct {
 	TeamRun string
 	Session string
 	Claim   claim.Token
+	// Over is the newest launch that Dispatch shows retired or ended, where the retro waits with its next one.
+	Over uint64
 }
 
 // TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.

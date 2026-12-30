@@ -804,9 +804,9 @@ func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot d
 }
 
 func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispatch.WorkflowSnapshot, id int64, fact intake.Fact) error {
-	if closed, ok := fact.(intake.DispatchIssue); ok && closed.VerifiedCloseAt != nil &&
+	if closed, ok := fact.(intake.DispatchIssue); ok &&
 		snapshot.Issue == closed.Key && snapshot.Status == record.DoneStatus && !snapshot.Open {
-		retros, err := q.work.heldTaskCloseRetros(snapshot)
+		retros, err := q.work.heldTaskCloseRetros(ctx, snapshot)
 		if err != nil {
 			return err
 		}
@@ -816,18 +816,16 @@ func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispat
 	return q.applyTaskCloseFactFrom(ctx, "dispatch", id, fact)
 }
 
-func (w *workflowRuntime) heldTaskCloseRetros(snapshot dispatch.WorkflowSnapshot) ([]intake.TaskCloseRetro, error) {
+func (w *workflowRuntime) heldTaskCloseRetros(ctx context.Context, snapshot dispatch.WorkflowSnapshot) ([]intake.TaskCloseRetro, error) {
 	var retros []intake.TaskCloseRetro
 	for _, slot := range snapshot.Tasks {
-		if slot.Role != string(claim.RoleRetro) || !strings.HasPrefix(slot.Key, "generated/retro/") ||
-			slot.Serves == nil || *slot.Serves == "" || !slot.LaunchReady || slot.Cancelled || slot.ClosedAt != nil ||
+		if slot.Serves == nil || *slot.Serves == "" || !slot.LaunchReady || slot.Cancelled || slot.ClosedAt != nil ||
 			uuid.Validate(slot.Attempt) != nil || uuid.Validate(slot.TeamRun) != nil {
 			continue
 		}
 		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
-		if !found || !attempt.Current || attempt.Report != nil || attempt.TaskKey != slot.Key ||
-			attempt.TeamRun != slot.TeamRun || attempt.TeamProject != snapshot.Project ||
-			attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+		if !found || !ownRetro(snapshot, slot, attempt) || !attempt.Current || attempt.Report != nil || attempt.TaskKey != slot.Key ||
+			attempt.TeamRun != slot.TeamRun || attempt.TeamProject != snapshot.Project {
 			continue
 		}
 		retro := intake.TaskCloseRetro{
@@ -836,10 +834,14 @@ func (w *workflowRuntime) heldTaskCloseRetros(snapshot dispatch.WorkflowSnapshot
 		}
 		if len(attempt.Launches) != 0 {
 			launch := attempt.Launches[len(attempt.Launches)-1]
-			if launch.Number == 0 || launch.Retired || launch.EndedAt != nil {
+			switch {
+			case launch.Number == 0:
 				continue
+			case launch.Retired || launch.EndedAt != nil:
+				retro.Over = launch.Number
+			default:
+				retro.Launch, retro.Session = launch.Number, launch.Session
 			}
-			retro.Launch, retro.Session = launch.Number, launch.Session
 		}
 		if retro.Session == "" {
 			if !retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject) {
@@ -852,6 +854,13 @@ func (w *workflowRuntime) heldTaskCloseRetros(snapshot dispatch.WorkflowSnapshot
 			retro.Claim = worker
 		}
 		retros = append(retros, retro)
+	}
+	if len(retros) == 0 {
+		return nil, nil
+	}
+	begun, err := w.bootStore.TreeCleanupBegun(ctx, w.projectID, snapshot.Issue)
+	if begun || err != nil {
+		return nil, err
 	}
 	return retros, nil
 }

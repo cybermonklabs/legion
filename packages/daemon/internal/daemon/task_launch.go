@@ -111,6 +111,17 @@ func (w *workflowRuntime) taskLaunchAllowed(ctx context.Context, issue string) (
 	return stoppedBy == "" && err == nil, err
 }
 
+func (w *workflowRuntime) retroLostToCleanup(ctx context.Context, issue, attempt string) (bool, error) {
+	if begun, err := w.bootStore.TreeCleanupBegun(ctx, w.projectID, issue); !begun || err != nil {
+		return false, err
+	}
+	if _, told := w.lostRetros.LoadOrStore(attempt, struct{}{}); !told {
+		w.log.Warn("task launch: the retro of a closed issue does not start, since the cleanup of its tree has begun",
+			"issue", issue, "attempt", attempt)
+	}
+	return true, nil
+}
+
 func taskCustodyRefusal(err error) bool {
 	var refused *dispatch.Error
 	return errors.As(err, &refused) && (refused.Status == http.StatusConflict || refused.Status == http.StatusNotFound)
@@ -149,7 +160,8 @@ func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.Workflow
 }
 
 func ownRetro(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
-	return slot.Role == string(claim.RoleRetro) && (attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue)
+	return slot.Role == string(claim.RoleRetro) && strings.HasPrefix(slot.Key, "generated/retro/") &&
+		(attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue)
 }
 
 func retroStandsAfterClose(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) bool {
@@ -282,6 +294,19 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			name = fmt.Sprintf("task-%x", sum[:12])
 		} else {
 			name = string(podSlot)
+		}
+	}
+	mayLaunch := func(ctx context.Context) (bool, error) {
+		if afterClose {
+			if lost, err := w.retroLostToCleanup(ctx, issue, attempt.ID); lost || err != nil {
+				return false, err
+			}
+		}
+		return w.taskLaunchAllowed(ctx, issue)
+	}
+	if afterClose {
+		if allowed, err := mayLaunch(ctx); !allowed || err != nil {
+			return err
 		}
 	}
 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
@@ -720,7 +745,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if err := w.bootStore.RecordTaskSession(ctx, launch, binding.Session); err != nil {
 			return err
 		}
-		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
+		if allowed, err := mayLaunch(ctx); !allowed || err != nil {
 			return err
 		}
 		if adopted != "" {
@@ -741,7 +766,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	launchSpec.ConfirmedReviewBase = &confirmed.ReviewBase
 	launchSpec.ReviewComparison = confirmed.ReviewComparison
 	if replaceSession != "" || restartReview {
-		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
+		if allowed, err := mayLaunch(ctx); !allowed || err != nil {
 			return err
 		}
 		if restartReview {
@@ -759,7 +784,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
 	launchAllowed := func(ctx context.Context) error {
-		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
+		if allowed, err := mayLaunch(ctx); !allowed || err != nil {
 			return errors.Join(err, runtime.ErrProjectReleased)
 		}
 		return nil
@@ -878,21 +903,9 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 }
 
 func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
-	q := w.taskIssues
-	if q == nil || c.Issue == "" {
-		return
+	if w.life != nil && c.Issue != "" {
+		go w.wakeTaskClaimSlot(w.life, c)
 	}
-	// The machine's lock is held here. The reads are offered at once, since the reconcile loop runs a
-	// deferred read only at its retry interval, which is longer than a turn of the pacing.
-	go func() {
-		ctx := context.Background()
-		for _, issue := range append(q.outsideOfTeam(c.Issue), c.Issue) {
-			hint := intake.IssueHint{Issue: issue, Reload: true}
-			if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) {
-				q.deferRead(hint)
-			}
-		}
-	}()
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {

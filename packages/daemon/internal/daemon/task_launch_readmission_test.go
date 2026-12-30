@@ -185,19 +185,30 @@ type readmitTaskRig struct {
 
 func newReadmitTaskRig(t *testing.T) *readmitTaskRig {
 	t.Helper()
-	ctx := t.Context()
-	root := record.Issue{Key: "LEGION-208", Repo: secondDeathRepo, DefaultBranch: "main", GitHubRepo: secondDeathRepo, Project: "LEGION",
+	return newReadmitTaskRigOf(t, 2, record.Issue{Key: "LEGION-208", Repo: secondDeathRepo, DefaultBranch: "main", GitHubRepo: secondDeathRepo, Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-		Rank: "U", LastDispatchSeq: 5, HandedOver: true}
+		Rank: "U", LastDispatchSeq: 5, HandedOver: true})
+}
+
+func newReadmitTaskRigOf(t *testing.T, slots int, tree ...record.Issue) *readmitTaskRig {
+	t.Helper()
+	ctx, root := t.Context(), tree[len(tree)-1]
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	putOutboxIssue(t, pool, records, root)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
-	}); err != nil {
-		t.Fatalf("put slot: %v", err)
+	for _, issue := range tree {
+		putOutboxIssue(t, pool, records, issue)
 	}
-	st := outboxTreeStore(t, pool, root.Key)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		for index, issue := range tree {
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: index, AdmittedAt: time.Now()}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("put slots: %v", err)
+	}
+	st := outboxTreeStore(t, pool, root.Tree)
 	issues := newIssueRig(t)
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -208,14 +219,14 @@ func newReadmitTaskRig(t *testing.T) *readmitTaskRig {
 	issues.sup.store, issues.sup.deps.Store = st, st
 	issues.sup.deps.Clock, issues.sup.deps.TaskClaim, issues.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
 	issues.sup.deps.Specs = specs{project: issues.project, stateDir: t.TempDir(), prompts: composer}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, slots, "LEGION", quietLogger())
 	workspace := "worktree"
 	board := newReadmitTaskBoard("LEGION")
 	board.placement = report.Placement{Workspace: workspace, PlaceKey: root.Key + "/" + readmitTaskKey,
 		Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: secondDeathHead}
 	w := &workflowRuntime{pool: pool, bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: issues.project,
-		outbox: &outbox{supervisor: issues.sup}, records: records, engine: engine, log: quietLogger(), now: time.Now}
+		outbox: &outbox{supervisor: issues.sup}, records: records, engine: engine, admission: admission, log: quietLogger(), now: time.Now}
 	queue := &taskIssueQueue{work: w, lifecycleHandlers: admit.Handlers(records, "LEGION", engine, admission)}
 	// The task workflow owns the engine, as configureTaskWorkflow and the receiver's intake set it.
 	queue.configureIntake(&intake.ConsumerSpec{})

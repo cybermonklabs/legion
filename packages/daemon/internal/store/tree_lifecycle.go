@@ -294,6 +294,20 @@ func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error
 	return live, nil
 }
 
+// TreeCleanupBegun reports whether the cleanup of the tree that holds the issue is reserved or confirmed.
+func (s *Store) TreeCleanupBegun(ctx context.Context, project, issue string) (bool, error) {
+	begun, err := ReadOnly(ctx, s.pool, "read the cleanup of the issue's tree", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var begun bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from issues i join tree_lifecycles l on l.tree = i.tree
+			where i.key = $2 and lower(i.project) = $1 and l.project = $1 and l.cleanup_started)`, project, issue).Scan(&begun)
+		return begun, err
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether the tree of %s is cleaned up: %w", issue, err)
+	}
+	return begun, nil
+}
+
 func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (string, error) {
 	var home string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

@@ -86,6 +86,14 @@ func (d *pacedLaunchDispatch) of(issue string) *dispatch.WorkflowSnapshot {
 	return d.snapshot
 }
 
+func (*pacedLaunchDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+
+func (*pacedLaunchDispatch) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, nil
+}
+
 func (d *pacedLaunchDispatch) IssueEvent(context.Context, string, int64) (json.RawMessage, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
