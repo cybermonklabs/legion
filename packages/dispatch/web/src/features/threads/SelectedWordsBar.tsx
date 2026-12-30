@@ -9,6 +9,8 @@ import {
   selectionBarShadow,
   selectionBarText,
 } from "../../theme/classes";
+import { keyText } from "../shell/key-text";
+import { useActionKeys } from "../shell/keymap";
 import {
   type QuotableSelection,
   quotableSelection,
@@ -81,12 +83,12 @@ function place(bar: HTMLElement, { column, firstLine, rect }: QuotableSelection)
 }
 
 function BarButton({
-  hotkey,
+  keys,
   label,
   onPress,
   touch,
 }: {
-  hotkey: string;
+  keys: readonly string[];
   label: string;
   onPress: () => void;
   touch: boolean;
@@ -99,11 +101,13 @@ function BarButton({
       type="button"
     >
       {label}
-      <kbd
-        className={`min-w-[18px] rounded px-1 text-center font-mono text-xs leading-4 font-medium ${selectionBarKey}`}
-      >
-        {hotkey}
-      </kbd>
+      {keys.length === 0 ? null : (
+        <kbd
+          className={`min-w-[18px] rounded px-1 text-center font-mono text-xs leading-4 font-medium ${selectionBarKey}`}
+        >
+          {keys.map((key) => keyText(key)).join(" / ")}
+        </kbd>
+      )}
     </button>
   );
 }
@@ -111,6 +115,8 @@ function BarButton({
 export function SelectedWordsBar(): ReactNode {
   const [shown, setShown] = useState<{ selection: QuotableSelection; touch: boolean } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const quoteKeys = useActionKeys("global.quote");
+  const defineKeys = useActionKeys("global.define");
 
   useEffect(() => {
     let pointerDown = false;
@@ -183,9 +189,9 @@ export function SelectedWordsBar(): ReactNode {
       role="toolbar"
       style={touch ? undefined : { left: -9999, top: -9999 }}
     >
-      <BarButton hotkey="q" label="Quote reply" onPress={quoteSelection} touch={touch} />
+      <BarButton keys={quoteKeys} label="Quote reply" onPress={quoteSelection} touch={touch} />
       {define === undefined ? null : (
-        <BarButton hotkey="d" label="Define" onPress={define} touch={touch} />
+        <BarButton keys={defineKeys} label="Define" onPress={define} touch={touch} />
       )}
     </div>,
     document.body

@@ -49,20 +49,18 @@ const ON_PAGE = {
 export interface SplitButtonItem {
   id: string;
   label: string;
-  hotkey?: string;
   refused?: string;
   run: () => void;
   shortcuts?: readonly string[];
 }
 
-function shownKey(hotkey: string): { drawn: string; named: string } {
-  return /^[A-Z]$/.test(hotkey)
-    ? { drawn: `⇧${hotkey}`, named: `Shift+${hotkey}` }
-    : { drawn: hotkey, named: hotkey };
+function drawnShortcut(shortcut: string): string {
+  const letter = /^Shift\+([A-Za-z])$/.exec(shortcut.trim())?.[1];
+  return letter === undefined ? keyTokens(shortcut).join(" ") : `⇧${letter.toUpperCase()}`;
 }
 
-// The menu names a bare letter as the unshifted key, as `shownKey` does for an item's hotkey: `b`
-// stays `b`, and only a shortcut that holds Shift names it, so a bare letter keeps its own case.
+// The menu names a bare letter as the unshifted key, as `drawnShortcut` draws it: `b` stays `b`,
+// and only a shortcut that holds Shift names it, so a bare letter keeps its own case.
 function namedShortcuts(shortcuts: readonly string[]): string {
   return shortcuts
     .map((shortcut) => shortcut.trim())
@@ -269,13 +267,6 @@ export function SplitButton({
                 event.preventDefault();
                 chevronRef.current?.focus();
                 close();
-                return;
-              }
-              const item = shown.flat().find((one) => one.hotkey === event.key);
-              if (item !== undefined && !event.metaKey && !event.ctrlKey && !event.altKey) {
-                event.preventDefault();
-                event.stopPropagation();
-                run(item);
               }
             }}
             ref={menuRef}
@@ -290,12 +281,11 @@ export function SplitButton({
                 )}
                 {group.map((item) => {
                   const described = !tooltips && item.refused !== undefined;
-                  const key = item.shortcuts
-                    ? {
-                        drawn: item.shortcuts.map((shortcut) => keyTokens(shortcut).join(" ")).join(" / "),
-                        named: namedShortcuts(item.shortcuts),
-                      }
-                    : shownKey(item.hotkey ?? "");
+                  const shortcuts = item.shortcuts ?? [];
+                  const key = {
+                    drawn: shortcuts.map(drawnShortcut).join(" / "),
+                    named: namedShortcuts(shortcuts),
+                  };
                   return (
                     <button
                       aria-describedby={described ? `${reasonId}-${item.id}` : undefined}

@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { NoTooltips } from "../features/issue-page/NoTooltips";
+import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SplitButton as SharedSplitButton, type SplitButtonItem } from "./SplitButton";
 
 function SplitButton({
@@ -15,20 +16,22 @@ function SplitButton({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   return (
-    <form onSubmit={(event) => event.preventDefault()}>
-      <SharedSplitButton
-        action="Answer"
-        actionRefusal={actionRefusal}
-        groups={groups}
-        menuOpen={open}
-        onMenuOpenChange={setOpen}
-      />
-    </form>
+    <KeymapProvider>
+      <form onSubmit={(event) => event.preventDefault()}>
+        <SharedSplitButton
+          action="Answer"
+          actionRefusal={actionRefusal}
+          groups={groups}
+          menuOpen={open}
+          onMenuOpenChange={setOpen}
+        />
+      </form>
+    </KeymapProvider>
   );
 }
 
-function item(id: string, label: string, hotkey: string, run = () => {}): SplitButtonItem {
-  return { hotkey, id, label, run };
+function item(id: string, label: string, key: string, run = () => {}): SplitButtonItem {
+  return { id, label, run, shortcuts: [key] };
 }
 
 function menuGroups(): { key: string | null; label: string }[][] {
@@ -131,7 +134,7 @@ test("an item whose key is a shifted letter draws ⇧ and runs on that key, not 
       groups={[
         [
           item("rewrite", "Rewrite", "r", rewrite),
-          item("rewrite-with-instructions", "Rewrite with instructions…", "R", withInstructions),
+          item("rewrite-with-instructions", "Rewrite with instructions…", "Shift+R", withInstructions),
         ],
       ]}
     />
