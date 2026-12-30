@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -691,7 +692,7 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 }
 
 func webhookCreates() bool {
-	grant := natsgrant.WebhookListener(webhookHost)
+	grant := natsgrant.WebhookListener(webhookHost, natslayout.StoreAccountWords())
 	admits := func(pattern string) bool { return bus.SubjectContains(pattern, createSubject) }
 	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
 }

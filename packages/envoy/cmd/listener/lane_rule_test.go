@@ -252,7 +252,7 @@ type laneServer struct {
 
 func startLaneServer(t *testing.T) *laneServer {
 	t.Helper()
-	grants := []natsgrant.Permissions{natsgrant.Host("lane-box"), natsgrant.Daemon(), natsgrant.Listener("lane-writer")}
+	grants := []natsgrant.Permissions{natsgrant.Host("lane-box"), natsgrant.Daemon(), natsgrant.Listener("lane-writer", storeWords)}
 	seeds := make([]string, len(grants))
 	users := make([]testnats.GrantedUser, len(grants))
 	for i, grant := range grants {
@@ -430,6 +430,7 @@ func laneCases() []laneCase {
 				s.underID(t, "the broker's wake under its id", wake, "", agent, writersID(t, native.BrokerWakeMessageID)),
 				s.underID(t, "the listener's notice under its id", kept, "", agent, writersID(t, native.NoticeKeptMessageID)),
 				s.underID(t, "catch-up's notice of no project under its id", catchup, "", contracts.AgentSubject(contracts.NoProject, session), writersID(t, native.NoticeCatchupMessageID)),
+				s.underID(t, "the role service's notice under its id", kept, "", agent, writersID(t, native.NoticeRoleMessageID)),
 			}
 		}},
 		{"2", func(t *testing.T, s *laneStorer, session string) []laneStored {
@@ -627,6 +628,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 					{brokerWakeOf(t, session), agent, native.BrokerWakeMessageID},
 					{noticeLaneOf(t, laneProject, session), agent, native.NoticeKeptMessageID},
 					{noticeLaneOf(t, contracts.NoProject, session), contracts.AgentSubject(contracts.NoProject, session), native.NoticeCatchupMessageID},
+					{noticeLaneOf(t, laneProject, session), agent, native.NoticeRoleMessageID},
 				} {
 					item, data, seq := rig.store(t, own.lane, agent, listenerTestEnvelope(own.topic, "lane-rule-"+id.New()), own.form)
 					frame := client.next(listenerWaitBound(t))

@@ -25,6 +25,9 @@ Every pod of a machine id, active or standby:
   NATS hands each message of a queue group to one member, so two pods in one group never both forward a role message,
   and listeners left in different groups each forward it, of which the stream keeps one copy for the holder by the forward's `Nats-Msg-Id` (`roleForward.msgID`, `role_lane.go`);
 
+- takes the role sends that the role service hands over, unless it is an edge listener or signs in to NATS with no service credential (`takesNoRolePass`, `role_pass.go`):
+  it starts once its `/v1` is open, whether or not it holds the delivery lease, answers each as its own publish route answers one, and leaves the queue group (`native.RolePassQueue`), of which NATS gives each send to one pod, before its HTTP server stops;
+
 - runs the self-health monitor over its caches and its own role lane; an inactive role lane is logged at each probe and is never a reason to rebuild or restart the pod (`isUnrecoverableSelfHealthFailure`);
 
 - reports the Legion wakes the routes it serves raise
@@ -622,8 +625,8 @@ The session drops the repeat by its id.
 The two-build check still requires every durable message once, every session message present and first arrivals in stream order; an allowed same-id repeat can arrive after a later message.
 
 A relay restart that is cut between its delete and its create leaves the session with no consumer, and so without messages, until its next registration, up to 90 s.
-That registration creates the consumer after the session's resume point, so the messages stored meanwhile arrive late.
-A session that registers without a resume point can lose them, and a message below the resume point that never reached the session is lost.
+Before that delete this build stores where the consumer stopped (`docs/architecture.md`), so the registration creates the consumer no later than there, whatever resume point it sends, and the messages stored meanwhile arrive late.
+An older build stores nothing before the delete of a restart, so the registration creates the consumer after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
 In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.
 Each of its relay restarts deletes a session's consumer and makes it again.
 The active pod's relay can look in between and find none, so it looks again for 30 s before it pauses, and goes on once the consumer is back.

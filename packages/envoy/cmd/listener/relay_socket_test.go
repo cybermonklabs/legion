@@ -324,7 +324,7 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 		replica = "edge-b"
 		sender  = "edge-dispatch"
 	)
-	grants := map[string]natsgrant.Permissions{sender: natsgrant.Dispatch(sender)}
+	grants := map[string]natsgrant.Permissions{sender: natsgrant.Dispatch(sender, storeWords)}
 	for _, name := range []string{owner, replica} {
 		grant, err := natsgrant.Edge(name, []string{relaySocketProject})
 		if err != nil {
