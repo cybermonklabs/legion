@@ -953,3 +953,68 @@ func layoutSize(l *Layout) int {
 	size += mapStrings(l.footnotes.keys) + mapStrings(l.footnotes.lowered)
 	return size + carryCensusSize(l.census)
 }
+
+func carryCensusSize(census *[]blockCarryUnit) int {
+	if census == nil {
+		return 0
+	}
+	size := int(unsafe.Sizeof(*census)) + len(*census)*int(unsafe.Sizeof(blockCarryUnit{}))
+	for _, held := range *census {
+		size += carryUnitSize(held.unit)
+	}
+	return size
+}
+
+func carryUnitSize(unit *carryUnit) int {
+	size := int(unsafe.Sizeof(*unit)) + len(unit.nodes)*int(unsafe.Sizeof(carryNode{})) + len(unit.flip)*int(unsafe.Sizeof(uint32(0)))
+	labels := func(held []string) int {
+		bytes := len(held) * int(unsafe.Sizeof(""))
+		for _, one := range held {
+			bytes += len(one)
+		}
+		return bytes
+	}
+	writing := func(held carryWriting) int {
+		bytes := len(held.text) + len(held.escapes)*int(unsafe.Sizeof(carryEscape{}))
+		for _, escape := range held.escapes {
+			bytes += len(escape.label)
+		}
+		return bytes
+	}
+	for _, node := range unit.nodes {
+		size += len(node.id) + len(node.typ)
+		if node.held == nil {
+			continue
+		}
+		size += int(unsafe.Sizeof(*node.held)) + len(node.held.block)*int(unsafe.Sizeof(carryAttr{}))
+		for _, part := range node.held.parts {
+			size += int(unsafe.Sizeof(part)) + len(part.text) + len(part.options)*int(unsafe.Sizeof(carryAskOption{}))
+			for _, option := range part.options {
+				size += len(option.text)
+			}
+		}
+		if ids := node.held.ids; ids != nil {
+			size += int(unsafe.Sizeof(*ids)) + labels(ids.dropIDs) + labels(ids.readingIDs) + labels(ids.admittedReadings) + labels(ids.defs)
+		}
+	}
+	if more := unit.more; more != nil {
+		size += int(unsafe.Sizeof(*more)) + labels(more.defs) + labels(more.refs) + writing(carryWriting{escapes: more.escapes})
+		if more.leading != nil {
+			size += int(unsafe.Sizeof(*more.leading)) + writing(*more.leading)
+		}
+		size += carryRecordSize(more.record)
+	}
+	if vary := unit.vary; vary != nil {
+		size += int(unsafe.Sizeof(*vary))
+		if whole := vary.whole; whole != nil {
+			size += int(unsafe.Sizeof(*whole))
+			for _, held := range whole.writings {
+				size += writing(held)
+			}
+			if whole.zero != nil {
+				size += int(unsafe.Sizeof(*whole.zero)) + writing(whole.zero.writing)
+			}
+		}
+	}
+	return size
+}

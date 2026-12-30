@@ -65,7 +65,7 @@ func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID strin
 }
 
 func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
-	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered, newest, s.origins, steps, sink)
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered, newest, steps, sink)
 }
 
 func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node) error {
@@ -82,10 +82,10 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 			return skipUnreadableVersion(logger, artifactID, number, err)
 		}
 	}
-	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, renderedTree{tree: tree, markdown: markdown}, *newest, origins, decisionStepCases{}, eventSink(ctx))
+	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, renderedTree{tree: tree, markdown: markdown}, *newest, decisionStepCases{}, eventSink(ctx))
 }
 
-func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
+func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
 	again := false
 	decision, err := underDocumentSchema(ctx, artifactID, func() (carryDecision, error) {
 		schema := pmdoc.ServedSchema()
