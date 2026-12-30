@@ -72,7 +72,6 @@ KNOWN_FAILURES = {
     '//scripts:parent_waits_retry_echo_test',
     '//scripts:parent_waits_retry_person_test',
     '//scripts:parent_waits_testing_echoes_test',
-    '//scripts:sub_architect_test',
 }
 
 
