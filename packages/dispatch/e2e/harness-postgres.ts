@@ -930,7 +930,8 @@ export const restoreNotices: readonly RestoreNotice[] = [
     from: "delivery_settings",
     payload:
       "json_build_object( 'last_event_at', new.last_event_at, 'last_reconcile_at', " +
-      "new.last_reconcile_at, 'last_error', left(new.last_error, 1000))::text",
+      "new.last_reconcile_at, 'last_error', case when new.last_error is not null then " +
+      "'The last delivery reconcile failed.' end)::text",
   },
   { channel: "dispatch_block_schema", payload: "''", tables: ["graph_nodes"] },
   { channel: "dispatch_broker_revocations", payload: "''", tables: ["machine_login_revocations"] },

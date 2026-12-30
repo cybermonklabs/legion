@@ -400,7 +400,7 @@ const deliverySettings = [
      if tg_op <> 'DELETE' then
        perform pg_notify('delivery_freshness', json_build_object(
          'last_event_at', new.last_event_at, 'last_reconcile_at', new.last_reconcile_at,
-         'last_error', left(new.last_error, 1000))::text);
+         'last_error', case when new.last_error is not null then 'The last delivery reconcile failed.' end)::text);
      end if;
      return null;
    end $$`,
@@ -441,7 +441,8 @@ test.skipIf(!live)(
         heard.find(({ channel }) => channel === "delivery_freshness")?.payload ?? "{}"
       ) as { last_event_at?: string; last_error?: string; last_reconcile_at?: unknown };
       expect(Date.parse(freshness.last_event_at ?? "")).toBe(Date.parse("2026-01-02T03:04:05Z"));
-      expect(freshness.last_error).toBe("seeded");
+      // The error's own words stay in the row (migration 20261230134816): any login may listen.
+      expect(freshness.last_error).toBe("The last delivery reconcile failed.");
       expect(freshness.last_reconcile_at).toBeNull();
     } finally {
       listener.close();
