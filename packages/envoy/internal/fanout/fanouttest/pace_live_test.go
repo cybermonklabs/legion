@@ -54,6 +54,53 @@ func TestMakeStoresGivesTheLogTheSettingsFanoutRequires(t *testing.T) {
 	}
 }
 
+func TestTheDayKeepsItsOrderInALogThatTakesTheListsLate(t *testing.T) {
+	_, uri := testnats.Start(t)
+	ctx := testnats.Context(t)
+	js, err := jetstream.New(testnats.Connect(t, uri))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.dispatch.>", "notifications.github.>"}}
+	if _, err := js.CreateStream(ctx, log); err != nil {
+		t.Fatal(err)
+	}
+	var staged bytes.Buffer
+	if _, err := Stage(newStageFixture(t).inputs, &staged); err != nil {
+		t.Fatalf("Stage: %v", err)
+	}
+	conn := testnats.Connect(t, uri)
+	const reads = 2
+	quiet := conn.Stats().OutMsgs
+	type result struct {
+		loaded *Loaded
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		loaded, err := Load(ctx, conn, &staged, LoadConfig{})
+		done <- result{loaded, err}
+	}()
+	for conn.Stats().OutMsgs <= quiet+reads {
+		select {
+		case r := <-done:
+			t.Fatalf("Load ended before it wrote: %+v, %v", r.loaded, r.err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	log.Subjects = append(log.Subjects, native.SessionListPrefix+">")
+	if _, err := js.UpdateStream(ctx, log); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("Load: %v", r.err)
+	}
+	if r.loaded.FirstSeq != 1 || r.loaded.LastSeq != 14 {
+		t.Fatalf("the day took %d to %d of the log, want 1 to 14", r.loaded.FirstSeq, r.loaded.LastSeq)
+	}
+}
+
 func TestAStagedDayLoadsAtItsStoredSizesAndEverySliceOfTheReplicaPassesIt(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	ctx := testnats.Context(t)

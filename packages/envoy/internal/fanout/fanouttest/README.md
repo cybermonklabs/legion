@@ -26,3 +26,6 @@ A renewed list keeps each entry's own number, first-writing number and writer id
 `TestRenewedListRowKeepsOwnFirstWritingAndWriter` checks those stored fields without comparing a reader's progress.
 `faults/renewal-first-number.patch` replaces the first-writing number with the entry's own number, and `faults/renewal-writer-id.patch` drops its writer id.
 Both controls must fail that test.
+
+The loader waits until the log takes a session's list before it writes the day.
+`TestTheDayKeepsItsOrderInALogThatTakesTheListsLate` adds the lists' subjects to the log while a load waits, and `faults/day-before-the-lists-are-taken.patch` drops the wait; the test must fail.
