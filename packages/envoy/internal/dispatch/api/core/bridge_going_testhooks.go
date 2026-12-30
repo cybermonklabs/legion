@@ -17,6 +17,8 @@ var AgentListenerClaimOneForTest = (*AgentListener).claimOne
 
 type AgentResponseForTest = AgentResponse
 
+var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
+
 var CheckGoingArgumentsForTest = CheckGoingArguments
 
 type DeciderFieldsForTest struct {
@@ -58,8 +60,6 @@ type GoingRosterForTest = goingRoster
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
 }
-
-var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
 
 func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
 	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
