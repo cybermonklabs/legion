@@ -596,23 +596,38 @@ func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
 func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
 	t.Parallel()
 	zero := strings.Repeat("0", 40)
+	zero256 := strings.Repeat("0", 64)
 	for _, row := range []struct {
-		name, after, forced, wantAfter, wantForced, wantPushedAt string
-		edit                                                     func(map[string]string)
-		wantMoved                                                bool
+		name, before, after, forced, wantAfter, wantForced, wantPushedAt string
+		edit                                                             func(map[string]string)
+		wantMoved                                                        bool
 	}{
-		{name: "an ordinary push", after: "base-2", forced: "false", wantAfter: "base-2", wantForced: "false", wantPushedAt: windowTestPushedAt},
-		{name: "a branch deletion", after: zero, forced: "false", wantAfter: zero, wantForced: "false", wantPushedAt: windowTestPushedAt, wantMoved: true},
-		{name: "the fields of a push to another tip", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+		{name: "an ordinary push", before: "base", after: "base-2", forced: "false", wantAfter: "base-2", wantForced: "false", wantPushedAt: windowTestPushedAt},
+		{name: "a branch deletion", before: "base", after: zero, forced: "false", wantAfter: zero, wantForced: "false", wantPushedAt: windowTestPushedAt, wantMoved: true},
+		{name: "a deletion whose marker retains the 64-digit zero tip", before: strings.Repeat("a", 64), after: zero256, forced: "false",
+			wantAfter: zero256, wantForced: "false", wantPushedAt: windowTestPushedAt, wantMoved: true},
+		{name: "neither marker nor payload names the old tip", after: "base-2", forced: "true", wantAfter: "base-2"},
+		{name: "neither marker nor payload names the new tip", before: "base", forced: "true"},
+		{name: "the marker omits the new tip and the payload names a 64-digit zero tip", before: "base", forced: "true",
+			edit: func(p map[string]string) { p["after"] = zero256 }},
+		{name: "the fields of a push to another tip", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
 			edit: func(p map[string]string) { p["after"] = "base-3" }},
-		{name: "the fields of another repository", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+		{name: "the fields of another repository", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
 			edit: func(p map[string]string) { p["repo"] = "acme/gadgets" }},
-		{name: "a force flag that is neither true nor false", after: "base-2", forced: "true", wantAfter: "base-2", wantPushedAt: windowTestPushedAt, wantMoved: true,
+		{name: "the fields of a push to another branch", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["ref"] = "refs/heads/main" }},
+		{name: "the fields of a push from another tip", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["before"] = "base-1" }},
+		{name: "the fields of another event", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["kind"] = "pr" }},
+		{name: "a zero timestamp", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantForced: "true", wantMoved: true,
+			edit: func(p map[string]string) { p["pushed_at"] = "1970-01-01T00:00:00Z" }},
+		{name: "a force flag that is neither true nor false", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantPushedAt: windowTestPushedAt, wantMoved: true,
 			edit: func(p map[string]string) { p[contracts.GithubPushForcedField] = "yes" }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			marker := windowTestPushMarker(t, "release", "base", row.after, row.forced)
+			marker := windowTestPushMarker(t, "release", row.before, row.after, row.forced)
 			var payload map[string]string
 			if err := json.Unmarshal([]byte(marker.Payload), &payload); err != nil {
 				t.Fatal(err)
@@ -620,7 +635,7 @@ func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
 			if row.edit != nil {
 				row.edit(payload)
 			}
-			source, err := windowSourceOf([]string{"acme/widgets"}, &marker, payload, nil)
+			source, err := windowSourceOf([]string{"acme/widgets", "acme/gadgets"}, &marker, payload, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
