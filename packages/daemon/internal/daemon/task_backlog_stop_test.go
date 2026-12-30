@@ -583,7 +583,9 @@ func TestBacklogStopATodoClearsOnlyAStopItsWriterMayClear(t *testing.T) {
 }
 
 // Cause 2: the gap's roster read (DispatchGap is requestRoster) reconciled the running root as a
-// reload, and no case of taskIssueQueue.reconcile applied the backlog it showed.
+// reload, and no case of taskIssueQueue.reconcile applied the backlog it showed. The read takes the
+// lost backlog at its own stored event (recoverMissedTaskStop), so the stop keeps the actor that event
+// names, as the delivered event's stop does, whether or not the workflow names who set the status.
 func TestBacklogStopTheGapsRosterReadTakesALostBacklog(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -594,7 +596,8 @@ func TestBacklogStopTheGapsRosterReadTakesALostBacklog(t *testing.T) {
 	}{
 		{name: "a person's backlog, its mover named by the workflow", by: backlogStopPerson, people: true, actor: "user:a-person"},
 		{name: "a session's backlog, its mover named by the workflow", by: backlogStopSession, people: true, actor: "session:ses_worker"},
-		{name: "a person's backlog, its mover not named", by: backlogStopPerson, actor: "dispatch"},
+		{name: "a person's backlog, its mover named by its stored event alone", by: backlogStopPerson, actor: "user:a-person"},
+		{name: "a session's backlog, its mover named by its stored event alone", by: backlogStopSession, actor: "session:ses_worker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
