@@ -7,6 +7,7 @@ use crate::facts::{Map, Numbers, QuestionNo, Set};
 use crate::makers::parent;
 use crate::message::{Ended, Kept, Question, Unit};
 use crate::store::{Record, Store};
+use crate::today::{AskerNo, Today};
 use crate::world::{At, Ways, World};
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
@@ -25,6 +26,17 @@ type Above = Option<Rc<[MakerNo]>>;
 
 /// A unit, and those from which it reads.
 pub type ReadsFrom = (String, BTreeSet<String>);
+
+/// On what the answers of the plug-in rest, and who asks for a unit.
+pub struct Under<'e> {
+    /// What was found.
+    pub today: &'e Today,
+    /// The asker of a unit.
+    pub asker: &'e dyn Fn(&str) -> Option<AskerNo>,
+}
+
+/// For each asker the questions whose answers rest on nothing that a unit makes.
+type Without = Map<Option<AskerNo>, Set<QuestionNo>>;
 
 /// What was worked out of a question.
 #[derive(Default)]
@@ -99,6 +111,8 @@ pub struct Reads {
     above: Map<Vec<u8>, Above>,
     /// How many questions were compared with the outputs.
     compared: usize,
+    /// How often it went from an answer to what that rests on.
+    walked: usize,
     /// Whether a call left the questions of its units out, as nobody made anything yet.
     left_out: bool,
 }
@@ -108,8 +122,7 @@ impl Reads {
     /// all these units say what each makes, and the plug-in where each writes ([`Unit::writes`]). Every result counts that a
     /// decision can use, since an older one can come back. Each with whether the plug-in says that it writes there.
     ///
-    /// `rests_on` gives, for a question that falls on no path of its own, the questions on which its answer rests
-    /// ([`Engine::reads`](crate::engine::Engine::reads)).
+    /// A question that falls on no path of its own counts by all on which its answer rests for this unit, which `under` says.
     ///
     /// A maker that was named in an earlier call still counts. Whoever orders the units leaves out one that is no more.
     pub fn of<'u>(
@@ -119,7 +132,7 @@ impl Reads {
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
         touched: &BTreeMap<String, Vec<PathBuf>>,
-        rests_on: impl Fn(&str, QuestionNo) -> Vec<QuestionNo>,
+        under: &Under,
     ) -> BTreeMap<String, BTreeMap<String, bool>> {
         makers.for_each(|maker| self.take(store, world, maker));
         touched.iter().for_each(|(unit, paths)| self.take_touched(unit, paths));
@@ -133,9 +146,9 @@ impl Reads {
         if looks.is_none() || looks != self.looks {
             (self.turn, self.looks) = (self.turn + 1, looks);
         }
-        let mut ways = Ways::new(world);
+        let (mut ways, mut without) = (Ways::new(world), Without::default());
         for unit in units {
-            let (mut lists, mut found) = (Set::default(), BTreeSet::<MakerNo>::new());
+            let (mut lists, mut found, mut rest) = (Set::default(), BTreeSet::<MakerNo>::new(), Vec::new());
             for list in records(store, &unit.unit).flat_map(|record| &record.notes) {
                 // Records share lists.
                 if !lists.insert(list.as_ptr()) {
@@ -149,17 +162,12 @@ impl Reads {
                     found.extend(&self.of[&question].falls);
                     // An answer that a plug-in gives falls on no path of its own, and what it rests on can be an output
                     // of another unit. Then this unit reads from that one, and the run has to order them.
-                    if self.of[&question].at.is_some() {
-                        continue;
-                    }
-                    for rest in rests_on(&unit.unit, question) {
-                        if self.of.get(&rest).is_none_or(|one| one.turn != self.turn) {
-                            self.compare(&mut ways, rest, store.facts.questions.get(rest));
-                        }
-                        found.extend(&self.of[&rest].falls);
+                    if self.of[&question].at.is_none() {
+                        rest.push(question);
                     }
                 }
             }
+            found.extend(self.below(store, &mut ways, under, &unit.unit, rest, &mut without, true));
             let mut makers: BTreeMap<String, bool> = BTreeMap::new();
             for maker in found {
                 let name = self.makers.get(maker & !SAID);
@@ -182,25 +190,20 @@ impl Reads {
         store: &Store,
         world: &World,
         units: &[Unit],
-        rests_on: impl Fn(&str, QuestionNo) -> Vec<QuestionNo>,
+        under: &Under,
     ) -> BTreeMap<String, BTreeSet<String>> {
         let mut reads = BTreeMap::new();
-        let mut ways = Ways::new(world);
+        if self.made.is_empty() {
+            self.left_out |= !units.is_empty();
+            return reads;
+        }
+        let (mut ways, mut without) = (Ways::new(world), Without::default());
         for unit in units {
-            let mut found: BTreeSet<MakerNo> = BTreeSet::new();
             let notes = records(store, &unit.unit).flat_map(|record| &record.notes).flat_map(|list| list.iter());
             let asked: Set<QuestionNo> = notes.map(|note| store.facts.notes.get(*note).question).collect();
-            for question in asked {
-                if self.of.get(&question).is_some_and(|one| one.at.is_some()) {
-                    continue;
-                }
-                for rest in rests_on(&unit.unit, question) {
-                    if !self.of.contains_key(&rest) {
-                        self.compare(&mut ways, rest, store.facts.questions.get(rest));
-                    }
-                    found.extend(&self.of[&rest].falls);
-                }
-            }
+            let is_path = |question: &QuestionNo| self.of.get(question).is_some_and(|one| one.at.is_some());
+            let asked = asked.into_iter().filter(|question| !is_path(question)).collect();
+            let found = self.below(store, &mut ways, under, &unit.unit, asked, &mut without, false);
             let found =
                 found.into_iter().map(|maker| self.makers.get(maker & !SAID)).filter(|maker| **maker != unit.unit);
             let found: BTreeSet<String> = found.cloned().collect();
@@ -209,6 +212,49 @@ impl Reads {
             }
         }
         reads
+    }
+
+    /// The makers of all on which the answers to these questions rest, for this unit. A question that was compared before is
+    /// compared again where `is_anew` and that was not with the looks of now. `without` has the questions below which nothing of
+    /// a maker was, for the units of one call.
+    #[allow(clippy::too_many_arguments)]
+    fn below(
+        &mut self,
+        store: &Store,
+        ways: &mut Ways,
+        under: &Under,
+        unit: &str,
+        mut next: Vec<QuestionNo>,
+        without: &mut Without,
+        is_anew: bool,
+    ) -> BTreeSet<MakerNo> {
+        let asker = (under.asker)(unit);
+        let walk = under.today.walk_layered(&store.facts, asker);
+        let without = without.entry(asker).or_default();
+        let (mut walked, mut found) = (Set::default(), BTreeSet::new());
+        while let Some(question) = next.pop() {
+            if without.contains(&question) || !walked.insert(question) {
+                continue;
+            }
+            self.walked += 1;
+            let from = next.len();
+            walk.under(question, &mut next);
+            for rest in &next[from..] {
+                if self.of.get(rest).is_none_or(|one| is_anew && one.turn != self.turn) {
+                    self.compare(ways, *rest, store.facts.questions.get(*rest));
+                }
+                found.extend(&self.of[rest].falls);
+            }
+        }
+        if found.is_empty() {
+            without.extend(walked);
+        }
+        found
+    }
+
+    /// How often it went from an answer to what that rests on.
+    pub fn walked(&self) -> usize {
+        self.walked
     }
 
     /// How many paths of outputs it knows, each once for each maker.
