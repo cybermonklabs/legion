@@ -450,7 +450,7 @@ func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // requireReadyz must read /readyz within one second.
+//nolint:paralleltest // /readyz must answer within requireReadyz's one second, and a held read must end at /readyz's one-second bound (readyzTimeout) inside requireReadyz's two seconds: wall-clock bounds load could make a correct product miss.
 func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 	for _, mode := range []string{"unset", "off"} {
 		t.Run(mode, func(t *testing.T) {
@@ -519,6 +519,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			testwait.Eventually(t, "/readyz to name the pending optional index", func() bool {
 				return readReadyz(t, p.url(""), 2*time.Second).matches(pending)
 			})
+			requireReadyz(t, p.url(""), 2*time.Second, pending...)
 			if err := snapshot.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -527,8 +528,34 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 				where indexrelid = to_regclass($1) and indisvalid and indisready and indislive)`, index.name) {
 				t.Fatalf("%s is not ready after the release reports ready", index.name)
 			}
+			removeMiddleMigration(t, db)
+			requireReadyz(t, p.url(""), time.Second)
 		})
 	}
+	t.Run("read error before ready", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		db := storetest.Open(t)
+		env := stepEnvironment(t, db)
+		delete(env, "DISPATCH_MIGRATE_STEP")
+		p := stepProcess(t, db, env)
+		p.waitForLoggedLine(t, time.Minute, p.listeningWant())
+		lock, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = lock.Rollback(context.Background()) }()
+		if _, err := lock.Exec(ctx, `lock table release_pass_receipts in access exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		requireReadyz(t, p.url(""), 2*time.Second, "database")
+		missing := removeMiddleMigration(t, db)
+		if err := lock.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "/readyz to name the migration unrecorded after its failed read", func() bool {
+			return readReadyz(t, p.url(""), 2*time.Second).matches([]string{missing})
+		})
+	})
 }
 
 func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {

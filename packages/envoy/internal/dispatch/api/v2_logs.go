@@ -86,7 +86,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		after = *positions.After
 	}
 	arguments := []any{after, through}
-	statement := core.EventSelect + ` where e.id > $1 and e.id <= $2`
+	statement := core.EventLogSelect + ` where e.id > $1 and e.id <= $2`
 	if positions.Before != nil {
 		arguments = append(arguments, *positions.Before)
 		statement += ` and e.id < $3`
@@ -100,7 +100,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	statement += visible
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, core.SqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := core.AnswerEvents(s.ReadEventRows(r.Context(), caller, prefix+statement, arguments...))
+	events, err := core.AnswerEvents(s.ReadEventLog(r.Context(), caller, prefix+statement, arguments...))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
