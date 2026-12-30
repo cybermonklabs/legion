@@ -37,22 +37,6 @@ const (
 const roomSyncMembership = `from pg_stat_activity
 	where datname = current_database() and application_name like '` + ListenerApplicationPrefix + `%'`
 
-const roomSyncMembersStatement = `
-	select application_name ` + roomSyncMembership + `
-	order by application_name`
-
-func roomSyncMembers(ctx context.Context, q store.Queryer) ([]string, error) {
-	rows, err := q.Query(ctx, roomSyncMembersStatement)
-	if err != nil {
-		return nil, fmt.Errorf("read the room-sync members: %w", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the room-sync members: %w", err)
-	}
-	return roomSyncMemberIDs(names), nil
-}
-
 func roomSyncMemberIDs(names []string) []string {
 	members := make([]string, 0, len(names))
 	for _, name := range names {
