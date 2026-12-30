@@ -1584,45 +1584,43 @@ type Listened<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [(&'a str, &'a s
 /// A unit called a TCP port of loopback where nobody listened: whether somebody listens there is then a fact of the machine,
 /// `nobody`. A server of its own there later changes nothing of that. One of a unit beside it, after the call and before the end
 /// of the unit, makes the two race, also where it is gone again when the record is made; one that came after the end does not.
-/// A stranger who came meanwhile and is still there is the gap of a fact that changed.
+/// A stranger who came meanwhile and is still there is the gap of a fact that changed. Each unit is a process of its own, as
+/// two tests of two packages are. A process below the unit that marks another unit is no unit's: its server is a gap.
 #[test]
 fn a_port_where_nobody_listened_is_a_fact_and_a_unit_that_listens_there_beside_it_raced_with_it() {
     let at = common::free().to_string();
     let fact = format!("listens tcp {at}");
     let changed = format!("host: {fact}: it changed while the work ran");
+    let nobodys = format!("moved: {fact}: what belongs to no unit changed it while this one ran");
     let two = [(fact.as_str(), "two")];
-    let cases: [Listened<'_>; 6] = [
-        ("nobody came", &["begin one", "tcp-call {at}", "end one"], &[], &[], "nobody"),
-        ("its own server came", &["begin one", "tcp-call {at}", "tcp-listen {at}", "end one"], &[], &[], "nobody"),
+    let cases: [Listened<'_>; 7] = [
+        ("nobody came", &["calls one {at}", "called"], &[], &[], "nobody"),
+        ("its own server came", &["calls one {at} listens", "called"], &[], &[], "nobody"),
         (
             "a unit beside it came and went",
-            &["begin one", "tcp-call {at}", "listens two {at}", "ends", "end one"],
+            &["calls one {at}", "listens two {at}", "ends", "called"],
             &[],
             &two,
             "nobody",
         ),
-        (
-            "a unit beside it came and is there",
-            &["begin one", "tcp-call {at}", "listens two {at}", "end one"],
-            &[],
-            &two,
-            "nobody",
-        ),
-        (
-            "a unit came after the end",
-            &["begin one", "tcp-call {at}", "end one", "listens two {at}", "ends"],
-            &[],
-            &[],
-            "nobody",
-        ),
+        ("a unit beside it came and is there", &["calls one {at}", "listens two {at}", "called"], &[], &two, "nobody"),
+        ("a unit came after the end", &["calls one {at}", "called", "listens two {at}", "ends"], &[], &[], "nobody"),
         (
             "a stranger came and is there",
-            &["begin one", "tcp-call {at}", "stranger", "end one"],
+            &["calls one {at}", "stranger", "called"],
             &[changed.as_str()],
             &[],
             "somebody",
         ),
+        (
+            "a process below it marked another unit and listened there",
+            &["begin one", "tcp-call {at}", "listens two {at}", "ends", "end one"],
+            &[nobodys.as_str()],
+            &[],
+            "nobody",
+        ),
     ];
+    let mut bad = Vec::new();
     for (number, (name, orders, gaps, with, answer)) in cases.into_iter().enumerate() {
         let (scratch, settings) = ready(&format!("listens-{number}"));
         let mut worker = start(&settings, &scratch.at);
@@ -1635,21 +1633,21 @@ fn a_port_where_nobody_listened_is_a_fact_and_a_unit_that_listens_there_beside_i
             }
         }
         let seen = worker.watched.seen("one", &[], &[]);
-        let of_network: Vec<&String> = seen
+        let of_network: Vec<&str> = seen
             .gaps
             .iter()
             .filter(|gap| ["host: ", "network: ", "moved: "].iter().any(|kind| gap.starts_with(kind)))
+            .map(String::as_str)
             .collect();
-        assert_eq!(of_network, gaps, "{name}: {seen:?}");
-        assert_eq!(raced(&seen), with, "{name}: {seen:?}");
-        assert_eq!(
-            asked(&seen.asked, &Ask::Host(fact.clone())),
-            Some(Got::Found(answer.to_owned())),
-            "{name}: {seen:?}"
-        );
+        let found = asked(&seen.asked, &Ask::Host(fact.clone()));
+        let wanted = Some(Got::Found(answer.to_owned()));
+        if (&of_network[..], &raced(&seen)[..], &found) != (gaps, with, &wanted) {
+            bad.push(format!("{name}: gaps {of_network:?}, raced {:?}, answer {found:?}; {seen:?}", raced(&seen)));
+        }
         drop(stranger);
         worker.end();
     }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// A client says what stands for the bytes of a program that a unit used again after its start. That holds only for the file that
