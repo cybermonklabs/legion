@@ -133,8 +133,8 @@ func fillFromKeptDownload(ctx context.Context, run Runner, request FetchRequest,
 	if ref != listing.Head {
 		return drop(fmt.Sprintf("it is of %s, and GitHub's default branch is %s", ref, listing.Head))
 	}
-	format, ok := objectFormatOf(id)
-	if !ok || !commitid.Valid(id) {
+	format := commitid.FormatName(id)
+	if format == "" {
 		return drop(fmt.Sprintf("its tip %q is no whole commit id", id))
 	}
 	if listed, known := listing.Format(); known && listed != format {
