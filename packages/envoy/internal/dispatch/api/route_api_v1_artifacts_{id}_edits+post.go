@@ -19,9 +19,9 @@ var routePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 		"lacks the required paragraphs or that settlement cannot read. An ask must have one or more " +
 		"paragraphs followed by at most one bullet list. An unchanged ask does not cause this refusal. An " +
 		"added or changed check block that breaks a ci_check or ci_repo rule returns 400 INVALID_CI_CHECK. If a " +
-		"concurrent browser deletion removes the edit before Dispatch renders the version, the whole batch " +
-		"returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. If Dispatch detects the loss after " +
-		"commit when it publishes the edit, the batch returns 200 with the lost operation indexes in " +
+		"concurrent browser deletion removes the edit before Dispatch renders the version, and every Dispatch " +
+		"server answers in time, the whole batch returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. " +
+		"If Dispatch detects the loss only after commit, the batch returns 200 with the lost operation indexes in " +
 		core.RouteDescriptionNumbers.Sprintf("lost_ops. Dispatch refuses a batch if its combined insert and replacement Markdown exceeds %d weighted elements. ",
 			pmdoc.MaxDocumentElements) +
 		fmt.Sprintf("It refuses an edit if the Markdown that GET .../text returns would exceed %d MiB ", pmdoc.MaxDocumentBytes>>20) +
