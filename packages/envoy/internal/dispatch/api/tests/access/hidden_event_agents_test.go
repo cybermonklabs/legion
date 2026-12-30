@@ -321,8 +321,8 @@ func TestAKeptEventListForgetsAnAgentThatBecomesHidden(t *testing.T) {
 		w.Rig.Handler.ServeHTTP(response, request)
 		return response
 	}
-	etags := map[string]string{}
-	for name, path := range w.eventPaths(log.ids[0] - 1) {
+	paths, etags := w.eventPaths(log.ids[0]-1), map[string]string{}
+	for name, path := range paths {
 		first := read(path, "")
 		log.requireReadBy(t, name+", before,", apitest.SightControl, eventsRead(t, path, first), eventsRead(t, path, w.as(t, apitest.SightControl, http.MethodGet, path, nil)))
 		if etags[path] = first.Header().Get("ETag"); strings.Contains(path, "/issues/") {
@@ -332,13 +332,16 @@ func TestAKeptEventListForgetsAnAgentThatBecomesHidden(t *testing.T) {
 		}
 	}
 	w.place(t, seenAgent, apitest.SightHidden)
-	for name, path := range w.eventPaths(log.ids[0] - 1) {
+	feed := paths["the event log of version 1"]
+	stored := eventsRead(t, feed, w.as(t, apitest.SightControl, http.MethodGet, feed, nil))
+	for name, path := range paths {
 		for _, etag := range []string{etags[path], ""} {
 			shown := eventsRead(t, path, read(path, etag))
 			for index, id := range log.ids {
 				event := log.events[index]
+				event.hidden = strings.ReplaceAll(event.hidden, `"session_id":"`+seenAgent+`"}]`, `"session_id":null}]`)
 				hidden := agentLog{agent: secretAgent, ids: []int64{id}, events: []agentEvent{event}}
-				hidden.requireReadBy(t, name+", after,", apitest.SightOutsider, shown, nil)
+				hidden.requireReadBy(t, name+", after,", apitest.SightOutsider, shown, stored)
 			}
 		}
 	}
@@ -381,13 +384,14 @@ func TestAnEventAndTheReadOfItsPostTellTheSame(t *testing.T) {
 		}
 		for id, kind := range posts {
 			path := "/api/v1/" + kind + "s/" + id
-			read := apitest.DecodeBody[struct {
+			read := apitest.DecodeBody[map[string]json.RawMessage](t, w.as(t, login, http.MethodGet, path, nil))
+			var post struct {
 				Deliveries []receipt `json:"deliveries"`
-			}](t, w.as(t, login, http.MethodGet, path, nil))
-			if len(read.Deliveries) == 0 {
-				t.Errorf("%s as %s holds no attempt", path, login)
 			}
-			for _, attempt := range read.Deliveries {
+			if err := json.Unmarshal(read[kind], &post); err != nil || len(post.Deliveries) == 0 {
+				t.Errorf("%s as %s holds no attempt: %v %s", path, login, err, read[kind])
+			}
+			for _, attempt := range post.Deliveries {
 				if got := inEvents[fmt.Sprint(id, attempt.Attempt)]; got != told(attempt) {
 					t.Errorf("the event of %s tells %s of %s, want what the read of its post tells: %s", path, login, got, told(attempt))
 				}

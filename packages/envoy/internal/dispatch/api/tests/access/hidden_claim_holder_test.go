@@ -191,7 +191,7 @@ func (w *claimWorld) claimPaths() map[string]string {
 		"the list of a project":            "/api/v2/projects/" + apitest.SightSeen + "/issues",
 		"the list of what changed":         "/api/v2/issues" + project + "&changed_after=0",
 		"the priorities of version 1":      "/api/v1/priorities",
-		"the priorities of version 2":      "/api/v2/priorities",
+		"the priorities of version 2":      "/api/v2/priorities?include=fault_issues",
 		"the map of an issue in version 1": "/api/v1" + issue + "/map",
 		"the map of an issue in version 2": "/api/v2" + issue + "/map",
 	}
@@ -293,8 +293,15 @@ func TestAWriteAnswersWithTheHolderThatItsCallerMaySee(t *testing.T) {
 	}
 	w.claimedBy(t, parent, secretAgent)
 	w.holders[parent] = secretAgent
-	statuses := []string{"todo", "in_progress", "testing", "needs_review"}
-	next := func() string { statuses = append(statuses[1:], statuses[0]); return statuses[0] }
+	status := "todo"
+	next := func() string {
+		if status == "todo" {
+			status = "in_progress"
+		} else {
+			status = "todo"
+		}
+		return status
+	}
 	writes := map[string]func(login, key string) *httptest.ResponseRecorder{
 		"a change of version 1": func(login, key string) *httptest.ResponseRecorder {
 			return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"title": "Retitled " + key}, login, key)

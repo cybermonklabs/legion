@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -110,6 +111,12 @@ func TestAnAsksClaimantIsNamedOnlyToWhoMaySeeIt(t *testing.T) {
 	for _, login := range []string{apitest.SightControl, apitest.SightOutsider, apitest.SightRestricted} {
 		assigned(w, login)
 		for name, path := range paths(w) {
+			if login == apitest.SightRestricted && strings.HasPrefix(name, "the Inbox") {
+				if response := w.as(t, login, http.MethodGet, path, nil); response.Code != http.StatusForbidden {
+					t.Errorf("%s as %s: %d, want 403 for a limited member", name, login, response.Code)
+				}
+				continue
+			}
 			var response *httptest.ResponseRecorder
 			sights, _ := w.questionsOf(func() { response = w.as(t, login, http.MethodGet, path, nil) })
 			claimants := claimantsIn(t, response)
