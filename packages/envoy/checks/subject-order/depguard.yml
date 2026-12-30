@@ -185,6 +185,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions/", desc: "access stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep$", desc: "access stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep/", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs$", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore$", desc: "access stands below graph"}
@@ -1090,6 +1092,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions/", desc: "a package of no subject stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep$", desc: "a package of no subject stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep/", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs$", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore$", desc: "a package of no subject stands below graph"}

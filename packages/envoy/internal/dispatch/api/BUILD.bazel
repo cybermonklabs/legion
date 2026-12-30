@@ -23,6 +23,9 @@ filegroup(
 # gazelle:build_tags basebuild
 # gazelle:build_tags testhooks
 
+# keep
+MEASUREMENTS = ["TestSearchReadsOnCorpus"]
+
 go_library(
     name = "api",
     srcs = glob(
@@ -304,7 +307,8 @@ go_test(
             _TEST_MEMBERSHIP["references_access_backlinks"] +
             _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
             _TEST_MEMBERSHIP["references_access_reserved"] +
-            _TEST_MEMBERSHIP["unreadable_rows"],
+            _TEST_MEMBERSHIP["unreadable_rows"] +
+            MEASUREMENTS,
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -514,6 +518,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -528,6 +533,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/toolspec",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/workflowstore",
@@ -553,6 +559,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerservertest",
@@ -980,6 +987,33 @@ go_test_part(
         ),
     ]
 ]
+
+# keep
+go_test_part(
+    name = "api_measurements_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(MEASUREMENTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    env_inherit = [
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_READS_ANALYZED",
+        "DISPATCH_READS_QUERY_SALT",
+    ],
+    services = [],
+    shared = True,
+    tags = _API_PART_TAGS + [
+        "ci-excluded",
+        "manual",
+        "no-test-services",
+        "requires-network",
+    ],
+)
 
 # keep
 go_test_part(
