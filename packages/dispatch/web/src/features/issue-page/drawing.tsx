@@ -1,3 +1,4 @@
+import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import {
   createContext,
   type ReactNode,
@@ -42,9 +43,14 @@ function addressedRow(page: HTMLElement, at: { hash: string; search: string }): 
   if (page.querySelector('[data-thread-record] [data-thread-entry][tabindex="-1"]') !== null) {
     return true;
   }
-  const block = /^#([bc]-.+)$/.exec(at.hash)?.[1];
-  if (block !== undefined) {
-    return page.querySelector(`[data-node-row][data-node-id$="#${block}"]`) !== null;
+  const fragment = /^#([bc]-)(.+)$/.exec(at.hash);
+  const prefix = fragment?.[1];
+  const fragmentId = fragment?.[2];
+  if (prefix !== undefined && fragmentId !== undefined) {
+    const id = prefix === "b-" ? decodeBlockId(fragmentId) : fragmentId;
+    if (id === undefined) return false;
+    const suffix = CSS.escape(`#${prefix}${id}`);
+    return page.querySelector(`[data-node-row][data-node-id$="${suffix}"]`) !== null;
   }
   const named =
     new URLSearchParams(at.search).get("comment") ?? new URLSearchParams(at.search).get("ask");

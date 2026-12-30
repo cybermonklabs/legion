@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one `fireEvent.change` puts the reader's words in the box; user-event's own typing and paste let this shell's background reads land outside the harness's act, and the row needs the words, not the keystrokes. Every press of these rows is user-event's.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Suspense, useEffect, useRef } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -13,10 +14,12 @@ import {
   decisionsRead,
   issueDetails,
 } from "../features/issue-page/decisions-filter/decisions-fixtures";
+import { PageDrawings, useDrawing, useDrawingClaim } from "../features/issue-page/drawing";
 import { presetPath } from "../features/issue-page/issue-address";
 import { THREADS_WORDS } from "../features/issue-page/page-words";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import commentThreads from "../features/issue-page/threads/fixtures/comments-in.json";
+import { blockFragment } from "../features/refs/block-reference";
 import { buildIssuePath } from "../features/refs/page-routes";
 import { focusPageMain } from "../features/shell/roving";
 import { ROUTE_LOADERS } from "../route-table";
@@ -497,4 +500,72 @@ test("a preset button the reader was on keeps the focus when the shell draws the
       ).toBe(preset),
     { timeout: 5_000 }
   );
+});
+
+test("a block address with an encoded colon claims its row after a redraw", async () => {
+  const original = window.location.href;
+  window.history.replaceState(null, "", blockFragment("q:1"));
+  const hold = Promise.withResolvers<void>();
+  let hidden = false;
+
+  function AddressedRow() {
+    const drawing = useDrawing();
+    const claim = useDrawingClaim();
+    const row = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+      if (drawing > 0 && claim("address")) row.current?.focus();
+    }, [claim, drawing]);
+    return <div data-node-id="spec-md#b-q:1" data-node-row="" ref={row} tabIndex={-1} />;
+  }
+
+  function Page() {
+    const main = useRef<HTMLElement>(null);
+    return (
+      <main ref={main}>
+        <Suspense fallback={<p>Route loading</p>}>
+          <PageDrawings page={main}>
+            <Hold />
+            <button type="button">Previous control</button>
+            <AddressedRow />
+          </PageDrawings>
+        </Suspense>
+      </main>
+    );
+  }
+
+  function Hold(): null {
+    if (hidden) throw hold.promise;
+    return null;
+  }
+
+  const view = render(<Page />);
+  try {
+    const previous = view.getByRole("button", { name: "Previous control" }) as HTMLButtonElement;
+    const row = view.container.querySelector('[data-node-id="spec-md#b-q:1"]');
+    expect(row).not.toBeNull();
+    act(() => previous.focus());
+    expect(document.activeElement).toBe(previous);
+    await act(async () => {
+      hidden = true;
+      view.rerender(<Page />);
+    });
+    expect(view.getByText("Route loading")).not.toBeNull();
+    act(() => {
+      previous.blur();
+      previous.disabled = true;
+    });
+    await act(async () => {
+      hidden = false;
+      hold.resolve();
+      view.rerender(<Page />);
+    });
+    expect(view.queryByText("Route loading")).toBeNull();
+    expect(view.container.querySelector('[data-node-id="spec-md#b-q:1"]')).toBe(row);
+    await waitFor(() =>
+      expect(document.activeElement, "the encoded address did not claim its row").toBe(row)
+    );
+  } finally {
+    window.history.replaceState(null, "", original);
+    view.unmount();
+  }
 });
