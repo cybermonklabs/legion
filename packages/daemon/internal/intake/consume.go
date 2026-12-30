@@ -292,7 +292,6 @@ func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.Cons
 			filters = append(filters, projectEventSubject(project, eventType))
 		}
 	}
-	filters = append(filters, privateSubject(spec.Project, "notifications.dispatch.issue.>"))
 	for _, eventType := range projectRankEventTypes {
 		filters = append(filters, privateSubject(spec.Project, projectEventSubject(spec.Project, eventType)))
 	}
