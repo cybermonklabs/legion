@@ -340,7 +340,9 @@ func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, pa
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	a.s.agentReads.ServeHTTP(out, req)
-	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut,
+	body := out.body.Bytes()
+	out.body = bytes.Buffer{}
+	return agentwire.CallAnswer{Status: out.status, Body: body, Cut: out.cut,
 		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
 }
 

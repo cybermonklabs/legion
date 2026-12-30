@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -166,6 +168,59 @@ func raise(most *atomic.Int32, now int32) {
 		seen := most.Load()
 		if now <= seen || most.CompareAndSwap(seen, now) {
 			return
+		}
+	}
+}
+
+// TestAnAnsweredAgentReadsWriterHoldsNoneOfItsAnswer: an idle database connection keeps the
+// context of the last statement it ran, and through the access log's recorder in that context the
+// writer of the agent's read that ran it. Once the read is answered, that writer holds none of the
+// answer, so each connection of the pool cannot keep up to CallBodyLimit bytes of an answer sent.
+func TestAnAnsweredAgentReadsWriterHoldsNoneOfItsAnswer(t *testing.T) {
+	t.Parallel()
+	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	answer := `["` + strings.Repeat("a", 64<<10) + `"]`
+	freed, writers := make(chan struct{}), make(chan http.ResponseWriter, 1)
+	var first sync.Once
+	served.agentReads = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(answer))
+		first.Do(func() {
+			written := w.(*goingAgentResponse).body.Bytes()
+			runtime.AddCleanup(&written[0], func(freed chan struct{}) { close(freed) }, freed)
+			writers <- w
+		})
+	})
+	listener, err := served.listenAgentAtItsDirectory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	ctx, done := context.WithTimeout(t.Context(), 15*time.Second)
+	defer done()
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	run := startCommandBarRun(t, mux, "alice")
+	claimed, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "reader"})
+	if err != nil || claimed.Run == nil || claimed.Run.ID != run {
+		t.Fatalf("claim = %+v, %v", claimed.Run, err)
+	}
+	read, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: claimed.Run.LeaseToken, Kind: agentwire.KindRoute,
+		Tool: "read_progress", Arguments: json.RawMessage(`{"project":"DEMO"}`)})
+	if err != nil || read.Status != http.StatusOK || string(read.Body) != answer {
+		t.Fatalf("the read = %d with %d bytes, %v; want 200 with the %d bytes of the answer", read.Status, len(read.Body), err, len(answer))
+	}
+	kept := <-writers
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		runtime.GC()
+		select {
+		case <-freed:
+			runtime.KeepAlive(kept)
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			runtime.KeepAlive(kept)
+			t.Fatal("the read's writer still holds its answer 10 s after the read was answered")
 		}
 	}
 }
