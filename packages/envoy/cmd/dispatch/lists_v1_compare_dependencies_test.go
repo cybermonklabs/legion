@@ -391,7 +391,7 @@ func retractV1SameAnswer(t *testing.T, conn *pgx.Conn, ask model.Ask) {
 	}
 	change := asks.Recorded(asks.StateResolved, nil, &resolution)
 	change.Who, change.At, change.Event = resolution.Actor, at, written.ID
-	if _, err := asks.Settle(ctx, tx, ask.ID, change); err != nil {
+	if _, err := asks.SettleAtOnce(ctx, tx, ask.ID, change); err != nil {
 		t.Fatalf("retract the answer on its actual ask node: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
