@@ -130,23 +130,24 @@ export function useInboxThreadRows({
   const answersError = useFailedRead(myAnswersQuery().queryKey)?.error;
   const principal = useQuery(whoAmIQuery()).data;
   const human = isHuman(principal);
+  const reads = human && !asksOnly;
   const threads = useQuery({
     ...inboxThreadsQuery(),
-    enabled: human && !asksOnly && show === "inbox",
+    enabled: reads && show === "inbox",
   });
   const done = show === "done";
   const dismissed = useInfiniteQuery({
     ...dismissedThreadsQuery(),
-    enabled: human && !asksOnly && done,
+    enabled: reads && done,
   });
-  const answers = useInfiniteQuery({ ...myAnswersQuery(), enabled: human && !asksOnly && done });
+  const answers = useInfiniteQuery({ ...myAnswersQuery(), enabled: reads && done });
   const pages = dismissed.data?.pages;
   const answerPages = answers.data?.pages;
   const { marks, marksRetry } = useQueries({
     combine: marksByAnswer,
-    queries: (done ? (answerPages ?? []) : []).map((page) => {
+    queries: (reads && done ? (answerPages ?? []) : []).map((page) => {
       const askIds = [...new Set((page.rows ?? []).map((row) => row.ask_id))].sort();
-      return { ...myAgreementsQuery(askIds), enabled: human && askIds.length > 0 };
+      return { ...myAgreementsQuery(askIds), enabled: askIds.length > 0 };
     }),
   });
   const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
@@ -183,7 +184,6 @@ export function useInboxThreadRows({
   );
   const read = done ? doneRead?.rows : inboxRows;
   const adoptedRows = useMotionHold(read, listRef, { of: show });
-  const reads = human && !asksOnly;
   const readRefused = reads && (done ? dismissedError : threadsError) !== undefined;
   const fetched = done
     ? (dismissed.isFetched || dismissed.isError) && (answers.isFetched || answers.isError)
@@ -217,9 +217,9 @@ export function useInboxThreadRows({
   return {
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
-    answersError: done ? answersError : undefined,
+    answersError: reads && done ? answersError : undefined,
     answersRetry: retryOf([answers]),
-    dismissedError: done ? dismissedError : undefined,
+    dismissedError: reads && done ? dismissedError : undefined,
     dismissedRetry: retryOf([dismissed]),
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,

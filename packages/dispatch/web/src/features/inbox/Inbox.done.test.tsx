@@ -1232,6 +1232,70 @@ test.each(
   }
 );
 
+test.each(["answers", "dismissed threads"] as const)(
+  "Retry of the %s in Done, pressed without a connection, can be pressed again when its read fails too",
+  async (list) => {
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
+    try {
+      await waitFor(() => expect(pages.listed()).toBe("51"));
+      pages.state.first = "down";
+      await act(() => queryClient.invalidateQueries({ queryKey: pages.queryKey }));
+      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+      const retry = within(pages.line() as HTMLElement).getByRole("button", { name: "Retry" });
+      act(() => {
+        onlineManager.setOnline(false);
+        retry.focus();
+      });
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
+      expect(pages.line()).toHaveTextContent("Dispatch is down");
+      expect(document.activeElement).toBe(retry);
+
+      pages.state.first = "loads";
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => expect(pages.line()).toBeNull());
+    } finally {
+      onlineManager.setOnline(true);
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+test("Done narrowed to one agent says nothing of a failed refresh of the answers, their Agree marks and the dismissed threads, which it does not list", async () => {
+  const widthWas = widenToReadingPane();
+  const pages = donePages("answers");
+  let shown = renderInbox("/?show=done");
+  const client = shown.queryClient;
+  const lines = () =>
+    document.querySelectorAll(
+      "[data-done-answers-failed], [data-done-dismissed-failed], [data-done-marks-failed]"
+    ).length;
+  try {
+    await waitFor(() => expect(pages.listed()).toBe("51"));
+    spyOn(api, "listMyReplies").mockRejectedValue(new Error("Dispatch is down"));
+    spyOn(api, "listMyAgreements").mockRejectedValue(new Error("Dispatch is down"));
+    pages.state.first = "down";
+    await act(() => client.invalidateQueries());
+    await waitFor(() => expect(lines()).toBe(3));
+    shown.unmount();
+
+    shown = renderInbox("/?show=done&agent=session-1", { client });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+    expect(document.querySelector("[data-inbox-row]")).toBeNull();
+    expect(lines()).toBe(0);
+  } finally {
+    shown.unmount();
+    widthWas();
+  }
+});
+
 test("Retry of a failed refresh of the Agree marks, pressed without a connection, is held and then hands the focus on", async () => {
   doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
