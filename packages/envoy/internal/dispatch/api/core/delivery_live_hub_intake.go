@@ -216,6 +216,12 @@ func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 		h.dirtyIssueLocked(g, issueKey, p0, now)
 	case "architecture.synced":
 		h.dirtyAllLocked(g, now, deliveryMarkEvent)
+	case "project.access_changed":
+		var access model.ProjectAccessEventPayload
+		payload, _ := event.Payload.(json.RawMessage)
+		if err := json.Unmarshal(payload, &access); err == nil && access.Change == model.AccessVisibilityChanged {
+			h.dirtyLegionBoardLocked(g, access.Project, now)
+		}
 	}
 	if event.Actor.Kind == "session" && event.Actor.ID != "" {
 		origin := event.Actor.Origin
@@ -285,6 +291,14 @@ func (h *DeliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, no
 				view.heardIssues = map[string]bool{}
 			}
 			view.heardIssues[key] = view.heardIssues[key] || p0
+		}
+	}
+}
+
+func (h *DeliveryHub) dirtyLegionBoardLocked(g *hubGeneration, project string, now time.Time) {
+	for _, view := range g.views {
+		if view.spec.kind == LegionBoardView && view.spec.project == project {
+			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
 		}
 	}
 }
