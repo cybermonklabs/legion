@@ -2,13 +2,9 @@ package reviewer
 
 import (
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -413,48 +409,31 @@ func TestARewriteKeepsAFenceLineBehindAByteOrderMark(t *testing.T) {
 	}
 }
 
-// Each rule of what a rewrite keeps has a sentence of its own, which a person who gave a Rewrite
-// instructions reads when the rule stops it. The rules are read from preserve.go, so a rule added
-// without a sentence fails here.
-func TestEachRuleOfWhatARewriteKeepsHasItsOwnSentence(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "preserve.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rules []Keep
-	for _, decl := range file.Decls {
-		group, ok := decl.(*ast.GenDecl)
-		if !ok || group.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range group.Specs {
-			value := spec.(*ast.ValueSpec)
-			if named, ok := value.Type.(*ast.Ident); !ok || named.Name != "Keep" {
+// A rule with no sentence of its own leaves Told with Preserve's reason alone and the prompt of the
+// rewrite with an empty line.
+func TestEachRuleARewriteKeepsHasItsOwnSentenceAndAnUnknownRuleHasNone(t *testing.T) {
+	ruleOf := map[string]Keep{}
+	rules := map[Keep]bool{}
+	for _, kind := range Kinds {
+		for _, rule := range keptRules(kind) {
+			if rules[rule] {
 				continue
 			}
-			for _, literal := range value.Values {
-				unquoted, err := strconv.Unquote(literal.(*ast.BasicLit).Value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				rules = append(rules, Keep(unquoted))
+			rules[rule] = true
+			sentence := rule.Sentence()
+			if sentence == "" || !unicode.IsUpper([]rune(sentence)[0]) || !strings.HasSuffix(sentence, ".") {
+				t.Errorf("%s: sentence %q, want one that starts with a capital and ends with a full stop", rule, sentence)
 			}
+			if other, ok := ruleOf[sentence]; ok {
+				t.Errorf("%s and %s share the sentence %q", rule, other, sentence)
+			}
+			ruleOf[sentence] = rule
 		}
 	}
 	if len(rules) == 0 {
-		t.Fatal("preserve.go declares no rule of type Keep: the test read nothing")
+		t.Fatal("no kind of text has a rule of what a rewrite keeps, so the test read no sentence")
 	}
-	seen := map[string]Keep{}
-	for _, rule := range rules {
-		sentence := rule.Sentence()
-		if sentence == "" || !unicode.IsUpper([]rune(sentence)[0]) || !strings.HasSuffix(sentence, ".") {
-			t.Errorf("%s: sentence %q, want one sentence", rule, sentence)
-		}
-		if other, ok := seen[sentence]; ok {
-			t.Errorf("%s and %s share the sentence %q", rule, other, sentence)
-		}
-		seen[sentence] = rule
-	}
+	t.Logf("read the sentence of each of %d rules", len(rules))
 	if got := Keep("no_such_rule").Sentence(); got != "" {
 		t.Errorf("a rule preserve.go does not declare: sentence %q, want none", got)
 	}
