@@ -2126,20 +2126,61 @@ test("a listed collection item always names its experiment", async () => {
   ).toBe(false);
 });
 
-test("a label with no tie in the window is not listed: this model knows a label only by its ties", async () => {
+test("the collection lists a label with no tie in the window, with a null count and the item's reason", async () => {
   using model = experimentModel();
   withProject(model);
   const before = await get(model, collectionPath, window);
-  model.db.run(
-    `INSERT INTO experiment_memberships VALUES ('ACME/experiment:exp-c', 'box-9', 'earlier', NULL, 'prover', ?, ?, '["issue_label"]')`,
-    [day.from - 2 * hour, day.from - hour]
+  // The label's only tie ends an hour before the window.
+  labelTies(
+    model,
+    ["box-9", "earlier"],
+    [{ from: day.from - 2 * hour, to: day.from - hour }],
+    "ACME/experiment:exp-c"
   );
   model.db.run("INSERT INTO session_spans VALUES ('box-9', 'earlier', ?, ?)", [
     day.from - 2 * hour,
     day.from - hour,
   ]);
+  const noTie = "no session of the experiment is in the window";
+  const item = await get(
+    model,
+    "/api/v2/projects/ACME/activity/experiments/experiment%3Aexp-c",
+    window
+  );
+  expect([item.status, item.body.total.sessions, item.body.total.sessions_unknown]).toEqual([
+    200,
+    null,
+    noTie,
+  ]);
   const after = await get(model, collectionPath, window);
-  expect([after.body.total, after.body.items]).toEqual([before.body.total, before.body.items]);
+  expect([after.status, after.body.total, after.body.total_unknown]).toEqual([
+    200,
+    before.body.total + 1,
+    null,
+  ]);
+  expect(after.body.items).toEqual([
+    ...before.body.items,
+    { label: "experiment:exp-c", experiment: "exp-c", sessions: null, sessions_unknown: noTie },
+  ]);
+});
+
+test("the collection counts a label's tie whose session has no span in the window, as the item counts it", async () => {
+  using model = experimentModel();
+  withProject(model);
+  labelTies(model, ["box-1", "spanless"], [{ from: day.from, to: null }], "ACME/experiment:exp-c");
+  const item = await get(
+    model,
+    "/api/v2/projects/ACME/activity/experiments/experiment%3Aexp-c",
+    window
+  );
+  expect([item.status, item.body.total.sessions]).toEqual([200, 1]);
+  const listed = await get(model, collectionPath, window);
+  expect(listed.body.items).toContainEqual({
+    label: "experiment:exp-c",
+    experiment: "exp-c",
+    sessions: 1,
+    sessions_unknown: null,
+  });
 });
 
 test("a project the store shows is found though no issue of it is in the model; a project with no evidence is PROJECT_NOT_FOUND", async () => {

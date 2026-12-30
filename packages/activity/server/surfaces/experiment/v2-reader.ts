@@ -16,7 +16,6 @@ import {
   type ReadModel,
   sessionRowsDetail,
 } from "../../model";
-import { labelTiesCurrentSql } from "../../model/experiments";
 import { sessionSpans } from "../../model/session-spans";
 import { msText } from "../../model/time-ns";
 import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
@@ -27,6 +26,7 @@ import { costRowsSql, modelCallRowsSql, type Scope, toolRowsSql } from "./call-w
 import { type Experiment, type ExperimentList, toolDaySource } from "./contract";
 import {
   type CallGap,
+  labelTieInWindowSql,
   labelTieLegionSql,
   readExperiment,
   readExperimentList,
@@ -46,7 +46,15 @@ import {
 import { itemGrades } from "./v2-grades";
 import { itemIssueSamples } from "./v2-issues";
 import type { CallFacts, ItemFacts, Notices, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
-import { exactMs, type Known, type Ms, partNames, publishedHours, windowText } from "./v2-item";
+import {
+  exactMs,
+  type Known,
+  type Ms,
+  noTie,
+  partNames,
+  publishedHours,
+  windowText,
+} from "./v2-item";
 import { type ExperimentRead, type ExperimentSelection, withExperimentSelection } from "./window";
 
 /*
@@ -136,10 +144,12 @@ export interface CollectionFacts {
  * cannot see, a window the read model covers only in part or not at all, and keeps the refusal of
  * a data set without a membership read.
  *
- * A label is known to this read model only through its ties, so a label with no tie in the window
- * has no row and is not listed; Dispatch, which reads the labels themselves, lists it with a null
- * count. A stored label whose ID breaks LINUX-3995's rule names no experiment, so the reader leaves
- * it out, and the list is complete without it.
+ * The reader lists every label the data set holds. A label with no session in the window, which
+ * the reader counts 0, has a null count with the item's reason (API design: "A label with no
+ * returned tie has a null session count with a reason"). This read model knows a label only by the
+ * writer's rows, which it keeps for a label with a tie in the data set's window; a label with no
+ * tie there is unknown, and its item is NOT_FOUND too. A stored label whose ID breaks LINUX-3995's
+ * rule names no experiment, so the reader leaves it out, and the list is complete without it.
  */
 export function readCollectionFromExperimentReader(
   model: ReadModel,
@@ -179,14 +189,16 @@ export function readCollectionFromExperimentReader(
       }
       // The reader names each row by the value that selects it again, which for a project is the
       // label's whole key; the collection sends that key's label and its experiment ID. Every
-      // count and every reason comes through as the reader wrote it.
+      // other count and every reason comes through as the reader wrote it.
       const prefix = experimentLabelKey(project, "");
       return {
         items: list.items.map(({ experiment, sessions, sessions_unknown }) => {
           const label = experiment.slice(prefix.length);
           const id = labelExperimentId(label);
           if (id === null) throw new Error(`The list reader gave ${experiment}, no experiment.`);
-          return { label, experiment: id, sessions, sessions_unknown };
+          return sessions === 0
+            ? { label, experiment: id, sessions: null, sessions_unknown: noTie }
+            : { label, experiment: id, sessions, sessions_unknown };
         }),
         total: totalUnknown === null ? list.total : null,
         total_unknown: totalUnknown,
@@ -837,12 +849,7 @@ function readUnpublishedTies(db: Database, read: ExperimentRead, member: string)
     .query<UnpublishedRow, Bindings>(
       `WITH ties AS (
          SELECT host, session_id, role, started_at, ended_at FROM experiment_memberships m
-         WHERE experiment_id = $member AND evidence = '["issue_label"]'
-           AND CASE WHEN ${labelTiesCurrentSql} THEN EXISTS (
-               SELECT 1 FROM experiment_label_ties t
-               WHERE (t.experiment_id, t.host, t.session_id) = (m.experiment_id, m.host, m.session_id)
-                 AND t.started_at < $to AND coalesce(t.ended_at, $to) > $from
-             ) ELSE started_at < $to AND coalesce(ended_at, $to) > $from END
+         WHERE experiment_id = $member AND evidence = '["issue_label"]' AND ${labelTieInWindowSql("m")}
            AND (host, session_id) NOT IN (
              SELECT host, session_id FROM temp.experiment_read_sessions
              WHERE from_at < $to AND to_at > $from

@@ -201,7 +201,7 @@ export interface ItemFacts {
 }
 
 const topSessions = 8;
-const noTie = "no session of the experiment is in the window";
+export const noTie = "no session of the experiment is in the window";
 
 const sent = (usd: Known) => (usd.value === null ? null : sentUsd(usd.value));
 

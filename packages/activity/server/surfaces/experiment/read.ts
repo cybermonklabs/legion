@@ -414,6 +414,18 @@ export function labelTieLegionSql(rows: string, label: string) {
 }
 
 /**
+ * Whether the label row `m` has a tie that overlaps the bound window. A generation whose writer
+ * kept no label ties has only the row's own bounds.
+ */
+export function labelTieInWindowSql(m: string) {
+  return `CASE WHEN ${labelTiesCurrentSql} THEN EXISTS (
+      SELECT 1 FROM experiment_label_ties t
+      WHERE (t.experiment_id, t.host, t.session_id) = (${m}.experiment_id, ${m}.host, ${m}.session_id)
+        AND t.started_at < $to AND coalesce(t.ended_at, $to) > $from
+    ) ELSE ${m}.started_at < $to AND coalesce(${m}.ended_at, $to) > $from END`;
+}
+
+/**
  * The selected experiments' delivered proofs beside their agents' time. A session's role and
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
  * `configuration` gives the project of the scoped merge facts read. The canonical cost carries
@@ -1129,10 +1141,12 @@ export function readExperiment(
 }
 
 /**
- * One offset page of the experiments with a member session that belongs to them in the window,
- * by the item read's rule (`experimentScopeSql`), most sessions first, then by ID (see
- * `ExperimentList`). It refuses with 503 a data set that holds no experiment membership
- * read, because its experiments are not known.
+ * One offset page of the experiments of the selected scope, most sessions in the window first,
+ * then by ID (see `ExperimentList`). A session counts by the item read's rule
+ * (`experimentScopeSql`). A project lists every label the data set holds, a label with no session
+ * in the window with 0; any other scope lists the experiments with a session in the window. It
+ * refuses with 503 a data set that holds no experiment membership read, because its experiments
+ * are not known.
  */
 export function readExperimentList(
   db: Database,
@@ -1247,11 +1261,24 @@ export function readExperimentList(
            OR EXISTS (SELECT 1 FROM observed o
              WHERE o.experiment_id = m.experiment_id AND o.host = m.host AND o.session_id = m.session_id))`
     : "";
+  const project = scope.kind === "project";
+  // A label's tie in the window counts its session though the session has no published hour in
+  // it, as the item counts it (API design: "A returned tie counts as a session even when `periods`
+  // is empty").
+  const tied = project
+    ? `UNION ALL
+       SELECT m.experiment_id, m.host, m.session_id, 0 FROM experiment_memberships m
+       WHERE ${inScope("m.")} AND m.evidence = '["issue_label"]' AND ${labelTieInWindowSql("m")}`
+    : "";
+  const experiments = project
+    ? `SELECT DISTINCT experiment_id AS id FROM experiment_memberships WHERE ${inScope("")}`
+    : "SELECT id FROM counted";
   const counted = `WITH observed AS (
       SELECT DISTINCT experiment_id, host, session_id
       FROM (${windowedExperimentMembers(db, generation, `SELECT * FROM experiment_memberships WHERE ${inScope("")}`)})
     ), observed_or_rowless AS (
       SELECT experiment_id, host, session_id, 0 AS rowless FROM observed
+      ${tied}
       ${rowless}
     ), members AS (
       SELECT experiment_id, host, session_id, max(rowless) AS rowless
@@ -1261,6 +1288,9 @@ export function readExperimentList(
         json_group_array(json_array(host, session_id) ORDER BY host, session_id)
           FILTER (WHERE rowless = 1) AS missing
       FROM members GROUP BY experiment_id
+    ), listed AS (
+      SELECT e.id, coalesce(c.sessions, 0) AS sessions, coalesce(c.missing, '[]') AS missing
+      FROM (${experiments}) e LEFT JOIN counted c USING (id)
     )`;
   const window: Bindings = { from: read.from, to: read.to, prefix };
   if (hasCutNotes) {
@@ -1270,12 +1300,12 @@ export function readExperimentList(
   const total =
     totalUnknown === null
       ? (db
-          .query<{ n: number }, Bindings>(`${counted} SELECT count(*) AS n FROM counted`)
+          .query<{ n: number }, Bindings>(`${counted} SELECT count(*) AS n FROM listed`)
           .get(window)?.n ?? 0)
       : null;
   const rows = db
     .query<{ id: string; sessions: number; missing: string }, Bindings>(
-      `${counted} SELECT id, sessions, missing FROM counted ORDER BY sessions DESC, id LIMIT $limit OFFSET $offset`
+      `${counted} SELECT id, sessions, missing FROM listed ORDER BY sessions DESC, id LIMIT $limit OFFSET $offset`
     )
     .all({ ...window, ...page });
   return {
