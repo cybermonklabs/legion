@@ -1,4 +1,4 @@
-export const OPEN_SHARE = 0.35;
+export const OPEN_SHARE = 0.37;
 
 export const OPEN_CAP_SHARE = 0.5;
 
