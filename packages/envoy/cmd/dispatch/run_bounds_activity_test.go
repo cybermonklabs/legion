@@ -490,6 +490,7 @@ func probeGo(stop <-chan struct{}) probeRuns {
 		case <-ticker.C:
 		}
 		before, _ := schedstat(path)
+		ran := threadCPU()
 		began := time.Now()
 		for range 4 {
 			sum := sha256.Sum256(block)
@@ -497,6 +498,21 @@ func probeGo(stop <-chan struct{}) probeRuns {
 		}
 		took := time.Since(began)
 		after, _ := schedstat(path)
-		runs.add(took, after.minus(before))
+		cost := after.minus(before)
+		cost.cpu = threadCPU() - ran
+		runs.add(took, cost)
 	}
+}
+
+// rusageThread is Linux's RUSAGE_THREAD: getrusage of the calling thread alone.
+const rusageThread = 1
+
+// threadCPU is the CPU time of the calling thread. Its schedstat counts no time of the turn it
+// is in, so it cannot time work on itself.
+func threadCPU() time.Duration {
+	var usage syscall.Rusage
+	if syscall.Getrusage(rusageThread, &usage) != nil {
+		return 0
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }

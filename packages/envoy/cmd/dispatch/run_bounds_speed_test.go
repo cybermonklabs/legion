@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -147,11 +148,46 @@ type windowCost struct {
 	backends            int
 	postgresRan         sched
 	cpus                cpuTimes
+	goRuntime           map[string]goRuntimeFigure
 }
 
 func (c windowCost) String() string {
 	return fmt.Sprintf("server CPU %v, agent CPU %v, %d collections of the server pausing it %v; %s; the server's threads %s, the agent's %s, this test's %s, Postgres's %d backends %s",
 		c.serverCPU.Round(time.Millisecond), c.agentCPU.Round(time.Millisecond), c.collections, c.paused, c.cpus, c.server, c.agent, c.test, c.backends, c.postgresRan)
+}
+
+// runtimeWords words what the server's Go runtime counted over a window (goRuntimeFigures): how
+// long its goroutines waited to run once they could, what its collector took, and what it
+// allocated and kept.
+func (c windowCost) runtimeWords() string {
+	figure := func(name string) float64 { return c.goRuntime[name].Value }
+	seconds := func(name string) time.Duration {
+		return time.Duration(figure(name) * float64(time.Second)).Round(time.Millisecond)
+	}
+	waits := c.goRuntime["/sched/latencies:seconds"]
+	var total, over uint64
+	for i, n := range waits.Counts {
+		total += n
+		if waits.Upper[i] > 0.001 {
+			over += n
+		}
+	}
+	at := func(share float64) string {
+		want := uint64(math.Ceil(share * float64(total)))
+		var seen uint64
+		for i, n := range waits.Counts {
+			seen += n
+			if seen >= want && n > 0 {
+				return time.Duration(waits.Upper[i] * float64(time.Second)).Round(time.Microsecond).String()
+			}
+		}
+		return "UNKNOWN"
+	}
+	return fmt.Sprintf("the server's goroutines waited to run %d times: p99 under %s, p99.9 under %s, the longest under %s, %d over 1ms; its collector ran %v cycles, assists %v, dedicated workers %v, idle workers %v, pauses %v of CPU and %v of the program's time; it allocated %.0f MiB and kept %.0f MiB live",
+		total, at(0.99), at(0.999), at(1), over, figure("/gc/cycles/total:gc-cycles"),
+		seconds("/cpu/classes/gc/mark/assist:cpu-seconds"), seconds("/cpu/classes/gc/mark/dedicated:cpu-seconds"),
+		seconds("/cpu/classes/gc/mark/idle:cpu-seconds"), seconds("/cpu/classes/gc/pause:cpu-seconds"),
+		seconds("/sched/pauses/total/gc:seconds"), figure("/gc/heap/allocs:bytes")/(1<<20), figure("/gc/heap/live:bytes")/(1<<20))
 }
 
 // costNow reads the CPU time the server and its agent have spent, and the server's collections
@@ -170,11 +206,13 @@ func (s *runServer) costNow(t *testing.T) windowCost {
 			NumGC        uint32
 			PauseTotalNs uint64
 		} `json:"memstats"`
+		GoRuntime map[string]goRuntimeFigure `json:"go_runtime"`
 	}
 	if err := json.NewDecoder(answer.Body).Decode(&vars); err != nil {
 		t.Fatalf("read the server's memstats: %v", err)
 	}
 	cost.collections, cost.paused = vars.Memstats.NumGC, time.Duration(vars.Memstats.PauseTotalNs)
+	cost.goRuntime = vars.GoRuntime
 	cost.server, cost.agent, cost.test = threadsSched(s.command.Process.Pid), threadsSched(agent), threadsSched(os.Getpid())
 	if cost.postgres, err = s.postgresSched(t.Context()); err != nil {
 		t.Fatalf("read the schedstat of Postgres's backends: %v", err)
@@ -188,7 +226,32 @@ func (c windowCost) since(before windowCost) windowCost {
 	return windowCost{serverCPU: c.serverCPU - before.serverCPU, agentCPU: c.agentCPU - before.agentCPU,
 		collections: c.collections - before.collections, paused: c.paused - before.paused,
 		server: c.server.minus(before.server), agent: c.agent.minus(before.agent), test: c.test.minus(before.test),
-		backends: backends, postgresRan: ran, cpus: c.cpus.minus(before.cpus)}
+		backends: backends, postgresRan: ran, cpus: c.cpus.minus(before.cpus), goRuntime: runtimeSince(c.goRuntime, before.goRuntime)}
+}
+
+// runtimeSince is what the runtime counted from before to now: each count's difference, each
+// histogram's by bucket, and the live heap as now holds it.
+func runtimeSince(now, before map[string]goRuntimeFigure) map[string]goRuntimeFigure {
+	since := make(map[string]goRuntimeFigure, len(now))
+	for name, figure := range now {
+		was := before[name]
+		if name == "/gc/heap/live:bytes" {
+			since[name] = figure
+			continue
+		}
+		delta := goRuntimeFigure{Value: figure.Value - was.Value, Upper: figure.Upper}
+		if figure.Counts != nil {
+			delta.Counts = make([]uint64, len(figure.Counts))
+			for i, n := range figure.Counts {
+				if i < len(was.Counts) {
+					n -= was.Counts[i]
+				}
+				delta.Counts[i] = n
+			}
+		}
+		since[name] = delta
+	}
+	return since
 }
 
 // processCPU is the user and system CPU time process pid has spent, from /proc/<pid>/stat.
@@ -381,6 +444,7 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	idleCost := s.costNow(t).since(before)
 	t.Logf("c29 idle: %s", idle)
 	t.Logf("c29 idle: %s", idleCost)
+	t.Logf("c29 idle: %s", idleCost.runtimeWords())
 	t.Logf("c29 idle: %s", idle.servedSplit(fixed))
 	_, idleSampled := s.sampledWindow(t, fixed, nil)
 	fixedStatements := idleSampled.activity.clientStatements()
@@ -430,6 +494,7 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	}
 	t.Logf("c29 loaded: %s", loaded)
 	t.Logf("c29 loaded: %s", loadedCost)
+	t.Logf("c29 loaded: %s", loadedCost.runtimeWords())
 	t.Logf("c29 loaded: %s", loaded.servedSplit(fixed))
 	t.Logf("c29 loaded: %d decisions and %d writings answered while it was timed, %d runs planned while it was timed or fed; this machine runs %d CPUs, this test %d",
 		calls, written, planned, runtime.NumCPU(), runtime.GOMAXPROCS(0))
@@ -438,6 +503,7 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	}
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instant)
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instantCost)
+	t.Logf("c29 loaded, the stand-in models answering at once: %s", instantCost.runtimeWords())
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instant.servedSplit(fixed))
 	t.Logf("c29: the loaded p99 is %.2f times the idle p99 (bound: below 2); with the stand-in models answering at once it is %.2f times (no bound)",
 		float64(p99(loaded.reads))/float64(p99(idle.reads)), float64(p99(instant.reads))/float64(p99(idle.reads)))
