@@ -883,9 +883,27 @@ fn age_ms(t: (i64, i64)) -> i64 {
 }
 
 /// Whether whatever changes from now on gets a later time than this one of a file. The kernel gives files the time of its last
-/// tick, and no tick is that long.
+/// tick, and `CLOCK_REALTIME_COARSE` is that clock.
+pub fn tick_is_over(t: (i64, i64)) -> bool {
+    let mut now: timespec = unsafe { std::mem::zeroed() };
+    unsafe { clock_gettime(CLOCK_REALTIME_COARSE, &mut now) };
+    // As in `age_ms`: FAT has the longest steps, of two seconds.
+    let end = if t.1 == 0 { t.0 + 2 } else { t.0 };
+    (now.tv_sec, now.tv_nsec) > (end, t.1)
+}
+
+/// The same, with a margin for a file system whose times come from another clock.
 pub fn tells(t: (i64, i64)) -> bool {
-    age_ms(t) >= 20
+    tick_is_over(t) && age_ms(t) >= 20
+}
+
+/// Waits until [`tick_is_over`]. That takes a tick of the clock at most, and up to two seconds where a file system keeps whole
+/// seconds. A time from further ahead is that of a clock that was put back, or of another machine, and nobody waits for it.
+pub fn outlast(t: (i64, i64)) {
+    let step = if t.1 == 0 { 2000 } else { 0 };
+    while !tick_is_over(t) && age_ms(t) > -20 - step {
+        std::thread::sleep(Duration::from_micros(500));
+    }
 }
 
 #[cfg(test)]
