@@ -1281,9 +1281,9 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 					return
 				}
 			case <-broke:
-				consuming.Drain()
+				consuming.Stop()
 			case <-silent:
-				consuming.Drain()
+				consuming.Stop()
 			}
 			if !endedAndConnected(running, consuming, conn, broke, changed) {
 				inHand.Lock()
