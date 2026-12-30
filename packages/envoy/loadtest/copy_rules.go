@@ -34,6 +34,7 @@ type copyTableRule struct {
 	TopicCols         []string
 	TargetCols        []string
 	EventIDCols       []string
+	EventBoundaryCols []string
 	NoEventIDCols     map[string]string
 	TextCols          []string
 	KeptJSONFields    map[string]copyKeptField
@@ -274,6 +275,9 @@ var copyRules = map[string]copyTableRule{
 			"launch":   "the run's launch number, counted within the run",
 			"place":    "the launched task's place in its plan",
 			"start_no": "the step's start number, counted within its task",
+		},
+		EventBoundaryCols: []string{
+			"team_lifecycle_event_id",
 		},
 		Why: "each issue's workflow run launches belong to that issue's replica, with the run's and the binding's ids remapped as the workflow nodes' are",
 	},

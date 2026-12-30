@@ -55,6 +55,11 @@ var copyReviewPinTriggers = []string{"artifact_reviews_content_sha256_insert"}
 // now. A replica's is its source's, and a source that names none does not know it.
 var copyWrittenVersionTriggers = []string{"asks_written_version", "comments_written_version"}
 
+// copyBoundaryTriggers compute an order boundary (EventBoundaryCols) before each insert, from the
+// events the copy holds by then, and so would write over the boundary a replica takes from its
+// source.
+var copyBoundaryTriggers = []string{"workflow_run_launch_team_lifecycle"}
+
 // pauseQuietTriggers commits the triggers' pause, which every connection of the multiply then
 // reads, and keeps the mode of each for resumeQuietTriggers.
 func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
@@ -62,7 +67,7 @@ func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "create table loadtest_copy.paused_triggers (table_name text, name text, enabled text)"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyReviewPinTriggers, copyWrittenVersionTriggers)); err != nil {
+		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyBoundaryTriggers, copyOwedTriggers, copyReviewPinTriggers, copyWrittenVersionTriggers)); err != nil {
 			return fmt.Errorf("list the triggers the multiply pauses: %w", err)
 		}
 		return eachPausedTrigger(ctx, tx, func(p pausedTrigger) string { return "disable" })
