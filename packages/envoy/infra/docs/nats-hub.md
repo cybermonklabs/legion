@@ -609,6 +609,8 @@ Four settings of the broker, all of them optional:
 This release has no rights for a session on `native`. So a broker with `legacy,native` does not
 start, and says so. It also refuses to start with `native` offered and no install line, with new
 sessions on `native` that is not offered to every session, and with session ids named and no offer.
+It refuses too with `native` offered while `BROKER_NATS_OWN_ACCOUNT_KINDS` takes Dispatch or a
+listener kind back at a moment (`until:`, [The account layout](#the-account-layout)).
 
 **The requests.** The operator's entry of `BROKER_NATS_SERVICES` may send them, and so may the entry
 of the tool that moves sessions, `session-move/-/*=<account>`, except where the table says otherwise.
@@ -1946,8 +1948,34 @@ Whoever reads the stores through a `jsread` entry, a service or an agent, has to
 Those users are refused until then.
 The other kinds do not depend on each other.
 
+A kind that the setting names without a moment changes over one client at a time, each at its next sign-in, so for up to 15 minutes some of its clients sit in `$G` and others do not.
+With a moment the whole kind changes over within seconds: `dispatch@2027-01-20T12:00:00Z` leaves Dispatch in `$G` until then and places it in its own account from then on.
+No login of the kind lasts beyond the moment, so the hub ends each of them there, and each client signs in again.
+
+- Write the moment in UTC and whole seconds. The auth service does not start with another form, with a moment on `session`, or with a kind named twice.
+- Set the moment at least 15 minutes after the last copy of the auth service with the setting before has ended. A login that such a copy gave lasts up to 15 minutes and does not end at the moment.
+- The auth service judges the order of the kinds for the time before the first moment and from each moment on, never by the clock, so a copy that started once starts again.
+- Leave some seconds between the moments of two kinds of which one has to go first, since the hub ends a login up to a second after the moment and its client then signs in again.
+- The hub ends a login by its own clock, and the auth service chooses the account by its own. Where the hub's clock is ahead, a client that comes back too early gets its old account until the auth service's clock reaches the moment, for at least a second, and then changes over.
+- Name `audit-read` without a moment. Its reader opens its next connection before a login ends, so that it misses nothing, and it plans that by a login of 15 minutes.
+- Once the moment has passed, the word without it says the same.
+
 The way back is the same in the other direction: take the listener kinds and Dispatch out of the setting, then `session`, and only then the step off the hub, since nothing in `$G` reaches the stores in the other accounts.
-A session on the path `native` signs in only while the setting names the sessions, every listener kind and Dispatch, so ask first how many there are: `envoy-broker native-sessions` prints the number, and the way back waits until it is 0.
+With a moment, `dispatch@until:2027-01-20T12:00:00Z` keeps Dispatch in its own account until then and places it in `$G` from then on; take the word out once the moment has passed.
+A session on the path `native` signs in only while the setting names the sessions, every listener kind and Dispatch, so the way back begins with those sessions:
+
+1. Take `native` out of `BROKER_NATS_SESSION_PROFILES`, in a deploy of its own, and wait until the last copy of the auth service that offered it has ended. No session gets the path `native` from then on.
+2. Move each session that is on `native` back to `legacy`. `envoy-broker native-sessions` prints how many there are, and the way back waits until it is 0.
+3. Take the kinds out of the setting, or give them their moment.
+
+A copy of the auth service counts Dispatch or a listener kind with `until:` as gone back from its start on, not only from the moment: it refuses every session on `native`, which would lose its mail at the moment. So it does not start while `BROKER_NATS_SESSION_PROFILES` offers `native` too, and the message names both settings.
+On the way there `native` may be offered before the moment: a session on `native` is told to try again until then.
+
+Each copy of the auth service shows its settings in the name of its connection to the hub, so whoever deploys can compare what the running copies have: `envoy-broker-callout kinds=dispatch@2027-01-20T12:00:00Z,session native=no`.
+
+- `kinds=` lists the words of `BROKER_NATS_OWN_ACCOUNT_KINDS` as the setting has them, in the order of the alphabet, and says `none` for an empty setting. A name without it belongs to a release that does not know the setting.
+- `native=yes` says that `BROKER_NATS_SESSION_PROFILES` offers `native`, be it to the sessions of `BROKER_NATS_NATIVE_SESSIONS` alone, and `native=no` that it does not. A name without it counts as one that offers it.
+- `natslayout.ParseKindsWord` and `natslayout.ParseNativeWord` read the two words, and an unreadable word is an error.
 
 `accountLayoutEdgeMachines` lists the machine ids of the edge listeners whose inbox prefixes the step's delivery exports name.
 Set it from the same edge-listener list as the broker's `BROKER_NATS_SERVICES`, its `edge-listener` entries, so each edge listener the auth service admits has its exports.

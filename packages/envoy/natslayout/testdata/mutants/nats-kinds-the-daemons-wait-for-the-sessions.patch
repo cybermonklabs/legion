@@ -3,12 +3,12 @@
 # must fail: TestNATSCalloutSettings/changed_kinds_daemon
 --- a/packages/envoy/natslayout/kinds.go
 +++ b/packages/envoy/natslayout/kinds.go
-@@ -46,7 +46,7 @@
- 		}
- 		k.names = append(k.names, word)
- 	}
--	for _, sender := range append([]string{natsgrant.KindDispatch}, listenerKinds...) {
-+	for _, sender := range append([]string{natsgrant.KindDispatch, natsgrant.KindDaemon}, listenerKinds...) {
- 		if k.Has(sender) && !k.Has(KindSession) {
- 			return Kinds{}, fmt.Errorf("natslayout: %s names %s without %s, which has to change over first: it would hear nothing more of what %s sends", KindsVariable, sender, KindSession, sender)
+@@ -102,7 +102,7 @@
+ }
+ 
+ func (c Changed) ordered() error {
+-	for _, sender := range senderKinds {
++	for _, sender := range append([]string{natsgrant.KindDaemon}, senderKinds...) {
+ 		if c.Has(sender) && !c.Has(KindSession) {
+ 			return fmt.Errorf("names %s without %s, which has to change over first: it would hear nothing more of what %s sends", sender, KindSession, sender)
  		}
