@@ -23470,7 +23470,7 @@ describe("envoy OMP extension", () => {
       }
     });
 
-    test("a typed turn's pictures not yet handed over survive a session change, and count shown in the live session", async () => {
+    test("a typed turn's pending pictures are dropped on a session switch and never count as shown", async () => {
       const slug = "typed-handover-across-switch";
       const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
       const body = `Look:\n\n![shot.png](${address})`;
@@ -23478,7 +23478,7 @@ describe("envoy OMP extension", () => {
         {};
       const called = Promise.withResolvers<void>();
       const go = Promise.withResolvers<void>();
-      const images: unknown[] = [];
+      const images = Promise.withResolvers<readonly unknown[]>();
       const { agent, context, fixture } = await bootDirectSession(slug, {
         accept: () => ({ accepted: true, body }),
         dispatch: pictureRoutes(slug),
@@ -23488,7 +23488,7 @@ describe("envoy OMP extension", () => {
           const answer = (await handlers.input?.({ source: "extension", text }, context)) as
             | { readonly images?: readonly unknown[] }
             | undefined;
-          images.push(...(answer?.images ?? []));
+          images.resolve(answer?.images ?? []);
           return { handled: "prompt" };
         },
       });
@@ -23498,11 +23498,8 @@ describe("envoy OMP extension", () => {
       await called.promise;
       await fixture.handlers.get("session_switch")?.({}, sessionContext("ses_branched"));
       go.resolve();
-      for (let index = 0; index < 10 && images.length === 0; index += 1) {
-        await Promise.resolve();
-      }
 
-      expect(images).toEqual([image]);
+      expect(await images.promise).toEqual([]);
       await fixture.handlers.get("message_start")?.(
         {
           message: {
@@ -23514,7 +23511,7 @@ describe("envoy OMP extension", () => {
         },
         context
       );
-      expect(shownPictures("ses_branched").has(address)).toBe(true);
+      expect(shownPictures("ses_branched").has(address)).toBe(false);
       expect(shownPictures("ses_delivery").size).toBe(0);
     });
 
