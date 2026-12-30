@@ -15,6 +15,7 @@ import {
   isSafe,
   pageWait,
   place,
+  type ReadCall,
   readSent,
   readWanted,
   reread,
@@ -85,6 +86,13 @@ export function callList(turn: Turn): void {
   waiting(turn, "list", number);
 }
 
+/** While a read that names the mailbox has to wait, the first one of a connection goes without the name. */
+function readNow(turn: Turn, read: ReadCall): ReadCall | undefined {
+  const { mailbox_id: store, reach, ...unnamed } = read;
+  if (store === undefined || !isHeldElsewhere(turn, { kind: "mail", store })) return read;
+  return turn.state.mailbox.reading === "none" ? unnamed : undefined;
+}
+
 export function callRead(turn: Turn): void {
   if (turn.state.end !== undefined && (turn.state.mailbox.reading !== "none" || !owed(turn.state)))
     return;
@@ -102,11 +110,11 @@ export function callRead(turn: Turn): void {
     later(turn, pageWait(turn.state.mailbox));
     return;
   }
-  const { moment, isFirst, why, ...request } = demand;
-  const { mailbox_id: store } = request;
-  if (store !== undefined && isHeldElsewhere(turn, { kind: "mail", store })) return;
-  update(turn, { mailbox: readSent(turn.state.mailbox, demand, turn.now) });
-  const call = send(turn, { verb: "mail", request }, { kind: "mail", read: demand });
+  const read = readNow(turn, demand);
+  if (read === undefined) return;
+  const { moment, isFirst, why, ...request } = read;
+  update(turn, { mailbox: readSent(turn.state.mailbox, read, turn.now) });
+  const call = send(turn, { verb: "mail", request }, { kind: "mail", read });
   waiting(turn, "mail", call);
   const { counters } = turn.state;
   const reads = { ...counters.reads, [why]: (counters.reads[why] ?? 0) + 1 };

@@ -13,8 +13,8 @@ import {
   STORED,
   saveAll,
   serve,
-  withOptions,
   under,
+  withOptions,
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
