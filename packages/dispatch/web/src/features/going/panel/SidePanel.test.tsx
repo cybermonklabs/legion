@@ -9,6 +9,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../../refs/markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "../../refs/parse-worker-fixture";
 import { changePlan, planRow } from "../plan-card/plan-fixture";
+import { takeTiming } from "../plan-card/RunTiming";
 import type { ChangeRun } from "../plan-card/run-api";
 import {
   ASKER,
@@ -35,6 +36,10 @@ const CONTEXT = {
 };
 
 const ASKED = "what is open on DEMO-1";
+
+/** Words long enough that the Markdown worker parses them and the page shows the raw text first. */
+const longWords = (lead: string) =>
+  `${lead}\n\n${"- x\n".repeat(Math.ceil(markdownWorkerThreshold / 4) + 50)}`;
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -220,6 +225,7 @@ test("an Ask whose panel closes before its run starts ends abandoned, and its ru
     act(() => release());
     await flush();
     expect(watch.marks()).toEqual([{ aid: "bar-run", outcome: "abandoned" }]);
+    expect(takeTiming("run-1")).toBeUndefined();
     act(() =>
       keepAtSide({
         context: CONTEXT,
@@ -322,18 +328,36 @@ test("an Ask's first word shown as raw text while the parser works is timed when
   const worker = installFakeParseWorker();
   const watch = watchTiming();
   const shell = openShell();
-  const long = (lead: string) =>
-    `${lead}\n\n${"- x\n".repeat(Math.ceil(markdownWorkerThreshold / 4) + 50)}`;
   try {
     await askedAt(1_000);
     watch.clock.now = 2_000;
-    await give(shell, "run-1", "text", { text: long("Two are open.") });
+    await give(shell, "run-1", "text", { text: longWords("Two are open.") });
     await worker.waitForRequests(1);
     expect(within(panel()).getByTestId("plan-run").textContent).toContain("Two are open.");
     watch.clock.now = 3_000;
     await answered(shell, "run-1", "Two are open.");
     expect(watch.marks()).toEqual([
       { aid: "bar-run", first_word_ms: 1_000, outcome: "shown", whole_ms: 2_000 },
+    ]);
+  } finally {
+    shell.restore();
+    watch.restore();
+    restoreParseWorker();
+  }
+});
+
+test("an Ask's whole final answer shown as raw text while the parser works ends its timing when it shows", async () => {
+  const worker = installFakeParseWorker();
+  const watch = watchTiming();
+  const shell = openShell();
+  try {
+    await askedAt(1_000);
+    watch.clock.now = 2_000;
+    await answered(shell, "run-1", longWords("Two are open."));
+    await worker.waitForRequests(1);
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain("Two are open.");
+    expect(watch.marks()).toEqual([
+      { aid: "bar-run", first_word_ms: 1_000, outcome: "shown", whole_ms: 1_000 },
     ]);
   } finally {
     shell.restore();

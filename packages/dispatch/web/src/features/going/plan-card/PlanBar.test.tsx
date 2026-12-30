@@ -40,7 +40,7 @@ import {
   writes,
 } from "./plan-bar-fixture";
 import { changePlan, planRow } from "./plan-fixture";
-import type { PlanRow } from "./run-api";
+import type { ChangeRun, PlanRow } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -993,6 +993,115 @@ test("a follow-up refused because the earlier change would not end sends one bar
       { aid: "bar-plan", outcome: "failed" },
     ]);
   } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+function holdEarlierStop(bar: ReturnType<typeof openBar>) {
+  const held = Promise.withResolvers<ChangeRun>();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/state", () => held.promise);
+  return {
+    refuse: () =>
+      held.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the database is away" })),
+    release: () => {
+      const run = bar.runs.get("run-1");
+      if (run !== undefined) held.resolve({ ...run, state: "stopped" });
+    },
+  };
+}
+
+async function followUpWhileHeld(
+  bar: ReturnType<typeof openBar>,
+  watch: ReturnType<typeof watchRunTiming>
+) {
+  await startRun(bar);
+  watch.clock.now = 1_900;
+  await showPlan(bar, changePlan(threeRows));
+  await tick(700, 100);
+  await typeWords(bar, "and DEMO-16 too");
+  await bar.user.keyboard("{Enter}");
+  await flush();
+}
+
+const FIRST_PLAN_SHOWN = {
+  aid: "bar-plan",
+  first_word_ms: 900,
+  outcome: "shown",
+  whole_ms: 900,
+} as const;
+
+test("a follow-up whose bar closes while the earlier change stops ends abandoned, and the stop's end starts nothing", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  const stop = holdEarlierStop(bar);
+  try {
+    await followUpWhileHeld(bar, watch);
+    expect(watch.marks()).toEqual([FIRST_PLAN_SHOWN]);
+    bar.reopen();
+    await flush();
+    const marks = [FIRST_PLAN_SHOWN, { aid: "bar-plan", outcome: "abandoned" } as const];
+    expect(watch.marks()).toEqual(marks);
+    stop.release();
+    await flush();
+    expect(watch.marks()).toEqual(marks);
+    expect(runsStarted(bar)).toHaveLength(1);
+  } finally {
+    stop.release();
+    bar.restore();
+    watch.restore();
+  }
+});
+
+for (const [ending, after] of [
+  ["release", "a stop that ends after it starts nothing"],
+  ["refuse", "a stop that fails after it marks nothing"],
+] as const) {
+  test(`a follow-up left with Escape while the earlier change stops ends abandoned, and ${after}`, async () => {
+    const watch = watchRunTiming();
+    const bar = openBar();
+    const stop = holdEarlierStop(bar);
+    try {
+      await startRun(bar);
+      await typeWords(bar, "and DEMO-16 too");
+      await bar.user.keyboard("{Enter}");
+      await flush();
+      await bar.user.keyboard("{Escape}");
+      await flush();
+      const left = { aid: "bar-plan", outcome: "abandoned" } as const;
+      expect(watch.marks()).toEqual([left, left]);
+      stop[ending]();
+      await flush();
+      expect(watch.marks()).toEqual([left, left]);
+      expect(runsStarted(bar)).toHaveLength(1);
+    } finally {
+      stop.release();
+      bar.restore();
+      watch.restore();
+    }
+  });
+}
+
+test("a change request stopped with its Stop before the server names the run sends one bar-plan action, stopped", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  const held = Promise.withResolvers<void>();
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    await held.promise;
+    return starts(body);
+  });
+  try {
+    await startRun(bar);
+    await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+    await flush();
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "stopped" }]);
+    held.resolve();
+    await flush();
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "stopped" }]);
+  } finally {
+    held.resolve();
     bar.restore();
     watch.restore();
   }

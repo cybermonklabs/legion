@@ -143,8 +143,10 @@ function PanelBody({
         login
       ).then(
         (made) => {
-          passTiming(made.id, press);
-          passed = made.id;
+          if (wanted()) {
+            passTiming(made.id, press);
+            passed = made.id;
+          }
           const kept: KeptRun = {
             context: taking.context,
             draft: "",

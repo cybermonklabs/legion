@@ -425,10 +425,12 @@ func TestARunsFirstPlanLogsOneBarPlanRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		earlier string
+		refused error
 		want    bool
 	}{
-		{"first plan", "", true},
-		{"a later plan", "($1, 1, 'rejected', 1, 's', 'v', '{}')", false},
+		{"first plan", "", nil, true},
+		{"a later plan", "($1, 1, 'rejected', 1, 's', 'v', '{}')", nil, false},
+		{"a first plan whose grant fails its recheck", "", errors.New("the grant is gone"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var records bytes.Buffer
@@ -447,12 +449,13 @@ func TestARunsFirstPlanLogsOneBarPlanRecord(t *testing.T) {
 					returning plan`, run.ID).Scan(&plan)
 				return plan, err
 			}
-			if err := WithLeasedPlan(ctx, pool, run.ID, claimed.LeaseToken, keep, func(pgx.Tx) error { return nil }); err != nil {
-				t.Fatal(err)
+			confirm := func(pgx.Tx) error { return tc.refused }
+			if err := WithLeasedPlan(ctx, pool, run.ID, claimed.LeaseToken, keep, confirm); !errors.Is(err, tc.refused) {
+				t.Fatalf("WithLeasedPlan returned %v, want %v", err, tc.refused)
 			}
 			if !tc.want {
 				if records.Len() != 0 {
-					t.Fatalf("a later plan logged a record: %s", &records)
+					t.Fatalf("%s logged a record: %s", tc.name, &records)
 				}
 				return
 			}

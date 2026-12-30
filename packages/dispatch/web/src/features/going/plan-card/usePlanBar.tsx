@@ -336,6 +336,16 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const undoOpen = undoOpenOf(live);
   const settled = run !== undefined && runEnded(run.state);
   const toBox = () => input.inputRef.current?.focus();
+  // The press of a follow-up while the earlier run stops, which no view shows yet.
+  const waiting = useRef<PressTiming | undefined>(undefined);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      waiting.current?.end("abandoned");
+    };
+  }, []);
 
   useEffect(() => {
     if (id === undefined) return;
@@ -488,7 +498,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const was = phase;
     const { earlier, ticket } = shown;
     const press = request.press ?? pressTiming(request.line, performance.now());
+    waiting.current = press;
     void live.endBeforeNext().then((done: boolean) => {
+      if (waiting.current === press) waiting.current = undefined;
+      if (ticket.cancelled || !mounted.current) {
+        press.end("abandoned");
+        return;
+      }
       if (!done) {
         press.end("failed");
         onRefused();
@@ -546,6 +562,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const leave = (keep = false) => {
     if (shown === undefined) return;
     shown.ticket.cancelled = true;
+    waiting.current?.end("abandoned");
     if (shown.id !== undefined) {
       if (!keep) forgetRun(shown.id);
       void stopChangeRun(shown.id, input.login).catch(() => undefined);

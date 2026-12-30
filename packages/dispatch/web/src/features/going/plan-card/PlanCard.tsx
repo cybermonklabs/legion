@@ -1039,13 +1039,9 @@ function RunText({
   readonly words: string;
 }): ReactNode {
   const painted = usePaintedWords();
-  const onRendered = () => {
+  const onPainted = () => {
     if (words.trim() !== "") model.notePainted?.();
     painted?.(words, final);
-  };
-  const onSourceShown = () => {
-    if (words.trim() !== "") model.notePainted?.();
-    painted?.(words, false);
   };
   return (
     <div className="flex min-w-0 items-start gap-2" data-plan-answer="">
@@ -1057,8 +1053,8 @@ function RunText({
           chips
           knownIssueKeys={model.items}
           markdown={words}
-          onRendered={onRendered}
-          onSourceShown={onSourceShown}
+          onRendered={onPainted}
+          onSourceShown={onPainted}
           referenceText={model.items.join(" ")}
           softBreaks="line"
           surface="agent-turn-text"
