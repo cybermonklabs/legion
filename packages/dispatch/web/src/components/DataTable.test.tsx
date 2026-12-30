@@ -312,6 +312,26 @@ test("sorts by a column's value when its header is pressed", async () => {
   );
 });
 
+test("a press with Shift on a second header sorts the rows that the first leaves equal", async () => {
+  const user = userEvent.setup();
+  draw(<Deploys />);
+
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  await user.click(within(table).getByRole("button", { name: "State" }));
+  expect(listed(table)).toEqual(["d1", "d2", "d3"]);
+  await user.keyboard("{Shift>}");
+  await user.click(within(table).getByRole("button", { name: "Minutes" }));
+  await user.keyboard("{/Shift}");
+
+  expect(listed(table)).toEqual(["d2", "d1", "d3"]);
+  for (const name of [/State/, /Minutes/]) {
+    expect(within(table).getByRole("columnheader", { name })).toHaveAttribute(
+      "aria-sort",
+      "ascending"
+    );
+  }
+});
+
 test("hovering a sortable header's name shows its name and the sort and drag hint", async () => {
   draw(<Deploys />);
 

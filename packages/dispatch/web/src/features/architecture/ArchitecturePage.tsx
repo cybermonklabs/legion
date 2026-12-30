@@ -49,6 +49,7 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearance,
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
@@ -516,7 +517,9 @@ function SourceLine({
   const refreshing = mine && refresh.pending;
   return (
     <div data-testid="architecture-source">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11">
+      <p
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11 ${pressClearance}`}
+      >
         <span className={`font-medium ${textSecondaryOnCanvas}`}>
           {source.repo}/{source.branch}
         </span>

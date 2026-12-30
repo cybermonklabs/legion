@@ -1,13 +1,17 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { InlineTextarea } from "@legion/design/ui";
+import { hearPresses, InlineTextarea } from "@legion/design/ui";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { borderStrongHover, focusWithinBorder } from "../../theme/classes";
-import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import {
+  borderTransparent,
+  focusVisibleRing,
+  pageInkText,
+  pressClearanceAboveAnyWidth,
+} from "../../theme/shell-classes";
 import { useTextareaHistory } from "../conversation/textarea-history";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
-import { hearPresses } from "./focus-keeper";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -18,7 +22,7 @@ function titleLine(text: string): string {
 }
 
 const EDITOR_FILLS_BOX =
-  "[&_textarea]:-inset-x-[5px] [&_textarea]:-inset-y-px [&_textarea]:h-[calc(100%+2px)] [&_textarea]:w-[calc(100%+10px)] [&_textarea]:px-[5px] [&_textarea]:py-px";
+  "[&_textarea]:-inset-x-[calc(var(--spacing)+1px)] [&_textarea]:-inset-y-px [&_textarea]:h-[calc(100%+2px)] [&_textarea]:w-[calc(100%+2*var(--spacing)+2px)] [&_textarea]:px-[calc(var(--spacing)+1px)] [&_textarea]:py-px";
 
 export function IssueTitleRow({
   drafts,
@@ -126,7 +130,10 @@ export function IssueTitleRow({
   const whole = editing || held;
 
   return (
-    <div className="-mx-[5px] mt-px -mb-px grid min-w-0">
+    <div
+      // biome-ignore lint/plugin: the 1 px offsets make up for the border of the title's box, so its words line up with the rows around it
+      className={`-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0 ${pressClearanceAboveAnyWidth}`}
+    >
       <h1
         aria-hidden={editing ? true : undefined}
         className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${

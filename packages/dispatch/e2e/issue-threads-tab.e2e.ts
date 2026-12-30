@@ -11,6 +11,7 @@ import { setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
+  createHandoff,
   createIssue,
   createMessage,
   createProject,
@@ -884,6 +885,206 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
       await page.keyboard.press("Escape");
       await expect(narrowPanel).toHaveCount(0);
       await expect(filter).toHaveAccessibleName("Filter");
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+const IMPLEMENTER = {
+  id: "e2e-threads-implementer",
+  kind: "session" as const,
+  origin: { session_title: "Implementer (e2e)" },
+};
+
+interface HandoffSeed {
+  readonly agents: string;
+  readonly first: string;
+  readonly key: string;
+  readonly note: string;
+  readonly second: string;
+}
+
+async function seedHandoffs(): Promise<HandoffSeed> {
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const note = await createComment(issue.key, {
+    body: "The mirror's clock setting needs a better name.",
+  });
+  const first = await createHandoff(
+    issue.key,
+    "implement",
+    { phase: "implement", summary: "First pass of the checkpoint writer", verified: false },
+    IMPLEMENTER
+  );
+  const agents = await createMessage(
+    issue.key,
+    {
+      body: "Which window does the replay read?",
+      delivery: "aside",
+      target: `session:${THREAD_SESSION.session_id}`,
+    },
+    asSession(OTHER_SESSION)
+  );
+  await createMessage(
+    issue.key,
+    { body: "From the last checkpoint.", in_reply_to: agents.id },
+    asSession()
+  );
+  const second = await createHandoff(
+    issue.key,
+    "implement",
+    {
+      phase: "implement",
+      proof: [
+        {
+          claim: "a restart during a write catches up from the checkpoint before it",
+          command: "bun run test",
+        },
+        { claim: "lint clean", command: "bunx biome check" },
+      ],
+      summary: "The checkpoint writer renames into place",
+      verified: true,
+    },
+    IMPLEMENTER
+  );
+  return { agents: agents.id, first: first.id, key: issue.key, note: note.id, second: second.id };
+}
+
+function handoffKey(id: string): string {
+  return `handoff:${id}`;
+}
+
+async function rowKeys(page: Page): Promise<(string | null)[]> {
+  return list(page)
+    .locator("[data-inbox-row]")
+    .evaluateAll((rows) => rows.map((element) => element.getAttribute("data-inbox-row")));
+}
+
+function openedHandoff(page: Page, id: string): Locator {
+  return pane(page).locator(`[data-issue-threads-handoff="${id}"]`);
+}
+
+async function expectRecord(page: Page, key: string, record: string | undefined): Promise<void> {
+  await expect
+    .poll(() => new URL(page.url()).pathname, `the address of ${record ?? "the list"}`)
+    .toBe(buildIssuePath({ key, kind: "threads", record }));
+  expect(viewParam(page, "section")).toBe("agents");
+}
+
+// SLOW(>=2s): it seeds two handoffs and an agent thread, and opens a handoff at three widths.
+test("Agents lists the issue's handoffs among its agent threads by time, opens one with its fields at its own address and steps through them, and counts a handoff as Closed", async ({
+  browser,
+}, testInfo) => {
+  const seeded = await seedHandoffs();
+  const agentKeys = [
+    handoffKey(seeded.second),
+    replyRowId(seeded.agents),
+    handoffKey(seeded.first),
+  ];
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(seeded.key));
+    await expect.poll(() => rowKeys(page), "the rows under All").toEqual([replyRowId(seeded.note)]);
+
+    const head = page.locator("[data-issue-threads-head]");
+    const sections = head.getByRole("group", { name: "Threads section" });
+    await sections.getByRole("button", { exact: true, name: "Agents" }).click();
+    await expect.poll(() => rowKeys(page), "the rows under Agents").toEqual(agentKeys);
+    const second = list(page).locator(`[data-inbox-row="${handoffKey(seeded.second)}"]`);
+    await expect(second.getByRole("img", { name: "Handoff" })).toBeVisible();
+    await second.getByRole("link", { name: "Implement handoff, version 2" }).click();
+    await expectRecord(page, seeded.key, seeded.second);
+    await expect(second).toHaveAttribute("data-inbox-selected", "true");
+    const opened = openedHandoff(page, seeded.second);
+    await expect(
+      opened.getByRole("heading", { name: "Implement handoff, version 2" })
+    ).toBeVisible();
+    await expect(opened).toContainText("Implementer (e2e)");
+    await expect(opened.locator("[data-handoff-field='summary']")).toContainText(
+      "The checkpoint writer renames into place"
+    );
+    const proof = opened.locator("[data-handoff-field='proof']");
+    await expect(proof).toHaveCount(2);
+    await expect(proof.first()).toContainText(
+      "a restart during a write catches up from the checkpoint before it"
+    );
+    await picture(page, testInfo, "threads-handoff-1440.png");
+    expect((await fit(page)).sideways, "sideways scroll at 1440 px").toBe(false);
+
+    await page.reload();
+    await expect(
+      opened.getByRole("heading", { name: "Implement handoff, version 2" })
+    ).toBeVisible();
+    await expect(second).toHaveAttribute("data-inbox-selected", "true");
+
+    const panel = await openFilterPanel(page, head);
+    await panel.getByRole("button", { name: "Filter by state" }).click();
+    const states = page.getByRole("listbox", { name: "State options" });
+    await states.getByRole("option", { name: /^Closed,/ }).click();
+    await expect
+      .poll(() => rowKeys(page), "the rows under Agents and State: Closed")
+      .toEqual([handoffKey(seeded.second), handoffKey(seeded.first)]);
+    await states.getByRole("option", { name: /^Closed,/ }).click();
+    await states.getByRole("option", { name: /^Open,/ }).click();
+    await expect
+      .poll(() => rowKeys(page), "the rows under Agents and State: Open")
+      .toEqual([replyRowId(seeded.agents)]);
+    await states.getByRole("option", { name: /^Open,/ }).click();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    const search = head.getByRole("searchbox", { name: "Search threads" });
+    await search.fill("version 1");
+    await expect
+      .poll(() => rowKeys(page), "the rows under Agents for version 1")
+      .toEqual([handoffKey(seeded.first)]);
+    await search.fill("");
+
+    await page.goto(threadsAt(seeded.key, seeded.first));
+    await expect(
+      openedHandoff(page, seeded.first).getByRole("heading", {
+        name: "Implement handoff, version 1",
+      })
+    ).toBeVisible();
+
+    for (const width of [800, 390]) {
+      await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
+      await page.goto(`${threadsAt(seeded.key)}&section=agents`);
+      await expect
+        .poll(() => rowKeys(page), `the rows under Agents at ${width} px`)
+        .toEqual(agentKeys);
+      if (width === 390) await expect(second).toContainText("Implementer (e2e) handed off");
+      await second.locator("time").first().click();
+      await expectRecord(page, seeded.key, seeded.second);
+      await expect(
+        opened.getByRole("heading", { name: "Implement handoff, version 2" })
+      ).toBeVisible();
+      await expect(page.locator("[data-inbox-reading-title]")).toContainText(ISSUE_TITLE);
+      await expectFillsWindow(page, width);
+      expect((await fit(page)).sideways, `sideways scroll at ${width} px`).toBe(false);
+      await picture(page, testInfo, `threads-handoff-${width}.png`);
+
+      await page.getByRole("button", { name: "Next item" }).click();
+      await expectRecord(page, seeded.key, seeded.agents);
+      await expect(pane(page).getByText("From the last checkpoint.")).toBeVisible();
+      await page.getByRole("button", { name: "Next item" }).click();
+      await expectRecord(page, seeded.key, seeded.first);
+      await expect(
+        openedHandoff(page, seeded.first).getByRole("heading", {
+          name: "Implement handoff, version 1",
+        })
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Previous item" }).click();
+      await expectRecord(page, seeded.key, seeded.agents);
+      await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+      await expectRecord(page, seeded.key, undefined);
+      await expect
+        .poll(() => rowKeys(page), `the rows after Back at ${width} px`)
+        .toEqual(agentKeys);
     }
   } finally {
     await alice.close();

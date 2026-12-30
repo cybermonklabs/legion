@@ -11,6 +11,7 @@ import {
   Field,
   ICON_NAMES,
   IconButton,
+  type IconName,
   Input,
   Kbd,
   Radio,
@@ -25,10 +26,18 @@ import { type ReactNode, useId, useState } from "react";
 
 export const title = "Controls";
 
-const ICON_ROWS = [
-  ["icons", ICON_NAMES.slice(0, 4)],
-  ["icons-more", ICON_NAMES.slice(4)],
-] as const;
+const NAMED_ICON_ROWS = [
+  ["icons", ["clock", "chevron-down", "more", "order"]],
+  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
+  ["icons-solid", ["dots", "funnel", "info", "sliders"]],
+] as const satisfies readonly (readonly [string, readonly IconName[]])[];
+
+const IN_A_NAMED_ROW = new Set<IconName>(NAMED_ICON_ROWS.flatMap(([, names]) => [...names]));
+
+const ICON_ROWS: readonly (readonly [string, readonly IconName[]])[] = [
+  ...NAMED_ICON_ROWS,
+  ["icons-bar", ICON_NAMES.filter((name) => !IN_A_NAMED_ROW.has(name))],
+];
 
 const LONG_ANSWER =
   "The importer reads each file in turn and keeps its header row, so a column that moved still lands in the right field. It then writes the rows it could read and names the ones it could not.";
@@ -65,6 +74,12 @@ export function Page() {
             Reject
           </Button>
           <IconButton icon="more" label="More" onClick={press} />
+          <IconButton
+            count={{ unit: "active filters", value: 3 }}
+            icon="sliders"
+            label="Options"
+            onClick={press}
+          />
         </div>
         <p role="status">Presses: {presses}</p>
       </Section>
@@ -115,7 +130,10 @@ export function Page() {
             </Button>
           </div>
           <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`} data-case="scroller">
-            <div className="h-16 overflow-y-auto text-sm" data-scroller="">
+            <div className="h-16 overflow-y-auto p-1 text-sm" data-scroller="">
+              <Button onClick={press} variant="link">
+                Open the importer
+              </Button>
               <p>{LONG_ANSWER}</p>
             </div>
             <div className={CONTROL_ROW}>
@@ -187,11 +205,37 @@ export function Page() {
           <Switch label="Live" />
         </div>
       </Section>
+      <Section heading="Row check boxes">
+        <table className="text-sm">
+          <tbody>
+            {["INFRA-1", "INFRA-2"].map((name) => (
+              <tr data-table-row={name} key={name}>
+                <td className="px-2 py-2">
+                  <Checkbox label={`Select ${name}`} labelHidden />
+                </td>
+                <td className="px-2 py-2">
+                  {name}
+                  <br />
+                  Open
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Section>
       <Section heading="Radios">
         <RadioGroup data-row="radios" defaultValue="low" label="Urgency">
           <Radio label="Low" value="low" />
           <Radio label="High" value="high" />
         </RadioGroup>
+      </Section>
+      <Section heading="Radio list">
+        <div className="w-64" data-testid="radio-list">
+          <RadioGroup defaultValue="urgency" label="Sort by" layout="list">
+            <Radio label="Newest first" value="newest" />
+            <Radio detail="3 open" label="Urgency first" value="urgency" />
+          </RadioGroup>
+        </div>
       </Section>
       <Section heading="Long choices">
         <div className="flex flex-col items-start gap-2">

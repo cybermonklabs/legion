@@ -530,6 +530,7 @@ a {
   --color-border-choice: var(--color-page-quiet);
   --color-text: var(--color-page-ink);
   --color-text-muted: var(--color-page-muted);
+  --color-text-disabled: var(--color-page-quiet);
   --color-accent: var(--color-page-ink);
   --color-danger: var(--color-page-failed);
   --color-empty-state: var(--color-page-quiet);
@@ -547,6 +548,7 @@ a {
   --color-border-choice: var(--app-border-choice);
   --color-text: var(--app-text);
   --color-text-muted: var(--app-text-muted);
+  --color-text-disabled: var(--app-text-disabled);
   --color-accent: var(--app-accent);
   --color-danger: var(--app-danger);
   --color-empty-state: var(--app-empty-state);
@@ -808,6 +810,16 @@ html[data-issue-page-drawn] {
     position: relative;
     z-index: 1;
   }
+}
+
+[data-inbox-phone-bar] button[data-design-focus]:not([data-control], [hidden]) {
+  height: revert-layer;
+  min-width: revert-layer;
+  min-height: revert-layer;
+}
+
+[data-inbox-phone-bar] button[data-design-focus]:not([data-control])::after {
+  content: none;
 }
 
 @layer components {

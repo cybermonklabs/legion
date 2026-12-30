@@ -150,7 +150,7 @@ function columnWidths(page: Page, what: string): Promise<{ list: number; pane: n
 // docked at 1280 px. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px
 // wide at its default place and at both ends of a drag.
 // SLOW(>=2s): the layout read at 337 widths, five loads read for the sidebar, and six divider
-// places. A step of the merged row below.
+// places.
 async function twoLayouts(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -235,7 +235,6 @@ async function twoLayouts(page: Page, testInfo: TestInfo): Promise<void> {
 // below the split width, then the window widened past it. The divider's largest value is the
 // widest list that leaves the pane its minimum, and its value is the list's drawn width, also
 // after ArrowRight asks for a wider list than the grid can draw.
-// A step of the merged row below.
 async function dividerLimitsAfterWidening(page: Page, scene: LayoutItems): Promise<void> {
   const ask = scene.asks[0];
   await openInbox(page, PHONE_LAYOUT_WIDTH, LAYOUT_ITEMS);
@@ -434,7 +433,6 @@ function widestEmptyBand(
 
 // R7: from the split width to 2560 px, with a short ask, a reply and a long document open in
 // turn, no vertical band of the Inbox wider than 64 px holds no text, control or picture.
-// A step of the merged row below: three items opened at each of four sizes.
 async function noEmptyBand(page: Page, scene: LayoutItems, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   const opened: [string, string, string][] = [
@@ -489,7 +487,7 @@ const HEAD_WINDOWS = [
 /** The most of the window's top that may stand above the list's first row beside the column:
  *  the shell's bar, the head's one row and the first band's heading, which spec R4 keeps there
  *  with its count and its fold control. 169 px was measured at 1024x768 and 1180x820 under the
- *  52 px heading, and 7 px more allows for rounding; under the 36 px heading
+ *  52 px heading, and 7 px more allows for rounding; under the 36 px heading of a mouse
  *  (`HEADING_AT_MOST`) the row starts at 153 px. A head that wraps to a second row, as `main`'s
  *  two-row head did, stands the row past it. On `main`'s head the card started at 309 px of a
  *  1024x768 window. */
@@ -498,10 +496,11 @@ const FIRST_ROW_AT_MOST = 176;
 /** The smallest press target of a control under a finger. */
 const TOUCH_TARGET = 44;
 
-/** The tallest a band's heading may draw: one line of 36 px, as Linear's group header is
- *  (dispatch://INFRA-8370/artifact/study-trackers-md, section 1). `main`'s drew 52 px - its
+/** The tallest a band's heading may draw: one line of 36 px with a mouse, as Linear's group header
+ *  is (dispatch://INFRA-8370/artifact/study-trackers-md, section 1), and of `TOUCH_TARGET` under a
+ *  finger, so that no toggle's press reaches the line above or below it. `main`'s drew 52 px - its
  *  toggle's 44 px floor under 8 px of padding - with 12 px more before the row under it. */
-const HEADING_AT_MOST = 36;
+const HEADING_AT_MOST = { mouse: 36, touch: TOUCH_TARGET } as const;
 
 /** Where row 9 reads group headings: the Inbox's band headings, and a grouped table's heading
  *  lines (`ListGroupRow`'s `table` form, which carries `data-hand-off-container`). */
@@ -515,8 +514,8 @@ const TRIANGLE_CONTRAST = 3;
 /** Reads each group heading `where` draws, records the tallest as `<named> <window>`, and holds
  *  it to `HEADING_AT_MOST`. Under a finger (`touch`, the row's own context) it also holds each
  *  heading's fold toggle to a press of `TOUCH_TARGET` both ways - the larger of its box and the
- *  square its `::before` draws past the line, which the shared control lays over itself - and
- *  records the least as `<named> press <window>`. */
+ *  square its `::before` draws past it, which the shared control lays over itself - and records
+ *  the least as `<named> press <window>`. */
 async function expectCompactHeadings(
   page: Page,
   named: string,
@@ -534,7 +533,7 @@ async function expectCompactHeadings(
   numbers[`${kind} ${named}`] = tallest;
   expect
     .soft(tallest, `${named}: the tallest ${kind}, of ${heights.join(", ")} px`)
-    .toBeLessThanOrEqual(HEADING_AT_MOST);
+    .toBeLessThanOrEqual(touch ? HEADING_AT_MOST.touch : HEADING_AT_MOST.mouse);
   const contrasts = await headings.locator("button[aria-expanded] svg").evaluateAll((all) => {
     const canvas = document.createElement("canvas");
     canvas.width = 1;
@@ -827,7 +826,6 @@ async function sideBySideInEachWindow(
 // a mouse and with touch; at 1023x768 and 820x1000 with touch the item opens in the phone reading
 // view, its card within 128 px of the window's top, its strip's Previous and Next drawn. Rows 5
 // and 6 keep the swipe and `j` and `k`.
-// A step of the merged row below.
 async function row8WithMouse(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -900,10 +898,9 @@ async function headingsInEachWindow(
 // more room than it needs (dispatch://INFRA-6758/comment/354fe760-31b8-4ee2-a279-e1ffbc6dc01d).
 // `main`'s Inbox heading box is 52 px by its classes - 8 px of padding over a toggle held to
 // 44 px - and the first row under it starts 64 px below its top. Every group heading, the
-// Inbox's bands and a grouped table's lines alike, is one line at most 36 px tall at 1024x768,
-// 1180x820 and 1440x900, with a mouse and with touch, and under a finger its fold toggle takes a
-// press of at least 44 by 44 px that reaches past the line.
-// A step of the merged row below.
+// Inbox's bands and a grouped table's lines alike, is one line at 1024x768, 1180x820 and 1440x900:
+// at most 36 px tall with a mouse, and 44 px with touch, where its fold toggle takes a press of at
+// least 44 by 44 px that stays inside the line.
 async function row9HeadingWithMouse(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -1177,29 +1174,32 @@ async function auditsOnPhone(page: Page): Promise<void> {
   await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
 }
 
-// The three rows run each layout check over a shared seed, one row per pointer. A step that fails
-// ends its row, and the step's name identifies the plan row it checks.
-
-// SLOW(>=2s): the layout read at 337 widths, three items opened at four sizes, an item opened and
-// widened, two audited loads, two windows of row 8, six pages of row 9, the card read at seven
-// widths twice and at two divider places, and five hovered widths.
-test("with a mouse: two layouts, no empty band, the divider's limits, row 7 at 1440 and 1024 px, row 8, row 9's group heading, c-fixes rows 9 and 10 of the card, and row 30's hover card, including design audits @pr", async ({
+// SLOW(>=2s): the layout read at 337 widths, three items opened at four sizes, and an item opened
+// and widened.
+test("with a mouse: two layouts, no empty band and the divider's limits @pr", async ({
   page,
   scene,
 }, testInfo) => {
-  test.setTimeout(720_000);
-  // The no-empty-band step opens the seeded reply. Once its read mark lands, More has no item
-  // left and correctly disappears. Audit both widths before opening that reply.
-  for (const width of [1440, SPLIT_WIDTH] as const) {
-    await test.step(`row 7: the Inbox head and layouts pass the design audits at ${width} px`, () =>
-      auditsAt(page, scene, width));
-  }
+  test.setTimeout(360_000);
   await test.step("c-two-layouts: side by side from one split width of at most 1100 px, the phone layout below it, the sidebar a drawer below 1280 px, the divider keeping the list 320 px and the pane 480 px", () =>
     twoLayouts(page, testInfo));
   await test.step("c-no-empty-band: no empty band wider than 64 px from the split width to 2560 px, whichever item is open", () =>
     noEmptyBand(page, scene, testInfo));
   await test.step("an item opened below the split width keeps the divider's limits once the window widens past it", () =>
     dividerLimitsAfterWidening(page, scene));
+});
+
+// SLOW(>=2s): two audited loads, two windows of row 8, six pages of row 9, the card read at seven
+// widths twice and at two divider places, and five hovered widths.
+test("with a mouse: row 7 at 1440 and 1024 px, row 8, row 9's group heading, c-fixes rows 9 and 10 of the card, and row 30's hover card, including design audits @pr", async ({
+  page,
+  scene,
+}, testInfo) => {
+  test.setTimeout(360_000);
+  for (const width of [1440, SPLIT_WIDTH] as const) {
+    await test.step(`row 7: the Inbox head and layouts pass the design audits at ${width} px`, () =>
+      auditsAt(page, scene, width));
+  }
   await test.step("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820", () =>
     row8WithMouse(page, testInfo));
   await test.step("row 9: a group's heading is one line at most 36 px tall in the Inbox and a grouped table", () =>
@@ -1223,7 +1223,7 @@ test.describe("with touch", () => {
     test.setTimeout(300_000);
     await test.step("row 8: side by side at 1024x768 and 1180x820, the phone reading view with Previous and Next at 1023x768 and 820x1000", () =>
       row8WithTouch(page, testInfo));
-    await test.step("row 9: a group's heading is one 36 px line in the Inbox and a grouped table, its toggle a 44 px press", () =>
+    await test.step("row 9: a group's heading is one 44 px line in the Inbox and a grouped table, its toggle a 44 px press", () =>
       row9HeadingWithTouch(page, testInfo));
     await test.step("row 27: from the split width to 1279 px the Inbox's head is one row", () =>
       row27(page, scene, testInfo));

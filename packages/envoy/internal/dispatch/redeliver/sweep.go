@@ -29,7 +29,9 @@ const (
 	// the listing: a running sweep lists back to its cursor less cursorOverlap.
 	//
 	// Its value, the longest backoff and three sweep intervals, holds the whole-bucket read to one
-	// sweep in a little over an hour for as long as the back-fills land (indexKey).
+	// sweep in a little over an hour for as long as the back-fills land (indexKey). It is also how
+	// long an open delivery whose record names an index entry that no sweep reads, one that is
+	// missing or older than the sweeps' window, can wait to be indexed again.
 	Lookback = maxBackoff + 3*Interval
 
 	retention       = 72 * time.Hour
@@ -271,7 +273,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		return Report{}, err
 	}
 	if run.continuous {
-		filled, err := s.backfillIndex(now, opts.DryRun, olderBuild)
+		filled, err := s.backfillIndex(floor, now, opts.DryRun, olderBuild)
 		if err != nil {
 			return Report{}, err
 		}
