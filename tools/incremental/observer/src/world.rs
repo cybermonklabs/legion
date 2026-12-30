@@ -960,7 +960,6 @@ impl World {
             self.close_below(&mut state, &name);
         }
         state.owned.make(&name, who, true, is_link);
-        state.owned.lets(&name, tid);
     }
 
     /// The call changes the file that a path leads to: its content, its mode or its times.
@@ -991,7 +990,6 @@ impl World {
                 }
             }
             state.owned.write(&name, who);
-            state.owned.lets(&name, tid);
         }
     }
 
@@ -1019,6 +1017,7 @@ impl World {
         let (mut state, to) = self.way_with(tid, path, follow);
         let Some(who) = state.doer(tid) else { return };
         state.owned.races.means(&to, who.span);
+        state.owned.lets(&to.name, tid);
     }
 
     /// The call takes away what is at `path`.
@@ -1045,7 +1044,6 @@ impl World {
         self.close_listing(&mut state, &name);
         state.moved.remove(&name);
         state.owned.take(&name, who);
-        state.owned.lets(&name, tid);
     }
 
     fn open(&self, tid: i32, path: &[u8], flags: i32) {
@@ -1165,7 +1163,6 @@ impl World {
             state.moved.insert(to.to_vec(), (target, since));
         }
         state.owned.rename(from, to, who, is_new, is_link, is_dir);
-        [from, to].into_iter().for_each(|name| state.owned.lets(name, tid));
     }
 
     /// A program starts: its file, and the files that the kernel opens for it with no call of the process to see, which are

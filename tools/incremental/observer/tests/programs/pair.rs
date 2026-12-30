@@ -87,6 +87,18 @@ fn does(order: &str, held: &mut Open) -> String {
         }
         "stat" => look(path, 0),
         "lstat" => look(path, libc::AT_SYMLINK_NOFOLLOW),
+        // One order in a thread of its own. That then counts for 100 ms without a call, and ends.
+        "aside" => {
+            let (order, (say, hear)) = (order["aside ".len()..].to_owned(), std::sync::mpsc::channel());
+            std::thread::spawn(move || {
+                say.send(does(&order, &mut Open::default())).expect("somebody hears it");
+                let start = std::time::Instant::now();
+                while start.elapsed().as_millis() < 100 {
+                    std::hint::spin_loop();
+                }
+            });
+            hear.recv().expect("what it saw")
+        }
         // Looks until it sees something else there, for 100 ms at most, and says whether that came in one tick of the kernel's
         // clock with the look before.
         "until" => {

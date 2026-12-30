@@ -63,11 +63,11 @@ struct Going {
 }
 
 impl Going {
-    /// Whether the kernel may not have made it yet. `now` is what is there.
-    fn can_come(&self, steps: &Steps, now: Option<Stamp>) -> bool {
+    /// Whether the kernel may not have made it yet. `now` is what is there, and `asks` the thread whose call the recorder is at.
+    fn can_come(&self, steps: &Steps, now: Option<Stamp>, asks: i32) -> bool {
         steps.of(self.tid).load(Relaxed) == self.step
             && !(self.is_alone && now != self.was)
-            && mem::can_be_in(self.tid, &[(self.step & 0xffff) as i64])
+            && (self.tid == asks || mem::can_be_in(self.tid, &[(self.step & 0xffff) as i64]))
     }
 }
 
@@ -255,11 +255,10 @@ impl Owned {
         let mut is_going = false;
         for key in std::iter::once(name.to_vec()).chain(number) {
             let Some(all) = self.going.get_mut(&key) else { continue };
-            all.retain(|one| one.tid != tid && one.can_come(&self.steps, now));
+            all.retain(|one| one.can_come(&self.steps, now, tid));
+            is_going |= all.iter().any(|one| one.tid != tid);
             if all.is_empty() {
                 self.going.remove(&key);
-            } else {
-                is_going = true;
             }
         }
         is_going
