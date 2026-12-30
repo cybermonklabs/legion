@@ -55,10 +55,12 @@ import { ROW_ATTRIBUTE, type RowAct, type RowHands, rowDomId, TreeRowItem } from
 import {
   drawnItems,
   isLineKey,
+  kindsReachable,
   kindsTyped,
   kindsUnder,
   type LineKind,
   nodeRowOf,
+  placeOfKind,
   readKindTag,
   type StoredNode,
   storedAddress,
@@ -857,9 +859,18 @@ export default function ConversationTreeTab({
       const at = order.indexOf(key);
       return at > 0 ? order[at - 1] : undefined;
     };
+    const parentOf = (id: string): string | null | undefined =>
+      linesNow.current.itemOf.get(id)?.parent;
+    /** A kind the line's parent does not take, but a row above it does, moves the line out to
+        stand right after the row it stood under: a check written under a check stands after it,
+        under the same requirement. The words and the caret stay. */
     const pick = (key: string, kind: LineKind, rest: string) => {
-      linesNow.current.lines.setKind(key, kind, rest);
+      const { kindsAt: kinds, lines: held } = linesNow.current;
+      const place = placeOfKind(key, kind, parentOf, kinds);
+      if (place === undefined) return;
+      held.setKind(key, kind, rest, place === "here" ? undefined : place);
     };
+    const reachable = (key: string) => kindsReachable(key, parentOf, linesNow.current.kindsAt);
     const closeTo = (target: string | undefined) => {
       if (target === undefined) return;
       setSelected(target);
@@ -872,9 +883,8 @@ export default function ConversationTreeTab({
         const line = byKey.get(key);
         const item = items.get(key);
         if (line === undefined || item === undefined) return;
-        const allowed = kinds(item.parent);
         /** A saved line holds a comment, so Enter and Tab pick no kind for it. */
-        const typed = line.stored === undefined ? kindsTyped(line.text, allowed) : [];
+        const typed = line.stored === undefined ? kindsTyped(line.text, reachable(key)) : [];
         if ((event.key === "Enter" || event.key === "Tab") && typed[0] !== undefined) {
           event.preventDefault();
           pick(key, typed[0], "");
@@ -956,8 +966,8 @@ export default function ConversationTreeTab({
       typeNegative: (key: string, text: string) => linesNow.current.lines.setNegative(key, text),
       pickKind: (key: string, kind: LineKind) => pick(key, kind, ""),
       type: (key: string, text: string) => {
-        const { itemOf: items, kindsAt: kinds, lines: held } = linesNow.current;
-        const tag = readKindTag(text, kinds(items.get(key)?.parent ?? null));
+        const { lines: held } = linesNow.current;
+        const tag = readKindTag(text, reachable(key));
         // A row's words never start with a space: the tag a writer types takes the row's kind as
         // soon as it reads, and the space the writer typed after it would stand before the words.
         if (tag !== undefined) pick(key, tag.kind, tag.rest);
@@ -1251,7 +1261,7 @@ export default function ConversationTreeTab({
                             here={here === item.id}
                             issueKey={issueKey}
                             key={item.id}
-                            kinds={kindsAt(item.parent)}
+                            kinds={kindsReachable(item.id, (id) => itemOf.get(id)?.parent, kindsAt)}
                             line={line}
                             live={lines.live === item.id}
                             parent={parentNode}

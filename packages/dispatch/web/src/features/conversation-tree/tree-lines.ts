@@ -138,6 +138,58 @@ export function kindsTyped(text: string, allowed: readonly LineKind[]): readonly
   return allowed.filter((kind) => kind !== "post" && kind.startsWith(start));
 }
 
+/** Where a line tagged with a kind stands: "here" where its parent takes the kind; else right
+ *  after the child it stood under, under the nearest row above that takes the kind (a check
+ *  written under a check stands after that check, under the same requirement). Undefined where no
+ *  row above takes the kind: the tag is then plain text. `parentOf` gives undefined for a row it
+ *  does not draw, so a line never leaves the rows the tree draws. */
+export function placeOfKind(
+  key: string,
+  kind: LineKind,
+  parentOf: (id: string) => string | null | undefined,
+  kindsAt: (parent: string | null) => readonly LineKind[]
+): "here" | { readonly parent: string | null; readonly after: string } | undefined {
+  let parent = parentOf(key);
+  if (parent === undefined) return undefined;
+  if (kindsAt(parent).includes(kind)) return "here";
+  const seen = new Set([key]);
+  while (parent !== null && !seen.has(parent)) {
+    seen.add(parent);
+    const child: string = parent;
+    parent = parentOf(child);
+    if (parent === undefined) return undefined;
+    if (kindsAt(parent).includes(kind)) return { after: child, parent };
+  }
+  return undefined;
+}
+
+/** The kinds a tag gives a line: those its parent takes, and those a row above it takes. */
+export function kindsReachable(
+  key: string,
+  parentOf: (id: string) => string | null | undefined,
+  kindsAt: (parent: string | null) => readonly LineKind[]
+): readonly LineKind[] {
+  return LINE_KINDS.filter((kind) => placeOfKind(key, kind, parentOf, kindsAt) !== undefined);
+}
+
+/** The lines, with one moved to stand right after `place.after` under `place.parent`. The tree
+ *  draws the lines after one row in the order the list holds them, so the moved line goes before
+ *  any line that already stood there, and those lines keep their places on the page. */
+export function placedFirst(
+  lines: readonly Line[],
+  key: string,
+  place: { readonly parent: string | null; readonly after: string },
+  change: Partial<Line>
+): readonly Line[] {
+  const line = lines.find((each) => each.key === key);
+  if (line === undefined) return lines;
+  const moved: Line = { ...line, ...change, after: place.after, parent: place.parent };
+  const rest = lines.filter((each) => each.key !== key);
+  const at = rest.findIndex((each) => each.after === place.after);
+  if (at === -1) return lines.map((each) => (each.key === key ? moved : each));
+  return [...rest.slice(0, at), moved, ...rest.slice(at)];
+}
+
 export function underAddress(
   issueKey: string,
   parent: string | null,

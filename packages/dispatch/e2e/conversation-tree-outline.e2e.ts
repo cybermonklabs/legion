@@ -447,6 +447,96 @@ test("tree-fails-when-grows: the Fails when field wraps and grows with its words
     .toBe(true);
 });
 
+// SLOW(>=2s): one page load; a check written under a check and saved.
+test("tree-check-after-check: #check typed in a row opened under a check makes it a check that stands right after that check, under the same requirement", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("A check written after a check");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const rule = await propose(
+    key,
+    `dispatch://${key}/comment/${post}`,
+    "Each reader reads its own lease."
+  );
+  const first = await operate(
+    key,
+    {
+      fields: { negative_control: "Swap the two reads." },
+      kind: "check",
+      op: "create",
+      serves: [rule.address],
+      text: "Two reads come back in the order they were made.",
+      under: rule.address,
+    },
+    "session"
+  );
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const firstRow = rowOf(page, nodeRow(first.address));
+  await expect(firstRow).toBeVisible();
+  const level = await firstRow.getAttribute("aria-level");
+  await firstRow.click();
+  await firstRow.press("Enter");
+  const line = page.locator("[data-tree-line]");
+  const field = line.getByRole("textbox").first();
+  await expect(field).toBeFocused();
+  await expect(line, "the row opens under the check").toHaveAttribute(
+    "aria-level",
+    String(Number(level) + 1)
+  );
+  await field.pressSequentially("#check ");
+  await expect(line, "the tag makes the row a check").toHaveAttribute("data-tree-kind", "check");
+  await expect(line, "the check stands at the first check's depth").toHaveAttribute(
+    "aria-level",
+    level ?? ""
+  );
+  await expect(field, "the caret stays in the row").toBeFocused();
+  const words = "A read after the lease ran out is refused.";
+  await field.pressSequentially(words);
+  await expect(field, "the words stay as typed, with no tag in them").toHaveValue(words);
+  const order = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].map((row) => [
+        row.getAttribute("data-tree-kind") ?? "",
+        row.getAttribute("aria-level") ?? "",
+        row.textContent ?? "",
+      ])
+    );
+  const standing = await order();
+  const at = standing.findIndex(([, , text]) => text.includes("Two reads come back"));
+  expect(standing[at + 1], "the new check stands right after the first").toEqual([
+    "check",
+    level ?? "",
+    expect.stringContaining(words),
+  ]);
+  await field.press("Enter");
+  const fails = page.locator("[data-tree-negative]");
+  await expect(fails).toBeFocused();
+  await fails.pressSequentially("Let the store answer the late read.");
+  await fails.press("Enter");
+  const ruleId = nodeRow(rule.address).split("/")[1];
+  await expect
+    .poll(
+      async () => {
+        const nodes = await readNodes(key);
+        return {
+          checks: nodes.filter((node) => node.kind === "check" && node.parent?.id === ruleId)
+            .length,
+          comments: nodes.filter((node) => node.kind === "comment").length,
+        };
+      },
+      { message: "the check saved under the requirement, and no post holds the tag" }
+    )
+    .toEqual({ checks: 2, comments: 1 });
+  const saved = await order();
+  const after = saved.findIndex(([, , text]) => text.includes("Two reads come back"));
+  expect(saved[after + 1], "the saved check still stands right after the first").toEqual([
+    "check",
+    level ?? "",
+    expect.stringContaining(words),
+  ]);
+});
+
 // SLOW(>=2s): one page load; a row written under another, with the picker opened and pressed.
 test("tree-pick: [[ in a row offers this tree's own rows, and a press on one with the pointer writes its reference", async ({
   page,
