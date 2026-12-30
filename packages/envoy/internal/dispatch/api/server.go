@@ -982,7 +982,7 @@ func (s *server) trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 
 func (s *server) routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := githubrate.WithCaller(s.RequestContext(r.Context()), core.GitHubCaller)
+		ctx := githubrate.WithCaller(store.WithTurnRequest(s.RequestContext(r.Context())), core.GitHubCaller)
 		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }

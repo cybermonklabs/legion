@@ -112,10 +112,10 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // Its transactions take none of the request's steps but the Legion fence's (WithFenceStep), so such a
 // write of a deposed daemon is refused too. It can commit before the request's own: if it marked the
 // request's key, a crash between the two would answer the repeat KEY_COMMITTED for a write nobody
-// made. A transaction that keeps the request's own books alone needs no such context, since its record
-// holds no write.
+// made. Nor does it end the limit on the request's waits for its turn (WithTurnRequest). A transaction
+// that keeps the request's own books alone needs no such context, since its record holds no write.
 func AsideFromRequest(ctx context.Context) context.Context {
-	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+	ctx = context.WithValue(WithoutTurnRequest(ctx), beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
@@ -141,6 +141,8 @@ type transactionState struct {
 	active        *classedTx
 	fenceStep     BeforeCommit
 	beforeCommit  BeforeCommit
+	turnRequest   *turnRequest
+	forget        func()
 	release       func()
 	releaseConn   func()
 	readOnly      bool
@@ -196,6 +198,9 @@ func (s *transactionState) send() (sent func()) {
 
 func (s *transactionState) end() {
 	s.root.closed = true
+	if s.forget != nil {
+		s.forget()
+	}
 	s.release()
 	s.releaseConn()
 }
@@ -257,8 +262,16 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		return &CommitNotSentError{Err: err}
 	}
 	err := t.inner.Commit(ctx)
+	if wrote && t.state.turnRequest != nil && !storedNothing(err) {
+		t.state.turnRequest.noteCommit()
+	}
 	t.state.end()
 	return err
+}
+
+func storedNothing(err error) bool {
+	var refused *pgconn.PgError
+	return errors.As(err, &refused) || CommitWasNotSent(err) || errors.Is(err, pgx.ErrTxCommitRollback)
 }
 
 // readyToCommit clears what the transaction's statements left on the connection (ClearArguments), which

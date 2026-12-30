@@ -64,6 +64,7 @@ type Pool struct {
 	roles       roles.Set
 	poolSizes   effectivePoolSizes
 	baseAppName string
+	turns       *turnQueue
 	// onPgError is the shared pool's handler of a Postgres error before WithIdleSessionEnded's report, which names the pool,
 	// so that each separate pool reports under its own name (ConfigNamed).
 	onPgError        pgconn.PgErrorHandler
@@ -194,6 +195,9 @@ func (p *Pool) under(decorators []Decorator) *Pool {
 		p.batchTracer, _ = p.pool.Config().ConnConfig.Tracer.(pgx.BatchTracer)
 	}
 	p.decorators, p.conn = decorators, baseConn{p}
+	if p.turns == nil {
+		p.turns = newTurnQueue()
+	}
 	for _, decorate := range decorators {
 		p.conn = decorate(p.conn)
 	}
@@ -332,7 +336,7 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 
 func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource) (pgx.Tx, error) {
 	state := &transactionState{
-		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx),
+		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), turnRequest: turnRequestOf(ctx),
 		readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
 	}
 	state.runUnder(viewer)
@@ -347,6 +351,9 @@ func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSe
 	tx, err := beginOn(ctx, conn, options.begins(viewer), state)
 	if err != nil {
 		return nil, err
+	}
+	if watch := watchedTurns.Load(); watch != nil {
+		state.forget = watch.opened(conn.Conn().PgConn())
 	}
 	state.release = poolguard.Hold(ctx)
 	state.record(options.Settings, class)
@@ -1697,7 +1704,7 @@ func (p *Pool) Horizon() (*pgxpool.Pool, error) {
 }
 
 func (p *Pool) wrapSeparate(pool *pgxpool.Pool) *Pool {
-	return (&Pool{pool: pool, roles: p.roles, poolSizes: p.poolSizes, baseAppName: p.baseAppName}).under(p.decorators)
+	return (&Pool{pool: pool, roles: p.roles, poolSizes: p.poolSizes, baseAppName: p.baseAppName, turns: p.turns}).under(p.decorators)
 }
 
 // githubGraphQLPool supplies sessions for one lane. Cooldown queries use the shared pool.
