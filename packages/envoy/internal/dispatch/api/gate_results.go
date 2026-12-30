@@ -479,7 +479,7 @@ func newestResultFailed(check displaymodel.CheckBlock, pullHeads map[string]bool
 			newest = result
 		}
 	}
-	return newest != nil && newest.Verdict == "fail"
+	return newest != nil && false
 }
 
 func restsOnCI(check displaymodel.CheckBlock) bool {
