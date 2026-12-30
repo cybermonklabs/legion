@@ -9,7 +9,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::message::{Asked, Question, Ran};
+use incremental::message::{Asked, Question, Ran, Unit};
 use incremental::store::Maker;
 use incremental::world::World;
 use std::collections::BTreeMap;
@@ -202,6 +202,37 @@ fn a_link_to_a_directory_is_put_back_as_the_link() {
     let ends = again(&scratch, &mut plugin);
     assert!(ran_for(&ends["u"], &Question::Tree("sub".to_owned())), "{ends:?}");
     assert_eq!(scratch.read("moved/a.txt"), "two");
+}
+
+/// `u` makes `moved`, a link to the directory `sub`, and `moved/x.txt` through it. `v` makes `sub/x.txt`, which is the same
+/// file. Each has a result from a build of its own, and in one build only the first of them can have it: also where the link
+/// is gone and `u` puts it back, as `moved/x.txt` led nowhere before that.
+#[test]
+fn an_output_by_a_link_that_is_put_back_first_is_where_the_link_leads() {
+    for is_gone in [false, true] {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            fs::create_dir_all(scratch.path("sub")).unwrap();
+            scratch.write("sub/x.txt", "x");
+            if name == "v" {
+                return made(name, &[], &["sub/x.txt"]);
+            }
+            link(&scratch, "sub", "moved");
+            made(name, &[], &["moved", "moved/x.txt"])
+        };
+        let build = |units: Vec<Unit>| again(&scratch, &mut Closures::new(units, |_, asked| yes(asked), run));
+        for name in ["v", "u"] {
+            assert!(matches!(build(vec![unit(name)])[name], End::Ran(..)), "{name}");
+            assert_eq!(build(vec![unit(name)])[name], KEPT, "{name}");
+        }
+        if is_gone {
+            fs::remove_file(scratch.path("moved")).unwrap();
+        }
+        let ends = build(vec![unit("u"), needs("v", &["u"])]);
+        assert_eq!(ends["u"], if is_gone { RESTORED } else { KEPT }, "{ends:?}");
+        let said = format!("{:?}", ends["v"]);
+        assert!(!ends["v"].is_good() && said.contains("an output of u too"), "the link is gone: {is_gone}: {ends:?}");
+    }
 }
 
 /// `u` makes the directory `out`, which holds links: up and out of it, deeper, nowhere, and by a whole path. `reads` reads
