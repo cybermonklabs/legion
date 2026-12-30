@@ -38,6 +38,7 @@ type passedLane struct {
 	mu       sync.Mutex
 	refused  map[string]bool
 	silent   bool
+	omits    bool
 	asked    []string
 	answered func(key string)
 	forwards []string
@@ -65,7 +66,7 @@ func newPassedLane(t *testing.T, role string) *passedLane {
 		if p.silent {
 			return bus.DispatchSessionAccessAnswer{}, errors.New("no answer")
 		}
-		return bus.DispatchSessionAccessAnswer{Allowed: !p.refused[request.Item.DedupeKey]}, nil
+		return bus.DispatchSessionAccessAnswer{Allowed: !p.refused[request.Item.DedupeKey], OmitInReplyTo: p.omits}, nil
 	})
 	if err != nil {
 		t.Fatalf("serve the recipient answers: %v", err)
@@ -443,6 +444,24 @@ func TestASilentDispatchHoldsBackOnlyTheCopiesThatNeedItsAnswer(t *testing.T) {
 	}
 	p.answers(func() { p.silent = false })
 	p.require(t, "answers again", p.drain(t, time.Now), bus.KeptRoleCursor{Kept: last.sequence}, "first", "second")
+}
+
+func TestAWalkThatCannotTakeAReplyOutOfAMessageLogsNoneOfItsText(t *testing.T) {
+	t.Parallel()
+	p := newPassedLane(t, "passed-no-json")
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+p.lane.role, "no-json")
+	item.Source, item.Payload = "dispatch", logTextRune
+	kept, err := keepRoleMessage(p.cfg, p.lane.role, item, bus.Keep{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.answers(func() { p.omits = true })
+	p.require(t, "a payload that is no JSON", p.drain(t, time.Now), bus.KeptRoleCursor{Kept: kept.sequence, Passed: passedCopies(kept)})
+	warned := linesIn(p.harness.logs.String(), "listener could not read whether the role's holder may take the message", map[string]any{"error": "the JSON is malformed at byte 2"})
+	if len(warned) != 1 {
+		t.Errorf("the walk gave the place where the payload stops being JSON %d times, want once:\n%s", len(warned), p.harness.logs)
+	}
+	requireNoLogText(t, map[string]string{"own logger": p.harness.logs.String()})
 }
 
 func TestAPassedCopyThatIsItsLanesLastEndsAtItsHour(t *testing.T) {

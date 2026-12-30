@@ -183,7 +183,7 @@ func (s *DispatchSessionAccess) request(ctx context.Context, request DispatchSes
 	}
 	var answer DispatchSessionAccessAnswer
 	if err := json.Unmarshal(message.Data, &answer); err != nil {
-		return DispatchSessionAccessAnswer{}, fmt.Errorf("session access answer: %w", err)
+		return DispatchSessionAccessAnswer{}, fmt.Errorf("session access answer: %w", contracts.DecodeFault(err))
 	}
 	if answer.Undecided {
 		return DispatchSessionAccessAnswer{}, ErrItemUndecided

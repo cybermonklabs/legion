@@ -303,7 +303,7 @@ func (r recipientAccess) verdictOf(answer bus.DispatchSessionAccessAnswer, err e
 		omitInReplyTo: answer.OmitInReplyTo, seesAll: answer.SeesAll && !r.atEdge}
 	if answer.OmitInReplyTo && answer.Payload == "" && item != nil {
 		if verdict.payload, err = contracts.WithoutReplyParent(item.Payload); err != nil {
-			return recipientVerdict{}, err
+			return recipientVerdict{}, contracts.DecodeFault(err)
 		}
 	}
 	return verdict, nil

@@ -375,6 +375,20 @@ func TestSessionAccessReplyAddressesShareNothingPastTheirPrefix(t *testing.T) {
 	}
 }
 
+func TestAnUnreadableSessionAccessAnswerQuotesNoneOfItsText(t *testing.T) {
+	t.Parallel()
+	client := keptClient(t)
+	service, err := client.Connection().Subscribe(bus.DispatchSessionAccessSubject, func(message *nats.Msg) {
+		_ = message.Respond([]byte(`{"allowed":true,"payload_summary":Ж}`))
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = service.Unsubscribe() })
+	answer, err := bus.NewDispatchSessionAccess(client).Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "asking", Item: &contracts.Envelope{Source: "dispatch"}})
+	if err == nil || answer.Allowed || !strings.Contains(err.Error(), "the JSON is malformed at byte") || strings.Contains(err.Error(), "Ж") {
+		t.Fatalf("an answer that is no JSON = %+v, %v; want an error that says where it is malformed and quotes nothing", answer, err)
+	}
+}
+
 // TestAStoppedSessionAccessServiceTakesNoRequestAfterAReconnect: control: let stop end the subscription and leave it
 // registered with its client.
 func TestAStoppedSessionAccessServiceTakesNoRequestAfterAReconnect(t *testing.T) {
