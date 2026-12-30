@@ -80,7 +80,10 @@ type Evaluator struct {
 	LabelBudget    time.Duration
 	FactWait       time.Duration
 	Events         *events.Broker
-	leaseMu        sync.Mutex
+	// Rules reads the rules GitHub applies to each repository's default branch at each decision
+	// (ReadBranchRules). Where it is nil, the window judges under the rules that Load gives.
+	Rules   BranchRulesReader
+	leaseMu sync.Mutex
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -89,6 +92,7 @@ type Evaluator struct {
 	work             map[string]*workerMemo
 	asks             map[string]*askState
 	mintFailures     map[string]mintFailure
+	rulesFailures    map[string]mintFailure
 	botInputs        map[string]string
 	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
@@ -285,7 +289,7 @@ func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (S
 	if err != nil {
 		return Snapshot{}, err
 	}
-	s = e.QueueCaps.Apply(s)
+	s = e.QueueCaps.Apply(e.ReadBranchRules(ctx, repo, s))
 	if e.Bot != nil {
 		facts, err := e.Bot.Facts(ctx, s)
 		if err != nil {
@@ -487,7 +491,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		return
 	}
 	s = GiveWayUnreadSince(s, state.watched, m.now)
-	m.unread, m.wake = s.Unread, giveWayAt(s, state.watched)
+	m.unread, m.wake = s.Unread, sooner(giveWayAt(s, state.watched), s.rulesRetryAt)
 	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
 		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
@@ -612,6 +616,9 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			}
 		}
 	}
+	// A read of the rules that failed is tried again at its stored time (rulesRetryAt), which the
+	// pass stores as its retry, so another replica or a restart tries it then too.
+	peerWake = sooner(peerWake, s.rulesRetryAt)
 	if e.ReadOnly {
 		m.cost.heads, m.cost.admissions = len(evaluation.Heads), admissionLog(evaluation.Admissions)
 		m.logPass()

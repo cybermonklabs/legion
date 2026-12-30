@@ -95,6 +95,12 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 		if input != seen.evaluation.InputFingerprint {
 			return errLandingWaits
 		}
+		// The rules GitHub applies now, read once per step at the first guard after the merge
+		// call's grant: a change since the judgment, or a read that fails, stops the post and the
+		// merge until the window judges again.
+		if l.b.Modes.Of(repo) == ModeLand && !l.b.landingRulesCurrent(ctx, repo, *seen) {
+			return errLandingWaits
+		}
 		if err := observed(ctx); err != nil {
 			return err
 		}

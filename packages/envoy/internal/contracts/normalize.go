@@ -101,7 +101,10 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
 // webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
-	if input.Event != "status" && input.Event != "repository_ruleset" && input.Event != "check_run" {
+	if input.Event == "repository_ruleset" {
+		return githubRulesetWake(input)
+	}
+	if input.Event != "status" && input.Event != "check_run" {
 		return Envelope{}, false
 	}
 	owner, repo := githubRepo(input.Body)
@@ -124,9 +127,40 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 		return Envelope{}, false
 	}
 	item.Topic = GithubSubject(owner, repo, GithubReadinessKind)
-	if input.Event == "repository_ruleset" && input.BodyProjection != "" {
-		item.GithubEvent, item.GithubBody = input.Event, input.BodyProjection
+	return item, true
+}
+
+// GithubOrganizationSegment is the repository segment of the readiness subject of an
+// organization's ruleset delivery, which names no repository: GitHub refuses "~" in a repository's
+// name, so no repository's subject has it.
+const GithubOrganizationSegment = "~organization"
+
+// githubRulesetWake is the readiness envelope of a repository_ruleset delivery: kind "ruleset", with
+// repo where a repository's ruleset changed and org where an organization's did. Dispatch reads a
+// branch's rules from GitHub where it decides on them, so the envelope carries no rules: it only
+// starts a decision of each repository the change can reach.
+func githubRulesetWake(input GithubEnvelopeInput) (Envelope, bool) {
+	if _, ok := input.Body["repository_ruleset"].(map[string]any); !ok {
+		return Envelope{}, false
 	}
+	data := map[string]string{"kind": "ruleset", "action": stringValue(input.Body["action"]),
+		"ruleset_id": nestedNumberString(input.Body, "repository_ruleset", "id")}
+	owner, repo := githubRepo(input.Body)
+	var topic string
+	switch org := nestedString(input.Body, "organization", "login"); {
+	case owner != "unknown" && repo != "unknown":
+		data["repo"] = owner + "/" + repo
+		topic = GithubSubject(owner, repo, GithubReadinessKind)
+	case org != "":
+		data["org"] = org
+		topic = GithubSubject(org, GithubOrganizationSegment, GithubReadinessKind)
+	default:
+		return Envelope{}, false
+	}
+	payload, _ := json.Marshal(data)
+	item := GithubEnvelope(input)
+	item.Topic, item.Payload = topic, string(payload)
+	item.PayloadSummary = "GitHub ruleset " + cmp.Or(data["action"], "changed") + " for " + cmp.Or(data["repo"], data["org"])
 	return item, true
 }
 
@@ -1367,13 +1401,6 @@ func githubPayload(event string, body map[string]any) string {
 		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
-	case "repository_ruleset":
-		if nestedString(body, "repository_ruleset", "target") != "branch" {
-			return ""
-		}
-		data = map[string]string{"kind": "policy", "repo": repo, "action": action,
-			"ruleset_id":         nestedNumberString(body, "repository_ruleset", "id"),
-			"ruleset_updated_at": nestedString(body, "repository_ruleset", "updated_at")}
 	case "status":
 		sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"])
 		if sha == "" || name == "" || state == "" {

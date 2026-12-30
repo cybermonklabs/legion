@@ -734,13 +734,20 @@ squash commit, and the merge journal keeps its outside-merge refusal.
 ### Before the cutover, and stagings another mode started
 
 Land mode posts no `merge-bot` check and merges nothing, in its landing or in its start sweep,
-while the rules GitHub applies to the default branch, as the merge window's last read of
-`/rules/branches/{branch}` recorded them, do not require `merge-bot` from App 5341240 alone, still
-hold a `merge_queue` rule, or were not read. The passed staging stays in flight, and the group
-the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`).
+while the rules GitHub applies to the default branch do not require `merge-bot` from App 5341240
+alone, still hold a `merge_queue` rule, name allowed merge methods without squash, or were not read.
+The start sweep, the hold of a stack merge in doubt and the choice to land a passed staging take
+the rules of the merge window's last judgment. The bot reads `/rules/branches/{branch}` again, once
+per step, only where it is about to write: just before it starts a staging, after it checks the
+members' access, and in the landing's guard, after the merge call's grant is taken and before each
+`merge-bot` post and each merge. It starts only a group of the judgment it holds, so the rules it
+compares are the rules that group was judged under. Where that read fails, or its rules are not
+the ones the window judged under (their version differs), the bot starts and lands nothing and
+waits for the window's next judgment. A step that starts and lands nothing reads no rules.
+The passed staging stays in flight, and the group the bot records says `ruleset_not_cut_over`
+(`waits` in `GET /api/v2/merge-bot/groups`).
 A successful `required-set --profile cutover-rollback` check, whose ruleset requires only `ci`,
-does not meet this landing
-guard. Drain is not held, so it still clears standing successes.
+does not meet this landing guard. Drain is not held, so it still clears standing successes.
 
 Land lands only a staging land started (`started_mode`). A staging that passes in land but that
 stage mode started was built at stage's group size: it ends with its passing verdict and lands
