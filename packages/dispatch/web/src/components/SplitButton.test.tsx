@@ -283,3 +283,7 @@ test("the menu is placed under the whole split button rather than beside its che
     view.unmount();
   }
 });
+
+test("PLANTED CONTROL: this case must fail and be counted", () => {
+  expect(1).toBe(2);
+});
