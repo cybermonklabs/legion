@@ -38,13 +38,18 @@ test("a count of 1000 has no separator where it is drawn or in the part's name",
   expect(part.textContent).toBe("You · 1000");
 });
 
-test("a part with a title is named by it, and a count of zero is not drawn", () => {
+test("a part with a title is named by it, wide and narrow, and a count of zero is not drawn", () => {
   const [all, blocked] = PARTS;
   const parts = [all, { ...blocked, count: 0, title: "Blocked on you: nothing waits" }] as const;
-  render(<SegmentedControl label="Section" onChange={press} parts={parts} value="all" />);
+  const { rerender } = render(
+    <SegmentedControl label="Section" onChange={press} parts={parts} value="all" />
+  );
   const part = screen.getByRole("button", { name: "Blocked on you: nothing waits" });
   expect(part.getAttribute("title")).toBe("Blocked on you: nothing waits");
   expect(part.textContent).toBe("Blocked on you");
+  rerender(<SegmentedControl label="Section" narrow onChange={press} parts={parts} value="all" />);
+  expect(screen.getByRole("button", { name: "Blocked on you: nothing waits" })).toBe(part);
+  expect(part.textContent).toBe("You");
 });
 
 test("a segmented control hands its caller the values of its own parts, by type", () => {
@@ -80,5 +85,12 @@ test("a segmented control takes no refusal, because its parts would still act", 
   const given = { label: "Kind", onChange: press, parts: PARTS, value: "all" } as const;
   // @ts-expect-error a refused group would be announced, and a press would still choose
   render(<SegmentedControl {...given} aria-disabled />);
+  expect(screen.getByRole("group", { name: "Kind" })).toBeTruthy();
+});
+
+test("a segmented control takes no second name, because its label names the group", () => {
+  const given = { label: "Kind", onChange: press, parts: PARTS, value: "all" } as const;
+  // @ts-expect-error a name from another element would be announced in place of the label
+  render(<SegmentedControl {...given} aria-labelledby="heading" />);
   expect(screen.getByRole("group", { name: "Kind" })).toBeTruthy();
 });

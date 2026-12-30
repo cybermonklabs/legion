@@ -18,9 +18,17 @@ const UNCHOSEN = "font-medium bg-transparent text-text-muted hover:text-text";
 
 export type SegmentedControlProps<Value extends string = string> = Omit<
   ComponentPropsWithRef<"fieldset">,
-  "aria-disabled" | "aria-label" | "children" | "className" | "disabled" | "onChange" | "style"
+  | "aria-disabled"
+  | "aria-label"
+  | "aria-labelledby"
+  | "children"
+  | "className"
+  | "disabled"
+  | "onChange"
+  | "style"
 > & {
   readonly "aria-disabled"?: never;
+  readonly "aria-labelledby"?: never;
   readonly label: string;
   readonly narrow?: boolean;
   readonly onChange: (value: NoInfer<Value>) => void;

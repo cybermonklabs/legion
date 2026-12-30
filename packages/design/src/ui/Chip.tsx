@@ -47,7 +47,7 @@ export function Chip({
       onKeyDown={pressOnce(onKeyDown)}
       type="button"
     >
-      <span className="truncate" title={title}>
+      <span className="relative truncate" title={title}>
         {label}
       </span>
       {removable ? <span aria-hidden="true">×</span> : null}

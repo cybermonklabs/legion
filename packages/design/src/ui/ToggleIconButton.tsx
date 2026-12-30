@@ -17,6 +17,8 @@ export type ToggleIconButtonProps = Omit<
   | "type"
 > & {
   readonly "aria-disabled"?: boolean;
+  readonly "aria-labelledby"?: never;
+  readonly "aria-pressed"?: never;
   readonly label: string;
   readonly icon: IconName;
   readonly pressed: boolean;
