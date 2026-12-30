@@ -18,6 +18,8 @@
 //! A unit `by:<program>,<program>:<line>` gives the line to a shell, and says that `store` is the memory of these programs. If one
 //! of them is below `tools`, it answers for `tools` too. A unit `startby:<program>,<program>:<what>` is as `start:`, and its part
 //! names these programs too. `me` is this one. A unit `unless:` is as `by:`, and its part has no file where it looked at `store/last`.
+//!
+//! With the word `loads` among the units it names `load.sh` as the program that loads the project, and no answer rests on it.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -207,12 +209,17 @@ fn main() {
     if units.iter().any(|unit| unit == "stops") && plan != "it compiles" {
         std::process::exit(1);
     }
+    let loads = units.iter().any(|unit| unit == "loads");
     units.retain(|unit| unit.contains('='));
     let how_of = |name: &str| units.iter().find_map(|unit| unit.strip_prefix(name)?.strip_prefix('=')).expect("a unit");
     // With a unit that only looks, two requests can be open, and the one with that unit ends after the next one: another
     // unit then works while the first has not ended.
     let takes = if units.iter().any(|unit| unit.contains("=peek:")) { 2 } else { 1 };
-    say(&json!({"plugin": {"speaks": 3, "name": "marked", "version": "1", "takes": takes}}));
+    let mut hello = json!({"speaks": 3, "name": "marked", "version": "1", "takes": takes});
+    if loads {
+        hello["load"] = json!({"command": ["/bin/sh", "load.sh"]});
+    }
+    say(&json!({"plugin": hello}));
     let mut late = Vec::new();
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
