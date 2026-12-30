@@ -110,3 +110,23 @@ test("rule 13: an empty mailbox confirms a gap after its log was restored under 
   });
   expect(rig.acts.filter(({ kind }) => kind === "line")).toEqual([]);
 });
+
+test("LV7: a message that the host put off is given again from a page that moves to another mailbox", () => {
+  const rig = new Rig().start();
+  const first = rig.last("mail").call;
+  expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
+  rig.advance(rig.now + 6_000);
+  const second = rig.last("mail").call;
+  expect(second).toBeGreaterThan(first);
+  const copies = [copy(1), copy(2)];
+  const other = { request_id: "x", result: page(copies, 2n, { mailbox_id: "m2" }) };
+  rig
+    .event({ kind: "answer", call: first, answer: { request_id: "x", result: page(copies) } })
+    .run();
+  rig.word("m2", "handled").event({ kind: "answer", call: second, answer: other }).run();
+  expect(rig.last("mail").call).toBeGreaterThan(second);
+  rig.word("m1", "not-now").answer("mail", other.result);
+  rig.advance(rig.now + 6_000);
+  expect(rig.state.mailbox.store).toBe("m2");
+  expect(messages(rig)).toEqual(["m1", "m2", "m1"]);
+});

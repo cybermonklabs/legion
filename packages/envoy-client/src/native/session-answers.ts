@@ -206,13 +206,14 @@ function pageAnswered(
   page: SessionMailPage
 ): void {
   const { call } = attempt;
+  const old = turn.state.mailbox.store;
+  const isMoved = old !== undefined && old !== page.mailbox_id;
   const keep = new Set([
     ...turn.state.row.entries
-      .filter(({ place }) => place.kind !== "gone")
+      .filter(({ place }) => (isMoved ? place.kind === "open" : place.kind !== "gone"))
       .flatMap(({ item }) => ("mail" in item ? [item.mail.message_id] : [])),
     ...turn.state.refusals.reasons.keys(),
   ]);
-  const old = turn.state.mailbox.store;
   const isReadOpen = turn.state.attempts.some((open) => open.kind === "mail" && open.call !== call);
   const next = takePage(
     turn.state.mailbox,
@@ -313,8 +314,12 @@ function receiptAnswered(
     receipts: turn.state.receipts + 1,
     movedAt: spot.seq > (turn.state.mailbox.answered?.seq ?? 0n) ? turn.now : turn.state.movedAt,
   });
-  const sentPlace = attempt.request.places.get(turn.state.name)?.seq ?? 0n;
-  settle(turn, "receipt", call, spot.seq >= sentPlace);
+  const isLower = spot.seq < (turn.state.mailbox.sentPlace ?? 0n);
+  settle(turn, "receipt", call, !isLower);
+  const pace = turn.state.lanes.receipt;
+  const isOpen = turn.state.attempts.some(({ kind }) => kind === "receipt");
+  if (isLower && !isOpen && !isClosed(pace, turn.now))
+    lane(turn, "receipt", { ...pace, isRepair: true });
   fit(turn, "receipt");
 }
 

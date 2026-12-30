@@ -1,5 +1,14 @@
 import { endSent, type Follows, isSignInOwed, nextList, retryList, startList } from "./follows";
-import { handled, isSafe, place, readWanted, reread, standingPlace } from "./mailbox";
+import {
+  handled,
+  isPlaceNew,
+  isSafe,
+  place,
+  readWanted,
+  reread,
+  sendPlace,
+  standingPlace,
+} from "./mailbox";
 import { forget, hostIsDone } from "./row";
 import { free, hasWaiting } from "./session-delivery";
 import { paced } from "./session-refusals";
@@ -71,7 +80,7 @@ export function callRead(turn: Turn): void {
     if (typeof turn.state.mailbox.rest === "object") later(turn, turn.state.mailbox.rest.until);
     return;
   }
-  const { version, otherStore, ...request } = demand;
+  const { version, isFirst, otherStore, ...request } = demand;
   update(turn, {
     attempts: turn.state.attempts.filter(
       (attempt) => attempt.kind !== "mail" || attempt.read.version === demand.version
@@ -84,9 +93,11 @@ export function callRead(turn: Turn): void {
       ? "from-place"
       : turn.state.gapDemand !== undefined
         ? "gaps"
-        : turn.state.mailbox.rest !== "none"
-          ? "page"
-          : "reach";
+        : turn.state.mailbox.isReadOwed
+          ? "recovery"
+          : turn.state.mailbox.rest !== "none"
+            ? "page"
+            : "reach";
   update(turn, {
     counters: {
       ...turn.state.counters,
@@ -151,12 +162,16 @@ export function callReceipt(turn: Turn): void {
     turn.state.mailbox.reading === "none" ||
     isSignInOwed(turn.state.follows) ||
     turn.state.mailbox.store === undefined ||
-    turn.state.end?.sent ||
-    !can(turn, turn.state.lanes.receipt)
+    turn.state.end?.sent
   )
     return;
   const receipt = receiptOf(turn.state);
   if (receipt === undefined) return;
+  const isNew = isPlaceNew(turn.state.mailbox);
+  if (turn.state.lanes.receipt.isRepair && isNew) lane(turn, "receipt", {});
+  const isNews = isNew || receipt.handled !== null || receipt.gaps.length > 0;
+  if (!(turn.state.lanes.receipt.isRepair && isNews) && !can(turn, turn.state.lanes.receipt))
+    return;
   const row = turn.state.row.entries.flatMap(({ item }) =>
     "mail" in item ? [{ store: item.store, spot: item.mail }] : []
   );
@@ -180,6 +195,7 @@ export function callReceipt(turn: Turn): void {
     gaps: receipt.gaps,
     given_again: [],
   };
+  update(turn, { mailbox: sendPlace(turn.state.mailbox, receipt.spot) });
   const call = send(turn, { verb: "receipt", request }, { kind: "receipt", request });
   waiting(turn, "receipt", call);
 }
