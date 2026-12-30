@@ -348,6 +348,7 @@ go_library(
         "copy_steps.go",
         "copy_texts.go",
         "copy_title_check.go",
+        "copy_typed_json.go",
         "copy_version_forms.go",
         "copy_version_text.go",
         "copy_vocabulary.go",
@@ -636,6 +637,7 @@ go_library(
         "copy_rename.go",
         "copy_rules.go",
         "copy_scrub.go",
+        "copy_typed_json.go",
         "copy_version_forms.go",
         "copy_version_text.go",
         "copy_vocabulary.go",
@@ -2008,6 +2010,7 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_replica_fixture_test.go
 # gazelle:exclude copy_target_replicas_test.go
 # keep
 go_test(
@@ -2015,7 +2018,31 @@ go_test(
     size = "small",
     srcs = [
         "copy_fill_fixture_test.go",
+        "copy_replica_fixture_test.go",
         "copy_target_replicas_test.go",
+        "testmain_test.go",
+    ],
+    data = ["testdata/fillcompat/f860341/database.sql.gz"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_typed_json_test.go
+# keep
+go_test(
+    name = "loadtest_copy_typed_json_test",
+    size = "small",
+    srcs = [
+        "copy_fill_fixture_test.go",
+        "copy_replica_fixture_test.go",
+        "copy_typed_json_test.go",
         "testmain_test.go",
     ],
     data = ["testdata/fillcompat/f860341/database.sql.gz"],
