@@ -17063,7 +17063,11 @@ describe("envoy OMP extension", () => {
         },
       });
 
-      agent.push(directDispatchEnvelope("steer", "direct-send-throws"), "", DIRECT_SEND_RELAY_HEADERS);
+      agent.push(
+        directDispatchEnvelope("steer", "direct-send-throws"),
+        "",
+        DIRECT_SEND_RELAY_HEADERS
+      );
       await settled("the host to reject the direct send", attempted.promise);
 
       const typed = {
