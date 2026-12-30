@@ -82,6 +82,9 @@ func Run(ctx context.Context, s Settings) error {
 	if err != nil {
 		return err
 	}
+	if s.Title == "" {
+		s.Title = fmt.Sprintf("%s %.8s", filepath.Base(s.Dir), session) // as Claude Code's plugin names a session
+	}
 	l := &link{
 		Settings: s, session: session, dial: dial, sources: conversation.Sources, forks: conversation.Forks, put: conversation.Put, instance: id.New(), changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
