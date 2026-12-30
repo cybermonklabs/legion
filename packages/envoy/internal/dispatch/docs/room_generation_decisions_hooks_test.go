@@ -5,7 +5,6 @@ package docs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -13,122 +12,46 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-type roomStateWriter interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
+const (
+	replacedHistoryText   = "Old branch text.\n"
+	replacementText       = "New generation history.\n"
+	replacedGeneration    = int64(1)
+	replacementGeneration = int64(2)
+)
 
-func writeRoomStateRowTx(ctx context.Context, q roomStateWriter, artifactID string, generation, head int64) error {
-	if _, err := q.Exec(ctx, `
-		insert into doc_room_state (artifact_id, generation, head, removed, removed_at)
-		values ($1, $2, $3, false, null)
-		on conflict (artifact_id) do update
-		set generation = excluded.generation, head = excluded.head, removed = false, removed_at = null
-	`, artifactID, generation, head); err != nil {
-		return fmt.Errorf("write doc_room_state (%d, %d) of %s: %w", generation, head, artifactID, err)
-	}
-	return nil
-}
-
-func writeRoomStateRow(t *testing.T, q roomStateWriter, artifactID string, generation, head int64) {
+func newRoomOfReplacedHistory(t *testing.T, extraOnReplace ...[]byte) (processPair, *docstest.Peer, catchUpNotes, int64) {
 	t.Helper()
-	if err := writeRoomStateRowTx(testwait.Context(t), q, artifactID, generation, head); err != nil {
-		t.Fatalf("%v", err)
-	}
-}
+	pair := newSeededProcessPair(t, replacedHistoryText)
+	pair.taskA.settle = time.Hour
+	pair.taskB.settle = time.Hour
 
-func replacementRows(t *testing.T, V int64, newMarkdown string, extra ...[]byte) [][]byte {
-	t.Helper()
-	h := newProofHistory(t, 901)
-	rows := make([][]byte, 0, V)
-	rows = append(rows, h.write(newMarkdown))
-	rows = append(rows, extra...)
-	for int64(len(rows)) < V {
-		padDoc := crdt.New(crdt.WithClientID(crdt.ClientID(910 + len(rows))))
-		padMap := padDoc.GetMap("pad")
-		padDoc.Transact(func(txn *crdt.Transaction) {
-			padMap.Set(txn, fmt.Sprintf("k%d", len(rows)), true)
-		})
-		rows = append(rows, crdt.EncodeStateAsUpdateV1(padDoc, nil))
+	if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{
+		{Op: "insert", After: "end", Markdown: "Old second line.\n"},
+	}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+		t.Fatalf("seed second update: %v", err)
 	}
-	return rows
-}
+	V := storedHead(t, pair.database, pair.artifactID)
+	writeRoomStateRow(t, pair.database.Pool, pair.artifactID, replacedGeneration, V)
 
-func writeReplacedHistory(ctx context.Context, database *store.Store, artifactID string, newGen int64, rows [][]byte) error {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin history replacement tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, stmt := range []string{
-		`delete from doc_checkpoints where artifact_id = $1`,
-		`delete from doc_snapshots where artifact_id = $1`,
-		`delete from doc_updates where artifact_id = $1`,
-	} {
-		if _, err := tx.Exec(ctx, stmt, artifactID); err != nil {
-			return fmt.Errorf("clear stored history (%s): %w", stmt, err)
-		}
-	}
-	for i, u := range rows {
-		if _, err := tx.Exec(ctx, `
-			insert into doc_updates (artifact_id, version, update, content_changed)
-			values ($1, $2, $3, true)
-		`, artifactID, int64(i+1), u); err != nil {
-			return fmt.Errorf("insert replacement doc_updates row %d: %w", i+1, err)
-		}
-	}
-	if err := writeRoomStateRowTx(ctx, tx, artifactID, newGen, int64(len(rows))); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit history replacement: %w", err)
-	}
-	return nil
-}
-
-func replaceHistoryAtSameHead(t *testing.T, database *store.Store, artifactID string, newGen, V int64, newMarkdown string, extra ...[]byte) {
-	t.Helper()
-	rows := replacementRows(t, V, newMarkdown, extra...)
-	if err := writeReplacedHistory(testwait.Context(t), database, artifactID, newGen, rows); err != nil {
-		t.Fatalf("replace the stored history of %s at generation %d: %v", artifactID, newGen, err)
-	}
-}
-
-type rebuildRaceStore struct {
-	VersionedStore
-	room    string
-	armed   atomic.Bool
-	between func()
-}
-
-func (s *rebuildRaceStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
-	if room == s.room && s.armed.CompareAndSwap(true, false) {
-		s.between()
-		return StoredLoad{}, fmt.Errorf("%w: injected unloadable history for rebuild race test", ErrDocumentUnloadable)
-	}
-	return s.VersionedStore.LoadRoom(ctx, room)
-}
-
-func (s *rebuildRaceStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	loaded, err := s.LoadRoom(ctx, room)
-	if err != nil {
-		return persistence.LoadResult{}, err
-	}
-	return loaded.loadResult(), nil
+	alice := pair.openReader(t, pair.serverA, "alice")
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+	notes := runCatchUps(t, pair.taskA)
+	replaceHistoryAtSameHead(t, pair.database, pair.artifactID, replacementGeneration, V, replacementText, extraOnReplace...)
+	return pair, alice, notes, V
 }
 
 func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
@@ -136,36 +59,8 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 	ctx := testwait.Context(t)
 	aliceActor := model.Actor{Kind: "user", ID: "alice"}
 
-	const (
-		oldText = "Old branch text.\n"
-		newText = "New generation history.\n"
-		genOld  = int64(1)
-		genNew  = int64(2)
-	)
-
-	setupResident := func(t *testing.T, extraOnReplace ...[]byte) (processPair, *docstest.Peer, catchUpNotes, int64) {
-		t.Helper()
-		pair := newSeededProcessPair(t, oldText)
-		pair.taskA.settle = time.Hour
-		pair.taskB.settle = time.Hour
-
-		if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{
-			{Op: "insert", After: "end", Markdown: "Old second line.\n"},
-		}, aliceActor, nil); err != nil {
-			t.Fatalf("seed second update: %v", err)
-		}
-		V := storedHead(t, pair.database, pair.artifactID)
-		writeRoomStateRow(t, pair.database.Pool, pair.artifactID, genOld, V)
-
-		alice := pair.openReader(t, pair.serverA, "alice")
-		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
-		notes := runCatchUps(t, pair.taskA)
-		replaceHistoryAtSameHead(t, pair.database, pair.artifactID, genNew, V, newText, extraOnReplace...)
-		return pair, alice, notes, V
-	}
-
 	t.Run("room batch", func(t *testing.T) {
-		pair, alice, _, V := setupResident(t)
+		pair, alice, _, V := newRoomOfReplacedHistory(t)
 		typeOver(t, alice, "Old branch text.", "Typed on stale room.")
 
 		ended := false
@@ -183,16 +78,16 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		})
 		if !ended {
 			t.Fatalf("room batch on stale generation (%d vs %d): batch committed at head %d instead of being refused",
-				genOld, genNew, storedHead(t, pair.database, pair.artifactID))
+				replacedGeneration, replacementGeneration, storedHead(t, pair.database, pair.artifactID))
 		}
 		if head := storedHead(t, pair.database, pair.artifactID); head != V {
 			t.Fatalf("room batch on stale generation advanced head to %d, want %d", head, V)
 		}
-		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "room batch", newText, "Old branch")
+		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "room batch", replacementText, "Old branch")
 	})
 
 	t.Run("joined flush", func(t *testing.T) {
-		pair, alice, _, V := setupResident(t)
+		pair, alice, _, V := newRoomOfReplacedHistory(t)
 		live := pair.taskA.srv.GetDoc(pair.artifactID)
 		cursor := pair.taskA.cursorOf(live)
 		if cursor == nil {
@@ -230,16 +125,16 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		_ = tx.Rollback(ctx)
 
 		if !errors.Is(flushErr, ErrRoomBehindHead) {
-			t.Fatalf("joined flush on stale generation (%d vs %d) = %v, want ErrRoomBehindHead", genOld, genNew, flushErr)
+			t.Fatalf("joined flush on stale generation (%d vs %d) = %v, want ErrRoomBehindHead", replacedGeneration, replacementGeneration, flushErr)
 		}
 		if head := storedHead(t, pair.database, pair.artifactID); head != V {
 			t.Fatalf("joined flush moved head to %d, want %d", head, V)
 		}
-		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "joined flush", newText, "Old branch")
+		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "joined flush", replacementText, "Old branch")
 	})
 
 	t.Run("settlement repair", func(t *testing.T) {
-		pair, alice, _, V := setupResident(t)
+		pair, alice, _, V := newRoomOfReplacedHistory(t)
 		live := pair.taskA.srv.GetDoc(pair.artifactID)
 		cursor := pair.taskA.cursorOf(live)
 		if cursor == nil {
@@ -272,16 +167,16 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		_ = tx.Rollback(ctx)
 
 		if !errors.Is(repairErr, ErrRoomBehindHead) {
-			t.Fatalf("settlement repair on stale generation (%d vs %d) = %v, want ErrRoomBehindHead", genOld, genNew, repairErr)
+			t.Fatalf("settlement repair on stale generation (%d vs %d) = %v, want ErrRoomBehindHead", replacedGeneration, replacementGeneration, repairErr)
 		}
 		if head := storedHead(t, pair.database, pair.artifactID); head != V {
 			t.Fatalf("settlement repair moved head to %d, want %d", head, V)
 		}
-		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "settlement repair", newText, "Old branch")
+		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "settlement repair", replacementText, "Old branch")
 	})
 
 	t.Run("live write", func(t *testing.T) {
-		pair, alice, _, _ := setupResident(t)
+		pair, alice, _, _ := newRoomOfReplacedHistory(t)
 		const added = "Appended onto new generation.\n"
 		if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{
 			{Op: "insert", After: "end", Markdown: added},
@@ -296,7 +191,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 	})
 
 	t.Run("version capture", func(t *testing.T) {
-		pair, alice, _, _ := setupResident(t)
+		pair, alice, _, _ := newRoomOfReplacedHistory(t)
 		var res VersionResult
 		if err := joinedWrite(pair.taskA, func(ctx context.Context) (err error) {
 			res, err = pair.taskA.NamedVersion(ctx, pair.artifactID, "capture on replaced generation", aliceActor)
@@ -311,43 +206,48 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		if !strings.Contains(captured, "New generation history.") || strings.Contains(captured, "Old branch") {
 			t.Fatalf("version capture saved %q, want stored new history instead of stale room", captured)
 		}
-		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "version capture", newText, "Old branch")
+		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "version capture", replacementText, "Old branch")
 	})
+}
+
+func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
 
 	t.Run("settlement read", func(t *testing.T) {
-		pair, alice, _, _ := setupResident(t)
+		pair, alice, _, _ := newRoomOfReplacedHistory(t)
 		state := pair.taskA.lockState(pair.artifactID)
 		gen := state.roomGeneration
 		pair.taskA.unlockState(pair.artifactID, state)
 
 		outcome := pair.taskA.settleRoomWithin(ctx, pair.artifactID, gen, false)
 		if outcome.next != settleReloaded {
-			t.Fatalf("settlement read on stale generation (%d vs %d) outcome = %+v, want settleReloaded", genOld, genNew, outcome)
+			t.Fatalf("settlement read on stale generation (%d vs %d) outcome = %+v, want settleReloaded", replacedGeneration, replacementGeneration, outcome)
 		}
-		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "settlement read", newText, "Old branch")
+		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "settlement read", replacementText, "Old branch")
 	})
 
 	t.Run("historyReplacedUnderLock", func(t *testing.T) {
-		pair, alice, notes, V := setupResident(t)
+		pair, alice, notes, V := newRoomOfReplacedHistory(t)
 		live := pair.taskA.srv.GetDoc(pair.artifactID)
 		replaced, err := pair.taskA.historyReplacedUnderLock(ctx, pair.artifactID, live)
 		if err != nil {
 			t.Fatalf("historyReplacedUnderLock: %v", err)
 		}
 		if !replaced {
-			t.Fatalf("historyReplacedUnderLock = false for room at generation %d vs row at %d (same head), want true", genOld, genNew)
+			t.Fatalf("historyReplacedUnderLock = false for room at generation %d vs row at %d (same head), want true", replacedGeneration, replacementGeneration)
 		}
 		drain(notes.reads)
-		signalFromAnotherProcess(t, pair.database, headSignal(pair.artifactID, genNew, V))
+		signalFromAnotherProcess(t, pair.database, headSignal(pair.artifactID, replacementGeneration, V))
 		awaitCatchUpLane(t, pair.taskA)
 		if countNotes(notes.reads, pair.artifactID) == 0 {
 			t.Fatal("historyReplacedUnderLock: the new generation's head signal asked no catch-up of the room")
 		}
-		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "historyReplacedUnderLock", newText, "Old branch")
+		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "historyReplacedUnderLock", replacementText, "Old branch")
 	})
 
 	t.Run("lostAtStoredHead", func(t *testing.T) {
-		pair, alice, _, _ := setupResident(t)
+		pair, alice, _, _ := newRoomOfReplacedHistory(t)
 		runCatchUps(t, pair.taskB)
 		live := pair.taskA.srv.GetDoc(pair.artifactID)
 		var check *lossCheck
@@ -372,32 +272,32 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		if staleLost, err := check.lost(live); err != nil || len(staleLost) != 0 {
 			t.Fatalf("lossCheck on A's stale room itself = (%v, %v), want empty", staleLost, err)
 		}
-		lost, err := pair.taskA.lostAtStoredHead(ctx, &liveWrite{artifactID: pair.artifactID, generation: genOld, loss: check})
+		lost, err := pair.taskA.lostAtStoredHead(ctx, &liveWrite{artifactID: pair.artifactID, generation: replacedGeneration, loss: check})
 		if err != nil {
 			t.Fatalf("lostAtStoredHead: %v", err)
 		}
 		if len(lost) == 0 {
-			t.Fatalf("lostAtStoredHead returned no lost ops (trusted stale room at generation %d instead of reading replaced store at generation %d)", genOld, genNew)
+			t.Fatalf("lostAtStoredHead returned no lost ops (trusted stale room at generation %d instead of reading replaced store at generation %d)", replacedGeneration, replacementGeneration)
 		}
-		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "lostAtStoredHead", newText, "Old branch")
+		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "lostAtStoredHead", replacementText, "Old branch")
 	})
 
 	t.Run("headSignalled with the head at the cursor and the next generation", func(t *testing.T) {
-		pair, alice, _, V := setupResident(t)
-		signalFromAnotherProcess(t, pair.database, headSignal(pair.artifactID, genNew, V))
-		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "headSignalled", newText, "Old branch")
+		pair, alice, _, V := newRoomOfReplacedHistory(t)
+		signalFromAnotherProcess(t, pair.database, headSignal(pair.artifactID, replacementGeneration, V))
+		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "headSignalled", replacementText, "Old branch")
 	})
 
 	t.Run("preload of an older generation at reused version V", func(t *testing.T) {
 		database := storetest.Open(t)
-		artifactID := createDocument(t, database, oldText)
+		artifactID := createDocument(t, database, replacedHistoryText)
 		service, server := newTestServiceInstance(t, database)
 		service.settle = time.Hour
-		seedServiceText(t, service, artifactID, oldText)
+		seedServiceText(t, service, artifactID, replacedHistoryText)
 		V := storedHead(t, database, artifactID)
-		writeRoomStateRow(t, database.Pool, artifactID, genOld, V)
+		writeRoomStateRow(t, database.Pool, artifactID, replacedGeneration, V)
 
-		rows := replacementRows(t, V, newText)
+		rows := replacementRows(t, V, replacementText)
 		var once sync.Once
 		var replaceFailed atomic.Pointer[error]
 		service.afterSocketPreload = func(room string, _ *persistence.LoadResult) {
@@ -405,7 +305,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 				return
 			}
 			once.Do(func() {
-				if err := writeReplacedHistory(ctx, database, artifactID, genNew, rows); err != nil {
+				if err := writeReplacedHistory(ctx, database, artifactID, replacementGeneration, rows); err != nil {
 					replaceFailed.Store(&err)
 				}
 			})
@@ -419,9 +319,9 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		if failed := replaceFailed.Load(); failed != nil {
 			t.Fatalf("replace the history behind the cold socket's preload: %v", *failed)
 		}
-		if got != newText {
+		if got != replacementText {
 			t.Fatalf("cold socket took stale preload of generation %d at reused version %d: peer holds %q, want %q",
-				genOld, V, got, newText)
+				replacedGeneration, V, got, replacementText)
 		}
 	})
 
@@ -434,11 +334,11 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 4, " tail", nil) })
 		parkedOnly := crdt.EncodeStateAsUpdateV1(other, atBase)
 
-		pair := newSeededProcessPair(t, oldText)
+		pair := newSeededProcessPair(t, replacedHistoryText)
 		pair.taskA.settle = time.Hour
 		pair.taskB.settle = time.Hour
 		V := storedHead(t, pair.database, pair.artifactID)
-		writeRoomStateRow(t, pair.database.Pool, pair.artifactID, genOld, V)
+		writeRoomStateRow(t, pair.database.Pool, pair.artifactID, replacedGeneration, V)
 		alice := pair.openReader(t, pair.serverA, "alice")
 		handler := newRoomSync(pair.taskA).handlers().catchUps
 		lane := newRoomSyncLane(handler)
@@ -455,7 +355,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		})
 		awaitCatchUpLane(t, pair.taskA)
 
-		replaceHistoryAtSameHead(t, pair.database, pair.artifactID, genNew, V+1, newText, otherBase)
+		replaceHistoryAtSameHead(t, pair.database, pair.artifactID, replacementGeneration, V+1, replacementText, otherBase)
 		headBefore := storedHead(t, pair.database, pair.artifactID)
 
 		if err := alice.Write(ygsync.EncodeUpdate(parkedOnly)); err != nil {
@@ -466,19 +366,19 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 			return h, h > headBefore
 		})
 		awaitCatchUpLane(t, pair.taskA)
-		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "parked append admitted on replaced history", newText, "Old branch")
+		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "parked append admitted on replaced history", replacementText, "Old branch")
 	})
 
 	t.Run("RebuildTx after RebuildDocument first read", func(t *testing.T) {
 		database := storetest.Open(t)
-		artifactID := createDocument(t, database, oldText)
+		artifactID := createDocument(t, database, replacedHistoryText)
 		seedService := New(Deps{Store: database, Settle: time.Hour})
-		seedServiceText(t, seedService, artifactID, oldText)
+		seedServiceText(t, seedService, artifactID, replacedHistoryText)
 		if err := seedService.Shutdown(ctx); err != nil {
 			t.Fatalf("shutdown seed service: %v", err)
 		}
 		V := storedHead(t, database, artifactID)
-		writeRoomStateRow(t, database.Pool, artifactID, genOld, V)
+		writeRoomStateRow(t, database.Pool, artifactID, replacedGeneration, V)
 
 		raceStore := &rebuildRaceStore{VersionedStore: NewPgVersioned(database), room: artifactID}
 		deps := testServiceDeps(database)
@@ -520,7 +420,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 			waitNote(t, notes.reads, artifactID, "the catch-up the room's start scheduled")
 			awaitCatchUpLane(t, service)
 			drain(notes.reads)
-			replaceHistoryAtSameHead(t, database, artifactID, genNew, V, newText)
+			replaceHistoryAtSameHead(t, database, artifactID, replacementGeneration, V, replacementText)
 		}
 		raceStore.armed.Store(true)
 
@@ -530,16 +430,16 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		}
 		if !errors.Is(rebuildErr, ErrDocumentLive) {
 			t.Fatalf("RebuildDocument across generation change (%d -> %d) at reused head %d = %v, want ErrDocumentLive",
-				genOld, genNew, V, rebuildErr)
+				replacedGeneration, replacementGeneration, V, rebuildErr)
 		}
 		if got := storedMarkdown(t, database, artifactID); !strings.Contains(got, "New generation history.") {
-			t.Fatalf("stored history after refused rebuild = %q, want replacement %q preserved", got, newText)
+			t.Fatalf("stored history after refused rebuild = %q, want replacement %q preserved", got, replacementText)
 		}
 		awaitCatchUpLane(t, service)
 		if countNotes(notes.reads, artifactID) == 0 {
 			t.Fatalf("RebuildDocument's refusal asked no catch-up of the room it left at generation %d beside the row's %d: %v",
-				genOld, genNew, rebuildErr)
+				replacedGeneration, replacementGeneration, rebuildErr)
 		}
-		requireSocketEndedAndReloads(t, service, server.URL, artifactID, alice, "RebuildTx after RebuildDocument first read", newText, "Old branch")
+		requireSocketEndedAndReloads(t, service, server.URL, artifactID, alice, "RebuildTx after RebuildDocument first read", replacementText, "Old branch")
 	})
 }

@@ -255,6 +255,12 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The background refresh revisits previously checked merged pull requests to collect the IDs.
   Verified close may return `CLOSE_DELIVERY_MISSING` until that refresh reaches the pull request.
   A report from a build that checks identity at acceptance uses the IDs recorded at acceptance.
+  A close holds deploy advisory keys, not deploy rows, until its commit, so an older fan-out may hold a deploy row while it waits for the issue owner.
+  For a live check with no program, the close also holds the sampled program's shared key when the repository has exactly one program, because an older recorder takes only that program's exclusive key before changing a deploy's commit and time.
+  Such a check has no standing pass when the repository has no program or several programs.
+  An older recorder can still insert a program that has never been recorded.
+  A PATCH that closes an issue holds the same keys, and so does each step of a status change for the issue that it closes.
+  `PUT /api/v2/issues/{key}/state` closes all its issues in one transaction, and holds the keys of all their checks until it commits.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.
@@ -280,7 +286,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A session that takes or answers a direct post of that build at a message route gets the same answer, kept under no key, so that its next try can reach that build; with no process of that build left, the session's tries end without it.
   Once a project is private, a session that only the shared token names gets `404 MESSAGE_NOT_FOUND` there instead, as it does for a direct message that this build holds.
 
-- **Stored documents.**
+- **Stored documents: the block schema.**
 
   - Stage a new element for reading before creation, so a build still serving beside its writer can preserve it.
     The manifest's `since`, `creatable_since` and, for issue-tree needs, `issue_tree_creatable_since` define that boundary.
