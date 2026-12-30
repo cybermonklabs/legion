@@ -160,7 +160,10 @@ func (t Text) EventProjects() ([]string, error) {
 // read (roleframe.ErrUnreadable), and by default for a person's direct message to a session, for a
 // post to one session that a later Dispatch build writes as a comment with no issue and no
 // document, and for Dispatch's announcement of its start (ErrDispatchProjectUnread): those three
-// are of no project, but only the subject and the reader show it, which the text does not name.
+// are of no project, but only the subject and the reader show it, which the text does not name. A
+// Dispatch record whose project and issue key disagree is of the project of the private subject it
+// is stored on, where it has one, and the text does not show where it is stored
+// (ErrDispatchProjectUnread).
 func (t Text) Projects() ([]string, error) {
 	switch {
 	case t.TopicErr != nil:

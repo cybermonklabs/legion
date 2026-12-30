@@ -54,6 +54,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -84,11 +85,5 @@ go_test(
 )
 
 test_parts(
-    capped_parts = [
-        "no_database_test",
-    ],
-    long_parts = [
-        "no_database_test",
-        "norace_test",
-    ],
+    long_parts = ["norace_test"],
 )

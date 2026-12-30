@@ -133,7 +133,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 			if err := m.fillExpiryRecipients(ctx, sessionID, *read, expiry, recipients); err != nil {
 				return err
 			}
-			expiry.Reconcile(m.writtenExpiry(*read))
+			expiry.Reconcile(m.writtenExpiry(sessionID, *read))
 		}
 		permits := m.judgeExpiredRecipients(ctx, sessionID, expiry)
 		fronted := false
@@ -177,6 +177,11 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 }
 
 func (m *sessionRelays) readForNotice(ctx context.Context, sessionID, streamID string, start *session.ExpiryAnswer) (session.ExpiryRead, error) {
+	if start == nil {
+		if relay := m.expiryRelay(sessionID, streamID); relay != nil {
+			start = relay.Looked(m.expiryLook(sessionID, streamID))
+		}
+	}
 	stream, err := m.cfg.client.ExpiryStream(ctx)
 	if err != nil {
 		return session.ExpiryRead{}, err

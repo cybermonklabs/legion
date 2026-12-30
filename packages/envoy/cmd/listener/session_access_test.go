@@ -172,6 +172,50 @@ func TestAnUnsettledReportLeavesTheNextListenerToReportTheCredential(t *testing.
 	}
 }
 
+// TestARegistrationWithFewerProjectsReportsItsOwnCredential: the use of a credential with three
+// projects is reported and stored so. A registration whose token names two of them narrows the stored
+// credential to those two before it is admitted, and still reports the use of its own.
+func TestARegistrationWithFewerProjectsReportsItsOwnCredential(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	reported := make(chan listenerwire.SessionCredential, 4)
+	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Item == nil {
+			reported <- request.Credential.Clone()
+		}
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+	})
+	credential := func(projects ...string) listenerwire.SessionCredential {
+		return listenerwire.SessionCredential{Person: "outside@example.com", Projects: projects, Broker: true}
+	}
+	register := func(what string, projects ...string) {
+		t.Helper()
+		token := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", projects...)
+		requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, what)
+		awaitReceivingReports(t, rig)
+	}
+	wide, narrow := []string{"INFRA", "OPS", "PRIV"}, []string{"INFRA", "OPS"}
+	register("the registration with three projects", wide...)
+	register("the heartbeat that stores its report", wide...)
+	if got := testwait.Receive(t, "the report of three projects", reported); !got.Equal(credential(wide...)) {
+		t.Fatalf("the first registration reported %+v, want %+v", got, credential(wide...))
+	}
+	if entry, _ := rig.deps.sessions.Lookup(privIntruder); entry.Receiving == nil || !entry.Receiving.Settled || len(reported) != 0 {
+		t.Fatalf("precondition: the entry receives under %+v with %d reports more, want one report, stored", entry.Receiving, len(reported))
+	}
+
+	register("the registration with two projects", narrow...)
+
+	select {
+	case got := <-reported:
+		if !got.Equal(credential(narrow...)) {
+			t.Errorf("the registration with two projects reported %+v, want %+v", got, credential(narrow...))
+		}
+	default:
+		t.Error("the registration with two projects reported no use of its credential")
+	}
+}
+
 func TestReceivingReportsReadOnlyTheCachedPriorCredential(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)

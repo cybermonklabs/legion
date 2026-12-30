@@ -298,6 +298,7 @@ func (rig *initRig) runContainer(podDir string, volumes map[string]string, c cor
 		env = append(env, "TMPDIR="+tmp)
 	}
 	env = append(env, "PATH="+rig.bin+":/usr/bin:/bin", "HOME="+home)
+	env = append(env, "GIT_COMMITTER_NAME=Legion test", "GIT_COMMITTER_EMAIL=legion-test@example.invalid")
 	env = append(env, rig.network...)
 	env = append(env, podCPUs(c.Resources.Limits[corev1.ResourceCPU])...)
 	argv := make([]string, len(c.Command))

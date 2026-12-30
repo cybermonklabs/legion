@@ -76,6 +76,7 @@ go_test(
         "privacy_answer_logins_live_test.go",
         "private_projects_live_test.go",
         "private_projects_test.go",
+        "private_records_grant_test.go",
         "privatehub_test.go",
         "protected_server_test.go",
         "protected_test.go",
