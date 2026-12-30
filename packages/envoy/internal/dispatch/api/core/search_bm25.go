@@ -745,7 +745,7 @@ func searchBM25CountSQL(projects searchProjectScope, kinds SearchKinds, p search
 }
 
 func countBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read) (searchBM25Read, error) {
-	if read.matched != nil || parameters.bm25Count() == "" {
+	if !parameters.countsAfter(read) {
 		return read, nil
 	}
 	matched, err := countMatched(ctx, tx, parameters, read.engine, read.deadline)
@@ -754,6 +754,21 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read
 	}
 	read.matched = matched
 	return read, nil
+}
+
+func (p SearchParameters) countsAfter(read searchBM25Read) bool {
+	return read.matched == nil && p.bm25Count() != ""
+}
+
+func countBM25Recorded(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, outcome func(error) string) (searchBM25Read, error) {
+	if !parameters.countsAfter(read) {
+		return read, nil
+	}
+	clock := parameters.boundClock()
+	started := clock.Now()
+	read, err := countBM25(ctx, tx, parameters, read)
+	SearchTraceOf(ctx).recordPart(searchStepCount, clock.Now().Sub(started), outcome(err))
+	return read, err
 }
 
 func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (*int64, error) {
