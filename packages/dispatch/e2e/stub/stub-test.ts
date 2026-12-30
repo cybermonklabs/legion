@@ -18,6 +18,8 @@ import {
   normalise,
   READS_ROUTE,
   REPLAYED_ROUTES,
+  type ReplayedAnswer,
+  readAloneFromItsBatch,
   readsBatchedAnotherWay,
   recordable,
   recordedWrite,
@@ -53,6 +55,14 @@ async function answerTheLiveSocket(page: Page): Promise<void> {
       const answer = answerTo(frame);
       if (answer !== undefined) socket.send(JSON.stringify(answer));
     });
+  });
+}
+
+function fulfil(route: Route, { body, headers, status }: ReplayedAnswer): Promise<void> {
+  return route.fulfill({
+    body,
+    headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])),
+    status,
   });
 }
 
@@ -107,6 +117,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
         await keepTodaysConversation(context, "alice");
+        const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
         await answerTheLiveSocket(page);
         const unanswered: SentRequest[] = [];
         const refuse = (route: Route) => {
@@ -121,6 +132,8 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         await page.route(REPLAYED_ROUTES, (route) => {
           const request = route.request();
           if (!recordable(request.method(), request.url())) return route.continue();
+          const alone = readAloneFromItsBatch(replayed, request.method(), request.url());
+          if (alone !== undefined) return fulfil(route, alone);
           return refuse(route);
         });
         await page.routeFromHAR(retargetedHar, {
@@ -129,7 +142,6 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           url: REPLAYED_ROUTES,
         });
         await answerTheBuildPoll(page);
-        const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
         await page.route(
           (url) => url.pathname === READS_ROUTE,
           (route) => {
@@ -138,12 +150,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
               route.request().method(),
               route.request().url()
             );
-            if (answer === undefined) return route.fallback();
-            return route.fulfill({
-              body: answer.body,
-              headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
-              status: answer.status,
-            });
+            return answer === undefined ? route.fallback() : fulfil(route, answer);
           }
         );
         await page.route(REPLAYED_ROUTES, (route) => {

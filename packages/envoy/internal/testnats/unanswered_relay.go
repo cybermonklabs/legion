@@ -67,6 +67,9 @@ func StartUnansweredSubjectInfoRelayOn(t testing.TB, target, stream, subject str
 	return startUnansweredRelayOn(t, target, "$JS.API.STREAM.INFO."+stream, fmt.Appendf(nil, `"subjects_filter":%q`, subject), nil)
 }
 
+// StartPublishRewriteRelayOn relays to target and rewrites each message published to subject, or below
+// it where subject ends in ">". Sent, Arm, Misdirect and HoldNext match subject as it is written, so
+// they count and hold nothing for a subject that ends in ">".
 func StartPublishRewriteRelayOn(t testing.TB, target, subject string, rewrite func([]byte) ([]byte, error)) *UnansweredRelay {
 	t.Helper()
 	return startUnansweredRelayOn(t, target, subject, nil, func(data []byte) ([]byte, bool) {
