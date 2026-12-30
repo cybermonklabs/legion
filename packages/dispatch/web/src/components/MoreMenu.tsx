@@ -42,18 +42,10 @@ function Item({ action, close }: { action: BarActionProps; close: () => void }):
   const { checked, icon, label, onPress, panel, refusal } = action;
   if (panel !== undefined) {
     return (
-      <PanelAction
-        action={action}
-        appearance={ITEM_APPEARANCE}
-        panel={panel}
-        role="menuitem"
-        shown={
-          <>
-            <ToolbarGlyph glyph={icon} />
-            {words(action)}
-          </>
-        }
-      />
+      <PanelAction action={action} appearance={ITEM_APPEARANCE} panel={panel} role="menuitem">
+        <ToolbarGlyph glyph={icon} />
+        {words(action)}
+      </PanelAction>
     );
   }
   const described = {

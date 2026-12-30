@@ -16,20 +16,20 @@ export function tabButtonId(idPrefix: string, id: string): string {
 export function Tabs<Id extends string>({
   activeTab,
   ariaLabel,
+  children,
   compact = false,
   idPrefix,
   onBeforeTabChange,
   onSelect,
   tabs,
-  trailing,
 }: {
   activeTab: Id;
   ariaLabel: string;
+  children?: ReactNode;
   compact?: boolean;
   idPrefix: string;
   onBeforeTabChange?: (current: Id) => void;
   onSelect: (tab: Id) => void;
-  trailing?: ReactNode;
   tabs: readonly TabDefinition<Id>[];
 }): ReactNode {
   const pointerCapturedScroll = useRef(false);
@@ -99,7 +99,7 @@ export function Tabs<Id extends string>({
           </Tab>
         ))}
       </TabList>
-      {trailing}
+      {children}
     </TabRoot>
   );
 }
