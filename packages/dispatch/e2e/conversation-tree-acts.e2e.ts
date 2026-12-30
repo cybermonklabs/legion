@@ -3,7 +3,8 @@
  *  option and send it, Ctrl+Z takes back the person's own post, Delete and Ctrl+Z open the
  *  person's own question and post again as they stood, no state word is cut seven levels down at
  *  800 and 390 px, a session's own title names its rows, the tree mode's views carry no margin,
- *  and a row's open menu is drawn whole and takes a real pointer */
+ *  a tab pulled up the tab bar by an answer moves nothing under it, and a row's open menu is
+ *  drawn whole and takes a real pointer */
 
 import { setLiveSessions } from "./agents";
 import {
@@ -123,6 +124,72 @@ async function topOf(row: Locator): Promise<number> {
   return row.evaluate((element) => element.getBoundingClientRect().top);
 }
 
+async function watchTops(row: Locator): Promise<void> {
+  await row.evaluate((element) => {
+    const tops: number[] = [];
+    const read = () => {
+      tops.push(element.getBoundingClientRect().top);
+      requestAnimationFrame(() => setTimeout(read, 0));
+    };
+    read();
+    Object.assign(window, { belowTops: tops });
+  });
+}
+
+function takeTops(page: Page): Promise<number[]> {
+  return page.evaluate(() => {
+    const seen = (window as unknown as { belowTops: number[] }).belowTops;
+    return seen.splice(0, seen.length);
+  });
+}
+
+interface TabWrap {
+  readonly rows: readonly (readonly string[])[];
+  readonly short: number;
+  readonly pill: number;
+  readonly secondTop: number;
+  readonly secondHeight: number;
+}
+
+function tabWrap(bar: Locator): Promise<TabWrap> {
+  return bar.evaluate((list) => {
+    const tabs = [...list.querySelectorAll<HTMLElement>('[role="tab"]')].map((tab) => ({
+      box: tab.getBoundingClientRect(),
+      name: tab.getAttribute("aria-label") ?? (tab.textContent ?? "").trim(),
+      tab,
+    }));
+    const rows: (typeof tabs)[] = [];
+    for (const each of tabs) {
+      const row = rows.at(-1);
+      if (row !== undefined && Math.abs((row[0]?.box.top ?? 0) - each.box.top) < 1) row.push(each);
+      else rows.push([each]);
+    }
+    const [first = [], second = []] = rows;
+    const last = first.at(-1);
+    const next = second[0];
+    const gap = (first[1]?.box.left ?? 0) - (first[0]?.box.right ?? 0);
+    const style = getComputedStyle(list);
+    const right =
+      list.getBoundingClientRect().right -
+      Number.parseFloat(style.paddingRight) -
+      Number.parseFloat(style.borderRightWidth);
+    const threads = tabs.find(({ name }) => /^Threads \d+$/.test(name))?.tab;
+    const count = [...(threads?.querySelectorAll("*") ?? [])].find(
+      (element) => element.childElementCount === 0 && /^\d+$/.test(element.textContent ?? "")
+    );
+    return {
+      pill: count?.getBoundingClientRect().width ?? 0,
+      rows: rows.map((row) => row.map(({ name }) => name)),
+      secondHeight: next?.box.height ?? 0,
+      secondTop: (next?.box.top ?? 0) + window.scrollY,
+      short:
+        last === undefined || next === undefined
+          ? 0
+          : last.box.right + gap + next.box.width - right,
+    };
+  });
+}
+
 async function cutWords(row: Locator): Promise<readonly string[]> {
   return row.evaluate((element) => {
     const fields = element.querySelector("[data-tree-fields]");
@@ -226,7 +293,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     ids.push(((await response.json()) as { readonly id: string }).id);
   }
   const after = await comment(key, `dispatch://${key}`, "A post after the questions.");
-  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree&threads=1`);
   const below = rowOf(page, `comment/${after}`);
   await expect(below).toBeVisible();
   for (const id of ids) {
@@ -234,16 +301,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     await expect(field, "the field is drawn before any press").toBeVisible();
     await expect(field, "the field takes no focus at load").not.toBeFocused();
   }
-  await page.evaluate((selector) => {
-    const row = document.querySelector(selector);
-    const tops: number[] = [];
-    const read = () => {
-      if (row !== null) tops.push(row.getBoundingClientRect().top);
-      requestAnimationFrame(() => setTimeout(read, 0));
-    };
-    read();
-    Object.assign(window, { belowTops: tops });
-  }, `[data-tree-row="comment/${after}"]`);
+  await watchTops(below);
   for (const [index, { option, shape, words }] of SHAPES.entries()) {
     const id = ids[index] ?? "";
     const question = rowOf(page, `ask/${id}`);
@@ -251,10 +309,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     await question.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
     await page.waitForTimeout(100);
     const before = await topOf(below);
-    await page.evaluate(() => {
-      const seen = (window as unknown as { belowTops: number[] }).belowTops;
-      seen.splice(0, seen.length);
-    });
+    await takeTops(page);
     if (option !== undefined) {
       const line = question.locator("label:has(> [data-ask-option])").filter({ hasText: option });
       await expect(line, "the option's description stands on its line").toContainText(
@@ -288,13 +343,67 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     }
     await expect(field).toHaveCount(0);
     await page.waitForTimeout(300);
-    const tops = await page.evaluate(() => {
-      const seen = (window as unknown as { belowTops: number[] }).belowTops;
-      return seen.splice(0, seen.length);
-    });
+    const tops = await takeTops(page);
     const moved = tops.filter((top) => Math.abs(top - before) >= 1).map((top) => top - before);
     expect(moved, `no painted frame drew the row below anywhere else (${shape})`).toEqual([]);
   }
+});
+
+// SLOW(>=2s): one page load; the window is set so that the answer's count change pulls a tab up, and every frame is measured.
+test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab up into the tab bar's first row, and nothing under the tab bar moves", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 600, width: 800 });
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+  const key = await newIssue("A count that leaves the tab bar");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const id = await ask(key, `dispatch://${key}/comment/${post}`, "When do we meet?", OPTIONS);
+  const after = await comment(key, `dispatch://${key}`, "A post after the question.");
+  for (const later of ["A second post.", "A third post.", "A fourth post.", "A fifth post."]) {
+    await comment(key, `dispatch://${key}`, later);
+  }
+  await page.goto(`/issues/${key}/conversation?conversation=tree&threads=1`);
+  const below = rowOf(page, `comment/${after}`);
+  await expect(below).toBeVisible();
+  const bar = page.getByRole("tablist", { name: "Issue detail" });
+  await expect(bar.getByRole("tab", { name: "Threads 1" })).toBeVisible();
+  const loaded = await tabWrap(bar);
+  expect(loaded.rows[0], "the Threads tab stands in the tab bar's first row").toContain(
+    "Threads 1"
+  );
+  const width = 800 + Math.round(loaded.short - loaded.pill / 2);
+  await page.setViewportSize({ height: 600, width });
+  const set = await tabWrap(bar);
+  const pulled = set.rows[1]?.[0] ?? "";
+  expect(set.rows[0], `at ${width} px the Threads tab stands in the first row`).toContain(
+    "Threads 1"
+  );
+  expect(set.short, `at ${width} px ${pulled} misses the first row`).toBeGreaterThan(0);
+  expect(set.short, `by less than the count's width, ${set.pill} px`).toBeLessThan(set.pill);
+  const cut = Math.round(set.secondTop + set.secondHeight / 2);
+  await page.evaluate((top) => window.scrollTo(0, top), cut);
+  expect(
+    await page.evaluate(() => window.scrollY),
+    "the page scrolls to cut the tab bar's second row"
+  ).toBe(cut);
+  const question = rowOf(page, `ask/${id}`);
+  const field = question.locator("[data-ask-answer]");
+  await expect(field, "the field is on screen, so no press scrolls to it").toBeInViewport();
+  const before = await topOf(below);
+  await watchTops(below);
+  await question.getByRole("radio", { name: "Other" }).click();
+  await expect(field).toBeFocused();
+  await field.fill("Neither; at noon.");
+  await field.press("Control+Enter");
+  await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
+  await expect(bar.getByRole("tab", { exact: true, name: "Threads" })).toBeVisible();
+  await expect(field).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect((await tabWrap(bar)).rows[0], `the answer pulled ${pulled} up`).toContain(pulled);
+  const moved = (await takeTops(page))
+    .filter((top) => Math.abs(top - before) >= 1)
+    .map((top) => top - before);
+  expect(moved, "no painted frame drew the row below anywhere else").toEqual([]);
 });
 
 // SLOW(>=2s): one page load, answered with keys only.
