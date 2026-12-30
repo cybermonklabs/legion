@@ -87,9 +87,13 @@ func (s *server) searchRequestKey(parameters core.SearchParameters) string {
 	if parameters.Versions != nil {
 		asOf = parameters.Versions.Cut.UTC().Format(time.RFC3339Nano)
 	}
-	normalized, _ := json.Marshal([]any{parameters.Text, parameters.Project, parameters.Projects,
+	members := []any{parameters.Text, parameters.Project, parameters.Projects,
 		parameters.NumberProject, parameters.Status, parameters.Author, since, until, parameters.Kinds,
-		parameters.Limit, parameters.Offset, parameters.KeywordsOnly, parameters.Trees, asOf})
+		parameters.Limit, parameters.Offset, parameters.KeywordsOnly, parameters.Trees, asOf}
+	if parameters.NamingEveryKindReorders() {
+		members = append(members, core.SearchIndexedKinds)
+	}
+	normalized, _ := json.Marshal(members)
 	mac := hmac.New(sha256.New, s.SearchLogKey)
 	mac.Write(normalized)
 	return hex.EncodeToString(mac.Sum(nil)[:searchRequestKeyHex/2])
@@ -159,7 +163,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 
 	reading := core.ReadSearchQuery(searchText)
 	parameters := core.SearchParameters{Text: searchText, Project: project, NumberProject: numberProject,
-		Status: status, Author: author, Since: since, Kinds: kinds, Limit: limit, Offset: offset,
+		Status: status, Author: author, Since: since, Kinds: kinds, KindsNamed: len(query["kind"]) > 0, Limit: limit, Offset: offset,
 		KeywordsOnly: keywordsOnly, Trees: texttrees.Wanted(r), Reading: &reading, Who: who, Viewer: viewer}
 	parameters, err := s.StartSearch(r.Context(), parameters)
 	if err != nil {
@@ -229,7 +233,11 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	response.Query.Operators = engine.Operators()
-	response.SearchID = core.SearchTraceOf(ctx).RecordID()
+	trace := core.SearchTraceOf(ctx)
+	if trace != nil && trace.Shape == core.SearchShapeIssueKey {
+		response.Query.Operators = []string{}
+	}
+	response.SearchID = trace.RecordID()
 	return response, nil
 }
 
