@@ -291,6 +291,8 @@ export async function issueModel(
   }
   // The writer stamps a data set whose label rows all have their ties.
   db.run("UPDATE generation SET experiment_label_ties_generation_id = id");
+  // The store shows its stage visits complete through the day, as an issue weight needs.
+  db.run("INSERT INTO coverage VALUES ('stage_visits', NULL, ?1, 'complete', NULL, ?1)", [day.to]);
   const spans = sessionSpans(db, "g");
   const work = new Map<string, { starts: number[]; ends: number[] }>();
   const add = (

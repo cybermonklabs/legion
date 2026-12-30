@@ -668,3 +668,128 @@ test("a part the item read gives with a reason keeps that reason in the samples,
     item.issues?.["role_share:implementer"],
   ]).toEqual([reason, reason, reason]);
 });
+
+const visitsUnready =
+  "the store does not yet show whether its records of Legion's stage visits are complete, and a missing visit would move a session's time from one issue to another";
+// The measures whose issue weights the store's split gives by stage visit or claim; listed here,
+// not imported, so that a change to the reader's list shows in this test.
+const visitFed = [
+  "part_share:work",
+  "part_share:waiting",
+  "part_share:stalled",
+  "part_share:interrupted",
+  "part_share:outside_classifier",
+  "part_share:residual_gap",
+  "part_share:unknown",
+  "role_share:implementer",
+  "role_share:reviewer",
+];
+/**
+ * Eight hours of `sessionId`, three quarters on `main` and a quarter on `side`, with every part in
+ * each hour: `first` before 04:00 and `second` after, and 50 s of waiting more work each hour.
+ */
+const everyPart = (
+  sessionId: string,
+  [main, side]: readonly [string, string],
+  first: readonly [number, number, number, number, number, number, number],
+  second: typeof first
+): IssueHour[] =>
+  Array.from({ length: 8 }, (_, k) => {
+    const [work, waiting, ...rest] = k < 4 ? first : second;
+    return {
+      host: "box-1",
+      sessionId,
+      hour: hourAt(k),
+      open: hour,
+      parts: [work + k * 50_000, waiting - k * 50_000, ...rest] as const,
+      rows: [
+        [main, "claim", [main], (3 * hour) / 4],
+        [side, "claim", [side], hour / 4],
+      ],
+    };
+  });
+
+test("until the store shows its stage visits complete through a window's end, each share the split weighs by issue has no issue difference, threshold or verdict, with that reason, and every other figure stays as it was", async () => {
+  using model = await issueModel(
+    [routeSessions[0] as IssueSession, { ...(routeSessions[1] as IssueSession), role: "reviewer" }],
+    [
+      ...everyPart(
+        "route-1",
+        ["ACME-1", "ACME-2"],
+        [1_500_000, 900_000, 300_000, 300_000, 200_000, 250_000, 150_000],
+        [2_400_000, 500_000, 200_000, 100_000, 100_000, 200_000, 100_000]
+      ),
+      ...everyPart(
+        "route-2",
+        ["ACME-2", "ACME-1"],
+        [1_000_000, 1_400_000, 400_000, 200_000, 300_000, 200_000, 100_000],
+        [1_800_000, 900_000, 300_000, 300_000, 100_000, 150_000, 50_000]
+      ),
+    ]
+  );
+  // A fit for every measure that meets both limits, so that each verdict could rest on its issues.
+  const names = (await comparison(model)).measures.map(({ measure }) => measure as string);
+  const measures = async () => {
+    design.calibration = names.map((measure) => ({
+      measure,
+      form: "before_after" as const,
+      hours: 4,
+      multiplier: 1,
+      false_alarm: { events: 1, total: 20 },
+      detection: { events: 10, total: 20 },
+      reason: null,
+    }));
+    try {
+      return Object.fromEntries(
+        (await comparison(model)).measures.map((entry) => [entry.measure as string, entry])
+      );
+    } finally {
+      delete design.calibration;
+    }
+  };
+  const visits = (through: number | null) => {
+    model.db.run("DELETE FROM coverage WHERE source = 'stage_visits'");
+    if (through !== null)
+      model.db.run("INSERT INTO coverage VALUES ('stage_visits', NULL, ?1, 'complete', NULL, ?1)", [
+        through,
+      ]);
+  };
+
+  // Control: complete through the compared window's end, each fed share has its issue figures.
+  visits(hourAt(8));
+  const ready = await measures();
+  expect(
+    visitFed.filter(
+      (name) =>
+        typeof ready[name]?.issue_difference !== "number" ||
+        typeof ready[name]?.issue_threshold !== "number"
+    )
+  ).toEqual([]);
+  expect([ready["part_share:work"]?.verdict, ready["part_share:work"]?.reason]).toEqual([
+    "real",
+    null,
+  ]);
+  const notReady = (side: string) =>
+    Object.fromEntries(
+      Object.entries(ready).map(([name, entry]) => [
+        name,
+        visitFed.includes(name)
+          ? {
+              ...entry,
+              issue_difference: null,
+              issue_threshold: null,
+              verdict: "not_verifiable",
+              reason: entry.reason ?? `${side}: ${visitsUnready}`,
+            }
+          : entry,
+      ])
+    );
+  for (const [phase, through, expected] of [
+    ["no record of the lane", null, notReady("Baseline")],
+    ["complete 1 ms short of the compared window's end", hourAt(8) - 1, notReady("Compared")],
+    ["complete through the compared window's end", hourAt(8), ready],
+  ] as const) {
+    visits(through);
+    expect([phase, await measures()]).toEqual([phase, expected]);
+  }
+});

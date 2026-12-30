@@ -233,6 +233,13 @@ function issuesOf(
   return { sql: "SELECT issue_key FROM issues WHERE project = $scope", key: scope.project };
 }
 
+// The store's split gives each moment of a session to an issue by a Legion stage visit or a claim
+// (`events.session_issue_time`), so a visit it has not loaded moves time from one issue to another
+// or to none. Until its stage visits lane shows them complete through the window's end
+// (`sources/index.ts`, `stage_visits`), no issue weight is sent, not even as 0.
+const visitsUnready =
+  "the store does not yet show whether its records of Legion's stage visits are complete, and a missing visit would move a session's time from one issue to another";
+
 /**
  * The whole window's issue contributions for each measure that the comparison judges, by the
  * calibration's rule (`issueSamples`), from `scope`'s issues alone. A measure whose number the item
@@ -286,10 +293,19 @@ export function itemIssueSamples(
     ...sessionHourParts.map((part) => `part_share:${part}`),
     ...roles.map(({ role }) => `role_share:${role}`),
   ];
+  const visitsReady =
+    db
+      .query<{ ready: number }, [number]>(
+        `SELECT EXISTS (SELECT 1 FROM coverage
+           WHERE source = 'stage_visits' AND host IS NULL AND complete_through >= ?1) AS ready`
+      )
+      .get(Number((item.window.toNs + 999_999n) / 1_000_000n))?.ready === 1;
   for (const name of names) {
     // A role's share divides by the work, so the work's reason is each role's.
     const part = name.startsWith("role_share:") ? "work" : name.slice("part_share:".length);
-    const reason = partReasons.get(part) ?? ("reason" in result ? result.reason : undefined);
+    const reason =
+      partReasons.get(part) ??
+      ("reason" in result ? result.reason : visitsReady ? undefined : visitsUnready);
     const contributions = "reason" in result ? undefined : result.samples[name];
     samples[name] =
       reason !== undefined
