@@ -1,6 +1,12 @@
--- The function dates a launch by the last event of its team's issue. A writer who does not see that issue would leave
--- the date empty, and an empty date says that the team was stopped. So it runs as the tables' owner.
-create or replace function public.record_launch_team_lifecycle() returns trigger
+-- The trigger's function dates a launch by the last event of its team's issue. A writer who does not see that issue
+-- would leave the date empty, and an empty date says that the team was stopped. So it runs as the tables' owner.
+--
+-- It is a function of its own, and record_launch_team_lifecycle keeps its caller's rights: nothing of Dispatch's runs
+-- that one any more. PostgreSQL asks for EXECUTE on a trigger's function when the trigger is made, not when it fires, and
+-- PUBLIC may execute the old function. A role that has bound it to a table of its own would run the casts of that
+-- table's column types as the tables' owner. No check here could rule that out, since it does not see a trigger that an
+-- open transaction has made.
+create function public.workflow_run_launch_team_lifecycle() returns trigger
 language plpgsql security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
@@ -21,4 +27,7 @@ begin
 end;
 $$;
 
-revoke execute on function public.record_launch_team_lifecycle() from public;
+revoke execute on function public.workflow_run_launch_team_lifecycle() from public;
+
+create or replace trigger workflow_run_launch_team_lifecycle
+before insert on public.workflow_run_launches for each row execute function public.workflow_run_launch_team_lifecycle();
