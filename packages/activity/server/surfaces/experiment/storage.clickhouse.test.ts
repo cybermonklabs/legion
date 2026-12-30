@@ -278,6 +278,8 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'no-coverage'");
     // Call r1 starts unpriced at 20:59:59.900 and is priced in its second row. Call r2 has two
     // rows. Lines 5 and 6 name no response, so each line is a call. b.jsonl's r2 is its own call.
+    // The refresh reads the store from 18:00 to 02:00, and c.jsonl's r3 and r4 each have a row on
+    // both sides of one edge, so only a read beyond that edge dates and prices them.
     await statement(`INSERT INTO ${database}.usage
       (host, session_id, ts, cost_usd, batch, raw_file, raw_line, response_id) VALUES
       ('box-1', 'no-coverage', '2026-12-26 20:59:59.900', NULL, 1, 'a.jsonl', 1, 'r1'),
@@ -286,7 +288,12 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
       ('box-1', 'no-coverage', '2026-12-26 21:10:00.500', 2, 1, 'a.jsonl', 4, 'r2'),
       ('box-1', 'no-coverage', '2026-12-26 21:20:00.000', 1, 1, 'a.jsonl', 5, NULL),
       ('box-1', 'no-coverage', '2026-12-26 21:20:00.000', 1, 1, 'a.jsonl', 6, NULL),
-      ('box-1', 'no-coverage', '2026-12-26 21:30:00.000', 5, 1, 'b.jsonl', 1, 'r2')`);
+      ('box-1', 'no-coverage', '2026-12-26 21:30:00.000', 5, 1, 'b.jsonl', 1, 'r2'),
+      ('box-1', 'no-coverage', '2026-12-26 17:59:59.900', NULL, 1, 'c.jsonl', 1, 'r3'),
+      ('box-1', 'no-coverage', '2026-12-26 18:00:00.100', 3, 1, 'c.jsonl', 2, 'r3'),
+      ('box-1', 'no-coverage', '2026-12-26 18:30:00.000', 1, 1, 'c.jsonl', 3, 'r5'),
+      ('box-1', 'no-coverage', '2026-12-27 01:59:59.900', 1, 1, 'c.jsonl', 4, 'r4'),
+      ('box-1', 'no-coverage', '2026-12-27 02:00:00.100', 2, 1, 'c.jsonl', 5, 'r4')`);
     await publish(model);
     const handler = createHandler(routes({ model } as unknown as SurfaceDependencies));
     const calls = async (from: string, to: string) => {
@@ -316,6 +323,17 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     });
     // An edge hour keeps the call at its first row: r1 is inside a window that ends 1 ms later.
     expect(await calls("2026-12-26T20:59:59.900Z", "2026-12-26T20:59:59.901Z")).toEqual({
+      status: 200,
+      cost: [1, 0, 3],
+      session: [1, 0, 3],
+    });
+    // r3 began before the read, so the hour holds only r5; r4 began inside it and sums both rows.
+    expect(await calls("2026-12-26T18:00:00Z", "2026-12-26T19:00:00Z")).toEqual({
+      status: 200,
+      cost: [1, 0, 1],
+      session: [1, 0, 1],
+    });
+    expect(await calls("2026-12-27T01:00:00Z", "2026-12-27T02:00:00Z")).toEqual({
       status: 200,
       cost: [1, 0, 3],
       session: [1, 0, 3],
