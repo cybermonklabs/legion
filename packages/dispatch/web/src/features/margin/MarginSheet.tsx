@@ -272,25 +272,54 @@ export function MarginSheet({
   const listScroll = useRef<{ top: number; pageMark: number; byPress: boolean } | undefined>(
     undefined
   );
+  const armListScroll = useCallback((list: HTMLElement, byPress = false) => {
+    listScroll.current = { top: list.scrollTop, pageMark: thePagesOwnScrollCount(), byPress };
+  }, []);
   useEffect(() => {
     if (visibleIssueKey === undefined) return;
     const stopWatching = watchTheReadersScroll(() => {
       listScroll.current = undefined;
     });
+    let pressedList: HTMLElement | null = null;
     const notePress = (event: PointerEvent) => {
       const list = marginRef.current;
-      listScroll.current =
-        list !== null && event.target === list && event.isTrusted && event.button === 0
-          ? { top: list.scrollTop, pageMark: thePagesOwnScrollCount(), byPress: true }
-          : undefined;
+      pressedList =
+        list !== null &&
+        event.isTrusted &&
+        event.button === 0 &&
+        event.target instanceof Node &&
+        list.contains(event.target)
+          ? list
+          : null;
+      if (pressedList !== null && event.target === pressedList) {
+        armListScroll(pressedList, true);
+      } else {
+        listScroll.current = undefined;
+      }
+    };
+    const noteBodyScroll = (event: KeyboardEvent) => {
+      if (
+        pressedList !== null &&
+        pressedList === marginRef.current &&
+        event.target === document.body &&
+        event.isTrusted &&
+        !event.defaultPrevented &&
+        LIST_SCROLL_KEYS[event.key] === true &&
+        !isEditableTarget(event.target) &&
+        movesTheReader(event)
+      ) {
+        armListScroll(pressedList);
+      }
     };
     window.addEventListener("pointerdown", notePress, { capture: true, passive: true });
+    window.addEventListener("keydown", noteBodyScroll, { passive: true });
     return () => {
       window.removeEventListener("pointerdown", notePress, true);
+      window.removeEventListener("keydown", noteBodyScroll);
       stopWatching();
       listScroll.current = undefined;
     };
-  }, [marginRef, visibleIssueKey]);
+  }, [armListScroll, marginRef, visibleIssueKey]);
   const noteListScroll = (event: SyntheticEvent<HTMLElement>) => {
     if (
       visibleIssueKey !== undefined &&
@@ -299,11 +328,7 @@ export function MarginSheet({
       event.target instanceof Node &&
       event.currentTarget.contains(event.target)
     ) {
-      listScroll.current = {
-        top: event.currentTarget.scrollTop,
-        pageMark: thePagesOwnScrollCount(),
-        byPress: false,
-      };
+      armListScroll(event.currentTarget);
     }
   };
   const modalSheet = compactSheet && sheet.expanded;

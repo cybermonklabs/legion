@@ -1165,6 +1165,27 @@ test.describe("margin ask reads", () => {
       await expect.poll(() => margin.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
     });
   });
+
+  // SLOW(>=2s): PageDown scrolls the margin after a click on its nonfocusable heading.
+  test("paging after clicking the margin heading reads every ask", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 600 });
+    const { issue, questions } = await seedMarginAskReads(true);
+    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
+    const margin = page.getByRole("complementary", { name: "Review margin" });
+    await expect
+      .poll(() => margin.evaluate((list) => list.scrollHeight - list.clientHeight))
+      .toBeGreaterThan(0);
+    await margin.getByRole("heading", { name: "Needs you" }).click();
+    await capture.expectNoWholeRead("clicking the heading warmed the whole-issue cache", () =>
+      expect(page.locator("body")).toBeFocused()
+    );
+    expect(await margin.evaluate((list) => list.scrollTop)).toBe(0);
+
+    await capture.expectWholeRead(questions, async () => {
+      await page.keyboard.press("PageDown");
+      await expect.poll(() => margin.evaluate((list) => list.scrollTop)).toBeGreaterThan(0);
+    });
+  });
 });
 
 test("long option labels and descriptions wrap inside the margin ask card @phone", async ({
