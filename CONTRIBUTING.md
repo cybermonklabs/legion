@@ -46,6 +46,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
   The base that GitHub stores for the pull request can be days older, so the job does not take its helpers from there.
   The job fails if that first parent lacks a helper that the job lists, so merge a new helper before the pull request that lists it.
+  One helper comes from the merge instead: the selection step runs `.github/scripts/ci-larger-parts.py` from `.worktrees/source`, as the build step runs `ci-package-results.py`, so a pull request tests its own copy.
   The job checks out the merge in `.worktrees/source` so the base's Bazel query ignores the second checkout.
   It refuses the run if the base or the merge tracks `.worktrees`.
   GitHub reports merge conflicts and does not start this job until they are resolved.

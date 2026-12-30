@@ -557,6 +557,16 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 self.assertEqual(["build  100 keep_going=1", f"test {sizes} 8 keep_going=default"], calls)
                 self.assertEqual(labels, (self.saw / f"{part}.test").read_text().split())
 
+    def test_a_runner_bound_part_that_judged_no_test_fails(self):
+        test = "//packages/daemon/internal/daemon:daemon_test"
+        selection, parts = self.select(test, "//packages/daemon:x")
+        self.assertEqual(["daemon", "runner-bound-1"], parts)
+        # Bazel exits 4 when no selected target is an eligible test. The other parts accept that.
+        for part, want in (("runner-bound-1", 4), ("daemon", 0)):
+            with self.subTest(part=part):
+                status, _ = self.build(selection, part, test_exit=4)
+                self.assertEqual(want, status)
+
     def test_a_pull_request_runs_its_small_tests_between_two_builds(self):
         selection, _ = self.select()
         for event, want in (

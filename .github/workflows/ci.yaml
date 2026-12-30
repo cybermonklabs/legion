@@ -827,8 +827,8 @@ jobs:
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
-              # the complete selection above.
-              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} ]]; then status=0; fi
+              # the complete selection above. A runner-bound part holds only tests, so for it no test is a failure.
+              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} && -z ${LEGION_TEST_SIZES:-} ]]; then status=0; fi
             fi
             # Saved now, because a build that fills the disk leaves a later step no room to write it.
             recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
