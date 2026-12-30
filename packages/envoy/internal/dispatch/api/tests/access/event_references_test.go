@@ -285,6 +285,7 @@ func TestUnknownReferencesKeepReadableItemsAcrossAnUnrelatedPrivateProject(t *te
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	endSessionFill(t, rig.Database)
+	completeSessionHistory(t, rig.Database)
 	issue := rig.Issue(t, apitest.BrokerTestProject, "Historical reference owner", nil)
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, "carol", "full", "")

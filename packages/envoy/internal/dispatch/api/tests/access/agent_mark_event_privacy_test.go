@@ -299,8 +299,9 @@ func requireAgentMarkEventsReadBy(t *testing.T, served *api.ServerForTest, viewe
 
 func TestAnAgentsEventListsServeTheOwnMarksItsRosterShows(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	const hidden, missing, unplaced, visible = "a-hidden-session", "b-missing-session", "c-unplaced-session", "d-visible-session"
+	listener, _ := apitest.NewBroadcastListener(t, `[{"session_id":"`+missing+`"}]`)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	limitMember(t, rig.Database, "carol", apitest.BrokerTestProject)
 	apitest.SeedExec(t, rig.Database, "the placed sessions", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, 'alice'), ($3, $4, true, 'alice')`, hidden, apitest.PrivateTestProject, visible, apitest.BrokerTestProject)
