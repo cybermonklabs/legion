@@ -208,6 +208,16 @@ func TestReceiptMissingEvidence(t *testing.T) {
 	}
 }
 
+func TestReceiptIdentifiesCasesWithAnEmptyCurrentLog(t *testing.T) {
+	rows, files, _ := compareFixture(t, 2, defaultMap(), "")
+	wantOutcomes(t, rows, "UNKNOWN", "empty-current-log", "UNKNOWN", "empty-current-log")
+	for _, row := range rows {
+		if !reflect.DeepEqual(row["current_files"], []any{files[0]}) {
+			t.Fatalf("empty current log was not identified: %v", row)
+		}
+	}
+}
+
 func TestReceiptPackageFailure(t *testing.T) {
 	mappings := defaultMap()
 	mappings[1] = mappingRow(skippedCase, otherPackage, skippedCase)
@@ -419,6 +429,17 @@ func TestReceiptRequiresHistoricallyFailingSubtests(t *testing.T) {
 	if !reflect.DeepEqual(rows[0]["missing_historical_subtests"], []any{child}) {
 		t.Fatalf("missing historical subtest was not identified: %v", rows[0])
 	}
+	for _, tc := range []struct{ action, result string }{{"fail", "fail"}, {"skip", "pass"}} {
+		candidate := packageLog(oldPackage, tc.result, caseLog(oldPackage, failedCase, tc.action)+
+			caseLog(oldPackage, skippedCase, "pass"))
+		writeFixture(t, filepath.Dir(files[0]), filepath.Base(files[0]),
+			strings.ReplaceAll(candidate, "1970-01-01T00:00:00Z", "1970-01-01T00:01:00Z"))
+		rows, _ := invoke(t, 2, args...)
+		wantOutcomes(t, rows, "UNKNOWN", "missing-historical-subtest", "PASS", "passed")
+		if !reflect.DeepEqual(rows[0]["missing_historical_subtests"], []any{child}) {
+			t.Fatalf("missing historical subtest was not identified after %s: %v", tc.action, rows[0])
+		}
+	}
 	complete := packageLog(oldPackage, "pass", eventLine("run", oldPackage, failedCase)+
 		caseLog(oldPackage, child, "pass")+eventLine("pass", oldPackage, failedCase)+
 		caseLog(oldPackage, skippedCase, "pass"))
@@ -523,4 +544,25 @@ func TestReceiptUsesFinalPackageSummary(t *testing.T) {
 		outputEvent(newPackage, "ok  \t"+newPackage+"\t(cached)\n")
 	rows, _, _ := compareFixture(t, 0, defaultMap(), packageLog(newPackage, "pass", events))
 	wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
+}
+
+func TestReceiptKeepsSummaryCoverageContinuation(t *testing.T) {
+	for _, tc := range []struct {
+		name, timing, continuation string
+		code                       int
+		verdict, status            string
+	}{
+		{"cached", "(cached)", "0.125s", 2, "UNKNOWN", "incomplete-package"},
+		{"fresh", "0.125s", "(cached)", 0, "PASS", "passed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := "ok  \t" + newPackage + "\t" + tc.timing + "\tcoverage: "
+			fragments := outputEvent(newPackage, prefix+strings.Repeat("x", 1024-len(prefix))) +
+				outputEvent(newPackage, "ok  \t"+newPackage+"\t"+tc.continuation+"\n")
+			log := eventLine("start", newPackage, "") + caseLog(newPackage, failedCase, "pass") +
+				caseLog(newPackage, skippedCase, "pass") + fragments + eventLine("pass", newPackage, "")
+			rows, _, _ := compareFixture(t, tc.code, defaultMap(), log)
+			wantOutcomes(t, rows, tc.verdict, tc.status, tc.verdict, tc.status)
+		})
+	}
 }

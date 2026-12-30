@@ -50,6 +50,7 @@ type packageRun struct {
 	namedFailure             bool
 	terminal, summary        string
 	summaryPart, summaryTest string
+	summaryOpen              bool
 	tests                    map[string]*observation
 }
 
@@ -88,44 +89,67 @@ func (r *packageRun) record(e testEvent, line int) {
 }
 
 func (r *packageRun) recordSummary(e testEvent) {
-	output := e.output
-	if !strings.HasPrefix(output, "ok  \t") && !strings.HasPrefix(output, "ok\t") &&
-		!strings.HasPrefix(output, "FAIL\t") && !strings.HasPrefix(output, "?   \t") {
-		if r.summaryPart == "" || r.summaryTest != e.name {
-			r.summary, r.summaryPart = "", ""
+	r.summary = ""
+	if r.summaryOpen {
+		if r.summaryTest != e.name {
+			r.summaryPart = ""
+		}
+	} else {
+		kind, rest, ok := strings.Cut(e.output, "\t")
+		if !ok || !summaryKind(kind) {
 			return
 		}
-		output = r.summaryPart + output
-	}
-	r.summary, r.summaryPart = "", ""
-	line, complete := strings.CutSuffix(output, "\n")
-	if !complete {
-		// The converter can split a long import path across output events.
-		// Keep only enough room for the path and Go's status and timing fields.
-		if len(output) <= len(e.pkg)+64 {
-			r.summaryPart, r.summaryTest = output, e.name
+		pkg := e.pkg + "\t"
+		if !strings.HasPrefix(rest, pkg) && !strings.HasPrefix(pkg, rest) {
+			return
 		}
-		return
+		r.summaryTest = e.name
 	}
-	line = line[strings.LastIndexByte(line, '\n')+1:]
-	fields := strings.Fields(line)
-	if len(fields) < 3 || fields[1] != e.pkg {
-		return
+	if !r.summaryOpen || r.summaryPart != "" {
+		// Keep the summary fields through the timing token. A coverage
+		// suffix can span arbitrarily many output events.
+		room := len(e.pkg) + 64 - len(r.summaryPart)
+		r.summaryPart = strings.Clone(r.summaryPart + e.output[:min(room, len(e.output))])
 	}
-	if fields[0] == "?" && strings.Join(fields[2:], " ") == "[no test files]" {
-		r.summary = "skip"
-		return
+	newline := strings.IndexByte(e.output, '\n')
+	r.summaryOpen = newline < 0
+	if !r.summaryOpen {
+		if newline == len(e.output)-1 {
+			r.summary = summaryResult(r.summaryPart, e.pkg)
+		}
+		r.summaryPart = ""
 	}
-	elapsed, err := time.ParseDuration(fields[2])
-	if err != nil || elapsed < 0 || !strings.HasSuffix(fields[2], "s") {
-		return
+}
+
+func summaryKind(kind string) bool {
+	return kind == "ok  " || kind == "ok" || kind == "FAIL" || kind == "?   "
+}
+
+func summaryResult(line, pkg string) string {
+	kind, rest, _ := strings.Cut(line, "\t")
+	name, result, found := strings.Cut(rest, "\t")
+	if !found || name != pkg {
+		return ""
 	}
-	switch fields[0] {
-	case "ok":
-		r.summary = "pass"
+	if kind == "?   " && result == "[no test files]\n" {
+		return "skip"
+	}
+	end := strings.IndexAny(result, " \t\r\n")
+	if end < 0 {
+		return ""
+	}
+	timing := result[:end]
+	elapsed, err := time.ParseDuration(timing)
+	if err != nil || elapsed < 0 || !strings.HasSuffix(timing, "s") {
+		return ""
+	}
+	switch kind {
+	case "ok", "ok  ":
+		return "pass"
 	case "FAIL":
-		r.summary = "fail"
+		return "fail"
 	}
+	return ""
 }
 
 func terminal(action string) bool {
@@ -271,9 +295,6 @@ func readLog(path string) (log, error) {
 			result.packages[e.pkg] = runs
 		}
 		runs[len(runs)-1].record(e, line)
-	}
-	if len(result.packages) == 0 {
-		return log{}, fmt.Errorf("%s: no Go test package events", path)
 	}
 	return result, nil
 }
@@ -510,25 +531,30 @@ func readReplacementEvidence(path, mapPath, baselineRevision, currentRevision st
 	return approved, nil
 }
 
-func currentLogs(paths []string, baseline log) (map[string][]*packageRun, error) {
+func currentLogs(paths []string, baseline log) (map[string][]*packageRun, []string, error) {
 	current := make(map[string][]*packageRun)
+	var empty []string
 	for _, path := range paths {
 		loaded, err := readLog(path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if len(loaded.packages) == 0 {
+			empty = append(empty, path)
 		}
 		for pkg, runs := range loaded.packages {
 			for _, r := range runs {
 				for _, original := range baseline.packages[pkg] {
 					if !original.startTime.IsZero() && original.startTime.Equal(r.startTime) {
-						return nil, fmt.Errorf("%s:%d: current log includes the baseline package receipt for %s", path, r.firstLine, pkg)
+						return nil, nil, fmt.Errorf("%s:%d: current log includes the baseline package receipt for %s", path, r.firstLine, pkg)
 					}
 				}
 			}
 			current[pkg] = append(current[pkg], runs...)
 		}
 	}
-	return current, nil
+	slices.Sort(empty)
+	return current, slices.Compact(empty), nil
 }
 
 func currentOutcome(packages map[string][]*packageRun, target testID, required []string) (verdict, status string, files, missing []string) {
@@ -585,17 +611,10 @@ func packageOutcome(r *packageRun, name string, incomplete bool, required []stri
 	if problem := exact.problem(); problem != "" {
 		return "UNKNOWN", problem, nil
 	}
-	if !r.complete() {
+	if !r.complete() || incomplete && exact.terminal == "pass" {
 		return "UNKNOWN", "incomplete-package", nil
 	}
-	switch {
-	case exact.terminal == "fail":
-		return "FAIL", "failed", nil
-	case exact.terminal == "skip":
-		return "SKIP", "skipped", nil
-	case incomplete:
-		return "UNKNOWN", "incomplete-package", nil
-	case r.terminal == "skip":
+	if r.terminal == "skip" {
 		return "UNKNOWN", "inconsistent-package", nil
 	}
 	var failed, skipped bool
@@ -618,12 +637,6 @@ func packageOutcome(r *packageRun, name string, incomplete bool, required []stri
 		failed = failed || o.terminal == "fail"
 		skipped = skipped || o.terminal == "skip"
 	}
-	if failed {
-		return "FAIL", "descendant-failed", nil
-	}
-	if skipped {
-		return "SKIP", "descendant-skipped", nil
-	}
 	for _, historical := range required {
 		_, suffix, _ := strings.Cut(historical, "/")
 		if r.tests[prefix+suffix] == nil {
@@ -632,6 +645,16 @@ func packageOutcome(r *packageRun, name string, incomplete bool, required []stri
 	}
 	if len(missing) > 0 {
 		return "UNKNOWN", "missing-historical-subtest", missing
+	}
+	switch {
+	case exact.terminal == "fail":
+		return "FAIL", "failed", nil
+	case exact.terminal == "skip":
+		return "SKIP", "skipped", nil
+	case failed:
+		return "FAIL", "descendant-failed", nil
+	case skipped:
+		return "SKIP", "descendant-skipped", nil
 	}
 	if r.terminal == "fail" && !r.namedFailure {
 		return "UNKNOWN", "unexplained-package-failure", nil
@@ -669,6 +692,9 @@ func compare(opts options, out io.Writer) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	if len(history.packages) == 0 {
+		return 2, fmt.Errorf("%s: no Go test package events", opts.baseline)
+	}
 	baseline, err := baselineCases(history)
 	if err != nil {
 		return 2, err
@@ -680,6 +706,7 @@ func compare(opts options, out io.Writer) (int, error) {
 	var approved map[testPair]replacement
 	var ambiguous map[testID]bool
 	var current map[string][]*packageRun
+	var empty []string
 	if !opts.inventory {
 		mapped, ambiguous, err = readMap(opts.mapPath, baseline)
 		if err != nil {
@@ -691,7 +718,7 @@ func compare(opts options, out io.Writer) (int, error) {
 				return 2, err
 			}
 		}
-		current, err = currentLogs(opts.current, history)
+		current, empty, err = currentLogs(opts.current, history)
 		if err != nil {
 			return 2, err
 		}
@@ -712,6 +739,8 @@ func compare(opts options, out io.Writer) (int, error) {
 		switch {
 		case opts.inventory:
 			result.CurrentStatus = "inventory-only"
+		case len(empty) != 0:
+			result.CurrentStatus, result.CurrentFiles = "empty-current-log", empty
 		case !exists:
 			result.CurrentStatus = "absent-mapping"
 		case ambiguous[target]:
