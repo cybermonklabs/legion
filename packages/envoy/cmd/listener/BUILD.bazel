@@ -18,13 +18,15 @@ EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in 
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
 # keep
+_CI_WAIT_CLI = "TestCIWaitReportsDeliveryLossAndTimeoutToLegion"
+
+# keep
 _CI_WAIT = [
     "TestCIWaitChecksTheExactRepositoryNameAtTheEdge",
     "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
     "TestCIWaitDrainsHTTPWhenAnAccountReadStalls",
     "TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead",
     "TestCIWaitOrdersSettlementsForOneSHA",
-    "TestCIWaitPreservesDeliveryLossWhenCleanupRunsPastTheDeadline",
     "TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement",
     "TestCIWaitRefusesARealBrokerTokenRevokedWhileWaiting",
     "TestCIWaitReportsADeniedConsumerGrant",
@@ -1373,7 +1375,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + [_CI_WAIT_CLI]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1796,9 +1798,14 @@ go_test_part(
     of = "listener_test",
     args = [
         "-test.run",
-        anchored(_CI_WAIT),
+        anchored(_CI_WAIT + [_CI_WAIT_CLI]),
     ],
+    data = ["//packages/daemon/cmd/legion"],
     deadline = 60,
+    env = {
+        "CI_WAIT_LEGION_BINARY": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
+    },
     services = ["postgres"],
     shared = True,
     tags = ["manual"],

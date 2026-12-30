@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+const ghWaitReplyGrace = 2 * time.Second
+
 func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("legion gh wait-ci", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -57,12 +59,24 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 1
 	}
 	if err := authorizeGhWait(req); err != nil {
-		return ghWaitEnd(deadline, wait, stderr, err.Error())
+		return ghWaitEnd(deadline.Err(), wait, stderr, err.Error())
 	}
+	if err := deadline.Err(); err != nil {
+		return ghWaitEnd(err, wait, stderr, "Envoy subscription connection failed")
+	}
+	waitUntil, _ := deadline.Deadline()
+	wait.Timeout = time.Until(waitUntil)
+	if wait.Timeout <= 0 {
+		return ghWaitEnd(context.DeadlineExceeded, wait, stderr, "")
+	}
+	req.URL.RawQuery = wait.Query().Encode()
+	replyCtx, stopReply := context.WithDeadline(ctx, waitUntil.Add(ghWaitReplyGrace))
+	defer stopReply()
+	req = req.WithContext(replyCtx)
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(req)
 	if err != nil {
-		return ghWaitEnd(deadline, wait, stderr, "Envoy subscription connection failed")
+		return ghWaitEnd(replyCtx.Err(), wait, stderr, "Envoy subscription connection failed")
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusRequestTimeout {
@@ -73,19 +87,19 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		var problem listenerwire.APIError
 		if json.NewDecoder(io.LimitReader(response.Body, 4<<10)).Decode(&problem) == nil &&
 			problem.Code == listenerwire.CheckWaitCredentialExpired {
-			return ghWaitEnd(deadline, wait, stderr, "Envoy credentials expired while waiting")
+			return ghWaitEnd(ctx.Err(), wait, stderr, "Envoy credentials expired while waiting")
 		}
 	}
 	if response.StatusCode != http.StatusOK {
-		return ghWaitEnd(deadline, wait, stderr, fmt.Sprintf("Envoy subscription unavailable (HTTP %d)", response.StatusCode))
+		return ghWaitEnd(ctx.Err(), wait, stderr, fmt.Sprintf("Envoy subscription unavailable (HTTP %d)", response.StatusCode))
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, listenerwire.CheckWaitMaxPayload+1))
 	if err != nil {
-		return ghWaitEnd(deadline, wait, stderr, "Envoy subscription closed before sending the result")
+		return ghWaitEnd(replyCtx.Err(), wait, stderr, "Envoy subscription closed before sending the result")
 	}
 	settlement, ok := wait.Match(body)
 	if !ok {
-		return ghWaitEnd(deadline, wait, stderr, "Envoy returned no matching settlement")
+		return ghWaitEnd(ctx.Err(), wait, stderr, "Envoy returned no matching settlement")
 	}
 	if _, err := fmt.Fprintln(stdout, string(bytes.TrimSpace(body))); err != nil {
 		fmt.Fprintln(stderr, "legion gh wait-ci: could not write the settlement")
@@ -120,9 +134,9 @@ func authorizeGhWait(req *http.Request) error {
 	return nil
 }
 
-func ghWaitEnd(ctx context.Context, wait listenerwire.CheckWait, stderr io.Writer, message string) int {
+func ghWaitEnd(err error, wait listenerwire.CheckWait, stderr io.Writer, message string) int {
 	code := 1
-	switch ctx.Err() {
+	switch err {
 	case context.DeadlineExceeded:
 		message, code = "timed out waiting for settlement", 4
 	case context.Canceled:

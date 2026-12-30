@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestGhWaitCIReturnsOnlyMatchingSettlements(t *testing.T) {
@@ -67,5 +68,37 @@ func TestGhWaitCIReturnsOnlyMatchingSettlements(t *testing.T) {
 				t.Errorf("wait invoked GitHub CLI or its marker could not be checked: %v", err)
 			}
 		})
+	}
+}
+
+func TestGhWaitCIReceivesDeliveryLossAfterItsDeadline(t *testing.T) {
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timeout, err := time.ParseDuration(r.URL.Query().Get("timeout"))
+		if err != nil {
+			t.Errorf("parse the listener's wait timeout: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		reply := time.NewTimer(timeout + 100*time.Millisecond)
+		defer reply.Stop()
+		select {
+		case <-reply.C:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case <-r.Context().Done():
+		}
+	}))
+	defer listener.Close()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENVOY_URL", listener.URL)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stdout, stderr bytes.Buffer
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+	code := runGh(t.Context(), []string{"wait-ci", "--repo", "example/repo", "--pr", "42", "--sha", sha, "--timeout", "500ms"}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "HTTP 503") || stdout.Len() != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q, want exit 1 and the listener's HTTP 503", code, &stdout, &stderr)
 	}
 }

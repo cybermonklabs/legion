@@ -82,7 +82,16 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 		var payload string
 		err := authorized()
 		if err == nil {
-			payload, err = waitForCheckSettlement(ctx, d.client, subject, wait)
+			var cleanup func()
+			payload, cleanup, err = waitForCheckSettlement(ctx, d.client, subject, wait)
+			if cleanup != nil {
+				defer func() {
+					if r.Context().Err() == nil {
+						_ = http.NewResponseController(w).Flush()
+					}
+					cleanup()
+				}()
+			}
 		}
 		if err == nil {
 			err = authorized()
@@ -138,24 +147,30 @@ func waitForCheckAuthorization(ctx context.Context, check func() error) error {
 	}
 }
 
-func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait) (_ string, err error) {
+func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait) (_ string, cleanup func(), err error) {
 	if ctx.Err() != nil {
-		return "", context.Cause(ctx)
+		return "", nil, context.Cause(ctx)
 	}
 	deadline, _ := ctx.Deadline()
 	if client == nil {
-		return "", errCheckWaitLost
+		return "", nil, errCheckWaitLost
 	}
 	setup, stopSetup := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer stopSetup()
 	name := "ci-wait-" + id.New()
-	defer func() {
-		if err != nil && !errors.Is(err, ctx.Err()) {
-			err = fmt.Errorf("%w: %w", errCheckWaitLost, err)
-		}
+	cleanup = func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkWaitCleanupTimeout)
 		defer cancel()
 		_ = client.DeleteNotificationConsumer(cleanup, name)
+	}
+	defer func() {
+		switch {
+		case err == nil:
+			cleanup()
+			cleanup = nil
+		case !errors.Is(err, ctx.Err()):
+			err = fmt.Errorf("%w: %w", errCheckWaitLost, err)
+		}
 	}()
 	pull, err := client.CreateNotificationPull(setup, jetstream.ConsumerConfig{
 		Name:              name,
@@ -166,29 +181,29 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 		InactiveThreshold: checkWaitInactive,
 	})
 	if err != nil {
-		return "", err
+		return "", cleanup, err
 	}
 	err = pull.CheckInfo(setup)
 	stopSetup()
 	if err != nil {
-		return "", err
+		return "", cleanup, err
 	}
 	var latest checkWaitResult
 	for ctx.Err() == nil {
 		msg, err := pull.Next(ctx, time.Until(deadline)+time.Second)
 		if err != nil {
-			return "", err
+			return "", cleanup, err
 		}
 		latest.observe(msg, subject, wait)
 		meta, err := msg.Metadata()
 		if err != nil {
-			return "", err
+			return "", cleanup, err
 		}
 		if meta.NumPending == 0 && latest.payload != "" {
-			return latest.payload, nil
+			return latest.payload, cleanup, nil
 		}
 	}
-	return "", ctx.Err()
+	return "", cleanup, ctx.Err()
 }
 
 type checkWaitResult struct {

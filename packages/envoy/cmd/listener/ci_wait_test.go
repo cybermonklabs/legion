@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -279,52 +282,114 @@ func TestCIWaitOrdersSettlementsForOneSHA(t *testing.T) {
 	}
 }
 
-func TestCIWaitPreservesDeliveryLossWhenCleanupRunsPastTheDeadline(t *testing.T) {
+func TestCIWaitReportsDeliveryLossAndTimeoutToLegion(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
-	admin := setupPublishTestClientOn(t, url)
-	hold := testnats.StartReplyHold(t, url)
-	client, err := bus.Connect([]string{hold.URL()}, heldClient(t, bus.WithReplicas(1))...)
-	if err != nil {
+	binary := os.Getenv("CI_WAIT_LEGION_BINARY")
+	if binary == "" {
+		t.Fatal("run listener_ci_wait_test with Bazel or set CI_WAIT_LEGION_BINARY to a built Legion executable")
+	}
+	if !filepath.IsAbs(binary) {
+		binary = filepath.Join(os.Getenv("TEST_SRCDIR"), binary)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(client.Close)
-	const consumerPrefix = bus.Stream + ".ci-wait-"
-	pull := hold.WatchReply("$JS.API.CONSUMER.MSG.NEXT." + consumerPrefix)
-	cleanup := hold.Hold("$JS.API.CONSUMER.DELETE." + consumerPrefix)
-
-	const subject = "notifications.github.example.repo.pr.42.checks"
 	const head = "1234567890abcdef1234567890abcdef12345678"
-	const timeout = 900 * time.Millisecond
-	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-loss", logging.New("ci-wait-loss"))
-	request := httptest.NewRequest(http.MethodGet, "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha="+head+"&timeout="+timeout.String(), nil)
-	start := time.Now()
-	answer := startCIWaitForCredential(t, admin, mux, request, subject)
-	var consumer string
-	for name := range admin.JS().ConsumerNames(bus.Stream) {
-		if strings.HasPrefix(name, "ci-wait-") {
-			consumer = name
+	const subject = "notifications.github.example.repo.pr.42.checks"
+	type result struct {
+		output []byte
+		err    error
+	}
+	run := func(t *testing.T, address string, timeout time.Duration) <-chan result {
+		t.Helper()
+		cmd := exec.CommandContext(testwait.Context(t), binary, "gh", "wait-ci", "--repo", "example/repo", "--pr", "42", "--sha", head, "--timeout", timeout.String())
+		cmd.Env = append(os.Environ(), "ENVOY_URL="+address, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		done := make(chan result, 1)
+		go func() {
+			output, err := cmd.CombinedOutput()
+			done <- result{output: output, err: err}
+		}()
+		return done
+	}
+	check := func(t *testing.T, answer result, code int, message string) {
+		t.Helper()
+		var exit *exec.ExitError
+		if !errors.As(answer.err, &exit) || exit.ExitCode() != code || !strings.Contains(string(answer.output), message) {
+			t.Fatalf("legion gh wait-ci ended with %v and output %q, want exit %d and %q", answer.err, answer.output, code, message)
 		}
 	}
-	if consumer == "" {
-		t.Fatal("no consumer found after observing a pending pull")
-	}
-	if err := admin.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
-		t.Fatalf("delete %q while its pull is pending: %v", consumer, err)
-	}
-	testwait.Receive(t, "JetStream to tell the pull that its consumer is gone", pull)
-	testwait.Receive(t, "the listener to start cleanup after the loss", cleanup.Withheld())
-	if elapsed := time.Since(start); elapsed >= timeout {
-		t.Fatalf("delivery loss did not reach cleanup before the wait deadline: %v", elapsed)
-	}
-	reply := testwait.Receive(t, "the listener to answer after slow cleanup", answer)
-	if elapsed := time.Since(start); elapsed < timeout {
-		t.Errorf("cleanup did not cross the wait deadline: %v", elapsed)
-	}
-	if reply.Code != http.StatusServiceUnavailable {
-		t.Errorf("HTTP %d %s, want 503 because delivery failed before the wait deadline", reply.Code, reply.Body)
-	}
+	t.Run("loss while cleanup is held", func(t *testing.T) {
+		url := testnats.URL(t)
+		admin := setupPublishTestClientOn(t, url)
+		hold := testnats.StartReplyHold(t, url)
+		client, err := bus.Connect([]string{hold.URL()}, heldClient(t, bus.WithReplicas(1))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.Close)
+		const consumerPrefix = bus.Stream + ".ci-wait-"
+		pull := hold.WatchReply("$JS.API.CONSUMER.MSG.NEXT." + consumerPrefix)
+		cleanup := hold.Hold("$JS.API.CONSUMER.DELETE." + consumerPrefix)
+		mux := http.NewServeMux()
+		registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-loss", logging.New("ci-wait-loss"))
+		handlerDone := make(chan struct{})
+		listenerDeadline := make(chan time.Time, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(handlerDone)
+			timeout, err := time.ParseDuration(r.URL.Query().Get("timeout"))
+			if err != nil {
+				t.Errorf("parse the listener's wait timeout: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			listenerDeadline <- time.Now().Add(timeout)
+			mux.ServeHTTP(w, r)
+		}))
+		defer server.Close()
+		defer hold.Release()
+
+		const timeout = 900 * time.Millisecond
+		start := time.Now()
+		answer := run(t, server.URL, timeout)
+		consumer := testwait.Until(t, "the CLI's pending settlement pull", func() (string, bool) {
+			select {
+			case early := <-answer:
+				t.Fatalf("legion gh wait-ci ended before the settlement pull: %v, %s", early.err, early.output)
+			default:
+			}
+			return pendingCIWaitConsumer(t, admin, subject)
+		})
+		if err := admin.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+			t.Fatalf("delete %q while its pull is pending: %v", consumer, err)
+		}
+		testwait.Receive(t, "JetStream to report that the pull's consumer is gone", pull)
+		testwait.Receive(t, "the listener to start cleanup before the deadline", cleanup.Withheld())
+		if elapsed := time.Since(start); elapsed >= timeout {
+			t.Fatalf("delivery loss did not reach cleanup before the wait deadline: %v", elapsed)
+		}
+		check(t, testwait.Receive(t, "Legion's loss verdict", answer), 1, "HTTP 503")
+
+		waitUntil := testwait.Receive(t, "the listener's wait deadline", listenerDeadline)
+		deadline := time.NewTimer(time.Until(waitUntil))
+		defer deadline.Stop()
+		testwait.Receive(t, "the listener's wait deadline to pass", deadline.C)
+		select {
+		case <-handlerDone:
+			t.Fatal("cleanup did not stay held through the listener's wait deadline")
+		default:
+		}
+		hold.Release()
+		testwait.Receive(t, "the listener to finish cleanup", handlerDone)
+	})
+	t.Run("no settlement before the deadline", func(t *testing.T) {
+		mux := http.NewServeMux()
+		registerV1Routes(mux, &listenerDeps{client: setupPublishTestClient(t)}, "ci-wait-timeout", logging.New("ci-wait-timeout"))
+		server := httptest.NewServer(mux)
+		defer server.Close()
+		answer := run(t, server.URL, 300*time.Millisecond)
+		check(t, testwait.Receive(t, "Legion's deadline verdict", answer), 4, "timed out")
+	})
 }
 
 func TestCIWaitDeletesConsumerAfterCreateReplyIsLost(t *testing.T) {
@@ -703,13 +768,18 @@ func startCIWaitForCredential(t *testing.T, client *bus.Client, handler http.Han
 			t.Fatalf("wait returned before publication: HTTP %d %s", reply.Code, reply.Body)
 		default:
 		}
-		waiting := false
-		for info := range client.JS().ConsumersInfo(bus.Stream, nats.Context(testwait.Context(t))) {
-			if info.Config.FilterSubject == subject && strings.HasPrefix(info.Name, "ci-wait-") && info.NumWaiting > 0 {
-				waiting = true
-			}
-		}
+		_, waiting := pendingCIWaitConsumer(t, client, subject)
 		return waiting
 	})
 	return answer
+}
+
+func pendingCIWaitConsumer(t *testing.T, client *bus.Client, subject string) (string, bool) {
+	t.Helper()
+	for info := range client.JS().ConsumersInfo(bus.Stream, nats.Context(testwait.Context(t))) {
+		if info.Config.FilterSubject == subject && strings.HasPrefix(info.Name, "ci-wait-") && info.NumWaiting > 0 {
+			return info.Name, true
+		}
+	}
+	return "", false
 }
