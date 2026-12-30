@@ -622,9 +622,12 @@ const liveItem = "/api/v2/projects/ACME/activity/experiments/experiment%3Aforest
 test("the comparison labels a window that the item route read only in part with the bounds the item route read", async () => {
   using model = experimentModel();
   withProject(model);
-  // The read model holds 26 December; the compared selection runs 4 hours past its end.
+  // The read model holds 26 December; the baseline starts an hour before it, and the compared
+  // selection runs 4 hours past its end.
   const query = {
     ...comparison,
+    from: "2026-12-25T23:00:00Z",
+    to: "2026-12-26T07:00:00Z",
     compare_from: "2026-12-26T20:00:00Z",
     compare_to: "2026-12-27T04:00:00Z",
   };
@@ -632,7 +635,13 @@ test("the comparison labels a window that the item route read only in part with 
   expect(answered.status).toBe(200);
   const bounds = ({ from, to }: { from: string; to: string }) => [from, to];
   const [baseline, compared] = answered.body.selections;
-  expect(bounds(baseline)).toEqual(["2026-12-26T00:00:00Z", "2026-12-26T08:00:00Z"]);
+  expect([baseline, ...baseline.periods].map(bounds)).toEqual([
+    ["2026-12-26T00:00:00Z", "2026-12-26T07:00:00Z"],
+    ["2026-12-26T00:00:00Z", "2026-12-26T01:00:00Z"],
+    ["2026-12-26T01:00:00Z", "2026-12-26T03:00:00Z"],
+    ["2026-12-26T03:00:00Z", "2026-12-26T05:00:00Z"],
+    ["2026-12-26T05:00:00Z", "2026-12-26T07:00:00Z"],
+  ]);
   expect([compared, ...compared.periods].map(bounds)).toEqual([
     ["2026-12-26T20:00:00Z", "2026-12-27T00:00:00Z"],
     ["2026-12-26T20:00:00Z", "2026-12-26T22:00:00Z"],
@@ -641,10 +650,17 @@ test("the comparison labels a window that the item route read only in part with 
     ["2026-12-27T00:00:00Z", "2026-12-27T02:00:00Z"],
     ["2026-12-27T02:00:00Z", "2026-12-27T04:00:00Z"],
   ]);
-  const item = await get(model, liveItem, { from: query.compare_from, to: query.compare_to });
-  expect([item.status, Date.parse(item.body.window.from), Date.parse(item.body.window.to)]).toEqual(
-    [200, Date.parse(compared.from), Date.parse(compared.to)]
-  );
+  for (const [selection, from, to] of [
+    [baseline, query.from, query.to],
+    [compared, query.compare_from, query.compare_to],
+  ]) {
+    const item = await get(model, liveItem, { from, to });
+    expect([
+      item.status,
+      Date.parse(item.body.window.from),
+      Date.parse(item.body.window.to),
+    ]).toEqual([200, Date.parse(selection.from), Date.parse(selection.to)]);
+  }
 });
 
 async function itemSchema(model: Model) {
