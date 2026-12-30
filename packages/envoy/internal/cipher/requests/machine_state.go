@@ -1101,16 +1101,14 @@ func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compac
 			return Request{}, policy.ErrProfileRefused
 		}
 	}
-	if !enr.managedRecipient || enr.engineeringRole() {
-		podToken := AirlockPodToken(ctx)
-		_, legacyUntil, err := m.verifyReleaseRecipient(ctx, enr, podToken)
-		if err != nil {
-			return Request{}, err
-		}
-		ctx = withLegacyOwnerDeadline(ctx, legacyUntil)
-		if podToken != "" && !legacyUntil.IsZero() {
-			ctx = context.WithValue(ctx, releaseMintRecipientKey{}, releaseMintRecipient{enrollment: enr, token: podToken})
-		}
+	podToken := AirlockPodToken(ctx)
+	managed, legacyUntil, err := m.verifyReleaseRecipient(ctx, enr, podToken)
+	if err != nil {
+		return Request{}, err
+	}
+	ctx = withLegacyOwnerDeadline(ctx, legacyUntil)
+	if podToken != "" && ((managed && !enr.engineeringRole()) || !legacyUntil.IsZero()) {
+		ctx = context.WithValue(ctx, releaseMintRecipientKey{}, releaseMintRecipient{enrollment: enr, token: podToken})
 	}
 	if m.Projects != nil {
 		if err := record.CheckReasonProjects(obj.Reason); err != nil {
