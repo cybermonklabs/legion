@@ -59,6 +59,13 @@ func readPointGuardReplace(ctx context.Context, service *Service, artifactID, fi
 
 func readPointGuardBrowserTypes(t *testing.T, service *Service, artifactID, phrase, typed string) {
 	t.Helper()
+	readPointGuardBrowserWrites(t, service, artifactID, phrase, func(txn *crdt.Transaction, run *crdt.YXmlText) {
+		run.Insert(txn, 0, typed, nil)
+	})
+}
+
+func readPointGuardBrowserWrites(t *testing.T, service *Service, artifactID, phrase string, write func(*crdt.Transaction, *crdt.YXmlText)) {
+	t.Helper()
 	room := service.srv.GetDoc(artifactID)
 	if room == nil {
 		t.Fatal("the document's room is not resident, so no browser can type into it")
@@ -85,9 +92,7 @@ func readPointGuardBrowserTypes(t *testing.T, service *Service, artifactID, phra
 	if run == nil {
 		t.Fatalf("no text run of the room holds %q", phrase)
 	}
-	peer.Transact(func(txn *crdt.Transaction) {
-		run.Insert(txn, 0, typed, nil)
-	})
+	peer.Transact(func(txn *crdt.Transaction) { write(txn, run) })
 	if err := crdt.ApplyUpdateV1(room, crdt.EncodeStateAsUpdateV1(peer, synced), "peer"); err != nil {
 		t.Fatalf("apply the browser's commit to the room: %v", err)
 	}
