@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -236,7 +239,14 @@ func (a *Admission) usesLegacyChildWaits(ctx context.Context, issue record.Issue
 
 func (a *Admission) readTaskAfterCommit(ctx context.Context, issue string) {
 	if a.taskReader != nil {
-		pg.OnCommit(ctx, func() { a.taskReader(issue) })
+		_, file1, line1, _ := runtime.Caller(1)
+		_, file2, line2, _ := runtime.Caller(2)
+		site := fmt.Sprintf("%s:%d via %s:%d", filepath.Base(file1), line1, filepath.Base(file2), line2)
+		fmt.Fprintf(os.Stderr, "PROBE asks task read %s at %s\n", issue, site)
+		pg.OnCommit(ctx, func() {
+			fmt.Fprintf(os.Stderr, "PROBE committed task read %s from %s\n", issue, site)
+			a.taskReader(issue)
+		})
 	}
 }
 
