@@ -681,7 +681,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			}
 		}
 
-		stopController := rig.api.runSuspensionOnly(t)
+		stopController := rig.api.loop(t, rig.api.reconcile)
 		rig.run("the re-entered child's branch and status")
 		rig.run("the re-entered child's architect start")
 		launch, launched := read.launch()
