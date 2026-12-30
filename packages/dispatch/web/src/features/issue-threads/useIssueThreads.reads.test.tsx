@@ -16,6 +16,8 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressWithoutConnection } from "../../__tests__/held-press";
 import {
   dwellOn,
   type IntersectionControl,
@@ -2451,3 +2453,42 @@ test("with the issue's newest thread filtered out, Jump to latest takes the read
   act(() => jumpTo.click());
   expect(document.activeElement).toBe(await rowDrawn("reply:shown-newest"));
 });
+
+for (const connected of [true, false]) {
+  test(`Show more pressed ${connected ? "with" : "without"} a connection hands the focus on once the last page is in`, async () => {
+    const next = spyOn(api, "listCommentThreads").mockResolvedValue({
+      before: null,
+      remaining: 0,
+      threads: [commentThread("c-3", 3)],
+    });
+    const client = seededClient({
+      comments: [commentThread("c-5", 5), commentThread("c-4", 4)],
+      more: true,
+    });
+    try {
+      render(
+        <main>
+          <MemoryRouter initialEntries={["/issues/CORE-1/threads?threads=1"]}>
+            <QueryClientProvider client={client}>
+              <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+            </QueryClientProvider>
+          </MemoryRouter>
+        </main>
+      );
+      const user = userEvent.setup();
+      const more = await screen.findByRole("button", { name: "Show more" });
+      if (connected) {
+        act(() => more.focus());
+        await user.keyboard("{Enter}");
+      } else {
+        await pressWithoutConnection(user, more, "Show more");
+      }
+      await waitFor(() => expect(more).not.toBeInTheDocument());
+      expect(next).toHaveBeenCalledTimes(1);
+      await afterFrameAndTasks();
+      expect(document.activeElement?.closest("[data-inbox-row]")).toBe(await rowDrawn("reply:c-4"));
+    } finally {
+      next.mockRestore();
+    }
+  });
+}

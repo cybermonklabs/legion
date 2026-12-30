@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   render,
@@ -13,8 +13,10 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { rows } from "../../__tests__/list-picks";
@@ -24,6 +26,7 @@ import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { membersQuery, projectAccessQuery, projectAsksWaitingCountQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -130,7 +133,8 @@ function renderPage(
           {entries.length > 1 ? <GoBack /> : null}
         </KeymapProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { container: document.body.appendChild(document.createElement("main")) }
   );
   const restore = () => {
     view.unmount();
@@ -1184,6 +1188,64 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
     failed.restore();
   }
 });
+
+test.each(["with", "without"] as const)(
+  "Retry of the check for an architecture keeps the focus until its read has run, and hands it on, %s a connection",
+  async (connection) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(500, {}));
+    const online = onlineManager.isOnline();
+    try {
+      const alert = await screen.findByText(/^Could not check for an architecture\./);
+      const retry = within(alert).getByRole("button", { name: "Retry" });
+      const answer = Promise.withResolvers<ArchitectureSource[]>();
+      page.listProjectArchitectureSources.mockImplementation(() => answer.promise);
+      act(() => {
+        retry.focus();
+        onlineManager.setOnline(connection === "with");
+      });
+      await userEvent.setup().keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(retry);
+      expect(alert).toBeInTheDocument();
+      expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(
+        connection === "with" ? 2 : 1
+      );
+      await act(async () => onlineManager.setOnline(true));
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+      await act(async () => answer.resolve([]));
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "List" }));
+    } finally {
+      onlineManager.setOnline(online);
+      disarm();
+      page.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+test.each(["/projects/CORE", "/projects/CORE/architecture"])(
+  "Retry of the sources that %s needs keeps the focus until its read has run",
+  async (path) => {
+    const page = renderPage(path, undefined, "alice", 0, new ApiError(500, {}));
+    try {
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      const answer = Promise.withResolvers<ArchitectureSource[]>();
+      page.listProjectArchitectureSources.mockImplementation(() => answer.promise);
+      await pressHeld(userEvent.setup(), retry, {
+        name: "Retry",
+        sent: () => page.listProjectArchitectureSources.mock.calls.length - 1,
+      });
+      await act(async () => answer.resolve([coreSource]));
+      expect(await screen.findByRole("tab", { name: "Architecture" })).toBeInTheDocument();
+    } finally {
+      disarm();
+      page.restore();
+    }
+  }
+);
 
 test("/architecture renders nothing while the source lookup is pending, like the bare path, so the tab strip never shows without its active tab", async () => {
   const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, "pending");
