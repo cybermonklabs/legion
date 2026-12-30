@@ -368,6 +368,76 @@ func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing
 	}
 }
 
+func TestModelKeyCommandFollowsTheEffectiveClaudeRole(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-393"
+	const helper = "cat /var/run/operator/token"
+	const variable = "LEGION_CLAUDE_MODEL_KEY_COMMAND"
+	cfg := config.Config{
+		Project: "LEGION", StateDir: t.TempDir(), Runtime: config.Runtime{Name: "kubernetes"},
+		ModelKeyCommand: helper,
+		WorkerBackends: map[claim.Role]runtime.Backend{
+			claim.RoleReviewer:    runtime.BackendClaude,
+			claim.RoleImplementer: runtime.BackendCodex,
+		},
+	}
+	bundle, err := prompts.New(cfg.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := plan{project: "legion", prompts: bundle, secrets: map[string]string{"ENVOY_TOKEN": "fixture"}}
+	builder := launchSpecs(cfg, &p, quietLogger(), false, nil, nil, nil)
+	for _, tc := range []struct {
+		name    string
+		role    claim.Role
+		backend runtime.Backend
+		resume  bool
+	}{
+		{"Claude launch", claim.RoleReviewer, runtime.BackendClaude, false},
+		{"Claude resume", claim.RoleReviewer, runtime.BackendClaude, true},
+		{"Oh My Pi", claim.RolePlanner, runtime.BackendOmp, false},
+		{"Codex", claim.RoleImplementer, runtime.BackendCodex, false},
+		{"controller", claim.RoleController, runtime.BackendOmp, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := supervise.Claim{Role: tc.role, Project: cfg.Project, Token: claim.ControllerToken(cfg.Project)}
+			if tc.role != claim.RoleController {
+				token, err := claim.NewToken(p.project, issue, tc.role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.Token, c.Issue, c.Tree = token, issue, issue
+				if tc.resume {
+					c.Session, c.SessionRun.Backend = "session", tc.backend
+				}
+			}
+			spec, err := builder.SpawnSpec(t.Context(), c)
+			if err != nil {
+				t.Fatal("building the role's spawn spec failed")
+			}
+			if spec.Backend != tc.backend {
+				t.Fatalf("spawn spec chose backend %s, want %s", spec.Backend, tc.backend)
+			}
+			for _, name := range []string{variable, variable + "_FILE"} {
+				if _, set := spec.Env[name]; set {
+					t.Errorf("the spawn spec put %s into the role's environment before the runtime wrote private files", name)
+				}
+			}
+			command, carried := spec.Secrets[variable]
+			if tc.backend == runtime.BackendClaude {
+				if !carried || command != helper {
+					t.Error("Claude Code did not receive the configured helper command")
+				}
+			} else if carried {
+				t.Error("a role on another backend received the Claude Code helper")
+			}
+			if _, leaked := p.secrets[variable]; leaked {
+				t.Error("the Claude Code helper entered the shared launch secrets")
+			}
+		})
+	}
+}
+
 func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())

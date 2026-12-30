@@ -60,7 +60,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		case waiting:
 			reason := view.WaitingLine.Reason
 			if held {
-				waitsOn := blockers.Holds(rows, issue)
+				waitsOn := blockers.ShownHolds(rows, issue, facts)
 				if len(waitsOn) == 0 {
 					waitsOn = blocked[issue.Key]
 				}
@@ -77,7 +77,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 					break
 				}
 			}
-			links := blockers.Holds(rows, issue)
+			links := blockers.ShownHolds(rows, issue, facts)
 			why = &api.WhyView{State: api.WhyBlocked, Reason: blockedReason(cycle, facts.ChildWaits[issue.Key], links)}
 		default:
 			if _, placed := active[issue.Key]; placed {

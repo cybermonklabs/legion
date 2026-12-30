@@ -64,7 +64,7 @@ func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 		columns := slices.Sorted(maps.Keys(compared[table]))
 		for _, column := range columns {
 			if _, listed := projected[table][column]; !listed {
-				t.Errorf("the census compares %s.%s (the row side of %s), which censustest.ProjectedColumns does not list for %s: a column the census holds against the store is one the store states, so the projectionwrites analyzer (internal/lint/projectionwrites) must report an update of it outside the store writer's path",
+				t.Errorf("the census compares %s.%s (the row side of %s), which censustest.ProjectedColumns does not list for %s: a column the census holds against the store is one the store states, so the guard that reads this list (internal/dispatch/api/projection_sql_guard_test.go) must refuse a migration or a stored function that updates it",
 					table, column, strings.Join(compared[table][column], ", "), table)
 			}
 		}

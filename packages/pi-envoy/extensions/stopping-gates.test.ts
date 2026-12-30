@@ -8,7 +8,6 @@ import {
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
-import { REPLAY_STATE_ENTRY } from "../src/missed-messages";
 import { SHUTDOWN_RELEASE_MS } from "../src/session-shutdown";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -21,6 +20,7 @@ import {
 } from "../test/extension-harness";
 import { claimGranted, inRow, response, responseWithRegistration } from "../test/listener-stand-in";
 import type { SessionContext } from "../test/stand-in-host";
+import { followChangesIn } from "../test/stored-records";
 
 useExtensionHarness();
 
@@ -195,10 +195,7 @@ async function followingSession(query: string, session: string, topic: string) {
     fetched,
     heldDeletes,
     unsubscribe: () => tool("envoy_unsubscribe").execute("", { topics: [topic] }),
-    ledgerEntries: () =>
-      fixture.entries.filter(
-        (entry) => "customType" in entry && entry.customType === REPLAY_STATE_ENTRY
-      ).length,
+    ledgerEntries: () => followChangesIn(fixture.entries).length,
   };
 }
 

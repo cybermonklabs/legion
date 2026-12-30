@@ -74,6 +74,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.Daemon()
 		case natsgrant.KindMeasure:
 			grant = natsgrant.Measure()
+		case natsgrant.KindBrokerWake:
+			grant = natsgrant.BrokerWake()
 		case natsgrant.KindJSRead:
 			grant = natsgrant.JSRead()
 		case natsgrant.KindProofFrontier:

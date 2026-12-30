@@ -18,6 +18,7 @@ import (
 func TestWindowReconcileReadsAnUnreadPullRequestAgain(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	h.Issue("ACME-1", "ACME", 1, "A")
 	h.Issue("ACME-2", "ACME", 2, "A")
 	base := h.Origin.SHA("main")
@@ -35,7 +36,7 @@ func TestWindowReconcileReadsAnUnreadPullRequestAgain(t *testing.T) {
 	h.Reconcile()
 	h.Pass()
 	unread, ok := h.GitHub.LatestCheckRun(seven)
-	if !ok || unread.Title != "Not judged: the reviews of #8" {
+	if !ok || unread.Title != "Not judged: whether #8 holds it; the reviews of #8" {
 		t.Fatalf("#7 before the successful read = %+v, want Not judged on #8's reviews", unread)
 	}
 	if answer := "the reviews of #8 (GitHub answered no pull request for page 2 of its reviews)"; !strings.Contains(unread.Summary, answer) {
