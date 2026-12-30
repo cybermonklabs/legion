@@ -19,6 +19,10 @@ type ReviewDecision struct {
 	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
 	ReviewID       int64                `json:"reviewId,omitempty"`
 	PullRequest    *StepPullRequest     `json:"pullRequest,omitempty"`
+	// SubmittedOn names the pull request the review was submitted on. A review of another pull request
+	// at the same head also decides the task's round, but only the review app's approval submitted on
+	// the task's own pull request carries to a later head of it (classify.ApprovalOn).
+	SubmittedOn *StepPullRequest `json:"submittedOn,omitempty"`
 }
 
 func (d *ReviewDecision) CarryReviewSource(prior *ReviewDecision) {

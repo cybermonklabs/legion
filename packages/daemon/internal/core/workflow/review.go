@@ -18,6 +18,9 @@ type ReviewDecision struct {
 	ToldHead  string
 	ToldState string
 	Told      []StuckTold
+	// SubmittedOn is the pull request the review was submitted on. Only the review app's approval
+	// submitted on the task's own pull request carries to a later head of it (ownApprovalCarryable).
+	SubmittedOn PullRequestKey
 }
 
 type DeferredStuck struct {

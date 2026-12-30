@@ -658,7 +658,7 @@ func TestMergeWaitForJoinedReviewAtTesting(t *testing.T) {
 		{"ordinary review", record.Issue{Phase: phase.Reviewing}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := mergeWaitView(tc.issue, reviewer, pr)
+			got := mergeWaitView(tc.issue, reviewer, pr, true)
 			if (got != nil) != tc.want {
 				t.Fatalf("mergeWaitView = %+v, want present %t", got, tc.want)
 			}
@@ -666,32 +666,46 @@ func TestMergeWaitForJoinedReviewAtTesting(t *testing.T) {
 	}
 }
 
-// The review app approved h1, and the task's own pull request is at h2, which Dispatch answered adds
-// only merges of main. While its merge state holds the round, the view shows that wait as it does for
-// an approval of h2 itself. A person's approval, or a linked pull request's, counts only at the head it
-// names, so it shows no wait.
+// The review app approved h1 on the task's own pull request, which is now at h2, and Dispatch answered
+// that h2 adds only merges of main. While its merge state holds the round, the view shows that wait as
+// it does for an approval of h2 itself, also where the issue links its own pull request too: the caller
+// says whose round it is. A person's approval, an approval submitted on another pull request at h1, or
+// one of a linked pull request that is not the task's own counts only at the head it names, so it shows
+// no wait.
 func TestMergeWaitShowsForAnApprovalThatCarriesToTheHead(t *testing.T) {
 	t.Parallel()
 	yes := true
+	carries := &dispatch.ForwardMergeAnswer{Read: true, BaseMergesOnly: &yes}
+	ownPR := record.StepPullRequest{Repo: "acme/widgets", Number: 7}
 	for _, tc := range []struct {
 		name   string
 		person bool
 		linked bool
+		other  bool
+		on     *record.StepPullRequest
 		answer *dispatch.ForwardMergeAnswer
 		want   bool
 	}{
-		{name: "Dispatch's yes on the own pull request", answer: &dispatch.ForwardMergeAnswer{Read: true, BaseMergesOnly: &yes}, want: true},
+		{name: "Dispatch's yes on the own pull request", answer: carries, want: true},
+		{name: "Dispatch's yes on the own pull request, which the issue links too", linked: true, answer: carries, want: true},
+		{name: "an approval submitted on another pull request at h1, with Dispatch's yes", answer: carries,
+			on: &record.StepPullRequest{Repo: "acme/widgets", Number: 8}},
 		{name: "control: no answer yet", want: false},
-		{name: "control: a person's approval with a yes", person: true, answer: &dispatch.ForwardMergeAnswer{Read: true, BaseMergesOnly: &yes}},
-		{name: "control: a linked pull request with a yes", linked: true, answer: &dispatch.ForwardMergeAnswer{Read: true, BaseMergesOnly: &yes}},
+		{name: "control: a person's approval with a yes", person: true, answer: carries},
+		{name: "control: a linked pull request that is not the task's own, with a yes", linked: true, other: true, answer: carries},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			reviewer := record.PhaseRow{Decision: &record.ReviewDecision{State: "approved", Head: "h1", Person: tc.person}}
-			pr := &record.PullRequest{HeadSHA: "h2", Base: "main", State: record.PullRequestOpen, MergeState: record.MergeStateBehind, Linked: tc.linked,
+			on := &ownPR
+			if tc.on != nil {
+				on = tc.on
+			}
+			reviewer := record.PhaseRow{Decision: &record.ReviewDecision{State: "approved", Head: "h1", Person: tc.person, SubmittedOn: on}}
+			pr := &record.PullRequest{Repo: ownPR.Repo, Number: ownPR.Number, HeadSHA: "h2", Base: "main", State: record.PullRequestOpen,
+				MergeState: record.MergeStateBehind, Linked: tc.linked,
 				ForwardRead: &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: record.ApprovalReadPrefix + "r", BaseBranch: "main",
 					From: "h1", Head: "h2", Carry: true}, Answer: tc.answer}}
-			if got := mergeWaitView(record.Issue{Phase: phase.Reviewing}, reviewer, pr); (got != nil) != tc.want {
+			if got := mergeWaitView(record.Issue{Phase: phase.Reviewing}, reviewer, pr, !tc.other); (got != nil) != tc.want {
 				t.Fatalf("mergeWaitView = %+v, want present %t", got, tc.want)
 			}
 		})

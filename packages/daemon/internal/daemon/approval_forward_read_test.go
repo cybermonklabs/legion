@@ -80,7 +80,8 @@ func TestAnApprovalReadsAnswerSettlesTheReviewRoundOnce(t *testing.T) {
 				for _, row := range []record.PhaseRow{
 					{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim"},
 					{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: mergedHead,
-						HandoffRecord: "rec-review", Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: approvedHead}},
+						HandoffRecord: "rec-review", Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: approvedHead,
+							SubmittedOn: &record.StepPullRequest{Repo: "acme/widgets", Number: 86}}},
 				} {
 					if err := records.PutPhase(ctx, tx, row); err != nil {
 						return err

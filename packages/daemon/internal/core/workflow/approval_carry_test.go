@@ -2,12 +2,13 @@ package workflow
 
 import "testing"
 
-// The reviewer app approved h1, and the task's pull request o/r#7 is now at h2 on main. Where Dispatch
-// answered on that pull request and base that h2 adds only merges of the base to h1, the approval counts
-// at h2. With no read of that pair yet, the round asks for one, marked as the approval's, and tells no
-// one; while that read is unanswered, it waits and asks nothing again. A no, an answer that decides
-// nothing, another kind of read of the pair, a person's approval, a pull request with no base, or a
-// pull request other than the task's own is stuck as before.
+// The reviewer app approved h1 on the task's pull request o/r#7, which is now at h2 on main. Where
+// Dispatch answered on that pull request and base that h2 adds only merges of the base to h1, the
+// approval counts at h2. With no read of that pair yet, the round asks for one, marked as the approval's,
+// and tells no one; while that read is unanswered, it waits and asks nothing again. A no, an answer that
+// decides nothing, another kind of read of the pair, a person's approval, a pull request with no base, a
+// pull request other than the task's own, an approval submitted on a linked pull request at h1, or one
+// that names no pull request it was submitted on is stuck as before.
 func TestTheReviewersApprovalCarriesAcrossMergesOfTheBase(t *testing.T) {
 	t.Parallel()
 	asked := ReadForward{Task: "a", From: "h1", To: "h2", Approval: true}
@@ -21,6 +22,8 @@ func TestTheReviewersApprovalCarriesAcrossMergesOfTheBase(t *testing.T) {
 		ask      ForwardAsk
 		held     Forward
 		person   bool
+		on       PullRequestKey
+		unnamed  bool
 		reads    bool
 		moves    bool
 		stuck    bool
@@ -45,6 +48,13 @@ func TestTheReviewersApprovalCarriesAcrossMergesOfTheBase(t *testing.T) {
 		{name: "a person's approval with a yes: stuck as before", pullHead: "h2", person: true, forward: yes,
 			ask: ForwardAsk{From: "h1", To: "h2", Carry: true, Answered: true}, stuck: true},
 		{name: "control: a task that names no head of its pull request is stuck as before", stuck: true},
+		{name: "an approval submitted on a linked pull request at h1, with Dispatch's yes on the task's: stuck as before", pullHead: "h2",
+			on: PullRequestKey{Repo: "o/l", Number: 9}, forward: yes, ask: ForwardAsk{From: "h1", To: "h2", Carry: true, Approval: true, Answered: true},
+			stuck: true},
+		{name: "an approval submitted on a linked pull request at h1 and no read yet: the round asks nothing and is stuck as before",
+			pullHead: "h2", on: PullRequestKey{Repo: "o/l", Number: 9}, stuck: true},
+		{name: "an approval that names no pull request it was submitted on, with Dispatch's yes: stuck as before", pullHead: "h2",
+			unnamed: true, forward: yes, ask: ForwardAsk{From: "h1", To: "h2", Carry: true, Approval: true, Answered: true}, stuck: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -62,6 +72,13 @@ func TestTheReviewersApprovalCarriesAcrossMergesOfTheBase(t *testing.T) {
 					s.PullRequest.Number = tc.number
 				}
 				s.Rows[3].Decision.Person = tc.person
+				s.Rows[3].Decision.SubmittedOn = PullRequestKey{Repo: "o/r", Number: 7}
+				if tc.on != (PullRequestKey{}) {
+					s.Rows[3].Decision.SubmittedOn = tc.on
+				}
+				if tc.unnamed {
+					s.Rows[3].Decision.SubmittedOn = PullRequestKey{}
+				}
 			})
 			got, effects := Step(start, NewReport(200, reviewerReport()))
 			var reads []ReadForward

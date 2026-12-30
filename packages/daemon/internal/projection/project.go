@@ -328,7 +328,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		view.PullRequests = setPullRequestViews(set, reviewer, merge)
 		if len(tasks) == 0 {
 			waitPR := roundPullRequest(set, merge)
-			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
+			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR, ownsRound(waitPR, merge))
 		} else {
 			var merging string
 			var merges, mergingRead bool
@@ -870,7 +870,7 @@ func checkView(check record.ProductionCheck) api.CheckView {
 	return view
 }
 
-func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) *api.MergeWaitView {
+func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest, own bool) *api.MergeWaitView {
 	d := reviewer.Decision
 	carried := pr != nil && !pr.Linked && d != nil && d.State == "approved" && !d.Person && classify.ApprovalCarries(*pr, d.Head)
 	if !classify.RoundWaitsOnMergeStateOf(issue.Phase, issue.ReviewRoundOpen(), reviewer, pr, carried) {
@@ -1026,7 +1026,7 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 			if joinedReview {
 				round.JoinedReviewTasks = []string{task.Task}
 			}
-			view.MergeWait = mergeWaitView(round, reviewer, pr)
+			view.MergeWait = mergeWaitView(round, reviewer, pr, true)
 		}
 	}
 	return view
@@ -1080,10 +1080,15 @@ func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *reco
 	return merge
 }
 
+// ownsRound says that pr is the issue's own pull request, whose round the reviewer's row decides: the
+// merge, or where the issue has none, a pull request it does not link.
+func ownsRound(pr, merge *record.PullRequest) bool {
+	return pr != nil && (merge == nil && !pr.Linked || merge != nil && pr.Number == merge.Number && strings.EqualFold(pr.Repo, merge.Repo))
+}
+
 func reviewerOn(reviewer record.PhaseRow, pr, merge *record.PullRequest) record.PhaseRow {
 	switch {
-	case pr == nil, merge == nil && !pr.Linked,
-		merge != nil && pr.Number == merge.Number && strings.EqualFold(pr.Repo, merge.Repo):
+	case pr == nil, ownsRound(pr, merge):
 		return reviewer
 	case pr.Linked:
 		reviewer.Decision = pr.ReviewDecision
