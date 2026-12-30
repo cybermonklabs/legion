@@ -523,6 +523,12 @@ def gives_unsaid(lists, act="pure ()"):
     return "".join(f"import Garden.{name}\n" for name in lists) + f"import Lean.Elab.Command\n\n{BY_RENAME}\nrun_cmd do\n  {act}\n"
 
 
+def below(more):
+    """Two modules that list `shared`, and `Give`, which imports both and puts a file there."""
+    give = gives_unsaid(["List", "More"], 'put "shared/two"')
+    return {"Garden/List.lean": COUNTS + more, "Garden/More.lean": "import Garden.List\n" + COUNTS + more, "Garden/Give.lean": give + more}
+
+
 def is_there(one):
     """A build from nothing finds the file there that `Give` makes. One that lists the directory before that says the same then as a
     build that begins where the file is there already."""
@@ -856,6 +862,25 @@ CASES = {
         # as in `written-beside`
         lake=False,
         found_by=("unlooked",),
+    ),
+    # Each needs what the other does: `Give` imports both, and writes where they look. So they do not fit each other before a second build,
+    # and each build has to end.
+    "lists-where-its-importer-writes": Case(
+        "compile-time code lists a directory, and a module that imports it puts a file there that nobody says",
+        files(**below("")) | {"shared/one": ""},
+        [
+            ("nothing changes", is_there),
+            ("nor now", nothing),
+            ("the file is gone", also(remove("shared/two"), is_there)),
+            ("nothing changes after it", is_there),
+            ("all three change", also(is_there, *writes(below("-- again\n")))),
+        ],
+        waits={"before a change": ("Garden.List", "Garden.More")},
+        # Where the file is gone, what they said before it was there comes back, and what they said of it does so after `Give`.
+        kept=dict.fromkeys(("nor now", "the file is gone"), ("Garden.A", "Garden.B", "Garden.List", "Garden.More")),
+        # as in `written-beside`
+        lake=False,
+        limit=120,
     ),
     "reads-a-later-output": peeks(
         "compile-time code reads an output of a module that compiles after it, which it does not import, and then writes or moves a file once",
