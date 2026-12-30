@@ -37,7 +37,7 @@ Each model action is one step of one process.
 
 | Model action | Go it states |
 | --- | --- |
-| `write` | A person's status change in Dispatch, under the parent rule: a parent's close is refused while its child is open, and a child's reopen under a closed parent passes `include_parent`, which moves the parent into work first (`statusChangeRead.steps`, `packages/envoy/internal/dispatch/api/status_change.go`). Each changed row gets an event of its own with its own sequence. |
+| `write` | A person's status change in Dispatch, under the parent rule: a parent's close is refused while its child is open, and a child's reopen under a closed parent passes `include_parent`, which moves the parent into work first (`StatusChangeRead.Steps`, `packages/envoy/internal/dispatch/api/core/status_change.go`). Each changed row gets an event of its own with its own sequence. |
 | `publish` | Dispatch's publisher puts the next event of its log on the stream, once or twice: Dispatch publishes each issue event under both forms of its subject, and both copies reach the Dispatch durable (`intake/consume.go`, `logDuplicate`). |
 | `deliver` | The durable consumer delivers its next message once the one before it was acknowledged or naked: the intake handles one delivery at a time (`consumeConsumer`, `consume.go`). |
 | `handle` | `readDispatchFact` (`consume.go`) reads the event back and applies the fact as Dispatch stores it. An event already applied is a duplicate (`processed_events`); an event at or below the record's sequence is outdated and changes nothing (`Engine.dispatchIssue`, `workflow/engine_dispatch.go`, `record.Outdated`). |

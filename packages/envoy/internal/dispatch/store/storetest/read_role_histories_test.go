@@ -1,7 +1,6 @@
 package storetest
 
 import (
-	"context"
 	"slices"
 	"testing"
 
@@ -32,11 +31,7 @@ func readRoleUnread(t *testing.T, st *store.Store) []string {
 
 func TestEachPendingHistoryEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
 	t.Parallel()
-	cold := OpenFrom(t, "this tree's runner with the read role's grants kept (storetest.TestEachPendingHistoryEndsWithTheColdGrantsOfTheReadRole)", func(databaseURL string) error {
-		return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-			return database.Migrate(ctx)
-		})
-	})
+	cold := OpenWithReadRole(t)
 	want := readRoleUnread(t, cold)
 	if !slices.Contains(want, "agent_tokens.token_hash") {
 		t.Fatalf("the cold database's census finds %v unread, which holds no withheld credential, so it shows nothing", want)
