@@ -606,7 +606,9 @@ func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 // A source in PRIV that cites ACME-1 adds one to the count of alice, who reads PRIV, on each surface
 // at /api/v1 and /api/v2, and nothing to the count of bob, an open member who does not, nor of
 // carol, a restricted member on ACME alone; and an issue of PRIV is 404 NOT_FOUND to carol on both
-// routes, as an issue that does not exist is, and 200 to alice.
+// routes, as an issue that does not exist is, and 200 to alice. A constraint and a lens that alice
+// stands under ACME-1 and reserves for herself add one each to her count alone: the routes give
+// either the issue's own project, so its author's reservation is all that can hide one here.
 func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{})
@@ -653,6 +655,38 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 			counted := before[reader.login+" "+target]
 			if got, want := count(reader.login, target), counted+reader.grows; got != want {
 				t.Errorf("GET %s as %s counts %d once %s, an issue of PRIV, cites ACME-1, and %d before, want %d", target, reader.login, got, source, counted, want)
+			}
+		}
+	}
+	for at, reserved := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": "author"}},
+		{"lenses", map[string]any{"on": reference, "kind": "trade-off", "verdict": "The build fits in the window.", "visibility": "author"}},
+	} {
+		if written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/ACME-1/"+reserved.path, reserved.body, "alice"); written.Code != http.StatusCreated {
+			t.Fatalf("reserve one of ACME-1's %s: status=%d body=%s", reserved.path, written.Code, written.Body.String())
+		}
+		for _, reader := range readers {
+			for _, target := range targets {
+				want := before[reader.login+" "+target] + reader.grows*(at+2)
+				if got := count(reader.login, target); got != want {
+					t.Errorf("GET %s as %s counts %d once alice reserves one of ACME-1's %s, want %d", target, reader.login, got, reserved.path, want)
+				}
+			}
+		}
+	}
+	for _, reader := range readers {
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			for _, surface := range []string{"header", "details"} {
+				query, rows := apitest.ReferenceRowsQuery(reference, surface), 0
+				for _, page := range readReferenceRowsPages(t, referenceRowsPerson(handler, reader.login, false), prefix, query, 0) {
+					rows += len(page.Items)
+				}
+				if counted := count(reader.login, prefix+"/reference-row-count?"+query.Encode()); rows != counted {
+					t.Errorf("the %s pages of %s hold %d rows for %s, whose count is %d", surface, prefix, rows, reader.login, counted)
+				}
 			}
 		}
 	}
