@@ -174,33 +174,38 @@ func TestEvaluatorPostsASuccessThatClearsAPostedFailureFirst(t *testing.T) {
 }
 
 // A create that the installation's hour refuses ends the pass's writes in every repository of that
-// installation, not only in its own, so a write ordered after it cannot take an attempt that the
-// hour frees a moment later. o/q and o/r are of one installation, each with one new success: o/r's
-// #1 at place 10 and o/q's #1 at place 20, so o/r's posts first though the pass judges o/q first.
-// With the hour spent the pass tries o/r's success, which the hour refuses, and tries nothing of
-// o/q; each repository's pass line counts its success as deferred.
-// Negative control: stopping only the refused write's repository, as before, tries o/q's success
-// too, which logs a second refusal, and the test fails.
+// installation that still has writes to send, not only in its own, so a write ordered after it
+// cannot take an attempt that the hour frees a moment later. o/q, o/r and o/s are of one
+// installation, each with one new success: o/s's #1 at place 5, o/r's #1 at place 10 and o/q's #1
+// at place 20, so they post in that order though the pass judges o/q first. With one write left in
+// the hour the pass posts o/s's success, tries o/r's, which the hour refuses, and tries nothing of
+// o/q. o/s, with nothing left to send, completes its pass; o/r and o/q each count their success as
+// deferred and keep their input pending until the same retry time.
+// Negative controls: stopping only the refused write's repository, as before, tries o/q's success
+// too, which logs a second refusal; stopping o/s as well leaves its pass incomplete. Either fails
+// the test.
 func TestEvaluatorPostOrderEndsTheInstallationsWritesAtARefusal(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.FactWait = -1
 	base := h.Origin.SHA("main")
+	first := strings.Repeat("c", 40)
 	prs := map[string][]mergewindow.PullRequest{
+		"o/s": {pull(1, issueAt("ACME", 5), atHead(first), failedChecks)},
 		"o/r": {pull(1, issueAt("ACME", 10), atHead(strings.Repeat("a", 40)), failedChecks)},
 		"o/q": {pull(1, issueAt("ACME", 20), atHead(strings.Repeat("b", 40)), failedChecks)},
 	}
-	h.Evaluator.Repos = []string{"o/q", "o/r"}
+	h.Evaluator.Repos = []string{"o/q", "o/r", "o/s"}
 	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
 		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
 	}
-	spendHourBut(t, h, 0)
+	spendHourBut(t, h, 1)
 	var logged logtest.Buffer
 	h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 	h.Pass()
-	if n := h.GitHub.Attempts(); n != 0 {
-		t.Fatalf("the pass with the hour spent sent %d check writes, want none", n)
+	if posted := h.Posted(); len(posted) != 1 || posted[0].Head != first {
+		t.Fatalf("the pass with one write left in the hour posted %+v, want o/s's success alone", posted)
 	}
 	var refused []string
 	deferred := map[string]any{}
@@ -213,10 +218,20 @@ func TestEvaluatorPostOrderEndsTheInstallationsWritesAtARefusal(t *testing.T) {
 		}
 	}
 	if !slices.Equal(refused, []string{"o/r"}) {
-		t.Fatalf("the hour refused the writes of %q, want o/r's alone, the first in order:\n%s", refused, logged.String())
+		t.Fatalf("the hour refused the writes of %q, want o/r's alone, the first after the last write:\n%s", refused, logged.String())
 	}
-	if deferred["o/r"] != float64(1) || deferred["o/q"] != float64(1) {
-		t.Fatalf("the pass lines deferred %v, want one post of each repository:\n%s", deferred, logged.String())
+	if deferred["o/s"] != float64(0) || deferred["o/r"] != float64(1) || deferred["o/q"] != float64(1) {
+		t.Fatalf("the pass lines deferred %v, want none of o/s and one post of o/r and of o/q:\n%s", deferred, logged.String())
+	}
+	var completed, waiting bool
+	if err := h.Store.Pool.QueryRow(t.Context(), `select
+		(select pending = '' and completed <> '' and failures = 0 from merge_window_passes where repo = 'o/s'),
+		(select bool_and(pending <> '' and retry_at is not null) and count(distinct retry_at) = 1 and count(*) = 2
+			from merge_window_passes where repo in ('o/r', 'o/q'))`).Scan(&completed, &waiting); err != nil {
+		t.Fatalf("read the passes: %v", err)
+	}
+	if !completed || !waiting {
+		t.Fatalf("o/s's pass completed %v, and o/r's and o/q's wait pending for one retry time %v; want both", completed, waiting)
 	}
 }
 
