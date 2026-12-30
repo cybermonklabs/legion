@@ -12,6 +12,7 @@ import {
 
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Ask } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
@@ -34,6 +35,7 @@ import { TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { NodeActor } from "./tree-names";
 import { stateWord, TREE_WORDS } from "./tree-words";
+import type { ActKind } from "./useNodeActs";
 
 export type RowAct = "accept" | "edit" | "reject";
 
@@ -85,7 +87,7 @@ export interface TreeRowProps {
   readonly tabStop: boolean;
   readonly mayWrite: boolean;
   readonly maySettle: boolean;
-  readonly pending: boolean;
+  readonly pending: readonly ActKind[] | undefined;
   readonly note: string | undefined;
   readonly editing: boolean;
   readonly draft: string;
@@ -469,27 +471,26 @@ const ACT_LOOK: Readonly<Record<"accept" | "edit" | "reject", string>> = {
 
 function ActButton({
   act,
-  pending,
+  busy = false,
+  held,
   onPress,
   children,
 }: {
   readonly act: keyof typeof ACT_LOOK;
-  readonly pending: boolean;
+  readonly busy?: boolean;
+  readonly held: boolean;
   readonly onPress: () => void;
   readonly children: string;
 }): ReactNode {
   return (
     // biome-ignore lint/plugin/native-control: the design Button takes no className, and the approved prototype draws each act with a hairline border in the act's own colour
     <button
-      aria-busy={pending || undefined}
-      aria-disabled={pending || undefined}
+      aria-busy={busy || undefined}
       // biome-ignore lint/plugin/literal-style: the approved prototype pads an act 1 px above and below and 9 px beside its words, 5 px beside when the status line is tight
       className={`shrink-0 cursor-pointer rounded-md border bg-page-paper px-[9px] py-px text-xs leading-5 font-medium whitespace-nowrap aria-disabled:cursor-default aria-disabled:opacity-60 group-data-[fit-tight]/fit:px-[5px] ${ACT_LOOK[act]}`}
       data-tree-act={act}
-      onClick={() => {
-        if (!pending) onPress();
-      }}
       tabIndex={-1}
+      {...heldPress(held, onPress)}
       type="button"
     >
       {children}
@@ -508,13 +509,15 @@ function StatusLine({
   readonly row: Row;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
-  readonly pending: boolean;
+  readonly pending: readonly ActKind[] | undefined;
   readonly note: string | undefined;
   readonly hands: RowHands;
 }): ReactNode {
   const waits = row.state === "proposed" && maySettle;
+  const held = pending !== undefined;
+  const accepting = pending?.includes("accept") === true;
   const line = useRef<HTMLSpanElement | null>(null);
-  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${note ?? ""}`);
+  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${accepting}|${note ?? ""}`);
   return (
     <Field name={TREE_WORDS.fields.status} status>
       <span
@@ -543,15 +546,20 @@ function StatusLine({
         )}
         {waits ? (
           <span className="flex shrink-0 items-center gap-1 group-data-[fit-tight]/fit:gap-0">
-            <ActButton act="accept" onPress={() => hands.act(row.id, "accept")} pending={pending}>
-              {TREE_WORDS.acts.accept}
+            <ActButton
+              act="accept"
+              busy={accepting}
+              held={held}
+              onPress={() => hands.act(row.id, "accept")}
+            >
+              {accepting ? TREE_WORDS.accepting : TREE_WORDS.acts.accept}
             </ActButton>
             {mayWrite ? (
-              <ActButton act="edit" onPress={() => hands.act(row.id, "edit")} pending={pending}>
+              <ActButton act="edit" held={held} onPress={() => hands.act(row.id, "edit")}>
                 {TREE_WORDS.acts.edit}
               </ActButton>
             ) : null}
-            <ActButton act="reject" onPress={() => hands.act(row.id, "reject")} pending={pending}>
+            <ActButton act="reject" held={held} onPress={() => hands.act(row.id, "reject")}>
               {TREE_WORDS.acts.reject}
             </ActButton>
           </span>

@@ -70,6 +70,7 @@ interface Server {
   sent: NodeOperation[][];
   refuse?: (ops: readonly NodeOperation[]) => ApiError | undefined;
   asks?: IssueAskRow[];
+  held?: Promise<void>;
 }
 
 function server(page: ConversationPage = samplePage()): Server {
@@ -144,6 +145,7 @@ async function withTree(
   const send = spyOn(api, "send").mockImplementation((async (request: { body: unknown }) => {
     const { ops } = request.body as { ops: NodeOperation[] };
     given.sent.push(ops);
+    await given.held;
     const refusal = given.refuse?.(ops);
     if (refusal !== undefined) throw refusal;
     return applyOps(given, ops);
@@ -1891,4 +1893,125 @@ test("a row above that grows outside the tree's commits moves no row in the wind
   });
   expect(before).toBe(0);
   expect(after).toBe(before);
+});
+
+type Hand = ReturnType<typeof userEvent.setup>;
+
+const reopenInMenu = async (user: Hand, row: HTMLElement) => {
+  await user.click(button(row, TREE_WORDS.menu.label));
+  await waitFor(() => expect(menuActs()).toContain("reopen"));
+  await user.click(screen.getByRole("menuitem", { name: /^Reopen/ }));
+};
+
+test.each([
+  {
+    id: R1,
+    name: "a",
+    page: samplePage,
+    press: (user: Hand) => user.keyboard("a"),
+    sends: { node: R1_ADDRESS, op: "settle" },
+  },
+  {
+    id: C1,
+    name: "r",
+    page: samplePage,
+    press: (user: Hand) => user.keyboard("r"),
+    sends: { node: C1_ADDRESS, op: "delete" },
+  },
+  {
+    id: R2,
+    name: "Reopen in the menu",
+    page: samplePage,
+    press: reopenInMenu,
+    sends: { node: R2_ADDRESS, op: "unsettle" },
+  },
+  {
+    id: `requirement/${HELD_RULE}`,
+    name: "Shift+Tab",
+    page: nodesUnderAnAnsweredQuestion,
+    press: (user: Hand) => user.keyboard("{Shift>}{Tab}{/Shift}"),
+    sends: { node: `dispatch://requirement/${HELD_RULE}`, op: "move" },
+  },
+  {
+    id: POST,
+    name: "Tab",
+    page: samplePage,
+    press: (user: Hand) => user.keyboard("{Tab}"),
+    sends: { node: `dispatch://${KEY}/comment/${IDS.post}`, op: "move" },
+  },
+])(
+  "$name pressed again while its write is out sends nothing more, and the focus stays on the row",
+  async ({ id, page, press, sends }) => {
+    const given = server(page());
+    const held = Promise.withResolvers<void>();
+    given.held = held.promise;
+    await withTree(given, async ({ client, row, user }) => {
+      act(() => row(id).focus());
+      await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+      await press(user, row(id));
+      await waitFor(() => expect(given.sent).toHaveLength(1));
+      expect(given.sent[0]?.[0]).toMatchObject(sends);
+      await press(user, row(id));
+      expect(given.sent).toHaveLength(1);
+      expect(document.activeElement).toBe(row(id));
+      await act(async () => held.resolve());
+      await waitFor(() => expect(client.isMutating() + client.isFetching()).toBe(0));
+      expect(given.sent).toHaveLength(1);
+      expect(document.activeElement).toBe(row(id));
+      expect(noteOf(row(id))).toBe("");
+    });
+  }
+);
+
+test("a says Accepting… on Accept alone while its write is out, holds Edit and Reject beside it, and gives all three back when Dispatch refuses it", async () => {
+  const given = server();
+  const held = Promise.withResolvers<void>();
+  given.held = held.promise;
+  given.refuse = () => new ApiError(409, { code: "NODE_CHANGED", error: "it changed" });
+  await withTree(given, async ({ row, user }) => {
+    const { accept, edit, reject } = TREE_WORDS.acts;
+    act(() => row(R1).focus());
+    await waitFor(() => expect(row(R1).getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("a");
+    const accepting = await within(row(R1)).findByRole("button", { name: TREE_WORDS.accepting });
+    for (const each of [accepting, button(row(R1), edit), button(row(R1), reject)]) {
+      expect(each).toHaveAttribute("aria-disabled", "true");
+      expect(each.getAttribute("aria-busy")).toBe(each === accepting ? "true" : null);
+      await user.click(each);
+    }
+    expect(within(row(R1)).queryByRole("textbox")).toBeNull();
+    expect(given.sent).toHaveLength(1);
+    await act(async () => held.resolve());
+    await waitFor(() => expect(button(row(R1), accept)).toBe(accepting));
+    for (const name of [accept, edit, reject]) {
+      expect(button(row(R1), name)).not.toHaveAttribute("aria-disabled");
+      expect(button(row(R1), name)).not.toHaveAttribute("aria-busy");
+    }
+  });
+});
+
+test("guard: a save that is out holds no key of its row, and words left while Accept is out are saved", async () => {
+  const given = server();
+  const held = Promise.withResolvers<void>();
+  given.held = held.promise;
+  await withTree(given, async ({ row, user }) => {
+    const write = async (words: string) => {
+      await user.keyboard("e");
+      const field = await within(row(R1)).findByRole("textbox", { name: TREE_WORDS.editLabel });
+      await user.type(field, words);
+      await user.keyboard("{Escape}");
+    };
+    act(() => row(R1).focus());
+    await waitFor(() => expect(row(R1).getAttribute("aria-selected")).toBe("true"));
+    await write(" Always.");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    await user.keyboard("a");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    await write(" Twice.");
+    await waitFor(() => expect(given.sent).toHaveLength(3));
+    expect(given.sent.map(([op]) => op?.op)).toEqual(["text", "settle", "text"]);
+    const saved = given.sent[2]?.[0];
+    expect(saved?.op === "text" ? saved.text : "").toEndWith(" Twice.");
+    await act(async () => held.resolve());
+  });
 });

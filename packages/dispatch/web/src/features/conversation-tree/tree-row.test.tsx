@@ -61,7 +61,7 @@ function drawn(
           near={NO_NEAR_CARDS}
           note={undefined}
           parentNode={null}
-          pending={false}
+          pending={undefined}
           position={1}
           row={row}
           selected={false}
@@ -105,7 +105,7 @@ function drawnRow(nodes: ConversationNode[], id: string, selected = false): Rend
           near={NO_NEAR_CARDS}
           note={undefined}
           parentNode={null}
-          pending={false}
+          pending={undefined}
           position={1}
           row={row}
           selected={selected}

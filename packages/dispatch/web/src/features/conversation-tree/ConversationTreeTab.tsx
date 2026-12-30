@@ -16,6 +16,7 @@ import {
 
 import { api, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import { focusLost, focusNoScroll, useFocusLossOwner } from "../../components/focus-place";
 import { PageError } from "../../components/PageError";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -42,6 +43,7 @@ import {
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { useNodesWithSentAnswers } from "./sent-answers";
+import { ANSWERING } from "./TreeAnswer";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 
 interface MovePlaces {
@@ -367,12 +369,23 @@ export default function ConversationTreeTab({
     [asks, mayWrite, reader]
   );
 
+  const leftForm = useRef<string | null>(null);
+  useFocusLossOwner({ current: list }, () => {
+    if (answering === null) return false;
+    const row = document.getElementById(rowDomId(answering));
+    if (row === null || row.querySelector(`[${ANSWERING}]`) !== null) return false;
+    leftForm.current = answering;
+    return focusNoScroll(row);
+  });
   useLayoutEffect(() => {
     if (answering === null) return;
     const row = tree.rows.get(answering);
     if (row !== undefined && (isOpenQuestion(row) || changesAnswer(row))) return;
     setAnswering(null);
-    const lost = document.activeElement === null || document.activeElement === document.body;
+    const lost =
+      focusLost() ||
+      (leftForm.current === answering && document.activeElement?.id === rowDomId(answering));
+    leftForm.current = null;
     if (row === undefined || !lost) return;
     const id = tree.rows.has(answerRowId(row.id)) ? answerRowId(row.id) : row.id;
     setSelected(id);
@@ -659,9 +672,10 @@ export default function ConversationTreeTab({
       const row = treeNow.current.rows.get(id);
       if (row === undefined || !mayDelete(row)) return;
       select(id, false);
+      if (acts.busy(id)) return;
       const node = row.node;
       if (node.kind !== "comment" && node.kind !== "ask") {
-        acts.drop(row, undefined, undefined);
+        acts.drop(row);
         acts.say(id, TREE_WORDS.reports.deleted);
         return;
       }
@@ -684,20 +698,19 @@ export default function ConversationTreeTab({
             : client
                 .fetchQuery({ ...askThreadQuery(node.id), staleTime: 0 })
                 .then((held) => askAgain(held.ask, node, place));
-      void read
+      const again = read
         .catch(() => undefined)
-        .then((body) => {
-          const again: WriteRequest | undefined =
-            body === undefined
-              ? undefined
-              : {
-                  body,
-                  method: "POST",
-                  path: `/api/v2/issues/${key}/${node.kind === "comment" ? "comments" : "asks"}`,
-                };
-          acts.drop(row, gone, again);
-          acts.say(id, TREE_WORDS.reports.deleted);
-        });
+        .then((body): WriteRequest | undefined =>
+          body === undefined
+            ? undefined
+            : {
+                body,
+                method: "POST",
+                path: `/api/v2/issues/${key}/${node.kind === "comment" ? "comments" : "asks"}`,
+              }
+        );
+      acts.drop(row, { again, gone });
+      void again.then(() => acts.say(id, TREE_WORDS.reports.deleted));
     },
     [acts, client, issueKey, mayDelete, select, standingPlace]
   );
@@ -1311,7 +1324,7 @@ export default function ConversationTreeTab({
                           near={near}
                           note={acts.notes.get(item.id)}
                           parentNode={parentNode}
-                          pending={acts.pending.has(item.id)}
+                          pending={acts.pending.get(item.id)}
                           position={position}
                           row={row}
                           selected={selected === item.id}

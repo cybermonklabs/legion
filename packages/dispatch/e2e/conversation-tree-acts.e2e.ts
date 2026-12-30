@@ -3,8 +3,9 @@
  *  option and send it, Ctrl+Z takes back the person's own post, Delete and Ctrl+Z open the
  *  person's own question and post again as they stood, no state word is cut seven levels down at
  *  800 and 390 px, a session's own title names its rows, the tree mode's views carry no margin,
- *  a tab pulled up the tab bar by an answer moves nothing under it, and a row's open menu is
- *  drawn whole and takes a real pointer */
+ *  a tab pulled up the tab bar by an answer moves nothing under it, a row's open menu is drawn
+ *  whole and takes a real pointer, a second press while the first write is out sends nothing, and
+ *  Retry of a tree that never loaded keeps the focus */
 
 import { setLiveSessions } from "./agents";
 import {
@@ -15,6 +16,7 @@ import {
   requestApproval,
   userHeaders,
 } from "./api";
+import { afterPress, holdRequests } from "./held-press";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -1018,4 +1020,101 @@ test("tree-answer-words: no word of an answer that chose three options and wrote
     if (words.length > 0) broken.push(`${width} px: ${words.join(" ")}`);
   }
   expect(broken, "widths where a word of the note is drawn in two pieces").toEqual([]);
+});
+
+// SLOW(>=2s): one page load; a move by key and Accept by mouse, each pressed twice on a held write.
+test("tree-second-press: Shift+Tab by key and Accept by mouse, pressed again while the write is out, send nothing more and leave the focus on the row", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("One press, one write");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const id = await ask(key, `dispatch://${key}/comment/${post}`, "Which way first?", OPTIONS);
+  const answered = await send(
+    `/api/v1/asks/${id}/answer`,
+    { expected_edited_at: null, selected: [], text: "The first, for now." },
+    "alice"
+  );
+  expect(answered.ok, `an answer: ${await answered.clone().text()}`).toBe(true);
+  const rule = await propose(key, `dispatch://${key}/ask/${id}`, "Readers agree on one way.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, nodeRow(rule.address));
+  await row.click();
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  const writes = new RegExp(`/api/v2/issues/${key}/node-operations$`);
+
+  const moving = await holdRequests(page, "POST", writes);
+  await page.keyboard.press("Shift+Tab");
+  await expect.poll(() => moving.count()).toBe(1);
+  await page.keyboard.press("Shift+Tab");
+  await afterPress(page);
+  await expect(row, "a second Shift+Tab stays in the tree").toBeFocused();
+  expect(moving.count(), "one move is sent").toBe(1);
+  await moving.release();
+  await expect(row).toHaveAttribute("aria-level", "2");
+  await expect(row).toBeFocused();
+
+  const accepting = await holdRequests(page, "POST", writes);
+  const accept = row.locator('[data-tree-act="accept"]');
+  await accept.click();
+  await expect(accept).toHaveText("Accepting…");
+  await expect(accept).toHaveAttribute("aria-disabled", "true");
+  await expect(row, "the first press leaves the focus on the row").toBeFocused();
+  const box = await accept.boundingBox();
+  if (box === null) throw new Error("Accept is not drawn");
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await afterPress(page);
+  await expect(row, "the second press leaves the focus on the row").toBeFocused();
+  expect(accepting.count(), "one acceptance is sent").toBe(1);
+  await accepting.release();
+  await expect(row).toHaveAttribute("data-tree-state", "settled");
+  await expect(row, "the accepted row keeps the focus").toBeFocused();
+});
+
+// SLOW(>=2s): wait for two reads of the tree to fail with their retries, then for one that answers.
+test("tree-first-read: Retry of a tree that never loaded keeps the focus, says Retrying… and reads once for two presses, also after a second failure, and the tree it brings leaves the focus on the page", async ({
+  page,
+}) => {
+  const key = await newIssue("A tree that loads late");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  let answers = false;
+  let reads = 0;
+  let gate: Promise<void> | undefined;
+  await page.route(
+    ({ pathname }) => pathname === `/api/v2/issues/${key}/tree`,
+    async (route) => {
+      reads += 1;
+      const answered = answers;
+      await gate;
+      await (answered
+        ? route.fallback()
+        : route.fulfill({ json: { code: "FAILED", error: "no tree" }, status: 503 }));
+    }
+  );
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const failed = page.getByRole("alert").filter({ hasText: "The tree could not be read." });
+  const retry = failed.getByRole("button");
+  await expect(retry).toHaveText("Retry");
+  for (const next of [false, true]) {
+    answers = next;
+    const held = Promise.withResolvers<void>();
+    gate = held.promise;
+    const before = reads;
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect(retry).toHaveText("Retrying…");
+    await expect(retry).toHaveAttribute("aria-disabled", "true");
+    await page.keyboard.press("Enter");
+    await afterPress(page);
+    expect(reads, "two presses read once").toBe(before + 1);
+    await expect(retry, "the pressed Retry keeps the focus").toBeFocused();
+    gate = undefined;
+    held.resolve();
+    if (next) break;
+    await expect(retry).toHaveText("Retry");
+    await expect(retry, "a second failure leaves the focus on Retry").toBeFocused();
+  }
+  await expect(rowOf(page, `comment/${post}`)).toBeVisible();
+  await expect(failed).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
 });

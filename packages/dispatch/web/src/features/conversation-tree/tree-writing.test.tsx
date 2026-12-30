@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import type { Comment, IssueAskRow } from "../../api/types";
@@ -58,9 +59,11 @@ interface Store {
   reworded?: { readonly id: string; readonly words: string }[];
   retracted?: string[];
   askedAt?: Record<string, unknown>[];
+  holdDelete?: Promise<void>;
   refuseDelete?: ApiError;
   refuseWrite?: ApiError;
   refuseReword?: Error;
+  reading?: Promise<void>;
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
 }
@@ -118,7 +121,8 @@ async function withTree(
     http.get("/api/v1/issues/:key/asks", () =>
       Response.json(store.asks ?? sampleAsks(store.nodes))
     ),
-    http.get("/api/v1/comments/:id", ({ params }) => {
+    http.get("/api/v1/comments/:id", async ({ params }) => {
+      await store.reading;
       const comment = store.comments?.[String(params.id)];
       return comment === undefined
         ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
@@ -129,7 +133,8 @@ async function withTree(
     http.get("/api/v1/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })
     ),
-    http.get("/api/v1/asks/:id", ({ params }) => {
+    http.get("/api/v1/asks/:id", async ({ params }) => {
+      await store.reading;
       const read = askReadOf(store.asks ?? sampleAsks(store.nodes), String(params.id));
       return read === undefined
         ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
@@ -150,6 +155,7 @@ async function withTree(
     if (request.method === "DELETE" && deleting !== null) {
       const id = decodeURIComponent(deleting[1] ?? "");
       store.deleted = [...(store.deleted ?? []), id];
+      await store.holdDelete;
       if (store.refuseDelete !== undefined) throw store.refuseDelete;
       store.nodes = store.nodes.map((node) =>
         node.id === id
@@ -180,6 +186,7 @@ async function withTree(
     if (request.method === "POST" && retracting !== null) {
       const id = decodeURIComponent(retracting[1] ?? "");
       store.retracted = [...(store.retracted ?? []), id];
+      await store.holdDelete;
       store.nodes = store.nodes.map((node) =>
         node.id === id
           ? { ...node, resolution: { kind: "retracted", reason: "", by: READER, at: "" } as never }
@@ -196,6 +203,7 @@ async function withTree(
     if (request.path.endsWith("/node-operations")) {
       const ops = (request.body as { readonly ops: readonly { readonly kind?: string }[] }).ops;
       store.sent.push({ body: request.body as Sent["body"] });
+      await store.holdDelete;
       if (store.refuseWrite !== undefined) throw store.refuseWrite;
       return {
         nodes: ops.map((op, index) => ({
@@ -760,7 +768,7 @@ test("a question with a field the tree cannot send again is deleted with no way 
 
 const MY_REPLY = "c-my-reply";
 
-test("Delete and Ctrl+Z of the reader's own post opens it again with its mentions, their delivery, the post it responds to and its place", async () => {
+function storeWithMyReply(): Store {
   const nodes = sampleNodes();
   const post = nodes.find((node) => node.id === IDS.post);
   if (post === undefined) throw new Error("the fixture holds no post");
@@ -771,7 +779,7 @@ test("Delete and Ctrl+Z of the reader's own post opens it again with its mention
     made_at: "2026-12-21T10:50:00Z",
     text: "A session should read this before the morning run.",
   });
-  const store: Store = {
+  return {
     comments: {
       [MY_REPLY]: {
         body: "A session should read this before the morning run.",
@@ -783,6 +791,51 @@ test("Delete and Ctrl+Z of the reader's own post opens it again with its mention
     nodes: [...nodes, { ...reply, responds_to: `dispatch://${KEY}/comment/${IDS.post}` }],
     sent: [],
   };
+}
+
+test.each([
+  {
+    gone: (store: Store) => store.deleted,
+    id: `comment/${MY_REPLY}`,
+    kind: "post",
+    made: storeWithMyReply,
+  },
+  {
+    gone: (store: Store) => store.retracted,
+    id: `ask/${MY_QUESTION}`,
+    kind: "question",
+    made: (): Store => ({ held: undefined, nodes: nodesWithMyQuestion(), sent: [] }),
+  },
+  {
+    gone: (store: Store) => store.sent,
+    id: `requirement/${MY_RULE}`,
+    kind: "requirement",
+    made: (): Store => ({ held: undefined, nodes: nodesWithMyRule(), sent: [] }),
+  },
+])(
+  "Delete of the reader's own $kind, pressed again before its write goes and while it is out, deletes it once and leaves the focus on its row",
+  async ({ gone, id, made }) => {
+    const store = made();
+    const reading = Promise.withResolvers<void>();
+    const going = Promise.withResolvers<void>();
+    store.reading = reading.promise;
+    store.holdDelete = going.promise;
+    await withTree(store, async ({ row, user }) => {
+      await pressMenu(row(id), "delete", user);
+      await pressMenu(row(id), "delete", user);
+      await act(async () => reading.resolve());
+      await waitFor(() => expect(gone(store)).toHaveLength(1));
+      await pressMenu(row(id), "delete", user);
+      await act(async () => going.resolve());
+      await afterFrameAndTasks();
+      expect(gone(store)).toHaveLength(1);
+      expect(document.activeElement).toBe(row(id));
+    });
+  }
+);
+
+test("Delete and Ctrl+Z of the reader's own post opens it again with its mentions, their delivery, the post it responds to and its place", async () => {
+  const store = storeWithMyReply();
   await withTree(store, async ({ row, user }) => {
     await pressMenu(row(`comment/${MY_REPLY}`), "delete", user);
     await waitFor(() => expect(store.deleted).toEqual([MY_REPLY]));
