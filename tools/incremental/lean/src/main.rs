@@ -23,6 +23,7 @@ use std::time::Instant;
 const USAGE: &str = "\
 usage: leanplug run --store <dir> [--root <dir>] [--cache <dir>] [--jobs <n>] [--check] [--from-runs]
                     [--taken <dir>] [<module>...]
+       leanplug version     prints the commit from which this program was built, with +dirty where its tree differed
 
 Builds these modules of the Lake project in the root, or those of its default targets, with all that they import, and says of
 each what became of it.
@@ -197,6 +198,10 @@ fn main() -> ExitCode {
     profile::begin();
     // Nobody else has a file open in this process.
     apart::set(Opens::Here);
+    if std::env::args().nth(1).as_deref() == Some("version") {
+        println!("leanplug {}", incremental::COMMIT);
+        return ExitCode::SUCCESS;
+    }
     let done = options(std::env::args().skip(1)).and_then(run);
     if profile::is_on() {
         profile::write(began);
