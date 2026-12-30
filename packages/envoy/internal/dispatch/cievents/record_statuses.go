@@ -7,8 +7,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const headStatuses = `select ` + statusColumns + ` from ci_commit_statuses
-	where lower(repo) = lower($1) and head_sha = $2 order by context`
+const headStatuses = `select ` + statusColumns + `, ci_status_proved_at(newer_at, status_read_at, exists (
+		select 1 from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open'))
+	from ci_commit_statuses where lower(repo) = lower($1) and head_sha = $2 order by context`
+
+type provedStatus struct {
+	statusRow
+	provedAt *time.Time
+}
+
+func (r *provedStatus) scanTargets() []any { return append(r.statusRow.scanTargets(), &r.provedAt) }
 
 const laneGapRule = `select (select max(gap_to) from ci_event_gaps),
 	exists (select 1 from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open'),
@@ -16,7 +24,7 @@ const laneGapRule = `select (select max(gap_to) from ci_event_gaps),
 		and first_stored_at > now() - interval '30 days')`
 
 func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha string, newest *position, cutoff time.Time, lane bool) error {
-	rows, err := collect(ctx, q, headStatuses, func(r *statusRow) []any { return r.scanTargets() }, repo, sha)
+	rows, err := collect(ctx, q, headStatuses, func(r *provedStatus) []any { return r.scanTargets() }, repo, sha)
 	if err != nil || len(rows) == 0 {
 		return err
 	}
@@ -35,7 +43,7 @@ func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha stri
 		} else if r.State != nil {
 			h.Statuses = append(h.Statuses, r.status(r.Context))
 		}
-		if ruled && gapTo != nil && r.LastMessageAt.Before(*gapTo) {
+		if ruled && gapTo != nil && r.State != nil && (r.provedAt == nil || r.provedAt.Before(*gapTo)) {
 			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapStatusBeforeLaneGap, FromStatus: true})
 		}
 		if lane && !madeAfter(r.CreatedAt, cutoff) {
