@@ -4,8 +4,10 @@ package testserver
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -119,6 +121,17 @@ func (g *GateReads) Taken() (timed map[string]bool, untimed map[string]string, w
 	timed, untimed, words, answered = g.Timed, g.Untimed, g.words, g.answered
 	g.Timed, g.Untimed, g.words, g.timer, g.answered = map[string]bool{}, map[string]string{}, nil, nil, ""
 	return timed, untimed, words, answered
+}
+
+var answersYesOrNo = regexp.MustCompile(`(?i)^(?:/\*.*?\*/ )?select (?:true|1|exists ?\()`)
+
+// UntimedQuestions takes what g saw and answers, by its sender, each access read that was on no open
+// timer and whose statement answers only yes or no. A handler can use such an answer only to go on, to
+// refuse or to hide, so the read needs a timer whatever its route does with it.
+func (g *GateReads) UntimedQuestions() map[string]string {
+	_, untimed, _, _ := g.Taken()
+	maps.DeleteFunc(untimed, func(_, sql string) bool { return !answersYesOrNo.MatchString(sql) })
+	return untimed
 }
 
 type watchedAnswer struct {
