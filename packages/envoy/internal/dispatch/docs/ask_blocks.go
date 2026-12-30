@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -748,6 +749,12 @@ func (s *Service) reconcileAskBlocks(
 				set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
 				where id = $1
 			`, ask.ID, block.question, options, block.multiple, block.urgency, editedAt); err != nil {
+				return settlementReconciliation{}, err
+			}
+			if err := write(ctx, tx, func(b *store.WriteBatch) error {
+				specquery.QueueTouch(b, []string{graphstore.KindAsk}, []string{ask.ID})
+				return nil
+			}); err != nil {
 				return settlementReconciliation{}, err
 			}
 			ask.Question = block.question

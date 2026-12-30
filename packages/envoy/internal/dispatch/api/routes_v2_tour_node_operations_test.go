@@ -32,5 +32,11 @@ func nodeOperationsTourSteps() []tourStep {
 			}
 		},
 		Missing: []tourMissing{{Param: "key", Value: "NOPE-9", Code: apicode.IssueNotFound}},
+	}, {
+		Method: http.MethodGet, Pattern: "/issues/{key}/requirements", Status: http.StatusOK,
+		Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, As: tourPerson("alice")}
+		},
+		Missing: []tourMissing{{Param: "key", Value: "NOPE-9", Code: apicode.IssueNotFound}},
 	}}
 }

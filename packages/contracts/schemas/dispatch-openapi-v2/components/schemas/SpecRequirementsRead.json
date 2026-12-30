@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/SpecCheck"
+      },
+      "type": "array"
+    },
+    "definition": {
+      "type": "string"
+    },
+    "digest": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "requirements": {
+      "items": {
+        "$ref": "#/components/schemas/SpecRequirement"
+      },
+      "type": "array"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "issue",
+    "revision",
+    "digest",
+    "definition",
+    "requirements",
+    "checks"
+  ],
+  "type": "object"
+}

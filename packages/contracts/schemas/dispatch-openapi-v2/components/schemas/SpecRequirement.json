@@ -1,0 +1,53 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/SpecCheck"
+      },
+      "type": "array"
+    },
+    "decisions": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "parent": {
+      "$ref": "#/components/schemas/SpecParent"
+    },
+    "rank": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "proposed",
+        "settled"
+      ],
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "values": {
+      "items": {
+        "$ref": "#/components/schemas/SpecValue"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "address",
+    "state",
+    "text",
+    "rank",
+    "values",
+    "parent",
+    "decisions",
+    "checks"
+  ],
+  "type": "object"
+}

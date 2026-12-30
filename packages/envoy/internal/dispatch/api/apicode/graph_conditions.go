@@ -64,3 +64,7 @@ var (
 	NodeCheckControlMissing   = Condition{"before_merge check without negative control"}
 	RequirementChecksStranded = Condition{"checks left serving no requirement"}
 )
+
+// SpecSnapshotMissing is a revision of an issue's spec query whose snapshot no approval request
+// and no review recorded (GET /api/v2/issues/{key}/requirements?revision=<n>).
+var SpecSnapshotMissing = Condition{"spec query snapshot not stored"}

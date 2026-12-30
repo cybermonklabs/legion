@@ -62,3 +62,9 @@ var (
 	DeleteNotPermitted   = v2Only("DELETE_NOT_PERMITTED", http.StatusForbidden)
 	RequirementHasChecks = both("REQUIREMENT_HAS_CHECKS", http.StatusConflict)
 )
+
+var (
+	// The refusal of GET /api/v2/issues/{key}/requirements?revision=<n> for a revision no approval
+	// request and no review recorded (specanswer.ReadSnapshot).
+	SnapshotNotStored = v2Only("SNAPSHOT_NOT_STORED", http.StatusNotFound)
+)

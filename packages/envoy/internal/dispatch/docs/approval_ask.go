@@ -12,9 +12,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -184,6 +186,7 @@ func rewriteApprovalAsk(
 			set question = $2, approval = $3, edited_at = $4
 			where id = $1
 		`, ask.ID, row.Question, approval, editedAt)
+		specquery.QueueTouch(b, []string{graphstore.KindAsk}, []string{ask.ID})
 		if err := index(b); err != nil {
 			return fmt.Errorf("index approval ask: %w", err)
 		}
