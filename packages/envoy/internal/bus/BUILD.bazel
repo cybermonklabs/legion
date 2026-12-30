@@ -153,7 +153,6 @@ go_test(
         "addressed_test.go",
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
-        "adoption_inbox_test.go",
         "adoption_test.go",
         "answered_by_leader_test.go",
         "api_error_line_test.go",

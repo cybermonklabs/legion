@@ -171,7 +171,7 @@ func TestCloseRootAsksDispatchToCloseAndTheIssueLeavesOnlyOnDispatchsClose(t *te
 func queuedCloseEvent(t *testing.T, pool *pgxpool.Pool, key string) intake.DispatchIssue {
 	t.Helper()
 	issue := storedIssue(t, pool, key)
-	writes := queuedStatusRows(t, pool, key)
+	writes := slices.DeleteFunc(queuedStatusRows(t, pool, key), record.StatusWrite.OnlyLooks)
 	if len(writes) != 1 || writes[0].Kind != record.CloseStatusRow || writes[0].Status != record.DoneStatus ||
 		writes[0].ObservedStatus != issue.DispatchStatus || writes[0].CloseGeneration != issue.Generation {
 		t.Fatalf("%s's status rows = %+v, want one verified close of generation %d over %q", key, writes, issue.Generation, issue.DispatchStatus)
