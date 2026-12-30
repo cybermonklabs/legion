@@ -109,7 +109,7 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 		deliver(tc.subject, envelopeFor(contracts.LegacyAgentSubject(tc.named), "form-malformed-"+id.New(), "dispatch"))
 	}
 	requireHandoffs(2, "copies under Dispatch's form's prefix that name no session")
-	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, malformed)
+	requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, malformed)
 }
 
 func TestTheTakeoverPassCopiesTheFormsInStreamOrder(t *testing.T) {
@@ -466,7 +466,6 @@ func TestTheOwnSubjectScanFailsWithAReadThatFails(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatalf("wait for the read of the form's %s: %v", row.name, ctx.Err())
 			}
-			store(form)
 			cancel()
 			failed := testwait.Receive(t, "the canceled read of the "+row.name, returned)
 			if !errors.Is(failed.err, context.Canceled) || failed.message.Sequence != 0 {

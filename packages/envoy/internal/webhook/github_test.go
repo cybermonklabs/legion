@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -251,6 +252,7 @@ func TestGitHubHandler(t *testing.T) {
 			secret:        "s",
 			wantStatus:    200,
 			wantPublished: 1,
+			wantTopics:    []string{"notifications.github.sjawhar.legion.push.branch.main"},
 		},
 		{
 			name:          "check_run records without publishing a raw observation",
@@ -328,13 +330,35 @@ func TestGitHubHandler(t *testing.T) {
 			wantPublished: 1,
 		},
 		{
-			name:         "a check the CI store refuses as too large returns 422",
+			name:         "a check the CI store refuses as too large is answered 200, as no redelivery can fit",
 			method:       "POST",
 			body:         checkRun,
 			delivery:     "d-ci-too-large",
 			event:        "check_run",
 			secret:       "s",
-			recordErr:    fmt.Errorf("record: %w", bus.ErrTooLarge),
+			recordErr:    fmt.Errorf("record: %w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge),
+			wantStatus:   200,
+			wantRecorded: 1,
+		},
+		{
+			name:         "check_run whose write is refused for size but not by the record's bound",
+			method:       "POST",
+			body:         checkRun,
+			delivery:     "d-ci-storage-refusal",
+			event:        "check_run",
+			secret:       "s",
+			recordErr:    fmt.Errorf("key-value write: %w", bus.ErrTooLarge),
+			wantStatus:   http.StatusUnprocessableEntity,
+			wantRecorded: 1,
+		},
+		{
+			name:         "a check the CI store refuses for another reason returns 422",
+			method:       "POST",
+			body:         checkRun,
+			delivery:     "d-ci-bad-subject",
+			event:        "check_run",
+			secret:       "s",
+			recordErr:    fmt.Errorf("record: %w", bus.ErrInvalidSubject),
 			wantStatus:   422,
 			wantRecorded: 1,
 		},
@@ -449,7 +473,11 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 	checkSuite := `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
 		`"updated_at":"2026-09-07T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":15368},` +
 		`"pull_requests":[{"number":42}]},"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
+	workflowRun := `{"action":"completed","workflow_run":{"id":3001,"check_suite_id":900,"event":"pull_request",` +
+		`"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[{"number":42}]},` +
+		`"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 	tooLarge := fmt.Errorf("publish: %w", bus.ErrTooLarge)
+	recordBound := fmt.Errorf("record: %w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge)
 	unavailable := errors.New("nats: no response from stream")
 	for _, tc := range []struct {
 		name, event, body string
@@ -462,8 +490,9 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 	}{
 		{"a refused publish", "push", push, &mockPublisher{err: tooLarge}, &mockRecorder{}, "github publish refused", tooLarge, "notifications.github.sjawhar.legion.push.branch.main", http.StatusUnprocessableEntity},
 		{"a failed publish", "push", push, &mockPublisher{err: unavailable}, &mockRecorder{}, "github publish failed", unavailable, "notifications.github.sjawhar.legion.push.branch.main", http.StatusServiceUnavailable},
-		{"a refused CI record", "check_run", checkRun, &mockPublisher{}, &mockRecorder{err: tooLarge}, "github ci record refused", tooLarge, "", http.StatusUnprocessableEntity},
-		{"a refused CI suite record", "check_suite", checkSuite, &mockPublisher{}, &mockRecorder{suiteErr: tooLarge}, "github ci suite record refused", tooLarge, "", http.StatusUnprocessableEntity},
+		{"a refused CI record", "check_run", checkRun, &mockPublisher{}, &mockRecorder{err: recordBound}, "github ci record refused", recordBound, "", http.StatusOK},
+		{"a refused CI suite record", "check_suite", checkSuite, &mockPublisher{}, &mockRecorder{suiteErr: recordBound}, "github ci suite record refused", recordBound, "", http.StatusOK},
+		{"a refused workflow run fold", "workflow_run", workflowRun, &mockPublisher{}, &mockRecorder{eventErr: recordBound}, "github ci suite event record refused", recordBound, "", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged.Reset()
@@ -479,7 +508,7 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 					t.Fatalf("delivery %s answered %d, want %d; body = %s", delivery, rr.Code, tc.status, rr.Body.String())
 				}
 			}
-			var counted, repeated []string
+			var counted, repeated, outcomes []string
 			identities := map[string]int{}
 			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 				words := strings.SplitN(line, " ", 3)
@@ -495,6 +524,8 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 					identities["d-again"]++
 				case strings.HasPrefix(rest, `github delivery identity delivery="d-other" `):
 					identities["d-other"]++
+				case strings.HasPrefix(rest, "github delivery outcome "):
+					outcomes = append(outcomes, rest)
 				default:
 					t.Fatalf("unexpected log line %q", line)
 				}
@@ -512,6 +543,19 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 			}
 			if identities["d-again"] != 2 || identities["d-other"] != 1 {
 				t.Fatalf("identity lines = %v, want one per delivery", identities)
+			}
+			var answered []string
+			if tc.status == http.StatusOK {
+				records := " records=0"
+				if tc.event == "workflow_run" {
+					records = ""
+				}
+				for _, delivery := range []string{"d-again", "d-again", "d-other"} {
+					answered = append(answered, fmt.Sprintf(`github delivery outcome delivery=%q target_id="" effect="ignored"%s`, delivery, records))
+				}
+			}
+			if !slices.Equal(outcomes, answered) {
+				t.Fatalf("outcome lines = %q, want %q: a CI record refused for its size answers its delivery, and any other failure answers none", outcomes, answered)
 			}
 		})
 	}
@@ -614,7 +658,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 	bustest.FillStream(t, client)
 
 	push := []byte(`{"ref":"refs/heads/main","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`)
-	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithRepositoryCache(true))
 	for attempt := range 2 {
 		if rec := serveSigned(handler, "push", delivery, push, "", ""); rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("attempt %d with a full stream answered %d %q, want 503", attempt+1, rec.Code, rec.Body.String())
@@ -632,8 +676,8 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
-	if info.State.Msgs != 1 {
-		t.Fatalf("the stream holds %d messages, want only the republished delivery", info.State.Msgs)
+	if info.State.Msgs != 2 {
+		t.Fatalf("the stream holds %d messages, want the original and the cache notification once each", info.State.Msgs)
 	}
 	msg, err := js.GetLastMsg(bus.Stream, topic)
 	if err != nil {
@@ -1176,6 +1220,73 @@ func largePushPayload(t *testing.T, commits int) []byte {
 	return body
 }
 
+func TestGitHubHandlerPublishesOnlyRepositoryCacheFieldsOnTheDaemonSubjectAndOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.repository_cache"
+	deliver := func(t *testing.T, event, body string, options ...GitHubOption) (projected, others []contracts.Envelope, answer string) {
+		t.Helper()
+		pub := &mockPublisher{}
+		handler := GitHubHandler("s", "@legion", "", pub, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), append(options, WithBodies(true))...)
+		rec := serveSigned(handler, event, "cache-coverage", []byte(body), "", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+		}
+		for _, item := range pub.published {
+			if item.Topic == subject {
+				projected = append(projected, item)
+				continue
+			}
+			item.EventID, item.TraceID, item.IssuedAt = "", "", 0
+			others = append(others, item)
+		}
+		return projected, others, rec.Body.String()
+	}
+	for _, row := range []struct {
+		name  string
+		event string
+		body  string
+		want  string
+	}{
+		{"push", "push", `{"repository":{"full_name":"acme/widgets","id":541},"ref":"refs/heads/release/v7.1","after":"private-sha","pusher":{"name":"private-author"},"head_commit":{"message":"private-commit-message"}}`, `{"repository":"acme/widgets","branch":"release/v7.1"}`},
+		{"default branch edit", "repository", `{"action":"edited","repository":{"full_name":"acme/widgets","id":541,"default_branch":"private-new-default"},"changes":{"default_branch":{"from":"private-old-default"}}}`, `{"repository":"acme/widgets","repository_id":"541"}`},
+		{"rename", "repository", `{"action":"renamed","repository":{"full_name":"acme/gadgets","id":541},"changes":{"repository":{"name":{"from":"widgets"}}}}`, `{"repository":"acme/gadgets","repository_id":"541"}`},
+		{"transfer", "repository", `{"action":"transferred","repository":{"full_name":"new-owner/widgets","id":541},"changes":{"owner":{"from":{"login":"private-old-owner"}}}}`, `{"repository":"new-owner/widgets","repository_id":"541"}`},
+		{"tag", "push", `{"repository":{"full_name":"acme/widgets","id":541},"ref":"refs/tags/v7.1"}`, ""},
+		{"description edit", "repository", `{"action":"edited","repository":{"full_name":"acme/widgets","id":541},"changes":{"description":{"from":"private-description"}}}`, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			projected, others, answer := deliver(t, row.event, row.body, WithRepositoryCache(true))
+			unsetProjected, unsetOthers, unsetAnswer := deliver(t, row.event, row.body)
+			if len(unsetProjected) != 0 {
+				t.Errorf("unset, the handler published %d cache notifications, want none", len(unsetProjected))
+			}
+			if !reflect.DeepEqual(unsetOthers, others) || unsetAnswer != answer {
+				t.Errorf("unset, the handler published %+v and answered %q, want what it publishes beside the notification, %+v, and %q", unsetOthers, unsetAnswer, others, answer)
+			}
+			if row.want == "" {
+				if len(projected) != 0 {
+					t.Fatalf("published %d cache notifications, want none", len(projected))
+				}
+				return
+			}
+			if len(projected) != 1 {
+				t.Fatalf("published %d cache notifications on %s, want one", len(projected), subject)
+			}
+			item := projected[0]
+			if item.Payload != row.want {
+				t.Errorf("cache payload = %s, want %s", item.Payload, row.want)
+			}
+			encoded, err := json.Marshal(item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(encoded, []byte("private-")) || item.GithubBody != "" || item.GithubEvent != "" || item.Source != "github" {
+				t.Errorf("cache envelope exposes webhook contents or has the wrong source: %s", encoded)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 	const secret = "s"
@@ -1348,7 +1459,7 @@ func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T)
 	}
 }
 
-func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
+func TestAWorkflowRunIsStoredForDispatchWhateverItsFoldAnswers(t *testing.T) {
 	body := githubFixture(t, "workflow-run-with-pr")
 	run := body["workflow_run"].(map[string]any)
 	run["check_suite_id"] = 131569172323
@@ -1363,7 +1474,9 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 		wantStatus int
 	}{
 		{"transient failure", errors.New("CI bucket unavailable"), http.StatusServiceUnavailable},
-		{"permanent refusal", bus.ErrTooLarge, http.StatusOK},
+		{"unread record", &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}, http.StatusServiceUnavailable},
+		{"size refusal not of the record's bound", bus.ErrTooLarge, http.StatusUnprocessableEntity},
+		{"permanent refusal", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), http.StatusOK},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recorder, publisher, lane := &mockRecorder{eventErr: row.foldErr}, &mockPublisher{}, &recordingLane{}
@@ -1373,27 +1486,24 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 			if len(recorder.eventCalls) != 1 || rec.Code != row.wantStatus {
 				t.Fatalf("folds = %d, status = %d %q; want one fold and status %d", len(recorder.eventCalls), rec.Code, rec.Body.String(), row.wantStatus)
 			}
-			if row.wantStatus == http.StatusServiceUnavailable {
-				if len(publisher.published) != 0 || len(lane.published) != 0 {
-					t.Fatalf("failed fold published %d CI copy-path messages and %d legacy CI-lane messages", len(publisher.published), len(lane.published))
-				}
-				return
-			}
 			var topics []string
 			for _, item := range publisher.published {
 				topics = append(topics, item.Topic)
 			}
 			want := []string{"envoy.ci.copies.example-org.example-repo.workflow_run.completed", "envoy.ci.receipts.example-org.example-repo.workflow_run.completed"}
 			if !slices.Equal(topics, want) || len(lane.published) != 1 {
-				t.Fatalf("after refusal: CI copy-path topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
+				t.Fatalf("CI copy-path topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
 			}
 		})
 	}
 }
 
-type recordingLane struct{ published []contracts.Envelope }
+type recordingLane struct {
+	published []contracts.Envelope
+	err       error
+}
 
 func (l *recordingLane) PublishCI(_ context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
 	l.published = append(l.published, envelope)
-	return bus.StoredAck{Sequence: uint64(len(l.published))}, nil
+	return bus.StoredAck{Sequence: uint64(len(l.published))}, l.err
 }

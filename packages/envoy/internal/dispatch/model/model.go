@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -40,7 +40,7 @@ const (
 	// ScopeSettings permits writing Dispatch settings. A personal token holds it only where its
 	// maker named it, as ScopeP0. Readers retain it on a Dispatch sign-in's token before the
 	// sign-in can grant it.
-	ScopeSettings = oauthwire.ScopeSettings
+	ScopeSettings = cipheroauth.ScopeSettings
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
 	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules. A
 	// credential that holds it and not ScopePerson and names one project creates in that project
@@ -49,7 +49,7 @@ const (
 	// request names it. Of the secrets broker's other tokens, it grants it only to the token of the
 	// pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller
 	// pod, and Dispatch reads it from the broker's answer (brokerTokenActor).
-	ScopeIssueCreate = oauthwire.ScopeIssueCreate
+	ScopeIssueCreate = cipheroauth.ScopeIssueCreate
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
@@ -71,7 +71,7 @@ const (
 // agent_tokens.scopes do not name it either, so no personal token can hold it. The word is the
 // broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are one
 // string.
-const ScopeLegionStatus = oauthwire.ScopeLegionStatus
+const ScopeLegionStatus = cipheroauth.ScopeLegionStatus
 
 //carry:part identity_model.go
 
@@ -145,7 +145,7 @@ type Credential struct {
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
 	ResultsOnly          bool
-	CI                   *oauthwire.Run
+	CI                   *cipheroauth.Run
 	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
@@ -159,7 +159,7 @@ func (c *Credential) Holds(scope string) bool {
 
 // IsPerson reports whether the credential is the person themselves: it holds the person scope
 // (ScopePerson) and is no person's pod's token (PersonPod), whose agent holds that scope but acts
-// for its person and is not that person, as the api's refusePersonPodDecision refuses it a person's own
+// for its person and is not that person, as asks/routes refuses it a person's own
 // decision. A browser's cookie, a personal token holding person and a person-scoped broker token
 // are; a pod's token, an agent's and a nil Credential are not. Every rule that asks whether a
 // write is a person's own, rather than one made for them, reads this.
@@ -261,6 +261,9 @@ type Viewer struct {
 	Lists           []string
 }
 
+// Reads says that the viewer reads the project with the key.
+func (v Viewer) Reads(project string) bool { return v.All || slices.Contains(v.Sees, project) }
+
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
 // uses gates per viewer where it leaves the server: it sees every project and every party.
 var ServerViewer = &Viewer{Open: true, All: true}
@@ -354,6 +357,11 @@ type Anchor struct {
 	Orphaned   bool    `json:"orphaned"`
 }
 
+// NamesNoBlock says that the anchor is one of no block. A nil anchor is not.
+func (a *Anchor) NamesNoBlock() bool {
+	return a != nil && (a.BlockID == nil || *a.BlockID == "")
+}
+
 // DecodeAnchor decodes a stored anchor row, reading artifact_id only where the stored value is a
 // JSON string. No release writes a non-string artifact_id - the server writes a document's id,
 // which is text - but a row an earlier release wrote could hold one, and a read of such a row
@@ -403,7 +411,7 @@ func DecodeAnchor(data []byte, anchor *Anchor) error {
 // stands behind all of them and no read of a deleted post can answer a mark of another shape. A
 // deleted document's mark, the same two columns of its artifacts row, is read through it too: the
 // row itself (docs.ScanArtifact), the document an ask's write would write
-// (api.askDocument.deletedError), a reference's document (api.loadArtifactsByRefKey), an issue
+// (api.askServer.RefuseDeleted), a reference's document (api.loadArtifactsByRefKey), an issue
 // summary's document (api/issue_summary.go), a question map's document (refs.QuestionMap) and
 // the reference graph's document nodes (refs/graph.go). Both are nil for a post that stands, the
 // time is answered in UTC as every other time a read answers is, and an author that deleted the
@@ -443,26 +451,6 @@ type AccessGroupEventPayload struct {
 }
 
 //carry:part projects_model.go
-
-// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
-// appends when a verified GitHub event ends the authority of one or more repositories
-// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
-const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
-
-// GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
-// event moved the invalidation generation of the repositories it names. RepositoryIDs are their
-// numeric GitHub ids as decimal strings, the ids that the snippet route sends in
-// X-Dispatch-Snippet-Repository-ID. EveryRepository is true where the event named every
-// repository, and then RepositoryIDs is empty. A browser deletes each snippet answer it keeps of a
-// named repository, and each kept answer without lines, which names no repository; it withdraws
-// those repositories' drawn snippets, discards a read of them still in flight and asks for none of
-// them again on a body already open. The event grants nothing, and it changes no document. A
-// repository belongs to no project, so the event names no owner: the outbox publishes it
-// nowhere, and it never notifies (events.Quiet).
-type GitHubRepositoryInvalidatedEventPayload struct {
-	RepositoryIDs   []string `json:"repository_ids"`
-	EveryRepository bool     `json:"every_repository"`
-}
 
 // GatedStepCriteria and GatedStepSpec are the two design-gate steps Project.GatedSteps names,
 // each one a document of the root issue: its Verification document and its primary document.
@@ -525,7 +513,7 @@ type Issue struct {
 	Project          string   `json:"project"`
 	Number           int      `json:"number"`
 	Title            string   `json:"title"`
-	Status           string   `json:"status"`
+	Status           string   `json:"status" closedset:"issue_status"`
 	Priority         *int     `json:"priority"`
 	ResolvedPriority *int     `json:"resolved_priority"`
 	PriorityFrom     *string  `json:"priority_from"`
@@ -757,22 +745,23 @@ const CheckStateChangedEventType = "check.state_changed"
 // checks when no check's own event tells it (a head with no check, a check removed).
 // CheckArtifactID is nil where the issue has no Verification document.
 type CheckStateChangedEventPayload struct {
-	Issue           string   `json:"issue"`
-	CheckArtifactID *string  `json:"check_artifact_id"`
-	Repo            string   `json:"repo"`
-	Head            string   `json:"head"`
-	PullRequests    []int    `json:"pull_requests"`
-	Checks          []string `json:"checks"`
-	Check           *string  `json:"check"`
-	CheckVersion    *int     `json:"check_version"`
-	State           *string  `json:"state" enum:"yes,no,unknown"`
-	Reason          string   `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
-	Roles           []string `json:"roles"`
-	Results         []string `json:"results"`
-	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
-	FailedCIRunIDs  []int64  `json:"failed_ci_run_ids,omitempty"`
-	Serial          int64    `json:"serial"`
-	Quiet           bool     `json:"quiet,omitempty"`
+	Issue           string                                `json:"issue"`
+	CheckArtifactID *string                               `json:"check_artifact_id"`
+	Repo            string                                `json:"repo"`
+	Head            string                                `json:"head"`
+	PullRequests    []int                                 `json:"pull_requests"`
+	Checks          []string                              `json:"checks"`
+	Check           *string                               `json:"check"`
+	CheckVersion    *int                                  `json:"check_version"`
+	State           *string                               `json:"state" enum:"yes,no,unknown"`
+	Reason          string                                `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
+	Roles           []string                              `json:"roles"`
+	Results         []string                              `json:"results"`
+	ResultSources   []contracts.DispatchCheckResultSource `json:"result_sources,omitempty"`
+	CICase          string                                `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
+	FailedCIRunIDs  []int64                               `json:"failed_ci_run_ids,omitempty"`
+	Serial          int64                                 `json:"serial"`
+	Quiet           bool                                  `json:"quiet,omitempty"`
 }
 
 // MarshalJSON writes each required list a writer left nil as [], never null: every reader of the event
@@ -865,10 +854,10 @@ type Ask struct {
 	Question        string             `json:"question"`
 	Options         []AskOption        `json:"options"`
 	Multiple        bool               `json:"multiple"`
-	Urgency         string             `json:"urgency"`
+	Urgency         string             `json:"urgency" closedset:"urgency"`
 	Anchor          *Anchor            `json:"anchor"`
 	AnchorPosition
-	State             string             `json:"state"`
+	State             string             `json:"state" closedset:"ask_state"`
 	Answer            *AskAnswer         `json:"answer"`
 	Resolution        *AskResolution     `json:"resolution,omitempty"`
 	OpenedEventID     *int64             `json:"opened_event_id,omitempty"`
@@ -969,13 +958,7 @@ type AskEditPrevious struct {
 	Question string      `json:"question"`
 	Options  []AskOption `json:"options"`
 	Multiple bool        `json:"multiple"`
-	Urgency  string      `json:"urgency"`
-}
-
-// NewAskEditPrevious is the mutable content ask asks as it stands: what an edit records as the
-// ask's previous content, and what a copied ask block is compared with.
-func NewAskEditPrevious(ask Ask) AskEditPrevious {
-	return AskEditPrevious{Question: ask.Question, Options: ask.Options, Multiple: ask.Multiple, Urgency: ask.Urgency}
+	Urgency  string      `json:"urgency" closedset:"urgency"`
 }
 
 // AskEdit is one recorded rewording of an ask, read back from its ask.edited
@@ -1056,12 +1039,12 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 //
 // NamedTargets is the route of each agent (`session:<id>`) and each role (`role:<token>`) the
 // answer's text names, each once and in the order the text names them, read by the rules of a
-// comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
+// comment's body (asking.Answer.Named): a reference inside code names nobody, a person is not
 // told, and a reference no route reads names nobody. The outbox sends the event to each of them
 // as it sends it to a follower, and every copy carries the list, the
-// outbox's stand-in for an event the bus refused among them (it keeps this list whole, whatever
-// its size: outbox's standInWholeFields). Only a person's answer records them
-// (api.recordAnswer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
+// stand-in for an event the bus refused among them (it keeps this list whole, whatever
+// its size: StandInFrame). Only a person's answer records them
+// (asking.Asks.Answer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
 // not one an approve-only token makes, so the review route's answer of an approval request, a
 // settlement's restored answer and a carried approval tell no party their text names. Absent when
 // the answer names nobody.
@@ -1100,6 +1083,7 @@ type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
 	Changed                  []string                `json:"changed,omitzero"`
+	Reason                   *string                 `json:"reason,omitempty"`
 	Ancestors                []string                `json:"ancestors,omitzero"`
 	ThreadLogins             []string                `json:"thread_logins,omitzero"`
 	Forced                   *ForcedCreate           `json:"forced,omitempty"`
@@ -1113,6 +1097,7 @@ type IssueEventPayload struct {
 	Cause                    *IssueEventCause        `json:"cause,omitempty"`
 	OpeningGitHubReference   *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
 	Close                    *IssueCloseMark         `json:"close,omitempty"`
+	FinalClosedAt            bool                    `json:"-"`
 }
 
 // OpeningGitHubReference records the native import's original repository, number and verified kind.
@@ -1137,6 +1122,11 @@ type IssueCloseMark struct {
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
 // equal neighbours appended on an issue of their run.
 const IssueEventCauseRank = "rank"
+
+// IssueEventCauseStatus is the kind of the cause of an event of an issue that a state write of
+// another issue moved. The event's Reason was given on that other issue, so a reader who may not
+// see it gets neither.
+const IssueEventCauseStatus = "status"
 
 //carry:part issues_model.go
 
@@ -1175,6 +1165,9 @@ func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
 	p.ClosedAt = closedAt
 	return p
 }
+
+// TakesOwnerClosedAt marks a supplemental closed snapshot that must use the row's final stamp.
+func (p IssueEventPayload) TakesOwnerClosedAt() bool { return p.FinalClosedAt }
 
 func (p IssueEventPayload) WithEligibility(unmet []string) any {
 	p.IssueEligibility = NewIssueEligibility(unmet)
@@ -1240,8 +1233,8 @@ func NewAskEditEventPayload(
 
 // AskOption is an answer choice. ID is the id of the block this option is stored as - the part
 // `dispatch://<key>/ask/<ask id>#b-<id>` names (refs.PlanAskParts) - which every read that shows
-// an ask's options carries (api.applyAskPartIDs) and no write accepts: a caller that sends an
-// option back as it read it has its id emptied (api.validateAskOptions). Absent on a write's own
+// an ask's options carries (asks.Reads) and no write accepts: a caller that sends an
+// option back as it read it has its id emptied (asks/routes). Absent on a write's own
 // response and while the ask's parts are not indexed yet.
 type AskOption struct {
 	ID          string `json:"id,omitempty"`
@@ -1347,9 +1340,9 @@ type AskResolution struct {
 }
 
 // AskResolutionDeclined is the AskResolution kind a person's decline of an ask records, and the
-// one kind that carries DeclineDispatchWords, which docs.WriteAskResolution writes under it. It
+// one kind that carries DeclineDispatchWords, which asks.Resolution writes under it. It
 // is a constant of this package because the four places that write or read it sit in three
-// packages - the write of every resolution (docs), the decline route and the reminder of an
+// packages - the write of every resolution (asks), the decline route and the reminder of an
 // issue's declined asks (api), and the list of what people wrote to a session
 // (sessionanswers) - and api imports the other two, so neither can import api.
 const AskResolutionDeclined = "declined"

@@ -76,7 +76,7 @@ create table ib_small (a integer, b integer);
 	p.WaitExit(t, "SIGTERM")
 	replaced := startDispatchProcessWith(t, rig.url, jobProcessEnv(second))
 	replaced.waitHealthy(t)
-	replaced.awaitLog(t, `msg="`+owedIndexBuildWaitsLine+`"`, "another session holds the owed index build's advisory lock")
+	replaced.awaitLoggedLine(t, logLine(owedIndexBuildWaitsLine).holding("why", "another session holds the owed index build's advisory lock"))
 	testwait.Until(t, "the job's build of ib_slow_p to end its scan", func() (string, bool) {
 		phase := buildPhase(t, rig.database, pid)
 		return phase, phase != "building index: scanning table"
@@ -87,7 +87,7 @@ create table ib_small (a integer, b integer);
 		t.Errorf("the scan of ib_slow ended %s after migrate's start; want more than %s, 3B", scanned.Round(time.Millisecond), 3*partialBuildGiveWayBudget)
 	}
 	awaitValidIndex(t, rig.database, "ib_slow_p")
-	replaced.awaitLog(t, `msg="`+owedIndexBuildingLine+`"`, " index=public.ib_small_p ")
+	replaced.awaitLoggedLine(t, logLine(owedIndexBuildingLine, "index", "public.ib_small_p"))
 	awaitValidIndex(t, rig.database, "ib_small_p")
 }
 
@@ -138,5 +138,5 @@ func TestIndexBuildTheJobsDropGivesWayToAMigrationOfItsTable(t *testing.T) {
 	if oid := awaitValidIndex(t, rig.database, "ib_things_kind"); oid == leftover {
 		t.Errorf("ib_things_kind turned valid under the leftover's oid %d; want the leftover dropped and the index built again", leftover)
 	}
-	process.awaitLog(t, `msg="dispatch: dropped the INVALID index of an owed build"`, " index=public.ib_things_kind ")
+	process.awaitLoggedLine(t, logLine("dispatch: dropped the INVALID index of an owed build", "index", "public.ib_things_kind"))
 }

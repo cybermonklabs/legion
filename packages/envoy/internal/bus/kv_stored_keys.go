@@ -5,19 +5,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to one list")
 
 var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its stream that is not its leader, or is behind the sequence asked for")
+
+var (
+	errStreamWritten   = errors.New("the bucket's stream was written to after the state that the copy reached")
+	errStreamMadeAgain = errors.New("the bucket's stream is another one than the one that was listed, or an earlier leader answered for it")
+)
 
 type subjectsPage struct {
 	Error   *jetstream.APIError    `json:"error,omitempty"`
@@ -27,83 +36,214 @@ type subjectsPage struct {
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
 }
 
-// HeldEntries reads live values in stored-key order. It reads a key from the
-// stream leader if the watch missed it or saw its deletion after the listing.
-func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, []nats.KeyValueEntry, error) {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
-		defer cancel()
-	}
-	state, err := kv.ReadStreamState(ctx)
-	if err != nil {
-		return StreamState{}, nil, err
-	}
-	listed, err := kv.StoredKeys(ctx, keys, state.LastSeq)
-	if err != nil {
-		return StreamState{}, nil, err
-	}
-	if len(listed) == 0 {
-		return state, nil, nil
-	}
-	watched, err := kv.newestWatched(ctx, keys)
-	if err != nil {
-		return StreamState{}, nil, err
-	}
-	entries, err := heldInListOrder(listed, state.LastSeq, watched, func(key string) (nats.KeyValueEntry, error) {
-		return kv.GetFromLeader(ctx, key)
-	})
-	if err != nil {
-		return StreamState{}, nil, err
-	}
-	return state, entries, nil
+const (
+	heldReadsAtOnce = 16
+	heldReadsWait   = 6 * time.Second
+	otherCopyTries  = 3
+	otherCopyWait   = time.Second
+)
+
+// UnreadKeysError names the keys that a listing of a bucket's stream gave and that neither its leader
+// nor another copy read. Copy is why the last copy does not count. It is nil where that copy is behind, or
+// counts and cannot read the keys either.
+type UnreadKeysError struct {
+	Bucket string
+	Keys   []string
+	Copy   error
 }
 
-func (kv KeyValue) newestWatched(ctx context.Context, keys string) (map[string]jetstream.KeyValueEntry, error) {
-	watched := make(map[string]jetstream.KeyValueEntry)
-	complete, err := kv.firstDelivery(ctx, keys, func(entry jetstream.KeyValueEntry) {
-		watched[entry.Key()] = entry
-	})
-	if err != nil {
-		return nil, err
+func (e *UnreadKeysError) Error() string {
+	said := fmt.Sprintf("KV bucket %s: %v: %s", e.Bucket, ErrUnreadableSubject, strings.Join(e.Keys, ", "))
+	if e.Copy != nil {
+		said += "; another copy was not read: " + e.Copy.Error()
 	}
-	if !complete {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("watch the keys %s of KV bucket %s: %w", keys, kv.Bucket(), err)
+	return said
+}
+
+func (e *UnreadKeysError) Is(target error) bool { return target == ErrUnreadableSubject }
+
+// Held is what a bucket holds: the leader's state that the listing started from, and the live entries in the
+// list's order. Deleted is the revision of each listed key whose newest message is a deletion. FromCopy names
+// the keys that the leader lists and did not give, and that another copy of the stream gave.
+type Held struct {
+	State    StreamState
+	Entries  []nats.KeyValueEntry
+	Deleted  map[string]uint64
+	FromCopy []string
+}
+
+// HeldEntries is HeldEntriesFrom the state that the stream's leader gives now.
+func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (Held, error) {
+	ctx, cancel := kv.boundedRead(ctx)
+	defer cancel()
+	state, err := kv.ReadLeadersState(ctx)
+	if err != nil {
+		return Held{}, err
+	}
+	return kv.HeldEntriesFrom(ctx, keys, state)
+}
+
+// HeldEntriesFrom reads each key that the stream's leader lists under keys. The list has to reach the last
+// sequence of state, which the caller has from the leader. It reads each key from the leader. A key that the
+// leader lists and does not give is taken from another copy of the stream. A watch delivers in the order of
+// the revisions, so a copy that delivers the leader's last sequence holds each write up to it. A copy counts
+// only where it did, and where the leader's state after the watch shows that nothing was written meanwhile: a
+// write removes the entry that it replaces, and a copy that catches up can lose that entry before the watch
+// comes to it. An error after the listing comes with the entries read so far. It is an *UnreadKeysError where
+// every other key was read. The caller's state shows that the bucket is there, so no error says that it is
+// missing (BucketMissing).
+func (kv KeyValue) HeldEntriesFrom(ctx context.Context, keys string, state StreamState) (Held, error) {
+	ctx, cancel := kv.boundedRead(ctx)
+	defer cancel()
+	listed, err := kv.StoredKeys(ctx, keys, state.LastSeq)
+	if err != nil {
+		return Held{}, afterState(err)
+	}
+	entries, unread, err := kv.readListed(ctx, listed)
+	held := func() Held {
+		answer := Held{State: state, Deleted: map[string]uint64{}}
+		for _, entry := range entries {
+			switch {
+			case entry == nil:
+			case entry.Operation() == nats.KeyValuePut:
+				answer.Entries = append(answer.Entries, entry)
+			default:
+				answer.Deleted[entry.Key()] = entry.Revision()
+			}
 		}
-		return nil, fmt.Errorf("watch the keys %s of KV bucket %s: the watch ended after %d keys, before it had delivered them all", keys, kv.Bucket(), len(watched))
+		return answer
+	}
+	if err != nil || len(unread) == 0 {
+		return held(), afterState(err)
+	}
+	var fromCopy []string
+	var copyErr error
+	before := state
+	for try := 0; try < otherCopyTries && len(unread) > 0 && ctx.Err() == nil; try++ {
+		var watched map[string]jetstream.KeyValueEntry
+		if watched, copyErr = kv.watchedThrough(ctx, before.LastSeq); watched == nil {
+			continue
+		}
+		after, err := kv.ReadLeadersState(ctx)
+		if err == nil {
+			err = unwritten(before, after)
+		}
+		if errors.Is(err, errStreamWritten) {
+			before = after
+		}
+		if copyErr = err; err != nil {
+			continue
+		}
+		unread = slices.DeleteFunc(unread, func(i int) bool {
+			entry, delivered := watched[listed[i]]
+			if delivered {
+				entries[i], fromCopy = watchedEntry{entry}, append(fromCopy, listed[i])
+			}
+			return delivered
+		})
+	}
+	answer := held()
+	answer.FromCopy = fromCopy
+	if len(unread) == 0 {
+		return answer, nil
+	}
+	left := &UnreadKeysError{Bucket: kv.Bucket(), Copy: copyErr}
+	for _, i := range unread {
+		left.Keys = append(left.Keys, listed[i])
+	}
+	if err := ctx.Err(); err != nil {
+		return answer, fmt.Errorf("%w: %w", left, err)
+	}
+	return answer, left
+}
+
+func unwritten(before, after StreamState) error {
+	switch {
+	case !after.Created.Equal(before.Created) || after.LastSeq < before.LastSeq:
+		return errStreamMadeAgain
+	case !after.Unchanged(before):
+		return errStreamWritten
+	}
+	return nil
+}
+
+func afterState(err error) error {
+	if BucketMissing(err) {
+		return errors.New(err.Error())
+	}
+	return err
+}
+
+func (kv KeyValue) readListed(ctx context.Context, listed []string) (entries []nats.KeyValueEntry, unread []int, err error) {
+	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ShareLeaderAsks(ctx), heldReadsWait)
+	defer cancel()
+	entries = make([]nats.KeyValueEntry, len(listed))
+	missed := make([]bool, len(listed))
+	reads, ctx := errgroup.WithContext(ctx)
+	reads.SetLimit(heldReadsAtOnce)
+	for i, key := range listed {
+		reads.Go(func() error {
+			entry, err := kv.newestListed(ctx, key)
+			switch {
+			case err == nil:
+				entries[i] = entry
+			case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, ErrUnreadableSubject), errors.Is(err, ErrNoLeaderAnswered), notTheLeaders(err):
+				missed[i] = true
+			default:
+				return fmt.Errorf("read %s of KV bucket %s from its stream's leader: %w", key, kv.Bucket(), err)
+			}
+			return nil
+		})
+	}
+	err = reads.Wait()
+	for i, miss := range missed {
+		if miss {
+			unread = append(unread, i)
+		}
+	}
+	return entries, unread, err
+}
+
+type watchedEntry struct {
+	jetstream.KeyValueEntry
+}
+
+func (e watchedEntry) Operation() nats.KeyValueOp {
+	return nats.KeyValueOp(e.KeyValueEntry.Operation())
+}
+
+func (kv KeyValue) watchedThrough(ctx context.Context, through uint64) (map[string]jetstream.KeyValueEntry, error) {
+	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, otherCopyWait)
+	defer cancel()
+	watched, reached := map[string]jetstream.KeyValueEntry{}, false
+	_, err := kv.firstDelivery(ctx, ">", func(entry jetstream.KeyValueEntry) {
+		watched[entry.Key()] = entry
+		if entry.Revision() >= through {
+			reached = true
+			cancel()
+		}
+	})
+	if err != nil || !reached {
+		return nil, err
 	}
 	return watched, nil
 }
 
-type watchedPut struct {
-	jetstream.KeyValueEntry
-}
+// CopyNote says in the log when the listings of a bucket start to need another copy of its stream than
+// the leader's, and when they no longer do.
+type CopyNote struct{ needed bool }
 
-func (e watchedPut) Operation() nats.KeyValueOp { return nats.KeyValuePut }
-
-func heldInListOrder(listed []string, through uint64, watched map[string]jetstream.KeyValueEntry, read func(key string) (nats.KeyValueEntry, error)) ([]nats.KeyValueEntry, error) {
-	var entries []nats.KeyValueEntry
-	for _, key := range listed {
-		if entry, ok := watched[key]; ok {
-			if entry.Operation() == jetstream.KeyValuePut {
-				entries = append(entries, watchedPut{entry})
-				continue
-			}
-			if entry.Revision() <= through {
-				continue
-			}
-		}
-		entry, err := read(key)
-		if errors.Is(err, nats.ErrKeyNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, entry)
+// Listed notes one listing that read every key.
+func (n *CopyNote) Listed(log *slog.Logger, bucket string, held Held) {
+	needs := len(held.FromCopy) > 0
+	switch {
+	case needs && !n.needed:
+		log.Warn("the leader of a bucket's stream did not give the entries of keys that it lists; another copy of the stream gave them",
+			slog.String("bucket", bucket), slog.Any("keys", slices.Sorted(slices.Values(held.FromCopy))))
+	case !needs && n.needed:
+		log.Info("the leader of a bucket's stream gives the entry of every key that it lists again", slog.String("bucket", bucket))
 	}
-	return entries, nil
+	n.needed = needs
 }
 
 type StoredKeyReads interface {
@@ -114,11 +254,8 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 	if reads, ok := kv.legacy.(StoredKeyReads); ok {
 		return reads.StoredKeys(ctx, keys, through)
 	}
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
-		defer cancel()
-	}
+	ctx, cancel := kv.boundedRead(ctx)
+	defer cancel()
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
 		return kv.subjectsPageAt(ctx, keys, offset)
 	})
@@ -148,16 +285,24 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	var answer *nats.Msg
+	return askLeader(ctx, kv, func(page subjectsPage, err error) bool {
+		return err == nil && answeredByLeader(page.Cluster, page.Config.Replicas) == nil || err != nil && !notTheLeaders(err)
+	}, func(ctx context.Context) (subjectsPage, error) {
+		answer, err := kv.requestStream(ctx, subject, request)
+		if err != nil {
+			return subjectsPage{}, err
+		}
+		page, err := decodeSubjectsPage(answer.Data)
+		eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
+		return page, err
+	})
+}
+
+func (kv KeyValue) requestStream(ctx context.Context, subject string, request []byte) (*nats.Msg, error) {
 	if kv.owner != nil {
-		answer, err = kv.owner.requestConfirmed(ctx, subject, request)
-	} else {
-		answer, err = RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
+		return kv.owner.requestConfirmed(ctx, subject, request)
 	}
-	if err != nil {
-		return subjectsPage{}, err
-	}
-	return decodeSubjectsPage(answer.Data)
+	return RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
 }
 
 func decodeSubjectsPage(data []byte) (subjectsPage, error) {
@@ -218,7 +363,7 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 }
 
 func current(page subjectsPage, through uint64) error {
-	if err := answeredByLeader(page.Cluster); err != nil {
+	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
 		return fmt.Errorf("%w: %w", ErrKeyListBehind, err)
 	}
 	if page.State.LastSeq < through {

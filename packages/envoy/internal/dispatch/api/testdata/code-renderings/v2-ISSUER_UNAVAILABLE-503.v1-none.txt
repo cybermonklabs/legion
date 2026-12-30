@@ -1,0 +1,2 @@
+v2 problem v2 ISSUER_UNAVAILABLE 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issuer_unavailable","title":"Service Unavailable","status":503,"detail":"m","code":"ISSUER_UNAVAILABLE","error":"m"}
+v2 v2 ISSUER_UNAVAILABLE 503, v1 none	503	application/json	{}	{"code":"ISSUER_UNAVAILABLE","error":"m"}

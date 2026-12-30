@@ -214,6 +214,52 @@ const PRESS_SQUARE_STYLE = `<style>
   }
 </style>`;
 
+const PRESS_AREA_KINDS = [
+  { hook: 'class="ds-control"', name: "a control of the app", side: "before" },
+  { hook: 'class="ds-press"', name: "a pressed box of the app", side: "before" },
+  {
+    hook: 'class="any-pointer-coarse:before:min-w-[min(44px,2.75rem)]"',
+    name: "a control of the package",
+    side: "before",
+  },
+  { hook: "", name: "a control in a control row", row: "control-row", side: "after" },
+  { hook: 'data-list-group-toggle=""', name: "a group's toggle", side: "after" },
+  { hook: 'class="max-md:after:w-11"', name: "a priority's chip", side: "after" },
+] as const;
+
+async function pressAreaKinds(page: Page): Promise<void> {
+  const wide = '<span style="display: block; width: 60px; height: 8px"></span>';
+  for (const kind of PRESS_AREA_KINDS) {
+    for (const [box, overflow, finding] of [
+      ["a plain box", "visible", /draws \d+ px past its box 36 px wide/u],
+      ["a scroll box", "auto", /scrolls sideways, \d+ px past its box 36 px wide/u],
+    ] as const) {
+      const named = `${kind.name} in ${box}`;
+      const row = "row" in kind ? kind.row : "";
+      const drawn = (inside = "") => `<!doctype html>
+<style>
+  button { position: relative; height: 36px; width: 36px; padding: 0; border: 0; }
+  button::${kind.side} {
+    content: ""; position: absolute; left: 50%; top: 50%;
+    width: 44px; height: 44px; transform: translate(-50%, -50%);
+  }
+</style>
+<main data-audit-root><div data-control="${row}" style="overflow-x: ${overflow}; width: 36px"><button aria-label="Close" ${kind.hook} type="button">${inside}</button></div></main>`;
+      await page.setContent(drawn());
+      const past = await page
+        .getByRole("button")
+        .evaluate((button) => (button.parentElement?.scrollWidth ?? 0) - 36);
+      expect(past, `${named}: px its press area reaches past the box`).toBe(4);
+      expect(await designFindings(page, ROOT, "overflow"), named).toEqual([]);
+      await page.setContent(drawn(wide));
+      expect(
+        (await designFindings(page, ROOT, "overflow")).join("\n"),
+        `${named}, with 60 px inside`
+      ).toMatch(finding);
+    }
+  }
+}
+
 async function pressSquares(page: Page): Promise<void> {
   const control = pageOf({ button: "height: 36px" }).replace(
     "<button ",
@@ -254,6 +300,22 @@ async function pressSquares(page: Page): Promise<void> {
     )
   );
   expect(await designFindings(page, ROOT, "presses")).toEqual([]);
+  const square = (inside = "") =>
+    narrow(
+      `${PRESS_SQUARE_STYLE}${control.replace(
+        "Save</button>",
+        `Save</button><button aria-label="Close" class="ds-control" data-design-focus="" style="height: 36px; width: 36px" type="button">${inside}</button>`
+      )}`
+    ).replace("gap: 8px", "gap: 12px");
+  expect(fired(await read(page, square(), audits)), "a 36 px square's press area").toEqual([]);
+  const wide = await read(
+    page,
+    square('<span style="display: block; width: 60px; height: 8px"></span>'),
+    audits
+  );
+  expect(fired(wide), "a box wider than its 36 px square").toEqual(["overflow"]);
+  expect((wide.overflow ?? []).join("\n")).toMatch(/draws \d+ px past its box 36 px wide/u);
+  await pressAreaKinds(page);
   const reaching = `<style>
   .reach::before { left: -12px; right: 0; width: auto; transform: translateY(-50%); }
 </style>`;

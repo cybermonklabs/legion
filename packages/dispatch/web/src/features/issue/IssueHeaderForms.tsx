@@ -1,21 +1,18 @@
+import { Button } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
+import { refusedFor } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
 import {
-  borderTransparent,
   dangerText,
   focusVisibleRing,
   inputClasses,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonText,
-  textMutedHoverToSecondary,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -28,8 +25,9 @@ export const routeHint =
   "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim.";
 export const routeHintId = "issue-route-hint";
 
-const saveButton = `min-h-11 rounded px-2 py-1 text-sm font-medium disabled:cursor-not-allowed md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonDisabledText}`;
-const cancelButton = `min-h-11 rounded border px-2 py-1 text-sm font-medium md:min-h-8 ${borderTransparent} ${textMutedHoverToSecondary}`;
+const ROUTE_RULE = "A message route must be role:[a-z0-9-]+ or session:[0-9a-f-]{16,}.";
+const CLOSED_ISSUE_ROUTE_REFUSAL = "This issue is closed. Reopen it to change the message route.";
+const CLOSED_ISSUE_PARENT_REFUSAL = "This issue is closed. Reopen it to change the parent.";
 const fieldBox = `w-full rounded px-2 py-1 text-sm outline-none md:w-64 ${inputClasses(true)}`;
 
 interface HeaderFormProps {
@@ -95,6 +93,11 @@ export function IssueRouteForm({
     event.preventDefault();
     if (drafts.requestRouteSubmit()) onSaved();
   };
+  const refusal = isClosed
+    ? CLOSED_ISSUE_ROUTE_REFUSAL
+    : drafts.routeIsValid
+      ? undefined
+      : { id: "issue-route-help", words: ROUTE_RULE };
   return (
     <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
       <input
@@ -114,22 +117,18 @@ export function IssueRouteForm({
       />
       {}
       <span className="inline-flex shrink-0 items-center gap-2">
-        <button
-          className={saveButton}
-          disabled={isClosed || !drafts.routeIsValid || saving}
-          type="submit"
-        >
+        <Button pending={saving} {...refusedFor(refusal)} type="submit">
           Save route
-        </button>
-        <button className={cancelButton} onClick={onCancel} type="button">
+        </Button>
+        <Button onClick={onCancel} variant="ghost">
           Cancel
-        </button>
+        </Button>
       </span>
       <span
         className={drafts.routeIsValid ? "sr-only" : `text-sm ${dangerText}`}
         id="issue-route-help"
       >
-        A message route must be role:[a-z0-9-]+ or session:[0-9a-f-]{`{16,}`}.
+        {ROUTE_RULE}
       </span>
     </form>
   );
@@ -149,6 +148,7 @@ export function IssueParentForm({
     event.preventDefault();
     if (drafts.requestParentSubmit()) onSaved();
   };
+  const refusal = isClosed ? CLOSED_ISSUE_PARENT_REFUSAL : undefined;
   return (
     <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
       <label className="sr-only" htmlFor="issue-parent">
@@ -169,12 +169,12 @@ export function IssueParentForm({
         value={drafts.parent}
       />
       <span className="inline-flex shrink-0 items-center gap-2">
-        <button className={saveButton} disabled={isClosed || saving} type="submit">
+        <Button pending={saving} {...refusedFor(refusal)} type="submit">
           Save parent
-        </button>
-        <button className={cancelButton} onClick={onCancel} type="button">
+        </Button>
+        <Button onClick={onCancel} variant="ghost">
           Cancel
-        </button>
+        </Button>
       </span>
       <span className="sr-only" id="issue-parent-help">
         Parent issue key, in {project} or another project; leave empty to clear the parent.
@@ -253,6 +253,7 @@ export function IssueParentDetails({
   ...form
 }: DetailsEditorProps & { parent: string | null; project: string }): ReactNode {
   const handOff = useEditorHandOff(onEditingChange, form.onCancel);
+  const refusal = form.isClosed ? CLOSED_ISSUE_PARENT_REFUSAL : undefined;
   if (editing) {
     return (
       <IssueParentForm
@@ -274,16 +275,14 @@ export function IssueParentDetails({
           {parent}
         </Link>
       )}
-      <button
+      <Button
         aria-label={parent === null ? "None, set parent issue" : "Edit parent issue"}
-        className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
-        disabled={form.isClosed}
         onClick={() => onEditingChange(true)}
         ref={handOff.opener}
-        type="button"
+        {...refusedFor(refusal)}
       >
         {parent === null ? "None" : "Edit"}
-      </button>
+      </Button>
     </span>
   );
 }

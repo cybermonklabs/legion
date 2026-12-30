@@ -144,14 +144,16 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 // it completes (contracts.GithubCIObservations) may hold a run_count field of its suites, which
 // this release no longer reads and the next write of the record drops.
 type Suite struct {
-	ID               string `json:"id"`
-	AppID            string `json:"app_id"`
-	Status           string `json:"status"`
-	Conclusion       string `json:"conclusion"`
-	ObservedAt       string `json:"observed_at"`
-	NoPullRequest    bool   `json:"no_pull_request,omitempty"`
-	LatestRuns       int    `json:"latest_runs,omitempty"`
-	CompletedAttempt int    `json:"completed_attempt,omitempty"`
+	ID               string     `json:"id"`
+	AppID            string     `json:"app_id"`
+	Status           string     `json:"status"`
+	Conclusion       string     `json:"conclusion"`
+	ObservedAt       string     `json:"observed_at"`
+	NoPullRequest    bool       `json:"no_pull_request,omitempty"`
+	LatestRuns       int        `json:"latest_runs,omitempty"`
+	CompletedAttempt int        `json:"completed_attempt,omitempty"`
+	TrimmedAttempt   int        `json:"trimmed_attempt,omitempty"`
+	TrimmedThrough   checkRunID `json:"trimmed_through,omitempty"`
 }
 
 // Status is the newest terminal commit status of one context on a commit (applyStatus). A status
@@ -412,6 +414,24 @@ func (s State) HoldsSuite(suiteID string) bool {
 	return held && (facts.Known() || facts.Listed)
 }
 
+// TrimmedSuites yields the suites whose newest attempt is covered by their trim.
+func (s State) TrimmedSuites() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		var runs map[string][]Check
+		for id, suite := range s.Suites {
+			if suite.TrimmedAttempt == 0 {
+				continue
+			}
+			if runs == nil {
+				runs = suiteRuns(s, "")
+			}
+			if suite.coversTrimmedAttempt(newestAttemptOf(s, id, runs[id])) && !yield(id) {
+				return
+			}
+		}
+	}
+}
+
 func (s State) eachRun() iter.Seq[Check] {
 	return func(yield func(Check) bool) {
 		for _, check := range s.Checks {
@@ -475,6 +495,7 @@ type Store struct {
 	casHook         func(key string)
 	queueHook       func(key string)
 	pendingJobs     sync.Map
+	direct          directReads
 }
 
 type openOpts struct {
@@ -593,6 +614,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		return nil, err
 	}
 	s := &Store{
+		direct:          directReads{slots: make(chan struct{}, directReadsAtOnce)},
 		combiners:       map[string]*keyCombiner{},
 		commits:         map[string]map[string]struct{}{},
 		rewatched:       make(chan struct{}),
@@ -615,11 +637,11 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	return s, nil
 }
 
-// Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
-// RecordHeadEvidence, RecordHeadRuns, RecordWorkflowRuns, RecordSuite, RecordStatus, CarriesHead, ReadHead, HasRecord,
-// MaxAge, ReadMarks, VerifyRequests, VerifyRequest, VerifyPlaces, MarkVerified, MarkHeld,
-// DoneVerifying, RetireVerify, ClearVerifyStop, ReadRequests and DoneReading, and no way
-// to reach the store behind it. Everything else on Store belongs to the listener's store and would
+// Writer gives a process access to write and read CI records without a local cache. It offers
+// RecordRuns, RecordHeadEvidence, RecordHeadRuns, RecordWorkflowRuns, CarriesHead, ReadHead,
+// ReadHeadFromLeader, HasRecord, MaxAge, ReadMarks, VerifyRequests, VerifyRequest, VerifyPlaces,
+// MarkVerified, MarkHeld, DoneVerifying, RetireVerify, ClearVerifyStop, ReadRequests and DoneReading,
+// and no way to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
 // caller is given offers none of them rather than a comment telling it which to leave alone. The
@@ -628,6 +650,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 type Writer struct {
 	store    *Store
 	requests *VerifyWatch
+	asks     bus.LeaderAsks
 }
 
 type writerOpts struct {
@@ -747,7 +770,7 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs
 				run.Owner, run.Repo, run.Number, run.SHA, head.Owner, head.Repo, head.Number, head.SHA)
 		}
 	}
-	s := w.store
+	s, ctx := w.store, w.asks.Share(ctx)
 	changed, err := s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, s.wholeListing(runs)))
 	if err != nil {
 		return changed, err
@@ -760,7 +783,7 @@ func (s *Store) wholeListing(runs []contracts.CIObservation) func(*State) bool {
 		changed := !st.RunsWhole
 		st.RunsWhole = true
 		for _, run := range runs {
-			if applied, _ := s.applyCheckRun(st, run); applied {
+			if applied, _ := s.foldCheckRun(st, run); applied {
 				changed = true
 			}
 		}
@@ -780,7 +803,7 @@ func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead
 		if key == own {
 			continue
 		}
-		entry, err := kvwatch.ReadListed(ctx, s.kv(), key)
+		entry, err := s.kv().GetListedFromLeader(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -851,23 +874,6 @@ func (w *Writer) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, 
 		}
 		return changed
 	}))
-}
-
-// RecordSuite folds one check_suite observation into the head's record and reports whether that
-// changed it, as RecordRuns does.
-func (w *Writer) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
-	changed, _, err := w.store.recordSuite(ctx, observation, byRead)
-	return changed, err
-}
-
-// RecordStatus folds one commit status into the head's record and reports whether that changed
-// it, as RecordRuns does (recordStatus). A status the record already holds, an older one than the
-// record keeps for its context, and one the record's bounds refuse (write) change nothing. It
-// refuses, with an error, a status with no context or in a state other than success, failure and
-// error (contracts.TerminalStatusState): contracts.NormalizeStatusObservation maps no other, so a
-// caller that sends one has skipped that mapping.
-func (w *Writer) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
-	return w.store.recordStatus(ctx, observation)
 }
 
 type writeSource int
@@ -953,7 +959,7 @@ type Carriage struct {
 //
 // The listener keys a record by the repository as each webhook spells it, so one head can have a
 // record under each spelling of its repository's name that differs in case alone. CarriesHead
-// reads every one of them (headKeys, then a read of each from the stream's leader, kvwatch.ReadListed),
+// reads every one of them (headKeys, then a read of each from the stream's leader, bus.KeyValue.GetListedFromLeader),
 // never only the key of the spelling it was asked, and answers the latest put among those that
 // carry the head, so an older record under the asked spelling does not hide a newer one under
 // another. It reads the bucket and never a cache, so it answers from what the bucket holds rather
@@ -983,7 +989,7 @@ type Carriage struct {
 // Reader leaves out and CarriesHead folds until the server removes it. A lone record is judged by
 // itself, with no fold.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
-	ctx, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	ctx, cancel := w.store.clock.WithTimeout(w.asks.Share(context.Background()), RecordWait)
 	defer cancel()
 	kv := w.store.kv()
 	asked := Key(owner, repo, number, sha)
@@ -1047,7 +1053,7 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 }
 
 func leaderRecord(ctx context.Context, kv bus.KeyValue, key string) (State, time.Time, uint64, bool, error) {
-	entry, err := kvwatch.ReadListed(ctx, kv, key)
+	entry, err := kv.GetListedFromLeader(ctx, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return State{}, time.Time{}, 0, false, nil
 	}
@@ -1118,8 +1124,9 @@ func (r HeadRecord) ShortReruns(verdictApp string) map[string]string {
 }
 
 // ReadHead reads the bucket's record of one head under the key of the spelling it is asked alone
-// (Key(owner, repo, number, sha)), with one KV Get, and for a stopped record the stream identity
-// and then the record again from the leader (CarriesHead), and answers what CarriesHead leaves out
+// (Key(owner, repo, number, sha)), with one KV Get, from the leader where that finds none
+// (ReadHeadFromLeader), and for a stopped record the stream identity and then the record again from
+// the leader (CarriesHead), and answers what CarriesHead leaves out
 // (HeadRecord): whether the bucket holds a record under the key at all (Found), which tells a
 // missing record from one that carries nothing, the record's snapshot (HeadRecord.Snapshot) and
 // whether it waits on an end (HeadRecord.WaitsOnAnEnd). Its Carriage is what that one record says
@@ -1134,15 +1141,18 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	kv := w.store.kv()
 	entry, err := kv.Get(key)
 	eventline.APIError("Writer.ReadHead", "DIRECT.GET", err)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return w.ReadHeadFromLeader(owner, repo, number, sha)
+	}
 	return w.readHead(key, entry, err)
 }
 
 // ReadHeadFromLeader reads the leader when the caller depends on a write a replica may not hold.
 func (w *Writer) ReadHeadFromLeader(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
-	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	read, cancel := w.store.clock.WithTimeout(w.asks.Share(context.Background()), RecordWait)
 	defer cancel()
-	entry, err := w.store.kv().GetFromLeader(read, key)
+	entry, err := w.store.kv().GetListedFromLeader(read, key)
 	return w.readHead(key, entry, err)
 }
 
@@ -1161,13 +1171,13 @@ func (w *Writer) readHead(key string, entry nats.KeyValueEntry, err error) (Head
 	if !stoppedAt(st, w.store.clock.Now().UnixMilli()) {
 		return unstoppedRecord(st, entry.Created()), nil
 	}
-	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	read, cancel := w.store.clock.WithTimeout(w.asks.Share(context.Background()), RecordWait)
 	defer cancel()
 	stream, err := streamIdentity(read, kv)
 	if err != nil {
 		return HeadRecord{}, err
 	}
-	entry, err = kv.GetFromLeader(read, key)
+	entry, err = kv.GetListedFromLeader(read, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return HeadRecord{}, nil
 	}
@@ -1207,7 +1217,7 @@ func unstoppedRecord(st State, created time.Time) HeadRecord {
 // clock (Store.clock), and asks GitHub nothing. An error is a read that failed, never an absent
 // record.
 func (w *Writer) HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error) {
-	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	ctx, cancel := w.store.clock.WithTimeout(w.asks.Share(ctx), RecordWait)
 	defer cancel()
 	kv := w.store.kv()
 	keys, err := headKeys(ctx, w.store.clock, kv, number, sha, Key(owner, repo, number, sha))
@@ -1215,7 +1225,7 @@ func (w *Writer) HasRecord(ctx context.Context, owner, repo, number, sha string)
 		return false, time.Time{}, err
 	}
 	for _, key := range keys {
-		entry, err := kvwatch.ReadListed(ctx, kv, key)
+		entry, err := kv.GetListedFromLeader(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -1329,7 +1339,7 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 }
 
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: func(entry kvwatch.Entry) (cachedRecord, bool, error) { return decodeRecord(entry, s.verdictApp) }, Stored: s.storedLocked, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: func(entry kvwatch.Entry) (cachedRecord, bool, error) { return decodeRecord(entry, s.verdictApp) }, DecodesEntryAlone: true, Stored: s.storedLocked, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
@@ -1514,7 +1524,16 @@ func (s *Store) sweepExpired() {
 func (s *Store) storedAt(key string, revision uint64) (State, error) {
 	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	entry, err := s.kv().GetRevisionFromLeader(ctx, key, revision)
+	kv := s.kv()
+	entry, err := kv.GetRevisionFromLeader(ctx, key, revision)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		newest, listed := kv.GetListedFromLeader(ctx, key)
+		if listed == nil && newest.Revision() == revision {
+			entry, err = newest, nil
+		} else if listed != nil && !errors.Is(listed, nats.ErrKeyNotFound) {
+			err = listed
+		}
+	}
 	if err != nil {
 		return State{}, err
 	}
@@ -1649,22 +1668,24 @@ const mergeBotRunMarked = "merge bot run marked"
 // head does not change and only the record's content arrives sooner, and it re-arms the record as
 // any other change does, so the summary loop settles each record it changed.
 //
-// It answers only while the copy can be served (kvwatch.Watcher.Servable), waiting within
-// RecordWait for its first read: from the listener's start until that read completes, the commit
-// index names no record, and a delivery answered then would be answered as if its commit had none,
-// with a 200 that GitHub never redelivers; a copy that has stopped following the bucket for longer
-// than its stale bound is refused for the same reason. It answers kvwatch.ErrRefilling instead,
-// which the webhook route answers 503 before it publishes anything, and the redelivery sweep asks
-// for the delivery again.
+// It finds those records in the copy while the copy follows its bucket. Otherwise, before the first
+// read completes as well, it asks the stream's leader for them (headsOfCommit): the copy can then
+// lack a record of the commit, and a delivery answered as if there were none gets a 200, which
+// GitHub never redelivers. The request has RecordWait, for directReadsAtOnce events at a time. Its
+// failure is the answered error, which the webhook route answers 503 before it tells any session,
+// and the redelivery sweep asks for the delivery again. Where the leader cannot read one record of
+// the commit, the request still gives the others, and they take the observation.
 //
-// A record past its bounds refuses the observation (bus.ErrTooLarge), as it refuses every
-// observation it has not seen: that is the record's own outcome, and the write goes on to the
-// commit's other records. The refusals are answered once the write is done, beside the records
-// it read, as one error that is a bus.ErrTooLarge naming each refusing record, which is not
-// answered as a record: the webhook route logs it on the line the webhook-refused alarm counts and
-// goes on with the delivery. Any other failed write is the error at once, with the records read
-// before it: the webhook route logs those it changed and answers the delivery as it answers a
-// failed attributed write, and nothing is published.
+// A record past its bounds refuses the observation (contracts.ErrCIRecordBound), as it refuses
+// every observation it has not seen: that is the record's own outcome, and the write goes on to
+// the commit's other records. The refusals are answered once the write is done, beside the
+// records it read, as one error that is a contracts.ErrCIRecordBound naming each refusing record,
+// which is not answered as a record: the webhook route logs it on the line the webhook-refused
+// alarm counts and goes on with the delivery. The write also goes on past a record that the
+// stream's leader lists and cannot read, then answers bus.ErrUnreadableSubject before any bound
+// refusal. Any other failed write is the error at once, with the records read before it:
+// the webhook route logs those it changed, answers the delivery as it answers a failed attributed
+// write, and publishes nothing.
 func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]HeldRecord, error) {
 	apply := s.applyCheckRun
 	if observation.CheckName == "" {
@@ -1715,13 +1736,10 @@ func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.Stat
 }
 
 func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status string, repository contracts.RepositoryIDs, write func(head contracts.CIHead) func(*State) (bool, Decision)) ([]HeldRecord, error) {
-	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
-	_ = s.watcher.WaitReady(wait)
-	cancel()
-	if err := s.watcher.Servable(); err != nil {
-		return nil, err
+	heads, unread := s.headsOfCommit(ctx, owner, repo, sha)
+	if unread != nil && !errors.Is(unread, bus.ErrUnreadableSubject) {
+		return nil, unread
 	}
-	heads := s.heldHeads(owner, repo, sha)
 	records := make([]HeldRecord, 0, len(heads))
 	var refused error
 	for _, head := range heads {
@@ -1733,12 +1751,12 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 			return applied
 		}))
 		changed, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, sha, pending)
-		if errors.Is(err, bus.ErrTooLarge) {
-			if refused == nil {
-				refused = err
-			} else {
-				refused = fmt.Errorf("%w; %w", refused, err)
-			}
+		if errors.Is(err, contracts.ErrCIRecordBound) {
+			refused = withRefusal(refused, err)
+			continue
+		}
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			unread = cmp.Or(unread, err)
 			continue
 		}
 		if err != nil {
@@ -1748,7 +1766,7 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 			records = append(records, HeldRecord{CIHead: head, Decision: pending.decision, Changed: changed})
 		}
 	}
-	return records, refused
+	return records, heldAnswer(unread, refused)
 }
 
 // HeldRecord is what RecordHeld, RecordSuiteEventHeld or RecordStatusHeld made of one record:
@@ -1757,6 +1775,29 @@ type HeldRecord struct {
 	contracts.CIHead
 	Decision Decision
 	Changed  bool
+}
+
+// UnreadBesideRefusal is the answer of a write onto each held record of a commit where one record cannot be
+// read and another refused the write past its bound. To every caller it is the unread error, so that the
+// delivery comes again. Refused is the refusal, which nothing else says until then.
+type UnreadBesideRefusal struct{ Unread, Refused error }
+
+func (e *UnreadBesideRefusal) Error() string { return e.Unread.Error() }
+
+func (e *UnreadBesideRefusal) Unwrap() error { return e.Unread }
+
+func heldAnswer(unread, refused error) error {
+	if unread == nil || refused == nil {
+		return cmp.Or(unread, refused)
+	}
+	return &UnreadBesideRefusal{Unread: unread, Refused: refused}
+}
+
+func withRefusal(refused, err error) error {
+	if refused == nil {
+		return err
+	}
+	return fmt.Errorf("%w; %w", refused, err)
 }
 
 func (s *Store) heldHeads(owner, repo, sha string) []contracts.CIHead {
@@ -1810,13 +1851,24 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 	}))
 }
 
-func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (changed bool, decision Decision) {
+func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (bool, Decision) {
+	if st.trimmedRun(observation.SuiteID, checkRunID(observation.CheckRunID)) {
+		return false, DecisionRepeat
+	}
+	return s.foldCheckRun(st, observation)
+}
+
+func (st *State) trimmedRun(suiteID string, id checkRunID) bool {
+	return id != 0 && id <= st.Suites[suiteID].TrimmedThrough
+}
+
+func (s *Store) foldCheckRun(st *State, observation contracts.CIObservation) (changed bool, decision Decision) {
+	id := checkRunID(observation.CheckRunID)
 	if st.Checks == nil {
 		st.Checks = map[string]Check{}
 	}
 	key := observation.CheckName
 	current, held := st.Checks[key]
-	id := checkRunID(observation.CheckRunID)
 	if observation.AppID == "" && id != 0 {
 		if current.CheckRunID == id {
 			observation.AppID = current.AppID
@@ -2383,6 +2435,19 @@ func MergeStates(states ...State) State {
 			merged.RepositoryID, merged.RepositoryNodeID = st.RepositoryID, st.RepositoryNodeID
 		}
 	}
+	for _, st := range states {
+		for id, suite := range st.Suites {
+			held := merged.Suites[id]
+			if held.Status == "completed" && suite.Status == "completed" &&
+				held.AppID == suite.AppID && held.ObservedAt == suite.ObservedAt &&
+				held.LatestRuns <= suite.LatestRuns &&
+				suite.coversTrimmedAttempt(max(1, held.CompletedAttempt)) {
+				held.TrimmedAttempt = max(held.TrimmedAttempt, suite.TrimmedAttempt)
+				held.TrimmedThrough = max(held.TrimmedThrough, suite.TrimmedThrough)
+				merged.Suites[id] = held
+			}
+		}
+	}
 	var others map[string]map[checkRunID]Check
 	other := func(name string, run Check) {
 		if run.CheckRunID == merged.Checks[name].CheckRunID {
@@ -2540,10 +2605,12 @@ func suiteOrder(a, b Suite) int {
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
 		strings.Compare(a.ObservedAt, b.ObservedAt),
+		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt),
+		cmp.Compare(a.LatestRuns, b.LatestRuns),
 		strings.Compare(a.AppID, b.AppID),
 		boolOrder(a.NoPullRequest, b.NoPullRequest),
-		cmp.Compare(a.LatestRuns, b.LatestRuns),
-		cmp.Compare(a.CompletedAttempt, b.CompletedAttempt))
+		cmp.Compare(a.TrimmedAttempt, b.TrimmedAttempt),
+		cmp.Compare(a.TrimmedThrough, b.TrimmedThrough))
 }
 
 func statusOrder(a, b Status) int {
@@ -2669,7 +2736,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 		var entry nats.KeyValueEntry
 		var err error
 		if fromLeader {
-			entry, err = kv.GetFromLeader(ctx, key)
+			entry, err = kv.GetListedFromLeader(ctx, key)
 		} else {
 			entry, err = kv.Get(key)
 			eventline.APIError("Store.casRecord", "DIRECT.GET", err)
@@ -2851,10 +2918,10 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 // staleBefore, which the caller reads from the claim's window (claimWindow). It is a
 // compare-and-swap on the durable record, not the cache snapshot, and takes the claim only where
 // the record is still at that generation and hashes to that snapshot, unsettled and due at now
-// (due). It preserves the claim's ID, generation, hash and Verify, so a request with that same
-// nonempty ID and generation still stands for it (ask). It rejects a legacy claim or one whose ID
-// an older writer dropped. ReclaimSettlement must first move that record's generation so an
-// earlier holder that checks only generation and hash can no longer publish or change its claim.
+// (due). It preserves the claim's ID, generation, hash and Verify, so the successor can recover
+// the same prepared publication or use the same verify request (ask). It rejects a legacy claim
+// or one whose ID an older writer dropped. ReclaimSettlement first moves the generation to fence
+// a holder that checks only generation and hash.
 // For an identified claim, takeover writes a ClaimedAt later than the one it replaces.
 // The earlier holder's later reads refuse it (ClaimStillHeld, refreshClaim, stopVerify).
 // A publication already authorized can still finish after the takeover; ReleaseClaim and
@@ -2930,6 +2997,10 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // read moved no generation, so the mark re-arms the record to include that run in another
 // settlement. Only an already-verified snapshot can settle again without a verify request.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
+	return s.markSettled(key, published, settlementPublication{})
+}
+
+func (s *Store) markSettled(key string, published State, publication settlementPublication) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
 		return false, nil
@@ -2946,7 +3017,11 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 			} else {
 				state.SettledHash = ""
 			}
-			if !sameMergeWindowRuns(*state, published) {
+			windowChanged := !sameMergeWindowRuns(*state, published)
+			if publication.revision != 0 {
+				windowChanged = mergeWindowHash(*state) != publication.MergeWindowHash
+			}
+			if windowChanged {
 				rearm(state)
 			}
 		}
@@ -2970,13 +3045,34 @@ func sameMergeWindowRuns(a, b State) bool {
 	return true
 }
 
+func mergeWindowHash(st State) string {
+	var runs map[string]Check
+	for name, check := range st.Checks {
+		if check.MergeWindow {
+			if runs == nil {
+				runs = make(map[string]Check)
+			}
+			runs[name] = check
+		}
+	}
+	if len(runs) == 0 {
+		return ""
+	}
+	data, _ := json.Marshal(runs)
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
+}
+
 func resettles(settledHash, hash string) bool {
 	return settledHash != "" && settledHash == hash
 }
 
-func (s *Store) markOverflowed(key string) error {
+func (s *Store) markOverflowed(key string, claim *SettlementClaim) error {
 	_, _, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Overflowed {
+			return false, nil
+		}
+		if claim != nil && (state.Generation != claim.Generation || !state.Claim.sameHolder(claim.ID, claim.Generation, claim.ClaimedAt)) {
 			return false, nil
 		}
 		state.Overflowed = true

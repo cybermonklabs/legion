@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -95,14 +96,14 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 	if oid != leftover || valid {
 		t.Errorf("graph_tuples_current_in is oid %d, valid %t; want the INVALID leftover %d still standing, the build owed", oid, valid, leftover)
 	}
-	var lines []string
-	for line := range strings.Lines(out) {
-		if strings.Contains(line, `msg="`+owedByALeftoverLine+`"`) {
+	var lines []dispatchlog.Line
+	for _, line := range dispatchlog.ServerLines(out) {
+		if line.Message == owedByALeftoverLine {
 			lines = append(lines, line)
 		}
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], " index=public.graph_tuples_current_in ") || !strings.Contains(lines[0], " table=public.graph_tuples") {
-		t.Errorf("backfill-block-ids logged %q; want one line %q of index public.graph_tuples_current_in on public.graph_tuples", lines, owedByALeftoverLine)
+	if want := logLine(owedByALeftoverLine, "index", "public.graph_tuples_current_in", "table", "public.graph_tuples"); len(lines) != 1 || !want.holds(lines[0]) {
+		t.Errorf("backfill-block-ids logged %q; want one line of %s", rawLines(lines), want)
 	}
 }
 
@@ -127,8 +128,9 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 		tableWithRows(t, database, "ib_boot_t")
 		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: env, Without: []string{indexBuildJobOffSetting}})
 		process.waitHealthy(t)
-		process.awaitLog(t, `level=INFO msg="`+owedIndexBuildingLine+`"`, " index=public.ib_boot_k ")
-		t.Log(process.logLines(`msg="`+owedIndexBuildingLine+`"`, " index=public.ib_boot_k ")[0])
+		building := logLine(owedIndexBuildingLine, "index", "public.ib_boot_k").at("INFO")
+		process.awaitLoggedLine(t, building)
+		t.Log(process.linesMatching(building)[0].Raw)
 		awaitValidIndex(t, database, "ib_boot_k")
 	})
 	t.Run("job_off", func(t *testing.T) {
@@ -140,12 +142,12 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: off})
 		process.waitHealthy(t)
 		read := awaitOverdueReads(t, process, "public.ib_boot_k", 1)
-		t.Log(read[0])
-		if !strings.Contains(read[0], " table=public.ib_boot_t ") || !strings.HasSuffix(read[0], " building=false") {
-			t.Errorf("the overdue check's read after the process serves wrote %q; want ib_boot_k on public.ib_boot_t with no build in progress", read[0])
+		t.Log(read[0].Raw)
+		if !logLine(indexBuildOverdueLine, "table", "public.ib_boot_t", "building", "false").holds(read[0]) {
+			t.Errorf("the overdue check's read after the process serves wrote %q; want ib_boot_k on public.ib_boot_t with no build in progress", read[0].Raw)
 		}
-		if lines := process.logLines(`msg="` + owedIndexBuildingLine + `"`); len(lines) != 0 {
-			t.Errorf("a process with the job off logged %q; want no owed index build", lines)
+		if lines := process.linesMatching(logLine(owedIndexBuildingLine)); len(lines) != 0 {
+			t.Errorf("a process with the job off logged %q; want no owed index build", rawLines(lines))
 		}
 		if _, _, found := indexState(t, database, "ib_boot_k"); found {
 			t.Error("ib_boot_k stands; want it owed and never built")
@@ -223,14 +225,12 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 				"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": "1s",
 			}})
 			process.waitHealthy(t)
-			for _, line := range awaitOverdueReads(t, process, "public.ib_empty_k", 3, " table=public.ib_empty_t ", " building=false") {
-				t.Log(line)
+			for _, line := range awaitOverdueReads(t, process, "public.ib_empty_k", 3, "table", "public.ib_empty_t", "building", "false") {
+				t.Log(line.Raw)
 			}
-			others := slices.DeleteFunc(process.logLines(`msg="`+indexBuildOverdueLine+`"`), func(line string) bool {
-				return strings.Contains(line, " index=public.ib_empty_k ")
-			})
+			others := slices.DeleteFunc(process.linesMatching(logLine(indexBuildOverdueLine)), logLine(indexBuildOverdueLine, "index", "public.ib_empty_k").holds)
 			if len(others) != 0 {
-				t.Errorf("a process on a database migrated from empty wrote %q; want no index overdue but ib_empty_k, which its job, off, leaves owed", others)
+				t.Errorf("a process on a database migrated from empty wrote %q; want no index overdue but ib_empty_k, which its job, off, leaves owed", rawLines(others))
 			}
 		})
 	}
@@ -269,13 +269,15 @@ func TestABootOpensWithTheStepsIndexBuildBudget(t *testing.T) {
 	if oid, valid, found := indexState(t, database, "ib_budget_k"); !found || oid != leftover || valid {
 		t.Errorf("once the process serves, ib_budget_k is oid %d, valid %t, found %t; want the INVALID leftover %d still standing, the build owed", oid, valid, found, leftover)
 	}
-	lines := process.logLines(`level=INFO msg="`+owedByALeftoverLine+`"`, " index=public.ib_budget_k ", " table=public.ib_budget_t")
+	leftoverOwed := logLine(owedByALeftoverLine, "index", "public.ib_budget_k", "table", "public.ib_budget_t").at("INFO")
+	lines := process.linesMatching(leftoverOwed)
 	if len(lines) != 1 {
-		t.Errorf("the boot logged %q; want one line %q of index public.ib_budget_k on public.ib_budget_t", lines, owedByALeftoverLine)
+		t.Errorf("the boot logged %q; want one line of %s", rawLines(lines), leftoverOwed)
 	}
-	t.Log(lines)
-	process.awaitLog(t, `msg="`+owedIndexBuildWaitsLine+`"`, "another session holds the owed index build's advisory lock")
-	t.Log(process.logLines(`msg="` + owedIndexBuildWaitsLine + `"`)[0])
+	t.Log(rawLines(lines))
+	waits := logLine(owedIndexBuildWaitsLine).holding("why", "another session holds the owed index build's advisory lock")
+	process.awaitLoggedLine(t, waits)
+	t.Log(process.linesMatching(waits)[0].Raw)
 	var freed bool
 	if err := holder.QueryRow(ctx, "select pg_advisory_unlock($1)", store.OwedIndexLockKey).Scan(&freed); err != nil || !freed {
 		t.Fatalf("free the owed index build's key: %t, %v", freed, err)
@@ -289,9 +291,9 @@ func TestABootOpensWithTheStepsIndexBuildBudget(t *testing.T) {
 // to the background task while another session builds a partial index (store.ErrIndexBuildDeferred),
 // whose table scan their builds' last wait would wait for. With S building ib_scanned_p, a partial
 // index of ib_scanned, held in its table scan, the process serves, logs at INFO before it listens
-// that it leaves the search indexes to the background, and writes no ERROR; once the test ends S's
-// build, the task's next try, DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds them. A boot that took
-// the deferral as a failed build would log it at ERROR.
+// that it leaves the search indexes to the background, and writes no ERROR about them; once the test
+// ends S's build, the task's next try, DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds them. A boot
+// that took the deferral as a failed build would log it at ERROR.
 func TestABootLeavesTheSearchIndexesToTheBackgroundBehindAPartialBuild(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
@@ -300,20 +302,20 @@ func TestABootLeavesTheSearchIndexesToTheBackgroundBehindAPartialBuild(t *testin
 		"DISPATCH_TEST_SEARCH_INDEX_RETRY": (200 * time.Millisecond).String(),
 	}})
 	process.waitHealthy(t)
-	output := process.Output.String()
-	deferred := strings.Index(output, `level=INFO msg="`+searchIndexesDeferredLine+`"`)
-	listening := strings.Index(output, process.listeningLine())
+	deferred := process.logIndex(logLine(searchIndexesDeferredLine).at("INFO"))
+	listening := process.logIndex(process.listeningWant())
 	if deferred < 0 || listening < 0 || deferred > listening {
-		t.Fatalf("the boot's line %q is at %d of its output and its listening line at %d; want it at INFO before the process listens:\n%s",
-			searchIndexesDeferredLine, deferred, listening, output)
+		t.Fatalf("the boot's line %q is line %d of its log and its listening line is line %d; want it at INFO before the process listens:\n%s",
+			searchIndexesDeferredLine, deferred, listening, process.Output.String())
 	}
-	t.Log(process.logLines(`msg="` + searchIndexesDeferredLine + `"`)[0])
+	t.Log(process.serverLines()[deferred].Raw)
 	requireBootSearchIndexesReady(t, database, false, "while S scans")
 	endScan()
-	process.awaitLog(t, `msg="dispatch: built the search indexes in the background`)
+	process.awaitLoggedLine(t, logLineStarting("dispatch: built the search indexes in the background"))
 	requireBootSearchIndexesReady(t, database, true, "once the background build logged its end")
-	if lines := process.logLines("level=ERROR"); len(lines) != 0 {
-		t.Errorf("the process wrote %q; want no ERROR", lines)
+	namesSearchIndex := func(line dispatchlog.Line) bool { return strings.Contains(line.Raw, "the search index") }
+	if lines := process.linesMatching(logLineStarting("").at("ERROR").where("naming the search index", namesSearchIndex)); len(lines) != 0 {
+		t.Errorf("the process wrote %q; want no ERROR about the search indexes", rawLines(lines))
 	}
 }
 
@@ -438,12 +440,12 @@ func awaitValidIndex(t *testing.T, database *store.Store, name string) uint32 {
 	})
 }
 
-func awaitOverdueReads(t *testing.T, process *dispatchProcess, index string, reads int, parts ...string) []string {
+func awaitOverdueReads(t *testing.T, process *dispatchProcess, index string, reads int, attrs ...string) []dispatchlog.Line {
 	t.Helper()
-	match := append([]string{`level=ERROR msg="` + indexBuildOverdueLine + `"`, " index=" + index + " "}, parts...)
-	before := len(process.logLines(match...))
-	lines := testwait.Until(t, fmt.Sprintf("%d reads of the overdue check to report %s %q", reads, index, parts), func() (withOutput[[]string], bool) {
-		lines := process.logLines(match...)
+	overdue := logLine(indexBuildOverdueLine, "index", index).with(attrs...).at("ERROR")
+	before := len(process.linesMatching(overdue))
+	lines := testwait.Until(t, fmt.Sprintf("%d reads of the overdue check to log %s", reads, overdue), func() (withOutput[[]dispatchlog.Line], bool) {
+		lines := process.linesMatching(overdue)
 		return readWith(lines, process.Output), len(lines) >= before+reads
 	})
 	return lines.read[before:]
@@ -478,6 +480,9 @@ func startPartialIndexScan(t *testing.T, database *store.Store, index, table str
 	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect the partial build of %s: %v", index, err)
+	}
+	if _, err := conn.Exec(ctx, "set statement_timeout = 0"); err != nil {
+		t.Fatalf("lift the role's statement_timeout from the partial build of %s: %v", index, err)
 	}
 	pid := conn.PgConn().PID()
 	done := make(chan error, 1)

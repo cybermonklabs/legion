@@ -39,15 +39,23 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 	must(t, err)
 	t.Cleanup(pool.Close)
 	if migrate {
+		_, err := pool.Exec(t.Context(), `create table public.schema_migrations (version bigint primary key)`)
+		must(t, err)
 		for _, name := range []string{
 			"0093_delivery_session_groups", "0100_delivery_changes", "0104_delivery_session_groups_changes",
 			"0135_server_processes", "0136_dashboard_assets", "20261115100924_server_processes_owner_lock_protocol",
 			"20261115200014_owner_lock_legacy_gate", "20261121130000_session_owners",
+			"20261130115613_dashboard_builds_last_live", "20261221082654_owner_lock_gate_retired",
+			"20261229070052_owner_lock_gate_contract",
 		} {
 			p, err := fs.ReadFile(Migrations, "migrations/"+name+".up.sql")
 			must(t, err)
 			if _, err := pool.Exec(t.Context(), string(p)); err != nil {
 				t.Fatalf("apply %s: %v", name, err)
+			}
+			if name == "20261221082654_owner_lock_gate_retired" {
+				_, err := pool.Exec(t.Context(), `insert into public.schema_migrations (version) values (20261221082654)`)
+				must(t, err)
 			}
 		}
 		for _, lock := range []struct{ migration, function string }{
@@ -235,6 +243,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &ProcessRegistry:
 		return LockProcessRegistry()
 	case &BuildAnnounce:
+		if scope == Session {
+			return TryBuildAnnounceSession()
+		}
 		return TryBuildAnnounce()
 	case &Migration:
 		return LockMigration()
@@ -248,6 +259,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockSearchIndexBuild()
 	case &IndexRetirement:
 		return LockIndexRetirement()
+	case &OwedIndexBuild:
+		return LockOwedIndexBuild()
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
@@ -314,10 +327,10 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:
 		return LockClickHouseMigration()
-	case &OwedIndexBuild:
-		return LockOwedIndexBuild()
 	case &MigrationRun:
 		return LockMigrationRun()
+	case &DeferredIndexBuild:
+		return LockDeferredIndexBuild()
 	case &BacklinkCountsExpansion:
 		return TryBacklinkCountsExpansion()
 	case &BacklinkCountsAsk:
@@ -454,12 +467,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case function != "":
 		_, err = q.Exec(ctx, `select public.`+function+`()`)
 		must(t, err)
-	case row == &OwnerLockGate:
-		var legacy bool
-		must(t, q.QueryRow(ctx, `select public.owner_lock_fleet(600, 3600)`).Scan(&legacy))
-		if legacy {
-			t.Fatal("clean database reported a legacy server")
-		}
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
@@ -527,7 +534,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		want.lock.Object = conn.PgConn().PID()
 	}
 	snapshots, err := q.Query(ctx, `select locktype, classid, objid, objsubid, mode from pg_locks
-		where pid = pg_backend_pid() and locktype = 'advisory' and granted and ($1 or classid <> $2)`, !take.owners, uint32(OwnerLockGateNamespace))
+		where pid = pg_backend_pid() and locktype = 'advisory' and granted`)
 	must(t, err)
 	got, err := pgx.CollectRows(snapshots, pgx.RowToStructByPos[lockSnapshot])
 	must(t, err)

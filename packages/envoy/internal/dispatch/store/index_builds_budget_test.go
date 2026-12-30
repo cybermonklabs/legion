@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -9,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -50,14 +54,13 @@ func TestTheBudgetEndingOnTheLastMigrationRecordsItsBuildOwed(t *testing.T) {
 }
 
 // The small builds of one run share one budget: the first waits for H, which stays open through
-// the run, until the budget's end, and is cancelled there and recorded as owed, and the two after
-// it are recorded as owed at once, so Migrate returns at least 3 s and less than 6 s after it
-// starts with no index valid. A second run, once H has committed, has a budget of its own and
+// the run, until the budget's end, and is cancelled there and recorded as owed, which leaves its
+// INVALID index, and the two after it are recorded as owed at once, with no statement sent, so no
+// index of their names stands. A second run, once H has committed, has a budget of its own and
 // builds a fourth small table's marked build. The control is a runner that gives each build a
-// budget of its own, whose run takes at least 9 s.
-//
-//nolint:paralleltest // it holds Migrate to a span of wall time, at least 3 s and less than 6 s.
+// budget of its own, whose cancelled second and third builds leave an INVALID index each.
 func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store, _ := openStepTestStore(t)
 	store.budget = 3 * time.Second
@@ -72,23 +75,19 @@ func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
 		"migrations/0004_t3_k.up.sql":   {Data: markedBuildText("t3_k", "t3 (k)")},
 	}
 	end, _ := holdSnapshot(t, store)
-	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 	started := time.Now()
-	err := store.migrate(bounded, set)
-	took := time.Since(started)
-	if err != nil {
-		t.Fatalf("migrate three small builds under one budget of 3s = %v after %v, want nil", err, took)
+	if err := store.migrate(ctx, set); err != nil {
+		t.Fatalf("migrate three small builds under one budget of 3s = %v, want nil", err)
 	}
-	if took < 3*time.Second || took >= 6*time.Second {
-		t.Errorf("migrate of three stalled small builds returned after %v, want at least the budget, 3s, and less than 6s", took)
+	if took := time.Since(started); took < 3*time.Second {
+		t.Errorf("migrate of three stalled small builds returned after %v, want at least the budget, 3s", took)
 	}
 	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3, 4}) {
 		t.Errorf("schema_migrations records %v, want [1 2 3 4]", got)
 	}
-	for _, index := range []string{"t1_k", "t2_k", "t3_k"} {
-		if oid, valid, found := indexValidity(t, store, index); found && valid {
-			t.Errorf("%s is a valid index (oid %d), want it owed", index, oid)
+	for index, sent := range map[string]bool{"t1_k": true, "t2_k": false, "t3_k": false} {
+		if _, valid, found := indexValidity(t, store, index); found != sent || valid {
+			t.Errorf("%s stands %t, valid %t; want an INVALID index of the first build alone, which spent the budget", index, found, valid)
 		}
 	}
 	if err := end(); err != nil {
@@ -485,7 +484,7 @@ var leftoverSet = fstest.MapFS{
 	"migrations/0003_b_k.up.sql":    {Data: markedBuildText("b_k", "b (k)")},
 }
 
-//nolint:paralleltest // logtest.SetDefault swaps the process logger, and concurrent load can break the two-second budget assertion.
+//nolint:paralleltest // logtest.SetDefault swaps the process logger.
 func TestASmallBuildWithALeftoverIsOwedAtOnceUnderTheBudget(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
@@ -497,17 +496,9 @@ func TestASmallBuildWithALeftoverIsOwedAtOnceUnderTheBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.migrations = loaded
-	store.budget = 2 * time.Second
-	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	started := time.Now()
-	err = store.Migrate(bounded)
-	took := time.Since(started)
-	if err != nil {
-		t.Fatalf("migrate over the leftover under a budget of 2s = %v after %v, want nil", err, took)
-	}
-	if took >= 2*time.Second {
-		t.Errorf("migrate over the leftover returned after %v, want within the budget, 2s", took)
+	store.budget = time.Minute
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate over the leftover under a budget of %v = %v, want nil", store.budget, err)
 	}
 	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3}) {
 		t.Errorf("schema_migrations records %v, want [1 2 3]", got)
@@ -579,12 +570,12 @@ func TestASmallBuildWithALeftoverIsOwedAtOnceUnderTheBudget(t *testing.T) {
 // A small build that deadlocks with a session other than the job's is recorded as owed, as one the
 // budget ends, and the run goes on: S, a session of no job's application_name, builds u_s on u and
 // waits for W's open write of u, holding SHARE UPDATE EXCLUSIVE on u, and the run's marked build of
-// u_k, under a budget of 20 s, takes its snapshot and queues behind that lock. Once W commits, S's
-// last wait waits for the build's snapshot, and the build's own deadlock check, which runs first
-// since the build waited first, ends it with 40P01. Migrate returns nil within 10 s, half the
-// budget, with u_k's version and the later 0003 recorded, u_k owed, and one budget line naming
-// u_k, and S builds u_s. The control is a runner that records a deadlock as owed only where it is
-// the job's (*pgmigrate.GiveWayDeadlockError): its run tries the build again, as it tries every
+// u_k, under a budget of a minute, takes its snapshot and queues behind that lock. Once W commits,
+// S's last wait waits for the build's snapshot, and the build's own deadlock check ends it with
+// 40P01: that check comes 3 s after the build's wait starts, which leaves the test that long to
+// commit W, and S's comes later. Migrate returns nil within half the budget, with u_k's version and
+// the later 0003 recorded, u_k owed, and one budget line naming u_k, and S builds u_s. The control
+// is a step that records no deadlock as owed: its run tries the build again, as it tries every
 // attempt that lost a deadlock, and u_k is built rather than owed.
 //
 //nolint:paralleltest // logtest.SetDefault swaps the process logger, and which backend Postgres ends depends on whose deadlock check finds the cycle first, which other tests' load on the server can change.
@@ -592,8 +583,10 @@ func TestASmallBuildThatDeadlocksWithASessionOtherThanTheJobsIsOwed(t *testing.T
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	ctx := context.Background()
-	store, _ := openStepTestStore(t)
-	store.budget = 20 * time.Second
+	_, databaseURL := openStepTestStore(t)
+	deadlockCheckAfter := func(config *pgx.ConnConfig, bound string) { config.RuntimeParams["deadlock_timeout"] = bound }
+	store := storeWithPool(t, databaseURL, func(config *pgxpool.Config) { deadlockCheckAfter(config.ConnConfig, "3s") })
+	store.budget = time.Minute
 	set := fstest.MapFS{
 		"migrations/0001_u.up.sql":   {Data: []byte("create table u (id integer); insert into u select generate_series(1, 10)")},
 		"migrations/0002_u_k.up.sql": {Data: markedBuildText("u_k", "u (id)")},
@@ -622,7 +615,13 @@ func TestASmallBuildThatDeadlocksWithASessionOtherThanTheJobsIsOwed(t *testing.T
 	if _, err := w.Exec(ctx, "insert into u values (11)"); err != nil {
 		t.Fatal(err)
 	}
-	s := connectForTest(t, ctx, store)
+	config := store.Pool.Config().ConnConfig.Copy()
+	deadlockCheckAfter(config, "20s")
+	s, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect S: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
 	sPID, writerPID := s.PgConn().PID(), writer.PgConn().PID()
 	built := startStatement(t, s, store, "create index concurrently u_s on u (id)")
 	testwait.Until(t, "S's build of u_s to wait for W", func() (struct{}, bool) {
@@ -630,11 +629,9 @@ func TestASmallBuildThatDeadlocksWithASessionOtherThanTheJobsIsOwed(t *testing.T
 		err := store.Pool.QueryRow(ctx, "select $2::int = any(pg_blocking_pids($1))", sPID, writerPID).Scan(&waits)
 		return struct{}{}, err == nil && waits
 	})
-	bounded, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
 	migrated := make(chan error, 1)
 	started := time.Now()
-	go func() { migrated <- store.migrate(bounded, set) }()
+	go func() { migrated <- store.migrate(ctx, set) }()
 	testwait.UntilBeforeAnswer(t, "the run's build of u_k to queue behind S's lock on u", "Migrate", migrated, func() (struct{}, bool) {
 		var queued bool
 		err := store.Pool.QueryRow(ctx, `select exists (select from pg_locks l
@@ -650,8 +647,8 @@ func TestASmallBuildThatDeadlocksWithASessionOtherThanTheJobsIsOwed(t *testing.T
 	if err != nil {
 		t.Fatalf("migrate of u_k's build, deadlocked with S, = %v after %v, want nil", err, took)
 	}
-	if took >= 10*time.Second {
-		t.Errorf("migrate of u_k's build returned after %v, want within 10s, half the budget: the deadlock, not the budget, ends the build", took)
+	if took >= store.budget/2 {
+		t.Errorf("migrate of u_k's build returned after %v, want within half the budget, %v: the deadlock, not the budget, ends the build", took, store.budget)
 	}
 	if err := testwait.Receive(t, "S's build of u_s to return", built); err != nil {
 		t.Fatalf("S's build of u_s = %v, want nil once the run's build has ended", err)

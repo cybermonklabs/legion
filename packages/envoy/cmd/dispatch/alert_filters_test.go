@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -155,35 +156,29 @@ func alertFilterPayload(filter string) (string, error) {
 }
 
 func alertLogEntries(line string) (text, structured map[string]any, err error) {
-	var at time.Time
+	read, err := dispatchlog.TextLine(line)
+	structuredLine := err != nil
+	if structuredLine {
+		if read, err = dispatchlog.CloudLine(line); err != nil {
+			return nil, nil, fmt.Errorf("%q is no line of slog's text handler or of the cloud handler: %w", line, err)
+		}
+	}
+	stamp, _ := read.Field(slog.TimeKey)
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the time of %q: %w", line, err)
+	}
 	var level slog.Level
-	var message string
-	var attrs []slog.Attr
-	for _, m := range logAttribute.FindAllStringSubmatch(line, -1) {
-		value := m[2]
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			value = unquoted
-		}
-		switch m[1] {
-		case slog.TimeKey:
-			if at, err = time.Parse(time.RFC3339Nano, value); err != nil {
-				return nil, nil, fmt.Errorf("read the time of %q: %w", line, err)
-			}
-		case slog.LevelKey:
-			if err := level.UnmarshalText([]byte(value)); err != nil {
-				return nil, nil, fmt.Errorf("read the level of %q: %w", line, err)
-			}
-		case slog.MessageKey:
-			message = value
-		default:
-			attrs = append(attrs, slog.String(m[1], value))
+	if err := level.UnmarshalText([]byte(strings.Replace(read.Level, "WARNING", "WARN", 1))); err != nil {
+		return nil, nil, fmt.Errorf("read the level of %q: %w", line, err)
+	}
+	record := slog.NewRecord(at, level, read.Message, 0)
+	for name := range read.Attrs {
+		if name != slog.TimeKey {
+			value, _ := read.Field(name)
+			record.AddAttrs(slog.String(name, value))
 		}
 	}
-	if at.IsZero() || message == "" {
-		return nil, nil, fmt.Errorf("%q is no line of slog's text handler: it has no time or no msg", line)
-	}
-	record := slog.NewRecord(at, level, message, 0)
-	record.AddAttrs(attrs...)
 	var written bytes.Buffer
 	if err := logging.NewCloudHandler(&written).Handle(context.Background(), record); err != nil {
 		return nil, nil, fmt.Errorf("write the record of %q: %w", line, err)
@@ -194,7 +189,15 @@ func alertLogEntries(line string) (text, structured map[string]any, err error) {
 	}
 	severity := payload["severity"]
 	delete(payload, "severity")
-	return map[string]any{"severity": "ERROR", "textPayload": line},
+	textLine := line
+	if structuredLine {
+		var rendered bytes.Buffer
+		if err := slog.NewTextHandler(&rendered, nil).Handle(context.Background(), record); err != nil {
+			return nil, nil, fmt.Errorf("write the text of %q: %w", line, err)
+		}
+		textLine = strings.TrimSuffix(rendered.String(), "\n")
+	}
+	return map[string]any{"severity": "ERROR", "textPayload": textLine},
 		map[string]any{"severity": severity, "jsonPayload": payload}, nil
 }
 

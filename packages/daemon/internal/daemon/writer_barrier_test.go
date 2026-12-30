@@ -154,7 +154,7 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 		handled := make(chan struct{})
 		go func() {
 			if testwait.Holds(testpg.BarrierWaitBound, testwait.Poll, func() bool {
-				position, err := consumers.DispatchPosition(ctx)
+				position, err := consumers.DispatchPosition(ctx, 0)
 				return err == nil && position.AckFloorStream >= int64(ack.Sequence)
 			}) {
 				close(handled)
@@ -200,13 +200,6 @@ func resumeThroughTheService(t *testing.T) (*store.Pool, func(context.Context) e
 		_, _, err := service.Resume(ctx, pauseOperator)
 		return err
 	}
-}
-
-func connectPastAGitHubConsumerGap(t *testing.T) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	cfg := daemonGrantConfig(workflowNATS(t))
-	w := grantWorkflow(t, &syncBuffer{})
-	return w.pool, func(ctx context.Context) error { return w.connect(ctx, cfg, natsConnection{}) }
 }
 
 func leftPodPass(t *testing.T) *ownerRig {
@@ -334,7 +327,6 @@ var writerRows = []writerRow{
 	onBarrierRig("boot: RetireObsoleteWorkAtBoot", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.st.RetireObsoleteWorkAtBoot(ctx, testpg.Project)
 	}),
-	{name: "boot: the reads owed after a GitHub consumer gap (connect)", prepare: connectPastAGitHubConsumerGap},
 	onBarrierRig("boot: the starts that a project release held (expediteReleaseHeldStarts)", nil, func(ctx context.Context, rig *barrierRig) error {
 		rig.runner.expediteReleaseHeldStarts(ctx)
 		return nil

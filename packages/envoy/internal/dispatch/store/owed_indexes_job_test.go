@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -91,6 +93,47 @@ func TestARetryableFailureLetsLaterOwedIndexesBuild(t *testing.T) {
 	}
 }
 
+func TestTheIndexesThatWaitingWritesNeedAreBuiltBeforeTheOthers(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"0001_tables.up.sql":            "create table t (k integer); insert into t select generate_series(1, 10)",
+		"0002_early.up.sql":             markedSQL("early", "t (k)"),
+		"20991231000000_late.up.sql":    markedSQL("late", "t (k)"),
+		"20991231000001_failing.up.sql": markedSQL("failing", "t (k)"),
+	}
+	shipped, first := shippedMigrations(t), []string{"check_states_artifact", "events_pull_request_finalized"}
+	if len(buildFirst) != len(first) {
+		t.Fatalf("the job builds %v before the others, want the migrations of %q", buildFirst, first)
+	}
+	for i, version := range buildFirst {
+		at := slices.IndexFunc(shipped, func(m pgmigrate.Migration) bool { return m.Version == version })
+		if at < 0 {
+			t.Fatalf("the shipped set holds no migration %d", version)
+		}
+		if index, owable := indexBuildOf(shipped[at]); !owable || index.Name() != (IndexName{"public", first[i]}) {
+			t.Fatalf("migration %d builds %v, owable %t; want public.%s, which the job can build", version, index.Name(), owable, first[i])
+		}
+		files[shipped[at].Name+".up.sql"] = markedSQL(first[i], "t (k)")
+	}
+	for _, row := range []struct {
+		name string
+		last []IndexName
+		want []IndexName
+	}{
+		{"no index failed before", nil, publicIndexes("check_states_artifact", "events_pull_request_finalized", "early", "late", "failing")},
+		{"one of the two failed before", publicIndexes("check_states_artifact", "early"), publicIndexes("events_pull_request_finalized", "late", "failing", "check_states_artifact", "early")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			store, _ := owedStore(t, files)
+			built, err := store.BuildOwedIndexes(context.Background(), nil, row.last)
+			if err != nil || !slices.Equal(built, row.want) {
+				t.Errorf("BuildOwedIndexes built %v, %v; want %v", built, err, row.want)
+			}
+		})
+	}
+}
+
 // BuildOwedIndexes builds each owed index, in version order, and answers each by its schema and
 // name: both are valid after it, and it logs the building line, with the index, its table and
 // owed_since, and the built line, with the index, its table and took, for each. A second call,
@@ -176,7 +219,8 @@ func TestTheJobIgnoresASearchKeyAndAPartialBuildOfAnotherDatabase(t *testing.T) 
 	other, _ := openStepTestStore(t)
 	holdKey(t, other, SearchIndexLockKey, false)
 	fillScanned(t, other)
-	startPartialScan(t, other, "scanned", "id")
+	_, end := startPartialScan(t, other, "scanned", "id")
+	defer end()
 	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, publicIndexes("t_k")) {
 		t.Fatalf("BuildOwedIndexes beside another database's search key and partial build answered %q, %v; want [public.t_k]", built, err)
 	}

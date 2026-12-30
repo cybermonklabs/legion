@@ -22,6 +22,10 @@ import {
   roleSkills,
   type SkillSource,
 } from "@legion/pi-shared/role-skills"
+import { CODEX_EXPLICIT_SKILLS } from "../../../scripts/codex-skill-transform"
+
+export { CODEX_EXPLICIT_SKILLS }
+
 import { pluginSkills } from "../../../scripts/plugin-skills"
 import { thirdPartyNotices } from "../../../scripts/third-party-notices"
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
@@ -42,6 +46,7 @@ async function pluginManifest(): Promise<PluginManifest> {
 
 export const BUNDLE_ENTRYPOINTS = {
   "envoy-channel": "bin/envoy-channel.ts",
+  "fallback-server": "bin/fallback-server.ts",
   "session-hook": "hooks/session-hook.ts",
   "session-title-hook": "hooks/session-title-hook.ts",
   "codex-hook": "hooks/codex-hook.ts",
@@ -477,19 +482,6 @@ async function buildOut(out: string): Promise<void> {
 }
 
 const CODEX_SOURCES = [".codex-plugin", "bin", "hooks", "package.json", "README.md"] as const
-
-export const CODEX_EXPLICIT_SKILLS: Readonly<
-  Record<string, { readonly displayName: string; readonly shortDescription: string }>
-> = {
-  "thermonuclear-code-quality": {
-    displayName: "Thermonuclear Code Quality",
-    shortDescription: "Deep maintainability audit of a branch or PR diff",
-  },
-  "thermonuclear-deep-review": {
-    displayName: "Thermonuclear Deep Review",
-    shortDescription: "Deep correctness and security review of a diff",
-  },
-}
 
 export function codexSkill(
   name: string,
