@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "account_token.go",
         "client.go",
+        "role_holders.go",
         "role_service.go",
         "role_service_waits.go",
     ],
@@ -37,10 +38,13 @@ go_test(
         "client_transport_test.go",
         "google_identity_test.go",
         "identity_unchecked_test.go",
+        "role_holders_test.go",
         "role_service_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/envoy/envoy_test.tsv",
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
+    ],
     embed = [":envoy"],
     deps = [
         "//packages/envoy/clock",
@@ -49,8 +53,10 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/rolesend",
+        "//packages/envoy/internal/dispatch/roleservicetest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

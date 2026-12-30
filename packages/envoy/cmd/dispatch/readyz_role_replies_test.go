@@ -134,29 +134,33 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 	missingLine := []string{"level=ERROR", `msg="dispatch: NATS access is missing"`, "access=" + roleServiceReplies, "Permissions Violation for Subscription"}
 	t.Run("refused at the start", func(t *testing.T) {
 		t.Parallel()
-		dispatchSlots.reserve(t, 2)
+		dispatchSlots.reserve(t, 3)
 		hub := startRightHub(t)
 		hub.refuses.Store(true)
-		web := hub.startDispatch(t, "api,rooms")
-		web.requireReadyz(t, http.StatusOK)
-		if told, _ := web.roleHealth(t); told.Delivery != roleDeliveryService || told.Replies != nil {
-			t.Errorf("a process that sends no role message says %+v on /healthz, want %q and no state", told, roleDeliveryService)
+		rooms := hub.startDispatch(t, "rooms")
+		rooms.requireReadyz(t, http.StatusOK)
+		if told, _ := rooms.roleHealth(t); told.Delivery != roleDeliveryService || told.Replies != nil {
+			t.Errorf("a process that asks the role service nothing says %+v on /healthz, want %q and no state", told, roleDeliveryService)
 		}
 		if count := hub.roleConnections(t); count != 0 {
-			t.Errorf("a process that sends no role message has %d connections for them, want none", count)
+			t.Errorf("a process that asks the role service nothing has %d connections to it, want none", count)
 		}
 
-		worker := hub.startDispatch(t, "worker")
-		worker.requireReadyz(t, http.StatusServiceUnavailable, roleServiceReplies)
-		worker.awaitRoleReplies(t, "refused")
-		worker.awaitLog(t, missingLine...)
-		if count := hub.roleConnections(t); count != 1 {
-			t.Errorf("the control: a worker has %d connections for role messages, want 1", count)
+		asking := []*dispatchProcess{hub.startDispatch(t, "api,rooms"), hub.startDispatch(t, "worker")}
+		for _, process := range asking {
+			process.requireReadyz(t, http.StatusServiceUnavailable, roleServiceReplies)
+			process.awaitRoleReplies(t, "refused")
+			process.awaitLog(t, missingLine...)
+		}
+		if count := hub.roleConnections(t); count != len(asking) {
+			t.Errorf("an api and a worker have %d connections to the role service, want one each", count)
 		}
 
 		hub.giveOnNewConnections(t, true)
-		worker.awaitRoleReplies(t, "confirmed")
-		worker.requireReadyz(t, http.StatusOK)
+		for _, process := range asking {
+			process.awaitRoleReplies(t, "confirmed")
+			process.requireReadyz(t, http.StatusOK)
+		}
 	})
 	t.Run("refused after it was given", func(t *testing.T) {
 		t.Parallel()

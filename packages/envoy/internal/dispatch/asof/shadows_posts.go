@@ -318,7 +318,8 @@ func messagesShadow(cut string) string {
 // dates holds a state the records cannot give (reason E): its state is the empty string and every
 // column a send or a Retry writes is its default (delivery the empty string; session_id,
 // envelope_id, error, resolve_error, reply_id and requested_by null; duplicate false).
-// claimed_at is a sender's lease, which no record dates; it is null.
+// claimed_at is a sender's lease and holder_epoch the fence of a role's holder, which no record
+// dates; both are null.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -337,7 +338,8 @@ func commentDeliveriesShadow(cut string) string {
 		d.created_at as created_at,
 		null::timestamptz as claimed_at,
 		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
-		case when r.id is not null or y.id is not null then d.requested_by end as requested_by
+		case when r.id is not null or y.id is not null then d.requested_by end as requested_by,
+		null::bigint as holder_epoch
 	from public.comment_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload
@@ -382,7 +384,8 @@ func PostsAttemptedTo(deliveries, post, session, since string) string {
 //   - An attempt no event dates: state, delivery and session_id the empty string (the two last
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;
 //     duplicate false.
-//   - claimed_at: a sender's lease, null.
+//   - claimed_at, holder_epoch, role_send_ended and publication_number: a sender's lease, the fence of
+//     a role's holder and what the next send to the role needs, null.
 func messageDeliveriesShadow(cut string) string {
 	return `select d.message_id as message_id,
 		d.attempt as attempt,
@@ -405,7 +408,10 @@ func messageDeliveriesShadow(cut string) string {
 		d.connected_only as connected_only,
 		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
-		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
+		null::bigint as holder_epoch,
+		null::boolean as role_send_ended,
+		null::bigint as publication_number
 	from public.message_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload

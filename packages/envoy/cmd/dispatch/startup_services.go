@@ -161,6 +161,7 @@ func (startup *startupState) configureRuntime() {
 		AgentStream:    agentStream,
 		AgentPublisher: agentPublisher,
 		RoleSender:     startup.roleSender,
+		RoleHolders:    startup.roleHolders,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,

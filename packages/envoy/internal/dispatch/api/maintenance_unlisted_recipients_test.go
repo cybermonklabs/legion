@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -39,18 +40,20 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 	}
 	now := time.Now()
 	// Event ids must follow creation order: newestEventBeforeSQL uses an id cutoff.
+	over := published(now.Add(-store.RoleRecipientRetention - margin))
 	past := published(now.Add(-window - margin))
 	inside := published(now.Add(-window + margin))
 
 	deleteUnlistedRecipients(ctx, database.Pool)
 
 	for _, event := range []struct {
-		what string
-		id   int64
-		kept bool
+		what                string
+		id                  int64
+		wantMarks, wantRows int
 	}{
-		{"the event created " + margin.String() + " inside the window", inside, true},
-		{"the event created " + margin.String() + " past the window", past, false},
+		{"the event created " + margin.String() + " inside the window", inside, 1, 1},
+		{"the event created " + margin.String() + " past the window", past, 0, 1},
+		{"the event created " + margin.String() + " past the retention of a role's row", over, 0, 0},
 	} {
 		var marks, rows int
 		if err := database.Pool.QueryRow(ctx, `
@@ -59,11 +62,8 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 		`, event.id).Scan(&marks, &rows); err != nil {
 			t.Fatalf("read the mark and the rows of %s: %v", event.what, err)
 		}
-		switch {
-		case event.kept && (marks != 1 || rows != 1):
-			t.Errorf("%s holds %d marks and %d rows; want its mark and its role's row kept, which a replay of its write reads", event.what, marks, rows)
-		case !event.kept && (marks != 0 || rows != 0):
-			t.Errorf("%s holds %d marks and %d rows; want its mark and its role's row deleted, which no reader lists any more", event.what, marks, rows)
+		if marks != event.wantMarks || rows != event.wantRows {
+			t.Errorf("%s holds %d marks and %d rows of its role, want %d and %d", event.what, marks, rows, event.wantMarks, event.wantRows)
 		}
 	}
 }

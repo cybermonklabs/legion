@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	roleWaitLineEvery = time.Minute
-	roleOutageAfter   = 5 * time.Minute
+	roleLineEvery   = time.Minute
+	roleOutageAfter = 5 * time.Minute
 
 	roleRightRefused = "right_refused"
 	roleOutage       = "outage"
@@ -19,9 +19,22 @@ const (
 
 type roleMessage struct{ role, publicationID string }
 
-type roleWaitLine struct {
+type roleLine struct {
 	at   time.Time
 	held int
+}
+
+type roleLines map[string]roleLine
+
+func (l roleLines) count(now time.Time, reason string) (count int, due bool) {
+	line, told := l[reason]
+	if told && now.Sub(line.at) < roleLineEvery {
+		line.held++
+		l[reason] = line
+		return 0, false
+	}
+	l[reason] = roleLine{at: now}
+	return line.held + 1, true
 }
 
 type roleWaits struct {
@@ -30,11 +43,11 @@ type roleWaits struct {
 
 	mu    sync.Mutex
 	first map[roleMessage]time.Time
-	lines map[string]roleWaitLine
+	lines roleLines
 }
 
 func newRoleWaits(clk clock.Clock, log *slog.Logger) *roleWaits {
-	return &roleWaits{clock: clk, log: log, first: map[roleMessage]time.Time{}, lines: map[string]roleWaitLine{}}
+	return &roleWaits{clock: clk, log: log, first: map[roleMessage]time.Time{}, lines: roleLines{}}
 }
 
 func (w *roleWaits) taken() {
@@ -66,14 +79,11 @@ func (w *roleWaits) unavailable(message roleMessage, words string) {
 }
 
 func (w *roleWaits) tell(now time.Time, reason, words string, attrs ...slog.Attr) {
-	line, told := w.lines[reason]
-	if told && now.Sub(line.at) < roleWaitLineEvery {
-		line.held++
-		w.lines[reason] = line
+	count, due := w.lines.count(now, reason)
+	if !due {
 		return
 	}
-	w.lines[reason] = roleWaitLine{at: now}
-	attrs = append([]slog.Attr{slog.Int("count", line.held+1), slog.String("error", words)}, attrs...)
+	attrs = append([]slog.Attr{slog.Int("count", count), slog.String("error", words)}, attrs...)
 	if reason == "" {
 		w.log.LogAttrs(context.Background(), slog.LevelWarn, "dispatch outbox: role sends wait", attrs...)
 		return

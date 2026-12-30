@@ -34,6 +34,7 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 		{"service with a dot in the id", "service", "example.dispatch", "ENVOY_MACHINE_ID is no id"},
 		{"service with an id", "service", "dispatch", ""},
 		{"service with a slash in the id", "service", "a/b", ""},
+		{"listener with an id", "listener", "dispatch", ""},
 		{"listener without an id", "listener", "", ""},
 		{"listener with a dot in the id", "listener", "example.dispatch", ""},
 		{"no setting", "", "", ""},
@@ -51,9 +52,12 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the start was refused: %v", err)
 			}
-			want, id := roleDeliveryListener, ""
+			want, id := roleDeliveryListener, row.machineID
 			if row.delivery == roleDeliveryService {
-				want, id = roleDeliveryService, row.machineID
+				want = roleDeliveryService
+			}
+			if row.delivery == roleDeliveryListener {
+				id = bus.ListenerSpelling(id)
 			}
 			if boot.RoleDelivery != want || boot.RoleCaller.MachineID != id {
 				t.Errorf("the server delivers by %q as %q, want %q as %q", boot.RoleDelivery, boot.RoleCaller.MachineID, want, id)

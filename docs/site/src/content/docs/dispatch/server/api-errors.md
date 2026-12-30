@@ -17,6 +17,7 @@ A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP 
 For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key: the old key replays its refusal.
 The wait is the reconciliation period, not a promise that the index finishes by then.
 For `ID_AMBIGUOUS`, supply more of the ID before retrying.
+After `409 ROLE_HOLDER_SUPERSEDED`, do not send the answer again: another session has taken over the role and acted for it, and the work is that session's.
 After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body` again and edit that body so a stale editor does not overwrite another save.
 
 ## Document repair

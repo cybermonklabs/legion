@@ -337,10 +337,10 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		atBothValues(t, func(t *testing.T, service bool) {
 			rig := newTriedRig(t, service)
 			const holder = "s-holder"
-			rig.exec(t, `update issues set route = $1 where key = $2`, "role:"+rig.route, relayIssue)
+			rig.exec(t, `update issues set route = $1 where key = $2`, "role:"+rig.route, servedIssue)
 			rig.claim(t, rig.route, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 			rig.listener.answer(holder, answersOutage)
-			comment := createdID(t, "the comment", dispatchAs(t, rig.handler, "POST", "/api/v1/issues/"+relayIssue+"/comments",
+			comment := createdID(t, "the comment", dispatchAs(t, rig.handler, "POST", "/api/v1/issues/"+servedIssue+"/comments",
 				map[string]any{"body": "For the session.", "mentions": []map[string]any{{"target": "session:" + holder}}}))
 			event := eventOfPost(t, rig.database, "comment.created", comment)
 			rig.pass(t)
@@ -541,11 +541,12 @@ func TestAKeepAgainEndsAfterTheLimit(t *testing.T) {
 		rig.expireNewest(t, event, false)
 		rig.age(t, 72*time.Hour-time.Minute)
 		var sends atomic.Int32
-		rig.outbox.deps.RoleSender = sendsRoles(func(request rolesend.Request) rolesend.Answer {
+		rig.outbox.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
 			sends.Add(1)
-			rig.ahead.Store(int64(time.Minute))
 			return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
 		})
+		rig.keepAgain(t)
+		rig.age(t, time.Minute)
 		rig.keepAgain(t)
 		if got := sends.Load(); got != 1 {
 			t.Errorf("the copy was sent %d times, want no smaller retry after its limit", got)
@@ -691,9 +692,7 @@ func TestTheFirstTryOutlivesTheRecipientsDeletion(t *testing.T) {
 		select id, 'session', 's-follower', 'follower', 99, false, true, created_at from events where id = $1
 	`, tried.ID)
 
-	if _, err := store.DeleteUnlistedRecipients(t.Context(), rig.database.Pool, time.Now().Add(-25*time.Hour), func() bool { return false }); err != nil {
-		t.Fatalf("run the deletion pass: %v", err)
-	}
+	deleteUnlistedRecipients(t, rig.database)
 
 	var sessions int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from event_recipients where addressee_kind = 'session'`).Scan(&sessions); err != nil {

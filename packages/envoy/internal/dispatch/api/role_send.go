@@ -15,8 +15,12 @@ func (s *server) throughRoleService(d resolvedDelivery) bool {
 func (s *server) sendToRole(ctx context.Context, d preparedDelivery) sendOutcome {
 	role := routeRole(d.route)
 	envelope := rolePostEnvelope(d.resolvedDelivery, role)
+	publicationID := envelope.DedupeKey
+	if claim, err := contracts.RoleClaimOf(role); err == nil && d.publicationNumber != nil {
+		publicationID = envoybus.KeptAttemptMsgID(envelope.DedupeKey, claim.Key, *d.publicationNumber)
+	}
 	answer := s.deps.RoleSender.Send(ctx, rolesend.Request{
-		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
+		Role: role, Envelope: envelope, PublicationID: publicationID,
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
 	})
 	outcome := sendOutcome{answer: &answer}
@@ -50,6 +54,17 @@ func (outcome sendOutcome) leftUnsent() bool {
 
 func (outcome sendOutcome) takenByRoleService() bool {
 	return outcome.answer != nil && outcome.failure == ""
+}
+
+func (outcome sendOutcome) endedByEnvoy() bool {
+	return outcome.answer != nil && (outcome.answer.Outcome == rolesend.Refused || outcome.answer.Outcome == rolesend.EndedByEnvoy)
+}
+
+func (outcome sendOutcome) reachedEpoch() uint64 {
+	if outcome.answer == nil || outcome.reached == "" {
+		return 0
+	}
+	return outcome.answer.HolderEpoch
 }
 
 func (outcome sendOutcome) told(kept string) rolesend.Account {

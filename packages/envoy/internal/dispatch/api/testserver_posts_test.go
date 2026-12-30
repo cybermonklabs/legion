@@ -1,11 +1,15 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/rolesend"
+import (
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+)
 
 type postsTestOptions struct {
 	agentPublisher   AgentPublisher
 	noAgentPublisher bool
 	roleSender       rolesend.Sender
+	roleHolders      dispatchenvoy.RoleHolders
 }
 
 func postsTestInput(options postsTestOptions) PostsDepsInput {
@@ -16,5 +20,5 @@ func postsTestInput(options postsTestOptions) PostsDepsInput {
 	case agentPublisher == nil:
 		agentPublisher = NewAgentPublishRecorder()
 	}
-	return PostsDepsInput{AgentPublisher: agentPublisher, RoleSender: options.roleSender}
+	return PostsDepsInput{AgentPublisher: agentPublisher, RoleSender: options.roleSender, RoleHolders: options.roleHolders}
 }

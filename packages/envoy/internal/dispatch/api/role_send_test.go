@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,11 +10,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -38,6 +41,9 @@ func (s *toldRoleSender) Send(_ context.Context, request rolesend.Request) roles
 	}
 	answer := s.next[0]
 	s.next = s.next[1:]
+	if answer.Holder != "" && answer.HolderEpoch == 0 {
+		answer.HolderEpoch = 1
+	}
 	if answer.EventID == "" && (answer.Outcome == rolesend.Delivered || answer.Outcome == rolesend.Stored) {
 		answer.EventID = request.Envelope.EventID
 	}
@@ -61,11 +67,12 @@ type holderReads struct {
 
 	mu     sync.Mutex
 	answer http.HandlerFunc
+	epoch  uint64
 }
 
 func newHolderReads(t *testing.T) *holderReads {
 	t.Helper()
-	reads := &holderReads{answer: nobodyHolds}
+	reads := &holderReads{answer: nobodyHolds, epoch: 1}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("%s %s reached the listener, want no message to a role sent through it", r.Method, r.URL.Path)
@@ -82,11 +89,41 @@ func newHolderReads(t *testing.T) *holderReads {
 	return reads
 }
 
-func (r *holderReads) set(answer http.HandlerFunc) {
+func (r *holderReads) set(answer http.HandlerFunc) { r.setAt(answer, 1) }
+
+func (r *holderReads) setAt(answer http.HandlerFunc, epoch uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.answer = answer
+	r.answer, r.epoch = answer, epoch
 }
+
+func (r *holderReads) Holder(ctx context.Context, role string) (held envoy.RoleHolder, err error) {
+	r.mu.Lock()
+	answer, epoch := r.answer, r.epoch
+	r.mu.Unlock()
+	unread := errors.Join(envoy.ErrUnavailable, envoy.ErrUnreachable)
+	defer func() {
+		if recover() != nil {
+			held, err = envoy.RoleHolder{}, unread
+		}
+	}()
+	response := httptest.NewRecorder()
+	answer(response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/roles/"+role, nil))
+	switch response.Code {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return envoy.RoleHolder{}, envoy.ErrNoRoleHolder
+	default:
+		return envoy.RoleHolder{}, unread
+	}
+	var read listenerwire.RoleHolder
+	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+		return envoy.RoleHolder{}, err
+	}
+	return envoy.RoleHolder{SessionID: read.Holder, State: string(read.HolderState), LastSeen: *read.LastSeen, Epoch: epoch}, nil
+}
+
+func (r *holderReads) Holders(context.Context) ([]envoy.HeldRole, error) { return nil, nil }
 
 func nobodyHolds(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNotFound)
@@ -103,19 +140,22 @@ func readGetsNoAnswer(http.ResponseWriter, *http.Request) { panic(http.ErrAbortH
 type roleSendRig struct {
 	handler  http.Handler
 	database *store.Store
+	served   *server
 	server   *server
 	issue    string
 	reads    *holderReads
 	sender   *toldRoleSender
+	older    []string
 }
 
 func newRoleSendRig(t *testing.T) *roleSendRig {
 	t.Helper()
 	rig := &roleSendRig{reads: newHolderReads(t), sender: &toldRoleSender{}}
 	var deps Deps
-	rig.handler, rig.database, deps = newTestServer(t, testServerOptions{
-		envoyURL: rig.reads.url, envoyTimeout: pastAnyRun, roleSender: rig.sender,
+	rig.handler, rig.database, deps, rig.served = newRegisteredTestServer(t, testServerOptions{
+		envoyURL: rig.reads.url, envoyTimeout: pastAnyRun, roleSender: rig.sender, roleHolders: rig.reads,
 	})
+	t.Cleanup(func() { storetest.RequireEpochOfEachRoleSession(t, rig.database, rig.older...) })
 	rig.server = directServer(deps)
 	rig.issue = createInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
 	return rig
@@ -291,7 +331,14 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 				for _, intent := range intentsOf(t, rig.database, post.ID) {
 					keys = append(keys, "publish."+intent.DedupeID)
 				}
-				requireKeys(t, rig.sender.requests(), post, keys...)
+				asked := rig.sender.requests()
+				if kind == listenerwire.DispatchPostMessage {
+					if want := envoybus.KeptAttemptMsgID(keys[1], servedRole, 2); asked[len(asked)-1].PublicationID != want {
+						t.Errorf("the Retry after the refusal went under the id %q, want one of its own, %q", asked[len(asked)-1].PublicationID, want)
+					}
+					asked[len(asked)-1].PublicationID = keys[1]
+				}
+				requireKeys(t, asked, post, keys...)
 			})
 		}
 	})
@@ -332,7 +379,6 @@ func TestAnAttemptOfALaterReleaseIsNotSentToTheRoleService(t *testing.T) {
 const (
 	unconfirmedSend = "Envoy did not confirm that it took the message for the role; the message may already have been delivered."
 	unreadSend      = "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered."
-	holderLacksMode = "session s-role-holder (Holder) does not advertise steer"
 )
 
 func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
@@ -395,9 +441,7 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					recordedAttempt{state: "failed", session: holder, failure: "`a_later_word`"}, ""},
 				{"refused with a bare 400", held, []rolesend.Answer{rolesend.StatusAnswer(400)},
 					recordedAttempt{state: "failed", session: holder, failure: "Envoy found a fault in Dispatch's request (`bad_request`)"}, ""},
-				{"refused with forbidden_mode, by the holder that was read", holds(holder, "aside"), []rolesend.Answer{refused("forbidden_mode")},
-					recordedAttempt{state: "failed", session: holder, failure: holderLacksMode, resolveError: holderLacksMode}, ""},
-				{"refused with forbidden_mode, by a holder that was not read so", held, []rolesend.Answer{refused("forbidden_mode")},
+				{"refused with forbidden_mode", held, []rolesend.Answer{refused("forbidden_mode")},
 					recordedAttempt{state: "failed", session: holder, failure: "the session that holds this role does not take this kind of message (`forbidden_mode`)"}, ""},
 
 				{"ended as expired", held, []rolesend.Answer{unavailable("maybe_stored"), ended("expired")},

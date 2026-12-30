@@ -4,6 +4,7 @@ package outbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,11 +22,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/rolefence"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -96,9 +99,11 @@ type Deps struct {
 	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
-	// roles.Buckets for both, reading on Publisher's connection.
-	RoleClaims roles.ClaimStore
-	Sessions   roles.SessionLookup
+	// roles.Buckets for both, reading on Publisher's connection. RoleHolders, where it is set, is
+	// asked in their place: cmd/dispatch sets it wherever Envoy's role service says who holds a role.
+	RoleClaims  roles.ClaimStore
+	Sessions    roles.SessionLookup
+	RoleHolders dispatchenvoy.RoleHolders
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
 	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
 	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
@@ -891,9 +896,11 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 	release := event.resolveLost
 	// awaitService counts the failures that are a wait for the role service.
 	awaitService := 0
-	// waits is a copy of this event that waits for a mention of its comment still being sent, or for a
-	// running controller (sendState waiting): it blocks the event and costs it no attempt.
+	// waits is a copy of this event that waits for a mention of its comment still being sent, for a
+	// running controller or for its next id (sendState waiting): it blocks the event and costs it no
+	// attempt. The event is read again after waitsFor, the shortest of those waits.
 	waits, waitsOn := false, "a mention's delivery"
+	var waitsFor time.Duration
 	blockers := slices.Clone(event.held)
 	answerLost := false
 	for _, send := range event.sends {
@@ -931,9 +938,16 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			// so the copy behind it is decided again on the next try (decidePostIntentCopy). It
 			// is no failure of the bus and no destination reached, so the event is blocked on it
 			// and the subject stays owed (owedKeys).
+			waitFor := cmp.Or(send.newIDWait, mentionPendingDelay)
+			if !waits || waitFor < waitsFor {
+				waitsFor = waitFor
+			}
 			waits = true
-			if errors.Is(send.err, errNoRunningController) {
+			switch {
+			case errors.Is(send.err, errNoRunningController):
 				waitsOn = "a running controller"
+			case errors.Is(send.err, errNewIDWaits):
+				waitsOn = "the next id of a role's copy"
 			}
 		default:
 			release = true
@@ -974,8 +988,8 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			d.log().Debug("dispatch outbox: event waits on "+waitsOn, "event_id", event.event.ID)
 			result.state = blocked
 		}
-		if waits && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
-			result.delay = new(mentionPendingDelay)
+		if waits && result.state == blocked && (result.delay == nil || waitsFor < *result.delay) {
+			result.delay = new(waitsFor)
 		}
 		return result
 	}
@@ -1135,9 +1149,9 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // the roles and sessions it reached, the pages under them, each role's held_by tuple and the
 // delivered_to tuple of every delivery. Those arms are written whoever holds the publisher
 // hold, as the reached destinations are: a delivery that happened is no schedule to make. They
-// take no owner row - this statement runs on a pooled connection with no transaction of its own
-// - and each is repeat-safe under the store's two partial repeat keys, which is what a record
-// that is retried needs.
+// take no owner row - this statement runs on a pooled connection, in a transaction of its own only
+// where it raises the epoch of a role (raiseEpochs) - and each is repeat-safe under the store's two
+// partial repeat keys, which is what a record that is retried needs.
 //
 // The lookup path's recipient rows of an event, one for each destination the event reached
 // (lookupPathRecipients), are written only where this statement's update recorded that event
@@ -1238,19 +1252,18 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows,
 		recipientTries, recipientTryReasons, rolesend.MaybeStored}
-	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
-	if err != nil {
-		return false, fmt.Errorf("record the batch's outcome: %w", err)
-	}
-	if arms != "" {
-		arms = ",\n" + arms
-	}
-	args = append(args, stored...)
 	var holds bool
 	var recordedWarnings []int64
 	var closed int64
-	if err := deps.lanes.statement(func() error {
-		return deps.Store.Pool.QueryRow(ctx, `
+	record := func(q store.Queryer) error {
+		arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
+		if err != nil {
+			return err
+		}
+		if arms != "" {
+			arms = ",\n" + arms
+		}
+		return q.QueryRow(ctx, `
 		with event_record_hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
@@ -1337,8 +1350,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		select mine, (select count(*) from recorded where closed),
 			(select array_agg(warning_id) from recorded where warning_id is not null)
 		from event_record_hold
-	`, args...).Scan(&holds, &closed, &recordedWarnings)
-	}); err != nil {
+	`, append(args, stored...)...).Scan(&holds, &closed, &recordedWarnings)
+	}
+	if err := deps.lanes.statement(func() error { return inRaisedEpochs(ctx, deps.Store, &reached, record) }); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	deps.EventsPublished.Add(closed)
@@ -1353,6 +1367,41 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		}
 	}
 	return holds, nil
+}
+
+func inRaisedEpochs(ctx context.Context, database *store.Store, reached *graphWrite, record func(store.Queryer) error) error {
+	if len(reached.epochs) == 0 {
+		return record(database.Pool)
+	}
+	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := raiseEpochs(ctx, tx, reached); err != nil {
+			return err
+		}
+		return record(tx)
+	})
+}
+
+func raiseEpochs(ctx context.Context, tx pgx.Tx, reached *graphWrite) error {
+	keys := make(map[string]string, len(reached.epochs))
+	for _, held := range reached.epochs {
+		claim, err := contracts.RoleClaimOf(held.role)
+		if err != nil {
+			return err
+		}
+		keys[held.role] = claim.Key
+	}
+	slices.SortFunc(reached.epochs, func(a, b roleEpoch) int {
+		return cmp.Or(cmp.Compare(keys[a.role], keys[b.role]), cmp.Compare(b.epoch, a.epoch))
+	})
+	for _, held := range reached.epochs {
+		switch err := rolefence.Raise(ctx, tx, held.role, held.epoch); {
+		case errors.Is(err, rolefence.ErrSuperseded):
+			reached.dropHolder(held.role)
+		case err != nil:
+			return err
+		}
+	}
+	return nil
 }
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope
