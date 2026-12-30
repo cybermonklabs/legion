@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -421,11 +425,11 @@ func TestAPartialReadThatLeavesWorkOwesTheNextPassACompleteRead(t *testing.T) {
 
 // A pass that cannot read the stream leaves read_at, since it cannot tell which events are
 // applied, and has the next pass read the repository whole. A complete read brought forward that
-// fails leaves read_at and stays owed: the pass after it reads whole too, renews read_at and ends
-// the repairs owed.
+// fails stays owed, but its durable is caught up, so it moves read_at and leaves complete_read_at:
+// the pass after it reads whole too, renews both and ends the repairs owed.
 //
 // Fails where only the slow reconcile and a gap bring a complete read: neither pass after the
-// unread stream reads the list.
+// unread stream reads the list. Fails where the failed complete read leaves read_at.
 func TestACompleteReadBroughtForwardStaysOwedUntilOneSucceeds(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -435,7 +439,7 @@ func TestACompleteReadBroughtForwardStaysOwedUntilOneSucceeds(t *testing.T) {
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the cold start: %v", err)
 	}
-	cold, _ := windowReadAt(t, ctx, r.pool)
+	cold, coldComplete := windowReadAt(t, ctx, r.pool)
 	var logs logtest.Buffer
 	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	feed.err = errors.New("no stream")
@@ -454,8 +458,9 @@ func TestACompleteReadBroughtForwardStaysOwedUntilOneSucceeds(t *testing.T) {
 	if err := r.Repair(ctx); err == nil {
 		t.Error("the pass after the unread stream returned no error with the list refused, so it did not read the repository whole")
 	}
-	if readAt, _ := windowReadAt(t, ctx, r.pool); !readAt.Equal(cold) {
-		t.Errorf("read_at after a pass without the stream and a failed complete read = %s, want the cold start's %s", readAt, cold)
+	if readAt, complete := windowReadAt(t, ctx, r.pool); !readAt.After(cold) || !complete.Equal(coldComplete) {
+		t.Errorf("after a pass without the stream and a failed complete read, the durable caught up, read_at = %s and complete_read_at = %s, want read_at past %s and complete_read_at left at %s",
+			readAt, complete, cold, coldComplete)
 	}
 
 	fake.mu.Lock()
@@ -715,6 +720,243 @@ func TestAPushOwesTheCodeOwnersFileOnlyWhereItMayHaveChangedIt(t *testing.T) {
 			}
 			if got := source.p["code_owners_owed"]; got != fmt.Sprint(row.owes) {
 				t.Errorf("code_owners_owed = %q, want %t", got, row.owes)
+			}
+		})
+	}
+}
+
+// TestAFailedReadOfACaughtUpRepositoryStillMovesReadAt: a pass whose read of one pull request
+// fails while the delivery durable is caught up still moves read_at with the pass's start. The
+// window's events are applied, and the read still owed makes only its own pull request unread
+// (mergewindow.PullRequest.ReadOwedSince): #100 stays owed, and complete_read_at stays, so a
+// complete read brought forward stays owed and the next pass lists again. The failures: a repair
+// read GitHub rate-limits, a repair read the end of the pass's context cuts off, and the slow
+// reconcile's complete read where GitHub refuses the direct read of retained #30. Control: a
+// complete read a base move owes leaves read_at where its read fails, as its facts predate the
+// move.
+//
+// Fails where a failed read returns before the caught-up read_at is written.
+func TestAFailedReadOfACaughtUpRepositoryStillMovesReadAt(t *testing.T) {
+	t.Parallel()
+	refuseRetained := func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 30, "main")
+		seedWindowObservation(t, t.Context(), r.pool, 30, "head-30")
+		fake.mu.Lock()
+		fake.directRefused = true
+		fake.mu.Unlock()
+	}
+	for _, row := range []struct {
+		name         string
+		whole, moves bool
+		prepare      func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, cancel context.CancelFunc)
+	}{
+		{"a repair read GitHub rate-limits", false, true, func(t *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ context.CancelFunc) {
+			fake.mu.Lock()
+			fake.reply = func(w http.ResponseWriter, _, query string) bool {
+				if !strings.Contains(query, "pullRequest(number:$n0)") {
+					return false
+				}
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "RATE_LIMITED", "message": "API rate limit exceeded for installation"}}})
+				return true
+			}
+			fake.mu.Unlock()
+		}},
+		{"a repair read the end of the pass's context cuts off", false, true, func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, cancel context.CancelFunc) {
+			fake.mu.Lock()
+			fake.beforeDirect = cancel
+			fake.mu.Unlock()
+		}},
+		{"the slow reconcile's complete read, a retained pull request refused", true, true, func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ context.CancelFunc) {
+			oweWindowSlowReconcile(t, t.Context(), r.pool)
+			refuseRetained(t, r, fake)
+		}},
+		{"control: a complete read a base move owes, a retained pull request refused", true, false, func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ context.CancelFunc) {
+			if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
+				t.Fatal(err)
+			}
+			refuseRetained(t, r, fake)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			r.WithEventFeed(caughtUpFeed())
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the cold start: %v", err)
+			}
+			oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100)
+			pass, cancel := context.WithCancel(ctx)
+			defer cancel()
+			row.prepare(t, r, fake, cancel)
+			prior, priorComplete := windowReadAt(t, ctx, r.pool)
+			before := windowGitHubReadsOf(fake).lists
+			if err := r.Repair(pass); err == nil {
+				t.Fatal("control: the pass with a failed read returned no error")
+			}
+			lists, wantLists := windowGitHubReadsOf(fake).lists-before, 0
+			if row.whole {
+				wantLists = 1
+			}
+			readAt, complete := windowReadAt(t, ctx, r.pool)
+			if lists != wantLists || readAt.After(prior) != row.moves || !complete.Equal(priorComplete) {
+				t.Errorf("the pass made %d list reads, read_at %s, complete_read_at %s; want %d list reads, read_at moved past %s %t, complete_read_at left at %s",
+					lists, readAt, complete, wantLists, prior, row.moves, priorComplete)
+			}
+			if owed := windowOwed(t, ctx, r.pool); !slices.Equal(owed, []int{100}) {
+				t.Errorf("after the failed read the repairs of %v are owed, want #100's", owed)
+			}
+			if !row.whole {
+				return
+			}
+			before = windowGitHubReadsOf(fake).lists
+			_ = r.Repair(ctx)
+			if lists := windowGitHubReadsOf(fake).lists - before; lists != 1 {
+				t.Errorf("the pass after the failed complete read made %d list reads, want the complete read still owed", lists)
+			}
+		})
+	}
+}
+
+type windowChecksVersionFault struct{ number int }
+
+func (f windowChecksVersionFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.Contains(data.SQL, "select version from") || len(data.Args) < 2 || data.Args[1] != f.number {
+		return ctx
+	}
+	failed, fail := context.WithCancel(ctx)
+	fail()
+	return failed
+}
+
+func (windowChecksVersionFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestARepairReadThatFailsAfterItsFactsStaysOwed: a repair read that commits #100's facts, with
+// their mergeable_read_at, and then fails to read the version of #100's CI record leaves #100's
+// repair owed, so #100 is unread once the read has been owed for longer than
+// mergewindow.GitHubReadBound. #101, read whole in the same batch, ends its repair. The pass lists
+// the failed read in left.
+//
+// Fails where the repair pass ends each repair whose facts carry a mergeable_read_at from after
+// the read began, though the rest of the read failed.
+func TestARepairReadThatFailsAfterItsFactsStaysOwed(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100, 101)
+	r.pool = storetest.Traced(t, r.pool, windowChecksVersionFault{number: 100}, nil)
+	var logs logtest.Buffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass: %v", err)
+	}
+	var read bool
+	if err := r.pool.QueryRow(ctx, `select mergeable_read_at is not null from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 100`).Scan(&read); err != nil || !read {
+		t.Fatalf("control: #100's facts did not commit before the read of its CI record failed: %t, %v", read, err)
+	}
+	if owed := windowOwed(t, ctx, r.pool); !slices.Equal(owed, []int{100}) {
+		t.Errorf("the repairs of %v are owed, want #100's alone", owed)
+	}
+	if left, want := windowLeft(t, &logs), [][]string{{windowLeftFailed}}; !slices.EqualFunc(left, want, slices.Equal[[]string]) {
+		t.Errorf("the repair pass logged left %q, want %q", left, want)
+	}
+}
+
+// TestAnUnansweredRepairReadIsLeftFailed: a repair read whose answer leaves out #100's alias,
+// with no error that names it, leaves #100's repair owed, and the pass lists the failed read in
+// left, as it does for a read GitHub refuses.
+//
+// Fails where only a read that returned an error is listed in left.
+func TestAnUnansweredRepairReadIsLeftFailed(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100)
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{100: true}
+	fake.mu.Unlock()
+	var logs logtest.Buffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass: %v", err)
+	}
+	if owed := windowOwed(t, ctx, r.pool); !slices.Equal(owed, []int{100}) {
+		t.Errorf("the repairs of %v are owed, want #100's", owed)
+	}
+	if left, want := windowLeft(t, &logs), [][]string{{windowLeftFailed}}; !slices.EqualFunc(left, want, slices.Equal[[]string]) {
+		t.Errorf("the repair pass logged left %q, want %q", left, want)
+	}
+}
+
+// TestTheReleaseBeforesMergeableRepairsOweThisReleaseNoRead: the release before this one owes a
+// read of a pull request whose mergeable answer GitHub has not given (reason "mergeable"), and a
+// replica of it can still write one during a rollout. This release reads no mergeable answer, so
+// such a row makes no pull request unread (mergewindow.PullRequest.ReadOwedSince), however long
+// it has been owed, and the repair pass neither reads nor ends it: the row stays for a rollback
+// image. A repair this release owes on that row takes over its reason and its owed time, so it is
+// owed from then, and read and ended as any other.
+//
+// Fails where every reason counts: the legacy row past the bound makes #7 unread, and the pass
+// reads #7 and ends the row. Fails for the new repair where the row keeps the legacy reason or
+// owed time.
+func TestTheReleaseBeforesMergeableRepairsOweThisReleaseNoRead(t *testing.T) {
+	t.Parallel()
+	for _, newDebt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("new_debt=%t", newDebt), func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			r.WithEventFeed(caughtUpFeed())
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the cold start: %v", err)
+			}
+			fake.mu.Lock()
+			fake.direct[7] = windowTestPull(7, "main")
+			fake.mu.Unlock()
+			if _, err := r.pool.Exec(ctx, `insert into merge_window_repairs (repo, number, reason, owed_at)
+				values ('acme/widgets', 7, 'mergeable', clock_timestamp() - $1::interval)`, mergewindow.GitHubReadBound+time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if newDebt {
+				if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 7, windowRepairMarker); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
+			if i < 0 {
+				t.Fatalf("#7 is not in the snapshot: %+v", s.PullRequests)
+			}
+			if since := s.PullRequests[i].ReadOwedSince; since != nil {
+				t.Errorf("#7 is unread for a read owed since %s, want no read owed past the bound", since)
+			}
+			before := windowGitHubReadsOf(fake).direct
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the repair pass: %v", err)
+			}
+			wantDirect, wantOwed := 0, []int{7}
+			if newDebt {
+				wantDirect, wantOwed = 1, nil
+			}
+			if direct := windowGitHubReadsOf(fake).direct - before; direct != wantDirect {
+				t.Errorf("the repair pass made %d direct reads, want %d", direct, wantDirect)
+			}
+			if owed := windowOwed(t, ctx, r.pool); !slices.Equal(owed, wantOwed) {
+				t.Errorf("after the repair pass the repairs of %v are owed, want %v", owed, wantOwed)
 			}
 		})
 	}

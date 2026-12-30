@@ -496,10 +496,11 @@ func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 // of its required check with no App id, as a check run GitHub sent without its App leaves, and the
 // rule names no App. GitHub's rollup shows run 7001 of that check by App 15368. A record that names
 // no App matches only GitHub's run with the same run id, so a record of run 7001 leaves the rollup
-// current, the first complete read is recorded, and the window is read. A record of an earlier run
-// may come from another App whose run the rollup does not show, and a record of a later run is
-// newer than the rollup: each holds the rollup behind, the read stays incomplete and the window
-// reads "GitHub not read yet".
+// current, #7's head checks are read and the read completes. A record of an earlier run may come
+// from another App whose run the rollup does not show, and a record of a later run is newer than
+// the rollup: each holds the rollup behind, #7's head checks stay unread and the read stays
+// incomplete. Each read lists every open pull request, so it records the first coverage and the
+// window is read.
 func TestGitHubReadinessCompletesBesideACheckRecordWithNoApp(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -540,8 +541,11 @@ func TestGitHubReadinessCompletesBesideACheckRecordWithNoApp(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if read := snapshot.Unread != "GitHub not read yet"; read != row.complete {
-				t.Fatalf("the window's unread fact = %q, want it read = %t", snapshot.Unread, row.complete)
+			if snapshot.Unread == "GitHub not read yet" {
+				t.Fatalf("the window's unread fact = %q, want it read", snapshot.Unread)
+			}
+			if got := readGitHubReadinessTest(t, r)["head_checks"]; (got != nil) != row.complete {
+				t.Fatalf("#7's head checks = %v, want them read = %t", got, row.complete)
 			}
 		})
 	}
