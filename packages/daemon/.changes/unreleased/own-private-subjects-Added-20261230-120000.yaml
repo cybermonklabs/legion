@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  The daemon also reads its own project's private subjects: issue events, project updates,
+  access changes and listener wakes published under `private.<KEY>.`, where `<KEY>` is its project's key. It handles
+  them as it handles their public forms.
+time: 2026-12-30T12:00:00Z
+custom:
+    Issue: own-private-subjects
