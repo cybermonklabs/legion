@@ -469,7 +469,8 @@ jobs:
             echo '::error::Cannot read the source inventory step from the comparison base.'
             exit 1
           fi
-          exec bash "$scratch/inventory.sh"
+          # The old step skipped package selection runs. This job owns the source check.
+          exec env -u LEGION_PACKAGE_TESTS bash "$scratch/inventory.sh"
 
       - name: Check test inventory against the comparison base
         id: inventory
