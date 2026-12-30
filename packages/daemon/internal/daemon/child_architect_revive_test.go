@@ -64,6 +64,80 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAfterItsRetryDelay(t *testi
 	wantChildArchitectFailureNotice(rig)
 }
 
+func TestAFailedChildArchitectsRetryLeavesTheChildsWorkingPlannerInItsTurn(t *testing.T) {
+	t.Parallel()
+	rig := newTaskNativeChildArchitectRig(t)
+	clock := &childArchitectRetryClock{microClock()}
+	rig.sup.deps.Clock = clock
+	machine := admitChildForArchitectRetry(rig)
+	planner := startChildTaskPlanner(rig, clock.Now())
+	before, calls := failChildArchitect(rig, machine, clock.Now())
+	due := clock.Now().Add(time.Hour)
+
+	rig.drain()
+	wantChildArchitectFailureNotice(rig)
+	planner.wantStillInItsTurn("the architect's failure")
+
+	drainChildArchitectRetry(rig, clock, due.Add(-time.Microsecond))
+	wantNoChildArchitectLaunch(rig, before.Token, calls)
+	planner.wantStillInItsTurn("the wait for the architect's retry")
+
+	drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
+	planner.wantStillInItsTurn("the architect's retry")
+	wantChildArchitectResume(rig, before, calls)
+	rig.boot(doorChild, claim.RoleArchitect, childRetrySession)
+	rig.drain()
+	if ready := machine.Claim(); ready.State != supervise.StateReady || ready.Session != before.Session {
+		t.Fatalf("the child's architect after its retry registered is %s on session %q, want ready on %q", ready.State, ready.Session, before.Session)
+	}
+	planner.wantStillInItsTurn("the retried architect's registration")
+}
+
+type childTaskPlanner struct {
+	rig     *childArchitectRig
+	token   claim.Token
+	locator runtime.Locator
+	turn    time.Time
+	machine *supervise.Machine
+	calls   int
+}
+
+func startChildTaskPlanner(rig *childArchitectRig, at time.Time) childTaskPlanner {
+	rig.t.Helper()
+	token := mustClaimToken(rig.t, doorChild, claim.RolePlanner)
+	locator, err := rig.rt.Spawn(rig.ctx, runtime.SpawnSpec{
+		Claim: token, Tree: doorChild, Issue: doorChild, Role: claim.RolePlanner, Generation: 1, TaskScope: true,
+	})
+	if err != nil {
+		rig.t.Fatalf("launch the child task's planner: %v", err)
+	}
+	turn := at.Truncate(time.Microsecond)
+	machine, _, err := createPinnedForTest(rig.t, rig.sup, rig.ctx, supervise.Claim{
+		Token: token, Project: "legion", Tree: doorChild, Issue: doorChild, Role: claim.RolePlanner,
+		State: supervise.StateWorking, Generation: 1, Session: "ses-child-planner", Locator: &locator, LastTurnStart: turn,
+	})
+	if err != nil {
+		rig.t.Fatalf("record the planner working in the child's own tree: %v", err)
+	}
+	return childTaskPlanner{rig: rig, token: token, locator: locator, turn: turn, machine: machine, calls: len(rig.rt.Calls())}
+}
+
+func (p childTaskPlanner) wantStillInItsTurn(after string) {
+	p.rig.t.Helper()
+	got := p.machine.Claim()
+	turn, open := got.OpenTurn()
+	if got.State != supervise.StateWorking || got.Locator == nil || got.Locator.Incarnation != p.locator.Incarnation ||
+		got.Generation != 1 || got.Session != "ses-child-planner" || got.Tree != doorChild || !open || !turn.Equal(p.turn) {
+		p.rig.t.Fatalf("the planner after %s = %+v, want the same process and session still in the turn it began at %s", after, got, p.turn)
+	}
+	for _, call := range p.rig.rt.Calls()[p.calls:] {
+		if call.Method == "Stop" && call.Locator.Claim == p.token || call.Method == "Release" && call.Released.Claim == p.token ||
+			(call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == p.token {
+			p.rig.t.Fatalf("%s reached the planner's process with %s: %+v", after, call.Method, call)
+		}
+	}
+}
+
 func TestAFailedChildArchitectKeepsItsRetryWhileItsTreeLingers(t *testing.T) {
 	t.Parallel()
 	rig := newTaskNativeChildArchitectRig(t)
