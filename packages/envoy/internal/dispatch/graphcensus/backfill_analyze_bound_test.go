@@ -2,12 +2,12 @@ package graphcensus
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -71,10 +71,9 @@ func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
 		_, err := session.Pool.Exec(ctx, walkedColumnsAnalysis)
 		return err
 	})
-	var pgError *pgconn.PgError
-	if !errors.As(control, &pgError) || pgError.Code != "57014" {
-		t.Fatalf("control: the analyze with no bound of its own answered %v, want SQLSTATE 57014 from the role's default of %s: the role's default does not end an analyze with no bound of its own here, so this test reads nothing",
-			control, storetest.LockWaitRoleDefault)
+	if !store.ReadSQLState(control).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("control: the analyze with no bound of its own answered %v, want SQLSTATE %s from the role's default of %s: the role's default does not end an analyze with no bound of its own here, so this test reads nothing",
+			control, pgerrcode.QueryCanceled, storetest.LockWaitRoleDefault)
 	}
 	if err := behindAHold("analyzeWalkedColumns", false, func() error { return analyzeWalkedColumns(ctx, session) }); err != nil {
 		t.Fatalf("analyzeWalkedColumns answered %v after waiting %s past the role's default of %s, want no error: it runs under walkedColumnsAnalysisTimeout (%s)",

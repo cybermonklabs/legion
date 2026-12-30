@@ -118,14 +118,7 @@ func holdsLineEnd(row *Node) bool {
 		case "html":
 			see(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value())
 		case "image":
-			image := attrsOf[ImageAttrs](node.Attrs.Core)
-			see(image.Alt.Value())
-			see(image.Title.Value())
-		}
-		for _, mark := range node.Marks {
-			if mark.Type == "link" {
-				see(attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value())
-			}
+			see(attrsOf[ImageAttrs](node.Attrs.Core).Alt.Value())
 		}
 		return !found
 	})

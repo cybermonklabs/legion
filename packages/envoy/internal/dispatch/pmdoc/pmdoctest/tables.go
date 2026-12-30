@@ -174,10 +174,14 @@ func (t *Tables) inline() *pmdoc.Node {
 	text := func(text string, marks ...pmdoc.Mark) *pmdoc.Node {
 		return &pmdoc.Node{Type: "text", Text: text, Marks: marks}
 	}
-	link := func(href string) pmdoc.Mark {
-		return pmdoc.Mark{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some(href), Title: pmdoc.Null[string]()}}}
-	}
 	code, number := pmdoc.Mark{Type: "inlineCode"}, t.random.IntN(1000)
+	title := pmdoc.Null[string]()
+	if number%3 == 0 {
+		title = pmdoc.Some("two\nlines")
+	}
+	link := func(href string, title pmdoc.Attr[string]) pmdoc.Mark {
+		return pmdoc.Mark{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some(href), Title: title}}}
+	}
 	switch t.random.IntN(12) {
 	case 0:
 		return text(fmt.Sprintf("left | right %d", number))
@@ -186,10 +190,10 @@ func (t *Tables) inline() *pmdoc.Node {
 	case 2:
 		return text(fmt.Sprintf(`one\|two%d`, number), code)
 	case 3:
-		return text(fmt.Sprintf("the page %d", number), link(fmt.Sprintf("https://example.com/%d?a|b", number)))
+		return text(fmt.Sprintf("the page %d", number), link(fmt.Sprintf("https://example.com/%d?a|b", number), title))
 	case 4:
 		address := fmt.Sprintf("https://example.com/%d", number)
-		return text(address, link(address))
+		return text(address, link(address, pmdoc.Null[string]()))
 	case 5:
 		return &pmdoc.Node{Type: "footnote_reference", Attrs: pmdoc.Attrs{Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("note")}}}
 	case 6:
@@ -198,7 +202,7 @@ func (t *Tables) inline() *pmdoc.Node {
 		return html(fmt.Sprintf(`<b title="a|b%d">`, number))
 	case 8:
 		return &pmdoc.Node{Type: "image", Attrs: pmdoc.Attrs{Core: pmdoc.ImageAttrs{
-			Src: pmdoc.Some(fmt.Sprintf("https://example.com/%d.png", number)), Alt: pmdoc.Some("a | picture"), Title: pmdoc.Null[string](),
+			Src: pmdoc.Some(fmt.Sprintf("https://example.com/%d.png", number)), Alt: pmdoc.Some("a | picture"), Title: title,
 		}}}
 	default:
 		return text(fmt.Sprintf("words of cell %d, --- *and* [^note] [more] ", number))
@@ -213,17 +217,10 @@ func (t *Tables) split() *pmdoc.Node {
 // LineEnds is one inline node of each kind that a table cell writes on two lines, so that its row
 // reads back as two.
 func LineEnds() []*pmdoc.Node {
-	title := pmdoc.Some("two\nlines")
 	return []*pmdoc.Node{
 		html("<b\ntitle=\"two lines\">"),
 		html("<b\rtitle=\"two lines\">"),
 		{Type: "text", Text: "two\nlines", Marks: []pmdoc.Mark{{Type: "inlineCode"}}},
-		{Type: "text", Text: "two lines", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{
-			Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://example.com/two"), Title: title},
-		}}}},
-		{Type: "image", Attrs: pmdoc.Attrs{Core: pmdoc.ImageAttrs{
-			Src: pmdoc.Some("https://example.com/two.png"), Alt: pmdoc.Some("a picture"), Title: title,
-		}}},
 	}
 }
 
