@@ -877,6 +877,13 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the app private key secret key", "appPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretKey = seed }},
 		{"a seed as the link client secret name", "githubLinkClientSecretName", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretName = lower }},
 		{"a seed as the link client secret key", "githubLinkClientSecretKey", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretKey = seed }},
+		{"a seed as the push key secret name", "pushKeySecretName", func(a *gcp.DispatchArgs) { a.PushKeySecretName = lower }},
+		{"a seed as the push key secret key", "pushKeySecretKey", func(a *gcp.DispatchArgs) { a.PushKeySecretKey = seed }},
+		{"a seed as the sign-in client secret name", "signInClientSecretName", func(a *gcp.DispatchArgs) { a.SignInClientSecretName = lower }},
+		{"a seed as the sign-in client secret key", "signInClientSecretKey", func(a *gcp.DispatchArgs) { a.SignInClientSecretKey = seed }},
+		{"a seed as a signing key's secret name", "signingKeys[1]", func(a *gcp.DispatchArgs) {
+			a.SigningKeys = []gcp.DispatchSigningKeyArgs{{Generation: pulumi.IntRef(0)}, {SecretName: lower, SecretKey: "value"}}
+		}},
 		{"a lowercase seed inside apiV1End", "apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00Z" + lower }},
 		{"a seed as the verdict App id", "verdictAppId", func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(seed) }},
 		{"a seed as the cancel app client ID", "cancelAppClientId", func(a *gcp.DispatchArgs) { a.CancelAppClientId = seed }},

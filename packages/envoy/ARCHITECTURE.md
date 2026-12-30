@@ -138,6 +138,7 @@ The three share one module, which pins their dependency versions, and one image;
   The bound covers queued payload and retained line-buffer capacities, including recycled buffers, so a burst of large lines cannot leave an unbounded allocation behind.
   The application drain keeps the metrics endpoint available through access-line abandonment accounting, without waiting for a scraper or promising that a final scrape is collected.
   At stop entry, captured default loggers switch to a separate bounded reporter, whose pipe writes are joined after that accounting within the exit budget.
+  The switch comes before the end of the server's jobs, so their context is no child of the signal's: a signal that ended them directly would send their last lines to the queue that a held log pipe filled.
   GitHub receipt records stay on one diagnostic queue to preserve their sequence, and its close record precedes that queue's drain.
 
 - Each module's dependency fields, server state and test fixtures live in files its component note claims, so changes of different modules edit different files.
@@ -386,6 +387,8 @@ The three share one module, which pins their dependency versions, and one image;
   The resumption of owed settlements leaves a document that had no room alone for ten minutes, because each try opens the document's room, and an edit that must rebuild the history is refused while a room is open.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
+  A module's part of the boot configuration, its fields and the reading of its settings, is `cmd/dispatch/boot_config_<module>.go`; `boot_config_core.go` and `boot_config_features.go` call the parts in their order.
+  A boot stops at the first setting that it refuses, and only `config check` names every faulty one.
 
 - The stored settings for new issues can name a session that some callers may not see.
   Their read withholds the session from such a caller, as the list of agents does, and a save with no session by that caller keeps the stored one and does not say so.
@@ -584,6 +587,12 @@ The three share one module, which pins their dependency versions, and one image;
   A boot that finds the extension, or creates it, ranks with BM25 at once, and an answer is marked `indexes_building` while a search index other than `search_items_author`, whose lack leaves nothing out, is not built, unless the question holds stop words alone or the answer's meaning half already marked it.
   So a database moves from one ranking to the other with no state of its own: the mark says what an answer can miss, as in every other index build.
   Both rankings read one table, `search_items`, and differ in one statement, so a move copies no data; what follows the candidate read does not know which ranking ran.
+
+- Each search of the present turns `pg_textsearch`'s shared cache of an index's unwritten rows off for its whole transaction (`pg_textsearch.memtable_cache_enabled`), because a search that finds a row which the cache lacks waits there for every other search that reads the index.
+  The search then reads those rows from the index's own pages, with the same scores.
+  The setting stands in the lists that open the transaction (`searchKeywordScan` and `searchMeaningScan`) and not in the settings of the candidate read, whose reset gives the transaction the server's value back after that read.
+  A search at a past time leaves the setting out (`BeginSearchScan`): it reads no `bm25` index, and it sends each setting in a round trip of its own.
+  A release of `pg_textsearch` that drops the setting and keeps its prefix reserved makes PostgreSQL refuse every search of the present, so an update of the extension checks that the setting is still there.
 
 - The tables of personal tokens (`agent_tokens`, `agent_read_tokens`) hold every person's tokens, so the routes that list, make, change and revoke tokens touch only the rows of the acting person, each under an owner rule of its declaration.
   Where an answer needs a token's name or scopes that its own record lacks, `asks` reads them through `access` from the reader's own rows, under a rule that the route declares, so a record that names another person's token gives neither.
@@ -1155,6 +1164,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So no later refusal or failure leaves the access of an earlier token in place, whatever the consumer's filter still matches, unless this listener's copy of the entry still lacks what another replica has just stored; then the session's next registration narrows it.
   If the narrowing itself fails, the registration is answered 503, and the entry keeps the earlier projects until a retry narrows it.
   An entry left with no project reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
+
+- An events view whose reader stops seeing a project ends, and its next start says that the replay is not complete, so the page reads again all that it holds.
+  The event that took the project away names the project, so it goes only to those who still see it.
+  The view reads its reader again before it sends an event that can take a project away, since the database's notice of the change can come later or never.
+  That read keeps the epoch of the reader before it, so the notice still makes the view send again what it left out.
+  A page that was away learns of the loss from the event log at its resume (`access.LossesSince`).
+  The log can hold a loss that the relay has not reached, so each start keeps the changes to private that the log held then, and such an event ends nothing when it arrives.
+  A group's change does not record whom it took out, so a resume across one tells each reader outside the group to read all again.
+  No event records when a person's limit began, so an open view ends when its reader becomes a limited member, whatever it showed, and a limited member's page reads all again at each resume.
+  An SQL statement alone that makes a project private leaves no event either: its readers' views end, but their pages are not told to read again.
+  The access notice of the database can get lost, so each process of the `api` role also asks every five seconds, while a socket is open, whether anything is restricted, and if so each socket reads its reader again (the job `socket access refresh`, `internal/dispatch/api/socket_access_refresh.go`).
 
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).
   What the event holds for the servers alone (`contracts.WithoutReferenceProjects`) goes in the last step before the session (`lastFrameStep`, `cmd/listener/edge_frames.go`), after every verdict: at the relay inside the network, and at an edge listener at the socket, because the socket judges the event again by its own token, which can name fewer projects than the registration's.
