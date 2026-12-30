@@ -866,11 +866,12 @@ pub enum Why {
 pub struct Unplaced {
     /// The name of the output.
     pub output: String,
-    /// Where the system refused: a directory that can not be written in, or the place of the output.
+    /// Where the system refused: a directory that can not be written in, or the place of the output. Where the plug-in
+    /// refused ([`Step::Refused`]), the place of the output.
     pub path: String,
     /// The number of the error, where the system gave one.
     pub errno: Option<i32>,
-    /// The error, as the system says it.
+    /// The error, as the system says it, or the plug-in's words where it refused.
     pub error: String,
     /// What could not be done.
     pub step: Step,
@@ -884,6 +885,8 @@ pub enum Step {
     Put,
     /// To read what is in its place.
     Read,
+    /// To put it in its place, which the plug-in refused ([`PutAnswer::Refuse`]).
+    Refused,
 }
 
 impl Unplaced {
@@ -895,6 +898,12 @@ impl Unplaced {
     /// The output of this name, whose place the system did not let the run read, at this path with this error.
     pub fn read(output: &str, path: &std::path::Path, error: &std::io::Error) -> Self {
         Self::new(output, path, error, Step::Read)
+    }
+
+    /// The output of this name, at this place, which the plug-in does not let the run put back, in its words.
+    pub fn refused(output: &str, path: &std::path::Path, words: &str) -> Self {
+        let path = path.to_string_lossy().into_owned();
+        Self { output: output.to_owned(), path, errno: None, error: words.to_owned(), step: Step::Refused }
     }
 
     fn new(output: &str, path: &std::path::Path, error: &std::io::Error, step: Step) -> Self {
@@ -914,9 +923,32 @@ impl fmt::Display for Unplaced {
         let doing = match self.step {
             Step::Put => "put back",
             Step::Read => "read",
+            Step::Refused => return write!(to, "its output {} is not put back: {}", self.output, self.error),
         };
         write!(to, "its output {} can not be {doing}: {}: {}", self.output, self.path, self.error)
     }
+}
+
+/// An output of a unit whose result holds, which the run would put back in its place ([`crate::plugin::Plugin::before_put`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToPut {
+    /// The name of the output.
+    pub name: String,
+    /// Its place.
+    pub at: PathBuf,
+}
+
+/// What the plug-in says of an output that the run would put back ([`crate::plugin::Plugin::before_put`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PutAnswer {
+    /// Put it back.
+    Put,
+    /// Put nothing of the unit back, in these words: the unit has no result, and it does not run ([`Step::Refused`]).
+    Refuse(String),
+    /// Leave what is in its place as it is, and keep the unit, with this note to the user. Only for an output that no unit
+    /// reads: one that the plug-in writes beside a result for itself.
+    Leave(String),
 }
 
 fn is_false(value: &bool) -> bool {

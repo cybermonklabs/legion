@@ -42,6 +42,9 @@ enum Placing {
     Unplaced(Unplaced),
     /// It puts these outputs in their places, in this order.
     Puts(Vec<Put>),
+    /// It puts nothing back: the plug-in leaves what stands at each place as it is ([`PutAnswer::Leave`]), and the unit
+    /// is kept.
+    Keeps,
 }
 
 /// An output that the run puts in its place.
@@ -65,6 +68,8 @@ pub enum Foresight {
     /// The run puts these outputs back. `false` where what is foreseen can't show them, so that nothing that reads them
     /// can be told.
     Restores(Vec<String>, bool),
+    /// The run keeps it as it is: the plug-in leaves each output that is not in its place ([`PutAnswer::Leave`]).
+    Keeps,
 }
 
 /// Why a record is not used for which nobody vouches.

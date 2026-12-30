@@ -5,7 +5,7 @@ use crate::drive::End;
 use crate::foreseen::Entry;
 use crate::message::{
     Answer, Asked, Asker, Asks, Claim, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part,
-    Question, Ran, Reply, Request, SPEAKS, Two, Unit, Use,
+    PutAnswer, Question, Ran, Reply, Request, SPEAKS, ToPut, Two, Unit, Use,
 };
 use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
@@ -129,6 +129,15 @@ pub trait Plugin {
     /// is killed after this leaves no outputs in their places without it.
     fn outputs_come_back(&mut self, _unit: &str) -> Result<()> {
         Ok(())
+    }
+    /// What it says of each output of `unit` that the run would put back in its place, in their order, which is that of
+    /// `puts`: [`PutAnswer::Put`], or [`PutAnswer::Refuse`] with its words, where what stands there or beside it is
+    /// somebody's that the plug-in keeps, or [`PutAnswer::Leave`]. The engine asks it before anything of the unit is
+    /// written, in a run and in a status alike, and only where an output is not as the result has it: a unit whose outputs
+    /// are all in their places asks nothing. One refusal puts nothing of the unit back: it has no result then, and it does
+    /// not run. A plug-in that keeps nothing of anybody's says [`PutAnswer::Put`] for each.
+    fn before_put(&mut self, _unit: &str, puts: &[ToPut]) -> Result<Vec<PutAnswer>> {
+        Ok(vec![PutAnswer::Put; puts.len()])
     }
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
     /// takes none leaves that to the engine, which takes them when it hears of the end.
