@@ -277,14 +277,14 @@ func TestTheCopyKeepsCopiedDeltaVersionsSearchableAtTheirCut(t *testing.T) {
 	}
 }
 
-// TestTheIDRuleKeepsADeclaredBinaryHashAndRewritesByteaProse writes a private project's spec whose
+// TestTheIDRuleKeepsTheBytesOfDeclaredBinaryColumns writes a private project's spec whose
 // first version is a delta and gives its form row a text_sha256 whose 32 bytes are the letters of
 // one word that no other row holds, a column copy_rules.go names among artifact_version_forms'
 // MetaTextCols. A login only the private project's user_issue_state holds also stands in the
-// bytea content of a dashboard asset, a table no project owns. After the id rule the hash holds
-// the bytes it held and its letters are no word the rule replaces, and the asset's content holds
-// a made-up login of the same length in place of the private one.
-func TestTheIDRuleKeepsADeclaredBinaryHashAndRewritesByteaProse(t *testing.T) {
+// bytea content of a dashboard asset, a file of the server's own build whose digest stands beside it.
+// After the id rule the hash holds the bytes it held and its letters are no word the rule replaces.
+// The rule replaces the login, and the asset still holds its own bytes.
+func TestTheIDRuleKeepsTheBytesOfDeclaredBinaryColumns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -321,6 +321,9 @@ func TestTheIDRuleKeepsADeclaredBinaryHashAndRewritesByteaProse(t *testing.T) {
 	if image, replaced := ids.words[hash]; replaced {
 		t.Errorf("the id rule replaces the letters of a declared hash as a private word, with %q", image)
 	}
+	if _, replaced := ids.words[login]; !replaced {
+		t.Errorf("the id rule has no made-up word for the private login %q", login)
+	}
 	var kept, asset string
 	if err := database.Pool.QueryRow(ctx, `
 		select convert_from(f.text_sha256, 'UTF8') from artifact_version_forms f join artifact_versions v on v.id = f.version_id
@@ -330,10 +333,11 @@ func TestTheIDRuleKeepsADeclaredBinaryHashAndRewritesByteaProse(t *testing.T) {
 	if kept != hash {
 		t.Errorf("the declared hash holds %q after the id rule, want its bytes %q", kept, hash)
 	}
-	if err := database.Pool.QueryRow(ctx, `select convert_from(content, 'UTF8') from dashboard_assets where path = '/loadtest/asset.txt'`).Scan(&asset); err != nil {
+	var digested bool
+	if err := database.Pool.QueryRow(ctx, `select convert_from(content, 'UTF8'), sha256(content) = sha256 from dashboard_assets where path = '/loadtest/asset.txt'`).Scan(&asset, &digested); err != nil {
 		t.Fatal(err)
 	}
-	if rest, cut := strings.CutPrefix(asset, "asset of "); !cut || rest == login || len(rest) != len(login) {
-		t.Errorf("the asset's bytea content reads %q after the id rule, want %q's private login replaced by one of its length", asset, "asset of "+login)
+	if asset != "asset of "+login || !digested {
+		t.Errorf("the asset's content reads %q after the id rule, and the digest beside it is that content's: %t; want its own bytes, %q, and true", asset, digested, "asset of "+login)
 	}
 }

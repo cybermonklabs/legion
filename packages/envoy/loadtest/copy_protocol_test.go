@@ -772,6 +772,9 @@ func TestH26OccupiedUniqueKeptValuesAreRenamedAsAPermutation(t *testing.T) {
 
 //nolint:paralleltest // The broker verifier uses http.DefaultTransport.
 func TestPrivateActorOriginsAreScrubbedWithoutLosingIdentity(t *testing.T) {
+	if copyReservedKindsHere(t) {
+		return
+	}
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const prose = "production data loss"
@@ -811,9 +814,7 @@ func TestPrivateActorOriginsAreScrubbedWithoutLosingIdentity(t *testing.T) {
 		  and c.author->'origin'->>'session_title' = $2 and e.actor->'origin'->>'session_title' = $2`, comments, prose).Scan(&before); err != nil || before != 2 {
 		t.Fatalf("the real writer did not store both origins: count=%d, %v", before, err)
 	}
-	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
-		t.Fatal(err)
-	}
+	copyReservedKinds(t, database, reservedKindsCopy{Multiple: 1})
 	rows, err := database.Pool.Query(ctx, `select c.issue_key, c.author, e.actor from comments c
 		join events e on e.payload->>'id' = c.id::text
 		where c.id = any($1::uuid[]) and e.type = 'comment.created' order by c.issue_key`, comments)
