@@ -383,7 +383,7 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 	)
 	undenied := natsgrant.Listener("example-host")
 	denied := natsgrant.FamilyDeny(undenied, natsgrant.FamilyGrantListener)
-	mailboxes := []string{mailbox + ">", mailbox + "fence.>", barrier, mailbox + "session.>", mailbox + "role.>", mailbox + "role.*.*.*.>", mailbox + "role.hold.barrier", mailbox + "role.*.hold.barrier"}
+	mailboxes := []string{mailbox + ">", mailbox + "fence.>", barrier, mailbox + "session.>", mailbox + "role.>", mailbox + "role.*.*.*.>", mailbox + "role.*.cutoff.>", mailbox + "role.hold.barrier", mailbox + "role.*.hold.barrier"}
 	rows := func(publisher string, captures ...string) []staticcensus.CapturePublishers {
 		var census []staticcensus.CapturePublishers
 		for _, capture := range captures {
@@ -405,7 +405,8 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 			census: rows("static:gke", mailboxes...),
 			refused: slices.Concat(refusedOf(mailbox+">", "the static user gke"), refusedOf(mailbox+"fence.>", "the static user gke"),
 				refusedOf(mailbox+"session.>", "the static user gke"), refusedOf(mailbox+"role.>", "the static user gke"),
-				refusedOf(mailbox+"role.*.*.*.>", "the static user gke"), refusedOf(mailbox+"role.hold.barrier", "the static user gke"),
+				refusedOf(mailbox+"role.*.*.*.>", "the static user gke"), refusedOf(mailbox+"role.*.cutoff.>", "the static user gke"),
+				refusedOf(mailbox+"role.hold.barrier", "the static user gke"),
 				refusedOf(mailbox+"role.*.hold.barrier", "the static user gke"))},
 		{name: "that listener with them", user: "gke", captured: mailbox + ">", grant: denied, census: rows("", mailboxes...)},
 		{name: "a listener on a row that names it", user: "gke", captured: notice, grant: denied, census: rows("static:gke", notice)},
