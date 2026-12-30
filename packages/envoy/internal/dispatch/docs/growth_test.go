@@ -240,7 +240,7 @@ func TestCountingADocumentsItemsBeforeAWriteEnds(t *testing.T) {
 			err := service.transactWithinItemLimit(ctx, doc, func(transaction *crdt.Transaction, _ func() error) error {
 				transaction.GetMap("items").Set(transaction, "write", true)
 				return nil
-			}, nil)
+			}, nil, nil)
 
 			if !errors.Is(err, test.want) || errors.Is(err, ErrDocumentTooLarge) || counts != test.counts {
 				t.Errorf("the write ended with %v after %d counts, want %v after %d", err, counts, test.want, test.counts)

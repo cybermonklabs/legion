@@ -53,6 +53,9 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	head, historyGeneration := stored.head, stored.generation
 	st.readHead = head
 	if st.cursor != nil && roomOffHistory(st.cursor.stand(), stored) {
+		if err := st.changes(); err != nil {
+			return settleDone, st.stoppedShort(err)
+		}
 		outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
 		switch {
 		case err != nil:
