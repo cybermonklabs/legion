@@ -12,7 +12,7 @@ const ForgedSourceReason = "forged_source"
 const senderClaimedSource = "agent"
 
 var publisherSourceLanes = map[string][]string{
-	"dispatch":        {"notifications.dispatch.", "envoy.roles.v1.send.dispatch.", "notifications.envoy.github_rate."},
+	"dispatch":        {"notifications.dispatch.", "envoy.roles.v1.send.dispatch.", "notifications.envoy.github_rate.", "private.*.notifications.dispatch.record."},
 	"github":          {"notifications.github.", "notifications.ci."},
 	"dispatch-repair": {"notifications.github."},
 	"envoy":           {BrokerWakePrefix, NoticePrefix, "notifications.github."},
@@ -26,6 +26,9 @@ var publisherSourceLanes = map[string][]string{
 func PublisherSourceAllowed(source, originSubject string) bool {
 	if source == "" || source == senderClaimedSource {
 		return true
+	}
+	if rest, private := strings.CutPrefix(originSubject, "private."); private {
+		_, originSubject, _ = strings.Cut(rest, ".")
 	}
 	for _, lane := range publisherSourceLanes[source] {
 		if onPublisherLane(lane, originSubject) {
