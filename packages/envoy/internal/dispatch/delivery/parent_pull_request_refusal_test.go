@@ -12,13 +12,17 @@ import (
 func TestReviewAMoveThatSeesAnotherRepositoryIdRemovesTheCredit(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {
-		name string
-		id   int64
-		want string
-	}{{"control: the verified id", writerForkID, "issue"}, {"another id", writerOtherID, ""}} {
+		name      string
+		id        int64
+		want      string
+		refusedID int64
+	}{
+		{name: "control: the verified id", id: writerForkID, want: "issue"},
+		{name: "another id", id: writerOtherID, refusedID: writerOtherID},
+	} {
 		t.Run(arm.name, func(t *testing.T) {
 			t.Parallel()
-			r := newWriterRig(t, true)
+			r := newWriterRig(t, false)
 			storeForkKeyedRow(t, r.ctx, r.pool, 541, parentURL(541), "open", r.issue, time.Now().Add(-time.Hour))
 			survivor := writerPull{repo: parentRepo, number: 541, headRepo: forkRepo, headID: arm.id, headRef: "legion/" + r.issue, title: "the work"}
 			r.seed(survivor, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue})
@@ -28,8 +32,8 @@ func TestReviewAMoveThatSeesAnotherRepositoryIdRemovesTheCredit(t *testing.T) {
 			}
 			r.serve(survivor)
 			reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
-			if _, _, err := reconcile.moveParentPullRequests(r.ctx); err != nil {
-				t.Fatal(err)
+			if moved, _, err := reconcile.moveParentPullRequests(r.ctx); err != nil || moved != 1 {
+				t.Fatalf("the guarded move answered %d, %v; want one move", moved, err)
 			}
 			if r.row(forkRepo, 541).found {
 				t.Fatal("control: the fork-keyed row is still stored")
@@ -37,6 +41,9 @@ func TestReviewAMoveThatSeesAnotherRepositoryIdRemovesTheCredit(t *testing.T) {
 			stored, err := storedHeadOf(r.ctx, r.pool, parentRepo, 541)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if stored.refusedID != arm.refusedID {
+				t.Errorf("the move stored refused repository ID %d, want %d", stored.refusedID, arm.refusedID)
 			}
 			_, rejudged, err := listStaleHeadHalves(r.ctx, r.pool, 100)
 			if err != nil {

@@ -1296,7 +1296,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead, 
 	return row, nil
 }
 
-func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
+func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, requireUnread bool) ([]model.Event, error) {
 	if err := lockHeadLinkReadOf(ctx, tx, survivingRepo, number); err != nil {
 		return nil, err
 	}
@@ -1312,11 +1312,12 @@ func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dro
 	}
 	if _, err := tx.Exec(ctx, `
 		with dropped as (
-			delete from pull_request_heads where repo = $1 and number = $3 returning unread_marks
+			delete from pull_request_heads where repo = $1 and number = $3 returning unread_marks, checked_at
 		)
 		update pull_request_heads kept set checked_at = null, unread_marks = dropped.unread_marks
-		from dropped where kept.repo = $2 and kept.number = $3 and dropped.unread_marks > kept.unread_marks`,
-		dropped, survivingRepo, number); err != nil {
+		from dropped where kept.repo = $2 and kept.number = $3 and dropped.unread_marks > kept.unread_marks
+			and (not $4::boolean or dropped.checked_at is null)`,
+		dropped, survivingRepo, number, requireUnread); err != nil {
 		return nil, err
 	}
 	return moved, nil
@@ -1411,6 +1412,7 @@ type AttributedHead struct {
 	MergedAt         *time.Time
 	AttributionRule  int
 	MergeRank        int
+	CIOrdinaryRepo   string
 	CIReadWholeSHA   string
 	CIReadWholeAsks  int64
 	CIReadWholeScope ScopedCIReadState
@@ -1487,9 +1489,11 @@ func (h NewestHead) ScopedRepo(scope string) string {
 }
 
 const headCIReadWholeColumns = `ci_read_whole_sha, ci_read_whole_asks, ci_read_whole_scoped`
+const headCIEvidenceColumns = headCIReadWholeColumns + `, ci_fork_repair, pull_request_id`
+const ciOrdinaryHeadRepository = `coalesce(nullif(h.read_via, ''), ` + CIOrdinaryRecordRepo + `)`
 
-const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + ` from public.pull_request_heads)`
+const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headCIEvidenceColumns + `) as not materialized (
+		select repo, number, ` + headLaidColumns + `, ` + headCIEvidenceColumns + ` from public.pull_request_heads)`
 
 const storedHeadsWith = "with recursive " + storedHeadsRelation + "\n"
 
@@ -1549,6 +1553,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 		arrayOf["has_head_repo"].at("stored.next_place")+" as has_head_repo",
 		arrayOf["uncredited_rule"].at("stored.next_place")+" as uncredited_rule",
 		arrayOf["pull_request_id"].at("stored.next_place")+" as pull_request_id")
+	excluded = append(excluded, arrayOf["ci_fork_repo"].at("stored.next_place")+" as ci_fork_repo")
 	startedCodes := "coalesce((select code.head_code from unnest(" + arrayOf["head_sha"].sql() + ", " +
 		arrayOf["head_code"].sql() + ") as code (head_sha, head_code) where code.head_sha = stored.head_sha limit 1), 0), " +
 		storedStateCode("stored.state")
@@ -1557,6 +1562,14 @@ func answeredHeadsRelation(first int, keeps string) string {
 	}
 	layingCodes := lay("head_code", "excluded.head_code") + ", " + lay("state_code", "excluded.state_code") + ", " +
 		lay("pull_request_id", "case when excluded.pull_request_id > 0 then excluded.pull_request_id else stored.pull_request_id end")
+	layingCI := `case when (` + applies + ` or not stored.found)
+		and excluded.ci_fork_repo <> '' and excluded.pull_request_id > 0
+		then jsonb_build_object('repo', lower(excluded.ci_fork_repo), 'sha', ` + arrayOf["head_sha"].at("stored.next_place") + `,
+			'pull_id', excluded.pull_request_id, 'only_fork',
+			not stored.found or ` + compare.otherPull + ` or coalesce(
+				stored.ci_fork_repair->>'pull_id' = excluded.pull_request_id::text
+				and stored.ci_fork_repair->>'only_fork' = 'true', false))
+		else stored.ci_fork_repair end`
 	unnest := func(names ...string) string {
 		arrays := make([]string, len(names))
 		for index, column := range names {
@@ -1587,11 +1600,11 @@ func answeredHeadsRelation(first int, keeps string) string {
 	` + keptPulls + `answer_places as materialized (
 		select array_agg(answer.next_place order by answer.place) as next_places from answered_heads answer
 	),
-	laid_heads (repo, number, next_place, found, head_code, state_code, pull_request_id, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `, ` + headCIReadWholeColumns + `) as (
+	laid_heads (repo, number, next_place, found, head_code, state_code, pull_request_id, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `, ` + headCIReadWholeColumns + `, ci_fork_repair) as (
 		select coalesce(stored.repo, answer.repo),
 			answer.number, answer.place, stored.repo is not null, ` + startedCodes + `, stored.pull_request_id,
 			` + strings.Join(started, ", ") + `,
-			` + strings.Join(stored, ", ") + `, stored.ci_read_whole_sha, coalesce(stored.ci_read_whole_asks, 0), stored.ci_read_whole_scoped
+			` + strings.Join(stored, ", ") + `, stored.ci_read_whole_sha, coalesce(stored.ci_read_whole_asks, 0), stored.ci_read_whole_scoped, stored.ci_fork_repair
 		from answered_heads answer
 		left join public.pull_request_heads stored
 			on lower(stored.repo) = lower(answer.repo) and stored.number = answer.number
@@ -1600,16 +1613,16 @@ func answeredHeadsRelation(first int, keeps string) string {
 		select stored.repo, stored.number, (select places.next_places from answer_places places)[stored.next_place],
 			true, ` + layingCodes + `,
 			` + strings.Join(laying, ",\n\t\t\t") + `,
-			` + strings.Join(carried, ", ") + `, stored.ci_read_whole_sha, stored.ci_read_whole_asks, stored.ci_read_whole_scoped
+			` + strings.Join(carried, ", ") + `, stored.ci_read_whole_sha, stored.ci_read_whole_asks, stored.ci_read_whole_scoped, ` + layingCI + `
 		from laid_heads stored
 		cross join lateral (select ` + strings.Join(excluded, ", ") + `) excluded
 		where stored.next_place <> 0
 	),
-	pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + ` from (
-			select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `, false as laid from public.pull_request_heads
+	pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headCIEvidenceColumns + `) as not materialized (
+		select repo, number, ` + headLaidColumns + `, ` + headCIEvidenceColumns + ` from (
+			select repo, number, ` + headLaidColumns + `, ` + headCIEvidenceColumns + `, false as laid from public.pull_request_heads
 			union all
-			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, laid.ci_read_whole_sha, laid.ci_read_whole_asks, laid.ci_read_whole_scoped, true from laid_heads laid
+			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, laid.ci_read_whole_sha, laid.ci_read_whole_asks, laid.ci_read_whole_scoped, laid.ci_fork_repair, laid.pull_request_id, true from laid_heads laid
 			where laid.next_place = 0
 		) heads
 		where heads.laid or (heads.repo, heads.number) not in (
@@ -1645,6 +1658,7 @@ type heldRun struct {
 
 type answerColumns struct {
 	repo, headSHA, baseRef, state, headRef, mergeCommit, readVia, headRepo []string
+	ciForkRepo                                                             []string
 	number, creditedRule, uncreditedRule, headCode, stateCode              []int32
 	pullRequestID, headRepoID                                              []int64
 	issueKey                                                               []*string
@@ -1668,6 +1682,7 @@ var answerArrays = [...]answerArray{
 	{"read_via", "text", "has_read_via"}, {"has_read_via", "boolean", ""},
 	{"head_repo", "text", "has_head_repo"}, {"head_repo_id", "bigint", "has_head_repo"}, {"has_head_repo", "boolean", ""},
 	{"uncredited_rule", "integer", ""}, {"pull_request_id", "bigint", ""},
+	{"ci_fork_repo", "text", ""},
 }
 
 var headStates = [...]string{"open", "closed", "merged"}
@@ -1774,6 +1789,7 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 		c.headRepo = append(c.headRepo, head.HeadRepo)
 		c.headRepoID = append(c.headRepoID, head.HeadRepoID)
 		c.hasHeadRepo = append(c.hasHeadRepo, head.HeadRepo != "")
+		c.ciForkRepo = append(c.ciForkRepo, head.ciForkRepair)
 	}
 }
 
@@ -1786,7 +1802,7 @@ func (c *answerColumns) equalsButCheckedAt(place int, head PullRequestHead) bool
 		c.pullRequestID[place] == head.PullRequestID &&
 		sameMoment(c.mergedAt.at(place), head.MergedAt) &&
 		sameMoment(c.eventAt.at(place), head.EventAt) && c.readVia[place] == head.ReadVia &&
-		c.headRepo[place] == head.HeadRepo && c.headRepoID[place] == head.HeadRepoID
+		c.headRepo[place] == head.HeadRepo && c.headRepoID[place] == head.HeadRepoID && c.ciForkRepo[place] == head.ciForkRepair
 }
 
 func sameText(left, right *string) bool {
@@ -1842,6 +1858,7 @@ func (a HeadAnswers) args() []any {
 		c.headRef, c.mergeCommit, c.mergedAt.times, c.mergedAt.present, c.creditedRule, c.hasMerge,
 		c.headCode, c.stateCode, c.readVia, c.hasReadVia,
 		c.headRepo, c.headRepoID, c.hasHeadRepo, c.uncreditedRule, c.pullRequestID,
+		c.ciForkRepo,
 	}
 }
 
@@ -1849,20 +1866,22 @@ var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, head_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, repo) as merge_rank,
 		lower(head_repo) = lower(repo) and pull_request_head_in_repo(repo, number) as in_repo,
-		coalesce(ci_read_whole_sha, ''), ci_read_whole_asks,
+		ci_ordinary_repo, coalesce(ci_read_whole_sha, ''), ci_read_whole_asks,
 		case when ` + CurrentScopedCIRead + ` then h.ci_read_whole_scoped end from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
 			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, head_repo, merged_at, attribution_rule,
-			` + headCIReadWholeColumns + `
+			ci_ordinary_repo, ` + headCIReadWholeColumns + `
 		from (
 			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
-				pull_request_head_repository(h.repo, h.head_repo, h.read_via) as head_repo, h.merged_at, h.attribution_rule, h.ci_read_whole_sha, h.ci_read_whole_asks, h.ci_read_whole_scoped
+				pull_request_head_repository(h.repo, h.head_repo, h.read_via) as head_repo, h.merged_at, h.attribution_rule,
+				` + ciOrdinaryHeadRepository + ` as ci_ordinary_repo, h.ci_read_whole_sha, h.ci_read_whole_asks, h.ci_read_whole_scoped
 			from pull_request_heads h
 			where h.issue_key = $1 and h.state in ('open', 'merged')
 			union all
 			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open', h.checked_at, h.event_at, l.repo,
-				pull_request_head_repository(h.repo, h.head_repo, h.read_via), h.merged_at, h.attribution_rule, h.ci_read_whole_sha, h.ci_read_whole_asks, h.ci_read_whole_scoped
+				pull_request_head_repository(h.repo, h.head_repo, h.read_via), h.merged_at, h.attribution_rule,
+				` + ciOrdinaryHeadRepository + `, h.ci_read_whole_sha, h.ci_read_whole_asks, h.ci_read_whole_scoped
 			from linked_pulls l
 			` + linkedHeadJoin + `
 			where h.state in ('open', 'merged')
@@ -1958,7 +1977,7 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 		var scope *ScopedCIReadState
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
 			&head.LinkedRepo, &head.HeadRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo,
-			&head.CIReadWholeSHA, &head.CIReadWholeAsks, &scope); err != nil {
+			&head.CIOrdinaryRepo, &head.CIReadWholeSHA, &head.CIReadWholeAsks, &scope); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		if scope != nil {
@@ -3354,15 +3373,13 @@ func (a *Attributor) servesWindow(repo string) bool {
 }
 
 // refreshPullRequestHead is the reconcile's and the merge window's read of one pull request.
-// owedRead marks the merge window's owed read; ownPullRequest says the caller names repoFull's own
-// pull request of the number (a link to it): a row whose url names another repository's pull
-// request keeps that target where it is false, since repoFull's own pull request of the number is
-// another pull request (readOwnRepository).
+// The merge window's owed read names repoFull's own pull request, even if a legacy row's URL
+// names another repository. The delivery reconcile follows that URL (readOwnRepository).
 func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
-	repoFull string, number int, now time.Time, owedRead, ownPullRequest bool,
+	repoFull string, number int, now time.Time, owedRead bool,
 ) (attributed bool, err error) {
-	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: owedRead, ownPullRequest: ownPullRequest})
+	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: owedRead, ownPullRequest: owedRead})
 	return read.answered && read.head.AttributionComplete, err
 }
 
@@ -3389,7 +3406,7 @@ func (a *Attributor) freshPullRequestHead(
 ) (headRefresh, error) {
 	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest)
 	if stamp {
-		if !mode.owedRead && a.servesWindow(repoFull) {
+		if !read.foreignURL && !mode.owedRead && a.servesWindow(repoFull) {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, read.head.unreadMarks, now))
 		}
 		return headRefresh{refusal: read.refusal}, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, read.head.unreadMarks, now))
@@ -3398,7 +3415,7 @@ func (a *Attributor) freshPullRequestHead(
 		return headRefresh{}, err
 	}
 	head := &read.head
-	head.windowAttributionPending = !mode.owedRead && head.State == "open" && !head.AttributionComplete &&
+	head.windowAttributionPending = !read.foreignURL && !mode.owedRead && head.State == "open" && !head.AttributionComplete &&
 		!refusalStands(read) && a.servesWindow(head.Repo)
 	written, err := upsertPullRequestHead(store.WithoutBeforeCommit(ctx), pool, broker, *head)
 	if err != nil {
@@ -3423,6 +3440,7 @@ func (a *Attributor) freshPullRequestHead(
 type headRead struct {
 	head                 PullRequestHead
 	refusal              error
+	foreignURL           bool
 	headRepo             string
 	commitReadRefused    bool
 	commitReadUnanswered bool
@@ -3448,6 +3466,8 @@ func (a *Attributor) readPullRequestHead(
 	if err != nil {
 		return headRead{}, false, err
 	}
+	foreignURL := stored.own != "" && stored.readVia == "" && !ownPullRequest
+	refused.foreignURL = foreignURL
 	tokenOwner, tokenRepo := owner, repo
 	if stored.readVia != "" {
 		if tokenOwner, tokenRepo, err = refs.SplitGitHubRepo(stored.readVia); err != nil {
@@ -3467,7 +3487,7 @@ func (a *Attributor) readPullRequestHead(
 	// A caller that acts on repoFull's own pull request of the number (the close step closes it,
 	// the merge window repairs it: headReadMode.ownPullRequest) must read that pull request, never
 	// the parent's the row's url may name.
-	if stored.own != "" && stored.readVia == "" && !ownPullRequest {
+	if foreignURL {
 		own, ownPayload, ownToken, err := a.readOwnRepository(ctx, waits, client, repoFull, stored.own, number)
 		if err != nil {
 			return headRead{}, false, err
@@ -3527,6 +3547,7 @@ func (a *Attributor) readPullRequestHead(
 	return headRead{
 		head:                 head,
 		headRepo:             read.headRepo,
+		foreignURL:           foreignURL,
 		locked:               payload.Locked,
 		baseArchived:         payload.Base.Repo.Archived,
 		commitReadRefused:    attributed.commitReadRefused,

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1691,17 +1692,16 @@ func TestTheMoveIntoASurvivorThatCreditsNobodyRecordsNoMove(t *testing.T) {
 	if err := reconcile.ReadParentPullRequests(r.ctx, readAt.Add(time.Second)); err != nil {
 		t.Fatalf("the parent pass with a freshly checked survivor: %v", err)
 	}
-	requests := sent()
-	pullReads := 0
-	for _, request := range requests {
-		if request == fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number) {
-			pullReads++
-		}
+	want := []string{
+		"GET /repos/" + parentRepo + "/installation",
+		"GET /repos/" + forkRepo + "/installation",
+		"POST /app/installations/1/access_tokens",
+		fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number),
+		"GET /repos/" + forkRepo,
 	}
-	if pullReads != 1 {
-		t.Errorf("the parent pass read %s %d times, want only the move guard: %q", survivor.key(), pullReads, requests)
+	if got := sent(); !slices.Equal(got, want) {
+		t.Errorf("the parent pass sent %q, want only the requests for the move guard %q", got, want)
 	}
-	t.Logf("parent pass requests: %q", requests)
 	if after := len(attributionEvents(t, r.ctx, r.pool, r.issue)); after != 0 {
 		t.Errorf("the move recorded %d attribution events, want zero before refresh", after)
 	}

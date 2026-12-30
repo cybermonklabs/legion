@@ -170,7 +170,6 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	headIndex := make(map[ciRecordReadKey]int)
 	names := make(map[string]struct{})
 	ordinaryHeads := make(map[ciHeadKey]bool)
-	comparedHeads := make(map[ciHeadKey]bool)
 	var bridgeSubjects map[ciHeadKey]CheckStateHead
 	for _, p := range proved {
 		if slices.ContainsFunc(p.check.Results, func(result displaymodel.CheckResult) bool { return result.CIAbsent }) {
@@ -240,13 +239,15 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 		for index, head := range p.heads {
 			for _, record := range p.records[index] {
 				key := record.readKey()
-				comparedHeads[ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)] = true
+				if record.ordinary && !p.fallbackHeads[ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)] && !cichecks.IsWholeSuiteJob(p.name) {
+					ordinaryHeads[key.head] = true
+				}
 				if _, held := headIndex[key]; !held {
 					headIndex[key] = len(heads)
 					heads = append(heads, record)
 				}
-				if !record.supplemental && !p.fallbackHeads[ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)] && !cichecks.IsWholeSuiteJob(p.name) {
-					ordinaryHeads[key.head] = true
+				if record.ordinary {
+					heads[headIndex[key]].ordinary = true
 				}
 			}
 		}
@@ -261,7 +262,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, asked, gate, bridgeSubjects)
 		gate.ListenerHeads = len(heads)
 	default:
-		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, asked, ordinaryHeads, comparedHeads, listenerPulls)
+		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, asked, ordinaryHeads, listenerPulls)
 	}
 	if err != nil {
 		return nil, err
@@ -346,8 +347,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 					WholeCIJobAbsentText, words)}, nil
 			}
 			selected := at.answers[p.name]
-			listed := gate == nil && !record.supplemental && ordinaryHeads[recordKey.head] && comparedHeads[recordKey.head] &&
-				at.read.err == nil && (!fallback || len(record.choice.Siblings) == 0)
+			listed := at.listed && at.read.err == nil && (!fallback || len(record.choice.Siblings) == 0)
 			if fallback && !event && at.mapErr == nil {
 				subject, found := bridgeSubjects[key]
 				if !found {
@@ -454,6 +454,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 
 type ciAtHead struct {
 	skipped         bool
+	listed          bool
 	mapErr          error
 	ciMap           cichecks.Map
 	absenceVerified bool
@@ -641,7 +642,7 @@ func (s *Server) readListenerCIAt(ctx context.Context, at *ciAtHead, record ciRe
 	}
 	var pulls ciPulls
 	if scoped {
-		pulls = ciPullsFromRows(head, attributed)
+		pulls = ciPullsFromRows(head, attributed, ciRowAt)
 		if len(pulls.numbers) == 0 {
 			number := head.Number
 			if len(subject.PullRequests) > 0 && !slices.ContainsFunc(subject.PullRequests, func(pr CheckStatePullRequest) bool {
@@ -738,26 +739,16 @@ func CiRecordedSelectionInput(recorded ciRecordedHead, ciMap cichecks.Map, names
 		RunsWhole: recorded.RunsWhole, Repo: head.CommitRepo(), Place: ciHeadPlace(head)}, byID
 }
 
-// readCIAtHeads is the results read's CI read before the CI serving switch. It lists at GitHub the
-// check runs of each ordinary head the read compares a check with (compared), at the head's commit
-// repository, and of no other head. A head that is only the record a check reads there, a parent's
-// (ciRecordHeads), reads the listener's record of the parent's pull requests at the head
-// (readListenerCIAt), as the gate and the settler do: the read looks up no parent's installation and
-// lists none of its check runs.
-func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, issueKey string, records []ciRecordSelection, asked []string, ordinaryHeads, compared map[ciHeadKey]bool, recordPulls CiRecordPullRequests) ([]ciAtHead, error) {
+func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, issueKey string, records []ciRecordSelection, asked []string, ordinaryHeads map[ciHeadKey]bool, recordPulls CiRecordPullRequests) ([]ciAtHead, error) {
 	atHeads, ciMaps, _, err := s.ciAtHeadsOf(ctx, reader.at, records, nil)
 	if err != nil {
 		return atHeads, nil
-	}
-	listed := make(map[ciHeadKey]bool, len(ordinaryHeads))
-	for key, ordinary := range ordinaryHeads {
-		listed[key] = ordinary && compared[key]
 	}
 	heads := make([]delivery.NewestHead, len(records))
 	for index, record := range records {
 		heads[index] = record.NewestHead
 	}
-	reads := s.readCIHeads(ctx, heads, asked, ciMaps, listed)
+	reads := s.readCIHeads(ctx, heads, asked, ciMaps, ordinaryHeads)
 	attributed, err := reader.attributedHeads(ctx, issueKey)
 	if err != nil {
 		return nil, err
@@ -767,28 +758,27 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 	for index, head := range heads {
 		key := ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)
 		record := records[index]
-		if !record.supplemental && !ordinaryHeads[key] {
-			continue
-		}
 		rows := slices.DeleteFunc(slices.Clone(attributed), func(row delivery.AttributedHead) bool {
 			return !strings.EqualFold(row.Repo, head.CommitRepo()) && !record.choice.HasPull(row.Repo, row.Number)
 		})
-		if record.supplemental {
+		if !record.ordinary || !ordinaryHeads[key] {
 			s.readListenerCIAt(ctx, &atHeads[index], record, rows, asked, ciMaps, nil, nil, recordPulls[key])
 			continue
 		}
 		schedule := !primaryReads[key]
 		primaryReads[key] = true
-		if !compared[key] {
-			s.readListenerCIAt(ctx, &atHeads[index], records[index], rows, asked, ciMaps, nil, nil, recordPulls[key])
-			continue
-		}
 		read := reads[index]
 		atHeads[index].read = read
+		atHeads[index].listed = true
 		if read.err != nil {
 			continue
 		}
-		pulls := ciPullsAt(head, rows)
+		pulls := ciPullsFromRows(head, attributed, func(row delivery.AttributedHead, head delivery.NewestHead) bool {
+			return row.HeadSHA == head.HeadSHA && strings.EqualFold(ciOrdinaryRepo(row), head.CommitRepo())
+		})
+		if !slices.Contains(pulls.numbers, head.Number) {
+			pulls.numbers = append(pulls.numbers, head.Number)
+		}
 		numbers := ciRecordNumbers(pulls.numbers, CheckStateHead{PullRequests: recordPulls[key]})
 		owner, repo, _ := refs.SplitGitHubRepo(head.CommitRepo())
 		recordReads, recordErr := ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)
@@ -818,11 +808,15 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 		}
 		open, _ := ciOpenRowOf(pulls, head)
 		if recordErr == nil && !recorded.Overflowed && ciListsUnheldSuite(read.runs, recorded.HeldSuites) {
-			wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.Repo, Number: open.Number, SHA: head.HeadSHA})
+			wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.Repo, Number: open.Number, SHA: head.HeadSHA, ListingRepo: head.CommitRepo()})
 		}
 	}
 	reader.wholeReads = wholeReads
 	return atHeads, nil
+}
+
+func ciOrdinaryRepo(row delivery.AttributedHead) string {
+	return cmp.Or(row.CIOrdinaryRepo, row.Repo)
 }
 
 // ciOpenRowOf is the open pull request row of head whose whole-read request a read asks or
@@ -844,17 +838,17 @@ type ciPulls struct {
 }
 
 func ciPullsAt(head delivery.NewestHead, attributed []delivery.AttributedHead) ciPulls {
-	pulls := ciPullsFromRows(head, attributed)
+	pulls := ciPullsFromRows(head, attributed, ciRowAt)
 	if !slices.Contains(pulls.numbers, head.Number) {
 		pulls.numbers = append(pulls.numbers, head.Number)
 	}
 	return pulls
 }
 
-func ciPullsFromRows(head delivery.NewestHead, attributed []delivery.AttributedHead) ciPulls {
+func ciPullsFromRows(head delivery.NewestHead, attributed []delivery.AttributedHead, matches func(delivery.AttributedHead, delivery.NewestHead) bool) ciPulls {
 	var pulls ciPulls
 	for _, row := range attributed {
-		if !ciRowAt(row, head) {
+		if !matches(row, head) {
 			continue
 		}
 		if !slices.Contains(pulls.numbers, row.Number) {
@@ -875,6 +869,7 @@ type ciRecordSelection struct {
 	choice       CiRecordChoice
 	supplemental bool
 	listener     bool
+	ordinary     bool
 }
 
 type ciRecordReadKey struct {
@@ -929,6 +924,7 @@ func (r *ciRecordHeads) selections(ctx context.Context, head delivery.NewestHead
 	filterBranches := check.When == docs.CheckWhenBeforeMerge && (r.reader.at == NoCommitNamed || r.inGate)
 	var candidates []delivery.NewestHead
 	open := map[string]bool{}
+	ordinaryRepos := map[string]string{}
 	heldAtCommit := false
 	for _, row := range r.rows {
 		if row.HeadSHA == head.HeadSHA && strings.EqualFold(row.CommitRepo(), head.CommitRepo()) {
@@ -939,6 +935,7 @@ func (r *ciRecordHeads) selections(ctx context.Context, head delivery.NewestHead
 			}
 			candidates = append(candidates, row.Newest())
 			open[ciPullKey(row.Repo, row.Number)] = open[ciPullKey(row.Repo, row.Number)] || row.Open
+			ordinaryRepos[ciPullKey(row.Repo, row.Number)] = ciOrdinaryRepo(row)
 		}
 	}
 	current := func(candidate delivery.NewestHead) bool { return open[ciPullKey(candidate.Repo, candidate.Number)] }
@@ -957,7 +954,7 @@ func (r *ciRecordHeads) selections(ctx context.Context, head delivery.NewestHead
 		head = row.Newest()
 		candidates = []delivery.NewestHead{head}
 	}
-	choices := SelectCIRecords(head, scope, candidates, nil, current, func(repo string) (bool, error) {
+	hasFact := func(repo string) (bool, error) {
 		if r.evidence == nil {
 			if !r.listener {
 				return false, nil
@@ -977,13 +974,24 @@ func (r *ciRecordHeads) selections(ctx context.Context, head delivery.NewestHead
 		}
 		r.known[key] = fact
 		return fact, nil
-	})
+	}
+	choices := SelectCIRecords(head, scope, candidates, nil, current, hasFact)
+	ordinaryRepo := func(row delivery.NewestHead) string { return ordinaryRepos[ciPullKey(row.Repo, row.Number)] }
+	if r.listener && !r.inGate && scope == "" && !cichecks.IsWholeSuiteJob(docs.CheckAttributesOfBlock(check).CICheck) &&
+		!slices.ContainsFunc(choices, func(choice CiRecordChoice) bool {
+			return HasCIAbsenceAt(&check, head.CommitRepo(), head.HeadSHA, choice.CommitRepo())
+		}) {
+		choices = selectCIRecords(head, scope, candidates, nil, current, hasFact, ordinaryRepo)
+	}
 	selected := make([]ciRecordSelection, 0, len(choices))
 	for index, choice := range choices {
 		if r.inGate && index > 0 {
 			break
 		}
 		record := ciRecordSelection{NewestHead: choice.NewestHead, choice: choice, supplemental: index > 0, listener: r.listener}
+		record.ordinary = slices.ContainsFunc(choice.Rows, func(row delivery.NewestHead) bool {
+			return strings.EqualFold(choice.CommitRepo(), ordinaryRepo(row))
+		})
 		if r.listener && target && choice.alias.Repo != "" {
 			record.legacyAlias = &row
 		}
@@ -1051,6 +1059,12 @@ func (r CiRecordChoice) HasPull(repo string, number int) bool {
 func SelectCIRecords(head delivery.NewestHead, scope string, candidates []delivery.NewestHead, applies, current func(delivery.NewestHead) bool,
 	hasFact func(repo string) (bool, error),
 ) []CiRecordChoice {
+	return selectCIRecords(head, scope, candidates, applies, current, hasFact, nil)
+}
+
+func selectCIRecords(head delivery.NewestHead, scope string, candidates []delivery.NewestHead, applies, current func(delivery.NewestHead) bool,
+	hasFact func(repo string) (bool, error), ordinaryRepo func(delivery.NewestHead) string,
+) []CiRecordChoice {
 	eligible := make([]delivery.NewestHead, 0, len(candidates))
 	for _, candidate := range candidates {
 		if (applies == nil || applies(candidate)) && (scope == "" || candidate.Names(scope)) {
@@ -1089,7 +1103,13 @@ func SelectCIRecords(head delivery.NewestHead, scope string, candidates []delive
 	for _, row := range eligible {
 		repo := row.ScopedRepo(scope)
 		if scope == "" {
-			repo = row.CIRecordRepo(parentHasFact)
+			repo = ""
+			if ordinaryRepo != nil {
+				repo = ordinaryRepo(row)
+			}
+			if repo == "" {
+				repo = row.CIRecordRepo(parentHasFact)
+			}
 		}
 		if strings.EqualFold(repo, head.CommitRepo()) {
 			repo = head.CommitRepo()

@@ -151,22 +151,7 @@ func preSwitchStateOf(conclusion string) stateAt {
 	return preSwitchFail
 }
 
-// TestAPreSwitchResultsReadOfAParentsHeadListsTheForksCheckRunsAlone: a results read before the CI
-// serving switch, at a parent's pull request whose head is the fork's commit, lists check runs at
-// GitHub where main listed them, at the fork alone. The check whose ci_repo names the fork reads the
-// fork's runs from one page of the fork's listing. The check whose ci_repo names the parent reads the
-// parent's stored evidence, the listener's record of the parent's pull request, as the gate and the
-// settler read it. The read looks up no installation of the parent and lists none of its check runs,
-// whether the App is installed on the parent or its lookup answers 404: where it is installed the
-// parent's record decides the check, and where it is not, the listener holds no record of the parent
-// and the check reads unknown for read_failed.
-//
-// Control: the read lists the fork's check runs in one page, and the fork's check answers the fork's
-// failure.
-//
-// Mutant: the read lists the head of the parent's record at GitHub too, after a lookup of the
-// parent's installation (M-ParentListedAtGitHub).
-func TestAPreSwitchResultsReadOfAParentsHeadListsTheForksCheckRunsAlone(t *testing.T) {
+func TestAPreSwitchResultsReadOfAParentsHeadListsItsOrdinaryRepository(t *testing.T) {
 	t.Parallel()
 	for _, shape := range matrixShapes[:2] {
 		t.Run(shape.name, func(t *testing.T) {
@@ -183,22 +168,49 @@ func TestAPreSwitchResultsReadOfAParentsHeadListsTheForksCheckRunsAlone(t *testi
 				parent = preSwitchPass
 			}
 			answers, made := preSwitchRouteRead(t, r, github)
-			if listings := githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs"); listings != 1 {
-				t.Errorf("control: the read listed the fork's check runs in %d requests, want one page", listings)
+			listedRepo := matrixFork
+			if shape.installed() {
+				listedRepo = matrixParent
 			}
+			assertPreSwitchListing(t, made, listedRepo)
 			if want := "subject " + stateLine(preSwitchFail); answers["fork"] != want {
-				t.Errorf("control: the fork's check reads %q, want %q from the fork's listing", answers["fork"], want)
-			}
-			if lookups := githubRequestsTo(made, "/repos/"+matrixParent+"/installation"); lookups != 0 {
-				t.Errorf("the read looked up the parent's installation %d times, want none", lookups)
-			}
-			if listings := githubRequestsTo(made, "/repos/"+matrixParent+"/commits/"+apitest.EachHeadH1+"/check-runs"); listings != 0 {
-				t.Errorf("the read listed the parent's check runs in %d requests, want none", listings)
+				t.Errorf("the fork's check reads %q, want %q", answers["fork"], want)
 			}
 			if want := "subject " + stateLine(parent); answers["parent"] != want {
 				t.Errorf("the parent's check reads %q, want %q from the listener's record of the parent", answers["parent"], want)
 			}
 		})
+	}
+}
+
+func assertPreSwitchListing(t *testing.T, made []githubtest.Request, listedRepo string) {
+	t.Helper()
+	for _, repo := range []string{matrixFork, matrixParent} {
+		want := 0
+		if repo == listedRepo {
+			want = 1
+		}
+		if got := githubRequestsTo(made, "/repos/"+repo+"/commits/"+apitest.EachHeadH1+"/check-runs"); got != want {
+			t.Errorf("the results read listed %s's check runs in %d requests, want %d", repo, got, want)
+		}
+	}
+}
+
+func TestAPreSwitchResultsReadListsAnOrdinaryPullRequestsRepository(t *testing.T) {
+	t.Parallel()
+	check := apitest.CheckStatesBlock("unit", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`" ci_repo="`+matrixFork+`"`, "CI runs the unit job.")
+	r, github := newPreSwitchParentRig(t, check, true, map[string][]map[string]any{
+		matrixFork: {apitest.CompletedRun(902, apitest.CheckStatesJob, "success")},
+	})
+	testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixFork)
+	apitest.WriteHead(t, r.Database, matrixFork, 70, apitest.EachHeadH1, "open", r.Issue)
+	r.Listener.Webhook("acme", "widgets", 70, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "success", apitest.CiRunCompletedAt)
+
+	_, made := preSwitchRouteRead(t, r, github)
+
+	assertPreSwitchListing(t, made, matrixFork)
+	if asked := apitest.CiReadWholeSHA(t, r.Database, matrixFork, 70); asked != "" {
+		t.Errorf("the held suite left a whole read at %q", asked)
 	}
 }
 
@@ -250,21 +262,7 @@ func TestEveryReaderTakesTheParentsListenerRecordForAParentScopedCheckBeforeTheS
 var preSwitchUnscopedChecks = preSwitchParentChecks + "\n" +
 	apitest.CheckStatesBlock("un", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "The unit job runs where GitHub runs it.")
 
-// TestEveryReaderTakesTheInstalledParentsListenerRecordForAnUnscopedCheckBeforeTheSwitch: before
-// the CI serving switch, un, a check with no ci_repo, reads at the head of an installed parent's
-// pull request whose head is the fork's commit the listener's record of the parent's pull request,
-// as main read it, at the results route, the settler and the gate, whether the issue holds the pull
-// request attributed or linked: the three answer the parent's verdict where the parent's record and
-// the fork's disagree, either way round. Its read of the parent is the listener's stored record
-// alone: the results route and the gate look up no installation of the parent and list none of its
-// check runs.
-//
-// Control: fork, whose ci_repo names the fork, answers the fork's verdict at all three readers, from
-// one page of the fork's listing at the results route.
-//
-// Mutants: the results route asks no parent's listener record for a fact (M-RouteListenerFactUnread),
-// which the gate's read takes too; the settler does not (M-SettlerListenerFactUnread).
-func TestEveryReaderTakesTheInstalledParentsListenerRecordForAnUnscopedCheckBeforeTheSwitch(t *testing.T) {
+func TestEveryReaderTakesTheInstalledParentsEvidenceForAnUnscopedCheckBeforeTheSwitch(t *testing.T) {
 	t.Parallel()
 	want := func(state stateAt) matrixAnswers {
 		gate := "failing"
@@ -291,18 +289,10 @@ func TestEveryReaderTakesTheInstalledParentsListenerRecordForAnUnscopedCheckBefo
 				if w := want(preSwitchStateOf(row.fork)); got["fork"] != w {
 					t.Errorf("control: the fork's check reads %+v, want %+v from the fork's record", got["fork"], w)
 				}
-				if listings := githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs"); listings != 1 {
-					t.Errorf("control: the results route and the gate listed the fork's check runs in %d requests, want one page", listings)
-				}
 				if w := want(preSwitchStateOf(row.parent)); got["un"] != w {
 					t.Errorf("un reads %+v, want %+v from the parent's record at every reader", got["un"], w)
 				}
-				if lookups := githubRequestsTo(made, "/repos/"+matrixParent+"/installation"); lookups != 0 {
-					t.Errorf("the results route and the gate looked up the parent's installation %d times, want none", lookups)
-				}
-				if listings := githubRequestsTo(made, "/repos/"+matrixParent+"/commits/"+apitest.EachHeadH1+"/check-runs"); listings != 0 {
-					t.Errorf("the results route and the gate listed the parent's check runs in %d requests, want none", listings)
-				}
+				assertPreSwitchListing(t, made, matrixParent)
 			})
 		}
 	}
@@ -334,20 +324,35 @@ func testPreSwitchWholeRead(t *testing.T, throughFork bool) {
 				ci_fork_repair = jsonb_build_object('repo', lower($2), 'sha', head_sha, 'pull_id', 4242, 'only_fork', true)
 			where repo = $1 and number = 70`, matrixParent, matrixFork)
 	}
-	r.Exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number = 70`, matrixParent)
+	r.Exec(t, `update pull_request_heads set event_at = now() - interval '1 hour',
+		ci_read_sha = head_sha, ci_read_version = ci_head_version where repo = $1 and number = 70`, matrixParent)
 	r.Listener.Webhook("acme", "widgets", 70, apitest.EachHeadH1, "acme-lint", 903, "completed", "success", apitest.CiRunCompletedAt)
 	r.Listener.Webhook("acme-upstream", "widgets", 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "failure", apitest.CiRunCompletedAt)
 	r.settle(t)
 	if row, held := apitest.PublishedRow(t, r.Database, r.Issue, matrixFork, apitest.EachHeadH1, "fork"); held && row.State == "yes" {
 		t.Fatalf("control: before the whole read the fork's check is published %+v, want it not yes: the fork's record holds no run of %s", row, apitest.CheckStatesJob)
 	}
-	_, routed := preSwitchRouteRead(t, r, github)
-	if listings := githubRequestsTo(routed, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs"); listings != 1 {
-		t.Fatalf("control: the results read listed the fork's check runs in %d requests, want one page", listings)
+	if asked := apitest.CiReadWholeSHA(t, r.Database, matrixParent, 70); asked != "" {
+		t.Fatalf("control: before the results read the parent already owes a whole read at %q", asked)
 	}
+	_, routed := preSwitchRouteRead(t, r, github)
+	listedRepo := matrixParent
+	if throughFork {
+		listedRepo = matrixFork
+	}
+	assertPreSwitchListing(t, routed, listedRepo)
 	if !throughFork {
 		if asked := apitest.CiReadWholeSHA(t, r.Database, matrixParent, 70); asked != "" {
 			t.Fatalf("the parent webhook row asks a whole read at %q from a gap in the fork's record", asked)
+		}
+		client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: apitest.FixtureAppPEM(t)}, github.URL())
+		if err != nil {
+			t.Fatalf("the reconcile's GitHub client: %v", err)
+		}
+		before := len(github.Requests())
+		r.Reconciler(t, client, nil).Pass(t.Context())
+		if made := github.Requests()[before:]; len(made) != 0 {
+			t.Errorf("the reconcile sent %v after the route saw only the held parent suite", made)
 		}
 		return
 	}
@@ -395,6 +400,11 @@ func testPreSwitchWholeRead(t *testing.T, throughFork bool) {
 	}
 	if asked := apitest.CiReadWholeSHA(t, r.Database, matrixParent, 70); asked != "" {
 		t.Errorf("after the reconcile %s#70 still asks a whole read at %q, want it cleared under the row's key", matrixParent, asked)
+	}
+	_, routed = preSwitchRouteRead(t, r, github)
+	assertPreSwitchListing(t, routed, matrixFork)
+	if asked := apitest.CiReadWholeSHA(t, r.Database, matrixParent, 70); asked != "" {
+		t.Errorf("the now-held fork suite left a whole read at %q", asked)
 	}
 	r.settle(t)
 	for check, want := range map[string]stateAt{"fork": preSwitchPass, "parent": preSwitchFail} {

@@ -206,8 +206,8 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 			t.Errorf("the guard read %s#%d with installations %v, want once with the fork's, 1", parentRepo, number, got)
 		}
 	}
-	if got := reads.of("acme/renamed#8"); len(got) != 1 || got[0] != 1 {
-		t.Errorf("the move read acme/renamed#8 with installations %v, want once with acme/renamed's own, 1: an installed parent's row is guarded too", got)
+	if got := reads.of("acme/renamed#8"); len(got) != 0 {
+		t.Errorf("the move read acme/renamed#8 %d times, want none for an installed repository without a matching parent row", len(got))
 	}
 
 	row, held := readParentRow(t, ctx, pool, parentRepo, 22415)
@@ -245,18 +245,14 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 			t.Errorf("%s carries %+v, want the one move of #10 the drop appended", issue, found)
 		}
 	}
-	for repo, want := range map[string]int{parentRepo: 1, "acme/renamed": 2, "elsewhere/widgets": 1} {
+	for repo, want := range map[string]int{parentRepo: 1, "acme/renamed": 1, "elsewhere/widgets": 1} {
 		if got := lookups.of(repo); got != want {
 			t.Errorf("the first move looked up the installation of %s %d times, want %d", repo, got, want)
 		}
 	}
 	refused := messagesOf(loggedRecords(&buffer), "dispatch delivery: a row names another repository that is no parent of it")
-	refusedRows := map[float64]any{}
-	for _, record := range refused {
-		refusedRows[record["number"].(float64)] = record["url_repo"]
-	}
-	if len(refused) != 2 || refusedRows[8] != "acme/renamed" || refusedRows[12] != "elsewhere/widgets" {
-		t.Fatalf("the refusals logged = %v, want two, of row 8 (a rename, no parent of it) and row 12", refused)
+	if len(refused) != 1 || refused[0]["number"] != float64(12) || refused[0]["url_repo"] != "elsewhere/widgets" {
+		t.Fatalf("the refusals logged = %v, want only row 12", refused)
 	}
 
 	storeForkKeyedRow(t, ctx, pool, 11, parentURL(11), "open", moved, readAt)
@@ -267,7 +263,7 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	if row, held := readParentRow(t, ctx, pool, parentRepo, 11); !held || row.readViaText() != forkRepo {
 		t.Fatalf("(%s, 11) = %+v (held %v), want read via %s", parentRepo, row, held, forkRepo)
 	}
-	for repo, want := range map[string]int{parentRepo: 2, "acme/renamed": 2, "elsewhere/widgets": 1} {
+	for repo, want := range map[string]int{parentRepo: 2, "acme/renamed": 1, "elsewhere/widgets": 1} {
 		if got := lookups.of(repo); got != want {
 			t.Errorf("after the second move the installation of %s was looked up %d times, want %d", repo, got, want)
 		}
@@ -717,9 +713,11 @@ func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		credited bool
+		answered bool
 	}{
 		{name: "credited survivor", credited: true},
 		{name: "uncredited survivor"},
+		{name: "answered fork mark on a guarded move", answered: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -743,10 +741,28 @@ func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 			`, parentRepo, fmt.Sprintf("%040x", 93), parentIssue, source, parentURL(93), readAt, AttributionRuleVersion).Scan(&before); err != nil {
 				t.Fatalf("store (%s, 93): %v", parentRepo, err)
 			}
+			attributor := NewAttributor()
+			if marked, err := attributor.LeaveClosedHeadsUnread(ctx, pool, forkRepo, "legion/work", strings.Repeat("0", 40), ""); err != nil || marked != 1 {
+				t.Fatalf("a push marked %d fork rows, error %v, want one", marked, err)
+			}
+			var forkMark int64
+			if err := pool.QueryRow(ctx, `select unread_marks from pull_request_heads where repo = $1 and number = 93`,
+				forkRepo).Scan(&forkMark); err != nil || forkMark <= before {
+				t.Fatalf("pending fork mark %d, error %v, want higher than parent mark %d", forkMark, err, before)
+			}
+			if tc.answered {
+				if err := MarkPullRequestHeadChecked(ctx, pool, forkRepo, 93, forkMark, readAt); err != nil {
+					t.Fatal(err)
+				}
+				row, held := readParentRow(t, ctx, pool, forkRepo, 93)
+				if !held || row.checkedAt == nil {
+					t.Fatalf("fork before the move = %+v (held %t), want the higher mark already answered", row, held)
+				}
+			}
 			if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 				t.Fatalf("clear the marks: %v", err)
 			}
-			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), attributor)
 			if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo}, false, pullRequestPayload{}); err != nil || !moved {
 				t.Fatalf("move (%s, 93) onto (%s, 93) = %v, %v; want a move", forkRepo, parentRepo, moved, err)
 			}
@@ -765,7 +781,6 @@ func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 				if got := marks(*parentIssue); got == 0 {
 					t.Errorf("the move onto (%s, 93) marked %s, the issue the surviving row holds, 0 times; want at least once", parentRepo, *parentIssue)
 				}
-				return
 			}
 			var after int64
 			var checkedAt *time.Time
@@ -773,9 +788,9 @@ func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 				parentRepo).Scan(&after, &checkedAt); err != nil {
 				t.Fatal(err)
 			}
-			if after <= before || checkedAt != nil {
-				t.Errorf("the surviving uncredited row has mark %d and checked_at %v, want a mark after %d and the row unread",
-					after, checkedAt, before)
+			if after != forkMark || checkedAt != nil {
+				t.Errorf("the surviving parent row has mark %d and checked_at %v, want the guarded move to transfer fork mark %d and leave the row unread",
+					after, checkedAt, forkMark)
 			}
 		})
 	}

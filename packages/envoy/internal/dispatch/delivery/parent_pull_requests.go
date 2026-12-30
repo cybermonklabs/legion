@@ -503,7 +503,6 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 		sameHead := sourceSHA == survivorSHA && sourceRef == survivorRef && sourceBase == survivorBase
 		restoreCredit := !keepStored && out.refusedID == 0 && keptIssue == nil && droppedIssue != nil &&
 			(!fromStored || sameHead)
-		leftUnread := !fromStored && restoreCredit
 		broker := r.events
 		var preservedIssue *string
 		if out.refusedID > 0 {
@@ -519,7 +518,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 				broker = nil
 			}
 		}
-		dropped, err := rekeyAndDropHead(ctx, tx, broker, row.repo, survivor, row.number)
+		dropped, err := rekeyAndDropHead(ctx, tx, broker, row.repo, survivor, row.number, fromStored)
 		if err != nil {
 			return false, failed(err)
 		}
@@ -528,12 +527,10 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 			update pull_request_heads set read_via = case when read_via is null then nullif($3, '') else read_via end,
 				head_repo = coalesce(nullif($4, ''), head_repo),
 				head_repo_id = case when $4 <> '' then nullif($5::bigint, 0) else head_repo_id end,
-				checked_at = case when $6 then null else checked_at end,
-				unread_marks = case when $6 then nextval('pull_request_unread_marks') else unread_marks end,
-				issue_key = coalesce($7::text, issue_key),
-				attribution_source = case when $7::text is not null then $8::text else attribution_source end
+				issue_key = coalesce($6::text, issue_key),
+				attribution_source = case when $6::text is not null then $7::text else attribution_source end
 			where repo = $1 and number = $2
-		`, survivor, row.number, readVia, out.writeName, out.writeID, leftUnread, preservedIssue, droppedHead.source); err != nil {
+		`, survivor, row.number, readVia, out.writeName, out.writeID, preservedIssue, droppedHead.source); err != nil {
 			return false, failed(err)
 		}
 		if sameHead && !keepStored && out.answer == identitySame && strings.EqualFold(out.writeName, row.repo) &&

@@ -6,11 +6,12 @@ import (
 )
 
 // CIWholeRead is one whole-read request: pull request Number of Repo, named in any case, at the
-// commit SHA.
+// commit SHA. ListingRepo, when set, is the repository whose live listing authorized the request.
 type CIWholeRead struct {
-	Repo   string
-	Number int
-	SHA    string
+	Repo        string
+	Number      int
+	SHA         string
+	ListingRepo string
 }
 
 // RequestCIWholeReads asks the CI reconcile for a whole read of each of reads in one statement,
@@ -25,20 +26,22 @@ func RequestCIWholeReads(ctx context.Context, q dbWriter, reads []CIWholeRead) e
 	if len(reads) == 0 {
 		return nil
 	}
-	repos, numbers, shas := make([]string, len(reads)), make([]int64, len(reads)), make([]string, len(reads))
+	repos, shas, listings := make([]string, len(reads)), make([]string, len(reads)), make([]string, len(reads))
+	numbers := make([]int64, len(reads))
 	for i, read := range reads {
-		repos[i], numbers[i], shas[i] = read.Repo, int64(read.Number), read.SHA
+		repos[i], numbers[i], shas[i], listings[i] = read.Repo, int64(read.Number), read.SHA, read.ListingRepo
 	}
 	if _, err := q.Exec(ctx, `
 		with v as (
 			select h.repo, h.number, asked.sha
-			from unnest($1::text[], $2::bigint[], $3::text[]) as asked(repo, number, sha)
+			from unnest($1::text[], $2::bigint[], $3::text[], $4::text[]) as asked(repo, number, sha, listing)
 			join pull_request_heads h on lower(h.repo) = lower(asked.repo) and h.number = asked.number
 			where h.state = 'open' and h.head_sha = asked.sha
+				and (asked.listing = '' or lower(asked.listing) = lower(`+ciOrdinaryHeadRepository+`))
 			order by h.repo, h.number for no key update of h
 		)
 		update pull_request_heads h set ci_read_whole_sha = v.sha, ci_read_whole_asks = h.ci_read_whole_asks + 1
-		from v where h.repo = v.repo and h.number = v.number`, repos, numbers, shas); err != nil {
+		from v where h.repo = v.repo and h.number = v.number`, repos, numbers, shas, listings); err != nil {
 		return fmt.Errorf("ask a whole CI read of %s#%d at %s and %d more: %w", reads[0].Repo, reads[0].Number, reads[0].SHA, len(reads)-1, err)
 	}
 	return nil

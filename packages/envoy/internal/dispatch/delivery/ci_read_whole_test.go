@@ -44,7 +44,7 @@ func TestAWholeReadIsAskedOnlyAtTheCurrentHeadOfAnOpenPullRequest(t *testing.T) 
 	storeWholeReadHead(t, ctx, pool, wholeReadRepo, 2, "closed", head)
 	storeWholeReadHead(t, ctx, pool, wholeReadRepo, 3, "merged", head)
 	at := func(sha string) []CIWholeRead {
-		return []CIWholeRead{{wholeReadRepo, 1, sha}, {wholeReadRepo, 2, sha}, {wholeReadRepo, 3, sha}}
+		return []CIWholeRead{{Repo: wholeReadRepo, Number: 1, SHA: sha}, {Repo: wholeReadRepo, Number: 2, SHA: sha}, {Repo: wholeReadRepo, Number: 3, SHA: sha}}
 	}
 
 	if err := RequestCIWholeReads(ctx, pool, at(former)); err != nil {
@@ -78,7 +78,7 @@ func TestAWholeReadIsClearedOnlyWhereItNamesTheCommit(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	head, other := sha("c"), sha("d")
 	storeWholeReadHead(t, ctx, pool, wholeReadRepo, 4, "open", head)
-	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{wholeReadRepo, 4, head}}); err != nil {
+	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{Repo: wholeReadRepo, Number: 4, SHA: head}}); err != nil {
 		t.Fatalf("ask a whole read of #4: %v", err)
 	}
 	_, version := wholeReadRow(t, ctx, pool, wholeReadRepo, 4)
@@ -94,7 +94,7 @@ func TestAWholeReadIsClearedOnlyWhereItNamesTheCommit(t *testing.T) {
 	}
 	unmoved("a request of another commit", other, 1)
 
-	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{wholeReadRepo, 4, head}}); err != nil {
+	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{Repo: wholeReadRepo, Number: 4, SHA: head}}); err != nil {
 		t.Fatalf("ask the whole read of #4 again: %v", err)
 	}
 	_, version = wholeReadRow(t, ctx, pool, wholeReadRepo, 4)
@@ -122,7 +122,13 @@ func TestAWholeReadIsAskedAndClearedWhateverTheCaseOfItsRepository(t *testing.T)
 	head := sha("e")
 	storeWholeReadHead(t, ctx, pool, stored, 5, "open", head)
 
-	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{wholeReadRepo, 5, head}}); err != nil {
+	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{Repo: wholeReadRepo, Number: 5, SHA: head, ListingRepo: "somewhere/else"}}); err != nil {
+		t.Fatalf("ask a whole read of %s#5 from another repository's listing: %v", stored, err)
+	}
+	if asked, _ := wholeReadRow(t, ctx, pool, stored, 5); asked != "" {
+		t.Fatalf("a listing from another repository queued a whole read of %q, want none", asked)
+	}
+	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{Repo: wholeReadRepo, Number: 5, SHA: head, ListingRepo: wholeReadRepo}}); err != nil {
 		t.Fatalf("ask a whole read of %s#5 as %s: %v", stored, wholeReadRepo, err)
 	}
 	if asked, _ := wholeReadRow(t, ctx, pool, stored, 5); asked != head {
@@ -148,7 +154,7 @@ func TestTheAttributedHeadsCarryTheWholeReadRequest(t *testing.T) {
 	asked, unasked, moved := sha("1"), sha("2"), sha("3")
 	storeAttributedHead(t, ctx, pool, wholeReadRepo, 7, asked, issue, at)
 	storeAttributedHead(t, ctx, pool, wholeReadRepo, 8, unasked, issue, at)
-	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{wholeReadRepo, 7, asked}}); err != nil {
+	if err := RequestCIWholeReads(ctx, pool, []CIWholeRead{{Repo: wholeReadRepo, Number: 7, SHA: asked}}); err != nil {
 		t.Fatalf("ask a whole read of #7: %v", err)
 	}
 	type request struct {
