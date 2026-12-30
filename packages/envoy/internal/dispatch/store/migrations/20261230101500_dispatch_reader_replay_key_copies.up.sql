@@ -4,6 +4,8 @@
 -- - request_key_steps.idempotency_key: that same key, for each step of a request.
 -- - request_keys.headers: releases before 63.1.0 stored the answer's Idempotency-Key header there, and
 --   a server of one can still write such a row while this migration deploys.
+-- - dpop_proofs.htu: the URL that a request's proof signs. GET /request-keys/{key}/received and
+--   GET /me/invocations/{id} carry a key in it.
 -- - message_send_request_keys.send_request_key, and messages.send_request_key where an earlier
 --   text of 20261204090404_message_send_request_key made it: the key of a message's send.
 -- - request_invocations.invocation_id and digest: the key and the digest of an invocation.
@@ -20,6 +22,7 @@ begin
   end if;
   revoke select (idempotency_key) on public.request_key_steps from dispatch_reader;
   revoke select (headers) on public.request_keys from dispatch_reader;
+  revoke select (htu) on public.dpop_proofs from dispatch_reader;
   revoke select (send_request_key) on public.message_send_request_keys from dispatch_reader;
   if exists (select from pg_catalog.pg_attribute
     where attrelid = 'public.messages'::regclass and attname = 'send_request_key' and not attisdropped) then

@@ -23,6 +23,7 @@ const (
 )
 
 var readerFormerReplayGrants = []string{
+	"dpop_proofs.htu",
 	"message_send_request_keys.send_request_key",
 	"request_key_steps.idempotency_key",
 	"request_keys.headers",
@@ -943,6 +944,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select auth from push_subscriptions",
 		"select p256dh from push_subscriptions",
 		"select token_hash from agent_tokens",
+		"select htu from public.dpop_proofs",
 		"select headers from public.request_keys",
 		"select idempotency_key from public.request_keys",
 		"select recovery from public.request_keys",
