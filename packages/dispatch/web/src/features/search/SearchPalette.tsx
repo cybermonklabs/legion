@@ -64,7 +64,14 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
+import {
+  appKeymap,
+  DIALOG_SCOPE,
+  type KeymapAction,
+  MOD_KEY_LABEL,
+  useKeymap,
+} from "../shell/keymap";
+import { openInNewTab } from "../shell/new-tab";
 import { KeyHints } from "../shell/ShortcutHelp";
 import {
   PHONE_VIEWPORT_QUERY,
@@ -159,6 +166,30 @@ interface AllHitsRow {
 
 type PaletteRow = ActionRow | AllHitsRow | OfferRow | ProjectRow | RecentRow | ResultRow;
 
+type PageRow = ProjectRow | RecentRow | ResultRow;
+
+type Press = "plain" | "new tab" | "none";
+
+function pressOf(event: {
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+}): Press {
+  if (!event.ctrlKey && !event.metaKey) return "plain";
+  return event.altKey || event.shiftKey || (event.ctrlKey && event.metaKey) ? "none" : "new tab";
+}
+
+function isPageRow(row: PaletteRow): row is PageRow {
+  return row.kind === "project" || row.kind === "recent" || row.kind === "result";
+}
+
+function rowPath(row: PageRow): string {
+  if (row.kind === "project")
+    return buildProjectPath({ kind: "project", project: row.project.key });
+  return row.kind === "recent" ? row.item.path : row.result.href;
+}
+
 const STEP_DOING: Readonly<Record<string, string>> = {
   [ASK_OPTION_ID]: "to ask",
   [DO_OPTION_ID]: "to plan the change",
@@ -202,7 +233,7 @@ function PaletteOption({
   id: string;
   layout?: string;
   marked?: boolean;
-  onSelect: () => void;
+  onSelect: (press: Press) => void;
   reference?: DispatchReferenceRoute;
   spacing?: string;
 }): ReactNode {
@@ -212,11 +243,11 @@ function PaletteOption({
         aria-selected={active}
         className={`relative isolate min-h-11 cursor-pointer px-3 ${spacing} ${layout}`}
         id={id}
-        onClick={onSelect}
+        onClick={(event) => onSelect(pressOf(event))}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            onSelect();
+            onSelect(pressOf(event));
           }
         }}
         onMouseDown={(event) => event.preventDefault()}
@@ -306,7 +337,7 @@ function HitOption({
   active: boolean;
   head: HitHead | undefined;
   muted: boolean;
-  onSelect: () => void;
+  onSelect: (press: Press) => void;
   preview: boolean;
   result: SearchResult;
 }): ReactNode {
@@ -413,7 +444,7 @@ function CommandOption({
   hint: ReactNode;
   id: string;
   label: string;
-  onSelect: () => void;
+  onSelect: (press: Press) => void;
   step: OfferRow["step"];
 }): ReactNode {
   return (
@@ -464,7 +495,7 @@ function CommandGroup({
   section,
 }: {
   activeId: string | undefined;
-  onSelect: (row: PaletteRow) => void;
+  onSelect: (row: PaletteRow, press: Press) => void;
   section: CommandSection;
 }): ReactNode {
   if (section.options.length === 0) {
@@ -477,7 +508,7 @@ function CommandGroup({
       id={row.id}
       key={row.id}
       label={label}
-      onSelect={() => onSelect(row)}
+      onSelect={(press) => onSelect(row, press)}
       step={row.kind === "offer" ? row.step : undefined}
     />
   ));
@@ -917,7 +948,13 @@ function PaletteDialog({
 
   useCloseOnNavigation(true, onClose);
 
-  const selectRow = (row: PaletteRow) => {
+  const selectRow = (row: PaletteRow, press: Press = "plain") => {
+    if (press === "none") return;
+    if (press === "new tab" && isPageRow(row)) {
+      openInNewTab(rowPath(row));
+      inputRef.current?.focus();
+      return;
+    }
     if (row.kind === "offer") {
       row.select();
       return;
@@ -941,13 +978,7 @@ function PaletteDialog({
           searchId: row.searchId,
         });
       }
-      navigate(
-        row.kind === "project"
-          ? buildProjectPath({ kind: "project", project: row.project.key })
-          : row.kind === "recent"
-            ? row.item.path
-            : row.result.href
-      );
+      navigate(rowPath(row));
     }
     onClose();
   };
@@ -958,7 +989,8 @@ function PaletteDialog({
     if (inputMethodKey(event)) {
       return;
     }
-    const opensRow = listed && event.key === "Enter" && (event.metaKey || event.ctrlKey);
+    const press = event.key === "Enter" ? pressOf(event) : "plain";
+    const opensRow = listed && press !== "plain";
     if (!opensRow && changeBar.onKeyDown(event)) {
       return;
     }
@@ -987,9 +1019,9 @@ function PaletteDialog({
             : walkable - 1
           : stepActive(activeIndex, delta, walkable);
       setActive({ hits: listedQuery, id: rows[next]?.id ?? null, picked: true });
-    } else if (event.key === "Enter" && !event.shiftKey) {
+    } else if (event.key === "Enter" && (press !== "plain" || !event.shiftKey)) {
       event.preventDefault();
-      if (activeRow !== undefined) selectRow(activeRow);
+      if (activeRow !== undefined) selectRow(activeRow, press);
     }
   };
   const stepOption = (row: (typeof leadRows)[number], marked: boolean) => (
@@ -998,7 +1030,7 @@ function PaletteDialog({
       id={row.id}
       layout="flex items-center gap-2"
       marked={marked}
-      onSelect={() => selectRow(row)}
+      onSelect={(press) => selectRow(row, press)}
     >
       <StepWords
         active={activeRow?.id === row.id}
@@ -1180,7 +1212,7 @@ function PaletteDialog({
                             head={place === 0 ? head : undefined}
                             key={row.id}
                             muted={muted}
-                            onSelect={() => selectRow(row)}
+                            onSelect={(press) => selectRow(row, press)}
                             preview={answerCard}
                             result={row.result}
                           />
@@ -1198,7 +1230,7 @@ function PaletteDialog({
                         active={activeRow?.id === row.id}
                         id={row.id}
                         layout="flex items-center"
-                        onSelect={() => selectRow(row)}
+                        onSelect={(press) => selectRow(row, press)}
                       >
                         <span className={`text-sm ${textPrimaryOnSurface}`}>
                           Show all {results.length} hits
@@ -1300,6 +1332,9 @@ function PaletteDialog({
             data-testid="search-keyboard-hints"
           >
             {activeRow === undefined ? null : <Hint keys={["Enter"]} words={doingOf(activeRow)} />}
+            {activeRow !== undefined && isPageRow(activeRow) ? (
+              <Hint keys={[MOD_KEY_LABEL, "Enter"]} words="to open in a new tab" />
+            ) : null}
             {walkable > 0 ? <Hint keys={["↑", "↓"]} words="to move" /> : null}
             {query === "" ? null : <Hint keys={["Shift", "Enter"]} words="for a new line" />}
             {scope.narrows ? (
