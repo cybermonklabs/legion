@@ -22,7 +22,7 @@ const (
 	ciCopyStaleEpochMetric = "envoy_listener_ci_copy_stale_epoch_answers_total"
 	// staleAnswerSkew allows for skew between the listener's clock, which times
 	// a read's request, and the clock of the server that created the stream.
-	staleAnswerSkew = 200 * time.Millisecond
+	staleAnswerSkew = 0 * time.Millisecond
 )
 
 type ciCopyEpoch struct {
@@ -163,9 +163,7 @@ func (w *epochWitness) saw(epoch int64, sent time.Time) (stale, newer int64) {
 	defer w.mu.Unlock()
 	switch {
 	case epoch == w.newest:
-		if sent.After(w.sent) {
-			w.sent = sent
-		}
+		w.sent = sent
 	case epoch > w.newest:
 		if w.newest > 0 && w.sent.After(time.UnixMicro(epoch).Add(staleAnswerSkew)) {
 			stale = w.newest
