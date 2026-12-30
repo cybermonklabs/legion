@@ -1193,12 +1193,10 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	var aState supervise.ClaimState
 	unconfirmed := -1
 	var aWait *report.TaskWait
-	var observeErr error
 	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool {
 		aClaim, found, err := built.store.ReadClaim(ctx, a.request.ClaimToken)
 		if err != nil || !found {
-			observeErr = fmt.Errorf("read A's claim: found %t, error %v", found, err)
-			return false
+			t.Fatalf("read A's claim %s: found %t, error %v", a.request.ClaimToken, found, err)
 		}
 		aState = aClaim.State
 		count, err := store.ReadOnly(ctx, built.store.Pool(), "read A's unconfirmed deliveries", func(ctx context.Context, tx pgx.Tx) (int, error) {
@@ -1208,16 +1206,14 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 			return count, err
 		})
 		if err != nil {
-			observeErr = err
-			return false
+			t.Fatalf("read A's unconfirmed deliveries: %v", err)
 		}
 		unconfirmed = count
 		snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
 		if err != nil {
-			observeErr = err
-			return false
+			t.Fatalf("read the workflow of %s: %v", issue.Key, err)
 		}
-		observeErr, aWait = nil, nil
+		aWait = nil
 		for _, wait := range snapshot.TaskWaits() {
 			if wait.ID == waitID {
 				aWait = &wait
@@ -1226,8 +1222,8 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		return aState == supervise.StateIdle && unconfirmed == 0 && aWait != nil && aWait.EndedAt == nil &&
 			aWait.Attempt == a.launch.Attempt && aWait.Launch == a.launch.Launch
 	}) {
-		t.Fatalf("A did not become idle with its delivery confirmed while its wait %s stands and B works: claim %s, unconfirmed deliveries %d, wait %+v, read error %v",
-			waitID, aState, unconfirmed, aWait, observeErr)
+		t.Fatalf("A did not become idle with its delivery confirmed while its wait %s stands and B works: claim %s, unconfirmed deliveries %d, wait %+v",
+			waitID, aState, unconfirmed, aWait)
 	}
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/task",
 		api.ClaimTaskRequest{ClaimToken: a.request.ClaimToken, SessionID: a.request.SessionID, Secret: a.request.Secret}, false)
