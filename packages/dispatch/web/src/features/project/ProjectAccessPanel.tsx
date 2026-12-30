@@ -15,8 +15,9 @@ import type { ProjectAccess } from "../../api/types";
 import { focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
+import { PrivacyBadge } from "../../components/PrivacyBadge";
 import { QueryError } from "../../components/QueryError";
-import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
+import { switchOffBg, switchOnBg, switchThumbBg, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -29,6 +30,7 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { isLive, useWriteSelection, useWrites, type Writes } from "../writes/write-store";
+import { AgentsStillRunning } from "./AgentsStillRunning";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =
@@ -137,10 +139,42 @@ function asWanted(record: ProjectAccess, input: AccessChange): boolean {
   }
 }
 
-function refusalText(project: string, { error, input }: RefusedChange): string {
-  if (error instanceof ApiError && error.code === "PRIVATE_SWITCH_UNAVAILABLE") {
-    return "Private projects are not available yet. This project is still public.";
+function switchRefusal({ error, input }: RefusedChange): string | undefined {
+  if (input.kind !== "visibility" || !(error instanceof ApiError)) return undefined;
+  switch (error.code) {
+    case "PROJECT_OWNER_REQUIRED":
+      return "Only the owner or an administrator can change this.";
+    case "PRIVATE_SWITCH_UNAVAILABLE":
+    case "PRIVATE_SWITCH_ROW_RULES":
+      return "Private projects are not turned on.";
+    case "PRIVATE_SWITCH_SLACK_CHANNEL":
+      return `${error.message}.`;
+    default:
+      return undefined;
   }
+}
+
+const storeNames: ReadonlyMap<string, string> = new Map([
+  ["session-databases", "Legion's session database"],
+  ["sign-in", "the sign-in"],
+]);
+
+const namesInWords = new Intl.ListFormat("en-GB");
+
+function switchLine({ closing, visibility }: ProjectAccess, canEdit: boolean): string | undefined {
+  if (visibility === "public") {
+    return canEdit
+      ? "If you make it private, engineers can still read earlier agent conversations."
+      : undefined;
+  }
+  if (closing === undefined) return undefined;
+  const missing = (closing.missing ?? []).map((name) => storeNames.get(name) ?? name);
+  return missing.length === 0
+    ? "Going private, about 30 minutes"
+    : `Going private, waiting for ${namesInWords.format(missing)}`;
+}
+
+function refusalText(project: string, { error, input }: RefusedChange): string {
   if (error instanceof ApiError && error.code === "MACHINE_LOGIN_APPROVAL_IN_FLIGHT") {
     return "Dispatch is still sending an approval for this person. Try again in a moment.";
   }
@@ -155,9 +189,11 @@ const headingClass = `font-semibold ${textPrimaryOnCanvas}`;
 const wrap = "min-w-0 [overflow-wrap:anywhere]";
 
 export function ProjectAccessPanel({
+  name,
   project,
   standalone = false,
 }: {
+  name: string;
   project: string;
   standalone?: boolean;
 }): ReactNode {
@@ -165,15 +201,17 @@ export function ProjectAccessPanel({
   const writes = useWrites();
   const query = projectAccessQuery(project);
   const access = useQuery(query);
-  useDocumentTitle(`${project} access · Dispatch`, standalone && access.isSuccess);
-  const me = useQuery({ ...meQuery(), enabled: access.isSuccess });
+  const record = access.data;
+  useDocumentTitle(`${project} access · Dispatch`, standalone && record !== undefined);
+  const me = useQuery({ ...meQuery(), enabled: record !== undefined });
   const full = me.isSuccess && me.data.kind === "user" && me.data.member_kind === "full";
-  const owner = full && access.isSuccess && me.data.person === access.data.owner;
+  const owner = full && me.data.person === record?.owner;
   const canEdit = owner || (full && me.data.admin === true);
   const accessHeading = useRef<HTMLHeadingElement>(null);
   const transferSection = useRef<HTMLElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
   const removing = useRef<HTMLButtonElement>(null);
+  const [askingPublic, setAskingPublic] = useState(false);
   const [newOwner, setNewOwner] = useState<string>();
   const [openList, setOpenList] = useState<"people" | "owner">();
   const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
@@ -233,25 +271,26 @@ export function ProjectAccessPanel({
   if (access.error instanceof ApiError && access.error.code === "PROJECT_NOT_FOUND") {
     return <NotFoundPage />;
   }
-  if (access.isError) {
-    return (
+  if (record === undefined) {
+    return access.isError ? (
       <QueryError
         message={apiErrorMessage(access.error, "Could not load project access.")}
         onRetry={() => void access.refetch()}
         retrying={access.isFetching}
       />
+    ) : (
+      <p role="status">Loading project access…</p>
     );
   }
-  if (!access.isSuccess) {
-    return <p role="status">Loading project access…</p>;
-  }
-  const record = access.data;
   const isPrivate = record.visibility === "private";
+  const line = switchLine(record, canEdit);
   const refusals = new Set(
     refused
       .filter(({ input }) => !asWanted(record, input))
       .map(
-        (change) => `${accessChangeLabel(project, change.input)}: ${refusalText(project, change)}`
+        (change) =>
+          switchRefusal(change) ??
+          `${accessChangeLabel(project, change.input)}: ${refusalText(project, change)}`
       )
   );
   const restricted = me.data?.member_kind === "restricted";
@@ -272,14 +311,17 @@ export function ProjectAccessPanel({
     <div className="max-w-2xl space-y-6">
       <section aria-labelledby="project-access-heading" className="space-y-2">
         {standalone ? (
-          <h1
-            className={`text-xl ${headingClass}`}
-            id="project-access-heading"
-            ref={accessHeading}
-            tabIndex={-1}
-          >
-            {project} access
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1
+              className={`text-xl ${headingClass}`}
+              id="project-access-heading"
+              ref={accessHeading}
+              tabIndex={-1}
+            >
+              {project} access
+            </h1>
+            <PrivacyBadge project={project} />
+          </div>
         ) : (
           <h2
             className={headingClass}
@@ -293,33 +335,34 @@ export function ProjectAccessPanel({
         <p className={`${wrap} text-sm ${textPrimaryOnCanvas}`}>
           Owner: {record.owner === "" ? "No owner" : <strong>{record.owner}</strong>}
         </p>
-        <div className={`flex flex-wrap items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
-          {canEdit ? (
-            <button
-              aria-checked={isPrivate}
-              aria-label="Private project"
-              className="inline-flex min-h-11 shrink-0 items-center md:min-h-9"
-              {...heldPress(busy, () =>
-                submit({
-                  kind: "visibility",
-                  visibility: isPrivate ? "public" : "private",
-                })
-              )}
-              role="switch"
-              type="button"
+        {canEdit ? (
+          <button
+            aria-checked={isPrivate}
+            aria-describedby={line === undefined ? undefined : "project-access-line"}
+            className={`flex min-h-11 items-center gap-2 text-sm md:min-h-9 ${textPrimaryOnCanvas}`}
+            {...heldPress(busy, () => {
+              if (isPrivate) setAskingPublic(true);
+              else submit({ kind: "visibility", visibility: "private" });
+            })}
+            role="switch"
+            type="button"
+          >
+            <span
+              aria-hidden
+              className={`inline-flex h-5 w-9 items-center rounded-full ${isPrivate ? switchOnBg : switchOffBg}`}
             >
               <span
-                aria-hidden
-                className={`inline-flex h-5 w-9 items-center rounded-full ${isPrivate ? switchOnBg : switchOffBg}`}
-              >
-                <span
-                  className={`h-4 w-4 rounded-full ${switchThumbBg} ${isPrivate ? "translate-x-4.5" : "translate-x-0.5"}`}
-                />
-              </span>
-            </button>
-          ) : null}
-          <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
-        </div>
+                className={`h-4 w-4 rounded-full ${switchThumbBg} ${isPrivate ? "translate-x-4.5" : "translate-x-0.5"}`}
+              />
+            </span>
+            Private
+          </button>
+        ) : null}
+        {line === undefined ? null : (
+          <p className={`${wrap} text-sm ${textMutedOnCanvas}`} id="project-access-line">
+            {line}
+          </p>
+        )}
       </section>
       {me.isError ? (
         <QueryError
@@ -334,6 +377,13 @@ export function ProjectAccessPanel({
             <p key={text}>{text}</p>
           ))}
         </div>
+      )}
+      {record.running === undefined ? null : (
+        <AgentsStillRunning
+          onRetry={() => void access.refetch()}
+          retrying={access.isFetching}
+          running={record.running}
+        />
       )}
       <section aria-labelledby="project-access-people" className="space-y-2">
         <h2 className={headingClass} id="project-access-people" ref={peopleHeading} tabIndex={-1}>
@@ -435,6 +485,17 @@ export function ProjectAccessPanel({
             without={record.owner}
           />
         </section>
+      ) : null}
+      {askingPublic && canEdit ? (
+        <ConfirmDialog
+          confirmLabel="Make public"
+          onCancel={() => setAskingPublic(false)}
+          onConfirm={() => {
+            submit({ kind: "visibility", visibility: "public" });
+            setAskingPublic(false);
+          }}
+          title={`Make ${name} public?`}
+        />
       ) : null}
       {newOwner === undefined || !canEdit ? null : (
         <ConfirmDialog

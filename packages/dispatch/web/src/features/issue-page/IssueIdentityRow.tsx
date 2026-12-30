@@ -2,6 +2,7 @@ import { PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import { PrivacyBadge } from "../../components/PrivacyBadge";
 import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
@@ -35,6 +36,7 @@ export function IssueIdentityRow({
         <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
           {project}
         </span>
+        <PrivacyBadge project={project} />
         <span aria-hidden="true" className="shrink-0" {...pageChrome}>
           ›
         </span>

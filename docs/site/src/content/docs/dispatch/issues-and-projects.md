@@ -20,7 +20,7 @@ A key that is already taken is refused, whoever asks.
 A limited member can work in a project they can see but cannot change its settings, even
 through a personal agent token.
 
-A project page has up to three tabs:
+A project page has up to four tabs:
 
 - **Issues**: the project's issues, as a List or a Board.
 - **Documents**: the project's documents that belong to no single issue. Pick or drop a file here to
@@ -28,6 +28,7 @@ A project page has up to three tabs:
 - **Architecture**: the project's components and how much tracked work each has. This tab appears
   only when the project has an architecture source, which you add in **Settings → Architecture
   sources**.
+- **Access**: the project's owner, the people on its access list, and whether it is private.
 
 Opening a project from the sidebar takes you to Architecture when the project has a source, and to
 Issues otherwise. When an ask in the project is waiting on you — its next move a person's, and
@@ -49,6 +50,40 @@ it shows, when it was last checked, and its own **Refresh**. When a source's imp
 shows the error and the commit it is still showing; its components keep their last good version
 and wear a hatched outline, as a stale source's do, and every other source is untouched. A
 component's details name the repository it comes from.
+
+### Private projects
+
+The owner or an administrator turns **Private** on and off on the project's Access tab.
+Turning it on hides the project at once from everyone but its owner and the people and groups on its
+access list. The page says **Going private** until nothing newly written can reach anyone else, which
+takes about 30 minutes, and then **Private**. Turning it off makes the project public at once.
+
+- An administrator who is not on the access list keeps only the project's Access page.
+- An agent needs a token for the project. Legion works there only if the person it works for is the
+  owner or on the list.
+- The own login of a developer box or a shared pod loses the project within 25 minutes.
+- Write nothing secret in the project before the page says **Private**. What was written before can
+  arrive late, in a rare case at the agent of somebody who may not see the project.
+- The events of every repository that Dispatch's GitHub App may read reach all agents. Keep the App
+  off a repository that most of your colleagues may not read.
+
+What stays readable to others, or is missing:
+
+- While the page says **Going private**, a record elsewhere that names the project, such as a pull
+  request in a shared repository, and a message or a file of an agent that used the project can still
+  read as before. The project's search by meaning can find less, for its members too.
+- A pull request whose text GitHub no longer gives can keep a readable number and title, if only that
+  text named the project.
+- Every engineer can read what the project's agents wrote in their conversations before the switch.
+  A session that already runs on a developer box or in a shared pod, or that somebody signs in there
+  by hand, goes on writing where every engineer can read it until somebody ends it.
+- The word covers Dispatch, Envoy and the project's session database. Texts of the project's agents in
+  logs, builds or stored transcripts stay readable to whoever can read those.
+- The team's statistics and the times on the project's Legion board lack what Dispatch writes in the
+  project from the switch on. The reports of Legion's daemon, with issue keys, roles, sessions, phases
+  and times, can still show to the team.
+- If an operator restores Dispatch's database to a time at which the project was private, it is
+  private again, even if somebody has made it public since. The same switch makes it public.
 
 ## Statuses
 

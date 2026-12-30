@@ -5,6 +5,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  createProjectDocument,
   getIssue,
   patchIssue,
   putIssueState,
@@ -501,6 +502,8 @@ test("on a phone the list of people shows a long address in whole, and stays in 
   const words = list
     .getByRole("option", { exact: true, name: LONG_ADDRESS })
     .getByText(LONG_ADDRESS);
+  const onlySignedIn = list.getByRole("option", { exact: true, name: "bea@example.com" });
+  await expect(onlySignedIn).toHaveCount(1);
   await expect(words).toBeInViewport({ ratio: 1 });
   expect(
     await words.evaluate((node) => {
@@ -527,13 +530,120 @@ test("on a phone the list of people shows a long address in whole, and stays in 
 
   const at = async (what: Locator) => (await what.boundingBox())?.y;
   const [buttonAt, listAt] = [await at(button), await at(list)];
-  await list.getByRole("option", { exact: true, name: "bea@example.com" }).click();
+  await onlySignedIn.click();
   await expect(
     page.getByRole("button", { exact: true, name: "Remove bea@example.com" })
   ).toHaveCount(1);
   await nextFrames(page);
   expect(await at(button), "the name moved nothing below it").toBeGreaterThan(buttonAt ?? 0);
   expect(await at(list)).toBe(listAt);
+});
+
+// SLOW(>=2s): the project is switched three times, and three pages show its word.
+test("the switch Private answers the keyboard, and an open page changes the word beside the project's name by itself @phone", async ({
+  page,
+}) => {
+  await createProject({ key: "ACME", name: "Acme" });
+  const issue = await createIssue({ project: "ACME", title: "Fix the sorter" });
+  const { artifact } = await createProjectDocument("ACME", {
+    content: "# Sorter notes\n",
+    name: "Sorter notes",
+  });
+  const goesPrivate = {
+    closing: { clicked_at: "2026-12-30T10:00:00Z", missing: [] },
+    running: {
+      agents: [
+        {
+          machine: "sorter-box-2.example-region1-a",
+          session: "ses-compare",
+          title: "Compare sorters with the numbers of last week",
+        },
+      ],
+      more: 3,
+      unread: false,
+    },
+    visibility: "private",
+  };
+  let state: object = {};
+  await page.route("**/api/v2/projects/ACME/access", async (route) => {
+    const asked = route.request();
+    if (asked.method() === "PUT") {
+      state = asked.postDataJSON().visibility === "private" ? goesPrivate : {};
+    }
+    const stored = await route.fetch({ method: "GET" });
+    await route.fulfill({ json: { ...(await stored.json()), ...state }, response: stored });
+  });
+  const keepsToTheScreen = async () => {
+    const { client, scroll } = await page.evaluate(() => ({
+      client: document.documentElement.clientWidth,
+      scroll: document.documentElement.scrollWidth,
+    }));
+    expect(scroll).toBe(client);
+  };
+
+  await page.goto("/projects/ACME/access");
+  const word = page.getByRole("heading", { exact: true, level: 1, name: "Acme" }).locator("+ span");
+  const toggle = page.getByRole("switch", { exact: true, name: "Private" });
+  await expect(toggle).not.toBeChecked();
+  await expect(word).toHaveCount(0);
+
+  await toggle.focus();
+  await page.keyboard.press("Space");
+  await expect(toggle).toBeChecked();
+  await expect(toggle).toHaveAccessibleDescription("Going private, about 30 minutes");
+  await expect(word).toHaveText("Going private");
+  await expect(page.getByRole("list", { name: "Agents still running" })).toContainText("3 more");
+  await keepsToTheScreen();
+  const widthsOfALoneDot = await page
+    .locator('[data-agent-name="ses-compare"]')
+    .evaluate((listed) => {
+      const line = document.body.appendChild(document.createElement("div"));
+      const name = line.appendChild(listed.cloneNode(true)) as HTMLElement;
+      name.classList.remove("flex");
+      const dot = name.querySelector("[role=img]");
+      const words = name.querySelector("a")?.firstChild;
+      if (!dot || !words) return ["the agent's dot or its name is missing"];
+      const firstLetter = document.createRange();
+      firstLetter.setStart(words, 0);
+      firstLetter.setEnd(words, 1);
+      const alone: string[] = [];
+      for (let width = 40; width <= 320; width += 1) {
+        line.style.width = `${width}px`;
+        const { bottom } = dot.getBoundingClientRect();
+        if (bottom < firstLetter.getBoundingClientRect().top) alone.push(`${width}px`);
+      }
+      line.remove();
+      return alone;
+    });
+  expect(widthsOfALoneDot).toEqual([]);
+
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("dialog", { name: "Make Acme public?" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toBeChecked();
+
+  state = { visibility: "private" };
+  await putProjectAccessPerson("ACME", "bea@example.com");
+  await expect(word).toHaveText("Private");
+  await expect(toggle).toHaveAccessibleDescription("");
+
+  await page.goto(`/issues/${issue.key}`);
+  await expect(page.getByText("ACME", { exact: true }).locator("+ span")).toHaveText("Private");
+  await keepsToTheScreen();
+  await page.goto(`/projects/ACME/documents/${artifact.slug}`);
+  await expect(
+    page.getByRole("link", { exact: true, name: "Project ACME" }).locator("+ span")
+  ).toHaveText("Private");
+  await keepsToTheScreen();
+
+  await page.goto("/projects/ACME/access");
+  await toggle.focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("button", { name: "Make public" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(toggle).not.toBeChecked();
+  await expect(word).toHaveCount(0);
 });
 
 // SLOW(>=2s): a person signs in first, and the issue page draws a question.

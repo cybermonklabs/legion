@@ -193,9 +193,9 @@ test.each([
     expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/access");
     await screen.findByText("guest@example.com");
     if (seesSwitch) {
-      expect(await screen.findByRole("switch", { name: "Private project" })).not.toBeChecked();
+      expect(await screen.findByRole("switch", { name: "Private" })).not.toBeChecked();
     } else {
-      expect(screen.queryByRole("switch", { name: "Private project" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("switch", { name: "Private" })).not.toBeInTheDocument();
     }
     await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
     expect(memberReads).toBe(0);
@@ -204,31 +204,197 @@ test.each([
   }
 });
 
-test("Access reports the private switch refusal without changing the displayed visibility", async () => {
+const channelRefusal = "Slack channel C0123456789 belongs to another private project";
+
+test.each([
+  ["PROJECT_OWNER_REQUIRED", 403, "Only the owner or an administrator can change this."],
+  ["PRIVATE_SWITCH_UNAVAILABLE", 409, "Private projects are not turned on."],
+  ["PRIVATE_SWITCH_ROW_RULES", 409, "Private projects are not turned on."],
+  ["PRIVATE_SWITCH_SLACK_CHANNEL", 409, `${channelRefusal}.`],
+])(
+  "a click that Dispatch refuses with %s says why in one line and leaves the switch off",
+  async (code, status, line) => {
+    const attempted: unknown[] = [];
+    answerRequests(
+      http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+      http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+        attempted.push(await request.json());
+        return Response.json({ code, error: channelRefusal }, { status });
+      })
+    );
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      const toggle = await screen.findByRole("switch", { name: "Private" });
+      await userEvent.setup().click(toggle);
+      expect((await screen.findByRole("alert")).textContent).toBe(line);
+      expect(toggle).not.toBeChecked();
+      expect(attempted).toEqual([{ visibility: "private" }]);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+const goingPrivate = (...missing: string[]) => ({
+  ...coreAccess,
+  closing: { clicked_at: "2026-12-30T10:00:00Z", missing },
+  visibility: "private",
+});
+
+test.each([
+  [
+    "public",
+    coreAccess,
+    "If you make it private, engineers can still read earlier agent conversations.",
+  ],
+  ["before the 30 minutes are counted", goingPrivate(), "Going private, about 30 minutes"],
+  [
+    "waiting for the session database",
+    goingPrivate("session-databases"),
+    "Going private, waiting for Legion's session database",
+  ],
+  ["waiting for the sign-in", goingPrivate("sign-in"), "Going private, waiting for the sign-in"],
+  ["waiting for Envoy", goingPrivate("Envoy"), "Going private, waiting for Envoy"],
+  [
+    "waiting for three",
+    goingPrivate("session-databases", "Envoy", "Dispatch's own check"),
+    "Going private, waiting for Legion's session database, Envoy and Dispatch's own check",
+  ],
+  [
+    "waiting for a store with no name of its own",
+    goingPrivate("ledger"),
+    "Going private, waiting for ledger",
+  ],
+])("the line under the switch of a project %s", async (_name, record, line) => {
+  answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(record)));
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const toggle = await screen.findByRole("switch", { name: "Private" });
+    expect(toggle.getAttribute("aria-checked")).toBe(String(record.visibility === "private"));
+    expect(toggle).toHaveAccessibleDescription(line);
+    expect(screen.getByText(line)).toBeInTheDocument();
+    expect(page.view.container).not.toHaveTextContent("Visibility");
+  } finally {
+    page.restore();
+  }
+});
+
+test("a private project has no line under its switch and says Private beside its name", async () => {
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () =>
+      Response.json({ ...coreAccess, visibility: "private" })
+    )
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const toggle = await screen.findByRole("switch", { name: "Private" });
+    expect(toggle).toBeChecked();
+    expect(toggle).not.toHaveAttribute("aria-describedby");
+    const name = screen.getByRole("heading", { level: 1, name: "Core" });
+    expect(name.nextElementSibling).toHaveTextContent(/^Private$/);
+    expect(name.nextElementSibling?.nextElementSibling).toHaveTextContent(/^CORE$/);
+  } finally {
+    page.restore();
+  }
+});
+
+test("a reader without the switch sees that the project goes private, and no line about making it private", async () => {
+  let record: object = coreAccess;
+  answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(record)));
+  const page = renderPage("/projects/CORE/access", undefined, "guest@example.com");
+  try {
+    await screen.findByText("guest@example.com");
+    expect(screen.queryByText(/if you make it private/i)).toBeNull();
+    record = goingPrivate("Envoy");
+    await act(() =>
+      page.queryClient.invalidateQueries({ queryKey: projectAccessQuery("CORE").queryKey })
+    );
+    expect(await screen.findByText("Going private, waiting for Envoy")).toBeInTheDocument();
+    expect(screen.queryByRole("switch")).toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a read that fails while a project goes private leaves the page as it was", async () => {
+  let away = false;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () =>
+      away
+        ? Response.json({ code: "UNAVAILABLE", error: "Unavailable" }, { status: 503 })
+        : Response.json(goingPrivate())
+    )
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const toggle = await screen.findByRole("switch", { name: "Private" });
+    away = true;
+    const { queryKey } = projectAccessQuery("CORE");
+    await act(() => page.queryClient.invalidateQueries({ queryKey }));
+    expect(page.queryClient.getQueryState(queryKey)?.status).toBe("error");
+    expect(screen.getByRole("switch", { name: "Private" })).toBe(toggle);
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+test.each([
+  ["a project that goes private", goingPrivate()],
+  ["a private project", { ...coreAccess, visibility: "private" }],
+])("making %s public asks first, and Cancel changes nothing", async (_name, record) => {
   const attempted: unknown[] = [];
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
     http.put("/api/v2/projects/CORE/access", async ({ request }) => {
       attempted.push(await request.json());
-      return Response.json(
-        {
-          code: "PRIVATE_SWITCH_UNAVAILABLE",
-          error: "a switch to private is not yet available in this release",
-        },
-        { status: 409 }
-      );
+      return Response.json(coreAccess);
     })
   );
   const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
   try {
     const user = userEvent.setup();
-    const visibility = await screen.findByRole("switch", { name: "Private project" });
-    await user.click(visibility);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      /private projects are not available yet/i
+    const toggle = await screen.findByRole("switch", { name: "Private" });
+    await user.click(toggle);
+    const question = screen.getByRole("dialog", { name: "Make Core public?" });
+    expect(question.textContent).toBe("Make Core public?CancelMake public");
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(toggle).toBeChecked();
+    expect(attempted).toEqual([]);
+    await user.click(toggle);
+    await user.click(screen.getByRole("button", { name: "Make public" }));
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(attempted).toEqual([{ visibility: "public" }]);
+  } finally {
+    page.restore();
+  }
+});
+
+test("the agents that still run stand above the access list, and only where Dispatch says who they are", async () => {
+  const running = {
+    agents: [{ machine: "ada-box", session: "ses-1", title: "Compare sorters" }],
+    more: 0,
+    unread: false,
+  };
+  let record: object = { ...goingPrivate(), running };
+  answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(record)));
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const sections = () =>
+    screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
+  try {
+    await screen.findByRole("switch", { name: "Private" });
+    expect(sections().slice(0, 3)).toEqual([
+      "Project access",
+      "Agents still running",
+      "People on the access list",
+    ]);
+    record = goingPrivate();
+    await act(() =>
+      page.queryClient.invalidateQueries({ queryKey: projectAccessQuery("CORE").queryKey })
     );
-    expect(visibility).not.toBeChecked();
-    expect(attempted).toEqual([{ visibility: "private" }]);
+    await waitFor(() => expect(sections()).not.toContain("Agents still running"));
   } finally {
     page.restore();
   }
@@ -242,8 +408,13 @@ test("an administrator opens a private project's access record without seeing it
   );
   const page = renderPage("/projects/CORE/access", [], "admin@example.com");
   try {
-    expect(await screen.findByRole("switch", { name: "Private project" })).toBeChecked();
+    const toggle = await screen.findByRole("switch", { name: "Private" });
+    expect(toggle).toBeChecked();
+    const title = screen.getByRole("heading", { level: 1, name: "CORE access" });
+    expect(title.nextElementSibling).toHaveTextContent(/^Private$/);
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    await userEvent.setup().click(toggle);
+    expect(screen.getByRole("dialog", { name: "Make CORE public?" })).toBeInTheDocument();
     expect(document.title).toBe("CORE access · Dispatch");
   } finally {
     page.restore();
@@ -732,13 +903,12 @@ async function landThenReverseBeforeTheRead(
   if (closed) {
     await user.click(screen.getByRole("tab", { name: "Issues" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Add people" })).toBeNull());
-    await access.answer(sent - 1, answered);
+  }
+  access.holdReads();
+  await access.answer(sent - 1, answered);
+  if (closed) {
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
-    access.holdReads();
     await user.click(screen.getByRole("tab", { name: "Access" }));
-  } else {
-    access.holdReads();
-    await access.answer(sent - 1, answered);
   }
   await waitFor(() => expect(access.readsOut()).toBeGreaterThan(0));
   const { row, ticked } = closed ? await openAddPeople(user) : before;
@@ -812,7 +982,7 @@ test.each(keptChanges.filter(({ answered }) => answered === undefined))(
   }
 );
 
-test("a direct Remove answered with no record while Access is closed reads again when reopened", async () => {
+test("a direct Remove answered with no record while Access is closed reads the record again", async () => {
   const user = userEvent.setup();
   const resent = Promise.withResolvers<void>();
   let reads = 0;
@@ -841,9 +1011,8 @@ test("a direct Remove answered with no record while Access is closed reads again
     await waitFor(() => expect(screen.queryByRole("button", { name: "Add people" })).toBeNull());
     await act(async () => resent.resolve());
     await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
-    expect(reads).toBe(1);
+    await waitFor(() => expect(reads).toBeGreaterThan(1));
     await user.click(screen.getByRole("tab", { name: "Access" }));
-    await waitFor(() => expect(reads).toBe(2));
     expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
   } finally {
     resent.resolve();

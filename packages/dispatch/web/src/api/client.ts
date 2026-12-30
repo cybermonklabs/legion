@@ -98,6 +98,7 @@ import type {
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
+  ProjectAccess,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
@@ -1408,7 +1409,7 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects", {});
   }
 
-  getProjectAccess(project: string) {
+  getProjectAccess(project: string): Promise<ProjectAccess> {
     return this.read("/api/v2/projects/{key}/access", { key: project });
   }
 

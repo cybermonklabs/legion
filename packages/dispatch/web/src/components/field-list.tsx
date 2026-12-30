@@ -153,7 +153,7 @@ export function FieldSearch({
   const boxId = useId();
   return (
     <label
-      className={`field-search ${FIELD_NOTE} sticky -top-1 z-(--layer-popup) -mt-1 items-center any-pointer-coarse:pointer-fine:py-2 ${tooltips ? card : ON_PAGE.panel}`}
+      className={`field-search ${FIELD_NOTE} sticky -top-1 z-(--layer-popup) -mt-1 items-center any-pointer-coarse:min-h-11 ${tooltips ? card : ON_PAGE.panel}`}
       htmlFor={boxId}
       ref={headRef}
     >

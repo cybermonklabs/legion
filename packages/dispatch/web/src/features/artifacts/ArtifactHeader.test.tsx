@@ -135,3 +135,38 @@ test("the version list's last row reads a failed page again, then the older vers
     listArtifactVersions.mockRestore();
   }
 });
+
+test("a document of a private project says so beside the project's link", async () => {
+  const read = spyOn(api, "getProjectAccess").mockResolvedValue({
+    groups: [],
+    not_signed_in: [],
+    owner: "ada@example.com",
+    people: [],
+    project: "CORE",
+    slack_channels: [],
+    slack_channels_changed_at: null,
+    visibility: "private",
+  });
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <ArtifactHeader
+          artifact={{ ...artifact, issue_key: null }}
+          highlight={false}
+          isClosed={false}
+          showVersionPicker={false}
+          version={undefined}
+        >
+          <p>the document</p>
+        </ArtifactHeader>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const badge = await screen.findByText("Private");
+    expect(badge.previousElementSibling).toBe(screen.getByRole("link", { name: "Project CORE" }));
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});

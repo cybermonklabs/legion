@@ -55,6 +55,9 @@ Each concern goes through one module (paths under `web/src/`):
 - Choosing a person: a button or field whose work is to choose a person draws `components/PeoplePicker.tsx`, so every page offers the same list, shows an address in whole, and takes no person's address in a field of its own.
   An "@" in a text, a table's own filters, which offer what stands in its rows, and the owner of a priority, which names a controller or a tree more often than a person, are not such fields.
 
+- Whether a project is private: `components/PrivacyBadge.tsx` draws "Going private" or "Private" beside the project's name on its pages, its issue pages and its document pages.
+  `projectAccessQuery` (`api/queries.ts`) reads the record again every 10 seconds while the project goes private or its agents still run, since no event says what a switch still waits for or that an agent has ended.
+
 - Timestamp order: `compareTimestamps` (`lib/timestamps.ts`), since the server's fractions vary in width, which text sorts wrongly, and `Date.parse` drops microseconds.
 
 - Dispatch's clock: `api/dispatch-clock.ts` projects the `Date` of Dispatch's answer to the read of an agent's stored messages on the page's monotonic clock, so a step of the system clock moves nothing that waits on a window Dispatch keeps.

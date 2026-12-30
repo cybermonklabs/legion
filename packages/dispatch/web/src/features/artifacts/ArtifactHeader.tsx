@@ -7,6 +7,7 @@ import type { Artifact, Version } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PrivacyBadge } from "../../components/PrivacyBadge";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -140,12 +141,15 @@ export function ArtifactHeader({
               />
             </p>
           ) : artifact.issue_key === null ? (
-            <Link
-              to={buildProjectPath({ kind: "documents", project: artifact.project })}
-              className={`inline-flex min-h-11 items-center text-sm font-semibold ${linkText} ${linkHoverText}`}
-            >
-              Project {artifact.project}
-            </Link>
+            <div className="flex flex-wrap items-center gap-x-2">
+              <Link
+                to={buildProjectPath({ kind: "documents", project: artifact.project })}
+                className={`inline-flex min-h-11 items-center text-sm font-semibold ${linkText} ${linkHoverText}`}
+              >
+                Project {artifact.project}
+              </Link>
+              <PrivacyBadge project={artifact.project} />
+            </div>
           ) : null}
           {}
           <div className="flex min-w-0 items-start gap-1">

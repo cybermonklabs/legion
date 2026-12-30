@@ -34,6 +34,7 @@ import type {
   MyAgreementRow,
   MyAgreementsResponse,
   MyRepliesResponse,
+  ProjectAccess,
   ReferenceTarget,
 } from "./types";
 
@@ -408,10 +409,21 @@ export const projectsQuery = () =>
     queryFn: () => api.listProjects(),
   });
 
+const PROJECT_ACCESS_POLL_MS = 10_000;
+
+function accessCanChange({ closing, running }: ProjectAccess): boolean {
+  return (
+    closing !== undefined ||
+    (running !== undefined && (running.unread || running.agents.length > 0))
+  );
+}
+
 export const projectAccessQuery = (project: string) =>
   queryOptions({
     queryKey: ["project-access", project],
     queryFn: () => api.getProjectAccess(project),
+    refetchInterval: ({ state: { data } }) =>
+      data !== undefined && accessCanChange(data) ? PROJECT_ACCESS_POLL_MS : false,
   });
 
 export const membersQuery = (limit: number, offset = 0) =>

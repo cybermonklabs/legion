@@ -50,6 +50,18 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
   http.get("/api/v1/projects", () => Response.json([])),
+  http.get("/api/v2/projects/:key/access", ({ params }) =>
+    Response.json({
+      groups: [],
+      not_signed_in: [],
+      owner: "",
+      people: [],
+      project: params.key,
+      slack_channels: [],
+      slack_channels_changed_at: null,
+      visibility: "public",
+    })
+  ),
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
   http.get("/api/v1/me/answers", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),

@@ -23,7 +23,7 @@ export function ConfirmDialog({
   problem,
 }: {
   title: string;
-  body: ReactNode;
+  body?: ReactNode;
   busyLabel?: string;
   changes?: readonly string[];
   confirmLabel: string;
@@ -49,7 +49,9 @@ export function ConfirmDialog({
           role="dialog"
         >
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
-          <p className={`text-sm ${textSecondaryOnSurface}`}>{body}</p>
+          {body === undefined ? null : (
+            <p className={`text-sm ${textSecondaryOnSurface}`}>{body}</p>
+          )}
           {changes === undefined ? null : (
             <ul
               aria-label="Changes"

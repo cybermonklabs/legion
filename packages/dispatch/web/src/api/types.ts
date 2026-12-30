@@ -313,9 +313,22 @@ export type {
   WriteSuggestion,
   WriteValue,
 } from "@legion/contracts";
-export type { ArtifactV2, Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
+export type { ArtifactV2, Member } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type { ProjectAccess as ProjectAccessRecord } from "@legion/contracts/dispatch-api-v2";
+
+export interface ProjectRunning {
+  readonly agents: readonly {
+    readonly machine: string;
+    readonly session: string;
+    readonly title: string;
+  }[];
+  readonly more: number;
+  readonly unread: boolean;
+}
+
+export type ProjectAccess = ProjectAccessRecord & { readonly running?: ProjectRunning };
 
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;

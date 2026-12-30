@@ -9,6 +9,7 @@ import {
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
+import { PrivacyBadge } from "../../components/PrivacyBadge";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -139,7 +140,14 @@ export function ProjectPage(): ReactNode {
     />
   );
   if (standaloneAccess) {
-    return <ProjectAccessPanel key={route.project} project={route.project} standalone />;
+    return (
+      <ProjectAccessPanel
+        key={route.project}
+        name={route.project}
+        project={route.project}
+        standalone
+      />
+    );
   }
   if (projects.isPending) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
@@ -196,11 +204,16 @@ export function ProjectPage(): ReactNode {
           >
             {project.name}
           </h1>
+          <PrivacyBadge project={route.project} />
           <Link
-            className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 text-xs font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
+            className="inline-flex min-h-11 shrink-0 items-center md:min-h-9"
             to={buildProjectPath({ kind: "issues", project: route.project })}
           >
-            {route.project}
+            <span
+              className={`inline-flex h-6 items-center rounded-full px-3 text-xs font-semibold ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
+            >
+              {route.project}
+            </span>
           </Link>
         </div>
         {}
@@ -331,7 +344,7 @@ export function ProjectPage(): ReactNode {
         role="tabpanel"
       >
         {activeTab === "access" ? (
-          <ProjectAccessPanel key={route.project} project={route.project} />
+          <ProjectAccessPanel key={route.project} name={project.name} project={route.project} />
         ) : null}
       </div>
     </section>
