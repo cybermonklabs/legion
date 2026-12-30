@@ -1,0 +1,14 @@
+# nats-catchup-batch-get-answers-once: the derivation takes a direct get that names no subject, which a batch answers more than once, as a call with one answer.
+# package: ./natslayout/
+# must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/unknown-batch-get
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -57,7 +57,7 @@
+ 		return topology.ResponseStream, nil
+ 	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."):
+ 		return topology.ResponseSingleton, nil
+-	case strings.HasPrefix(operation, "DIRECT.GET.") && strings.Count(operation, ".") > 2:
++	case strings.HasPrefix(operation, "DIRECT.GET."):
+ 		// With no subject after its stream, a direct get can be a batch, which answers more than once.
+ 		return topology.ResponseSingleton, nil
+ 	}
