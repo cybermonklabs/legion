@@ -468,6 +468,80 @@ func TestAnUnsentSettlementCommitKeepsTheBrowserUpdateOwed(t *testing.T) {
 	}
 }
 
+// A settlement stores a browser's update whose own append still waits. PostgreSQL refuses its COMMIT,
+// so nothing of it is stored: the room stands, the settlement asks for another try, and the next one
+// stores the words and their author once.
+//
+// Control: CommitStoredNothing without PostgreSQL's ERROR as a proof in commitSettlement, and the
+// room fails.
+func TestASettlementWhoseCommitPostgresRefusesKeepsTheBrowserUpdateOwed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, code string
+		refuse     func(*testing.T, *commitFailure)
+	}{
+		{"a deferred trigger raises", pgerrcode.RaiseException, func(t *testing.T, failure *commitFailure) { failure.failTheWaitingCommit(t) }},
+		{"a cancel arrives while the COMMIT runs", pgerrcode.QueryCanceled, func(t *testing.T, failure *commitFailure) {
+			if _, err := failure.database.Pool.Exec(context.Background(), `select pg_cancel_backend($1)`, failure.awaitWaitingCommit(t)); err != nil {
+				t.Fatalf("cancel the waiting commit: %v", err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "First.")
+			appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+			defer appends.let()
+			service := newShutdownTestService(t, database, appends)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "First.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			waitForLandedAppends(t, service, artifactID)
+			appends.armed.Store(true)
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			editAsConnectedPeer(t, service, artifactID, 1, alice, appendBlocks(t, "Browser words.\n"))
+			testwait.Receive(t, "the browser's append to wait before persistence", appends.entered)
+			cursor := residentCursor(t, service, artifactID)
+			head := storedHead(t, database, artifactID)
+
+			failure := armCommitFailure(t, database, artifactID)
+			state := service.lockState(artifactID)
+			generation := state.roomGeneration
+			service.unlockState(artifactID, state)
+			settled := make(chan settleOutcome, 1)
+			go func() { settled <- service.settleRoomWithin(context.Background(), artifactID, generation, false) }()
+			row.refuse(t, failure)
+			outcome := testwait.Receive(t, "the settlement to answer", settled)
+			failure.freeLock(t)
+			failure.disarm(t)
+
+			if !store.ReadSQLState(outcome.err).Is(row.code) || outcome.next != settleRetry {
+				t.Errorf("the settlement ended as %d (%v), want another try after SQLSTATE %s", outcome.next, outcome.err, row.code)
+			}
+			state = service.lockState(artifactID)
+			failed := state.failed
+			service.unlockState(artifactID, state)
+			if failed != nil {
+				t.Fatalf("the refused COMMIT failed the browser's room: %v", failed)
+			}
+			if stored := storedHead(t, database, artifactID); stored != head || len(inFlightVersions(cursor)) != 0 {
+				t.Errorf("after the refused COMMIT the stored history stands at %d, want %d, with versions in flight %v, want none", stored, head, inFlightVersions(cursor))
+			}
+			appends.let()
+			waitForLandedAppends(t, service, artifactID)
+			if owed := pendingAuthorRows(t, database, artifactID); !reflect.DeepEqual(owed, []model.Actor{alice}) {
+				t.Errorf("pending authors = %+v, want the browser still owed", owed)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			_, text, authors := latestDocumentVersion(t, database, artifactID)
+			if text != "First.\n\nBrowser words.\n" || !reflect.DeepEqual(authors, []model.Actor{alice}) {
+				t.Errorf("settled document = %q by %+v, want the browser's words once and its credit", text, authors)
+			}
+		})
+	}
+}
+
 func TestARolledBackWriteIsNoAuthorOfTheNextVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
