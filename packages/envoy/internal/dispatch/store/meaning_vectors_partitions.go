@@ -254,7 +254,7 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	if err != nil {
 		return attachMeaningVectors, err
 	}
-	if part.hidden || part.attached {
+	if part.attached {
 		return listMeaningVectorsAgain, nil
 	}
 	if err := endMeaningVectorVacuum(ctx, tx, part, meaningVectorLockWait); err != nil {
@@ -263,7 +263,7 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	if part, err = lockMeaningVectorPartition(ctx, tx, key); err != nil {
 		return attachMeaningVectors, err
 	}
-	if part.hidden || part.attached {
+	if part.attached {
 		return listMeaningVectorsAgain, nil
 	}
 	var literal string
