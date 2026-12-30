@@ -72,6 +72,7 @@ func newRigSending(t *testing.T, sender func(*servedRig) rolesend.Sender, change
 	rig.handler = handler
 	deps := rig.deps()
 	deps.Intents, deps.QueueUndelivered = background.RelayIntent, background.QueueUndelivered
+	deps.UnderWriteSchema, deps.FenceWriteSchema = background.UnderWriteSchema, background.FenceWriteSchema
 	deps.Logger = slog.New(slog.NewTextHandler(rig.logs, nil))
 	deps.RoleSender = sends
 	for _, set := range change {

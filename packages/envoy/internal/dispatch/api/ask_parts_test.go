@@ -260,7 +260,7 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 
 	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
 		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
-	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool,
+	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool.Begin,
 		refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
 		t.Fatalf("the reconciliation indexed the reworded ask = %v (%v), want it indexed", indexed, err)
 	}

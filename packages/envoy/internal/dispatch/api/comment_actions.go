@@ -118,6 +118,12 @@ func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.reopenCommentAs(w, r, actor)
+		})
+		return
+	}
 	if !s.requireCommentReads(w, r) {
 		return
 	}
@@ -209,6 +215,12 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.editCommentAs(w, r, actor, input, match)
+		})
+		return
+	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if strings.TrimSpace(input.Body) == "" {
 		writeError(w, r, apicode.InvalidComment, "comment body is required")
@@ -487,6 +499,12 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 }
 
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.commentActionAs(w, r, actor, action)
+		})
+		return
+	}
 	if !s.requireCommentReads(w, r) {
 		return
 	}

@@ -32,7 +32,7 @@ func TestAReindexAnInstallOvertakesLeavesTheTextOwed(t *testing.T) {
 		t.Fatalf("owed = %#v (%v), want the comment alone", listed, err)
 	}
 	installed := installOnceAfterPlan(t)
-	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], testOrigins); err != nil || indexed || !*installed {
+	if indexed, err := ReindexOwed(ctx, database.Pool.Begin, listed[0], testOrigins); err != nil || indexed || !*installed {
 		t.Fatalf("a re-index an install overtook = %v (%v), installed %t; want it left owed with no failure", indexed, err, *installed)
 	}
 	if owed := formsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
@@ -41,7 +41,7 @@ func TestAReindexAnInstallOvertakesLeavesTheTextOwed(t *testing.T) {
 	if edges := edgesFrom(t, database.Pool, "comment", comment); len(edges) != 0 {
 		t.Fatalf("the refused re-index wrote %v, want nothing", edges)
 	}
-	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], testOrigins); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, database.Pool.Begin, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("the next re-index = %v (%v), want the comment indexed", indexed, err)
 	}
 	if edges := edgesFrom(t, database.Pool, "comment", comment); !slices.Equal(edges, []string{"issue CORE-1"}) {
@@ -86,7 +86,7 @@ func TestAnItemBlockIndexAnInstallOvertakesLeavesTheItemOwed(t *testing.T) {
 		t.Fatalf("insert the comment: %v", err)
 	}
 	installed := installOnceAfterPlan(t)
-	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool, OwedItemBlock{Kind: ItemComment, ID: id}, testOrigins); err != nil || indexed || !*installed {
+	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, OwedItemBlock{Kind: ItemComment, ID: id}, testOrigins); err != nil || indexed || !*installed {
 		t.Fatalf("an item-block index an install overtook = %v (%v), installed %t; want it left owed with no failure", indexed, err, *installed)
 	}
 	indexOwedItem(t, database, ItemComment, id, "the index an install overtook")
@@ -109,10 +109,10 @@ func TestAScopeReindexAnInstallOvertakesLeavesTheSourceForItsNextPass(t *testing
 		t.Fatalf("write the comment: %v", err)
 	}
 	installed := installOnceAfterPlan(t)
-	if indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", id, testOrigins); !errors.Is(err, ErrSchemaOvertaken) || indexed || !*installed {
+	if indexed, err := ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, "comment", id, testOrigins); !errors.Is(err, ErrSchemaOvertaken) || indexed || !*installed {
 		t.Fatalf("a scope re-index an install overtook = %v (%v), installed %t; want it left for its next pass with %v", indexed, err, *installed, ErrSchemaOvertaken)
 	}
-	if indexed, err := ReindexScopeSource(ctx, database.Pool, "comment", id, testOrigins); err != nil || !indexed {
+	if indexed, err := ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, "comment", id, testOrigins); err != nil || !indexed {
 		t.Fatalf("the next scope re-index = %v (%v), want it re-indexed", indexed, err)
 	}
 }

@@ -118,6 +118,10 @@ type defineSubject struct {
 }
 
 func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, s.createDefinition)
+		return
+	}
 	started := s.clock().Now()
 	deadline := started.Add(s.defineBound())
 	bounded, cancel := s.clock().WithDeadline(r.Context(), deadline)

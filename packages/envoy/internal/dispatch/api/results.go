@@ -127,6 +127,12 @@ func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input resultWrite) {
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.recordCheckResultFrom(w, r, input)
+		})
+		return
+	}
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return

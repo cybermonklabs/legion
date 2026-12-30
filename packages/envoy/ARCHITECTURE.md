@@ -100,6 +100,17 @@ The three share one module, which pins their dependency versions, and one image;
   The rollback comes before the second gate, so a create never holds two pool connections.
   Only failure to confirm a refusal's record lets a create past that refusal.
 
+- A direct write that splits or judges block-schema content owns its schema check at the transaction boundary (`docs.UnderTransactionSchema`, `FenceTransactionSchema`).
+  Its callback stages the whole decision, including refusals, and releases an uncommitted attempt before repeating it once under an installed schema.
+  Two movements refuse the request with retryable 503 and no committed rows or events.
+  A real database commit attempt is final, even if its response is lost.
+  Background item and document indexes use the same transaction fence but leave overtaken work owed for the next tick after the first movement.
+  A check-state round writes CI expiry, whole-read requests and supersession marks outside its publication fence, each in a lease-fenced transaction of its own.
+  CI expiry and whole-read requests record what the CI record holds, and a head write locks the row before the issue's owner.
+  Each supersession mark checks its schema directly before committing without making the round final, so an install after that mark still repeats the round before publication.
+  The refs package receives the owner's transaction opener, and the outbox receives the API's boundary for its holder transaction that queues an undelivered comment, so neither depends on a document-service package or can move the check ahead of its commit.
+  Decision migration work snapshots and zero-work counts name the effective schema; an install invalidates them even if no document edit was needed.
+
 - The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
   A settlement overtaken before its stamp keeps its pending row and schedules another pass without counting a failure.
   After a stamp but without repairs, an overtaken version stores the stamp alone and schedules that pass.

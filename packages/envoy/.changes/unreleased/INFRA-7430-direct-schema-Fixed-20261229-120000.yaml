@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch now checks the block schema when direct writes commit, including comments, messages,
+  asks, broadcasts, delivery replies, accepted run reports, results, decision Keeps, node states and
+  the comment that says a send to a role ended undelivered.
+  A write overtaken by an install repeats its complete uncommitted decision once; a second install
+  returns a retryable refusal without storing partial rows or events. Background indexes leave
+  overtaken work owed for the next tick. Decision migration refreshes schema-dependent work counts
+  and cannot retire a document from a superseded no-edit judgment.
+time: 2026-12-29T12:00:00Z
+custom:
+  Issue: INFRA-7430

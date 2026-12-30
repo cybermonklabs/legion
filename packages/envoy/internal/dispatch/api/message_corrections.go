@@ -81,6 +81,12 @@ func (s *server) editMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editMessageInput) {
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.editMessageAs(w, r, actor, input)
+		})
+		return
+	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if strings.TrimSpace(input.Body) == "" {
 		writeError(w, r, apicode.InvalidMessage, "message body is required")

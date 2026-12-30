@@ -256,7 +256,7 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 			requireReplyBlockText(t, first, reply.ID, older, "before the block index")
 			lastSeq := issueLastSeq(t, database, issue.Key)
 
-			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: post.kind, ID: id}, testOrigins); err != nil || !indexed {
+			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: id}, testOrigins); err != nil || !indexed {
 				t.Fatalf("the block index indexed %s %s = %v (%v), want it indexed", post.kind, id, indexed, err)
 			}
 			if moved := issueLastSeq(t, database, issue.Key); moved != lastSeq {
@@ -294,7 +294,7 @@ func TestARestoredDecidedWordingMovesTheCommentListsValidator(t *testing.T) {
 	answerPartAsk(t, handler, ask, "alice", []string{"Yes"}, "")
 	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
 		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
-	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
+	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
 		t.Fatalf("the reconciliation indexed the reworded ask = %v (%v), want it indexed", indexed, err)
 	}
 	target := commentListOf(issue.Key)

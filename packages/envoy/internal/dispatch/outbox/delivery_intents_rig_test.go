@@ -143,6 +143,7 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 	return Deps{
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
 		RoleClaims: holders, Sessions: holders, Intents: rig.relay, QueueUndelivered: rig.background.QueueUndelivered,
+		UnderWriteSchema: rig.background.UnderWriteSchema, FenceWriteSchema: rig.background.FenceWriteSchema,
 	}
 }
 

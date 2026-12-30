@@ -1087,6 +1087,10 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, s.putDecisionStateV2)
+		return
+	}
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return

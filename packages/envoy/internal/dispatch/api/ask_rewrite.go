@@ -585,6 +585,19 @@ func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied ask
 
 func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
 	takes func(model.Ask, askRewriteRunRow) (bool, string), mark func(askRewriteWrite) (string, []any)) (askRewriteWrite, string, error) {
+	type answer struct {
+		written askRewriteWrite
+		reason  string
+	}
+	made, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (answer, error) {
+		written, reason, err := s.writeRunRewriteAttempt(ctx, run, rewrite, record, takes, mark)
+		return answer{written: written, reason: reason}, err
+	})
+	return made.written, made.reason, err
+}
+
+func (s *server) writeRunRewriteAttempt(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
+	takes func(model.Ask, askRewriteRunRow) (bool, string), mark func(askRewriteWrite) (string, []any)) (askRewriteWrite, string, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return askRewriteWrite{}, "", err

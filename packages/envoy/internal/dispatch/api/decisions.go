@@ -233,6 +233,16 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.keepDecisionFrom(w, r, actor, input)
+		})
+		return
+	}
+	s.keepDecisionFrom(w, r, actor, input)
+}
+
+func (s *server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input keepDecisionInput) {
 	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -261,6 +271,14 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeDecisionKeep(
+	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, onNode bool,
+) (model.DecisionKeep, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.DecisionKeep, error) {
+		return s.writeDecisionKeepAttempt(ctx, actor, document, decision, onNode)
+	})
+}
+
+func (s *server) writeDecisionKeepAttempt(
 	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, onNode bool,
 ) (model.DecisionKeep, error) {
 	tx, err := s.begin(ctx)

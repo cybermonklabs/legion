@@ -120,6 +120,8 @@ type Deps struct {
 	// that end. cmd/dispatch passes the API server's own (api.Background.QueueUndelivered). It is set
 	// wherever KeptLanes or RoleSender is.
 	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	UnderWriteSchema func(context.Context, func(context.Context) error) error
+	FenceWriteSchema func(context.Context, pgx.Tx) pgx.Tx
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
 	// stored: the message about the events that the build before QueueUndelivered noted as
