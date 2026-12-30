@@ -37,6 +37,7 @@ type runLog struct {
 	Stopped         *stoppedWorld
 	Accepted        []int
 	Passed          []comparison.Passed
+	TimeForms       []comparison.TimeForm
 }
 
 type worldCount struct {

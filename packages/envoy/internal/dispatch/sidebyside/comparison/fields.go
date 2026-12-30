@@ -56,13 +56,13 @@ const (
 func (c *Context) sameComputed(left, right any) bool {
 	l, lok := timeOf(left)
 	r, rok := timeOf(right)
-	return lok && rok && sameForm(left, right) && c.behindRequest(l, r)
+	return lok && rok && c.sameForm(left, right) && c.behindRequest(l, r)
 }
 
-func sameForm(left, right any) bool {
+func (c *Context) sameForm(left, right any) bool {
 	l, lok := left.(string)
 	r, rok := right.(string)
-	return lok == rok && (!lok || sameTimeForm(l, r))
+	return lok == rok && (!lok || c.sameTimeForm(l, r))
 }
 
 func timeOf(value any) (time.Time, bool) {

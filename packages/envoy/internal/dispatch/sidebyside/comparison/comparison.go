@@ -97,14 +97,16 @@ type Context struct {
 	leftOut map[string]string
 	within  string
 	used    []use
+	written []twoTimes
 	quiet   bool
 	passed  map[passedAt]*Passed
+	finest  map[passedAt]*TimeForm
 }
 
 // New starts the comparison of one pair of servers.
 func New() *Context {
 	return &Context{request: AtBoot, ids: map[string]string{}, back: map[string]string{}, steps: map[int64]bool{}, agreed: map[[2]int64]bool{},
-		tokens: map[string]string{}, textSizes: map[[2]string]bool{}, passed: map[passedAt]*Passed{}}
+		tokens: map[string]string{}, textSizes: map[[2]string]bool{}, passed: map[passedAt]*Passed{}, finest: map[passedAt]*TimeForm{}}
 }
 
 // SetRequest names the route and the index of the request whose answers, rows and envelopes come next.

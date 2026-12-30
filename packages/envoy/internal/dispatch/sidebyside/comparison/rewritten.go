@@ -17,12 +17,14 @@ type Rewrite struct {
 }
 
 // settlementMarks holds the documents whose settlement is owed. A save marks its document and the
-// settlement clears the mark, in one transaction or in two by which of them gets to the document first.
+// settlement clears the mark. Which of them gets to the document first decides whether one transaction or
+// two do so, and whether the next save finds the mark cleared.
 const settlementMarks = "doc_settlements_pending"
 
 // Fold answers the rows as each transaction left them, the writes of one row in one transaction folded to
 // its last state, and how many writes stand behind each row that a transaction left as it was, by table.
-// The rows of settlementMarks are folded over the whole request.
+// Each write of a settlement's mark is a row of its own, of no transaction, and a mark that a save sets
+// after the settlement cleared the one before is that save's update of it.
 func (c *Context) Fold(shapes map[string]Table, changes []Change) ([]Change, map[string][]int) {
 	type rowOf struct{ xact, table, key string }
 	var ended []Change
@@ -40,20 +42,28 @@ func (c *Context) Fold(shapes map[string]Table, changes []Change) ([]Change, map
 		if written.Op == "INSERT" {
 			before = written.New
 		}
-		xact := written.Xact
 		if written.Table == settlementMarks {
-			xact = ""
+			from := rowOf{table: written.Table, key: identityOf(key, before)}
+			at, again := last[from]
+			if again && (written.Op == "DELETE" || ended[at].Op == "DELETE") {
+				c.note(aSettleMark, written.Table, "table "+written.Table)
+			}
+			if again && ended[at].Op == "DELETE" {
+				ended[at].Op, ended[at].New, ended[at].steps = "UPDATE", written.New, append(ended[at].steps, written)
+				continue
+			}
+			last[from] = len(ended)
+			ended = append(ended, Change{Table: written.Table, Op: written.Op, Old: written.Old, New: written.New, steps: []Change{written}})
+			continue
 		}
-		from := rowOf{xact, written.Table, identityOf(key, before)}
+		from := rowOf{written.Xact, written.Table, identityOf(key, before)}
 		at, again := last[from]
 		if !again {
 			at = len(ended)
 			ended = append(ended, Change{Table: written.Table, Xact: written.Xact, Old: written.Old})
-		} else if ended[at].Xact != written.Xact {
-			c.note(aSettleMark, written.Table, "table "+written.Table)
 		}
 		delete(last, from)
-		last[rowOf{xact, written.Table, identityOf(key, image(written))}] = at
+		last[rowOf{written.Xact, written.Table, identityOf(key, image(written))}] = at
 		row := &ended[at]
 		row.steps, row.New = append(row.steps, written), written.New
 		switch {
@@ -67,7 +77,7 @@ func (c *Context) Fold(shapes map[string]Table, changes []Change) ([]Change, map
 	}
 	undone := map[string][]int{}
 	return slices.DeleteFunc(ended, func(row Change) bool {
-		left := len(row.steps) > 1 && Render(row.Old) == Render(row.New)
+		left := row.Table != settlementMarks && len(row.steps) > 1 && Render(row.Old) == Render(row.New)
 		if _, out := sidebyside.ProcessTables[row.Table]; left && !out {
 			undone[row.Table] = append(undone[row.Table], len(row.steps))
 		}
