@@ -47,12 +47,18 @@ def plan(packages):
             return ['tools', 'programs', 'other']
         if {'', 'scripts', API} <= packages:
             return ['tools', 'other']
-        if PROGRAMS + '/cipherd' in packages and touches('packages/daemon'):
+        cipher_daemon = PROGRAMS + '/cipherd' in packages and touches('packages/daemon')
+        if (dispatch and not cipher_daemon and PROGRAMS + '/listener' not in packages and
+                {ENVOY, ENVOY + '/internal/dispatch/delivery'} <= packages):
+            return ['programs', 'vets', 'other']
+        if cipher_daemon:
             return ['tools', 'other']
         if {PROGRAMS + '/listener', CLIENT, BUS} <= packages:
             return ['tools', 'other']
         if dispatch and {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'api', 'other']
+        if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
+            return ['programs', 'other']
         return []
     parts = []
     if WEB in packages:
@@ -98,6 +104,9 @@ def assign(label, parts, *, separate_listener, share_tools):
         return 'vets'
     if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
         return 'events'
+    if 'client' in parts and 'events' in parts and (
+            inside(package, ENVOY + '/loadtest') or inside(package, ENVOY + '/internal/dispatch/store')):
+        return 'client'
     for name, root in [('web', WEB), ('scripts', SCRIPTS), ('writer', HOLD), ('infra', INFRA),
                        ('client', CLIENT), ('programs', PROGRAMS), ('api', API)]:
         if name in parts and inside(package, root):
