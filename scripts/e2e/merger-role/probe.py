@@ -668,6 +668,8 @@ def run(args, role, key, case):
         with (record / 'stdout').open('w') as out, (record / 'stderr').open('w') as err:
             status = subprocess.run(['timeout', '210', args.omp, *flags], cwd=stage,
                                     env=environment, stdin=subprocess.DEVNULL, stdout=out, stderr=err).returncode
+        for installed in (home / '.omp' / 'natives', home / '.cargo' / 'bin'):
+            shutil.rmtree(installed, ignore_errors=True)
         effects = stage / 'effects.jsonl'
     if status:
         print(f'ERROR {key}: launcher exit {status}; {record}', flush=True)

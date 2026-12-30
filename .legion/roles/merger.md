@@ -108,7 +108,7 @@
      It may also hold `ci-failed-targets-build.json`, which `ci-build-and-test.sh` writes for the build phase beside the record, whatever command the stream holds: where that file is there, its `termination` must be `not_started`, and one that states any other ending says another command ran, so the stop is unread.
      Its presence beside a stream of either command is ordinary; what it states is what decides.
      After a lone `build` that let no test start, `ci.yaml` renames that stream to `bep.json` and writes its one record as `ci-failed-targets.json`, so no build record stands beside it.
-     Since #16245 the `ci` of a pull request runs one `bazel test`, so an artifact that holds a stream or a record of another command came from a job of another shape, and its stop is unread.
+     Since #16245 the `ci` of a pull request runs one Bazel command, a `bazel test`, or a lone `bazel build` where no test starts; an artifact that also holds a stream or a record of another command, such as `test-build.json`, `go-work-sum-bep.json` or their records, came from a job of another shape, and its stop is unread.
      Read `bep.json` as step 6 says before the record decides anything: a stream that does not read as one invocation leaves the stop unread, whatever the record names.
      The record must name this run and attempt in `run_id`, as `<owner>/<repository>/<run>/<attempt>/<job>`, and state `version` 1.
      The record must be there and must parse. A record that is missing or unreadable, or that states anything the stream denies, is unread.

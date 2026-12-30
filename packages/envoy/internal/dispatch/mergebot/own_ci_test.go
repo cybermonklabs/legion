@@ -672,7 +672,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "duplicate_timeout_annotation", want: ownCINotReady, world: withAnnotations([]any{timeout, timeout})},
 		{name: "stopped_at_limit_sixty", want: ownCIReady, limit: 60, world: withAnnotations([]any{
 			map[string]any{"annotation_level": "failure", "message": "The action 'Build and test' has timed out after 60 minutes."}, warning})},
-		{name: "stopped_at_limit_sixty_at_the_default_limit", want: ownCINotReady, world: withAnnotations([]any{
+		{name: "stopped_at_limit_sixty_where_twenty_is_set", want: ownCINotReady, world: withAnnotations([]any{
 			map[string]any{"annotation_level": "failure", "message": "The action 'Build and test' has timed out after 60 minutes."}, warning})},
 		{name: "stop_with_no_limit_set", want: ownCINotReady, unset: true,
 			world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) },
