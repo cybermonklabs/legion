@@ -3284,7 +3284,7 @@ case $sql in
   # the first FAKE_RECALL_FILL_POLLS reads (FAKE_DIR/recall-ready-polls counts them) and done after,
   # then each key column of each valid btree index the instance holds: FAKE_DIR/recall-indexes where
   # the part wrote one, else the four pass indexes under the names Postgres gives them.
-  "select 'fill', "*)
+  *"select 'fill', "*)
     polls=$(($(cat -- "$FAKE_DIR/recall-ready-polls" 2>/dev/null || echo 0) + 1))
     echo "$polls" >"$FAKE_DIR/recall-ready-polls"
     if ((polls > ${FAKE_RECALL_FILL_POLLS:-0})); then echo 'fill|true|||'; else echo 'fill|false|||'; fi
