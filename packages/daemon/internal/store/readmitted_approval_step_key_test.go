@@ -231,6 +231,7 @@ func TestBothApprovalStepsAndTheirWayBackKeepWhatIsOwed(t *testing.T) {
 	t.Run("a task does not tell what the task before it held", aTaskOfOneStepDoesNotTellTheApprovalThatTheTaskBeforeItHeld)
 	t.Run("a task leaves the approval of a document it does not name", aTaskLeavesTheApprovalOfADocumentItDoesNotName)
 	t.Run("a message of one step leaves the other step", anApprovalOfOneStepLeavesTheOtherSteps)
+	t.Run("a hold is of one task and one approval", aHoldIsOfOneTaskAndOneApproval)
 	t.Run("both ways back run as one, or neither does", bothWaysBackRunAsOne)
 	criteria, spec := keptApprovalRowOf("LEGION-1", "criteria"), keptApprovalRowOf("LEGION-1", "spec")
 	toldCriteria, toldSpec := forgottenApprovalOf(1, "LEGION-1", "criteria", 5), forgottenApprovalOf(12, "LEGION-1", "spec", 5)
