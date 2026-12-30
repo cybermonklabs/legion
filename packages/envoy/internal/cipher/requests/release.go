@@ -440,11 +440,13 @@ func googleTokenHold(row pgx.Row) error {
 // account refuses the release, tagged or not.
 //
 // The reservation's transaction holds the account's lock, which refuses every other reservation of
-// the account, so PostgreSQL itself ends that transaction within the reservation's minute, whatever
-// becomes of this process or its connection. The minute runs from the start of the insert, and the
-// insert, the wait for the COMMIT and the COMMIT each last at most 15 seconds. Both settings are
-// local to the transaction, and both exist on a server older than PostgreSQL 17, which has no
-// transaction_timeout.
+// the account, so PostgreSQL itself ends a transaction whose COMMIT never arrives within the
+// reservation's minute, whatever becomes of this process or its connection. The minute runs from
+// the start of the insert, and the insert and the wait for the COMMIT each last at most 15 seconds.
+// Both settings are local to the transaction, and both exist on a server older than PostgreSQL 17,
+// which has no transaction_timeout. Neither ends a COMMIT that has arrived, since PostgreSQL turns
+// statement_timeout off for it: while the server's disk or a synchronous standby holds that COMMIT
+// up, a release of the account gets ErrAccountTokenPending.
 func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served policy.Secret, grantID string) (googleTokenReservation, error) {
 	account := served.GoogleAccount
 	if account == "" {
