@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -150,7 +149,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 
 	classes := spec.classes()
 	code, message, refused := classes.reads.refusal(err)
-	var viewers map[string]model.Viewer
+	var viewers map[*deliverySub]model.Viewer
 	if LegionLiveView(spec.kind) && (err == nil || refused) {
 		var unchecked error
 		if viewers, unchecked = h.legionViewers(g, view); unchecked != nil {
@@ -505,7 +504,7 @@ func (h *DeliveryHub) sendLocked(g *hubGeneration, view *deliveryView) int {
 	return sent
 }
 
-func (h *DeliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, viewers map[string]model.Viewer, now time.Time) int {
+func (h *DeliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, viewers map[*deliverySub]model.Viewer, now time.Time) int {
 	sent := 0
 	for sub := range view.subs {
 		if !h.joinedUncheckedLocked(g, sub, viewers, now) && h.answerLocked(g, sub) {
@@ -515,11 +514,11 @@ func (h *DeliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, vi
 	return sent
 }
 
-func (h *DeliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, viewers map[string]model.Viewer, now time.Time) bool {
+func (h *DeliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, viewers map[*deliverySub]model.Viewer, now time.Time) bool {
 	if !LegionLiveView(sub.view.spec.kind) {
 		return false
 	}
-	if _, checked := viewers[access.CallerKey(sub.caller)]; checked {
+	if _, checked := viewers[sub]; checked {
 		return false
 	}
 	h.markDirtyLocked(g, sub.view, now, deliveryCauseSubscribe)

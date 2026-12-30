@@ -294,7 +294,7 @@ func (spec deliveryLiveSpec) readAs(caller model.Actor, viewer model.Viewer) del
 
 const legionViewerReads = 3
 
-func (h *DeliveryHub) legionViewers(g *hubGeneration, views ...*deliveryView) (map[string]model.Viewer, error) {
+func (h *DeliveryHub) legionViewers(g *hubGeneration, views ...*deliveryView) (map[*deliverySub]model.Viewer, error) {
 	for try := 1; ; try++ {
 		epoch := h.Server.SocketAccess.Epoch()
 		viewers, err := h.readLegionViewers(g, views...)
@@ -304,22 +304,25 @@ func (h *DeliveryHub) legionViewers(g *hubGeneration, views ...*deliveryView) (m
 	}
 }
 
-func (h *DeliveryHub) readLegionViewers(g *hubGeneration, views ...*deliveryView) (map[string]model.Viewer, error) {
-	callers := map[string]model.Actor{}
+func (h *DeliveryHub) readLegionViewers(g *hubGeneration, views ...*deliveryView) (map[*deliverySub]model.Viewer, error) {
+	listed := map[string][]*deliverySub{}
 	h.mu.Lock()
 	for _, view := range views {
 		for sub := range view.subs {
-			callers[access.CallerKey(sub.caller)] = sub.caller
+			key := access.CallerKey(sub.caller)
+			listed[key] = append(listed[key], sub)
 		}
 	}
 	h.mu.Unlock()
-	viewers := make(map[string]model.Viewer, len(callers))
-	for key, caller := range callers {
-		viewer, err := h.Server.ViewerOf(g.readContext(), caller)
+	viewers := map[*deliverySub]model.Viewer{}
+	for _, subs := range listed {
+		viewer, err := h.Server.ViewerOf(g.readContext(), subs[0].caller)
 		if err != nil {
 			return nil, fmt.Errorf("read the projects a legion view's subscriber sees: %w", err)
 		}
-		viewers[key] = viewer
+		for _, sub := range subs {
+			viewers[sub] = viewer
+		}
 	}
 	return viewers, nil
 }
@@ -334,13 +337,16 @@ func (h *DeliveryHub) holdLegionSubs(g *hubGeneration, views ...*deliveryView) e
 	defer h.mu.Unlock()
 	for _, view := range views {
 		h.holdLegionSubsLocked(g, view, viewers, now)
+		for sub := range view.subs {
+			h.joinedUncheckedLocked(g, sub, viewers, now)
+		}
 	}
 	return nil
 }
 
-func (h *DeliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView, viewers map[string]model.Viewer, now time.Time) {
+func (h *DeliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView, viewers map[*deliverySub]model.Viewer, now time.Time) {
 	for sub := range view.subs {
-		viewer, checked := viewers[access.CallerKey(sub.caller)]
+		viewer, checked := viewers[sub]
 		switch {
 		case !checked:
 		case !slices.Contains(viewer.Sees, view.spec.project):
@@ -353,12 +359,12 @@ func (h *DeliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView,
 			}
 			h.dropLocked(sub.conn, sub.id)
 		case view.spec.readAs(sub.caller, viewer).key != view.spec.key:
-			h.moveLegionSubLocked(g, sub, viewer, now)
+			viewers[h.moveLegionSubLocked(g, sub, viewer, now)] = viewer
 		}
 	}
 }
 
-func (h *DeliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, viewer model.Viewer, now time.Time) {
+func (h *DeliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, viewer model.Viewer, now time.Time) *deliverySub {
 	spec := sub.view.spec.readAs(sub.caller, viewer)
 	g.leaveLocked(sub)
 	view := g.views[spec.key]
@@ -370,6 +376,7 @@ func (h *DeliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, vi
 	view.subs[moved] = struct{}{}
 	g.conns[sub.conn][sub.id] = moved
 	h.answerJoinedLocked(g, moved, now)
+	return moved
 }
 
 type deliveryFreshnessHeard struct {

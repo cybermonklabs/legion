@@ -413,6 +413,33 @@ test.each([
   }
 );
 
+test.each(["NOT_FOUND", "PROJECT_NOT_FOUND"])(
+  "a live view that was shown and then refused %s holds no data until it is asked for again and shown",
+  async (code) => {
+    const queryClient = newClient();
+    const { asked, socket, stop, sub } = await openRefusedView(queryClient, "INVALID_QUERY");
+    try {
+      const shown = asked("CORE-2");
+      const state = () => queryClient.getQueryState(legionIssueQuery("CORE-2").queryKey);
+      expect(shown).toHaveLength(1);
+      expect(state()).toMatchObject({ data: PLANNING, error: null, status: "success" });
+
+      receive(socket, ...shown.map((frame) => errorFrame(frame.sub, code, "not found")));
+      expect(state()).toMatchObject({ error: { code }, status: "error" });
+      expect(state()?.data).toBeUndefined();
+
+      const changed = { ...quietEvent(6), payload: {}, type: "project.access_changed" };
+      receive(socket, eventFrame(sub, changed));
+      await advance(200);
+      expect(asked("CORE-2")).toEqual([...shown, ...shown]);
+      receive(socket, ...shown.map((frame) => snapshotFrame(frame.sub, PLANNING)));
+      expect(state()).toMatchObject({ data: PLANNING, error: null, status: "success" });
+    } finally {
+      stop();
+    }
+  }
+);
+
 test("a page that missed events asks once more for the live view that it was refused", async () => {
   const { asked, socket, stop, sub } = await openRefusedView(newClient(), "NOT_FOUND");
   try {

@@ -227,6 +227,24 @@ func TestAPrivateProjectsBoardAsksTheEventStoreForNothing(t *testing.T) {
 	}
 }
 
+// TestAPrivateProjectsBoardWithoutTheEventStoreSaysThatTelemetryIsNotConfigured: a deployment has no
+// event store and INFRA is private. INFRA's board gives the missing event store as the reason, at both
+// versions of the route, and not the private project: it would show no number either way. Control: have
+// telemetryStatusOf look at the project first and the note names the private project.
+func TestAPrivateProjectsBoardWithoutTheEventStoreSaysThatTelemetryIsNotConfigured(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	seedBoardOnEventStore(t, handler, database)
+	testserver.MakeProjectPrivate(t, database, deps, "INFRA")
+
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		numbers := infraBoardFor(t, handler, version, "alice").Telemetry
+		if numbers.State != core.TelemetryNotConfiguredForTest || numbers.Note == nil || *numbers.Note != "telemetry not configured" {
+			t.Errorf("%s board: telemetry %+v, want not_configured with the note \"telemetry not configured\"", version, numbers)
+		}
+	}
+}
+
 // TestAPublicProjectsBoardShowsTheEventStoresNumbers: INFRA is public while VAULT, another project,
 // is private. INFRA's board shows the rows of the event store's four views as the store answers
 // them, with telemetry configured and no note, at both versions of the route.
@@ -436,6 +454,62 @@ func TestABoardIsNotServedWhenTheVisibilityCannotBeRead(t *testing.T) {
 	}
 	if _, err := legion.GetSettings(t.Context(), database.Pool, "INFRA"); err != nil {
 		t.Errorf("INFRA's Legion settings cannot be read: %v, want only the visibility unreadable", err)
+	}
+}
+
+// TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead: alice's live view of INFRA's board shows the
+// event store's rows, and VAULT is private to her all along, so her view stays hers. INFRA becomes private,
+// and the read that this change owes loses its connection at the statement that reads which projects are
+// private. Dispatch then cannot tell whether it may ask the event store about INFRA, so it sends the store
+// nothing and alice no frame. The hub reads the board again five seconds later, and alice's next frame
+// withholds the numbers. Control: have readLegionBoardSetting drop the error of its read and the store is
+// asked about INFRA.
+func TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	var private, asked atomic.Bool
+	answer := answerBoardStatement(t)
+	clock := clocktest.New(time.Now().UTC())
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: clock, Tracer: gate, Telemetry: newEventStoreReader(t, func(statement string) string {
+		if private.Load() {
+			asked.Store(true)
+		}
+		return answer(statement)
+	})}, nil)
+	hub := rig.HubOnClock(clock)
+	seedBoardOnEventStore(t, rig.Handler, rig.Database)
+	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "VAULT")
+	alice := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+	alice.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("INFRA")))
+	alice.Snapshot(t, "board")
+	hub.SettleConnected(t)
+	hub.SettlePastQuiet(t)
+
+	lost := make(chan struct{})
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, "select array(select key from projects where visibility = 'private')")
+	}, func(ctx context.Context, conn *pgx.Conn) {
+		_ = conn.Close(ctx)
+		close(lost)
+	})
+	private.Store(true)
+	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "INFRA")
+	hub.PassQuiet(t)
+	testwait.Receive(t, "the board's read of the visibility to lose its connection", lost)
+	hub.Settle(t)
+	if asked.Load() {
+		t.Fatal("the event store was asked about INFRA, whose visibility could not be read")
+	}
+	alice.SentNothingUnread(t, "INFRA's visibility could not be read")
+
+	hub.Clock.Advance(5 * time.Second)
+	requireTelemetryAlone(t, alice, "INFRA's visibility could be read again", core.LegionBoardTelemetryForTest{
+		State: core.TelemetryNotConfiguredForTest, Note: new(privateProjectNote),
+		Segments: []telemetry.IssueSegment{}, Stages: []telemetry.IssueStage{},
+		StageStats: []telemetry.StageStat{}, TypeSummaries: []telemetry.TypeSummary{},
+	})
+	if asked.Load() {
+		t.Error("the event store was asked about INFRA, a private project")
 	}
 }
 

@@ -282,6 +282,26 @@ func (world *issueViewWorld) takeFrame(t *testing.T, login string) core.Delivery
 	return core.DeliverySubscriptionForTest{Sub: "issue", View: legionIssueSubscription("LIVE-1"), Caller: caller, ReaderEpoch: epoch}
 }
 
+// TestAnIssuesViewOpenedAfterALossIsReadWithThePresentAccess: the private VAULT lists bob, and its issue
+// VAULT-1 blocks LIVE-1. A live view of LIVE-1 on bob's socket names the blocker. He is then taken off
+// VAULT's access list by a statement that is not announced, as where the process's shared connection to
+// Postgres is lost, and the same socket opens LIVE-1 once more. The snapshot of that view names no
+// blocker. Control: have subscribeLive read an issue's caller with liveSocketReader, which keeps what the
+// socket read before the loss, and the new view joins the first and is sent VAULT-1.
+func TestAnIssuesViewOpenedAfterALossIsReadWithThePresentAccess(t *testing.T) {
+	t.Parallel()
+	world := newIssueViewWorld(t)
+	world.hide(t, "VAULT")
+	testserver.SeedMember(t, world.rig.Database, world.hub.Deps, issueViewBob, "full", "VAULT")
+	bob := world.open(t, issueViewBob)
+	world.hub.SettleConnected(t)
+	world.hub.SettlePastQuiet(t)
+
+	takeOffUnheard(t, world.rig.Database, "VAULT", issueViewBob)
+	bob.Send(t, testserver.DeliverySubscribe("again", legionIssueSubscription("LIVE-1")))
+	requireIssueBlockers(t, "bob's snapshot after he lost VAULT", bob, "again", []string{})
+}
+
 // TestASubscriptionThatMissedTheCheckOfALossIsRefused: alice holds a live view of LIVE-1 and every
 // project is public, so bob would share it. His access is read for a subscription, and before the hub
 // takes it he becomes a restricted member and the check that this change owes ends without him. The hub
@@ -381,6 +401,48 @@ func TestASlowCheckKeepsAReaderWhoHasTheProjectAgain(t *testing.T) {
 	world.recordPhase(t, "reviewing")
 	for who, reader := range readers {
 		requireIssueDelta(t, who+"'s delta", reader, "reviewing", []string{"VAULT-1"})
+	}
+}
+
+// TestAnOldCheckLeavesASubscriptionThatItDidNotList: bob's first tab shows LIVE-1, which he sees through a
+// group. The group is written without him, and the check that this change owes is held once it has read
+// that he sees LIVE no more. He is then named on LIVE by a statement that is not announced, as where the
+// notification is still on its way, and his second tab opens the same view with the access that he has
+// now. Released, the check says nothing to the second tab and has the view read again for it, and the
+// tab is sent LIVE-1's next phase. Controls: have holdLegionSubsLocked take the answer of any listed
+// subscription of the same caller and the second tab is refused NOT_FOUND; drop holdLegionSubs's call of
+// joinedUncheckedLocked and the view is not read again.
+func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
+	t.Parallel()
+	held := apitest.NewHeldStatement(t, access.VisibleProjectsSQL)
+	world := newTracedIssueViewWorld(t, held)
+	world.hideBehindGroup(t, issueViewBob)
+	world.notices.Run(t)
+	world.open(t, issueViewBob)
+	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
+	world.hub.SettleConnected(t)
+	world.hub.SettlePastQuiet(t)
+
+	held.Armed.Store(true)
+	world.writeGroup(t)
+	testwait.Receive(t, "the check to have read that bob sees LIVE no more", held.Reached)
+	if _, err := world.rig.Database.Pool.Exec(t.Context(), `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('LIVE', 'person', $1, '{"kind":"user","id":"alice@example.com"}')
+	`, issueViewBob); err != nil {
+		t.Fatalf("name bob on LIVE's access list with no notification: %v", err)
+	}
+	second := world.open(t, issueViewBob)
+	mark := world.hub.Mark()
+	held.Let()
+	world.hub.WaitFor(t, mark, "the held check to end", testserver.NoteIs("access checked"))
+	second.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
+	second.Refusal(t, "", "INVALID_FRAME")
+
+	world.recordPhase(t, "reviewing")
+	requireIssueDelta(t, "the second tab's delta", second, "reviewing", []string{"VAULT-1"})
+	if world.hub.Count(mark, testserver.RecomputeBegin("subscribe")) == 0 {
+		t.Error("the view was not read again for the subscription that the check had not listed")
 	}
 }
 
