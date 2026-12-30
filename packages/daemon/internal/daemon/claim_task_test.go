@@ -101,8 +101,8 @@ func TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce(t *testing.T) {
 		t.Fatalf("%s after the refused completion = %+v, want it still planning: the refusal records nothing", issue, stood)
 	}
 	rig.handle(issue, role, supervise.StreamTurnEnd{Claim: token})
-	if c := rig.claimOf(issue, role); c.State == supervise.StateWorking || c.Pending == nil || c.Pending.ID != task || c.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the planner once its turn ended = %s holding %+v, want it between turns, %s still held as the task its turn took", c.State, c.Pending, task)
+	if c := rig.claimOf(issue, role); c.Pending != nil || c.State == supervise.StateWorking {
+		t.Fatalf("the planner once its turn ended = %s holding %+v, want the task retired at the turn's end", c.State, c.Pending)
 	}
 	rig.sent(issue, role)
 	if got := rig.prompts(issue, role); len(got) != 1 {

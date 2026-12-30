@@ -45,6 +45,10 @@ func TestInboxMuteHeldRefusesCreationAndLeavesExistingMuteRestorable(t *testing.
 		t.Fatalf("Done must still show the existing mute: %+v", done)
 	}
 
+	if inbox := readUnifiedInboxAs(t, handler, "alice", ""); inbox.MuteHeld == nil || !*inbox.MuteHeld {
+		t.Fatalf("the unified Inbox answers mute_held %v while creation is held, want true", inbox.MuteHeld)
+	}
+
 	before := muteMarkSnapshot(t, database, "alice", seed.First)
 	events := apitest.CountEvents(t, database, "user_thread_state.updated")
 	body := testserver.DismissBody(t, database, "alice", []string{"reply:" + seed.First})
@@ -258,6 +262,9 @@ func TestMuteKeepsEachKindOfThreadOutWhileSomebodyElseWrites(t *testing.T) {
 			}
 		}
 		inbox := readUnifiedInboxAs(t, handler, "alice", "")
+		if inbox.MuteHeld == nil || *inbox.MuteHeld {
+			t.Fatalf("the unified Inbox answers mute_held %v while mutes are allowed, want false", inbox.MuteHeld)
+		}
 		for _, row := range inbox.Items {
 			if row.Thread != nil && slices.Contains(threads, row.Thread.ThreadID) {
 				t.Fatalf("the unified Inbox shows muted thread %s", row.Thread.ThreadID)
