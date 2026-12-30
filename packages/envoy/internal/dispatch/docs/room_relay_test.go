@@ -98,6 +98,15 @@ func awaitStoredText(t *testing.T, pair processPair, browser *docstest.Peer, wha
 	}
 }
 
+func openRelayReaders(t *testing.T, pair processPair) (onA, onB *docstest.Peer) {
+	t.Helper()
+	onA = pair.openReader(t, pair.serverA, "alice")
+	takeQueryOwner(t, pair.taskA, pair.artifactID)
+	onB = pair.openReader(t, pair.serverB, "bob")
+	awaitRelayRoom(t, pair.taskB, pair.artifactID)
+	return onA, onB
+}
+
 func awaitRelayRoom(t *testing.T, service *Service, room string) {
 	t.Helper()
 	testwait.Eventually(t, "the loaded room's catch-up reservation to finish", func() bool {
