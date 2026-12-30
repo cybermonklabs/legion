@@ -889,6 +889,9 @@ The stored prefix adds 2,052 bytes a row to the 3,076 of the full vector, and a 
 
 The graph pass analyzes a partition before its first graph build where one of its slices, a project's copies of one kind, is too large to read exactly.
 The fill copies issues and messages last, too few rows for an autovacuum to analyze the partition again, and by the older statistics a search would read such a slice exactly in place of walking its graph.
+That `analyze` ends after five minutes (`meaningPartitionAnalyzeBound`), not at the role's default.
+
+Two waits for a lock may outlast that default: a build's wait for its session lock (`readyMeaningGraphBuildSession`), and the stale-copy sweep's wait for its progress row (`lockStaleSweepProgress`).
 
 A window that repeats an earlier window of its owner word for word is marked `text_repeat`, which leaves it out of its graph, because a search answers one window for each item, so a repeat only takes a place in the walk.
 The mark is a column because it depends on the owner's other windows, which no index predicate can read.
@@ -930,7 +933,8 @@ Without `meaningColdBudget`, a search in that state would hold its meaning slot 
 An `envoy_dispatch_meaning_graph_misses{kind}` that stays above 0 says that shared buffers no longer hold the recorded graphs beside the rest of the working set.
 It names a kind and not a graph, because a graph's name holds its project's key and `/metrics` asks for no credential.
 The log line `dispatch: recorded meaning vector graphs missed shared buffers since the last reading` names the graphs.
-With the database's `track_io_timing` off, the prewarm's read seconds stay at 0.
+The prewarm's read seconds are the time that its sessions waited for reads, so a read that ended before its session asked for it adds almost none.
+With the database's `track_io_timing` off, they stay at 0.
 Before PostgreSQL 18, which first reports the reads of one backend, a prewarm pass adds no read seconds and no `probe` bytes, although it reads the rows.
 
 The prewarm reads a partition's rows in many short transactions, because a vacuum keeps every row version that an open snapshot may still read.
