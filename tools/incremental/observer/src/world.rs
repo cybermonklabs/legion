@@ -2889,7 +2889,7 @@ impl World {
     /// See [`crate::Watched::at_start`].
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         let state = self.state();
-        let Some((uses, held)) = state.spans.of_start(unit) else { return Vec::new() };
+        let Some((uses, Some(held))) = state.spans.of_start(unit) else { return Vec::new() };
         let Some(target) = state.spans.span_of(unit) else { return Vec::new() };
         let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
         // The client answers for a file as it was made. Where a unit beside this one wrote there, nobody can say which one the
@@ -2922,6 +2922,7 @@ impl World {
         let Some(target) = state.spans.span_of(unit).filter(|one| state.spans.crossed(*one).is_some()) else {
             return Vec::new();
         };
+        // What was held at the look doesn't matter: a read of that still gets the same file, and nothing changed it.
         let Some((uses, _)) = state.spans.of_start(unit) else { return Vec::new() };
         // No order counts there, so nobody can say that a unit beside this one did it after the last use.
         let beside = self.changed_beside(&state, target);

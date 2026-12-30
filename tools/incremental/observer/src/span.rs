@@ -921,11 +921,10 @@ impl Spans {
     }
 
     /// The uses of paths that count for a unit, each with whether it came before the unit's own code began, and the files that
-    /// were held at that moment. `None` where nobody can tell.
-    pub fn of_start(&self, unit: &str) -> Option<(Vec<(usize, bool)>, &Files)> {
+    /// were held at that moment, if somebody could tell. `None` where nobody can tell which uses came before.
+    pub fn of_start(&self, unit: &str) -> Option<(Vec<(usize, bool)>, Option<&Files>)> {
         let (one, mut uses) = (self.units.get(unit)?, Vec::new());
         let start = &self.starts[one.start?];
-        let held = start.held.as_ref()?;
         for of in self.shared_with(one.target).0.into_iter().chain([one.target]) {
             let until = start.until.iter().find(|(at, _)| *at == of).map_or(0, |(_, until)| *until);
             uses.extend(self.targets[of].items.iter().enumerate().filter_map(|(at, item)| match item {
@@ -933,7 +932,7 @@ impl Spans {
                 _ => None,
             }));
         }
-        Some((uses, held))
+        Some((uses, start.held.as_ref()))
     }
 
     /// A process is about to be made.
