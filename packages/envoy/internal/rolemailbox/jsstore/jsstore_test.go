@@ -49,6 +49,7 @@ func TestStoreContract(t *testing.T) {
 		asker := connect(t, cluster.URL())
 		other := stream + "_OTHER"
 		cluster.CreateStream(t, nats.StreamConfig{Name: other, Subjects: []string{"other." + prefix + ">"}, Replicas: 1, AllowDirect: true})
+		cluster.AwaitInterest(t, "other."+prefix+"planted")
 		rig.Aim = func(t *testing.T, subject, answer string) {
 			ask, request := "$JS.API.DIRECT.GET."+other, `{"last_by_subj":"other.`+subject+`"}`
 			block := "NATS/1.0\r\nEnvoy-Role-Copy: record\r\n\r\n"

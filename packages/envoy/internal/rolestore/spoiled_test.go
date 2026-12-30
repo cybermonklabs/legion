@@ -500,6 +500,10 @@ func (r *rig) plant(t *testing.T, subject string, asked answer, revision uint64,
 	if err := r.js.DeleteStream(planted); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatal(err)
 	}
+	testwait.Until(t, "no server to route the subject of the stream deleted before", func() (int, bool) {
+		routing := len(r.cluster.Servers) - len(r.cluster.WithoutInterest(subject))
+		return routing, routing == 0
+	})
 	config := nats.StreamConfig{Name: planted, Subjects: []string{"planted.>"}, Replicas: 1, Storage: nats.MemoryStorage,
 		AllowDirect: true, AllowRollup: true, AllowMsgTTL: true, FirstSeq: max(revision, 1)}
 	r.cluster.CreateStream(t, config)
@@ -512,6 +516,7 @@ func (r *rig) plant(t *testing.T, subject string, asked answer, revision uint64,
 	if _, err := r.js.UpdateStream(&config); err != nil {
 		t.Fatal(err)
 	}
+	r.cluster.AwaitInterest(t, subject)
 	before := r.last(t, planted)
 	header := fmt.Sprintf("NATS/1.0\r\n%s\r\n%s: %d\r\n\r\n%s", asked.header, nats.ExpectedLastSubjSeqHdr, revision, asked.after)
 	testnats.PublishHeaderBlock(t, r.cluster.Servers[0].URL(), "", subject, []byte(header), record)
