@@ -1,0 +1,344 @@
+/** @stack real the server sends each page its policy, built from the page it serves and the address
+ *  the browser asked, sends each worker script a policy of its own, and counts on `/metrics` each
+ *  report the browser sends to the policy's `report-uri`.
+ */
+
+import { createServer } from "node:https";
+import type { AddressInfo } from "node:net";
+
+import {
+  baseUrl,
+  createIssue,
+  createMessage,
+  createProject,
+  dashboardOrigin,
+  uploadIssueFile,
+} from "./api";
+import { type KnownReport, knownReports } from "./csp-known-reports";
+import { documentEditor } from "./editor";
+import { expectTimeout } from "./expect-timeout";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { listedRequests, reviewedRoutes, waitForRouteSettled } from "./review-routes";
+import { seedReviewRoutes } from "./review-seed";
+import { expect, type Locator, type Page, test } from "./test";
+import { throwawayCertificate } from "./throwaway-certificate";
+import { asUser, withAlice } from "./users";
+
+const REPORT_ROUTE = "/api/csp-reports";
+
+const SCRIPT_DIRECTIVES = new Set(["script-src-elem", "script-src"]);
+
+const PROBE_ORIGIN = "http://127.0.0.2:9";
+
+const HASH_SOURCE = /^'sha256-[A-Za-z0-9+/]+={0,2}'$/;
+
+const BLOCKED_KEYWORDS = new Set([
+  "inline",
+  "eval",
+  "wasm-eval",
+  "trusted-types-policy",
+  "trusted-types-sink",
+  "data",
+  "blob",
+  "filesystem",
+]);
+
+function blockedOrigin(blocked: string): string {
+  if (blocked === "") return "none";
+  if (BLOCKED_KEYWORDS.has(blocked)) return blocked;
+  try {
+    const url = new URL(blocked);
+    const scheme = url.protocol.replace(/:$/, "");
+    if (["http", "https", "ws", "wss"].includes(scheme) && url.host !== "") {
+      return `${scheme}://${url.host}`.toLowerCase();
+    }
+    return scheme;
+  } catch {
+    return "other";
+  }
+}
+
+interface Violation {
+  readonly directive: string;
+  readonly blocked: string;
+  readonly disposition: string;
+}
+
+declare global {
+  interface Window {
+    __cspViolations?: Violation[];
+  }
+}
+
+function recordViolations(): void {
+  const seen: Violation[] = [];
+  window.__cspViolations = seen;
+  document.addEventListener(
+    "securitypolicyviolation",
+    (event) => {
+      seen.push({
+        blocked: event.blockedURI,
+        directive: event.effectiveDirective,
+        disposition: event.disposition,
+      });
+    },
+    true
+  );
+}
+
+function keyOf(route: string, directive: string, blocked: string): string {
+  return `${route} ${directive} ${blocked}`;
+}
+
+function knownKey(report: KnownReport): string {
+  return keyOf(report.route, report.directive, report.blocked);
+}
+
+const knownKeys = new Set(knownReports.map(knownKey));
+
+const visitedHere = new Set<string>();
+const matchedHere = new Set<string>();
+
+for (const route of reviewedRoutes) {
+  // SLOW(>=2s): a database reset, the review corpus, a sign-in and a drawn page.
+  test(`${route.name} raises no CSP violation the known reports do not name`, async ({
+    browser,
+  }) => {
+    const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+    await withAlice(browser, async (page) => {
+      await page.addInitScript(recordViolations);
+      await page.goto(route.path(seed));
+      await waitForRouteSettled(page, route, listedRequests(page));
+      const violations = await violationsOf(page);
+      const unknown = new Set<string>();
+      for (const violation of violations) {
+        const blocked = blockedOrigin(violation.blocked);
+        const key = keyOf(route.name, violation.directive, blocked);
+        if (knownKeys.has(key)) {
+          matchedHere.add(key);
+        } else {
+          unknown.add(
+            `${violation.directive} refused ${blocked} on ${route.name} (${violation.disposition})`
+          );
+        }
+      }
+      console.log(`CSP route=${route.name} reports=${violations.length}`);
+      visitedHere.add(route.name);
+      expect(
+        [...unknown],
+        "CSP violations that no entry of e2e/csp-known-reports.ts names"
+      ).toEqual([]);
+    });
+  });
+}
+
+test.afterAll(() => {
+  const stale = knownReports
+    .filter((report) => visitedHere.has(report.route) && !matchedHere.has(knownKey(report)))
+    .map(knownKey);
+  expect(
+    stale,
+    "entries of e2e/csp-known-reports.ts whose route was visited and which matched nothing"
+  ).toEqual([]);
+});
+
+async function reportsOf(directives: ReadonlySet<string>): Promise<number> {
+  const response = await fetch(new URL("/metrics", baseUrl));
+  const text = await response.text();
+  if (!response.ok) throw new Error(`GET /metrics answered ${response.status}: ${text}`);
+  let sum = 0;
+  for (const line of text.split("\n")) {
+    const series = /^envoy_dispatch_csp_reports_total\{([^}]*)\} (\d+)$/.exec(line);
+    const directive = series && /(?:^|,)directive="([^"]*)"/.exec(series[1] ?? "");
+    if (series && directive && directives.has(directive[1] ?? "")) {
+      sum += Number(series[2]);
+    }
+  }
+  return sum;
+}
+
+function directivesOf(policy: string): Map<string, string[]> {
+  return new Map(
+    policy.split(";").map((directive): [string, string[]] => {
+      const [name = "", ...sources] = directive.trim().split(/\s+/);
+      return [name.toLowerCase(), sources];
+    })
+  );
+}
+
+function violationsOf(page: Page): Promise<Violation[]> {
+  return page.evaluate(() => window.__cspViolations ?? []);
+}
+
+test("a script from an origin the page's policy does not allow is reported and counted @firefox @webkit", async ({
+  browser,
+}) => {
+  await withAlice(browser, async (page) => {
+    const response = await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+
+    const policy = response?.headers()["content-security-policy"];
+    expect(policy, "the page carries no policy").toBeDefined();
+    const directives = directivesOf(policy ?? "");
+    expect(directives.get("report-uri"), `the policy reports elsewhere: ${policy}`).toEqual([
+      REPORT_ROUTE,
+    ]);
+    const scriptSources =
+      directives.get("script-src-elem") ??
+      directives.get("script-src") ??
+      directives.get("default-src");
+    expect(
+      scriptSources?.filter((source) => !HASH_SOURCE.test(source)),
+      `the policy allows scripts from more than the build's assets and inline scripts: ${policy}`
+    ).toEqual([`${new URL(baseUrl).host}/assets/`, `${new URL(baseUrl).host}/push-label.js`]);
+
+    const before = await reportsOf(SCRIPT_DIRECTIVES);
+    await page.evaluate((src) => {
+      const script = document.createElement("script");
+      script.src = src;
+      document.head.append(script);
+    }, `${PROBE_ORIGIN}/csp-probe.js`);
+    await expect
+      .poll(() => reportsOf(SCRIPT_DIRECTIVES), {
+        message: `the server counted no script-src-elem or script-src report after a script from ${PROBE_ORIGIN}`,
+      })
+      .toBeGreaterThan(before);
+  });
+});
+
+async function pixelWidth(picture: Locator): Promise<number | undefined> {
+  await picture.scrollIntoViewIfNeeded();
+  return picture.evaluate((image: HTMLImageElement) =>
+    image.complete ? image.naturalWidth : undefined
+  );
+}
+
+// SLOW(>=2s): it draws a document and a conversation page beside an HTTPS server of its own.
+test("no page requests an outside image, whose refusal is reported and counted", async ({
+  browser,
+}) => {
+  const asked: string[] = [];
+  const outside = createServer(throwawayCertificate(["127.0.0.1"]), (request, response) => {
+    asked.push(request.url ?? "");
+    response
+      .writeHead(200, { "content-type": "image/png" })
+      .end(Buffer.from(ONE_PIXEL_PNG, "base64"));
+  });
+  const listening = Promise.withResolvers<void>();
+  outside.once("error", listening.reject);
+  outside.listen(0, "127.0.0.1", listening.resolve);
+  await listening.promise;
+  try {
+    const origin = `https://127.0.0.1:${(outside.address() as AddressInfo).port}`;
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Pictures from three places" });
+    const { artifact: own } = await uploadIssueFile(issue.key, {
+      bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+      contentType: "image/png",
+      name: "own.png",
+    });
+    const pictures = (from: string) =>
+      [
+        `![outside](${origin}/${from}.png?marker=carried-out)`,
+        `![own](dispatch://${issue.key}/artifact/${own.slug}@v1)`,
+        `![inlined](data:image/png;base64,${ONE_PIXEL_PNG})`,
+        "Below the pictures.",
+      ].join("\n\n");
+    const documented = await createIssue({
+      project: "CORE",
+      spec: pictures("document"),
+      title: "A document with the pictures",
+    });
+    await createMessage(issue.key, { body: pictures("conversation") });
+
+    const alice = await asUser(browser, "alice", { ignoreHTTPSErrors: true });
+    try {
+      expect((await alice.request.get(`${origin}/control.png`)).status()).toBe(200);
+      const page = await alice.newPage();
+      await page.addInitScript(recordViolations);
+      const before = await reportsOf(new Set(["img-src"]));
+      for (const { path, scope } of [
+        { path: `/issues/${documented.key}/spec`, scope: documentEditor(page) },
+        { path: `/issues/${issue.key}/conversation`, scope: page.locator("body") },
+      ]) {
+        await page.goto(path);
+        await expect(scope.getByText("Below the pictures.").last()).toBeVisible();
+        for (const drawn of ["own", "inlined"]) {
+          await expect
+            .poll(() => pixelWidth(scope.getByRole("img", { name: drawn })), `${drawn} on ${path}`)
+            .toBe(1);
+        }
+        await expect
+          .poll(() => pixelWidth(scope.getByRole("img", { name: "outside" })), `outside on ${path}`)
+          .toBe(0);
+        const refused = (await violationsOf(page)).map(
+          ({ blocked, directive, disposition }) =>
+            `${disposition} ${directive} ${blockedOrigin(blocked)}`
+        );
+        expect(new Set(refused), `the refusals on ${path}`).toEqual(
+          new Set([`enforce img-src ${origin}`])
+        );
+      }
+      await expect
+        .poll(() => reportsOf(new Set(["img-src"])), {
+          message: "the server counted no img-src report for each of the two pages",
+        })
+        .toBeGreaterThanOrEqual(before + 2);
+      expect(asked).toEqual(["/control.png"]);
+    } finally {
+      await alice.close();
+    }
+  } finally {
+    outside.closeAllConnections();
+    outside.close();
+  }
+});
+
+declare global {
+  interface Window {
+    __uploadRan?: boolean;
+  }
+}
+
+test("an upload that a browser stored as JavaScript runs neither as a script nor as a worker", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "An uploaded script" });
+  const source = "globalThis.__uploadRan = true; globalThis.postMessage?.('ran');";
+  const { artifact: upload } = await uploadIssueFile(issue.key, {
+    bytes: new TextEncoder().encode(source),
+    contentType: "text/javascript",
+    name: "stored.js",
+  });
+  const address = `${dashboardOrigin}/api/v1/artifacts/${upload.id}/versions/1`;
+  await page.route(address, (route) =>
+    route.fulfill({ body: source, contentType: "text/javascript" })
+  );
+  await page.addInitScript(recordViolations);
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  const outcomes = await page.evaluate(async (src) => {
+    const script = await new Promise((resolve) => {
+      const element = document.createElement("script");
+      element.onload = () => resolve("loaded");
+      element.onerror = () => resolve("refused");
+      element.src = src;
+      document.head.append(element);
+    });
+    const worker = await new Promise((resolve) => {
+      try {
+        const started = new Worker(src);
+        started.onmessage = () => resolve("ran");
+        started.onerror = () => resolve("refused");
+      } catch {
+        resolve("refused");
+      }
+    });
+    return { ran: window.__uploadRan ?? false, script, worker };
+  }, address);
+  expect(outcomes).toEqual({ ran: false, script: "refused", worker: "refused" });
+  expect(
+    (await violationsOf(page)).map(({ blocked, directive }) => `${directive} ${blocked}`).sort()
+  ).toEqual([`script-src-elem ${address}`, `worker-src ${address}`]);
+});

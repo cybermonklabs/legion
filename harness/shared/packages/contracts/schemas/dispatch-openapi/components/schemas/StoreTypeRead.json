@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "attributes": {
+      "items": {
+        "$ref": "#/components/schemas/StoreAttributeRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "name": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "attributes"
+  ],
+  "type": "object"
+}

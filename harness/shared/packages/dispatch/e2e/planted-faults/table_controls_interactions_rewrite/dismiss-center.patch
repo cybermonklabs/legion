@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/web/src/components/SelectionBar.tsx b/packages/dispatch/web/src/components/SelectionBar.tsx
+--- a/packages/dispatch/web/src/components/SelectionBar.tsx
++++ b/packages/dispatch/web/src/components/SelectionBar.tsx
+@@ -581,6 +581,14 @@
+         if (target !== null) {
+           if (landNearest(target, head, undefined, over, foot)) {
+             refitAfterLand(live, target);
++            const inbox = target.closest('[data-testid="inbox-list"]');
++            const thread = '[data-inbox-row^="reply:"]';
++            if (
++              target.matches(thread) &&
++              (inbox?.querySelectorAll(thread).length ?? 0) >= 10
++            ) {
++              target.scrollIntoView({ block: "center" });
++            }
+           }
+         } else {
+           drawTarget(live, to);

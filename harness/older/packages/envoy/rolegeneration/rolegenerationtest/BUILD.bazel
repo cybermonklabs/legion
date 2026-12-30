@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "rolegenerationtest",
+    srcs = ["rolegenerationtest.go"],
+    importpath = "github.com/sjawhar/envoy/rolegeneration/rolegenerationtest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//option",
+    ],
+)

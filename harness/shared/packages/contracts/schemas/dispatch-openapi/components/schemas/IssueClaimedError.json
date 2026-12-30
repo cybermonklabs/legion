@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "claim": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueClaim"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "claim",
+    "code",
+    "error"
+  ],
+  "type": "object"
+}

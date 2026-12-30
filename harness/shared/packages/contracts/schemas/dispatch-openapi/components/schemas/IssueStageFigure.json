@@ -1,0 +1,66 @@
+{
+  "properties": {
+    "computed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "issue_type": {
+      "type": "string"
+    },
+    "minutes": {
+      "format": "double",
+      "type": "number"
+    },
+    "open_since": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "open_visits": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "project": {
+      "type": "string"
+    },
+    "repeat_minutes": {
+      "format": "double",
+      "type": "number"
+    },
+    "repeat_visits": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "send_backs": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "stage": {
+      "type": "string"
+    },
+    "visits": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "project",
+    "issue_key",
+    "issue_type",
+    "stage",
+    "visits",
+    "open_visits",
+    "minutes",
+    "send_backs",
+    "repeat_visits",
+    "repeat_minutes",
+    "open_since",
+    "computed_at"
+  ],
+  "type": "object"
+}

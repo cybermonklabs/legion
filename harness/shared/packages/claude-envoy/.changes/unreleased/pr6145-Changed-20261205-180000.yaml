@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `legion` tool lets a root architect's `handoff_complete` through to the daemon as the report of the retro it does as the owner of a task that merges with no implementation step, rated or not, where the daemon's record says its claim serves that retro (`completionRetroReport`); the daemon takes it as that retro's completion. Its completion of the phase retro, which a run of the line before the retro of no phase has it do as that owner, goes down the step path, rated or not, where the record names that phase for its claim. Every other `handoff_complete` of a root architect is still refused before anything is minted or posted.
+time: 2026-12-05T18:00:00Z
+custom:
+    Issue: pr6145
