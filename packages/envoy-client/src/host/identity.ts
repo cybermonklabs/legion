@@ -126,6 +126,31 @@ export function repeats(held: Held, next: HandledIdentity, now: number): boolean
   });
 }
 
+export function mayRepeat(held: HandledIdentity, next: HandledIdentity): boolean {
+  if (repeats(heldAs(held, STILL_HELD), next, 0)) return true;
+  const { person } = next;
+  const earlier = held.person;
+  return (
+    earlier !== undefined &&
+    person !== undefined &&
+    earlier.resource === person.resource &&
+    earlier.id === person.id &&
+    earlier.target === person.target &&
+    earlier.attempt < person.attempt &&
+    (person.edited_at === undefined ||
+      (earlier.edited_at !== undefined &&
+        Date.parse(person.edited_at) <= Date.parse(earlier.edited_at)))
+  );
+}
+
+export function isSameAttempt({ person }: HandledIdentity, other: HandledIdentity): boolean {
+  return (
+    person !== undefined &&
+    person.id === other.person?.id &&
+    person.attempt === other.person.attempt
+  );
+}
+
 export function findRepeat<Candidate>(
   candidates: readonly Candidate[],
   heldBy: (candidate: Candidate) => Held,
