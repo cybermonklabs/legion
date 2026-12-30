@@ -450,7 +450,9 @@ func higherPosition(a, b LogPosition, logID string) LogPosition {
 	return a
 }
 
-// WholeWantedAfterList clears the mark only for a finished program list proved by matching writing id and why=change, and returns the start of the gap to record first.
+// WholeWantedAfterList clears the mark only for a finished list of a program, and returns the start of the gap to record first.
+// programList says that a program's call asked for the writing: its id is that of next, and its why is change.
+// It is false for why=closed, a list from which the service itself took a closed topic, since only a program can supply the whole list.
 func WholeWantedAfterList(mark *WholeWanted, finished, next ListEntry, programList bool) (*WholeWanted, *int64) {
 	if mark != nil && programList && next.Kind == "list" && next.FirstNumber == 0 && next.Count > finished.Count && next.WriteID != finished.WriteID {
 		since := mark.Since

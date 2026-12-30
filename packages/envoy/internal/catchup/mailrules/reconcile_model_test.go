@@ -449,7 +449,7 @@ func (s listModel) successors() ([]listModel, int) {
 					wanted = &WholeWanted{Above: LogPosition{modelID(s.copy.wantedGeneration), uint64(s.copy.wantedAbove)}, Every: s.copy.wantedEvery}
 				}
 				position := LogPosition{modelID(request.generation), uint64(request.base)}
-				judged := ClassifyListBase(ListBaseFacts{LogID: list.LogID, Base: &position, BaseWrite: modelID(request.id), Finished: modelEntryPointer(s.copy.finished), Newest: modelEntryPointer(s.last()), NewestRead: true, AtBase: &ListBaseRead{LogID: list.LogID, Number: uint64(request.base), Leader: true, AllServers: true, SessionMatches: true, Entry: s.at(request.base)}})
+				judged := ClassifyListBase(ListBaseFacts{LogID: list.LogID, Base: &position, BaseWrite: modelID(request.id), Finished: modelEntryPointer(s.copy.finished), Newest: modelEntryPointer(s.last()), NewestRead: true, AtBase: &ListBaseRead{LogID: list.LogID, Number: uint64(request.base), Leader: true, NothingForTenMinutes: true, SessionMatches: true, Entry: s.at(request.base)}})
 				n.gap = n.gap || judged.Gap
 				change := ChangeList(ListFacts{Current: &list, LogID: list.LogID, WholeWanted: wanted, AllSlicesPlaced: true}, ListChange{Base: judged.Base, BaseWrite: judged.BaseWrite}, nil)
 				if change.Write {

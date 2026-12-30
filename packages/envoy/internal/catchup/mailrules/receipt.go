@@ -22,7 +22,8 @@ type MailboxPlace struct {
 	Position Position
 }
 
-// ReceiptMailbox separates a replaced session's own and others' progress.
+// ReceiptMailbox separates a replaced session's own and others' progress. A receipt leaves
+// NotedLost as it is, since a copy beside the chain can name a number that the place has passed.
 type ReceiptMailbox struct {
 	Session     string
 	Place       Position
@@ -113,7 +114,6 @@ func ApplyReceipt(f ReceiptFacts, r Receipt) ReceiptDecision {
 				}
 			}
 		}
-		mailbox.NotedLost = pruneNotedLosses(mailbox.NotedLost, mailbox.Place.Seq)
 		out.Places = append(out.Places, MailboxPlace{mailbox.Session, *place})
 	}
 	out.GivenAgain = AdvanceReplay(f.GivenAgain, r.GivenAgain)

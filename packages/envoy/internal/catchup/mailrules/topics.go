@@ -19,6 +19,7 @@ type TopicFacts struct {
 }
 
 // TopicVerdict omits own names without treating their direct mail as a follow.
+// Later is only for what could not be read: a text that is no topic gets a Reason, and the caller names a verdict for each topic.
 type TopicVerdict struct {
 	Topic     string
 	Reason    string

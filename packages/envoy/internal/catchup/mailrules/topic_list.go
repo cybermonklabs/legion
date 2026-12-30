@@ -21,18 +21,16 @@ type WaitingTopic struct {
 type TopicList struct {
 	Topics   []string
 	TakenOff []TopicRefusal
-	Added    []string
 	Waiting  []WaitingTopic
 }
 
 func cloneTopics(in TopicList) TopicList {
-	return TopicList{Topics: slices.Clone(in.Topics), TakenOff: slices.Clone(in.TakenOff), Added: slices.Clone(in.Added), Waiting: slices.Clone(in.Waiting)}
+	return TopicList{Topics: slices.Clone(in.Topics), TakenOff: slices.Clone(in.TakenOff), Waiting: slices.Clone(in.Waiting)}
 }
 
 func forgetTopic(in *TopicList, topic string) {
 	in.Topics = slices.DeleteFunc(in.Topics, func(s string) bool { return s == topic })
 	in.TakenOff = slices.DeleteFunc(in.TakenOff, func(r TopicRefusal) bool { return r.Topic == topic })
-	in.Added = slices.DeleteFunc(in.Added, func(s string) bool { return s == topic })
 	in.Waiting = slices.DeleteFunc(in.Waiting, func(w WaitingTopic) bool { return w.Topic == topic })
 }
 

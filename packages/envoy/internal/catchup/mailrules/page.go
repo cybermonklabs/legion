@@ -177,7 +177,7 @@ func hasGapID(gaps []Gap, id string) bool {
 	return slices.ContainsFunc(gaps, func(gap Gap) bool { return gap.ID == id })
 }
 
-// InheritedWait tracks the one-minute combined fan-out and old-reader wait.
+// InheritedWait tracks the combined wait for fan-out and the old reader, one minute from TakenAt: when the log stored the handover, first or after a loss, never when it was renewed.
 // Passed requires the slice place to reach the handover and no present-stay behind mark to remain.
 type InheritedWait struct {
 	TakenAt int64

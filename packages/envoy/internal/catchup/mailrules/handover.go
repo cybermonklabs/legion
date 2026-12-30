@@ -1,23 +1,28 @@
 package mailrules
 
+import "cmp"
+
 // HandoverNode is the current entry of one session, not a name kept in another record.
+// Number and FirstNumber are those of its ListEntry: its own number in the log, and that of its first writing, which is 0 where the entry carries none.
 type HandoverNode struct {
-	Session   string
-	Name      uint64
-	To        string
-	Known     bool
-	OnNewPath bool
+	Session     string
+	Number      uint64
+	FirstNumber uint64
+	To          string
+	Known       bool
+	OnNewPath   bool
 }
 
 // ChainEnd distinguishes an unread chain from one that leads nowhere.
 // End is empty when the starting session has no handover to another session.
+// Places holds each entry's own number, since mail goes into the replaced mailbox until fan-out has passed the entry where it stands now.
 type ChainEnd struct {
 	Known  bool
 	End    string
 	Places []uint64
 }
 
-// FollowHandovers requires rising handover names and an eligible entry at every link.
+// FollowHandovers requires rising first numbers of the handovers and an eligible entry at every link.
 func FollowHandovers(start string, nodes []HandoverNode) ChainEnd {
 	out := ChainEnd{Known: true}
 	current := start
@@ -38,17 +43,18 @@ func FollowHandovers(start string, nodes []HandoverNode) ChainEnd {
 		if node == nil || !node.Known {
 			return ChainEnd{}
 		}
-		if !node.OnNewPath || (node.To != "" && node.Name <= previous) {
+		first := cmp.Or(node.FirstNumber, node.Number)
+		if !node.OnNewPath || (node.To != "" && first <= previous) {
 			return out
 		}
-		out.Places = append(out.Places, node.Name)
+		out.Places = append(out.Places, node.Number)
 		if node.To == "" {
 			if node.Session != start {
 				out.End = node.Session
 			}
 			return out
 		}
-		previous = node.Name
+		previous = first
 		current = node.To
 	}
 	return out

@@ -107,7 +107,7 @@ func (s *topicModel) reconcile(t *testing.T, base uint64, writeID string) {
 		}
 	}
 	place := LogPosition{"l", s.row.Number}
-	got := ReconcileList(ReconcileFacts{LogID: "l", LogLast: s.next - 1, Finished: &current, Newest: &current, NewestRead: true, AtFinished: &current, Row: place, RowID: s.row.WriteID, AtRow: atRow, Fanout: place, Base: &LogPosition{"l", base}, BaseWrite: writeID, AtBase: &ListBaseRead{LogID: "l", Number: base, Leader: true, AllServers: true, SessionMatches: true, Entry: atBase}, WholeWanted: s.mark(), RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, Now: 1})
+	got := ReconcileList(ReconcileFacts{LogID: "l", LogLast: s.next - 1, Finished: &current, Newest: &current, NewestRead: true, AtFinished: &current, Row: place, RowID: s.row.WriteID, AtRow: atRow, Fanout: place, Base: &LogPosition{"l", base}, BaseWrite: writeID, AtBase: &ListBaseRead{LogID: "l", Number: base, Leader: true, NothingForTenMinutes: true, SessionMatches: true, Entry: atBase}, WholeWanted: s.mark(), RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, Now: 1})
 	if got.Status != "take" && got.Status != "no_list" {
 		t.Fatalf("a list that stands in both stores needs %s: %+v", got.Status, *s)
 	}

@@ -3,7 +3,7 @@
 # must fail: TestAWholeListKeepsAFollowedTopicThatWaits/list
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -197,12 +197,7 @@
+@@ -203,12 +203,7 @@
  		forgetTopic(&next.TopicList, topic)
  	}
  	out := ListDecision{Status: "stored", Write: true, List: &next, NewSession: r.NewSession && f.NewSession, BaseLost: f.BaseLost, Gap: ListAnswerGap("stored", f.BaseLost, false, f.Gap)}
@@ -14,6 +14,6 @@
 -		}
 -	}
 +	requests := slices.Clone(r.Add)
- 	for _, topic := range f.OldTopics {
- 		if !slices.Contains(requests, topic) && !slices.Contains(r.Remove, topic) && !slices.Contains(r.Saved, topic) {
- 			requests = append(requests, topic)
+ 	var old []string
+ 	if r.Start {
+ 		for _, topic := range f.OldTopics {

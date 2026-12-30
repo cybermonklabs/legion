@@ -6,16 +6,16 @@ import (
 )
 
 func TestTheEndOfTheChainReadsAndNobodyElse(t *testing.T) {
-	chain := []HandoverNode{{Session: "a", Name: 1, To: "b", Known: true, OnNewPath: true}, {Session: "b", Name: 2, To: "c", Known: true, OnNewPath: true}, {Session: "c", Name: 3, Known: true, OnNewPath: true}}
+	chain := []HandoverNode{{Session: "a", Number: 1, To: "b", Known: true, OnNewPath: true}, {Session: "b", Number: 2, To: "c", Known: true, OnNewPath: true}, {Session: "c", Number: 3, Known: true, OnNewPath: true}}
 	got := FollowHandovers("a", chain)
 	if got.End != "c" || !got.Known || !reflect.DeepEqual(got.Places, []uint64{1, 2, 3}) {
 		t.Fatalf("chain %+v", got)
 	}
-	chain[1].Name = 1
+	chain[1].Number = 1
 	if got := FollowHandovers("a", chain); got.End != "" || !got.Known {
 		t.Fatalf("older link counted %+v", got)
 	}
-	chain[1].Name = 2
+	chain[1].Number = 2
 	chain[2].OnNewPath = false
 	if got := FollowHandovers("a", chain); got.End != "" {
 		t.Fatalf("old path counted %+v", got)
@@ -53,9 +53,9 @@ func TestTheEndOfTheChainReadsAndNobodyElse(t *testing.T) {
 }
 
 func TestAReplacementIsHeldOnlyByAnotherSuccessor(t *testing.T) {
-	ordinary := []HandoverNode{{Session: "a", Name: 10, Known: true, OnNewPath: true}}
+	ordinary := []HandoverNode{{Session: "a", Number: 10, Known: true, OnNewPath: true}}
 	replacedBy := func(to string) []HandoverNode {
-		return []HandoverNode{{Session: "a", Name: 12, To: to, Known: true, OnNewPath: true}, {Session: to, Name: 11, Known: true, OnNewPath: true}}
+		return []HandoverNode{{Session: "a", Number: 12, To: to, Known: true, OnNewPath: true}, {Session: to, Number: 11, Known: true, OnNewPath: true}}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -84,8 +84,8 @@ func TestAReplacementIsHeldOnlyByAnotherSuccessor(t *testing.T) {
 func TestAHandoverEndsAtAnOlderOwnList(t *testing.T) {
 	for _, number := range []uint64{10, 12, 14} {
 		chain := []HandoverNode{
-			{Session: "b", Name: 12, To: "a", Known: true, OnNewPath: true},
-			{Session: "a", Name: number, Known: true, OnNewPath: true},
+			{Session: "b", Number: 12, To: "a", Known: true, OnNewPath: true},
+			{Session: "a", Number: number, Known: true, OnNewPath: true},
 		}
 		got := FollowHandovers("b", chain)
 		if !got.Known || got.End != "a" || !reflect.DeepEqual(got.Places, []uint64{12, number}) {
@@ -119,6 +119,18 @@ func TestAReplacedMailboxIsFinishedOnlyPastEveryLink(t *testing.T) {
 				t.Fatalf("got %v", got)
 			}
 		})
+	}
+}
+
+func TestAHandoverThatWentBackHoldsTheMailboxUntilFanoutPassesIt(t *testing.T) {
+	chain := FollowHandovers("a", []HandoverNode{{Session: "a", Number: 26, FirstNumber: 10, To: "b", Known: true, OnNewPath: true}, {Session: "b", Number: 20, Known: true, OnNewPath: true}})
+	if chain.End != "b" || !reflect.DeepEqual(chain.Places, []uint64{26, 20}) {
+		t.Fatalf("chain %+v", chain)
+	}
+	for fanout, want := range map[uint64]bool{25: false, 26: true} {
+		if got := MailboxFinished(MailboxFinishFacts{LeadsHere: true, FanoutPassed: fanout, Required: chain.Places, BehindKnown: true}); got != want {
+			t.Fatalf("fan-out at %d: finished %v, want %v", fanout, got, want)
+		}
 	}
 }
 
@@ -161,7 +173,7 @@ func TestAHandoverThatGoesBackKeepsItsPlaceInTheChain(t *testing.T) {
 	}
 	landed := back.Writing.Entry
 	landed.Number = 26
-	chain := []HandoverNode{{Session: "a", Name: firstNumber(landed), To: "b", Known: true, OnNewPath: true}, {Session: "b", Name: 20, To: "c", Known: true, OnNewPath: true}, {Session: "c", Name: 21, Known: true, OnNewPath: true}}
+	chain := []HandoverNode{{Session: "a", Number: landed.Number, FirstNumber: landed.FirstNumber, To: "b", Known: true, OnNewPath: true}, {Session: "b", Number: 20, To: "c", Known: true, OnNewPath: true}, {Session: "c", Number: 21, Known: true, OnNewPath: true}}
 	if got := FollowHandovers("a", chain); got.End != "c" {
 		t.Fatalf("the chain ends at %+v", got)
 	}
@@ -183,17 +195,17 @@ func TestAHandoverKeepsOnlyANumberThatIsStillItsOwn(t *testing.T) {
 		asks bool
 	}{
 		{"its first writing stands", at(ListBaseRead{SessionMatches: true, Entry: &once}), 10, false},
-		{"nothing stands", at(ListBaseRead{AllServers: true}), 10, false},
+		{"nothing stands", at(ListBaseRead{NothingForTenMinutes: true}), 10, false},
 		{"below the log", at(ListBaseRead{First: 11}), 10, false},
 		{"another entry of the session", at(ListBaseRead{SessionMatches: true, Entry: &stranger}), 0, false},
 		{"an entry of another session", at(ListBaseRead{Entry: &once}), 0, false},
 		{"another subject", at(ListBaseRead{OtherSubject: true}), 0, false},
 		{"unread", nil, 0, true},
 		{"unavailable", at(ListBaseRead{Unavailable: true}), 0, true},
-		{"not on every server", at(ListBaseRead{}), 0, true},
-		{"another number", &ListBaseRead{LogID: "l", Number: 9, First: 1, Leader: true, AllServers: true}, 0, true},
-		{"another log", &ListBaseRead{LogID: "old", Number: 10, First: 1, Leader: true, AllServers: true}, 0, true},
-		{"a follower", &ListBaseRead{LogID: "l", Number: 10, First: 1, AllServers: true}, 0, true},
+		{"nothing for less than ten minutes", at(ListBaseRead{}), 0, true},
+		{"another number", &ListBaseRead{LogID: "l", Number: 9, First: 1, Leader: true, NothingForTenMinutes: true}, 0, true},
+		{"another log", &ListBaseRead{LogID: "old", Number: 10, First: 1, Leader: true, NothingForTenMinutes: true}, 0, true},
+		{"a follower", &ListBaseRead{LogID: "l", Number: 10, First: 1, NothingForTenMinutes: true}, 0, true},
 	} {
 		for name, finished := range map[string]ListEntry{"once": once, "renewed": renewed} {
 			t.Run(tc.name+"/"+name, func(t *testing.T) {

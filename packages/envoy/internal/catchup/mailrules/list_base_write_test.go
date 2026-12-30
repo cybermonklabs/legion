@@ -33,7 +33,7 @@ func TestALowerBaseIsReadBeforeAnEndCanAnswerNoList(t *testing.T) {
 			if got := ClassifyListBase(facts); got.Status != "read_base" || got.Gap {
 				t.Fatalf("answered before reading the lower base: %+v", got)
 			}
-			facts.AtBase = &ListBaseRead{LogID: "l", Number: 3, Leader: true, AllServers: true}
+			facts.AtBase = &ListBaseRead{LogID: "l", Number: 3, Leader: true, NothingForTenMinutes: true}
 			got := ClassifyListBase(facts)
 			want := "no_list"
 			if kind == "list" {
@@ -46,7 +46,7 @@ func TestALowerBaseIsReadBeforeAnEndCanAnswerNoList(t *testing.T) {
 	}
 }
 
-func TestALowerBaseUsesLeaderAndAllThreeServerEvidence(t *testing.T) {
+func TestALowerBaseIsJudgedByTheLeadersAnswer(t *testing.T) {
 	current := ListEntry{LogID: "l", Number: 8, WriteID: "new", Kind: "list"}
 	old := ListEntry{LogID: "l", Number: 3, WriteID: "old", Kind: "list"}
 	other := old
@@ -64,12 +64,12 @@ func TestALowerBaseUsesLeaderAndAllThreeServerEvidence(t *testing.T) {
 		{"different session", ListBaseRead{LogID: "l", Number: 3, Leader: true, Entry: &old}, "changed", true},
 		{"handover of that list", ListBaseRead{LogID: "l", Number: 3, Leader: true, SessionMatches: true, Entry: &end}, "changed", false},
 		{"another subject", ListBaseRead{LogID: "l", Number: 3, Leader: true, OtherSubject: true}, "changed", true},
-		{"first retained number missing", ListBaseRead{LogID: "l", Number: 3, Leader: true, First: 3, AllServers: true}, "changed", true},
-		{"all three missing", ListBaseRead{LogID: "l", Number: 3, Leader: true, AllServers: true}, "changed", true},
-		{"one server missing", ListBaseRead{LogID: "l", Number: 3, Leader: true}, "read_base", false},
+		{"first retained number missing", ListBaseRead{LogID: "l", Number: 3, Leader: true, First: 3, NothingForTenMinutes: true}, "changed", true},
+		{"nothing for ten minutes", ListBaseRead{LogID: "l", Number: 3, Leader: true, NothingForTenMinutes: true}, "changed", true},
+		{"nothing for less than ten minutes", ListBaseRead{LogID: "l", Number: 3, Leader: true}, "read_base", false},
 		{"lagging server", ListBaseRead{LogID: "l", Number: 3, SessionMatches: true, Entry: &old}, "read_base", false},
 		{"stale log identity", ListBaseRead{LogID: "old", Number: 3, Leader: true, SessionMatches: true, Entry: &old}, "read_base", false},
-		{"another number", ListBaseRead{LogID: "l", Number: 2, Leader: true, AllServers: true}, "read_base", false},
+		{"another number", ListBaseRead{LogID: "l", Number: 2, Leader: true, NothingForTenMinutes: true}, "read_base", false},
 		{"below first", ListBaseRead{LogID: "l", Number: 3, Leader: true, First: 4}, "changed", false},
 		{"unreadable", ListBaseRead{LogID: "l", Number: 3, Leader: true, Unavailable: true}, "unavailable", false},
 	} {
@@ -96,10 +96,10 @@ func TestABaseAcrossRecoveryUsesThroughOrItsWrite(t *testing.T) {
 		{"previous retained", "previous", 3, nil, "take", false, true},
 		{"previous by id", "previous", 2, &ListBaseRead{LogID: "new", Number: 3, Leader: true, SessionMatches: true, Entry: &entry}, "take", false, true},
 		{"previous replaced", "previous", 2, &ListBaseRead{LogID: "new", Number: 3, Leader: true, SessionMatches: true, Entry: &other}, "changed", true, false},
-		{"previous missing", "previous", 2, &ListBaseRead{LogID: "new", Number: 3, Leader: true, AllServers: true}, "changed", true, false},
+		{"previous missing", "previous", 2, &ListBaseRead{LogID: "new", Number: 3, Leader: true, NothingForTenMinutes: true}, "changed", true, false},
 		{"previous below first", "previous", 2, &ListBaseRead{LogID: "new", Number: 3, Leader: true, First: 4}, "changed", false, false},
 		{"older by id", "older", 9, &ListBaseRead{LogID: "new", Number: 3, Leader: true, SessionMatches: true, Entry: &entry}, "take", false, true},
-		{"older missing", "older", 9, &ListBaseRead{LogID: "new", Number: 3, Leader: true, AllServers: true}, "changed", true, false},
+		{"older missing", "older", 9, &ListBaseRead{LogID: "new", Number: 3, Leader: true, NothingForTenMinutes: true}, "changed", true, false},
 		{"unreadable", "previous", 2, &ListBaseRead{LogID: "new", Number: 3, Leader: true, Unavailable: true}, "unavailable", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -190,7 +190,7 @@ func TestAnEqualLostBaseBeforeAnOwnEndNotesAGapThenNoList(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := ListEntry{LogID: "l", Number: 2, WriteID: "end", Kind: tc.kind, OwnEnd: tc.own, TopicsMissing: tc.noTopics}
 			base := LogPosition{"l", 2}
-			got := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &base, BaseWrite: "lost", Finished: &entry, AtBase: &ListBaseRead{LogID: "l", Number: 2, Leader: true, AllServers: true}})
+			got := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &base, BaseWrite: "lost", Finished: &entry, AtBase: &ListBaseRead{LogID: "l", Number: 2, Leader: true, NothingForTenMinutes: true}})
 			if got.Status != "no_list" || !got.Gap || !got.OpenStart || got.WholeWanted != nil {
 				t.Fatalf("terminal entry hid the lost base or counted as a list: %+v", got)
 			}

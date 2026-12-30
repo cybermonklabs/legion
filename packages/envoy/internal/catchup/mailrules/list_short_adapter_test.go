@@ -180,7 +180,7 @@ func (s *St) reconcile(r Req) (moved bool, d rules.ReconcileDecision, f fault) {
 	if r.N != 0 && r.End == 0 {
 		facts.Base = &rules.LogPosition{LogID: modelLogs[r.G], LogSeq: uint64(r.N)}
 		facts.BaseWrite = modelID(r.J)
-		facts.AtBase = &rules.ListBaseRead{LogID: modelLogs[s.G], Number: uint64(r.N), First: uint64(s.First), Leader: true, AllServers: true, SessionMatches: true, Entry: optionalEntry(s.at(r.N), s.G)}
+		facts.AtBase = &rules.ListBaseRead{LogID: modelLogs[s.G], Number: uint64(r.N), First: uint64(s.First), Leader: true, NothingForTenMinutes: true, SessionMatches: true, Entry: optionalEntry(s.at(r.N), s.G)}
 		if s.G != 0 {
 			facts.PreviousLogID = modelLogs[0]
 			facts.Through = uint64(s.Th)
@@ -268,7 +268,7 @@ func (s *St) repair(recovered *rules.ListEntry, above *rules.LogPosition, mark *
 		facts.PreviousRead, facts.PreviousLogID, facts.Through = true, modelLogs[0], uint64(s.Th)
 		n := int8(first.LogSeq)
 		stands := s.at(n)
-		facts.AtFirst = &rules.ListBaseRead{LogID: modelLogs[s.G], Number: first.LogSeq, First: uint64(s.First), Leader: true, AllServers: true, OtherSubject: stands.I == 0 && n <= s.Last, SessionMatches: stands.I != 0, Entry: optionalEntry(stands, s.G)}
+		facts.AtFirst = &rules.ListBaseRead{LogID: modelLogs[s.G], Number: first.LogSeq, First: uint64(s.First), Leader: true, NothingForTenMinutes: true, OtherSubject: stands.I == 0 && n <= s.Last, SessionMatches: stands.I != 0, Entry: optionalEntry(stands, s.G)}
 		if d = rules.BeforeListRewrite(facts); d.ReadFirst != nil {
 			panic(fmt.Sprintf("the rule asks again for a number that was read: %+v", d))
 		}

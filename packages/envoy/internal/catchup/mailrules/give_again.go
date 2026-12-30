@@ -48,7 +48,7 @@ type GiveAgainDecision struct {
 	EndsOpen bool
 }
 
-// NextGivenAt dates a showing or a late copy after each earlier one of its mailbox, so a receipt for one never moves another.
+// NextGivenAt dates a showing or a late copy after the highest one that the record holds, so a receipt for one never moves another.
 func NextGivenAt(now, last int64) int64 { return max(now, last+1) }
 
 // SelectGiveAgain marks an interval without enumerating or counting its copies.

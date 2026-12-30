@@ -1,7 +1,7 @@
 # nats-mailrules-lost-base-call-hides-gap: a lost base is answered without the gap that each call naming it owes.
 # package: ./internal/catchup/mailrules/
 # must fail: TestListGapIDsFollowEachCallsLossCause
-# must fail: TestALowerBaseUsesLeaderAndAllThreeServerEvidence/all_three_missing
+# must fail: TestALowerBaseIsJudgedByTheLeadersAnswer/nothing_for_ten_minutes
 --- a/packages/envoy/internal/catchup/mailrules/list_base.go
 +++ b/packages/envoy/internal/catchup/mailrules/list_base.go
 @@ -91,9 +91,6 @@

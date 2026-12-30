@@ -7,7 +7,7 @@ func TestWhichListIsTheFirstAfterAMove(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
 		change               func(*MoveFacts)
-		first, set, gap, add bool
+		first, set, gap, old bool
 		from                 uint64
 	}{
 		{"first", nil, true, true, false, true, 100},
@@ -16,10 +16,10 @@ func TestWhichListIsTheFirstAfterAMove(t *testing.T) {
 			f.LastFrom = &LogPosition{"l", 100}
 			f.RecordMove = 7
 			f.FirstListOpen = true
-		}, false, false, false, false, 100},
+		}, false, false, false, true, 100},
 		{"stopped before list", func(f *MoveFacts) { f.RecordMove = 7; f.FirstListOpen = true }, true, false, false, true, 100},
-		{"record took move", func(f *MoveFacts) { f.RecordMove = 7 }, false, false, true, false, 0},
-		{"copy took move", func(f *MoveFacts) { f.CopyMove = 7 }, false, false, true, false, 0},
+		{"record took move", func(f *MoveFacts) { f.RecordMove = 7 }, false, false, true, true, 0},
+		{"copy took move", func(f *MoveFacts) { f.CopyMove = 7 }, false, false, true, true, 0},
 		{"host took move", func(f *MoveFacts) { f.Saved = &MoveSaved{7, "l"} }, false, false, true, false, 0},
 		{"host under old log", func(f *MoveFacts) { f.Saved = &MoveSaved{7, "old"} }, true, true, false, false, 100},
 		{"earlier host move", func(f *MoveFacts) { f.Saved = &MoveSaved{5, "l"} }, true, true, false, true, 100},
@@ -33,7 +33,7 @@ func TestWhichListIsTheFirstAfterAMove(t *testing.T) {
 				tc.change(&f)
 			}
 			got := FirstListAfterMove(f)
-			if got.First != tc.first || got.SetPlace != tc.set || got.Gap != tc.gap || got.AddOldTopics != tc.add {
+			if got.First != tc.first || got.SetPlace != tc.set || got.Gap != tc.gap || got.GetsOldTopics != tc.old {
 				t.Fatalf("got %+v", got)
 			}
 			if tc.from != 0 && (got.From == nil || got.From.LogSeq != tc.from) {
@@ -83,7 +83,7 @@ func TestAnEmptyMailboxAfterAMoveStartsAtZero(t *testing.T) {
 	if !got.First || !got.SetPlace || got.Place.Seq != 0 || got.Place.LogSeq != 0 || got.From == nil || *got.From != (LogPosition{"l", 100}) {
 		t.Fatalf("empty mailbox place: %+v", got)
 	}
-	if _, err := NewStretch("a", "m", 0, got.Place, got.Place, nil, StretchComplete, nil); err != nil {
+	if _, err := NewStretch("a", "m", 0, got.Place, got.Place, nil, StretchComplete, nil, nil); err != nil {
 		t.Fatalf("initial place cannot be read: %v", err)
 	}
 }

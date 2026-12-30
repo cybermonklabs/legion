@@ -18,7 +18,7 @@ func TestAnImplausibleListBaseCountsAsNullWithoutHoldingTheLog(t *testing.T) {
 		t.Fatalf("ordinary call did not alarm with a null base and no gap: %+v", got)
 	}
 	facts.Start, facts.Base = true, &LogPosition{"old", math.MaxUint64}
-	facts.AtBase = &ListBaseRead{LogID: "l", Number: math.MaxUint64, Leader: true, AllServers: true}
+	facts.AtBase = &ListBaseRead{LogID: "l", Number: math.MaxUint64, Leader: true, NothingForTenMinutes: true}
 	got = ClassifyListBase(facts)
 	if got.Status != "changed" || got.NumberTooHigh || !got.Gap || !got.OpenStart || !got.BaseLost || got.Base != nil {
 		t.Fatalf("another log's lost list used the present log's number bound or hid its gap: %+v", got)
