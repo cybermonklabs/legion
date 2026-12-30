@@ -2144,6 +2144,33 @@ for (const state of ["awaiting", "approved"] as const) {
   });
 }
 
+test("Approve sends the note typed in the card's foot", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const ask = withSpecGate(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS));
+  const { answered, client, view } = renderPane({
+    ask,
+    seed: (seeded) => seedPhoneSpec(seeded, "awaiting"),
+  });
+  try {
+    await screen.findByLabelText("Document version 4");
+    const foot = within(heldFoot());
+    await user.type(foot.getByRole("textbox", { name: "Note (optional)" }), "Ship it on Friday.");
+    await user.click(foot.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.slice(0, 2)).toEqual([
+      ask.id,
+      { expected_edited_at: ask.edited_at, selected: ["Approve"], text: "Ship it on Friday." },
+    ]);
+    await waitFor(() => expect(answered).toEqual([ask.id]));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
 test("an approved document whose later read fails keeps its approval, with no Approve or Request changes to press", async () => {
   await warmMarkdownRenderer();
   const { client, view } = renderPane({
