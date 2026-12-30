@@ -596,6 +596,22 @@ function addRefusingPeer(): string {
   );
 }
 
+function registeredProcesses(): string {
+  return sql(
+    "select coalesce(string_agg(instance::text, ','), '') from server_processes",
+    "list the registered server processes"
+  );
+}
+
+function registeredBeside(known: string): boolean {
+  return (
+    sql(
+      `select exists (select 1 from server_processes where instance::text <> all(string_to_array('${known}', ',')))`,
+      "read whether the restarted server is registered"
+    ) === "t"
+  );
+}
+
 /** The heartbeat of the server the start-order case refuses: its LiveWindow is three of them
  *  (6 s), and it waits a LiveWindow and a HeartbeatInterval (8 s) after its first refusal,
  *  retrying every heartbeat (cmd/dispatch's startup_preflight). */
@@ -963,6 +979,7 @@ await runCase("message-direct-during-registration", async () => {
   const logSince = () => readFileSync(dispatchLogFile, "utf8").slice(logStart);
   if (outboxHoldRow()) return `a ${publisherHold} row stood before the server started`;
   const peer = addRefusingPeer();
+  const known = registeredProcesses();
   let earlyRelay = false;
   let earlyHold = false;
   let create: Promise<PromiseSettledResult<unknown>[]>;
@@ -984,15 +1001,13 @@ await runCase("message-direct-during-registration", async () => {
     create = Promise.allSettled([agentMessage(sessionA, marker)]);
     const admittedBy = Date.now() + healthyWaitMs;
     for (;;) {
-      const row = outboxHoldRow();
+      const relayed = countOf(sessionA, pending) !== 0;
+      earlyRelay ||= relayed && !registeredBeside(known);
       const log = logSince();
       const registered = log.indexOf(registeredLine);
-      if (registered === -1) {
-        earlyHold ||= row;
-        earlyRelay ||= countOf(sessionA, pending) !== 0;
-      } else {
+      if (registered !== -1) {
         const held = log.indexOf(outboxHoldLine);
-        earlyHold ||= held !== -1 && held < registered;
+        earlyHold = held !== -1 && held < registered;
         break;
       }
       if (restarted.exitCode !== null || Date.now() >= admittedBy) {
