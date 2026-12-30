@@ -78,13 +78,15 @@ A caught-up delivery durable can therefore stay below the stream's last sequence
 A partial read moves `read_at` to the pass's start only where it made every read owed at the repository's turn and the delivery durable counts as caught up at that turn.
 A partial read that leaves `read_at` because more pull requests are owed than one pass reads, or because the durable is behind, has the next pass read the repository whole (`repair_passes`), and that complete read renews `read_at`.
 A partial read that did not get the CODEOWNERS file, or that leaves `read_at` only because a repair read failed, does not, so a repository whose GitHub reads fail still gives way after `GitHubReadBound`.
-A complete read ends each repair owed before it began whose pull request it read, a `mergeable` repair only where GitHub answered `MERGEABLE`, or `CONFLICTING` at its current base; a repair owed again during the read, and one of a pull request that the read passed over (one with no approval, where the merge bot is off), stay owed.
-The `dispatch: merge window repository repair` line's `uncounted` field lists why a partial read left `read_at`: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, `codeowners_unread`, or `events_behind` (events not applied through the pass's start).
+A complete read ends a repair when it stores the facts the repair needs and the recorded repair generation still matches the one it read.
+To end a mergeability repair, GitHub must answer `MERGEABLE` or `CONFLICTING` for the current head and base branch.
+If a complete pass skips an unapproved pull request, it can still end a mergeability-only repair when Dispatch already holds that head and base and saves the answer.
+The `uncounted` field on the `dispatch: merge window repository repair` line lists the reasons a partial read kept `read_at`.
+The reasons are `repairs_past_bound` when more repairs were owed than `windowRepairReads`, `repair_read_failed` when a repair read failed, `repair_facts_unproved` when responses left facts owed, `codeowners_unread` when the CODEOWNERS file stayed unread, and `events_behind` when events lagged the pass's start.
 The window keys its own `mergeable` answers by head and base branch name, not by the base commit, so after a push to the base each of them is GitHub's at the old base.
 GitHub can answer `mergeable` with `UNKNOWN` while it computes the merges after such a push, so a complete read after a push to the default branch that leaves a pull request with no stored answer at its head owes more, up to `windowUnknownReads` at that base.
 Only a pull request that the complete read itself wrote counts as unanswered (`mergeable_read_at`): the read can pass over one with no approval, and counting that one would add reads that answer nothing.
 Where many are unanswered, a complete read takes fewer queries than owed direct reads, because the open list answers 100 pull requests in a query and a direct read answers 20.
-A complete pass can end a mergeability-only repair when GitHub answers for the current head and base branch and the answer is stored.
 If another bounded pass could finish after the repository's last observation expires, the reconciler reads the repository completely before trying another bounded pass.
 One measurement found 87 of 100 open pull requests `UNKNOWN` 12 seconds after a push to the base, and none 78 seconds after it.
 

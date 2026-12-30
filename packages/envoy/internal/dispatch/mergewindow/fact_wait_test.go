@@ -481,7 +481,7 @@ func TestTheBoundCountsForEachFactAlone(t *testing.T) {
 			t.Fatalf("the push of #%d changed the check run from %+v to %+v", n, before, after)
 		}
 	}
-	r.later(mergewindow.GitHubReadBound - 10*time.Minute)
+	r.later(5 * time.Minute)
 	r.requireRun(t, "one fact missing for the bound", subject, "action_required", "Not judged: whether #5 holds it; the checks of #5")
 }
 
