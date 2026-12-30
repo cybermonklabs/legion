@@ -634,8 +634,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		if verified {
-			payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
-			answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
+			answer.PrincipalKey = r.principalKey(principal)
 		}
 	}
 	head, err := r.eventHead(req.Context())
@@ -652,6 +651,11 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	}
 	answer.EventHead = strconv.FormatInt(head, 10)
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (r *router) principalKey(principal auth.Principal) string {
+	payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
+	return r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
 }
 
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {

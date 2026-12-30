@@ -692,6 +692,28 @@ const pastTheFirstWait = 2_000;
 
 // SLOW(>=2s): two completion POSTs meet an older build's missing route, and the third links after the relay's 1 and 2 s waits.
 // If this test fails because it is brittle, delete it.
+test("Connect GitHub pressed on the page of a person who is no longer signed in links nobody", async ({
+  page,
+}) => {
+  const alice = githubUsers.alice;
+  await seedGithubLinking([alice], dispatchOrigin());
+  await signInToFakeGithub(page.context(), alice.login);
+  await page.goto("/settings");
+  const connect = githubAction(page, "Connect GitHub");
+  await expect(connect).toBeVisible();
+  await switchAuthentication(page.context(), dispatchOrigin(), verifiedPeople.bob);
+  const started = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/auth/github/start"
+  );
+  await connect.click();
+  expect((await started).status(), "the start from the page of the person before").toBe(303);
+  await expect(page).toHaveURL(`${dispatchOrigin()}/settings`);
+  await expect(
+    page.getByText(`Signed in as ${verifiedPeople.bob.email}`, { exact: true })
+  ).toBeVisible();
+  await expectUnlinked(page.context());
+});
+
 test("the relay sends its completion again past an older build's missing route", async ({
   page,
 }) => {
