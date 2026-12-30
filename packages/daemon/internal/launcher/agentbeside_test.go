@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,6 +22,7 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 	seen := t.TempDir()
 	command.Agent.Beside = [][]string{{"/bin/sh", "-c", `
 		echo "$` + legionacp.SocketVariable + ` $` + agentSecretsKeyDirVariable + ` ${` + envoySessionVariable + `-none} $PWD" >>"$1/starts"
+		date +%s%N >>"$1/times"
 		sleep 600 &
 		echo $! >>"$1/children"
 		[ "$(wc -l <"$1/starts")" -gt 1 ] || exit 3
@@ -52,6 +54,17 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 	want := strings.Join([]string{<-socket, roleKeyDirOf(m.cfg, m.role), "none", command.Agent.Directory}, " ") + "\n"
 	if string(starts) != want+want {
 		t.Errorf("the program beside the agent saw\n%swant twice\n%s", starts, want)
+	}
+
+	times, err := os.ReadFile(filepath.Join(seen, "times"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second, _ := strings.Cut(strings.TrimSpace(string(times)), "\n")
+	from, fromErr := strconv.ParseInt(first, 10, 64)
+	to, toErr := strconv.ParseInt(second, 10, 64)
+	if waited := time.Duration(to - from); errors.Join(fromErr, toErr) != nil || waited < 500*time.Millisecond {
+		t.Errorf("the program beside the agent started again after %v, want a wait before it", waited)
 	}
 
 	end()

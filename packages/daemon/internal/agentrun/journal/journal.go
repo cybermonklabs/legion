@@ -229,9 +229,10 @@ type Message struct {
 }
 
 // Window is the part of a conversation that can hold the prompt of a turn: after Since, the end of the
-// turn before it, and before Until, the start of the turn after it. Since is zero for the first turn of
-// the conversation. When the journal has dropped the end of the turn before, Since is the start of the
-// turn itself. Until is zero while no later turn has started, and the prompt can still come.
+// turn before it, and before Until, the start of the turn after it. When the journal does not know the
+// end of the turn before, Since is a millisecond before the start of the turn itself, because a
+// conversation keeps no smaller time. Until is zero while no later turn has started, and the prompt can
+// still come.
 type Window struct {
 	Conversation string    `json:"conversation"`
 	Since        time.Time `json:"since,omitzero"`

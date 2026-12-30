@@ -16,3 +16,21 @@ func (h *Hub) FillDisk() error {
 	newest.file = full
 	return err
 }
+
+func (h *Hub) OpenFiles() (open int) {
+	for _, p := range h.lines.parts {
+		if _, err := p.file.Stat(); err == nil {
+			open++
+		}
+	}
+	return open
+}
+
+func (h *Hub) Held() (parts, index, state int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, p := range h.lines.parts {
+		index += len(p.ends)
+	}
+	return len(h.lines.parts), index, len(h.state)
+}

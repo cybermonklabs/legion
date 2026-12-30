@@ -22,6 +22,7 @@ const (
 	takeTimeout = 30 * time.Second
 	largestLine = 10 << 20
 	liveBytes   = 64 << 10
+	mostAnswers = 64
 	partBytes   = 1 << 20
 )
 
@@ -32,6 +33,7 @@ type client struct {
 	writes bool
 	next   int64
 	out    []answer
+	open   int
 }
 
 type answer struct {
@@ -70,22 +72,53 @@ func (c *client) read(ctx context.Context) {
 			c.hub.log.Warn("a client of the agent sent a line that is no request, and is disconnected", "error", err)
 			return
 		}
+		c.works(1)
 		c.handle(ctx, asked)
+		c.works(-1)
+		if !c.room(ctx) {
+			return
+		}
 	}
 	if errors.Is(lines.Err(), bufio.ErrTooLong) {
 		c.hub.log.Warn("a client of the agent sent a line that is too long, and is disconnected", "most", largestLine)
 	}
 }
 
+func (c *client) works(change int) {
+	c.hub.mu.Lock()
+	defer c.hub.mu.Unlock()
+	c.open += change
+	if c.hub.closed {
+		c.hub.notify()
+	}
+}
+
+func (c *client) room(ctx context.Context) bool {
+	for {
+		c.hub.mu.Lock()
+		waiting, changed := len(c.out), c.hub.changed
+		c.hub.mu.Unlock()
+		if waiting < mostAnswers {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+		}
+	}
+}
+
 func (c *client) handle(ctx context.Context, asked request) {
 	switch asked.Method {
-	case acp.AgentMethodInitialize:
-		if c.hub.opened(ctx) {
-			c.answer(asked, c.hub.hello(), nil)
-		}
-	case legionacp.MethodAttach:
-		if c.hub.opened(ctx) {
+	case acp.AgentMethodInitialize, legionacp.MethodAttach:
+		switch {
+		case !c.hub.opened(ctx):
+			c.answer(asked, nil, acp.NewInternalError(map[string]string{"reason": legionacp.ErrSessionEnded}))
+		case asked.Method == legionacp.MethodAttach:
 			c.attach(asked)
+		default:
+			c.answer(asked, c.hub.hello(), nil)
 		}
 	case legionacp.MethodSessionHistory:
 		c.history(asked)
@@ -274,11 +307,14 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 	h := c.hub
 	for {
 		h.mu.Lock()
-		last, changed, closed := h.lines.last(), h.changed, h.closed
+		last, changed, over := h.lines.last(), h.changed, h.closed && c.open == 0
 		behind := c.joined && c.next <= last
 		if len(c.out) > 0 && (!behind || c.out[0].after < c.next) {
 			next := c.out[0]
 			c.out = c.out[1:]
+			if len(c.out) == mostAnswers-1 {
+				h.notify()
+			}
 			h.mu.Unlock()
 			return next.text, nil
 		}
@@ -293,7 +329,7 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 			return part.read, nil
 		}
 		h.mu.Unlock()
-		if closed {
+		if over {
 			return nil, nil
 		}
 		select {

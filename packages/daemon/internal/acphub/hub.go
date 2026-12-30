@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"sync"
 	"time"
@@ -37,6 +38,7 @@ import (
 const (
 	acceptAgain       = time.Second
 	updateUserMessage = "user_message_chunk"
+	updateCompaction  = "compaction_update"
 )
 
 // Agent is the agent as the clients can change it. A call comes from a client that may write.
@@ -63,6 +65,8 @@ type Hub struct {
 	told    map[string]bool
 	losing  bool
 	closed  bool
+
+	compaction string
 }
 
 // New gives a hub that keeps its lines in files in dir.
@@ -101,6 +105,7 @@ func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.session, h.program = session, program
+	maps.DeleteFunc(h.state, func(name topic, _ standing) bool { return name.session != session })
 	if _, sent := h.state[topic{session: session, kind: optionsUpdate}]; !sent && len(options) > 0 {
 		h.say(acp.SessionConfigOptionUpdate{SessionUpdate: optionsUpdate, ConfigOptions: options})
 	}
@@ -141,11 +146,15 @@ func (h *Hub) Message(message, actor string, blocks []acp.ContentBlock) {
 	}
 }
 
-// TurnEnded adds the end of the turn that runs.
+// TurnEnded adds the end of the turn that runs. When the program is gone, a compaction whose end it did
+// not send ends as failed.
 func (h *Hub) TurnEnded(turn, message string, reason acp.StopReason) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.turn = ""
+	if reason == legionacp.StopReasonInterrupted {
+		h.endCompaction()
+	}
 	h.say(legionacp.TurnComplete{
 		SessionUpdate: legionacp.UpdateTurnComplete, StopReason: reason, Message: message, Meta: metaOf(legionacp.KeyTurn, turn),
 	})
@@ -165,9 +174,17 @@ func (h *Hub) Close(reason string) {
 	if h.closed {
 		return
 	}
+	h.endCompaction()
 	h.say(legionacp.SessionEnded{SessionUpdate: legionacp.UpdateSessionEnded, Reason: reason})
 	h.closed = true
 	h.notify()
+}
+
+func (h *Hub) endCompaction() {
+	if h.compaction == "" {
+		return
+	}
+	h.say(compactionUpdate{Kind: updateCompaction, ID: h.compaction, Status: "failed", Error: "the program ended before the compaction did"})
 }
 
 func (h *Hub) forget() {
@@ -194,7 +211,8 @@ func (h *Hub) say(update any) {
 }
 
 func (h *Hub) add(params json.RawMessage) {
-	name, now, changes := h.change(params)
+	line := about(params)
+	name, now, changes := h.change(line, params)
 	if h.closed || !changes {
 		return
 	}
@@ -212,6 +230,7 @@ func (h *Hub) add(params json.RawMessage) {
 		h.log.Error("a line for the agent's clients is lost, and more until one can be written", "line", h.lines.last(), "error", err)
 	}
 	h.losing = err != nil
+	h.compacts(line)
 	now.line, now.at = h.lines.last(), at
 	h.keep(name, now)
 	h.notify()

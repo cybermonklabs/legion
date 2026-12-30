@@ -2,9 +2,12 @@ package acphub_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -43,7 +46,8 @@ type line struct {
 			Text string `json:"text"`
 		} `json:"content"`
 		Meta struct {
-			Turn string `json:"dev.theorem.legion/turn"`
+			Turn  string `json:"dev.theorem.legion/turn"`
+			Actor string `json:"dev.theorem.legion/actingFor"`
 		} `json:"_meta"`
 	} `json:"update"`
 	Meta struct {
@@ -96,6 +100,7 @@ type rig struct {
 	t        *testing.T
 	hub      *acphub.Hub
 	agent    *stops
+	log      *bytes.Buffer
 	listener *listener
 	served   chan struct{}
 }
@@ -108,8 +113,9 @@ func newRig(t *testing.T) *rig {
 func newRigIn(t *testing.T, dir string) *rig {
 	t.Helper()
 	agent := &stops{}
-	hub := acphub.New(dir, agent, slog.New(slog.NewTextHandler(t.Output(), nil)))
-	r := &rig{t: t, hub: hub, agent: agent, listener: &listener{open: make(chan net.Conn), closed: make(chan struct{})}, served: make(chan struct{})}
+	log := &bytes.Buffer{}
+	hub := acphub.New(dir, agent, slog.New(slog.NewTextHandler(io.MultiWriter(log, t.Output()), nil)))
+	r := &rig{t: t, hub: hub, agent: agent, log: log, listener: &listener{open: make(chan net.Conn), closed: make(chan struct{})}, served: make(chan struct{})}
 	ctx, end := context.WithCancel(context.Background())
 	go func() {
 		defer close(r.served)
@@ -514,6 +520,9 @@ func TestALineThatHasNoRoomOnTheDiskLeavesItsNumberFree(t *testing.T) {
 		r.says("lost")
 		r.update(session, `{"sessionUpdate":"plan","entries":[]}`)
 		early.silent()
+		if said := strings.Count(r.log.String(), "is lost"); said != 1 {
+			t.Fatalf("the log says %d times that a line is lost, want once until one can be written again", said)
+		}
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -527,6 +536,69 @@ func TestALineThatHasNoRoomOnTheDiskLeavesItsNumberFree(t *testing.T) {
 		}
 		if got := late.numbers(1, 3); !slices.Equal(got, []int64{3}) {
 			t.Fatalf("the history has the lines %v, want only 3", got)
+		}
+	})
+}
+
+func TestLostLinesTakeNoMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "comes and goes")
+		r := newRigIn(t, dir)
+		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		c, _ := r.join("watch")
+		var kept []int64
+		line := int64(0)
+		for range 3 {
+			for range 5_000 {
+				r.says("lost")
+				line++
+			}
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				r.says("kept")
+				line++
+				kept = append(kept, line)
+				if got := c.line().Meta.Line; got != line {
+					t.Fatalf("the next line has the number %d, want %d", got, line)
+				}
+			}
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.hub.FillDisk(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 5_000 {
+			r.says("lost")
+		}
+		c.silent()
+		if parts, index, _ := r.hub.Held(); parts > 5 || index > len(kept) {
+			t.Fatalf("after 20,000 lost lines memory has %d parts with %d lines, want only the %d that are on the disk", parts, index, len(kept))
+		}
+	})
+}
+
+func TestAClientThatTakesNoAnswerIsReadNoFurther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c := r.dial()
+		sent := make(chan struct{}, 1_000)
+		go func() {
+			for range 1_000 {
+				c.ask(acp.AgentMethodInitialize, map[string]any{"protocolVersion": 1})
+				sent <- struct{}{}
+			}
+		}()
+		synctest.Wait()
+		if len(sent) > 70 {
+			t.Fatalf("the hub took %d requests of a client that takes no answer, want about 64", len(sent))
+		}
+		c.listen()
+		for id := range 1_000 {
+			c.answer(id + 1)
 		}
 	})
 }
@@ -586,6 +658,58 @@ func TestAClientThatTakesNothingHoldsUpNobody(t *testing.T) {
 		case <-rest:
 		case <-time.After(time.Hour):
 			t.Fatal("the client that took nothing for 31 seconds is still connected")
+		}
+	})
+}
+
+func TestAClientThatTakesSlowlyStaysConnected(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c := r.dial()
+		c.ask(legionacp.MethodAttach, joining("watch"))
+		answer := bufio.NewReaderSize(c.conn, 16)
+		if _, err := answer.ReadBytes('\n'); err != nil {
+			t.Fatal(err)
+		}
+		r.says(strings.Repeat("slow ", 100))
+		began := time.Now()
+		for {
+			data, err := answer.ReadSlice('\n')
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, bufio.ErrBufferFull) {
+				t.Fatalf("after %v the hub ended the connection of a client that takes something every 20 seconds: %v (%q)", time.Since(began), err, data)
+			}
+			time.Sleep(20 * time.Second)
+		}
+		if took := time.Since(began); took < time.Minute {
+			t.Fatalf("the client had the line after %v, so this shows nothing of a slow one", took)
+		}
+	})
+}
+
+func TestAnAnswerComesAfterTheLinesBeforeIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c := r.dial()
+		c.ask(legionacp.MethodAttach, joining("watch"))
+		if _, err := bufio.NewReader(c.conn).ReadBytes('\n'); err != nil {
+			t.Fatal(err)
+		}
+		r.says("one")
+		synctest.Wait()
+		r.says("two", "three")
+		asked := c.ask("session/unknown", map[string]any{})
+		synctest.Wait()
+		r.says("four")
+		c.listen()
+		if got := texts([]line{c.line(), c.line(), c.line()}); got != "one two three" {
+			t.Fatalf("before the answer came %q, want each line from before the request", got)
+		}
+		c.answer(asked)
+		if got := c.line().Update.Content.Text; got != "four" {
+			t.Fatalf("after the answer came %q, want the line from after the request", got)
 		}
 	})
 }
@@ -774,6 +898,26 @@ func TestALineHasItsTimeWhenItIsNotFromTheSavedConversation(t *testing.T) {
 	})
 }
 
+func TestTheStateOfASubagentsSessionIsNotKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		says := func(from, to int) {
+			for i := range to - from {
+				child := fmt.Sprintf("child-%d", from+i)
+				r.update(session, fmt.Sprintf(`{"sessionUpdate":"subagent_update","sessionId":%q,"state":{"state":"idle"}}`, child))
+				r.update(child, `{"sessionUpdate":"session_info_update","title":"Look"}`)
+				r.update(child, `{"sessionUpdate":"plan","entries":[]}`)
+			}
+		}
+		says(0, 100)
+		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		says(100, 200)
+		if _, _, state := r.hub.Held(); state != 64 {
+			t.Fatalf("the hub holds %d states after 200 subagents, want the 64 subagents of the agent", state)
+		}
+	})
+}
+
 func TestTheHistoryOfASubagentHasItsLinesOnly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
@@ -797,6 +941,52 @@ func TestTheHistoryOfASubagentHasItsLinesOnly(t *testing.T) {
 	})
 }
 
+func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
+	const began, done = `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"in_progress"}`, `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"completed"}`
+	for name, tc := range map[string]struct {
+		updates []string
+		reason  acp.StopReason
+		want    []string
+	}{
+		"in the middle of a compaction": {[]string{began}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update failed", "turn_complete ", "_session_ended "}},
+		"after its end":                 {[]string{began, done}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update completed", "turn_complete ", "_session_ended "}},
+		"after the turn's own end":      {[]string{began}, acp.StopReasonEndTurn, []string{"compaction_update in_progress", "turn_complete ", "compaction_update failed", "_session_ended "}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := opened(t)
+				r.hub.TurnStarted("turn-1", "m-1")
+				c, _ := r.join("watch")
+				for _, update := range tc.updates {
+					r.update(session, update)
+				}
+				r.hub.TurnEnded("turn-1", "m-1", tc.reason)
+				r.hub.Close("program_ended")
+				var got []string
+				for m := range c.messages {
+					var sent struct {
+						Update struct {
+							Kind       string `json:"sessionUpdate"`
+							Compaction string `json:"compactionId"`
+							Status     string `json:"status"`
+						} `json:"update"`
+					}
+					if err := json.Unmarshal(m.Params, &sent); err != nil {
+						t.Fatal(err)
+					}
+					if sent.Update.Status != "" && sent.Update.Compaction != "c-1" {
+						t.Errorf("the line %s names another compaction", m.Params)
+					}
+					got = append(got, sent.Update.Kind+" "+sent.Update.Status)
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("the client got %q, want %q", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
 func TestEachTurnHasItsStartAndItsEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
@@ -818,17 +1008,38 @@ func TestEachTurnHasItsStartAndItsEnd(t *testing.T) {
 	})
 }
 
+func TestAMessageSaysWhoWroteIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c, _ := r.join("watch")
+		r.hub.Message("m-1", "agent:legion", []acp.ContentBlock{acp.TextBlock("Do it.")})
+		if got := c.line().Update; got.Kind != "user_message_chunk" || got.Message != "m-1" || got.Content.Text != "Do it." || got.Meta.Actor != "agent:legion" {
+			t.Fatalf("got %+v, want the message with its writer", got)
+		}
+	})
+}
+
 func TestOnlyAClientThatMayWriteStopsATurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
 		r.hub.TurnStarted("turn-1", "")
-		stop := func(access string, meta map[string]any) []string {
-			c, _ := r.join(access)
-			c.send(map[string]any{"method": acp.AgentMethodSessionCancel, "params": map[string]any{"sessionId": session, "_meta": meta}})
+		cancel := func(c *client, id string, meta map[string]any) []string {
+			c.send(map[string]any{"method": acp.AgentMethodSessionCancel, "params": map[string]any{"sessionId": id, "_meta": meta}})
 			synctest.Wait()
 			return r.agent.stopped()
 		}
+		stop := func(access string, meta map[string]any) []string {
+			c, _ := r.join(access)
+			return cancel(c, session, meta)
+		}
 		named := map[string]any{legionacp.KeyTurn: "turn-0"}
+		if got := cancel(r.connect(), session, named); len(got) != 0 {
+			t.Fatalf("a client that did not join stopped %q", got)
+		}
+		other, _ := r.join("write")
+		if got := cancel(other, "ses-2", named); len(got) != 0 {
+			t.Fatalf("a stop for another session stopped %q", got)
+		}
 		for _, access := range []string{"watch", ""} {
 			if got := stop(access, named); len(got) != 0 {
 				t.Fatalf("a client with the access %q stopped %q", access, got)
@@ -967,6 +1178,33 @@ func TestRequestsThatTheHubRefuses(t *testing.T) {
 	})
 }
 
+func TestARequestThatWaitsForTheSessionGetsItsEnd(t *testing.T) {
+	for method, params := range map[string]any{
+		acp.AgentMethodInitialize: map[string]any{"protocolVersion": 1},
+		legionacp.MethodAttach:    joining("watch"),
+	} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				c := r.connect()
+				asked := c.ask(method, params)
+				synctest.Wait()
+				r.hub.Close("program_ended")
+				refusal := c.answer(asked).Error
+				var data struct {
+					Reason string `json:"reason"`
+				}
+				if refusal == nil || refusal.Code != -32603 || json.Unmarshal(refusal.Data, &data) != nil || data.Reason != "session_ended" {
+					t.Fatalf("a request got the error %+v, want session_ended", refusal)
+				}
+				if _, open := <-c.messages; open {
+					t.Fatal("the connection stays open after the end")
+				}
+			})
+		})
+	}
+}
+
 func TestTheEndReachesEachClientBeforeItsConnectionCloses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
@@ -986,6 +1224,25 @@ func TestTheEndReachesEachClientBeforeItsConnectionCloses(t *testing.T) {
 			}
 		case <-time.After(time.Hour):
 			t.Fatal("the connection is still open an hour after the end")
+		}
+	})
+}
+
+func TestTheFilesOfTheLinesCloseAtTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := acphub.New(t.TempDir(), &stops{}, slog.New(slog.DiscardHandler))
+		hub.Open(session, acp.InitializeResponse{}, nil)
+		hub.Update(json.RawMessage(`{"sessionId":"ses-1","update":{"sessionUpdate":"plan"}}`))
+		if open := hub.OpenFiles(); open != 1 {
+			t.Fatalf("a hub with one line has %d open files, want 1", open)
+		}
+		ctx, end := context.WithCancel(t.Context())
+		end()
+		at := &listener{open: make(chan net.Conn), closed: make(chan struct{})}
+		_ = at.Close()
+		hub.Serve(ctx, at)
+		if open := hub.OpenFiles(); open != 0 {
+			t.Fatalf("after the end of the hub %d files are open, want none", open)
 		}
 	})
 }

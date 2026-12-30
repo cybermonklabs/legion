@@ -39,6 +39,8 @@ type aboutLine struct {
 		State    struct {
 			State string `json:"state"`
 		} `json:"state"`
+		Compaction string `json:"compactionId"`
+		Status     string `json:"status"`
 	} `json:"update"`
 }
 
@@ -47,12 +49,29 @@ func about(params json.RawMessage) (line aboutLine) {
 	return line
 }
 
-func (h *Hub) change(params json.RawMessage) (name topic, now standing, changes bool) {
-	line := about(params)
+type compactionUpdate struct {
+	Kind   string `json:"sessionUpdate"`
+	ID     string `json:"compactionId"`
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
+
+func (h *Hub) compacts(line aboutLine) {
+	if line.Update.Kind != updateCompaction || line.Session != h.session {
+		return
+	}
+	h.compaction = ""
+	if line.Update.Status == "in_progress" {
+		h.compaction = line.Update.Compaction
+	}
+}
+
+func (h *Hub) change(line aboutLine, params json.RawMessage) (name topic, now standing, changes bool) {
 	var sent struct {
 		Update fields `json:"update"`
 	}
-	if !slices.Contains(stateKinds, line.Update.Kind) || json.Unmarshal(params, &sent) != nil {
+	ours := h.session == "" || line.Session == h.session
+	if !ours || !slices.Contains(stateKinds, line.Update.Kind) || json.Unmarshal(params, &sent) != nil {
 		return topic{}, standing{}, true
 	}
 	name = topic{session: line.Session, kind: line.Update.Kind}
@@ -99,13 +118,7 @@ func (h *Hub) dropEndedSubagent(session string) {
 }
 
 func (h *Hub) standing() []json.RawMessage {
-	var kept []standing
-	for name, now := range h.state {
-		if name.session == h.session {
-			kept = append(kept, now)
-		}
-	}
-	slices.SortFunc(kept, func(a, b standing) int { return cmp.Compare(a.line, b.line) })
+	kept := slices.SortedFunc(maps.Values(h.state), func(a, b standing) int { return cmp.Compare(a.line, b.line) })
 	updates := make([]json.RawMessage, 0, len(kept))
 	for _, now := range kept {
 		params, err := encode(notification{h.session, now.update})

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -228,6 +229,27 @@ type namesNoPrompt struct{ agentrun.Program }
 func (namesNoPrompt) Update(acpclient.Update) agentrun.Signal           { return agentrun.Signal{} }
 func (namesNoPrompt) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
 
+func TestAnOldMessageWithTheSameTextProvesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
+		r.launch()
+		r.turn("m-1", "Do it.").next()
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(r.settings.Journal); err != nil {
+			t.Fatal(err)
+		}
+		pass(time.Minute)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold() }
+		r.launch()
+		if answer := r.turn("m-2", "Do it.").within(time.Minute); answer != nil {
+			t.Fatalf("the answer is %+v, and the program did not write the message", answer)
+		}
+	})
+}
+
 func TestAMessageIsProvenDuringTheTurnOfAProgramThatNamesNoPrompt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
@@ -318,6 +340,37 @@ func TestAClientReadsTheConversationFromBeforeARestart(t *testing.T) {
 		r.launch()
 		third := r.view("watch")
 		wantLines(t, third.earlier()[:3], "in: Do it.", "out: Done.", "in: Go on.")
+
+		killed := r.turn("m-3", "Go on again.").next().(launcherwire.TurnStarted).Turn
+		r.dies()
+		if lines := r.view("watch").earlier(); slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, killed) }) {
+			t.Fatalf("the client has the lines\n%s\nwant none of the turn %s, whose start they do not have", strings.Join(lines, "\n"), killed)
+		}
+	})
+}
+
+func TestTheEndOfATurnComesOnceWhenItIsSavedLate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			<-finish
+			return turn.Reply("Done.")
+		}
+		v := r.view("watch")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		back := r.journalAway()
+		defer back()
+		close(finish)
+		pass(time.Minute)
+		if ends := r.daemon.ends(); len(ends) != 0 {
+			t.Fatalf("the daemon has the ends %+v, so the journal could be saved and this shows nothing", ends)
+		}
+		back()
+		pass(time.Minute)
+		wantReasons(t, r, launcherwire.EndReasonCompleted)
+		v.wants(`begins `+turn+` for "m-1"`, "in: Do it.", "out: Done.", "ends "+turn+" with end_turn")
 	})
 }
 
