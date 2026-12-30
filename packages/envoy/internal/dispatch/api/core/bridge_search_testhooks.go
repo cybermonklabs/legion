@@ -82,6 +82,10 @@ const NearCopyStageScoreForTest = NearCopyStageScore
 
 const NearCopyStageTermsForTest = NearCopyStageTerms
 
+var NearestAsksArgumentsForTest = nearestAsksArguments
+
+var NearestAsksSQLForTest = nearestAsksSQL
+
 func NewNearCopyCheckForTest(f NearCopyCheckFieldsForTest) *nearCopyCheck {
 	return &nearCopyCheck{outcome: f.Outcome}
 }
