@@ -54,6 +54,7 @@ type storeSettings struct {
 	beforeBaseline                 func(ctx context.Context) error
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
+	searchIndexHooks               searchIndexHooks
 	locking                        pgmigrate.Locking
 	largeTableBytes                int64
 	budget                         time.Duration
@@ -227,6 +228,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
+	stampSearchWrites(config.ConnConfig)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

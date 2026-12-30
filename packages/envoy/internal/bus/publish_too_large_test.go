@@ -115,7 +115,7 @@ func TestASendLeavesRoomForTheReplyOfTheOutboxsInboxPrefix(t *testing.T) {
 	if total := MessageBytes(msg); total-len(msg.Data) < 1000 || total > 9999 {
 		t.Fatalf("setup: the batch's message has a header of %d bytes and a total of %d, want 4 digits each", total-len(msg.Data), total)
 	}
-	w := client.WindowUntil(nil).(BatchSender)
+	w := client.WindowUntil(nil)
 	if refused, window := w.BatchRefusals(at); window != nil || refused[0] != nil || refused[1] != nil {
 		t.Fatalf("the refusals of items on subjects of %d bytes = %v (the window's %v), want none", batchBound, refused, window)
 	}
@@ -192,7 +192,7 @@ func TestAWindowSendTakesEverySubjectTheServerTakesUpToMainsBound(t *testing.T) 
 		return contracts.Envelope{EventID: id, Source: "dispatch", SourceEventID: id, DedupeKey: id,
 			Topic: push + strings.Repeat("r", size-len(push)), Payload: "{}"}
 	}
-	w := client.WindowUntil(nil).(BatchSender)
+	w := client.WindowUntil(nil)
 	var items []contracts.Envelope
 	for size := 4009; size <= 4032; size++ {
 		item := envelope(size)

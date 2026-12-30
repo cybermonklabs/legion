@@ -698,15 +698,15 @@ have them dial themselves. Point it at the hub's own Service, such as
 `natsInCluster`: with no proxy the pods resolve the URL with their cluster's own DNS, which answers
 no tailnet name unless the cluster forwards it to Tailscale's. The hub must also admit the
 namespace the pods run in to its client port before that apply (for `gcp:ClusteredNatsHub`, list
-it in `clientNamespaces`): otherwise `envoy-listener` exits on its failed first connect and its
-rollout stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
+it in `clientNamespaces`): otherwise `envoy-listener` stays up and retries without becoming ready,
+while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
 path renders exactly as it always did, for a deployment whose NATS hub is outside this cluster.
 
 `natsReplicas` renders `ENVOY_NATS_REPLICAS` on both the app's `envoy-dispatch` and the listener's `envoy-listener`.
 It is the number of copies JetStream keeps of the listener's streams and buckets and of Dispatch's webhook redelivery bucket.
 It is not `replicas`, the app Deployment's pod count: more than one copy needs a clustered NATS hub.
 Set no more copies than the hub has servers (`gcp:ClusteredNatsHub` runs three).
-JetStream refuses a stream with more copies than that, so `envoy-listener` exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
+JetStream refuses a stream with more copies than that, so the listener stays up, not ready, and retries rather than keeping fewer, naming `ENVOY_NATS_REPLICAS=<n>` in each log line.
 
 `streamMaxBytes` renders `ENVOY_STREAM_MAX_BYTES` on the dispatch-listener alone because Dispatch's server no longer owns the notification stream.
 The listener never lowers a deployed limit, so listeners with different limits leave the largest.
@@ -1196,6 +1196,32 @@ key secret path and Azure IDs can come from other resources. Use a new `azureEmb
 when changing the embedding model, because the vectors identify the deployment, not the model
 ([Search](../../../../docs/site/src/content/docs/dispatch/server/search.md)).
 
+Three more inputs of the Azure embedder's group run a second deployment and a keep-warm.
+Each is unset by default, and each needs `azureEmbedEndpoint`.
+`azureEmbedHedgeDeployment` renders `DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT`: a second deployment
+of the same model and version on the same endpoint, such as `eval-embed-v-4-0`, to which each
+query embedding sends its second call with the same credential. Unset, both calls go to the
+deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names. The answer is compared as that deployment's
+vectors whichever deployment answered, and the embedding queue never calls the second one.
+`azureEmbedKeepWarmInterval` (plain) renders `DISPATCH_EMBED_KEEP_WARM_INTERVAL`, as written: a Go
+duration of at least `1s`, such as `45s`, after which the endpoint's host, with no call from the
+process for that long, gets one short query embedding, or `0` for no keep-warm. The component
+refuses, naming the input, a value Dispatch would refuse at boot (no Go duration, negative, or
+above 0 and below `1s`), one with whitespace at either end, and an empty one.
+The component's floor of `1s` (`dispatchKeepWarmIntervalMin`) is a copy of Dispatch's own (`keepWarmIntervalMin` in `packages/envoy/cmd/dispatch/embedder.go`) that no test compares with it, so a change of one changes both.
+`azureEmbedKeepWarmDeployment` renders `DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT`, the one deployment
+the keep-warm calls: the deployment `DISPATCH_AZURE_EMBED_DEPLOYMENT` names (`embed-v-4-0` when
+`azureEmbedDeployment` is unset), which is also what unset means, or
+`azureEmbedHedgeDeployment`'s. Dispatch refuses at boot a value that names neither, and checks but
+does not use one while the interval is unset or `0`; the component does not check it, since both
+deployments may be unknown until they resolve. The two deployments are Pulumi inputs and may be
+another resource's outputs. Each of the three renders on the app's `envoy-dispatch` container only
+when set, so with all three unset the keep-warm is off, both calls of a query embedding go to one
+deployment, and the app's pod renders as it did before the three existed. Turning the keep-warm or
+the second deployment on or off is one change of the inputs a stack gives the component, which
+rolls the app's pods as any change of their environment does, and a stack's program passes the
+component only the inputs it reads.
+
 For a Dispatch image that supports the older answerer, set one form: Azure's `azureChatEndpoint`,
 `azureChatDeployment` and `azureChatTokensPerMinute` with the keyless sign-in (and optional
 `azureChatApiVersion` and `azureChatScope`), or `chatEndpoint`, `chatModel` and `chatTokenSecret`
@@ -1297,9 +1323,10 @@ a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<ow
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
-without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
-`azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
-empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
+without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither, an
+`azureEmbedKeepWarmInterval` that is empty, no Go duration as written, negative, or above 0 and
+below `1s`, `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience`
+without them or empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:
@@ -1326,8 +1353,9 @@ unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
 `tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `databasePassword`,
-`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedKeySecret`, `azureTenantId`,
-`azureClientId` and `existingDatabaseInstance`; a blank or
+`azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedHedgeDeployment`,
+`azureEmbedKeepWarmDeployment`, `azureEmbedKeySecret`, `azureTenantId`, `azureClientId` and
+`existingDatabaseInstance`; a blank or
 whitespace-only `tailnetAuthKey`, `signInClientSecret` or `databasePassword`, none of which can work
 blank (the front door cannot join the tailnet, Dispatch refuses a blank sign-in secret at boot, and
 no login takes a blank password) — each a

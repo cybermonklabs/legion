@@ -1,6 +1,5 @@
 kind: Fixed
 body: |-
-  Keep the version-form migration lock regression at its historical release boundary, so later migrations do not change the old-release lock scenario.
   Drive deadlock retry test pauses and watcher handoffs by their clocks and completion signals instead of fixed delays, preserving the real PostgreSQL deadlock checks.
   Classify index-build declaration metadata as database-runner operations in the schema table inventory.
   Refuse a dropped-index test clone that holds an owable index even when the test uses a nondefault idle-transaction limit.

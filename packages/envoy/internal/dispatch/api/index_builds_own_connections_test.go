@@ -89,7 +89,7 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 			}
 			start := time.Unix(0, 0).UTC()
 			watchClock := clocktest.New(start)
-			database.SetLockingClockForTest(watchClock)
+			database.SetClockForTest(watchClock)
 			done := make(chan error, 1)
 			go func() { done <- row.build(ctx, database) }()
 			holderPID := held[0].Conn().PgConn().PID()

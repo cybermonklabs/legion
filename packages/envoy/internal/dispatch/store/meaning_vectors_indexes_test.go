@@ -249,7 +249,7 @@ func TestAMeaningVectorIndexBuildDefersToAnEarlierReleasesQueuedSearchBuild(t *t
 }
 
 type searchBuildAnswer struct {
-	built []string
+	built []SearchIndexBuildResult
 	err   error
 }
 
@@ -257,7 +257,7 @@ func requireTheSearchBuildDefers(t *testing.T, ctx context.Context, db *Store, k
 	t.Helper()
 	built, err := db.BuildSearchIndexesOn(ctx, clock.Real(), 2*time.Second, time.Minute)
 	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), keyWord) || len(built) != 0 {
-		t.Fatalf("the search build answered %q, %v; want nothing built and ErrIndexBuildDeferred naming %s", built, err, keyWord)
+		t.Fatalf("the search build answered %+v, %v; want nothing built and ErrIndexBuildDeferred naming %s", built, err, keyWord)
 	}
 	t.Logf("the deferral: %v", err)
 	if _, _, found := indexValidity(t, db, "search_items_kind_written_at"); found {
@@ -267,8 +267,8 @@ func requireTheSearchBuildDefers(t *testing.T, ctx context.Context, db *Store, k
 
 func requireTheSearchBuildBuilds(t *testing.T, ctx context.Context, db *Store) {
 	t.Helper()
-	if built, err := db.BuildSearchIndexes(ctx); err != nil || !slices.Contains(built, "search_items_kind_written_at") {
-		t.Fatalf("the search build once the other session's statement ended answered %q, %v; want search_items_kind_written_at built", built, err)
+	if built, err := db.BuildSearchIndexes(ctx); err != nil || !slices.Contains(built, SearchIndexBuildResult{Name: "search_items_kind_written_at", Outcome: SearchIndexBuilt}) {
+		t.Fatalf("the search build once the other session's statement ended answered %+v, %v; want search_items_kind_written_at built", built, err)
 	}
 }
 

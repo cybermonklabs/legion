@@ -179,7 +179,14 @@ func TestEachBuildReadsAPartialBuildAgainRightBeforeItsStatement(t *testing.T) {
 				t.Fatal(err)
 			}
 			return database
-		}, func(ctx context.Context, store *Store) ([]string, error) { return store.BuildSearchIndexes(ctx) }},
+		}, func(ctx context.Context, store *Store) ([]string, error) {
+			built, err := store.BuildSearchIndexes(ctx)
+			var names []string
+			for _, index := range built {
+				names = append(names, index.Name)
+			}
+			return names, err
+		}},
 		{"the meaning vector build", "meaning_vectors_p_labl_hnsw", func(t *testing.T) *Store {
 			database := openLabelTestStore(t)
 			if err := database.EnsureMeaningVectorPartitions(context.Background()); err != nil {

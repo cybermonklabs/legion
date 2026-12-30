@@ -161,6 +161,7 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 		beforeBaseline:                 hook,
 		inBaseline:                     hook,
 		retirementHooks:                retirementHooks{afterDrop: func(context.Context, string) {}},
+		searchIndexHooks:               searchIndexHooks{afterStatement: func(context.Context, string) error { return nil }},
 		locking:                        pgmigrate.Locking{GiveWayTo: IndexBuildApplication},
 		largeTableBytes:                1,
 		budget:                         time.Second,
