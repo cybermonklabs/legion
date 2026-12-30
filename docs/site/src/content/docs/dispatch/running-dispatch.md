@@ -617,7 +617,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
@@ -629,7 +629,7 @@ the outbox's reply path is ready, as `/readyz` reads it:
   `db: false`.
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
-  the connection reads `false` within three seconds.
+  the connection reads `false` after about two to three seconds.
 - `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
   It is `null` when presence is unknown or NATS is turned off.
   It reports a cached result and does not decide `ok` or the status.
@@ -854,13 +854,17 @@ back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expi
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
 holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held.
 
-A comment's mention waits until every earlier event of its issue that its recipient may take first
-has been published, so the recipient takes them in order. The recipient is the mentioned session,
+A comment's mention waits until every earlier event of its issue or document that its recipient may
+take first has been published, so the recipient takes them in order. The recipient is the mentioned session,
 or, for a mention of a role, that role: such a mention waits behind an earlier event the outbox
 still owes the issue's topics, any session, or the role itself, and, where the listener keeps the
 mention for a role no live session holds, the first session that holds the role live takes the
-role's kept copies in the order they were kept. The wait ends a day after the mention was written
-at the latest: the mention then ends `failed`. The cause of a long wait is what keeps the earlier
+role's kept copies in the order they were kept. The wait ends at the mention's send limit at the
+latest, and the mention then ends `failed`. The limit is 72 hours after the commit of its delivery
+intent or the creation of its delivery attempt, whichever is earlier. If a process first tries to
+send the mention within 24 hours of that commit, the limit is the end of those 24 hours instead,
+unless the 72 hours end sooner (`model.DeliveryIntent.RetryDeadline`).
+The cause of a long wait is what keeps the earlier
 event unpublished: a failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`, a wait for its role's
 holder, which logs at INFO (above), a mention of the earlier comment that is still being sent,
@@ -889,7 +893,7 @@ stored; the loss changes no search's answer. The first two log the artifact and 
 file, not the caller: match the upload's path and the line's time with the access
 log, which names the caller.
 
-The other three series count this server's calls to GitHub, from every part of Dispatch but the
+Three series count this server's calls to GitHub, from every part of Dispatch but the
 account link (`githuboauth`) and the start's probe of the broker's profiles, the calls signed with the App's own credential included.
 `envoy_dispatch_github_requests_total` counts each
 call, labelled `installation`, `resource`, `caller` and `status_class`. `installation` is the
@@ -1652,6 +1656,8 @@ If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it d
 After that, upgrade, or start the auto-deployer's service again, which does it for you.
 Give `legion-envoy-v51.1.1` only settings that it knows: its `migrate` stops at an unknown `DISPATCH_` setting, such as `DISPATCH_ROLES`, before it opens the database.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
+That release, like every later one before this version, also gives the asks and followers of older releases their nodes before it serves.
+This version no longer does.
 A failed query does not confirm completion: before `legion-envoy-v51.1.1`, some of the tables may not exist yet.
 A release before `legion-envoy-v51.5.9` still reads the tables after its fills have finished, so its searches can fail once this version's migrations have dropped them.
 Stop that release before this version's migrations run, or roll out `legion-envoy-v51.5.9` in between: it reads none of the tables and keeps them.
@@ -1828,7 +1834,7 @@ gives the commands.
 
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
-Dispatch applies each migration but an optional index's build under a lock timeout.
+Dispatch applies each migration under a lock timeout.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`.
 A migration that declares a statement timeout for a concurrent index build is refused; a migration
@@ -1848,17 +1854,19 @@ waits for its release prerequisites too, and then each hour, and logs
 `dispatch: an index build is overdue` for each index owed for more than 6 hours.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
+To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
+A release that carries it sets the timeout again.
 
-Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
+Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
 wait until its gate opens; with the step off, they start once the listener is bound and the
-server is registered. Three run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
+server is registered. Two run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens` and `fill-review-content-hashes`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. What a repair committed
-stays written (tokens, ask wordings, review hashes in batches of 500), so a
+stays written (tokens, review hashes in batches of 500), so a
 server that takes over after another dies starts from what is left.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
