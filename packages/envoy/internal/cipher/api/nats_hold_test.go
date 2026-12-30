@@ -739,6 +739,60 @@ func TestTheHoldRoutesCarryTheirSignatures(t *testing.T) {
 	rig.requireSigned("the restored row", again.fields, signedrecord.HoldRow(uint64(again.num("gen")), again.str("phase"), again.str("hold_id"), againAt))
 }
 
+func TestAHeldRestoreFollowsTheLogAndNotTheDoneRecord(t *testing.T) {
+	t.Parallel()
+	const stop = "hold-r"
+	for name, row := range map[string]struct{ inTheLog, doneRecord bool }{
+		"neither the log nor a done record knows the stop": {},
+		"a done record alone knows the stop":               {doneRecord: true},
+		"the log alone knows the stop":                     {inTheLog: true},
+		"both know the stop":                               {inTheLog: true, doneRecord: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHoldRig(t)
+			change := func(sql string) {
+				t.Helper()
+				if _, err := rig.pool.Exec(context.Background(), sql); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rig.bootstrap()
+			rig.move(1, "prepare", stop)
+			if row.doneRecord {
+				rig.do(http.MethodPut, "/v1/nats-hold/records", rig.operator(), rig.recordBody(stop, "done", "hold", 0, `{"ops":[]}`)).
+					require(t, "the done record", http.StatusOK, "")
+			}
+			gen := uint64(3)
+			if !row.inTheLog {
+				gen = 2
+				change(`delete from nats_hold_log where gen = 2`)
+			}
+			change(`delete from nats_hold`)
+			// A copy that starts after a restore has seen no row yet.
+			rig.restart()
+
+			before := rig.holdTables()
+			restored := rig.do(http.MethodPost, "/v1/nats-hold/restore", rig.operator(), rig.restoreBody(gen, "held", stop))
+			t.Logf("a held restore at gen %d = %d %s", gen, restored.status, restored.body)
+			if row.inTheLog {
+				restored.require(t, "a held restore after the stop's own prepare entry", http.StatusOK, "")
+				if held := rig.count(`select count(*) from nats_hold where gen = 3 and phase = 'held' and hold_id = $1`, stop); held != 1 {
+					t.Errorf("the restore stored %d held rows of the stop, want 1", held)
+				}
+				return
+			}
+			restored.require(t, "a held restore of a stop that the log does not know", http.StatusBadRequest, "bad_transition")
+			if rows := rig.count(`select count(*) from nats_hold`); rows != 0 {
+				t.Errorf("the refused restore left %d rows, want none", rows)
+			}
+			if after := rig.holdTables(); after != before {
+				t.Errorf("the refused restore changed the hold's tables:\n%s\nwant\n%s", after, before)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAHoldBodyRefusalNamesNoValue(t *testing.T) {
 	t.Parallel()
