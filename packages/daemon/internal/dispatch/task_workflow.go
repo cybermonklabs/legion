@@ -285,6 +285,7 @@ type WorkflowLaunch struct {
 	EndedAt          *time.Time        `json:"ended_at,omitempty"`
 	ScopeEndedAt     *time.Time        `json:"scope_ended_at,omitempty"`
 	BindingID        string            `json:"binding_id,omitempty"`
+	RoleType         string            `json:"role_type,omitempty"`
 	EndResult        string            `json:"result,omitempty"`
 	ReportWriteRoute string            `json:"report_write_route,omitempty"`
 }

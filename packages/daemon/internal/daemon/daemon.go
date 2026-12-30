@@ -433,6 +433,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	var pauses *projectPause
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
+		claimApps.OutsideTask = workflow.outsideTaskLease
 	}
 	s, err = openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
