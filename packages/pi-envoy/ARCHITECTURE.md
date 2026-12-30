@@ -31,7 +31,7 @@ claude-envoy is the same design for Claude Code.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so returning to a session cannot restore one.
   A change of the followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
-  A second change of the same topic first waits for the one before it, and neither that limit nor a Stop ends this wait.
+  A second change of the same kind to the same topic first waits for the one before it, and neither that limit nor a Stop ends this wait.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
