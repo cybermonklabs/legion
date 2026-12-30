@@ -209,7 +209,7 @@ func TestARegistrationAsksNothingOfAConsumerThatTheServerStillMakes(t *testing.T
 	rig := newSlowCreateRig(t)
 	quiet := *rig
 	quiet.expiryRig = rig.as("ses_expiry_quiet")
-	quiet.join(t, quiet.sessionID)
+	quiet.joinAs(t, quiet.sessionID, expiryReturn{confirms: true})
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
