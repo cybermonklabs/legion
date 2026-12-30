@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags cipher_test_time_unit
+
 go_library(
     name = "logindb",
     srcs = ["logindb.go"],
