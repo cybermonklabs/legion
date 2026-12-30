@@ -193,7 +193,7 @@ func (w *changeWork) retried(ctx context.Context, request agentwire.CallRequest)
 func (w *changeWork) do(ctx context.Context) (state string, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			w.a.S.Log().Error("dispatch: planning a change panicked", "run", w.run.ID, "panic", recovered, "stack", string(debug.Stack()))
+			w.a.S.Log().Error("dispatch: planning a change panicked", "run", w.run.ID, "stack", string(debug.Stack()))
 			err = GoingAgentRefusal(apicode.AgentCallPanicked, "planning the change panicked")
 		}
 	}()
