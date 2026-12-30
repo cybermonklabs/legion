@@ -402,7 +402,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       className={
         wrap
           ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${below}`
-          : `flex min-w-0 items-center gap-2 pointer-coarse:gap-3 ${below}`
+          : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 ${below}`
       }
       data-ask-head-controls=""
       ref={controlsRef}
@@ -453,7 +453,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         className={
           wrap
             ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1`
-            : "ml-auto flex shrink-0 items-center gap-2"
+            : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1"
         }
       >
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}

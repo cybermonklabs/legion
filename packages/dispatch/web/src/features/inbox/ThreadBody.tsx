@@ -717,7 +717,7 @@ function AskThreadBody({
   }
   return (
     <div
-      className={pane === null ? "mt-2" : `mt-2 ${PANE_FILL}`}
+      className={pane === null ? "mt-2" : PANE_FILL}
       data-inbox-thread={thread.thread_id}
       ref={markNewest}
     >
