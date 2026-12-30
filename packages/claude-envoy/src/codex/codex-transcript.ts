@@ -122,6 +122,7 @@ export interface CodexSpawnedAgent {
 export type CodexSubagentItem =
   | {
       readonly type: "tool-call"
+      readonly call: string | undefined
       readonly tool: string | undefined
       readonly failed: boolean
       readonly prompt: string | undefined
@@ -723,6 +724,7 @@ function subagentItem(item: Json): CodexSubagentItem | undefined {
   }
   const receivers = Array.isArray(item["receiver_agents"]) ? item["receiver_agents"] : []
   return {
+    call: text(item["id"]),
     failed: item["status"] === "failed",
     prompt: text(item["prompt"]),
     receivers: receivers.flatMap((value): CodexSpawnedAgent[] => {
