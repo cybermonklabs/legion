@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
@@ -18,9 +17,16 @@ const withheldPrivateProject = "private_project_not_named"
 
 const withheldFrameUnread = "frame_unread"
 
+const slackSubjectPrefix = "notifications.slack."
+
+const (
+	slackOrigin = "slack"
+	otherOrigin = "other"
+)
+
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; forged_topic, a frame whose topic or role mark names what the subject it is stored on does not; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; forged_topic, a frame whose topic or role mark names what the subject it is stored on does not, or cannot be read, or whose envelope holds a doubled field; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name")
 }
 
 func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame copyrules.StoredFrame) frameVerdict {
@@ -74,14 +80,17 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 }
 
 func privateOriginFamily(origin string) string {
-	if eventline.SubjectFamily(origin) == eventline.SlackFamily {
-		return eventline.SlackFamily
+	if private, ok := strings.CutPrefix(origin, "private."); ok {
+		_, origin, _ = strings.Cut(private, ".")
 	}
-	return eventline.OtherFamily
+	if channel, ok := strings.CutPrefix(origin, slackSubjectPrefix); ok && channel != "" {
+		return slackOrigin
+	}
+	return otherOrigin
 }
 
 func privateListVerdict(originFamily string, present func() bool) frameVerdict {
-	if originFamily != eventline.OtherFamily && !present() {
+	if originFamily != otherOrigin && !present() {
 		return frameGivesBack()
 	}
 	return framePasses()
