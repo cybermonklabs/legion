@@ -145,7 +145,11 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 							target := route.path + "?sort=" + sort.sort + "&" + query
 							plain, _ := apitest.FetchAllV2IssuePages(t, send, target, 250)
 							trace.Take()
-							continued, total := readContinuedList(t, database, send, target+"&continuation=true&limit=1")
+							continuedTarget := target
+							if list.pinned {
+								continuedTarget = route.path + "?sort=" + sort.sort + "&" + read.Query
+							}
+							continued, total := readContinuedList(t, database, send, continuedTarget+"&continuation=true&limit=1")
 							sent, _ := trace.Take()
 							if got := v2ItemKeys(plain); !slices.Equal(got, wantKeys) {
 								t.Errorf("GET %s as %s answers %v, want the oracle's %v", target, reader.login, got, wantKeys)
