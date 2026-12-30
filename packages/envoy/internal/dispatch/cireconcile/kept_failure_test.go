@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -74,7 +74,7 @@ func TestTheEventOfARerunKeepsAFailureBesideAnotherWorkflowsJobOfItsName(t *test
 			if !published {
 				t.Fatal("the re-runs were not published")
 			}
-			if want := (cistore.RunCounts{Passed: 2, Failed: 1}); sum.RunCounts == nil || *sum.RunCounts != want {
+			if want := (cirecord.RunCounts{Passed: 2, Failed: 1}); sum.RunCounts == nil || *sum.RunCounts != want {
 				t.Fatalf("the event counts runs %+v, want %+v: the failure that the re-run kept stands beside the other workflow's green job of its name", sum.RunCounts, want)
 			}
 			for _, run := range sum.CheckRunDetails {
@@ -109,7 +109,7 @@ func TestTwoWorkflowsRerunInPartSettleWhereAnEarlierJobsEndWasLost(t *testing.T)
 			h.workflowDelivered(ci)
 			h.workflowDelivered(deploy)
 			sum, _, published := h.rerunSettlement(settlements, rerunSettlesIn)
-			if want := (cistore.RunCounts{Passed: 3, Failed: 1}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
+			if want := (cirecord.RunCounts{Passed: 3, Failed: 1}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
 				t.Fatalf("published %t, counting %+v; want %+v once the read placed the jobs that both re-runs kept", published, sum.RunCounts, want)
 			}
 		})
@@ -134,10 +134,10 @@ func TestAPassOfAnotherWorkflowRunHidesNoFailureOfARerunThatNothingTold(t *testi
 			h.workflowDelivered(older)
 			h.workflowDelivered(newer)
 			h.workflowsListed(older, newer)
-			told := cistore.RunCounts{Passed: 1, Failed: 1}
+			told := cirecord.RunCounts{Passed: 1, Failed: 1}
 			if !verify {
 				sum, _, published := h.rerunSettlement(settlements, rerunSettlesIn)
-				if want := (cistore.RunCounts{Passed: 1, Failed: 2}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
+				if want := (cirecord.RunCounts{Passed: 1, Failed: 2}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
 					t.Fatalf("published %t, counting %+v with %v replaced; want %+v while nothing told of the older run's second attempt", published, sum.RunCounts, sum.SupersededRunIDs, want)
 				}
 				h.askWholeRead(fakePull{number: 7, sha: headSHA})
@@ -175,7 +175,7 @@ func TestAReadEndsTheWaitForAWorkflowWithNoJobWhoseEndWasLost(t *testing.T) {
 			h.workflowDelivered(ci)
 			h.wantRerunHeld(settlements, 9*time.Minute)
 			sum, _, published := h.rerunSettlement(settlements, 6*time.Minute)
-			if want := (cistore.RunCounts{Passed: 1}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
+			if want := (cirecord.RunCounts{Passed: 1}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
 				t.Fatalf("published %t, counting %+v; want %+v once the read brought the end of the workflow with no job", published, sum.RunCounts, want)
 			}
 		})
@@ -200,7 +200,7 @@ func TestAReadConfirmsAReplacementBetweenWorkflowRunsBeforeTheEvent(t *testing.T
 	h.workflowDelivered(newer)
 	h.workflowsListed(older, newer)
 	sum, _, published := h.rerunSettlement(settlements, rerunSettlesIn)
-	if want := (cistore.RunCounts{Passed: 1, Failed: 1}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
+	if want := (cirecord.RunCounts{Passed: 1, Failed: 1}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
 		t.Fatalf("published %t, counting %+v with %v replaced; want %+v, since the older run started again after the newer one", published, sum.RunCounts, sum.SupersededRunIDs, want)
 	}
 }

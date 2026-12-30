@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -317,9 +316,9 @@ func TestAListingPastTheBoundEndsTheRecordAndCountsAsWritten(t *testing.T) {
 			}
 			changed, ok := h.r.record(t.Context(), h.writer, h.head, answer)
 			st, revision := h.stored(headSHA)
-			if changed || !ok || !st.Overflowed || st.RunsWhole || st.VerifiedRev != 0 || cistore.SettlementReady(st) {
+			if changed || !ok || !st.Overflowed || st.RunsWhole || st.VerifiedRev != 0 || cirecordtest.SettlementReady(st) {
 				t.Fatalf("a listing past the bound = changed %t, ok %t, overflowed %t, whole %t, verified at %d, ready to settle %t; want it taken as written on an overflowed record that settles nothing",
-					changed, ok, st.Overflowed, st.RunsWhole, st.VerifiedRev, cistore.SettlementReady(st))
+					changed, ok, st.Overflowed, st.RunsWhole, st.VerifiedRev, cirecordtest.SettlementReady(st))
 			}
 			if len(st.Checks) != 1 || st.Checks["seed"].CheckRunID != 1 || len(st.Suites) != 0 || len(st.Statuses) != 0 {
 				t.Fatalf("the overflowed record holds %d checks, suites %+v and statuses %+v, want the check it had alone", len(st.Checks), st.Suites, st.Statuses)
@@ -504,8 +503,8 @@ func TestAListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion(t *testin
 		if !write.do() {
 			t.Fatalf("%s: not recorded", write.name)
 		}
-		if st, _ := h.stored(otherSHA); st.Suites["101"].LatestRuns != 2 || cistore.SettlementReady(st) {
-			t.Fatalf("%s: suite %+v, ready %v; want the count of 2 kept and the commit held for its second run", write.name, st.Suites["101"], cistore.SettlementReady(st))
+		if st, _ := h.stored(otherSHA); st.Suites["101"].LatestRuns != 2 || cirecordtest.SettlementReady(st) {
+			t.Fatalf("%s: suite %+v, ready %v; want the count of 2 kept and the commit held for its second run", write.name, st.Suites["101"], cirecordtest.SettlementReady(st))
 		}
 	}
 	fewer, mapped := githubCheckSuiteObservation(&listed(1)[0], h.head.owner, h.head.repo, h.head.number)
@@ -515,16 +514,16 @@ func TestAListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion(t *testin
 	if _, err := h.listener.RecordSuite(t.Context(), fewer); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := h.stored(otherSHA); st.Suites["101"].LatestRuns != 1 || !cistore.SettlementReady(st) {
-		t.Fatalf("suite %+v, ready %v; want a webhook to correct the count at the same time", st.Suites["101"], cistore.SettlementReady(st))
+	if st, _ := h.stored(otherSHA); st.Suites["101"].LatestRuns != 1 || !cirecordtest.SettlementReady(st) {
+		t.Fatalf("suite %+v, ready %v; want a webhook to correct the count at the same time", st.Suites["101"], cirecordtest.SettlementReady(st))
 	}
 	later := listed(3)
 	later[0].UpdatedAt = &github.Timestamp{Time: headBatchTime.Add(time.Minute)}
 	if _, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{suites: later}); !ok {
 		t.Fatal("the later completion was not recorded")
 	}
-	if st, _ := h.stored(otherSHA); st.Suites["101"].LatestRuns != 3 || cistore.SettlementReady(st) {
-		t.Fatalf("suite %+v, ready %v; want the count of a later completion, and the commit held for its runs", st.Suites["101"], cistore.SettlementReady(st))
+	if st, _ := h.stored(otherSHA); st.Suites["101"].LatestRuns != 3 || cirecordtest.SettlementReady(st) {
+		t.Fatalf("suite %+v, ready %v; want the count of a later completion, and the commit held for its runs", st.Suites["101"], cirecordtest.SettlementReady(st))
 	}
 }
 

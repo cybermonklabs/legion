@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 )
 
 func TestTheStartReadFindsTheRecordOfALowerCasedRowUnderGitHubsSpelling(t *testing.T) {
@@ -52,7 +52,7 @@ func TestAStartReadBesideAMarkTheLeaderCannotReadJudgesEachHead(t *testing.T) {
 	open := h.reconciler.Open
 	h.reconciler.Open = func() (Writer, error) {
 		writer, err := open()
-		return marksPartlyUnread{writer, new([]cistore.MarksCursor), false}, err
+		return marksPartlyUnread{writer, new([]cirecord.MarksCursor), false}, err
 	}
 	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
 	recorded, unrecorded := head(93), head(94)

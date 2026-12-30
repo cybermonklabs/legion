@@ -21,6 +21,8 @@ type (
 	State           = cistore.State
 	Check           = cistore.Check
 	CheckRunRef     = cistore.CheckRunRef
+	CheckRunDetail  = cistore.CheckRunDetail
+	RunCounts       = cistore.RunCounts
 	Suite           = cistore.Suite
 	SuiteFacts      = cistore.SuiteFacts
 	Status          = cistore.Status

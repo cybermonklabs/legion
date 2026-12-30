@@ -238,10 +238,7 @@ func (s *Store) replacementsMoved(st State, before, after []checkRunID) bool {
 			return held
 		})
 	}
-	return len(missing(after, before)) > 0 || slices.ContainsFunc(s.unmerged(st, missing(before, after)), func(id checkRunID) bool {
-		_, listed := st.listed(id)
-		return listed
-	})
+	return len(missing(after, before)) > 0 || len(s.unmerged(st, missing(before, after))) > 0
 }
 
 func (s *Store) sealChanged(key string, st *State, existing bool, before recordEvidence) ([]byte, error) {

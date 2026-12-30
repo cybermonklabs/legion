@@ -1683,8 +1683,8 @@ const (
 	// redelivery, a duplicate or a late copy. It changes no state of the head; one that changes only
 	// a held run's App, suite, start, end or attempt, or a held suite's NoPullRequest, LatestRuns or
 	// CompletedAttempt, is written and is a repeat too, as is one whose run in State.Runs loses only
-	// its BeforeCIOKEnd or gains only the link it lacked, and an older copy that gives the check's
-	// own run only its link.
+	// its BeforeCIOKEnd or gains only the link it lacked, an older copy that gives the check's own
+	// run only its link, and a copy that moves only the link or the time of its concluded run.
 	DecisionRepeat Decision = "repeat"
 )
 
@@ -1991,7 +1991,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 			}
 			stored := st.Runs[key][slices.IndexFunc(st.Runs[key], func(row Check) bool { return row.CheckRunID == run.CheckRunID })]
 			older := current.Concluded
-			if !concludes(current) && (older.CheckRunID == stored.CheckRunID || concludes(stored) && concludedMayReplace(stored, older)) {
+			if !concludes(current) && (older.CheckRunID == stored.CheckRunID || concludes(stored) && stored.CheckRunID > older.CheckRunID) {
 				older = st.newestResultBefore(key, current.CheckRunID)
 			}
 			if older == current.Concluded {
@@ -2040,9 +2040,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		}
 		named := current
 		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = next.AppID, next.SuiteID, next.StartedAt, next.CompletedAt, next.RunAttempt
-		if next.Concluded.CheckRunID == current.Concluded.CheckRunID && next.Concluded.Conclusion == current.Concluded.Conclusion {
-			named.Concluded = next.Concluded
-		}
+		named.Concluded.URL, named.Concluded.ObservedAt = next.Concluded.URL, next.Concluded.ObservedAt
 		if named == next {
 			st.Checks[key] = next
 			return true, keptDecision
@@ -2223,20 +2221,13 @@ func beforeCIOKEndOrder(a, b CIOKRun) int {
 		strings.Compare(a.StartedAt, b.StartedAt))
 }
 
-func (st *State) newestResultBefore(name string, id checkRunID) (newest ConcludedRun) {
-	for _, run := range st.Runs[name] {
-		if run.CheckRunID < id && concludes(run) && concludedMayReplace(run, newest) {
-			newest = run.concludedRun()
+func (st *State) newestResultBefore(name string, id checkRunID) ConcludedRun {
+	for _, run := range slices.Backward(st.Runs[name]) {
+		if run.CheckRunID < id && concludes(run) {
+			return run.concludedRun()
 		}
 	}
-	return newest
-}
-
-func concludedMayReplace(run Check, kept ConcludedRun) bool {
-	if run.CheckRunID != kept.CheckRunID {
-		return run.CheckRunID > kept.CheckRunID
-	}
-	return observationMayReplace(run.ObservedAt, kept.ObservedAt, run.Status, "completed")
+	return ConcludedRun{}
 }
 
 func (s *Store) mergeBotRun(observation contracts.CIObservation) bool {

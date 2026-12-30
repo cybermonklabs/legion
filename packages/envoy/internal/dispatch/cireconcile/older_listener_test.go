@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -800,8 +799,8 @@ func (h *harness) retainIncompleteRunCensus(runs ...object) (cirecord.State, uin
 
 func requireIncompleteRunCensus(t *testing.T, summary cirecord.Summary) {
 	t.Helper()
-	if len(summary.CheckRunDetails) == 0 || !reflect.DeepEqual(summary.RunCounts, &cistore.RunCounts{Unresolved: len(summary.CheckRunDetails)}) ||
-		!slices.ContainsFunc(summary.CheckRunDetails, func(run cistore.CheckRunDetail) bool { return run.ID == 102 && run.Conclusion == "success" }) {
+	if len(summary.CheckRunDetails) == 0 || !reflect.DeepEqual(summary.RunCounts, &cirecord.RunCounts{Unresolved: len(summary.CheckRunDetails)}) ||
+		!slices.ContainsFunc(summary.CheckRunDetails, func(run cirecord.CheckRunDetail) bool { return run.ID == 102 && run.Conclusion == "success" }) {
 		t.Fatalf("the incomplete census does not report its surviving runs as unresolved alone: %+v", summary)
 	}
 }
@@ -823,7 +822,7 @@ func requireRecoveredRunCensus(t *testing.T, h *harness, before cirecord.State, 
 
 func requireMixedRunCensus(t *testing.T, summary cirecord.Summary) {
 	t.Helper()
-	if !reflect.DeepEqual(summary.RunCounts, &cistore.RunCounts{Passed: 1, Failed: 1}) ||
+	if !reflect.DeepEqual(summary.RunCounts, &cirecord.RunCounts{Passed: 1, Failed: 1}) ||
 		len(summary.CheckRunDetails) != 2 {
 		t.Fatalf("the recovered census does not report one passed and one failed run: %+v", summary)
 	}
@@ -1074,7 +1073,7 @@ func TestAPassRecoversCompletenessFromAnEmptyRunListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	settled := h.settlement(settlements, "after completeness-only recovery's quiet period")
-	if !reflect.DeepEqual(settled.RunCounts, &cistore.RunCounts{Passed: 1}) ||
+	if !reflect.DeepEqual(settled.RunCounts, &cirecord.RunCounts{Passed: 1}) ||
 		len(settled.CheckRunDetails) != 1 || settled.CheckRunDetails[0].ID != 102 ||
 		settled.Generation != recovered.Generation || settled.Snapshot != before.Hash() {
 		t.Fatalf("the empty listing did not publish the retained run as known at its new generation: %+v", settled)
@@ -1232,7 +1231,7 @@ func TestAHeadWhoseSuiteCameWithNoRunCountSettlesOnceTheReadItAsksForGivesOne(t 
 	h.verifyPass()
 
 	settled := h.settlement(settlements, "once the read gave the suite's run count")
-	if !reflect.DeepEqual(settled.RunCounts, &cistore.RunCounts{Failed: 1}) || len(settled.CheckRunDetails) != 1 || settled.CheckRunDetails[0].ID != 1 {
+	if !reflect.DeepEqual(settled.RunCounts, &cirecord.RunCounts{Failed: 1}) || len(settled.CheckRunDetails) != 1 || settled.CheckRunDetails[0].ID != 1 {
 		t.Fatalf("settlement = %+v, want run 1 failed", settled)
 	}
 	for _, path := range []string{checkRunsPath, checkSuitesPath} {

@@ -19,7 +19,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -839,11 +838,11 @@ func TestARerunWithNoJobWhoseStartWasLostSettlesUnresolved(t *testing.T) {
 	}), "first-attempt")
 	h.post("check_run", webhookBody("check_run", run), "first-attempt-run")
 	h.post("check_suite", webhookBody("check_suite", checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-05T03:01:05Z")), "first-attempt-suite")
-	if first := h.settlement(settlements, "on the first attempt"); !reflect.DeepEqual(first.RunCounts, &cistore.RunCounts{Failed: 1}) {
+	if first := h.settlement(settlements, "on the first attempt"); !reflect.DeepEqual(first.RunCounts, &cirecord.RunCounts{Failed: 1}) {
 		t.Fatalf("the first attempt settled with %+v, want its failure", first.RunCounts)
 	}
 	h.post("check_suite", webhookBody("check_suite", again), "rerun-suite")
-	unresolved := &cistore.RunCounts{Unresolved: 1}
+	unresolved := &cirecord.RunCounts{Unresolved: 1}
 	if settled := h.settlement(settlements, "on a count of zero later than the end of the only attempt on record"); !reflect.DeepEqual(settled.RunCounts, unresolved) {
 		t.Fatalf("beside the count of zero the head settled with %+v, want the earlier failure unresolved", settled.RunCounts)
 	}
@@ -903,7 +902,7 @@ func TestASuiteCountedAtZeroBesideItsRunHidesNoFailureOfTheCommit(t *testing.T) 
 			h.verifyPass()
 
 			settled := h.settlement(settlements, "beside a suite that GitHub counts at zero and the record holds a run of")
-			if !reflect.DeepEqual(settled.RunCounts, &cistore.RunCounts{Failed: 1, Cancelled: 1}) || len(settled.FailingChecks) != 1 || settled.FailingChecks[0].Name != "test" {
+			if !reflect.DeepEqual(settled.RunCounts, &cirecord.RunCounts{Failed: 1, Cancelled: 1}) || len(settled.FailingChecks) != 1 || settled.FailingChecks[0].Name != "test" {
 				t.Fatalf("the head settled with %+v and failing %+v, want the failure of test beside the cancelled run", settled.RunCounts, settled.FailingChecks)
 			}
 			h.noSettlement(settlements, "once the failure was told")
@@ -953,7 +952,7 @@ func TestAReadBringsTheEndOfARerunWhoseMessageWasLostOrIsLater(t *testing.T) {
 
 			h.verifyPass()
 
-			if settled := h.settlement(settlements, "once the read listed the rerun and its suite"); !reflect.DeepEqual(settled.RunCounts, &cistore.RunCounts{Passed: 1}) {
+			if settled := h.settlement(settlements, "once the read listed the rerun and its suite"); !reflect.DeepEqual(settled.RunCounts, &cirecord.RunCounts{Passed: 1}) {
 				t.Fatalf("the rerun settled with %+v, want its pass", settled.RunCounts)
 			}
 		})

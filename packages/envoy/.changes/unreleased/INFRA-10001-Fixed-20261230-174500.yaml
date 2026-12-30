@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A head whose stored verified settlement the NATS server lists and cannot open settles again
+  under a new claim. Before, the listener took the stored settlement as missing and tried to store
+  another under the same key, which the server refuses, so the head waited until the stored one
+  could be read or its record expired. A stored settlement whose run details cannot be counted is
+  made again too.
+time: 2026-12-30T17:45:00Z
+custom:
+    Issue: INFRA-10001

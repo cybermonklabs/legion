@@ -11,7 +11,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -317,7 +316,7 @@ func (h *harness) wantRerunToldRunning(settlements *nats.Subscription, within ti
 			told = append(told, run)
 		}
 	}
-	want := cistore.RunCounts{Passed: 1, Skipped: 2, Running: 1}
+	want := cirecord.RunCounts{Passed: 1, Skipped: 2, Running: 1}
 	if len(told) != 1 || told[0].Conclusion != "" || sum.RunCounts == nil || *sum.RunCounts != want || slices.Contains(sum.Passed.Checks, name) {
 		h.t.Fatalf("settled after %s with the runs %+v of %s, the counts %+v and %v passed, want one run of %s with no conclusion, the counts %+v and no pass of it",
 			after, told, name, sum.RunCounts, sum.Passed.Checks, name, want)
