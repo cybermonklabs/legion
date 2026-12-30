@@ -1129,6 +1129,17 @@ for (const scenario of [
       await answer.fill("Keep these notes while the question is rewritten.");
       const composer = await answer.elementHandle();
       await placeBeforePress(page, opened, "document page");
+      if (switchMotion) {
+        await page.setViewportSize({ ...BLOCK_VIEWPORT, height: 1_200 });
+        await opened.question.evaluate((node) =>
+          window.scrollTo({
+            top: window.scrollY + node.getBoundingClientRect().top - 115,
+            behavior: "instant",
+          })
+        );
+        await expect(opened.question).toBeInViewport({ ratio: 1 });
+        await expect(answer).toBeInViewport({ ratio: 1 });
+      }
       await startSampler(page, opened, seeded.askId);
       editor.hold();
       await pressRewrite(page, seeded.askId);
@@ -1277,6 +1288,20 @@ for (const scenario of [
         "question height stays fixed through hand-back and after it"
       ).toBe(true);
       if (switchMotion) {
+        if (preceding?.question == null || after?.question == null) {
+          throw new Error("the question must be drawn in both saved-frame samples");
+        }
+        const beforeTop = preceding.question - preceding.scrollY;
+        const savedTop = after.question - after.scrollY;
+        expect(beforeTop, "the question top is visible before the saved frame").toBeGreaterThan(0);
+        expect(
+          Math.abs(savedTop - beforeTop),
+          "the question top stays in place on screen when the shorter wording appears"
+        ).toBeLessThanOrEqual(STILL_PX);
+        expect(
+          Math.abs(largestMove(samples, replaced + 1, last, ["scrollY"]).px),
+          "the page does not scroll after the saved frame"
+        ).toBeLessThanOrEqual(STILL_PX);
         const settled = samples.slice(replaced, last + 1);
         expect(
           settled.every(

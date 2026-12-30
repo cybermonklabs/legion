@@ -14,6 +14,7 @@ import type { Ask, AskOption, TextRewrite, TextWording } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { DocumentWitness } from "../doc/typed-block-drawing";
 import { renderWithEngine } from "../refs/markdown-engine";
+import { QuestionScroll } from "./question-scroll";
 
 interface EditorQuestion {
   readonly blockId: string;
@@ -284,6 +285,8 @@ export function useBlockQuestionPlacement({
     at: string | undefined;
   }>();
   const [prepared, setPrepared] = useState<{ question: SavedQuestion; instant: boolean }>();
+  const [scroll] = useState(() => new QuestionScroll());
+  useLayoutEffect(() => () => scroll.release(), [scroll, slot]);
   const lastRead = useRef<
     | {
         askId: string;
@@ -351,12 +354,10 @@ export function useBlockQuestionPlacement({
   const showSaved = returning && preparedForReceipt;
   const paintSaved = showSaved && (reducedMotion || prepared?.instant === true);
   const onSavedRendered = useCallback(() => {
-    if (pendingQuestion !== undefined) {
-      setPrepared((last) =>
-        last?.question === pendingQuestion ? last : { question: pendingQuestion, instant: false }
-      );
-    }
-  }, [pendingQuestion]);
+    if (pendingQuestion === undefined || preparedForReceipt || frame === null) return;
+    scroll.capture(frame);
+    setPrepared({ question: pendingQuestion, instant: false });
+  }, [frame, pendingQuestion, preparedForReceipt, scroll]);
   useLayoutEffect(() => {
     if (paintSaved && prepared !== undefined && !prepared.instant) {
       setPrepared({ question: prepared.question, instant: true });
@@ -494,6 +495,10 @@ export function useBlockQuestionPlacement({
     };
   }, [locksOptions, optionBox]);
 
+  useLayoutEffect(() => {
+    if (showSaved || (handedBack && !hasBox)) scroll.restore();
+  }, [handedBack, hasBox, scroll, showSaved]);
+
   const handingBack = returning && ready;
   const instantResize = reducedMotion || paintSaved;
   useLayoutEffect(() => {
@@ -501,6 +506,7 @@ export function useBlockQuestionPlacement({
     const drawing = box.firstElementChild;
     if (drawing === null) return undefined;
     if (instantResize && handingBack) {
+      scroll.capture(frame);
       setHeld(undefined);
       setReleased({ askId: ask.id, slot, at });
       return undefined;
@@ -588,6 +594,7 @@ export function useBlockQuestionPlacement({
     options,
     paintSaved,
     returning,
+    scroll,
     slot,
     staging,
   ]);
