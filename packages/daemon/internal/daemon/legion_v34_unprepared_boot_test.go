@@ -579,7 +579,7 @@ func (c joinedCase) snapshot() map[string]string {
 		return map[string]string{}
 	}
 	if c.multiStepInput {
-		return map[string]string{"r": inputRHead, "work:r": inputRWorkHead}
+		return map[string]string{"r": inputRWorkHead, "work:r": inputRHead}
 	}
 	if c.chain {
 		return map[string]string{"r": inputRHead, "work:r": inputRWorkHead, "i": inputIHead}
@@ -747,6 +747,9 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := "/api/v2/issues/" + issue
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
 			writeOutsideTaskTestJSON(t, w, map[string][]dispatch.OutsideTaskGrant{"grants": {}})
 			return
@@ -1464,6 +1467,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			passed = map[string]string{"i": inputIHead, "r": inputRHead}
 		}
 		if c.multiStepInput {
+			passed["r"] = inputRWorkHead
 			tasks[1].Place.Position = 2
 			steps[1] = record.PlanStep{Issue: key, Generation: 1, Task: "r", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"}
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "r", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"})
@@ -1492,7 +1496,11 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			}
 		}
 		if c.chain {
-			if err := records.SetJoinedHeads(ctx, tx, key, 1, "r", inputRWorkHead, map[string]string{"i": inputIHead}); err != nil {
+			workHead := inputRWorkHead
+			if c.multiStepInput {
+				workHead = inputRHead
+			}
+			if err := records.SetJoinedHeads(ctx, tx, key, 1, "r", workHead, map[string]string{"i": inputIHead}); err != nil {
 				return err
 			}
 		}
@@ -1704,6 +1712,13 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	requireV34Store(t, pool)
 	logs := &syncBuffer{}
 	daemon := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
+	if c.archive == "ambiguous" || c.archive == "contradictory" {
+		got := textRows(t, pool, `select legacy_join_evidence from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key)
+		if !slices.Equal(got, []string{c.archive}) {
+			checkpoints := textRows(t, pool, `select project || ' ' || payload::text from task_branch_rows_removed where issue = $1 order by id`, key)
+			t.Fatalf("d's migrated checkpoint assessment = %q, want %q from %q", got, c.archive, checkpoints)
+		}
+	}
 	const wait = 30 * time.Second
 	queueRefusal := func(reason string) bool {
 		return slices.ContainsFunc(loggedLines(t, logs.String(), "could not reconcile a task issue"), func(line map[string]any) bool {

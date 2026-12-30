@@ -94,6 +94,15 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 	if err != nil || stood == nil {
 		return err
 	}
+	var taskImportOwnsPlan bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from task_workflow_imports
+		where issue = $1 and generation = $2 and jsonb_array_length(tasks) > 0)`,
+		issue, int64(stood.Generation)).Scan(&taskImportOwnsPlan); err != nil {
+		return fmt.Errorf("read task import ownership of %s: %w", issue, err)
+	}
+	if taskImportOwnsPlan {
+		return nil
+	}
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, workflow.NewSettle(TimeOf(e.core.flow.Now())))); err != nil {
 		return fmt.Errorf("settle %s: %w", issue, err)
 	}
