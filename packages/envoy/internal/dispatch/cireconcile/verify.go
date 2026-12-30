@@ -334,7 +334,9 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 func (r *Reconciler) queueRequests(places []verifyPlace, reads []contracts.CIReadRequest) answerQueue {
 	queue := answerQueue{waiting: make([]waitingRequest, 0, len(places)+len(reads))}
 	for _, place := range places {
-		queue.waiting = append(queue.waiting, r.waitingVerify(place.Request, place.At()))
+		waiting := r.waitingVerify(place.Request, place.At())
+		waiting.alreadyAnswered = place.Answered
+		queue.waiting = append(queue.waiting, waiting)
 	}
 	for _, request := range reads {
 		waiting := waitingRequest{at: request.Created, head: request.Head, revision: request.Revision, read: true, readRequest: request}
@@ -400,7 +402,13 @@ func (r *Reconciler) answer(ctx, pass context.Context, passEnd time.Time, writer
 				queue.requeue(r.waitingVerify(request, written))
 				continue
 			}
-			answer = func(ctx context.Context) bool { return r.verify(ctx, writer, request) }
+			answer = func(ctx context.Context) bool {
+				if taken.alreadyAnswered {
+					r.doneVerifying(ctx, writer, request)
+					return true
+				}
+				return r.verify(ctx, writer, request)
+			}
 		}
 		end := heads.begin(taken.head)
 		queue.start(taken.limited)
@@ -495,16 +503,17 @@ func (r *Reconciler) finishAttempt(ctx context.Context, request waitingRequest, 
 }
 
 type waitingRequest struct {
-	at          time.Time
-	due         time.Time
-	tried       time.Time
-	head        contracts.CIHead
-	revision    uint64
-	read        bool
-	limited     bool
-	taken       bool
-	verify      contracts.CIVerifyRequest
-	readRequest contracts.CIReadRequest
+	at              time.Time
+	due             time.Time
+	tried           time.Time
+	head            contracts.CIHead
+	revision        uint64
+	read            bool
+	limited         bool
+	taken           bool
+	alreadyAnswered bool
+	verify          contracts.CIVerifyRequest
+	readRequest     contracts.CIReadRequest
 }
 
 type answerQueue struct {
@@ -1336,11 +1345,9 @@ type headStanding struct {
 }
 
 // openHead reads what Dispatch's rows say of a request's head, through q, the pool or the
-// transaction that holds the lock of the pull request's head: the row that wins across the case
-// spellings of the request's repository (authoritativeHead) decides, read before anything of it is
-// tested, so neither the case of the request's name nor a second row under another case answers
-// for the pull request. The head is not current where that row says the pull request closed or
-// merged, where the head is a former head of it that it does not hold now, and where the row holds
+// transaction that holds the lock of the pull request's head. It finds the row by repository
+// without regard to case, and by pull request number. The head is not current where the row says
+// the pull request closed or merged, where the head is a former head of it that it does not hold now, and where the row holds
 // another head that it learned after the listener wrote the request (event_at after created, the
 // request's own time; a verify request carries none): the pull request moved on. It is current
 // where the row holds this head, where it holds another head it learned before the request and

@@ -15,7 +15,7 @@ type CIWholeRead struct {
 
 // RequestCIWholeReads asks the CI reconcile for a whole read of each of reads in one statement,
 // whatever their count, so a caller that asks for several heads adds one statement: it sets each
-// request to its commit where the winning row is open and holds that commit as its head, and
+// request to its commit where the row is open and holds that commit as its head, and
 // writes nothing elsewhere. Every request raises the row's count of them
 // (pull_request_heads.ci_read_whole_asks), also where the row names that commit already, so the end
 // of a read that began before the request does not clear it (ClearCIWholeRead). The statement locks
@@ -34,7 +34,7 @@ func RequestCIWholeReads(ctx context.Context, q dbWriter, reads []CIWholeRead) e
 			select h.repo, h.number, asked.sha
 			from unnest($1::text[], $2::bigint[], $3::text[]) as asked(repo, number, sha)
 			join pull_request_heads h on lower(h.repo) = lower(asked.repo) and h.number = asked.number
-			where h.state = 'open' and h.head_sha = asked.sha and `+HeadWinsItsSpellings+`
+			where h.state = 'open' and h.head_sha = asked.sha
 			order by h.repo, h.number for no key update of h
 		)
 		update pull_request_heads h set ci_read_whole_sha = v.sha, ci_read_whole_asks = h.ci_read_whole_asks + 1
@@ -45,15 +45,14 @@ func RequestCIWholeReads(ctx context.Context, q dbWriter, reads []CIWholeRead) e
 }
 
 // ClearCIWholeRead clears the whole-read request of pull request number of repo, named in any
-// case, where the winning row's request names sha and the row counts asks requests, the count that
+// case, where the request names sha and the row counts asks requests, the count that
 // the caller read before the read that answers the request began. It writes nothing elsewhere: a
 // request that a later head's settle set, or one made since for the same commit, stays for the
 // reconcile.
 func ClearCIWholeRead(ctx context.Context, q dbWriter, repo string, number int, sha string, asks int64) error {
 	if _, err := q.Exec(ctx, `
 		update pull_request_heads h set ci_read_whole_sha = null
-		where lower(h.repo) = lower($1) and h.number = $2 and h.ci_read_whole_sha = $3 and h.ci_read_whole_asks = $4
-		  and `+HeadWinsItsSpellings, repo, number, sha, asks); err != nil {
+		where lower(h.repo) = lower($1) and h.number = $2 and h.ci_read_whole_sha = $3 and h.ci_read_whole_asks = $4`, repo, number, sha, asks); err != nil {
 		return fmt.Errorf("clear the whole CI read of %s#%d at %s: %w", repo, number, sha, err)
 	}
 	return nil
@@ -95,7 +94,6 @@ func RequestScopedCIWholeReads(ctx context.Context, q dbWriter, reads []ScopedCI
 			where h.state = 'open' and h.head_sha = asked.sha
 			  and h.ci_read_whole_sha is distinct from h.head_sha
 			  and lower(asked.record_repo) in (lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)))
-			  and `+HeadWinsItsSpellings+`
 			  and (not coalesce(`+CurrentScopedCIRead+`, false) or (
 			      h.ci_read_whole_scoped->>'done' = 'true'
 			      and asked.webhook_at > (h.ci_read_whole_scoped->>'webhook_at')::bigint))
@@ -116,7 +114,7 @@ func AnswerScopedCIWholeRead(ctx context.Context, q dbWriter, repo string, numbe
 		update pull_request_heads h set ci_read_whole_scoped = h.ci_read_whole_scoped || '{"done":true}'::jsonb
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open' and h.head_sha = $3
 		  and h.ci_read_whole_scoped->>'repo' = lower($4)
-		  and h.ci_read_whole_asks = $5 and `+PendingScopedCIRead+` and `+HeadWinsItsSpellings, repo, number, sha, recordRepo, asks); err != nil {
+		  and h.ci_read_whole_asks = $5 and `+PendingScopedCIRead, repo, number, sha, recordRepo, asks); err != nil {
 		return fmt.Errorf("answer the whole CI read of %s#%d at %s in %s: %w", repo, number, sha, recordRepo, err)
 	}
 	return nil

@@ -37,8 +37,7 @@ var _ githubapi.Facts = Store{}
 // one second that differ in the title alone keep the title written last until the next event, as
 // the row does for every other reader.
 const pullRequestHead = `select head_sha, state, title from pull_request_heads
-	where lower(repo) = lower($1) and number = $2 and facts_at = checked_at
-	order by repo limit 1`
+	where lower(repo) = lower($1) and number = $2 and facts_at = checked_at`
 
 // PullRequest is the stored head row of repository#number: its head commit, its state (a merged
 // row is GitHub's closed and merged) and its title.

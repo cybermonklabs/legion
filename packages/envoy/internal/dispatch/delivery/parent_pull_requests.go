@@ -204,14 +204,11 @@ const owedMovesQuery = `
 		from debts group by repo, number
 	)
 	select o.repo, o.number, o.revision, o.live, target.repo,
-		coalesce(s.repo, h.repo, ''), coalesce(s.version, h.xmin::text, '')
+		coalesce(s.repo, h.repo, ''), coalesce(s.xmin::text, h.xmin::text, '')
 	from owed o
 	left join pull_request_heads h on h.repo = o.repo and h.number = o.number
 	cross join lateral (select pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via) as repo) target
-	left join lateral (
-		select repo, xmin::text as version from pull_request_heads
-		where lower(repo) = lower(target.repo) and number = o.number order by repo limit 1
-	) s on true
+	left join pull_request_heads s on lower(s.repo) = lower(target.repo) and s.number = o.number
 	order by o.repo, o.number`
 
 const settleMoveQuery = `select pull_request_move_settle($1, $2, $3)`
@@ -433,7 +430,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 	}
 	var survivor, survivorState, survivorVersion, survivorSHA, survivorRef, survivorBase string
 	err = tx.QueryRow(ctx, `select repo, state, xmin::text, head_sha, head_ref, base_ref
-		from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
+		from pull_request_heads where lower(repo) = lower($1) and number = $2`,
 		row.urlRepo, row.number).Scan(&survivor, &survivorState, &survivorVersion, &survivorSHA, &survivorRef, &survivorBase)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, failed(err)
@@ -520,7 +517,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 				broker = nil
 			}
 		}
-		dropped, err := rekeyAndDropHead(ctx, tx, broker, row.repo, survivor, row.number, keptIssue)
+		dropped, err := rekeyAndDropHead(ctx, tx, broker, row.repo, survivor, row.number)
 		if err != nil {
 			return false, failed(err)
 		}

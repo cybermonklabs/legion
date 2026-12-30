@@ -14,7 +14,7 @@ const blockerEvidencePulls = `
 	from (
 		select h.repo, h.number, false as via_link
 		from pull_request_heads h
-		where h.issue_key = $1 and ` + HeadWinsItsSpellings + `
+		where h.issue_key = $1
 		union all
 		select link.repo, link.number, true
 		from (` + pullRequestLinksQuery + `) link

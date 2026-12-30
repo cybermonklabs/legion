@@ -68,8 +68,7 @@ const (
 	openHeadsQuery   = headsQuerySelect + headsQueryOrder
 
 	headsOpen = `
-	where h.state = 'open' and h.head_sha <> '' and (h.ci_gave_up_sha is distinct from h.head_sha or ` + wholeReadVia + ` or ` + scopedReadVia + `)
-	  and ` + authoritativeRow
+	where h.state = 'open' and h.head_sha <> '' and (h.ci_gave_up_sha is distinct from h.head_sha or ` + wholeReadVia + ` or ` + scopedReadVia + `)`
 	headsUnread = ` and (not ` + currentCIStamp + ` or ` + wholeReadPending + `)`
 	headsDue    = `
 	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
@@ -83,9 +82,6 @@ const (
 	select now(), (select min(h.event_at)` + owedHeads + `),
 	  (select count(*)` + owedHeads + ` and h.event_at is null)`
 )
-
-const authoritativeRow = `not exists (select 1 from pull_request_heads c
-	    where lower(c.repo) = lower(h.repo) and c.number = h.number and c.repo < h.repo)`
 
 const passedForGood = `'-infinity'::timestamptz`
 
@@ -304,11 +300,9 @@ func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp b
 
 const markHeadQuery = `
 	select check_states_owe_pull_request($1, $2)
-	from (select w.state, w.head_sha from pull_request_heads w
-	      where lower(w.repo) = lower($1) and w.number = $2
-	      order by w.repo
-	      limit 1) w
-	where w.state = 'open' and ($3::text = '' or w.head_sha = $3::text)`
+	from pull_request_heads w
+	where lower(w.repo) = lower($1) and w.number = $2
+	  and w.state = 'open' and ($3::text = '' or w.head_sha = $3::text)`
 
 func (r *Reconciler) markHead(ctx context.Context, q execer, head unreadHead) bool {
 	err := r.markPullRequest(ctx, q, head.repo, head.number, head.sha)
@@ -355,9 +349,7 @@ const authoritativeHeadQuery = `
 	  w.state = 'open' and exists (select 1 from pull_request_former_heads f
 	          where lower(f.repo) = lower($1) and f.number = $2 and f.head_sha = $3)
 	from pull_request_heads w
-	where lower(w.repo) = lower($1) and w.number = $2
-	order by w.repo
-	limit 1`
+	where lower(w.repo) = lower($1) and w.number = $2`
 
 func authoritativeHead(ctx context.Context, q rowQuerier, repo string, number int, sha string) (winningRow, bool, error) {
 	var row winningRow
@@ -936,7 +928,6 @@ const dueHeadsQuery = `
 	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
 	  and (h.ci_record_expires_at <= now() or (h.ci_read_sha = h.head_sha and h.ci_record_expires_at is null))
 	  and ` + notLeftUnread + `
-	  and ` + authoritativeRow + `
 	order by h.ci_record_expires_at nulls first, h.repo, h.number
 	limit $1`
 
@@ -1052,7 +1043,6 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 		  where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 		    and h.ci_record_expires_at is not null and h.ci_record_expires_at <= now()
 		    and `+notLeftUnread+`
-		    and `+authoritativeRow+`
 		  order by h.ci_record_expires_at, h.repo, h.number
 		  limit $1
 		), advanced as (
@@ -1107,9 +1097,13 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bu
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile did not read the webhook marks of the CI bucket", "error", err)
 		}
-		return bucketMarks{}
+		if !unreadable(err) {
+			return bucketMarks{}
+		}
 	}
-	c.marksRead = true
+	if c.marksRead = err == nil; err != nil {
+		r.marksUnreadAt = now
+	}
 	r.markCursor = marks.Cursor
 	at := marks.Newest
 	if at.After(now) {
