@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -29,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -397,11 +395,9 @@ func TestARestoredBackupGivesNoRight(t *testing.T) {
 	}
 	stopBroker(t, broker)
 
-	live, err := url.Parse(databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	backupURL := testdb.DatabaseOn(t, os.Getenv(storetest.DatabaseURLEnv), strings.TrimPrefix(live.Path, "/"), "broker_test", "search_path="+live.Query().Get("search_path"))
+	backupURL, olderURL := backupOf(t, databaseURL), backupOf(t, databaseURL)
+	older := connectToBroker(t, olderURL)
+	backToBeforeTheEnds(t, older)
 
 	broker = s.serve(t, databaseURL)
 	s.revokeSignIn(t, thumbprintOf(t, revokedKey))
@@ -476,6 +472,16 @@ func TestARestoredBackupGivesNoRight(t *testing.T) {
 		} {
 			if !slices.Contains(strings.Split(printed, "\n"), line) {
 				t.Errorf("the command did not print the line %q", line)
+			}
+		}
+	})
+	t.Run("a backup from before the ends loses the same rights", func(t *testing.T) {
+		if atOlder := runWithDatabase(t, binary, olderURL, 0, endRestoredRightsCommand, file); atOlder != printed {
+			t.Errorf("on the backup without the tables of the ends the command printed\n%s\nwant\n%s", atOlder, printed)
+		}
+		for table, rows := range liveRights(t, older) {
+			if rows != 0 {
+				t.Errorf("%d rights of the backup from before the ends are live in %s after the command", rows, table)
 			}
 		}
 	})

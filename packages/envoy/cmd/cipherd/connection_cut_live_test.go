@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -22,7 +23,8 @@ import (
 
 func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 	t.Parallel()
-	s := newCutStand(t, "ended-tcp", "ended-websocket", "twice-tcp", "twice-websocket")
+	s := newCutStand(t, "ended-tcp", "ended-websocket", "twice-tcp", "twice-websocket", "one-half")
+	t.Run("the-reason-with-the-hubs-half-alone-and-with-both", s.reasonsOfTheHalves)
 	t.Run("a-changed-path", func(t *testing.T) {
 		t.Parallel()
 		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
@@ -181,6 +183,73 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 			}
 		})
 	})
+}
+
+// reasonsOfTheHalves counts the refusals of the whole stand, so nothing else may sign in meanwhile.
+func (s *cutStand) reasonsOfTheHalves(t *testing.T) {
+	const machine = "one-half"
+	url, pods := s.hubs[0].URL(), []string{uuid.NewString(), uuid.NewString()}
+	ofPod, ofPodToken := s.sessionOfPod(t, "ses_one_half_pod", pods[0])
+	ofAccount, ofAccountToken := s.sessionBy(t, "ses_one_half_account", machineForm(
+		mintMachineToken(t, s.google, s.googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName), "ses_one_half_account"))
+	podsOwn, accountsOwn := s.podToken(t, pods[1]), s.machineToken(t, machine, time.Now().Add(-time.Minute))
+	for _, row := range []struct {
+		name, field, value, record string
+		signIn                     func() (*nats.Conn, error)
+		kind, withBoth             string
+	}{
+		{"a-session-of-the-pod", "pod_uid", pods[0], pods[0], func() (*nats.Conn, error) { return ofPod.signInAt(url, ofPodToken) }, "session", "token_not_live"},
+		{"a-session-of-the-account", "account", "google:" + pinnedFleetAccount, pinnedFleetAccount, func() (*nats.Conn, error) { return ofAccount.signInAt(url, ofAccountToken) }, "session", "token_not_live"},
+		{"the-pods-own-token", "pod_uid", pods[1], pods[1], func() (*nats.Conn, error) { return serviceAt(url, podsOwn) }, "service", "service_ended"},
+		{"the-accounts-own-token", "account", "google:" + cutMachine(machine), cutMachine(machine), func() (*nats.Conn, error) { return serviceAt(url, accountsOwn) }, "service", "service_ended"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireReason := func(stored, want string) {
+				t.Helper()
+				if got := s.reasonOfRefusal(t, row.signIn); got != `kind="`+row.kind+`",outcome="refused",reason="`+want+`"` {
+					t.Errorf("with %s stored the hub's refusal counts as %s, want the kind %s and the reason %s", stored, got, row.kind, want)
+				}
+			}
+			s.endAtTheHubAlone(t, row.record, map[string]any{row.field: row.value})
+			requireReason("the hub's half alone", "service_ended")
+			s.end(t, map[string]any{row.field: row.value})
+			requireReason("both halves", row.withBoth)
+		})
+	}
+}
+
+// reasonOfRefusal signs in again where the read of the ends had no answer in its time.
+func (s *cutStand) reasonOfRefusal(t *testing.T, signIn func() (*nats.Conn, error)) (reason string) {
+	t.Helper()
+	refusals := func() map[string]float64 {
+		t.Helper()
+		counted := map[string]float64{}
+		for _, broker := range s.brokers {
+			for labels, n := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
+				if strings.Contains(labels, `outcome="refused"`) {
+					counted[labels] += n
+				}
+			}
+		}
+		return counted
+	}
+	testwait.WithinPolling(t, soon, pathAskEvery, "a refusal whose reason is not an unread end", func() bool {
+		before := refusals()
+		if conn, err := signIn(); err == nil {
+			conn.Close()
+			t.Fatal("the hub let an ended right in")
+		}
+		reason = testwait.Until(t, "the auth processes to count the refusal", func() (string, bool) {
+			for labels, n := range refusals() {
+				if n > before[labels] {
+					return labels, true
+				}
+			}
+			return "", false
+		})
+		return !strings.Contains(reason, "login_database_unread")
+	})
+	return reason
 }
 
 func (s *cutStand) sessionOfPod(t *testing.T, name, pod string) (pathSession, string) {

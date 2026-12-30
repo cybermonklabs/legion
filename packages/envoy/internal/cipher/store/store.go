@@ -97,6 +97,11 @@ func IsUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+func IsUndefinedTable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
+}
+
 const listenerPoolSize = 1
 
 func (s *Store) Listener(ctx context.Context) (*pgx.Conn, error) {
