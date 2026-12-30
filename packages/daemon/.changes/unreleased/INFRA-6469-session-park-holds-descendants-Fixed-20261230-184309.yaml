@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A session's committed park of an issue (to backlog, icebox or triage) now stops the
+  work beneath it, as a person's park does. Legion ends the work of the issue's open
+  descendants and their trees, names the session as the stop's actor, and keeps each
+  held start, retry, wait wake and first assignment from starting until the issue is
+  resumed. Previously the issue and its descendants were marked stopped, but their
+  work kept running.
+time: 2026-12-30T18:43:09Z
+custom:
+  Issue: INFRA-6469
