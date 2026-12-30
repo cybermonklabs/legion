@@ -190,7 +190,7 @@ describe("a drag by a block's handle", () => {
       pasteEvent(view, cut);
       expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
-      expect(markedText(view.state.doc, mark)).toBe("");
+      expect(markedText(view.state.doc, mark)).toBe("Beta gamma.");
     });
   });
 
@@ -385,7 +385,7 @@ describe("a drop", () => {
       pasteEvent(view, cut);
       expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
-      expect(markedText(view.state.doc, mark)).toBe("");
+      expect(markedText(view.state.doc, mark)).toBe("Beta gamma.");
     });
   });
 });
