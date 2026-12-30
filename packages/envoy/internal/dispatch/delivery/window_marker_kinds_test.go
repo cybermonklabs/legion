@@ -50,9 +50,12 @@ func TestAMarkerOfAKindTheWindowDoesNotReadOwesNoRepair(t *testing.T) {
 }
 
 // The body on an issue's, a comment's or a sub-issue change's envelope (the fields ctx-memory reads)
-// changes nothing for the window: it takes the envelope as it took the same envelope without a
-// body before the listener carried one, with no repair and no error. The control is a body that
-// does not decode, which the window does read and calls malformed.
+// changes nothing for the window, whatever it holds: the window reads none of those objects, so it
+// takes the envelope as it took the same envelope without a body before the listener carried one,
+// with no repair and no error. A malformed source would record a gap of the repository
+// (parkWindowEvent), which owes a complete read of it from GitHub (windowColdStartOwed). The
+// control is a pull request's body that does not decode, which the window reads and calls
+// malformed.
 func TestABodyOfAKindTheWindowDoesNotReadChangesNothing(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets"}
@@ -72,16 +75,29 @@ func TestABodyOfAKindTheWindowDoesNotReadChangesNothing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("windowSourceOf without a body: %v", err)
 			}
-			carried := bare
-			carried.GithubEvent, carried.GithubBody = row.event, row.body
-			got, err := windowSourceOf(repos, &carried, payload, nil)
-			if err != nil || !reflect.DeepEqual(got, want) {
-				t.Errorf("with its body the %s envelope gives %+v, %v; want %+v, as without one", row.event, got, err, want)
-			}
-			carried.GithubBody = `{"action":`
-			if _, err := windowSourceOf(repos, &carried, payload, nil); !errors.Is(err, errWindowMalformed) {
-				t.Errorf("control: a body that does not decode gives %v, want errWindowMalformed", err)
+			for _, body := range []struct{ name, text string }{
+				{"the fields ctx reads", row.body},
+				{"a body that does not decode", `{"action":`},
+				{"an action that is not a string", `{"action":1,"repository":{"full_name":"acme/widgets"}}`},
+				{"another repository's body", `{"action":"created","repository":{"full_name":"acme/other"}}`},
+			} {
+				carried := bare
+				carried.GithubEvent, carried.GithubBody = row.event, body.text
+				got, err := windowSourceOf(repos, &carried, payload, nil)
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("with %s the %s envelope gives %+v, %v; want %+v, as without a body", body.name, row.event, got, err, want)
+				}
 			}
 		})
 	}
+	t.Run("control: a pull request's body that does not decode", func(t *testing.T) {
+		t.Parallel()
+		envelope := contracts.Envelope{
+			EventID: "e-pr", Source: "github", SourceEventID: "d-pr", Topic: contracts.GithubSubject("acme", "widgets", "pr.7"),
+			GithubEvent: "pull_request", GithubBody: `{"action":`,
+		}
+		if _, err := windowSourceOf(repos, &envelope, map[string]string{"kind": "pr", "repo": "acme/widgets"}, nil); !errors.Is(err, errWindowMalformed) {
+			t.Errorf("a pull request's body that does not decode gives %v, want errWindowMalformed", err)
+		}
+	})
 }

@@ -308,34 +308,44 @@ func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 
 // The envelopes of an issue, an issue comment, a review comment and a sub_issues delivery carry
 // what ctx-memory reads of them (INFRA-3663) only where ENVOY_GITHUB_BODIES is on: then each of
-// the delivery's own envelopes carries those fields as GitHub sent them, and a body that lacks one
-// goes as the omitted marker on each. These kinds have no body copy, on or off: their own
-// envelopes carry the whole projection.
+// the delivery's own envelopes, a mention's three among them, carries those fields as GitHub sent
+// them, the same on each, and a body that lacks one goes as the omitted marker on each. These kinds
+// have no body copy, on or off: their own envelopes carry the whole projection.
 func TestTheListenerPublishesWhatCtxReadsOfIssuesAndCommentsOnlyWhenEnabled(t *testing.T) {
 	t.Parallel()
 	const repository = "notifications.github.scrubbed-login-1.Hello-World."
 	opened := recordedDelivery(t, "issues-opened")
 	comment := recordedDelivery(t, "issue_comment-created")
-	var lacking map[string]any
-	if err := json.Unmarshal(comment, &lacking); err != nil {
-		t.Fatal(err)
+	variant := func(change func(comment map[string]any)) []byte {
+		t.Helper()
+		dec := json.NewDecoder(bytes.NewReader(comment))
+		dec.UseNumber()
+		var body map[string]any
+		if err := dec.Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		change(body["comment"].(map[string]any))
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
 	}
-	delete(lacking["comment"].(map[string]any), "html_url")
-	incomplete, err := json.Marshal(lacking)
-	if err != nil {
-		t.Fatal(err)
-	}
+	incomplete := variant(func(comment map[string]any) { delete(comment, "html_url") })
+	mention := variant(func(comment map[string]any) { comment["body"] = "@legion please look" })
 	deliveries := []struct {
-		event, own string
-		body       []byte
-		read       []string // some of the fields ctx reads, each of which the body holds; none for a body that lacks one
-		absent     []string // fields the body holds that no envelope may carry
+		event  string
+		own    []string
+		body   []byte
+		read   []string // some of the fields ctx reads, each of which the body holds; none for a body that lacks one
+		absent []string // fields the body holds that no envelope may carry
 	}{
-		{"issues", "issue.1", opened, []string{"action", "repository.id", "issue.number", "issue.user.id", "issue.user.type", "issue.assignees.0.login", "issue.updated_at"}, []string{"sender"}},
-		{"issue_comment", "issue.1.comment", comment, []string{"issue.number", "comment.id", "comment.html_url", "comment.user.id", "comment.user.type"}, []string{"sender", "issue.title"}},
-		{"pull_request_review_comment", "pr.2.comment", recordedDelivery(t, "pull_request_review_comment-created"), []string{"pull_request.number", "comment.id", "comment.user.type", "installation.id"}, []string{"sender", "pull_request.title"}},
-		{"sub_issues", "issue.1.sub_issue", subIssueAdded(t, opened), []string{"parent_issue.number", "parent_issue.user.type", "parent_issue.assignees.0.login"}, []string{"sender", "sub_issue"}},
-		{"issue_comment", "issue.1.comment", incomplete, nil, nil},
+		{"issues", []string{"issue.1"}, opened, []string{"action", "repository.id", "issue.number", "issue.user.id", "issue.user.type", "issue.assignees.0.login", "issue.updated_at"}, []string{"sender"}},
+		{"issue_comment", []string{"issue.1.comment"}, comment, []string{"issue.number", "comment.id", "comment.html_url", "comment.user.id", "comment.user.type"}, []string{"sender", "issue.title"}},
+		{"issue_comment", []string{"issue.1.mention", "mention", "issue.1.comment"}, mention, []string{"comment.id", "comment.body", "comment.user.type"}, []string{"sender", "issue.title"}},
+		{"pull_request_review_comment", []string{"pr.2.comment"}, recordedDelivery(t, "pull_request_review_comment-created"), []string{"pull_request.number", "comment.id", "comment.user.type", "installation.id"}, []string{"sender", "pull_request.title"}},
+		{"sub_issues", []string{"issue.1.sub_issue"}, subIssueAdded(t, opened), []string{"parent_issue.number", "parent_issue.user.type", "parent_issue.assignees.0.login"}, []string{"sender", "sub_issue"}},
+		{"issue_comment", []string{"issue.1.comment"}, incomplete, nil, nil},
 	}
 	for _, d := range deliveries {
 		for _, path := range slices.Concat(d.read, d.absent) {
@@ -384,7 +394,10 @@ func TestTheListenerPublishesWhatCtxReadsOfIssuesAndCommentsOnlyWhenEnabled(t *t
 				for _, item := range items {
 					subjects = append(subjects, item.Topic)
 				}
-				want := []string{repository + d.own}
+				var want []string
+				for _, subject := range d.own {
+					want = append(want, repository+subject)
+				}
 				if !slices.Equal(subjects, want) {
 					t.Errorf("the %s delivery %d is held on %q, want %q", d.event, i, subjects, want)
 					continue
