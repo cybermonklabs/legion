@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,23 +17,30 @@ import (
 func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T) {
 	t.Parallel()
 	rig := newSlowCreateRig(t)
-	rig.requireNoLoss(t, "at its first host, which confirms", expiryReturn{})
+	// The first frame can carry the notice already. A host that confirms gets it there and at its registration under one key.
+	back := expiryReturn{confirms: true}
+	rig.requireNoLoss(t, "before any mail", back)
 	lost, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
 	rig.ageOut(t, lost)
-	info := rig.calls.Withhold(causeInfoSubject(fixedConsumerName(t, rig.sessionID)), "")
-	t.Cleanup(info.Release)
+	info := causeInfoSubject(fixedConsumerName(t, rig.sessionID))
+	wire := watchCauseWire(t, rig.url, info, bus.DeliverSubject(rig.sessionID))
 	standIn := rig.attach(t, answerDone)
-	if frame := standIn.receive(t, 1)[0]; frame.seq != next {
+	frame := standIn.receive(t, 1)[0]
+	if frame.seq != next {
 		t.Fatalf("UNKNOWN: the first frame is of %d, want the waiting message at %d", frame.seq, next)
 	}
-	if sent := info.Requests(); sent > 0 {
-		t.Fatalf("the relay sent %d requests for the info of its consumer before the first waiting message, want none", sent)
+	wire.syncRig(t, rig.sessionConsumerRig)
+	first := slices.IndexFunc(wire.data, func(data []byte) bool { return bytes.Equal(data, frame.msg.Data) })
+	if first < 0 {
+		t.Fatalf("UNKNOWN: the server's traffic %v does not hold the first frame", wire.log)
 	}
-	info.Release()
+	if sent := wire.count(info, 0, first); sent > 0 {
+		t.Fatalf("the listener asked the server %d times about the relay's consumer before the first waiting message, want none", sent)
+	}
 	awaitAcked(t, rig.consumers, rig.sessionID, next)
-	rig.requireToldOnce(t, "after the session answered the waiting message", expiryReturn{confirms: true}, lost)
+	rig.requireToldOnce(t, "after the session answered the waiting message", back, lost)
 }
 
 func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsumer(t *testing.T) {
