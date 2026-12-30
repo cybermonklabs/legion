@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  One `tls://` address in the list of NATS servers makes the session's connection ask every server of
+  the list for TLS, as the Go clients do. A server that offers none is refused before the session's
+  token goes out, also one whose greeting offers TLS and starts none. Before, the client sent the
+  token in clear to such a server. A list with no `tls://` address connects as before.
+
+  With several servers in the list, each server's own refusal of the session's broker token counts at
+  the first connection too, so the token is dropped at the second refusal. Before, a refusal was missed
+  when another server of the list failed after it.
+time: 2026-12-28T11:00:00Z
+custom:
+  Issue: INFRA-9351

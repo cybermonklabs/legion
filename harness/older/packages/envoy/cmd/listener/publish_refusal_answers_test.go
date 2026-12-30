@@ -1,0 +1,273 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+type stalledRoleKV struct {
+	nats.KeyValue
+	started  chan<- struct{}
+	released <-chan struct{}
+}
+
+func (kv stalledRoleKV) Get(key string) (nats.KeyValueEntry, error) {
+	select {
+	case kv.started <- struct{}{}:
+	default:
+	}
+	<-kv.released
+	return nil, errors.New("the role bucket's read never answered")
+}
+
+func (kv stalledRoleKV) NewestFromLeader(_ context.Context, key string) (nats.KeyValueEntry, error) {
+	return kv.Get(key)
+}
+
+type roleBudgetResponse struct {
+	*httptest.ResponseRecorder
+	now       func() time.Time
+	writtenAt time.Time
+}
+
+func (w *roleBudgetResponse) WriteHeader(status int) {
+	if w.writtenAt.IsZero() {
+		w.writtenAt = w.now()
+	}
+	w.ResponseRecorder.WriteHeader(status)
+}
+
+func answerStalledClaim(t *testing.T, clk *clocktest.Fake, started <-chan struct{}, handler http.HandlerFunc, req *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	arrived := clk.Now()
+	attempt, cancel := clk.WithTimeout(t.Context(), contracts.ListenerCallTimeout)
+	defer cancel()
+	recorder := &roleBudgetResponse{ResponseRecorder: httptest.NewRecorder(), now: clk.Now}
+	answered := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(recorder, req.WithContext(attempt))
+		close(answered)
+	}()
+	deadline := arrived.Add(sendRequestBudget)
+	clk.AwaitArmedAt(t, "the role claim read budget", deadline)
+	testwait.Receive(t, "the role claim read to reach the stalled bucket", started)
+	marker := clk.After(sendRequestBudget - time.Nanosecond)
+	clk.Set(deadline.Add(-time.Nanosecond))
+	testwait.Receive(t, "the marker just before the role claim read budget ends", marker)
+	select {
+	case <-answered:
+		t.Fatalf("the role route answered %d before its claim read budget ended", recorder.Code)
+	default:
+	}
+	clk.Set(deadline)
+	testwait.Receive(t, "the role route to answer once its claim read budget ends", answered)
+	if recorder.writtenAt.Before(deadline) || attempt.Err() != nil {
+		t.Fatalf("the role route wrote its answer at %v, want at or after the claim read deadline %v with the caller still waiting", recorder.writtenAt, deadline)
+	}
+	return recorder.ResponseRecorder
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "reviewer"
+		holder = "ses_unanswered_holder"
+	)
+	if !(sendRequestBudget < publishDeliveryWindow && publishDeliveryWindow < contracts.ListenerCallTimeout) {
+		t.Fatalf("sendRequestBudget %s, publishDeliveryWindow %s, contracts.ListenerCallTimeout %s; want sendRequestBudget < publishDeliveryWindow < contracts.ListenerCallTimeout",
+			sendRequestBudget, publishDeliveryWindow, contracts.ListenerCallTimeout)
+	}
+	topic := contracts.RoleTopicPrefix + role
+	for _, tc := range []struct {
+		name       string
+		unanswered string
+	}{
+		{name: "the claim read", unanswered: "read role reviewer's claim: context deadline exceeded"},
+	} {
+		t.Run("publish/"+tc.name, func(t *testing.T) {
+			client := setupPublishTestClient(t)
+			clk := clocktest.New(time.Unix(0, 0))
+			state := budgetRouteDeps(t, client, clk)
+			if _, _, err := state.registry.SetRole(holder, "test-machine", role, false); err != nil {
+				t.Fatalf("seed the role claim: %v", err)
+			}
+			released := make(chan struct{})
+			started := make(chan struct{}, 1)
+			t.Cleanup(func() { close(released) })
+			setRegistryRoleKV(t, state.registry, stalledRoleKV{
+				KeyValue: registryRoleKV(t, state.registry),
+				started:  started,
+				released: released,
+			})
+			withPublishRoute(t, state)
+			logs := &lockedBuffer{}
+			request := postJSON("/v1/messages/publish", sendBody(map[string]any{
+				"topic":          topic,
+				"source":         "agent",
+				"source_session": "ses_unanswered_publisher",
+				"message":        "is the holder there?",
+			}))
+			recorder := answerStalledClaim(t, clk, started, publishHandler(state, logging.NewWithWriter("test", logs)), request)
+			if recorder.Code != http.StatusServiceUnavailable {
+				t.Fatalf("publish whose role bucket did not answer: status %d, body %s; want 503", recorder.Code, recorder.Body.String())
+			}
+			if got := recorder.Header().Get("Retry-After"); got != "1" {
+				t.Fatalf("Retry-After = %q, want 1", got)
+			}
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+				t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
+			}
+			if !strings.HasPrefix(refusal.Error, busUnansweredPrefix) || !strings.Contains(refusal.Error, tc.unanswered) {
+				t.Fatalf("the refusal reads %q, want it to begin %q and name %q", refusal.Error, busUnansweredPrefix, tc.unanswered)
+			}
+			assertRecordFields(t, soleRecord(t, logs.String()), map[string]any{
+				"msg":     "listener publish",
+				"level":   "WARN",
+				"outcome": "bus_unavailable",
+				"status":  float64(http.StatusServiceUnavailable),
+				"topic":   topic,
+			})
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "reviewer"
+		holder = "ses_lookup_unanswered_holder"
+	)
+	if sendRequestBudget >= contracts.ListenerCallTimeout {
+		t.Fatalf("sendRequestBudget %s, contracts.ListenerCallTimeout %s; want sendRequestBudget < contracts.ListenerCallTimeout", sendRequestBudget, contracts.ListenerCallTimeout)
+	}
+	for _, tc := range []struct {
+		name       string
+		unanswered string
+	}{
+		{name: "the claim read", unanswered: "read role reviewer's claim: context deadline exceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := setupPublishTestClient(t)
+			clk := clocktest.New(time.Unix(0, 0))
+			state := budgetRouteDeps(t, client, clk)
+			if _, _, err := state.registry.SetRole(holder, "test-machine", role, false); err != nil {
+				t.Fatalf("seed the role claim: %v", err)
+			}
+			released := make(chan struct{})
+			started := make(chan struct{}, 1)
+			t.Cleanup(func() { close(released) })
+			setRegistryRoleKV(t, state.registry, stalledRoleKV{
+				KeyValue: registryRoleKV(t, state.registry),
+				started:  started,
+				released: released,
+			})
+			request := httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil)
+			recorder := answerStalledClaim(t, clk, started, roleGetHandler(state, logging.New("test")), request)
+			if recorder.Code != http.StatusServiceUnavailable {
+				t.Fatalf("lookup whose role store did not answer: status %d, body %s; want 503 - the bus did not answer, the listener did not fail", recorder.Code, recorder.Body.String())
+			}
+			if got := recorder.Header().Get("Retry-After"); got != "1" {
+				t.Fatalf("Retry-After = %q, want 1", got)
+			}
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+				t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
+			}
+			if !strings.HasPrefix(refusal.Error, busUnansweredPrefix) || !strings.Contains(refusal.Error, tc.unanswered) {
+				t.Fatalf("the refusal reads %q, want it to begin %q and name %q", refusal.Error, busUnansweredPrefix, tc.unanswered)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *testing.T) {
+	t.Parallel()
+	subject := contracts.RoleTopicPrefix + "reviewer"
+	denied := fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject,
+		fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
+	unreachable := fmt.Errorf("bus: publish to %q: %w", subject, nats.ErrConnectionClosed)
+
+	for _, route := range []struct {
+		name    string
+		line    string
+		laneKey string
+		lane    string
+	}{
+		{"publish", "listener publish", "topic", subject},
+		{"send", "listener send", "target_session", "ses_denied_target"},
+	} {
+		for _, tc := range []struct {
+			name        string
+			err         error
+			wantStatus  int
+			wantRetry   string
+			wantBody    string
+			wantOutcome string
+		}{
+			{
+				name:        "a publish the grant denies",
+				err:         denied,
+				wantStatus:  http.StatusForbidden,
+				wantRetry:   "",
+				wantBody:    listenerwire.PublishDeniedPrefix + ": " + denied.Error(),
+				wantOutcome: "publish_denied",
+			},
+			{
+				name:        "a bus that did not answer",
+				err:         unreachable,
+				wantStatus:  http.StatusServiceUnavailable,
+				wantRetry:   "1",
+				wantBody:    busUnansweredPrefix + ": " + unreachable.Error(),
+				wantOutcome: "bus_unavailable",
+			},
+		} {
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+				recorder, record := serveRecorded(t, func(logger *logging.Logger) http.HandlerFunc {
+					return func(w http.ResponseWriter, r *http.Request) {
+						rec := &requestRecord{logger: logger, line: route.line, laneKey: route.laneKey, lane: route.lane}
+						rec.refuseBusUnavailable(w, tc.err)
+					}
+				}, postJSON("/v1/messages/publish", "{}"))
+				if recorder.Code != tc.wantStatus {
+					t.Fatalf("status = %d, want %d; body = %s", recorder.Code, tc.wantStatus, recorder.Body.String())
+				}
+				if got := recorder.Header().Get("Retry-After"); got != tc.wantRetry {
+					t.Fatalf("Retry-After = %q, want %q", got, tc.wantRetry)
+				}
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+					t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
+				}
+				if refusal.Error != tc.wantBody {
+					t.Fatalf("the refusal reads %q, want %q", refusal.Error, tc.wantBody)
+				}
+				assertRecordFields(t, record, map[string]any{
+					"msg":         route.line,
+					"level":       "WARN",
+					"outcome":     tc.wantOutcome,
+					"status":      float64(tc.wantStatus),
+					route.laneKey: route.lane,
+				})
+			})
+		}
+	}
+}

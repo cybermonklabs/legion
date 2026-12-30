@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Set `migrateDeadlineSeconds` on `gcp:Dispatch` to bound the `migrateStep` Job's run: it sets the Job's `activeDeadlineSeconds` and the apply's create and update wait on the Job, 1,800 seconds when unset. The deadline counts the Job pod's start, so a value below 120 is refused; so is one above 9,223,372,036, which Pulumi cannot read as a wait, and the input without `migrateStep`. Give a consumer's apply job a deadline above the Job's wait plus the app Deployment's.
+time: 2026-12-18T20:15:00Z
+custom:
+    Issue: INFRA-7368

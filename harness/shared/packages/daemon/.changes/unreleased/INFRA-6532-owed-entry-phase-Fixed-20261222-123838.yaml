@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  When the workflow core refuses a late report and resends a newer entry, its internal `owe_entry`
+  effect records the phase at that entry's task and place. The start the worker receives is unchanged.
+time: 2026-12-22T12:38:38Z
+custom:
+    Issue: INFRA-6532

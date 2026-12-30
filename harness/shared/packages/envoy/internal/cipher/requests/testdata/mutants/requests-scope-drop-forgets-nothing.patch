@@ -1,0 +1,13 @@
+# requests-scope-drop-forgets-nothing: a reread drops nothing from the scope tokens, so after a reread of a store that lists no value
+# version a release is served the token minted from the value as it stood before.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestARereadThatMovesOrFailsMakesTheNextScopeReleaseMint
+
+--- a/packages/envoy/internal/cipher/requests/scope_tokens.go
++++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
+@@ -329,4 +329,4 @@
+ // name a reread moved (policy.Lookup.Moved). A new value is a new scope already, since a scope is
+ // keyed by the value's own bytes; this forgets the tokens of the value the reread replaced, and
+ // has the next release of a value a failed reread left as it was mint again.
+-func (m *Machine) DropScopeTokens(name string) { m.scopeTokens.drop(name) }
++func (m *Machine) DropScopeTokens(name string) {} // MUTANT: a reread drops no scope token.

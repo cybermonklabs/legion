@@ -1,0 +1,4 @@
+drop trigger check_states_owe_reparented_approval on issues;
+drop function check_states_owe_reparented_approval();
+drop index check_state_serials_parent_verification_owed;
+alter table check_state_serials drop column parent_verification_owed;

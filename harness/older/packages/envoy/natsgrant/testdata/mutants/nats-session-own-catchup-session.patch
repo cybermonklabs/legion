@@ -1,0 +1,18 @@
+# nats-session-own-catchup-session: a session's grant publishes its own session's catch-up subjects, though it is issued in CLIENTS until the Session step.
+# package: ./natsgrant/
+# must fail: TestNoClientsGrantPublishesACatchupSession
+# package: ./internal/cipher/natscallout/
+# must fail: TestNoAdmittedKindPublishesACatchupSession
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -636,7 +636,9 @@
+ 	if !SessionToken(sessionID) {
+ 		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)
+ 	}
+-	return session(sessionID, bus.SessionReplies(sessionID)), nil
++	grant := session(sessionID, bus.SessionReplies(sessionID))
++	grant.Publish = append(grant.Publish, "envoy.catchup.v1."+sessionID+".session.>")
++	return grant, nil
+ }
+ 
+ func SessionToken(id string) bool {

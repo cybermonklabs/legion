@@ -1,0 +1,1 @@
+{"expires_at":"2026-12-02T05:39:22.760113Z","values":{"DEMO_GITHUB_APP":"{\"installations\":{\"acme-org\":{\"installation_id\":12345678,\"token\":\"ghs_standin_acme-org_1\",\"expires_at\":\"2026-12-01T18:39:22Z\"}}}"},"github_left_out":{"DEMO_GITHUB_APP":{"acme-org":["issues","statuses:write","workflows"]}}}

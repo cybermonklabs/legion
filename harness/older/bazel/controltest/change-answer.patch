@@ -1,0 +1,5 @@
+--- a/bazel/controltest/fixture/fixture.go
++++ b/bazel/controltest/fixture/fixture.go
+@@ -3 +3 @@
+-func answer() int { return 42 }
++func answer() int { return 41 }

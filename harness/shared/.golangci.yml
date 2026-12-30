@@ -1,0 +1,18 @@
+version: "2"
+run:
+  relative-path-mode: wd
+linters:
+  default: standard
+  enable:
+    - paralleltest
+    - nolintlint
+  settings:
+    paralleltest:
+      ignore-missing-subtests: true
+    nolintlint:
+      require-explanation: true
+      allow-no-explanation: [staticcheck]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false

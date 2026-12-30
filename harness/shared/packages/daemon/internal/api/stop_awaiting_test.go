@@ -1,0 +1,68 @@
+package api
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-208"
+	for _, tc := range []struct {
+		name string
+		task string
+	}{
+		{name: "with no plan given", task: "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()})
+			since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+			h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+				Project: testProject, Title: root, Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
+				LastDispatchSeq: 3, Awaiting: &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 3, At: since}}})
+			architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+			before := planTaskStates(t, h, root)
+
+			refusal := intake.TaskAwaitsPerson(root, tc.task)
+			refusedSaying(t, stopTask(h, architect.grant(t), root, tc.task), refusal.Status, refusal.Code, refusal.Message)
+
+			got := recordedChild(t, h, root)
+			if got == nil || got.Phase != phase.AwaitingPerson || got.Hold != nil || got.Awaiting == nil || got.Awaiting.Ask != "ask-1" {
+				t.Fatalf("%s once its stop was refused = %#v, want it still awaiting the person on ask-1 with no hold", root, got)
+			}
+			if after := planTaskStates(t, h, root); len(after) != len(before) {
+				t.Fatalf("the plan tasks of %s once its stop was refused = %v, want them as they stood before it, %v", root, after, before)
+			}
+		})
+	}
+}
+
+func planTaskStates(t *testing.T, h *harness, key string) map[string]record.TaskState {
+	t.Helper()
+	states := map[string]record.TaskState{}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := record.NewStore().Plan(context.Background(), tx, key, 1)
+		if err != nil || stored == nil {
+			return err
+		}
+		for _, task := range stored.Tasks {
+			states[task.Task] = task.State
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the plan of %s: %v", key, err)
+	}
+	return states
+}

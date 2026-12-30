@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "entry": {
+      "type": "string"
+    },
+    "serving": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "entry",
+    "serving"
+  ],
+  "type": "object"
+}

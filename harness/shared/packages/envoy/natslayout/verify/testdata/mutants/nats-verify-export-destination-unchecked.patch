@@ -1,0 +1,13 @@
+# nats-verify-export-destination-unchecked: export-destination drops its refusal of an export that names no account.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/export-empty-to
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -145,6 +145,7 @@
+ }
+ 
+ func exportDestination(j *judge) {
++	return
+ 	for _, a := range j.l.Accounts {
+ 		for _, e := range a.ServiceExports {
+ 			if len(e.To) == 0 {

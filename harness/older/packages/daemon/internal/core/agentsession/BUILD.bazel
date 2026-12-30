@@ -1,0 +1,22 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "agentsession",
+    srcs = [
+        "codec.go",
+        "doc.go",
+        "step.go",
+        "types.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/agentsession",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_result_after_cancel",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":agentsession",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/result-after-cancel.patch",
+)
