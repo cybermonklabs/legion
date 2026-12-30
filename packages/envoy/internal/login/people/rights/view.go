@@ -88,15 +88,22 @@ func (v View) Check(s Subject) error {
 	if v.held(s) {
 		return ErrHeld
 	}
-	if s.Member == MemberFull && v.limited(s) {
-		return ErrRenew
-	}
 	for _, key := range s.Granted {
 		if !v.sees(s, key) {
 			return ErrRenew
 		}
 	}
 	return nil
+}
+
+// Judged is the authority as the list judges it: a person whom the list limits is limited, also while the
+// kind that the sign-in was told still says full. Everybody else keeps that kind, since a person whom the
+// list does not limit need not be a colleague.
+func (v View) Judged(s Subject) Subject {
+	if v.limited(s) {
+		s.Member = MemberLimited
+	}
+	return s
 }
 
 // Dependent reports whether the authority ends with the contact to Dispatch: that of a limited person,
