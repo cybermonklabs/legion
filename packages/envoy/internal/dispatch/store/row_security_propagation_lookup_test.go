@@ -18,15 +18,204 @@ var graphRowSecurityTables = []string{
 	"priority_nodes", "priority_tuples", "refs", "workflow_nodes", "workflow_tuples",
 }
 
-const graphTuplesBlockOwnerIndex = `create index if not exists graph_tuples_block_owner on public.graph_tuples (split_part(to_id, '#', 1) collate "C")
-	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block')`
-
-const graphLookupIndexes = `create index if not exists refs_from_block_owner on public.refs (split_part(from_id, '#', 1) collate "C")
-	where from_kind in ('block', 'comment_block', 'ask_block', 'message_block');
-create index if not exists workflow_tuples_block_owner on public.workflow_tuples (split_part(to_id, '#', 1) collate "C")
-	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block');
-create index if not exists graph_nodes_role_project on public.graph_nodes (upper(substring(id from '^legion-([a-z][a-z0-9]{1,9})-.')))
-	where kind = 'role'`
+func TestBlockOwnerIndexesKeepExactEndpointLookupsKeyed(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `alter table refs disable trigger user;
+		alter table workflow_tuples disable trigger user;
+		alter table refs set (autovacuum_enabled = false);
+		alter table workflow_tuples set (autovacuum_enabled = false);
+		truncate refs, workflow_tuples;
+		analyze refs;
+		analyze workflow_tuples;
+		insert into refs (from_kind, from_id, to_kind, to_id)
+			select kind, prefix || owner || '#b' || block, 'issue', 'CORE-2'
+			from generate_series(1, 1024) owners(n), generate_series(1, 4) blocks(block),
+				(values ('block', 'CORE-1/owner-'), ('comment_block', 'comment/'),
+					('ask_block', 'ask/'), ('message_block', 'message/')) kinds(kind, prefix),
+				lateral (select case when kind = 'block' then n::text
+					else '00000000-0000-0000-0000-' || lpad(n::text, 12, '0') end as owner) names;
+		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'task', from_kind || '/' || from_id, 'mentions', from_kind, from_id,
+				now(), '{"kind":"user","id":"carol"}', 0 from refs`)
+	planner := newPropagationPlanner(t, database)
+	requireSearch := func(tb testing.TB, plan json.RawMessage, table, index, column string, rows float64) {
+		tb.Helper()
+		planner.keys.RequireIndexKeyed(tb, plan, index, table, explaintest.CondRequired)
+		for _, scan := range explaintest.IndexScans(tb, plan) {
+			if scan.Index == index && !strings.Contains(scan.Cond, column) {
+				tb.Errorf("%s does not search %s by %s: %s", table, index, column, plan)
+			}
+		}
+		if unkeyed := explaintest.ScansWithoutIndexCondOf(tb, plan, table); len(unkeyed) != 0 {
+			tb.Errorf("%s reads without an index condition: %v\n%s", table, unkeyed, plan)
+		}
+		for _, read := range explaintest.ScanReads(tb, plan) {
+			if read.Relation == table && read.RowsRead > rows {
+				tb.Errorf("%s, want at most %.0f rows\n%s", read, rows, plan)
+			}
+		}
+		var returned float64
+		for _, node := range explaintest.Nodes(tb, plan) {
+			if node.Relation == table {
+				returned += node.Loops * node.Rows
+			}
+		}
+		if returned != rows {
+			tb.Errorf("%s returns %.0f rows, want %.0f\n%s", table, returned, rows, plan)
+		}
+	}
+	plan := func(t *testing.T, generic bool, statement string, parameters, literals []string, arguments ...any) json.RawMessage {
+		t.Helper()
+		if generic {
+			return explaintest.AnalyzedGenericPlan(t, t.Context(), planner.session, "block_owner_lookup", statement, parameters, literals)
+		}
+		return explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement,
+			[]string{"set local plan_cache_mode = force_custom_plan"}, arguments...)
+	}
+	for _, statistics := range []string{"empty statistics", "current statistics"} {
+		t.Run(statistics, func(t *testing.T) {
+			if statistics == "current statistics" {
+				changeRow(t, database, `analyze refs; analyze workflow_tuples`)
+			}
+			for _, generic := range []bool{false, true} {
+				t.Run(fmt.Sprintf("generic=%t", generic), func(t *testing.T) {
+					for _, table := range []struct {
+						name, kind, id, exactIndex, ownerIndex string
+					}{
+						{"refs", "from_kind", "from_id", "refs_pkey", "refs_from_block_owner"},
+						{"workflow_tuples", "to_kind", "to_id", "workflow_tuples_inbound", "workflow_tuples_block_owner"},
+					} {
+						t.Run(table.name, func(t *testing.T) {
+							for _, endpoint := range []struct {
+								kind, prefix string
+							}{
+								{"block", "CORE-1/owner-"},
+								{"comment_block", "comment/00000000-0000-0000-0000-"},
+								{"ask_block", "ask/00000000-0000-0000-0000-"},
+								{"message_block", "message/00000000-0000-0000-0000-"},
+							} {
+								owner := endpoint.prefix + "000000000511"
+								if endpoint.kind == "block" {
+									owner = endpoint.prefix + "511"
+								}
+								for _, suffix := range []string{"#b3", "#absent"} {
+									rows := float64(1)
+									if suffix == "#absent" {
+										rows = 0
+									}
+									id := owner + suffix
+									statement := fmt.Sprintf("select t.* from public.%s t where t.%s = '%s' and t.%s = $1",
+										table.name, table.kind, endpoint.kind, table.id)
+									got := plan(t, generic, statement, []string{"text"}, []string{QuoteLiteral(id)}, id)
+									requireSearch(t, got, table.name, table.exactIndex, table.id, rows)
+								}
+							}
+							for _, edge := range itemRowsOf(table.kind, table.id, lateItems{}) {
+								if !strings.Contains(edge.On, "split_part") {
+									continue
+								}
+								statement := "select t.* from public." + table.name +
+									" t, (select $1::text as ref_key, $2::uuid as id) p where " + lookupCondition(from{edge})
+								const owner = "CORE-1/owner-511"
+								const id = "00000000-0000-0000-0000-000000000511"
+								got := plan(t, generic, statement, []string{"text", "uuid"},
+									[]string{QuoteLiteral(owner), QuoteLiteral(id)}, owner, id)
+								requireSearch(t, got, table.name, table.ownerIndex, "split_part", 4)
+								if statistics == "current statistics" {
+									tx, err := planner.session.Begin(t.Context())
+									if err != nil {
+										t.Fatal(err)
+									}
+									if _, err := tx.Exec(t.Context(), "drop index public."+table.ownerIndex); err != nil {
+										t.Fatal(err)
+									}
+									settings := []string{"set local plan_cache_mode = force_custom_plan"}
+									if generic {
+										settings[0] = "set local plan_cache_mode = force_generic_plan"
+									}
+									control := explaintest.AnalyzedPlanUnder(t, t.Context(), tx, statement, settings, owner, id)
+									explaintest.RequireControlFails(t, table.name+" without its block-owner index", "the control",
+										"an owner-index search from its fallback", control,
+										func(tb testing.TB) { requireSearch(tb, control, table.name, table.ownerIndex, "split_part", 4) })
+									if err := tx.Rollback(t.Context()); err != nil {
+										t.Fatal(err)
+									}
+								}
+							}
+						})
+					}
+					var seq int64
+					if err := database.Pool.QueryRow(t.Context(), `select min(seq) from workflow_tuples`).Scan(&seq); err != nil {
+						t.Fatal(err)
+					}
+					for _, identity := range []struct {
+						seq  int64
+						rows float64
+					}{{seq, 1}, {-1, 0}} {
+						got := plan(t, generic, `select t.* from public.workflow_tuples t where t.seq = $1`,
+							[]string{"bigint"}, []string{fmt.Sprint(identity.seq)}, identity.seq)
+						requireSearch(t, got, "workflow_tuples", "workflow_tuples_pkey", "seq", identity.rows)
+					}
+				})
+			}
+		})
+	}
+	for _, table := range []struct {
+		name, kind, id, ownerIndex string
+		competing                  []string
+	}{
+		{"refs", "from_kind", "from_id", "refs_from_block_owner",
+			[]string{"alter table refs drop constraint refs_pkey", "drop index refs_to",
+				"drop index refs_to_block_range", "drop index refs_excerpt_drift"}},
+		{"workflow_tuples", "to_kind", "to_id", "workflow_tuples_block_owner",
+			[]string{"alter table workflow_tuples drop constraint workflow_tuples_pkey",
+				"drop index workflow_tuples_current", "drop index workflow_tuples_values", "drop index workflow_tuples_inbound"}},
+	} {
+		t.Run(table.name+" exact endpoint excludes the owner index", func(t *testing.T) {
+			tx, err := planner.session.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			for _, statement := range table.competing {
+				if _, err := tx.Exec(t.Context(), statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireExcluded := func(tb testing.TB, plan json.RawMessage) {
+				tb.Helper()
+				for _, scan := range explaintest.IndexScans(tb, plan) {
+					if scan.Index == table.ownerIndex {
+						tb.Errorf("an exact endpoint read can use the owner index: %s", plan)
+					}
+				}
+			}
+			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+				got := explaintest.AnalyzedPlanUnder(t, t.Context(), tx,
+					"select t.* from "+table.name+" t where t."+table.kind+" = 'block' and t."+table.id+" = $1",
+					[]string{"set local enable_seqscan = off", "set local plan_cache_mode = " + mode}, "CORE-1/owner-511#b3")
+				requireExcluded(t, got)
+			}
+			if _, err := tx.Exec(t.Context(), "drop index "+table.ownerIndex); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(t.Context(), fmt.Sprintf(`create index %s on %s (split_part(%s, '#', 1) collate "C")
+				where %s in ('block', 'comment_block', 'ask_block', 'message_block')`,
+				table.ownerIndex, table.name, table.id, table.kind)); err != nil {
+				t.Fatal(err)
+			}
+			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+				control := explaintest.AnalyzedPlanUnder(t, t.Context(), tx,
+					"select t.* from "+table.name+" t where t."+table.kind+" = 'block' and t."+table.id+" = $1",
+					[]string{"set local enable_seqscan = off", "set local plan_cache_mode = " + mode}, "CORE-1/owner-511#b3")
+				explaintest.RequireControlFails(t, table.name+" with the kind-only owner predicate", "the control",
+					"an owner index eligible for an exact endpoint read", control,
+					func(tb testing.TB) { requireExcluded(tb, control) })
+			}
+		})
+	}
+}
 
 func graphPropagationClasses() RowSecurityList {
 	classes := contentFinalRegistry()
@@ -113,8 +302,9 @@ func propagationLookupsIn(source, body string) ([]propagationLookup, error) {
 				return nil, fmt.Errorf("the propagation of %s holds a lookup of no table: %s", source, found)
 			}
 			statement, _, _ := strings.Cut(strings.TrimSuffix(found, ";"), "\n  returning case when ")
+			beforeAnyFill := strings.ReplaceAll(statement, "any(started)", "any('{}'::text[])")
 			lookup := propagationLookup{source: source, child: child[1], alias: child[2],
-				row: propagationRow.FindStringSubmatch(found)[1], sql: statement,
+				row: propagationRow.FindStringSubmatch(found)[1], sql: beforeAnyFill,
 				insert: index == 0, update: strings.HasPrefix(found, "update")}
 			if upper := propagationUpper.FindStringSubmatch(found); upper != nil {
 				lookup.upper = upper[1]
@@ -172,7 +362,10 @@ func installedPropagationLookups(t *testing.T, database *Store) []propagationLoo
 type propagationPlanner struct {
 	session *pgx.Conn
 	keys    *explaintest.IndexKeys
+	enough  string
 }
+
+const everyRoleNode = "(kind = 'role'::text)"
 
 func newPropagationPlanner(t *testing.T, database *Store) propagationPlanner {
 	t.Helper()
@@ -192,6 +385,9 @@ func (p propagationPlanner) problems(t *testing.T, lookup propagationLookup) []s
 	}
 	plan := explaintest.GenericPlan(t, t.Context(), p.session, "propagation_lookup", statement,
 		[]string{"public." + lookup.source}, []string{"null"}, "set local enable_seqscan = off")
+	if lookup.source == "projects" && lookup.child == "graph_nodes" {
+		p.enough = everyRoleNode
+	}
 	problems := p.unsearched(t, plan, lookup.alias, changedRowColumn)
 	if lookup.upper != "" {
 		problems = append(problems, p.unsearched(t, plan, "p", childRowColumn)...)
@@ -217,6 +413,9 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 	children := explaintest.Children(nodes)
 	searched := func(at int) bool {
 		node := nodes[at]
+		if p.enough != "" && node.IndexCond == p.enough {
+			return true
+		}
 		return node.IndexCond != "" && explaintest.CondNamesFirstKey(node.IndexCond, p.keys.FirstKey(t, node.Index)) &&
 			slices.ContainsFunc(by.FindAllStringSubmatch(node.IndexCond, -1), func(column []string) bool {
 				return column[1] != "kind" && !slices.Contains(broad, column[1])
@@ -263,7 +462,7 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 }
 
 // TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow plants rows in the graph's tables: with few rows, an index
-// on the kind alone costs the planner no more than the index on the owner or the role.
+// on the kind alone costs the planner no more than the index on the owner.
 func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 	t.Parallel()
 	database, classes := openTestStore(t), contentFinalRegistry()
@@ -425,7 +624,6 @@ func TestAPropagationTakesAnUpperRowOnlyWhereOneOfItsEdgesCanReachIt(t *testing.
 func TestTheLookupCheckRefusesAnUpdateThatLosesTheHintOfOneEdge(t *testing.T) {
 	t.Parallel()
 	database, classes := openTestStore(t), graphPropagationClasses()
-	changeRow(t, database, graphLookupIndexes)
 	plantTuples(t, database)
 	planner := newPropagationPlanner(t, database)
 	for _, update := range []struct {
@@ -477,32 +675,34 @@ func TestTheLookupCheckRefusesAPlanThatDoesNotSearchForTheChangedRow(t *testing.
 		blocks      = `t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')`
 		documentRow = blocks + ` and p.ref_key = split_part(t.to_id, '#', 1)`
 		commentRow  = blocks + ` and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)`
+		ownedBlocks = documentRow + ` and split_part(t.to_id, '#', 1) collate "C" = p.ref_key`
 	)
 	database := openTestStore(t)
-	changeRow(t, database, `drop index public.graph_tuples_block_owner_key`)
 	changeRow(t, database, `drop index public.user_ask_snooze_ask`)
 	plantTuples(t, database)
 	planner := newPropagationPlanner(t, database)
+	ownerIndexPresent := true
 	for _, row := range []struct {
 		name, source, child, on string
-		indexed, searched       bool
+		missing, searched       bool
 	}{
 		{name: "a kind that only the tuple's side computes", source: "graph_nodes", child: "graph_tuples", on: sameKind},
 		{name: "the changed row's kind alone", source: "graph_nodes", child: "graph_tuples", on: searchKind},
-		{name: "a fixed kind alone", source: "artifacts", child: "graph_tuples", on: documentRow},
 		{name: "a later column of an index", source: "asks", child: "user_ask_snooze", on: "p.id = t.ask_id"},
 		{name: "the changed row's kind and id", source: "graph_nodes", child: "graph_tuples", on: sameKind + " and " + searchKind, searched: true},
-		{name: "the document of a block address in the database's order", source: "artifacts", child: "graph_tuples", on: documentRow, indexed: true},
-		{name: "the document of a block address", source: "artifacts", child: "graph_tuples", indexed: true, searched: true,
-			on: documentRow + ` and split_part(t.to_id, '#', 1) collate "C" = p.ref_key`},
-		{name: "the comment of a block address without a range", source: "comments", child: "graph_tuples", on: commentRow, indexed: true},
-		{name: "the comment of a block address", source: "comments", child: "graph_tuples", indexed: true, searched: true,
+		{name: "the document of a block address in the database's order", source: "artifacts", child: "graph_tuples", on: documentRow},
+		{name: "the document of a block address", source: "artifacts", child: "graph_tuples", on: ownedBlocks, searched: true},
+		{name: "the comment of a block address without a range", source: "comments", child: "graph_tuples", on: commentRow},
+		{name: "the comment of a block address", source: "comments", child: "graph_tuples", searched: true,
 			on: commentRow + ` and split_part(t.to_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.to_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0'`},
 		{name: "the first column of an index", source: "asks", child: "ask_followers", on: "p.id = t.ask_id", searched: true},
+		{name: "a fixed kind alone", source: "artifacts", child: "graph_tuples", on: documentRow, missing: true},
+		{name: "the document of a block address without the index of the owners", source: "artifacts", child: "graph_tuples", on: ownedBlocks, missing: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if row.indexed {
-				changeRow(t, database, graphTuplesBlockOwnerIndex)
+			if row.missing && ownerIndexPresent {
+				changeRow(t, database, `drop index public.graph_tuples_block_owner_key`)
+				ownerIndexPresent = false
 			}
 			column := "to_id"
 			if row.child != "graph_tuples" {

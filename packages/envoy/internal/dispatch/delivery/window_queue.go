@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type windowQueue struct {
@@ -225,18 +226,18 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 			return read, err
 		}
 	}
+	// A group that has ended stays. The rows of the group behind it and its own CI rows take their pull requests from it, and a
+	// run asked for again writes such rows at any later time. Without it they could show those of a hidden project.
 	if everyHead {
-		if _, err := tx.Exec(ctx, `
-			update merge_window_merge_groups set destroyed_at = $3
-			where repo = $1 and destroyed_at is null and not (head_sha = any($2::text[])) and received_at < $3::timestamptz - interval '1 hour'`,
-			repo.full, groups, read.started); err != nil {
+		const left = `repo = $1 and destroyed_at is null and not (head_sha = any($2::text[])) and received_at < $3::timestamptz - interval '1 hour'`
+		if err := store.ExecLockWait(ctx, tx, `select 1 from `+store.MergeGroupsFromTheFront(`(select repo, head_sha from merge_window_merge_groups where `+left+`)`)+` c
+				join merge_window_merge_groups p using (repo, head_sha)
+			order by c.place, p.repo, p.head_sha for no key update of p`, repo.full, groups, read.started); err != nil {
 			return read, err
 		}
-	}
-	if _, err := tx.Exec(ctx, `
-		delete from merge_window_merge_groups where repo = $1 and destroyed_at < $2::timestamptz - $3::interval`,
-		repo.full, read.started, windowReplayHorizon); err != nil {
-		return read, err
+		if _, err := tx.Exec(ctx, `update merge_window_merge_groups set destroyed_at = $3 where `+left, repo.full, groups, read.started); err != nil {
+			return read, err
+		}
 	}
 	if err := carryAgainstHeld(ctx, tx, repo.full, recorded); err != nil {
 		return read, err

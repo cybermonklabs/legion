@@ -1,0 +1,11 @@
+set local lock_timeout = '500ms';
+drop trigger merge_window_repositories_landed on public.merge_window_repositories;
+drop trigger ci_workflow_runs_landed on public.ci_workflow_runs;
+drop trigger branch_commits_landed on public.branch_commits;
+drop function public.settle_landed_commit(text, text);
+drop function public.merge_window_repositories_landed();
+drop function public.ci_workflow_runs_landed();
+drop function public.branch_commits_landed();
+drop table public.landed_commits;
+alter table public.branch_commits drop column on_default_branch;
+drop function public.landed_commits_notify();

@@ -164,12 +164,12 @@ func (r *StoreWriterRig) LensedDocumentRemoval() apitest.StoreWriter {
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)), node, row,
 			{
 				Name: "the finding's node row", Order: apitest.NodeStep,
-				Hold: apitest.HoldNodeRow(refs.BlockNodeKind, &finding), At: apitest.NodeWriteStatement,
+				Hold: apitest.HoldNodeRow(refs.BlockNodeKind, &finding), At: apitest.GraphInputLockStatement,
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
 			{
 				Name: "the lens's node row", Order: apitest.NodeStep,
-				Hold: apitest.HoldNodeRow(graphstore.KindLens, &lens), At: apitest.NodeWriteStatement,
+				Hold: apitest.HoldNodeRow(graphstore.KindLens, &lens), At: apitest.GraphInputLockStatement,
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
 			{

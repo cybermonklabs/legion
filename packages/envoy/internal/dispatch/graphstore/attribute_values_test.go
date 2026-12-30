@@ -40,7 +40,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		}
 	}
 	runArms := func(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple, claims []Claim) error {
-		arms, params, err := WriteArms(1, nodes, tuples, claims)
+		arms, params, err := WriteArms(ctx, 1, nodes, tuples, claims)
 		if err != nil {
 			return err
 		}

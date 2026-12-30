@@ -36,7 +36,7 @@ func propagationEvents(t *testing.T, classes RowSecurityList, name string, insta
 // that named it before it stood. The control takes the reason away, and an update then passes them on too.
 func TestEveryFixedKeyTableHasNoMutableProtectionSource(t *testing.T) {
 	t.Parallel()
-	classes := graphPropagationClasses()
+	classes := RowSecurityClasses
 	active := slices.DeleteFunc(slices.Sorted(maps.Keys(classes)), func(name string) bool { return !classes[name].installed() })
 	for _, name := range []string{"issues", "projects"} {
 		if RowSecurityClasses[name].FixedKeys == "" {

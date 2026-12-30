@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -281,6 +282,10 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 		sql := strings.Join(words, " ")
 		switch strings.ToLower(words[0]) {
 		case "select", "with":
+			// It reads no row, and the bound that it puts back stands in the pass's own transaction alone.
+			if statement.SQL == store.RestoreStatementTimeout {
+				continue
+			}
 		case "begin", "commit", "rollback", "insert", "update", "delete":
 			continue
 		default:

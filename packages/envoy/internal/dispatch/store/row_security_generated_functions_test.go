@@ -66,6 +66,13 @@ func generatedStatements(t *testing.T) []string {
 		}
 		texts = append(texts, text)
 	}
+	names, joined, err := registryObjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		texts = append(texts, joined[name])
+	}
 	var statements []string
 	for _, text := range texts {
 		statements = append(statements, statedFunctions(t, text)...)

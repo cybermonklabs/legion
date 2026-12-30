@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -122,7 +124,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/issues/resolve":          {Target: "/api/v1/issues/resolve?ref=$issue", Statement: apitest.StatementOf(`\bselect\s+key\s+from\s+issues\s+where\s+key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}":            {Target: "/api/v1/issues/$issue", Statement: apitest.StatementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
 	"GET /api/v1/issues/{key}/map":        {Target: "/api/v1/issues/$issue/map", Statement: apitest.IssueMapReadStatement},
-	"GET /api/v2/issues/{key}/close":      {Target: "/api/v2/issues/$issue/close", Statement: apitest.StatementOf(`\bfrom\s+issue_close_requests\b`)},
+	"GET /api/v2/issues/{key}/close":      {Target: "/api/v2/issues/$issue/close", Statement: apitest.StatementOf(`\bfrom\s+issue_close_requests\b`), ReadsForWriter: true},
 	"GET /api/v2/issues/{key}/map":        {Target: "/api/v2/issues/$issue/map", Statement: apitest.IssueMapReadStatement},
 	"GET /api/v2/issues/{key}/tree": {Target: "/api/v2/issues/$issue/tree",
 		Statement: apitest.StatementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
@@ -454,6 +456,12 @@ func (w *DriveWorld) DriveRead(t *testing.T, name string, drive apitest.RowDrive
 			apitest.CheckSignedTaskRead(t, name, apitest.WantStatus(t, what, answer, http.StatusOK), w.taskReportRead)
 		}
 	}
+	if answers := driveAnswers[name]; answers != nil {
+		checkAnswer = func(t *testing.T, what string, answer *httptest.ResponseRecorder) {
+			t.Helper()
+			answers(w, t, what, answer)
+		}
+	}
 	if drive.StepReportTarget != "" {
 		t.Run("step report", func(t *testing.T) {
 			w.driveReadTarget(t, name, name, drive.StepReportTarget, drive, tally, w.reportRead.RequireReceipt)
@@ -468,6 +476,29 @@ func (w *DriveWorld) DriveRead(t *testing.T, name string, drive apitest.RowDrive
 		w.driveReadTarget(t, name, "", drive.Plain.Target, *drive.Plain, tally, nil)
 	}
 	tally.Rows++
+}
+
+var driveAnswers = map[string]func(w *DriveWorld, t *testing.T, what string, answer *httptest.ResponseRecorder){
+	"GET /api/v2/issues/{key}/close": (*DriveWorld).requireCloseState,
+}
+
+func (w *DriveWorld) requireCloseState(t *testing.T, what string, answer *httptest.ResponseRecorder) {
+	t.Helper()
+	want := api.IssueCloseStateForTest{
+		Issue: w.Values["issue"],
+		State: "open",
+		Blockers: []core.IssueCloseBlockerForTest{
+			{Rule: apicode.CloseChildOpen.Name(), Keys: []string{w.Values["child"]}, Count: 1},
+			{Rule: apicode.CloseCheckPending.Name(), Keys: []string{"k1", "k4"}, Count: 2},
+			{Rule: apicode.CloseAskOpen.Name(), Keys: []string{w.Values["openAsk"], w.Values["ask"]}, Count: 2},
+		},
+	}
+	if err := w.Raw.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, want.Issue).Scan(&want.Revision); err != nil {
+		t.Fatalf("read the revision of %s: %v", want.Issue, err)
+	}
+	if got := apitest.DecodeBody[api.IssueCloseStateForTest](t, answer); !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: the close state is %+v, want %+v", what, got, want)
+	}
 }
 
 func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive apitest.RowDrive, tally *apitest.DriveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
@@ -554,9 +585,15 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 			continue
 		}
 		oracle := writer.Request(t, target)
-		oracle = oracle.WithContext(context.WithValue(oracle.Context(), apitest.WritingOracle{}, true))
-		answered := w.Rig.Serve(oracle)
-		w.Tracer.Settle(t, "after "+writer.Who+" on "+target)
+		var answered *httptest.ResponseRecorder
+		if drive.ReadsForWriter {
+			what := writer.Who + " on " + target
+			apitest.RequireReadsWrites(t, row, what, w.Tracer.Window(t, what, 0, func() { answered = w.Rig.Serve(oracle) }))
+		} else {
+			oracle = oracle.WithContext(context.WithValue(oracle.Context(), apitest.WritingOracle{}, true))
+			answered = w.Rig.Serve(oracle)
+			w.Tracer.Settle(t, "after "+writer.Who+" on "+target)
+		}
 		if drive.ReadOnlyRefused {
 			if why := apitest.NotTheGatesRefusal(answer, contracts.DispatchReadOnlyToken, ""); why != "" {
 				t.Errorf("%s: %s, want 403 %s", what, why, contracts.DispatchReadOnlyToken)

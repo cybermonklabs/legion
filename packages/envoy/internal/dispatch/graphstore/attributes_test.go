@@ -34,11 +34,11 @@ func TestANodeWrittenFromAStructReadsBackEqual(t *testing.T) {
 		t.Fatalf("read the typed node: attributes %+v, held %t, err %v; want %+v", got.Attributes, held, err, want)
 	}
 	node.Kind, node.ID, node.Supertag = KindArtifact, "bare-attributes", SupertagDocument
-	if _, _, err := WriteArms(1, []Node{node}, nil, nil); err == nil || !strings.Contains(err.Error(), node.Supertag) {
+	if _, _, err := WriteArms(ctx, 1, []Node{node}, nil, nil); err == nil || !strings.Contains(err.Error(), node.Supertag) {
 		t.Fatalf("encode a node with the wrong struct: %v, want an error naming %q", err, node.Supertag)
 	}
 	node.Attributes = nil
-	arms, args, err := WriteArms(1, []Node{node}, nil, nil)
+	arms, args, err := WriteArms(ctx, 1, []Node{node}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

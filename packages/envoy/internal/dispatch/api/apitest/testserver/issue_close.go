@@ -27,7 +27,7 @@ type CloseRig struct {
 	Daemon  TourCaller
 }
 
-func NewCloseRig(t *testing.T, project string) CloseRig {
+func NewCloseRig(t *testing.T, project string, routes ...apitest.GitHubRoute) CloseRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	options := ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
@@ -35,7 +35,7 @@ func NewCloseRig(t *testing.T, project string) CloseRig {
 			return http.StatusOK, "behind"
 		}
 		return http.StatusOK, "diverged"
-	})
+	}, routes...)
 	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 	handler, database, _, served := NewRegisteredTestServer(t, options)
 	tour := &RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}

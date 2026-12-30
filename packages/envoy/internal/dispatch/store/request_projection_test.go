@@ -63,3 +63,14 @@ func TestRequestPriorityWritesKeepHiddenMemberships(t *testing.T) {
 		}
 	}
 }
+
+func requireProjectionKeys(t *testing.T, ctx context.Context, q Queryer, statement string, want []string) {
+	t.Helper()
+	var got []string
+	if err := q.QueryRow(ctx, statement).Scan(&got); err != nil {
+		t.Fatalf("read projection keys: %v", err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("projection keys = %v, want %v", got, want)
+	}
+}

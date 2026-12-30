@@ -1,0 +1,496 @@
+package delivery
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const lockedPullRequest = 153
+
+type lockedState struct {
+	name                         string
+	named, headStored, delivered bool
+}
+
+type lockedRig struct {
+	*itemProtectionRig
+	stored DeliveryRun
+}
+
+func newLockedRig(t *testing.T, state lockedState) *lockedRig {
+	t.Helper()
+	r := &lockedRig{itemProtectionRig: newItemProtectionRig(t)}
+	started := firstSourceMerged.Add(-time.Hour)
+	r.stored = changeTestRun(lockedPullRequest, DeliveryRunKindPRChecks, started, started)
+	r.stored.Repo, r.stored.HeadSHA = gadgetsRepo, firstSourceHead(lockedPullRequest)
+	if state.named {
+		r.stored.PRNumber = new(lockedPullRequest)
+	}
+	seed := []lockedWrite{storesRun, storesJobs}
+	if state.headStored {
+		seed = append([]lockedWrite{storesHead}, seed...)
+	}
+	if state.delivered {
+		seed = append(seed, delivers(r.away))
+	}
+	for _, write := range seed {
+		if err := write.run(r.ctx, r, r.pool); err != nil {
+			t.Fatalf("seed %s: %v", write.name, err)
+		}
+	}
+	return r
+}
+
+// lockedWrite is a write about the pull request. While between is locked, the write has taken one of its locks and waits
+// for the next.
+type lockedWrite struct {
+	name, between string
+	run           func(context.Context, *lockedRig, *store.Pool) error
+}
+
+const changeLogHeld = `select pg_advisory_xact_lock(6900, 0)`
+
+var (
+	storesRun = lockedWrite{
+		name: "the run's update", between: fmt.Sprintf(`select 1 from delivery_runs where run_id = %d for update`, lockedPullRequest),
+		run: func(ctx context.Context, r *lockedRig, pool *store.Pool) error { return UpsertRun(ctx, pool, r.stored) },
+	}
+	storesNewRun = lockedWrite{
+		name: "another run of its commit", between: changeLogHeld,
+		run: func(ctx context.Context, r *lockedRig, pool *store.Pool) error {
+			run := r.stored
+			run.RunID++
+			return UpsertRun(ctx, pool, run)
+		},
+	}
+	storesJobs = lockedWrite{
+		name: "the run's jobs", between: fmt.Sprintf(`select 1 from delivery_run_jobs where run_id = %d for update`, lockedPullRequest),
+		run: func(ctx context.Context, r *lockedRig, pool *store.Pool) error {
+			return UpsertRunJobs(ctx, pool, gadgetsRepo, lockedPullRequest, nil, []DeliveryRunJob{{
+				Repo: gadgetsRepo, RunID: lockedPullRequest, Name: "unit", StartedAt: &r.stored.StartedAt, CompletedAt: r.stored.CompletedAt,
+			}}, JobsListing{})
+		},
+	}
+	storesHead = lockedWrite{
+		name: "its first head", between: fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, %s)`, store.ValueLockNamespace,
+			store.ValueLockKey("pull_request_items", fmt.Sprintf("'%s#%d'", gadgetsRepo, lockedPullRequest))),
+		run: func(ctx context.Context, r *lockedRig, pool *store.Pool) error {
+			head := unattributedHead(gadgetsRepo, lockedPullRequest)
+			head.HeadSHA = r.stored.HeadSHA
+			return UpsertPullRequestHead(ctx, pool, nil, head)
+		},
+	}
+)
+
+func delivers(issue string) lockedWrite {
+	return lockedWrite{name: "its delivery", between: changeLogHeld, run: deliveryOf(lockedPullRequest, issue)}
+}
+
+func deliveryOf(number int, issue string) func(context.Context, *lockedRig, *store.Pool) error {
+	return func(ctx context.Context, r *lockedRig, pool *store.Pool) error {
+		return UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+			Repo: gadgetsRepo, Number: number, Title: "the work", URL: firstSourceURL(number), Author: "octocat",
+			IssueKey: &issue, MergedAt: &firstSourceMerged, Attribution: ownHead(gadgetsRepo, AttributionInputs{}),
+		})
+	}
+}
+
+// keys is what each stored row about the pull request belongs to.
+func (r *lockedRig) keys(t *testing.T) string {
+	t.Helper()
+	rows, err := r.pool.Query(r.ctx, `
+		select format('head: %s', issue_key) from pull_request_heads where number = $1
+		union all select format('delivery: %s %s', issue_key, target_project_keys) from delivery_pull_requests where number = $1
+		union all select format('item: %s %s', item_claim_issue_keys, target_project_keys) from pull_request_items where number = $1
+		union all select format('commit: %s %s', head_sha, target_project_keys) from pull_request_item_heads where number = $1
+		union all select format('run: %s %s', run_id, target_project_keys) from delivery_runs
+		union all select format('job: %s %s', run_id, target_project_keys) from delivery_run_jobs
+		union all select format('deploy: %s %s', run_id, target_project_keys) from deploys
+		union all select format('group: %s %s', head_sha, target_project_keys) from merge_window_merge_groups
+		union all select format('staging: %s %s', sha, target_project_keys) from merge_bot_stagings
+		union all select format('marks: %s', count(*)) from pull_request_item_claim_marks
+		order by 1`, lockedPullRequest)
+	if err != nil {
+		t.Fatalf("read the keys: %v", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the keys: %v", err)
+	}
+	return strings.Join(keys, "\n")
+}
+
+// A third session holds the first write between two of its locks and lets it go once the second write waits. The keys
+// afterwards are those that the same two writes leave one after the other.
+func TestTwoWritesAboutAPullRequestCrossWithoutADeadlock(t *testing.T) {
+	t.Parallel()
+	for _, state := range []lockedState{
+		{name: "a run that names it", named: true, headStored: true},
+		{name: "a run of its commit alone", headStored: true},
+		{name: "a run that names it and nothing else", named: true},
+		{name: "a stored delivery and a run that names it", named: true, headStored: true, delivered: true},
+		{name: "a stored delivery and a run of its commit alone", headStored: true, delivered: true},
+	} {
+		others := []lockedWrite{storesRun, storesNewRun, storesJobs}
+		if !state.headStored {
+			others = append(others, storesHead)
+		}
+		for _, other := range others {
+			for _, deliveryFirst := range []bool{true, false} {
+				order := other.name + " before its delivery"
+				if deliveryFirst {
+					order = "its delivery before " + other.name
+				}
+				t.Run(state.name+"/"+order, func(t *testing.T) {
+					t.Parallel()
+					crossed, sequence := newLockedRig(t, state), newLockedRig(t, state)
+					for _, r := range []*lockedRig{crossed, sequence} {
+						r.stored.CompletedAt = &firstSourceMerged
+					}
+					first, second := other, delivers(crossed.own)
+					if deliveryFirst {
+						first, second = second, first
+					}
+					if !crossLockedWrites(t, crossed, first, second) {
+						t.Fatalf("%s ended before %s, so the two did not cross", second.name, first.name)
+					}
+					for _, write := range []lockedWrite{first, second} {
+						if err := write.run(sequence.ctx, sequence, sequence.pool); err != nil {
+							t.Fatalf("%s, in sequence: %v", write.name, err)
+						}
+					}
+					if got, want := crossed.keys(t), sequence.keys(t); got != want {
+						t.Errorf("the keys after both:\n%s\nwant those of the sequence:\n%s", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A run of a merge group or of a staging names no pull request, and has those of the group or the staging. So a delivery
+// reaches it after it has taken the change log. A write of the run or of its jobs takes the change log last.
+func TestADeliveryAndTheRunsOfItsMergeGroupsDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	const run = int64(701)
+	group, behind, staged, onLanded := sha("1"), sha("2"), sha("3"), sha("4")
+	for _, joined := range []struct {
+		name, commit string
+		has          bool
+	}{
+		{"its merge group", group, true}, {"the group behind its own", behind, true}, {"its staging", staged, true},
+		{"the group on its own commit, which has landed", onLanded, false},
+	} {
+		runOf := func(r *lockedRig, id int64) DeliveryRun {
+			of := r.stored
+			of.RunID, of.PRNumber, of.HeadSHA = id, nil, joined.commit
+			return of
+		}
+		jobs := lockedWrite{
+			name: "the jobs of a run of " + joined.name, between: fmt.Sprintf(`select 1 from delivery_run_jobs where run_id = %d for update`, run),
+			run: func(ctx context.Context, r *lockedRig, pool *store.Pool) error {
+				return UpsertRunJobs(ctx, pool, gadgetsRepo, run, nil, []DeliveryRunJob{{
+					Repo: gadgetsRepo, RunID: run, Name: "unit", StartedAt: &r.stored.StartedAt, CompletedAt: r.stored.CompletedAt,
+				}}, JobsListing{})
+			},
+		}
+		first := lockedWrite{name: "the first write of a run of " + joined.name, between: changeLogHeld, run: func(ctx context.Context, r *lockedRig, pool *store.Pool) error {
+			return UpsertRun(ctx, pool, runOf(r, run+1))
+		}}
+		others := []lockedWrite{jobs, first}
+		// A delivery changes no key of the group on its landed commit, so it reaches no run of that group and does not meet its jobs.
+		if !joined.has {
+			others = []lockedWrite{first}
+		}
+		for _, other := range others {
+			for _, deliveryFirst := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, the delivery first %t", other.name, deliveryFirst), func(t *testing.T) {
+					t.Parallel()
+					rig := func() *lockedRig {
+						r := newLockedRig(t, lockedState{headStored: true})
+						claimMarkExec(t, r.pool, `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
+							values ($1::text, $2::text, 'gh-readonly-queue/main/pr-' || $3::integer || '-base', 'base'), ($1, $4::text, 'gh-readonly-queue/main/pr-9-' || $2, $2)`,
+							gadgetsRepo, group, lockedPullRequest, behind)
+						claimMarkExec(t, r.pool, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha, ended_at)
+							values ($1, gen_random_uuid(), gen_random_uuid(), 'base', jsonb_build_array(jsonb_build_object('number', $2::integer, 'lower', '[]'::jsonb)), '[]', $3, now())`,
+							gadgetsRepo, lockedPullRequest, staged)
+						if !joined.has {
+							claimMarkExec(t, r.pool, `insert into branch_commits (repo, branch, sha, on_branch) values ($1, 'main', $2, true)`, gadgetsRepo, r.stored.HeadSHA)
+							claimMarkExec(t, r.pool, `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
+								values ($1, $2, 'gh-readonly-queue/main/pr-9-landed', $3)`, gadgetsRepo, onLanded, r.stored.HeadSHA)
+						}
+						if err := UpsertRun(r.ctx, r.pool, runOf(r, run)); err != nil {
+							t.Fatal(err)
+						}
+						if err := jobs.run(r.ctx, r, r.pool); err != nil {
+							t.Fatal(err)
+						}
+						r.stored.CompletedAt = &firstSourceMerged
+						return r
+					}
+					crossed, sequence := rig(), rig()
+					one, two := other, delivers(crossed.own)
+					if deliveryFirst {
+						one, two = two, one
+					}
+					before := crossed.keys(t)
+					if !crossLockedWrites(t, crossed, one, two) {
+						t.Fatalf("%s ended before %s, so the two did not cross", two.name, one.name)
+					}
+					for _, write := range []lockedWrite{one, two} {
+						if err := write.run(sequence.ctx, sequence, sequence.pool); err != nil {
+							t.Fatalf("%s, in sequence: %v", write.name, err)
+						}
+					}
+					got, want := crossed.keys(t), sequence.keys(t)
+					if got != want {
+						t.Errorf("the keys after both:\n%s\nwant those of the sequence:\n%s", got, want)
+					}
+					if row := fmt.Sprintf("run: %d ", run); joined.has && keyLine(got, row) == keyLine(before, row) {
+						t.Errorf("the delivery left the run its keys %q, so it did not reach it", keyLine(got, row))
+					}
+				})
+			}
+		}
+	}
+}
+
+func keyLine(keys, prefix string) string {
+	for line := range strings.Lines(keys) {
+		if strings.HasPrefix(line, prefix) {
+			return line
+		}
+	}
+	return ""
+}
+
+// The commit of a pull request has landed, and the merge group of another one stands on it. A delivery of the first locks
+// that group while it passes its keys on, and one of the second takes its group before the change log.
+func TestADeliveryAndThatOfTheGroupOnItsLandedCommitDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	const next = 9
+	group := sha("4")
+	rig := func() *lockedRig {
+		r := newLockedRig(t, lockedState{headStored: true})
+		claimMarkExec(t, r.pool, `insert into branch_commits (repo, branch, sha, on_branch) values ($1, 'main', $2, true)`, gadgetsRepo, r.stored.HeadSHA)
+		claimMarkExec(t, r.pool, `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
+			values ($1, $2, 'gh-readonly-queue/main/pr-' || $3::integer || '-landed', $4)`, gadgetsRepo, group, next, r.stored.HeadSHA)
+		return r
+	}
+	crossed, sequence := rig(), rig()
+	ofGroup := lockedWrite{
+		name: "the delivery of the group's pull request", run: deliveryOf(next, crossed.away),
+		between: fmt.Sprintf(`select 1 from merge_window_merge_groups where head_sha = '%s' for update`, group),
+	}
+	landed := delivers(crossed.own)
+	if !crossLockedWrites(t, crossed, ofGroup, landed) {
+		t.Fatalf("%s ended before %s, so the two did not cross", landed.name, ofGroup.name)
+	}
+	for _, write := range []lockedWrite{ofGroup, landed} {
+		if err := write.run(sequence.ctx, sequence, sequence.pool); err != nil {
+			t.Fatalf("%s, in sequence: %v", write.name, err)
+		}
+	}
+	if got, want := crossed.keys(t), sequence.keys(t); got != want {
+		t.Errorf("the keys after both:\n%s\nwant those of the sequence:\n%s", got, want)
+	}
+}
+
+// Until it ends, a transaction that stored a row about a number without an item holds the lock on that number.
+func TestAWriteBehindAnOpenTransactionThatNamesItsPullRequestEnds(t *testing.T) {
+	t.Parallel()
+	for _, write := range []lockedWrite{storesHead, delivers("GDGT-501")} {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLockedRig(t, lockedState{})
+			open, err := r.pool.Begin(r.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = open.Rollback(context.Background()) }()
+			if _, err := open.Exec(r.ctx, storesHead.between); err != nil {
+				t.Fatal(err)
+			}
+			if err := write.run(r.ctx, r, r.pool); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || (write.name == storesHead.name) != errors.Is(err, ErrHeadNotStored) {
+				t.Fatalf("%s behind an open transaction ends with %v, want the end of its lock wait, which its caller tries again", write.name, err)
+			}
+			if err := open.Rollback(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := write.run(r.ctx, r, r.pool); err != nil {
+				t.Errorf("%s once that transaction has ended: %v", write.name, err)
+			}
+		})
+	}
+}
+
+// The bound of the wait for a number ends with that wait.
+func TestTheLocksAheadLeaveNoBoundBehind(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	for name, take := range map[string]func(*pgx.Batch){
+		"a head": func(batch *pgx.Batch) {
+			queueCommitsAheadOfHead(ctx, batch, crossingHead(gadgetsRepo, 7, "GDGT-1", formerH0, formerHeadsAt(0)))
+		},
+		"a delivery": func(batch *pgx.Batch) { queueRowsAheadOfDeliveries(ctx, batch, []string{gadgetsRepo}, []int{7}) },
+	} {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bounds := func() (bounds [2]string) {
+			t.Helper()
+			if err := tx.QueryRow(ctx, `select current_setting('lock_timeout'), current_setting('statement_timeout')`).Scan(&bounds[0], &bounds[1]); err != nil {
+				t.Fatal(err)
+			}
+			return bounds
+		}
+		before, batch := bounds(), &pgx.Batch{}
+		take(batch)
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if after := bounds(); after != before {
+			t.Errorf("%s: the bounds after the locks are %v, want %v", name, after, before)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func crossLockedWrites(t *testing.T, r *lockedRig, first, second lockedWrite) bool {
+	t.Helper()
+	writer := func(write lockedWrite) crossingWriter {
+		return crossingWriter{write.name, func(ctx context.Context, pool *store.Pool) error { return write.run(ctx, r, pool) }}
+	}
+	return crossBehindALock(t, r.pool, first.between, writer(first), writer(second))
+}
+
+// Two production deploys are recorded in the order in which their runs completed. That is not the order of the runs' ids,
+// nor of their commits. The recorder is held between the two.
+func TestADeployRecorderAndTheWritesAboutItsRunsDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	const completedLast, completedFirst = int64(401), int64(402)
+	pushed := strings.Repeat("e", 40)
+	// A run names the pull request by its number, or has one of its two commits.
+	deployRun := func(r *lockedRig, id int64, named bool) DeliveryRun {
+		done := firstSourceMerged.Add(time.Duration(500-id) * time.Minute)
+		commits := map[int64]string{completedLast: r.stored.HeadSHA, completedFirst: pushed}
+		if named {
+			commits = map[int64]string{completedLast: strings.Repeat("c", 40), completedFirst: strings.Repeat("d", 40)}
+		}
+		run := DeliveryRun{
+			Repo: gadgetsRepo, RunID: id, Kind: DeliveryRunKindDeploy, HeadSHA: commits[id], HeadCommitAt: firstSourceMerged,
+			StartedAt: firstSourceMerged, CreatedAt: &firstSourceMerged, CompletedAt: &done,
+			URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d", gadgetsRepo, id), HeadBranch: new("main"), Event: new("push"),
+		}
+		if named {
+			run.PRNumber = new(lockedPullRequest)
+		}
+		return run
+	}
+	jobs := func(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
+		success := DeliveryJobConclusionSuccess
+		return UpsertRunJobs(ctx, pool, gadgetsRepo, run.RunID, nil, []DeliveryRunJob{{
+			Repo: gadgetsRepo, RunID: run.RunID, Name: "release", StartedAt: &firstSourceMerged, CompletedAt: run.CompletedAt, Conclusion: &success,
+		}}, ListedAfterEnd(nil))
+	}
+	for _, named := range []bool{true, false} {
+		rig := func(t *testing.T) (r *lockedRig, recorder crossingWriter) {
+			t.Helper()
+			r = newLockedRig(t, lockedState{named: named, headStored: true})
+			settings, err := PutSettings(r.ctx, r.pool, DeliverySettings{
+				DeployRepo: gadgetsRepo, DeployWorkflowPath: ".github/workflows/deploy.yml", ProductionJobNames: []string{"release"},
+				PRChecksWorkflowPath: ".github/workflows/pr-checks.yml", PopulationAuthors: []string{"octocat"},
+			}, model.Actor{Kind: "system", ID: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			push := unattributedHead(gadgetsRepo, lockedPullRequest)
+			at := formerHeadsAt(20)
+			push.HeadSHA, push.Before, push.FromEvent, push.EventAt, push.CheckedAt = pushed, r.stored.HeadSHA, true, &at, &at
+			if err := UpsertPullRequestHead(r.ctx, r.pool, nil, push); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []int64{completedLast, completedFirst} {
+				run := deployRun(r, id, named)
+				if err := UpsertRun(r.ctx, r.pool, run); err != nil {
+					t.Fatal(err)
+				}
+				if err := jobs(r.ctx, r.pool, run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return r, crossingWriter{"the recorder", func(ctx context.Context, pool *store.Pool) error {
+				recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings)
+				if err == nil && recorded != 2 {
+					return fmt.Errorf("%d deploys were recorded, want 2", recorded)
+				}
+				return err
+			}}
+		}
+		for _, other := range []struct {
+			name string
+			at   statementMatch
+			run  func(context.Context, *lockedRig, *store.Pool) error
+		}{
+			{"the delivery", statementWith("insert into delivery_pull_requests"), func(ctx context.Context, r *lockedRig, pool *store.Pool) error {
+				return delivers(r.own).run(ctx, r, pool)
+			}},
+			{"the update of a run", nil, func(ctx context.Context, r *lockedRig, pool *store.Pool) error {
+				run := deployRun(r, completedLast, named)
+				run.Event = new("workflow_dispatch")
+				return UpsertRun(ctx, pool, run)
+			}},
+			{"the jobs of a run", committing, func(ctx context.Context, r *lockedRig, pool *store.Pool) error {
+				return jobs(ctx, pool, deployRun(r, completedLast, named))
+			}},
+		} {
+			for _, recorderFirst := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, the runs name the pull request %t, the recorder first %t", other.name, named, recorderFirst), func(t *testing.T) {
+					t.Parallel()
+					crossed, recorder := rig(t)
+					sequence, inSequence := rig(t)
+					write := crossingWriter{other.name, func(ctx context.Context, pool *store.Pool) error { return other.run(ctx, crossed, pool) }}
+					switch {
+					case recorderFirst:
+						runCrossing(t, crossed.pool, recorder, func(sql string, args []any) bool {
+							return strings.Contains(sql, "insert into deploys") && slices.ContainsFunc(args, func(arg any) bool {
+								id, ok := arg.(*int64)
+								return ok && id != nil && *id == completedLast
+							})
+						}, write)
+					case other.at == nil:
+						crossLockedWrites(t, crossed, lockedWrite{name: other.name, between: changeLogHeld, run: other.run}, lockedWrite{
+							name: recorder.name, run: func(ctx context.Context, _ *lockedRig, pool *store.Pool) error { return recorder.run(ctx, pool) },
+						})
+					default:
+						runCrossing(t, crossed.pool, write, other.at, recorder)
+					}
+					if err := other.run(sequence.ctx, sequence, sequence.pool); err != nil {
+						t.Fatal(err)
+					}
+					if err := inSequence.run(sequence.ctx, sequence.pool); err != nil {
+						t.Fatal(err)
+					}
+					if got, want := crossed.keys(t), sequence.keys(t); got != want {
+						t.Errorf("the keys after both:\n%s\nwant those of the sequence:\n%s", got, want)
+					}
+				})
+			}
+		}
+	}
+}

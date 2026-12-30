@@ -14,40 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func openKeyedStore(t *testing.T, materialized ...string) (*Store, RowSecurityList) {
+func openKeyedStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
-	database, classes := openTestStore(t), maps.Clone(RowSecurityClasses)
-	for _, name := range materialized {
-		table, found := classes[name]
-		if !found || !table.Keyed() || table.View || table.PartitionOf != "" || !table.Unkeyed || table.Activated || table.Surface == "" {
-			t.Fatalf("%s is not an uninstalled keyed fixture table", name)
-		}
-		table.Unkeyed, table.Activated = false, true
-		classes[name] = table
-	}
-	for _, name := range materialized {
-		table := classes[name]
-		columns := RowSecurityColumns(classes, name)
-		if table.HasTargets() {
-			columns = append(columns, RowSecurityColumn{Name: "copied_project_keys", Type: "text[]"},
-				RowSecurityColumn{Name: "copied_owner_required", Type: "boolean"}, RowSecurityColumn{Name: "copied_parties", Type: "text[]"})
-		}
-		if table.Writer {
-			columns = append(columns, RowSecurityColumn{Name: "writer_project", Type: "text"}, RowSecurityColumn{Name: "writer_person", Type: "text"},
-				RowSecurityColumn{Name: "writer_recorded", Type: "boolean"}, RowSecurityColumn{Name: "writer_decides", Type: "boolean"},
-				RowSecurityColumn{Name: "writer_project_known", Type: "boolean"}, RowSecurityColumn{Name: "writer_origin", Type: "text"},
-				RowSecurityColumn{Name: "recipient_project", Type: "text"})
-		}
-		if table.Recipient != "" {
-			columns = append(columns, RowSecurityColumn{Name: "recipient_person", Type: "text"}, RowSecurityColumn{Name: "recipient_decided", Type: "text"})
-		}
-		additions := make([]string, len(columns))
-		for index, column := range columns {
-			additions[index] = "add column if not exists " + pgx.Identifier{column.Name}.Sanitize() + " " + column.Type
-		}
-		changeRow(t, database, "alter table "+pgx.Identifier{"public", name}.Sanitize()+" "+strings.Join(additions, ", "))
-	}
-	return database, classes
+	return openTestStore(t), maps.Clone(RowSecurityClasses)
 }
 
 func plant(t *testing.T, database *Store, table string, values map[string]any) {
@@ -123,58 +92,77 @@ func changeRow(t *testing.T, database *Store, statement string, args ...any) {
 	}
 }
 
+func targetsLeftOut(table RowSecurityTable, held []string) []string {
+	if !table.Unkeyed || table.TargetOnly || !table.HasTargets() {
+		return nil
+	}
+	return slices.DeleteFunc([]string{"copied_project_keys", "copied_owner_required", "copied_parties", "target_owner_required", "target_parties"},
+		func(column string) bool { return !slices.Contains(held, column) })
+}
+
 func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 	t.Parallel()
 	database, classes := openKeyedStore(t)
-	requireInstalledRowSecurity(t, database)
+	catalog := readCatalogRelations(t, database)
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
 		table := classes[name]
-		if table.View || !table.Keyed() || table.Surface != "" && !table.Activated {
+		if !table.Keyed() || table.View || table.PartitionOf != "" || len(table.Parents) == 0 && table.Owner == "" {
 			continue
 		}
-		metadata := rowSecurityMetadataOf(t, name)
-		stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))
-		for index, column := range metadata.Columns {
-			stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
-			expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
+		for _, column := range targetsLeftOut(table, catalog[name].Columns) {
+			t.Errorf("%s is registered unkeyed, so its keys leave out the %s it stores", name, column)
 		}
-		if _, err := database.Pool.Exec(t.Context(), "explain select from "+pgx.Identifier{"public", name}.Sanitize()+
-			" t where row("+strings.Join(stored, ", ")+") is distinct from (select row("+
-			strings.Join(expected, ", ")+") from ("+metadata.ExpectedKeys+") k) or ("+metadata.Complete+") is not true"); err != nil {
-			t.Errorf("the keys of a row of %s cannot be read from its canonical metadata: %v", name, err)
-		}
-		if table.PartitionOf != "" || len(table.CustomKeyColumns) != 0 {
-			continue
+		if !table.TargetOnly && (table.Surface == "" || table.Activated) && !table.Unkeyed {
+			metadata := rowSecurityMetadataOf(t, name)
+			stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))
+			for index, column := range metadata.Columns {
+				stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
+				expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
+			}
+			if _, err := database.Pool.Exec(t.Context(), "explain select from "+pgx.Identifier{"public", name}.Sanitize()+
+				" t where row("+strings.Join(stored, ", ")+") is distinct from (select row("+
+				strings.Join(expected, ", ")+") from ("+metadata.ExpectedKeys+") k) or ("+metadata.Complete+") is not true"); err != nil {
+				t.Errorf("the keys of a row of %s cannot be read from its canonical metadata: %v", name, err)
+			}
 		}
 		statement, err := classes.fillStatement(name)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		if _, err := database.Pool.Exec(t.Context(), `explain `+strings.NewReplacer("$1", `'(0,0)'`, "$2", `'(1,0)'`).Replace(statement)); err != nil {
-			t.Errorf("the key of a row of %s cannot be filled: %v", name, err)
+		if _, err := database.Pool.Exec(context.Background(), `explain `+strings.NewReplacer("$1", `'(0,0)'`, "$2", `'(1,0)'`).Replace(statement)); err != nil {
+			t.Errorf("the key of a row of %s cannot be read: %v", name, err)
 		}
 	}
 }
 
 func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 	t.Parallel()
-	database, classes := openKeyedStore(t, "commit_pull_reads")
+	database, classes := openKeyedStore(t)
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
-	plant(t, database, "repo_projects", map[string]any{"repo": "org/repo", "project": "ALPHA"})
-	plant(t, database, "commit_pull_reads", map[string]any{"repo": "org/repo", "sha": "a"})
+	plant(t, database, "workflow_nodes", map[string]any{"kind": "step", "id": "s1", "project_key": "ALPHA", "made_by": map[string]any{"kind": "session", "id": "maker", "project": "ALPHA"}})
+	plant(t, database, "workflow_tuples", map[string]any{"from_kind": "step", "from_id": "s1", "kind": "role", "to_kind": "value", "to_id": "tester"})
 	filling, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer filling.Rollback(ctx)
-	if _, err := filling.Exec(ctx, `update commit_pull_reads set project_key = 'ALPHA'`); err != nil {
-		t.Fatalf("key the row by its repository's first owner: %v", err)
+	var first string
+	if err := filling.QueryRow(ctx, `update workflow_tuples set project_key = 'ALPHA' where from_id = 's1' returning project_key`).Scan(&first); err != nil || first != "ALPHA" {
+		t.Fatalf("key the row by its node's first project: %q (%v), want ALPHA", first, err)
 	}
-	changeRow(t, database, `update repo_projects set project = 'BETA'`)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update workflow_nodes set project_key = 'BETA' where id = 's1'`)
+		return err
+	}); err != nil {
+		t.Fatalf("give the node its new project: %v", err)
+	}
 
 	copier, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -183,10 +171,15 @@ func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 	defer copier.Rollback(ctx)
 	copied := make(chan error, 1)
 	go func() {
-		copied <- errors.Join(classes.copyKeys(ctx, copier, "repo_projects", map[string]any{"repo": "org/repo"}), copier.Commit(ctx))
+		copied <- errors.Join(classes.copyKeys(ctx, copier, "workflow_nodes", map[string]any{"kind": "step", "id": "s1"}), copier.Commit(ctx))
 	}()
 	copierPID := copier.Conn().PgConn().PID()
 	testwait.Eventually(t, "the copy to wait for the row that the fill holds", func() bool {
+		select {
+		case err := <-copied:
+			t.Fatalf("the copy answered %v before it waited for the row that the fill holds", err)
+		default:
+		}
 		var waiting bool
 		if err := database.Pool.QueryRow(ctx, `select $1::int = any(select pid from pg_locks where not granted)`, copierPID).Scan(&waiting); err != nil {
 			t.Fatal(err)
@@ -196,10 +189,10 @@ func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 	if err := filling.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the copy of the new owner's key", copied); err != nil {
-		t.Fatalf("give the repository's rows their new owner: %v", err)
+	if err := testwait.Receive(t, "the copy of the node's new key", copied); err != nil {
+		t.Fatalf("give the node's tuples its new project: %v", err)
 	}
-	wantBelongings(t, database, classes, map[string]string{"commit_pull_reads where sha = 'a'": "BETA - -"})
+	wantBelongings(t, database, classes, map[string]string{"workflow_tuples where from_id = 's1'": "BETA - - {} false {}"})
 }
 
 func TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow(t *testing.T) {
@@ -214,8 +207,11 @@ func TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow(t *testing.T) {
 		{parent: "people", row: map[string]any{"login": "carol"}},
 		{parent: "graph_edges", row: map[string]any{"from_id": "x"}},
 		{parent: "meaning_vectors_default", row: map[string]any{"project_key": "ALPHA"}},
-		{parent: "request_keys"},
+		{parent: "request_keys", row: map[string]any{"key": "request"}},
+		{parent: "search_records", row: map[string]any{"id": "record"}},
+		{parent: "search_items", row: map[string]any{"kind": "message", "id": "item"}},
 		{parent: "repo_projects"},
+		{parent: "request_keys"},
 		{parent: "repo_projects", row: map[string]any{"repo": func() {}}},
 	} {
 		if err := RowSecurityClasses.copyKeys(context.Background(), nil, input.parent, input.row); err == nil {

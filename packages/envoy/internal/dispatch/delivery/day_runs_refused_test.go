@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -28,14 +31,32 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 			kind, branch, event string
 			first               int
 		}{{"pr_checks", "feature/x", "pull_request", 1}, {"deploy", "main", "push", 1_000_000}} {
-			if _, err := pool.Exec(ctx, `
-				insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at,
-					started_at, completed_at, created_at, url, head_branch, event, conclusion)
-				select $1::text, $2::bigint + n, $3::text, case when $3::text = 'pr_checks' then (n % 1000)::int + 1 end,
-					lpad(($2::bigint + n)::text, 40, '0'), at, at, at + interval '1 minute', at,
-					'https://github.com/' || $1::text || '/actions/runs/' || ($2::bigint + n), $4::text, $5::text, 'success'
-				from generate_series($6::int, $7::int - 1) n, lateral (select $8::timestamptz + n * interval '500 milliseconds' as at) moment
-			`, settings.DeployRepo, seed.first, seed.kind, seed.branch, seed.event, from, to, days[0].Add(time.Minute)); err != nil {
+			if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `
+					insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at,
+						started_at, completed_at, created_at, url, head_branch, event, conclusion)
+					select $1::text, id, $3::text, case when $3::text = 'pr_checks' then ($6::int % 1000) + 1 end,
+						lpad(id::text, 40, '0'), at, at, at + interval '1 minute', at,
+						'https://github.com/' || $1::text || '/actions/runs/' || id, $4::text, $5::text, 'success'
+					from (select $2::bigint + $6::int as id, $7::timestamptz + $6::int * interval '500 milliseconds' as at) run
+				`, settings.DeployRepo, seed.first, seed.kind, seed.branch, seed.event, from, days[0].Add(time.Minute)); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `
+					insert into delivery_runs select copied.*
+					from delivery_runs stamped cross join generate_series($3::int + 1, $4::int - 1) n
+					cross join lateral (select $2::bigint + n as id, $5::timestamptz + n * interval '500 milliseconds' as at) run
+					cross join lateral jsonb_populate_record(stamped, jsonb_build_object(
+						'run_id', id, 'pr_number', case when stamped.pr_number is not null then (n % 1000) + 1 end, 'head_sha', lpad(id::text, 40, '0'),
+						'head_commit_at', at, 'started_at', at, 'completed_at', at + interval '1 minute', 'created_at', at,
+						'url', 'https://github.com/' || $1::text || '/actions/runs/' || id)) copied
+					where stamped.repo = $1::text and stamped.run_id = $2::bigint + $3::int
+				`, settings.DeployRepo, seed.first, from, to, days[0].Add(time.Minute))
+				return err
+			}); err != nil {
 				t.Fatalf("seed %d %s runs on the first day: %v", to-from, seed.kind, err)
 			}
 		}

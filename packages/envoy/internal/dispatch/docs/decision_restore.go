@@ -705,7 +705,7 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 		}
 	}
 	if len(nodes)+len(tuples)+len(claims) > 0 {
-		arms, params, err := graphstore.WriteArms(1, nodes, tuples, claims)
+		arms, params, err := graphstore.WriteArms(ctx, 1, nodes, tuples, claims)
 		if err != nil {
 			return err
 		}

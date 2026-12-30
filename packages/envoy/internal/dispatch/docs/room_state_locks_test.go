@@ -126,7 +126,7 @@ func isBeginSQL(sql string) bool {
 
 func isLockWaitLift(sql string) bool {
 	line := oneLine(sql)
-	return line == oneLine(store.SaveStatementTimeout) || line == oneLine(store.LiftDefaultStatementTimeout)
+	return line == oneLine(store.KeepAndLiftDefaultStatementTimeout) || line == oneLine(store.LiftDefaultStatementTimeout)
 }
 
 func isLockWaitSetting(sql string) bool {
