@@ -135,29 +135,12 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
 	}
-	carried := append([]int64(nil), retained...)
-	if requestsNewWork(child, fact) {
-		request := RequestOf(fact)
-		id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: child.Key, Generation: child.Generation, Kind: record.DefectKindRequest,
-			Text: request.Text, Role: request.Requester, Person: request.Person, ReportedAt: e.now()})
-		if err != nil {
-			return err
-		}
-		carried = append(carried, id)
-	}
-	if len(carried) != 0 {
-		if err := e.store.CarryDefects(ctx, tx, child.Key, next, "", carried); err != nil {
+	if len(retained) != 0 {
+		if err := e.store.CarryDefects(ctx, tx, child.Key, next, "", retained); err != nil {
 			return err
 		}
 	}
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
-}
-
-func requestsNewWork(child record.Issue, fact intake.DispatchIssue) bool {
-	if child.ClosedOnChecksAt == nil || !record.ClosedByItsRecord(child) || fact.Requester == claim.RoleArchitect {
-		return false
-	}
-	return controllerStatusWrite(fact) || fact.ActorSession == "" && (!fact.DaemonActor || fact.PersonActor != "")
 }
 
 func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, generation uint64,

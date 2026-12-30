@@ -220,9 +220,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			}
 		}
 		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil {
-			if err := q.catchUpTaskChildClose(ctx, snapshot); err != nil {
-				return err
-			}
 			resumed, err = q.recoverTaskChildTodo(ctx, snapshot)
 			if err != nil {
 				return err
@@ -1001,32 +998,6 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 	}
 	ctx = intake.WithTaskChildReopen(ctx, reopen)
 	return q.applyTaskLifecycle(ctx, snapshot, reopen.Hint, reopen.Change, reopen.Issue, false)
-}
-
-func (q *taskIssueQueue) catchUpTaskChildClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-	if snapshot.People == nil || snapshot.Parent == nil || snapshot.Parent.TaskKey == "" || snapshot.PositionalPlan() {
-		return nil
-	}
-	status := snapshot.People.Status
-	if status.Value != "todo" || status.IssueRevision != snapshot.Revision || status.Changed == nil || status.Changed.Sequence <= 1 {
-		return nil
-	}
-	local, err := store.ReadOnly(ctx, q.work.pool, "read the child before catching up its verified close", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
-		return q.work.records.Issue(ctx, tx, snapshot.Issue)
-	})
-	if err != nil || local == nil {
-		return err
-	}
-	through := status.Changed.Sequence - 1
-	if local.Project != snapshot.Project || local.Parent == nil || *local.Parent != snapshot.Parent.Issue || local.Tree == "" ||
-		claim.IsTreeRoot(local.Key, local.Tree) || local.ClosedOnChecksAt != nil || local.LastDispatchSeq >= through {
-		return nil
-	}
-	closed, err := intake.ReadUnobservedTaskChildClose(ctx, q.work.dispatch.EventsPage, local.Key, *local.Parent, local.LastDispatchSeq, through)
-	if err != nil || closed.Event == 0 {
-		return err
-	}
-	return q.applyTaskCloseFact(ctx, snapshot, closed.Event, closed.Fact)
 }
 
 type missedStopScan struct {
@@ -2107,7 +2078,6 @@ type taskIssueFacts struct {
 	generation      int64
 	stoppedBy       string
 	releasedForWait bool
-	newWorkOwed     bool
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
@@ -2314,14 +2284,9 @@ func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue str
 		var local taskIssueFacts
 		err := tx.QueryRow(ctx, `
 			select exists (select 1 from slots where issue = target.key),
-			       coalesce(issues.generation, 1), coalesce(issues.stopped_by, ''), issues.released_for_wait_at is not null,
-			       coalesce(issues.readmitted_generation = issues.generation and exists (
-			           select 1 from defects d where d.issue = target.key and d.kind = 'request' and d.carried_by = issues.generation
-			           and d.withdrawn_at is null and d.merged_at is null) and not exists (
-			           select 1 from task_take_requests r where r.issue = target.key and r.attempt is not null and not r.refused
-			           and r.readiness_revision > issues.readmitted_seq), false)
+			       coalesce(issues.generation, 1), coalesce(issues.stopped_by, ''), issues.released_for_wait_at is not null
 			from (values ($1::text)) as target(key)
-			left join issues using (key)`, issue).Scan(&local.admitted, &local.generation, &local.stoppedBy, &local.releasedForWait, &local.newWorkOwed)
+			left join issues using (key)`, issue).Scan(&local.admitted, &local.generation, &local.stoppedBy, &local.releasedForWait)
 		return local, err
 	})
 }
@@ -2372,9 +2337,6 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired,
 		})
 		slots[slot.Key] = slot
-	}
-	if local.newWorkOwed {
-		facts.SelectedWork, facts.AllTasksCancelled = nil, false
 	}
 	return facts, slots, waitingOn
 }
