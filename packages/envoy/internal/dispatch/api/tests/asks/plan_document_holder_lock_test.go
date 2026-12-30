@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -36,7 +35,7 @@ func TestAPlanHoldersUploadWaitsBrieflyForTheHoldersIssue(t *testing.T) {
 		map[string]any{"source": "owner", "artifact_id": selected.ID, "version": 1, "generation": 1,
 			"tasks": []map[string]any{apitest.GraphTask("work")}}), http.StatusOK)
 	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
+	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.PlanCustody == nil || workflow.PlanCustody.ReadinessRevision < 1 {
 		t.Fatalf("no plan task in the source workflow: %+v", workflow)

@@ -13,10 +13,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
@@ -187,7 +187,7 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 	}
 	done := make(chan batch, 1)
 	go func() {
-		claimed, err := database.ExtractFileTexts(testwait.Context(t), api.FileObjectOpenerForTest(gated))
+		claimed, err := database.ExtractFileTexts(testwait.Context(t), documents.FileObjectOpenerForTest(gated))
 		done <- batch{claimed, err}
 	}()
 	testwait.Receive(t, "the extractor's read of version 2 from the file store", gated.reached)
@@ -222,7 +222,7 @@ func TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted(t *
 			stopped := make(chan struct{})
 			go func() {
 				defer close(stopped)
-				api.RunFileTextExtractor(ctx, database, deps.Files)
+				documents.RunFileTextExtractor(ctx, database, deps.Files)
 			}()
 			testcleanup.Add(t, func() {
 				cancel()

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -111,7 +112,7 @@ func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
 		"workflow=session=acme/widgets=*",
 		"one=session=Acme/Widgets=worker two=other=acme/widgets=worker",
 	} {
-		if _, err := api.ParseDeployRecorderRows(value); err == nil {
+		if _, err := delivery.ParseDeployRecorderRows(value); err == nil {
 			t.Errorf("accepted invalid deploy policy %q", value)
 		}
 	}
@@ -427,7 +428,7 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 		if version.path != "/api/v1/deploys" {
 			continue
 		}
-		writer := apitest.DecodeBody[api.DeployResponseForTest](t, recorded).Deploy.RecordedBy
+		writer := apitest.DecodeBody[delivery.DeployResponseForTest](t, recorded).Deploy.RecordedBy
 		if writer.Kind != "session" || writer.ID != apitest.DeploysTokenSession || writer.Service == nil || *writer.Service != apitest.DeploysTokenService || writer.Owner != nil {
 			t.Fatalf("the deploy's writer = %+v; want the session %s for the service %s and no person", writer, apitest.DeploysTokenSession, apitest.DeploysTokenService)
 		}

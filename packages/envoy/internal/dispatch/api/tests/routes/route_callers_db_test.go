@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -385,7 +386,7 @@ func (w *callerWorld) Probe(t *testing.T, mount callerMount, request *http.Reque
 	case mount.pattern == core.LiveSocketPatternForTest:
 		mux.Handle(mount.Name(), api.ServerLiveSocketHandlerForTest(w.served, counter))
 	default:
-		mux.Handle(mount.Name(), api.ServerDocumentSocketHandlerForTest(w.served, callerProbedDocuments{DocumentSocketForTest: w.deps.Docs.(api.DocumentSocketForTest), serve: counter}))
+		mux.Handle(mount.Name(), api.ServerDocumentSocketHandlerForTest(w.served, callerProbedDocuments{DocumentSocketForTest: w.deps.Docs.(documents.DocumentSocketForTest), serve: counter}))
 	}
 	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
 	response := httptest.NewRecorder()
@@ -411,7 +412,7 @@ func (w *callerWorld) noRequestKeyRow(t *testing.T, key string) bool {
 }
 
 type callerProbedDocuments struct {
-	api.DocumentSocketForTest
+	documents.DocumentSocketForTest
 	serve http.HandlerFunc
 }
 

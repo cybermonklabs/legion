@@ -10,9 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -466,7 +466,7 @@ func (tour *RouteTour) SubscribeToDocument(t *testing.T, document string) string
 		t.Fatalf("read the document %s: %v", document, err)
 	}
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{api.DocumentSubscriberBaseForTest(project, slug) + ".>"}}})
+	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{documents.DocumentSubscriberBaseForTest(project, slug) + ".>"}}})
 	return session
 }
 
