@@ -101,7 +101,7 @@ export function reread(state: Mailbox): Mailbox {
     ...state,
     reading: "again",
     version: state.version + 1,
-    reach: higher(state.reach, state.number.seq),
+    reach: higher(higher(state.reach, state.number.seq), lastCopy(state)),
   };
 }
 

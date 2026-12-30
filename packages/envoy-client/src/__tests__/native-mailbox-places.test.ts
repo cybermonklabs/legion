@@ -466,6 +466,14 @@ describe("rule 1: a message that the host has from a mailbox that was left", () 
       expect(next.copies).toEqual([]);
     });
 
+  test("stays heard of when the host puts it off, though the page on the way back ended before it", () => {
+    let state = otherMailbox(started(copy(1, "x")), "m2");
+    state = cut(answer(state, read(state), [], 1, { store: "m2", keep: ["x"] }).state);
+    state = answer(state, read(state), [], 0, { keep: ["x"] }).state;
+    expect(state).toMatchObject({ store: "m1", number: { seq: 0n }, reach: 0n });
+    expect(read(reread(state))).toMatchObject({ mailbox_id: "m1", reach: 1n });
+  });
+
   test("stays known once it is handled, so the mailbox that comes back does not give it again", () => {
     let state = otherMailbox(started(copy(1, "x")), "m2");
     state = answer(state, read(state), [copy(1, "x")], 1, { store: "m2", keep: ["x"] }).state;
