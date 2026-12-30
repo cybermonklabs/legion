@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -148,5 +150,59 @@ func TestAFullLogPipeHoldsNoReadThatEnrollsTheBrokerSession(t *testing.T) {
 	}
 	if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
+	}
+}
+
+func TestAStopBeforeTheRoutesOpenKeepsItsLinesPastAFullLogQueue(t *testing.T) {
+	t.Parallel()
+	pipe := newFillablePipe(t)
+	database := storetest.Open(t)
+	env := stepEnvironment(t, database)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, database, `
+		update search_upkeep_state set marking = true, activated_at = now() where id;
+		create function forget_dashboard_builds() returns trigger language plpgsql as
+			$$ begin delete from dashboard_builds; return null; end $$;
+		create constraint trigger forget_dashboard_builds after insert on server_processes
+			deferrable initially deferred for each row execute function forget_dashboard_builds()`)
+	maps.Copy(env, startAzureEmbeddingsFake(t).settings("embed-x"))
+	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
+		WebDist: env["DISPATCH_WEB_DIST"], Env: env, Stderr: pipe.write,
+	})
+	pipe.follow(p)
+	p.awaitLoggedLine(t, queueHoldLine)
+	waitReadyz(t, p, "assets")
+
+	pipe.block(t)
+	if err := pipe.closeFiller(); err != nil {
+		t.Fatalf("close Dispatch's standard-error filler: %v", err)
+	}
+	dropped := diagnosticLinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
+	testwait.Eventually(t, "the diagnostic queue to drop a line", func() bool {
+		if _, err := database.Pool.Exec(t.Context(), `select pg_notify('dispatch_test_hooks', n::text) from generate_series(1, 1024) n`); err != nil {
+			t.Fatalf("send Dispatch notifications it logs: %v", err)
+		}
+		return metricSample(t, scrapeMetrics(t, p), dropped) > 0
+	})
+	p.Terminate(t)
+	testwait.Eventually(t, "the stopped server to leave the registry", func() bool {
+		return migrateRead[int](t, database, `select count(*) from server_processes`) == 0
+	})
+
+	pipe.resume(t, p)
+	p.WaitExit(t, "SIGTERM, once its standard error was read again")
+	testwait.Receive(t, "the end of Dispatch's standard error", pipe.copied)
+	if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
+		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
+	}
+	output := p.Output.String()
+	for _, line := range []string{
+		`level=INFO msg="dispatch embedqueue: stopped holding the queue"`,
+		`level=INFO msg="dispatch: deregistered this server process"`,
+		`level=INFO msg="dispatch: stopped before opening application routes"`,
+	} {
+		if !strings.Contains(output, line) {
+			t.Errorf("Dispatch's standard error lacks %s", line)
+		}
 	}
 }

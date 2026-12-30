@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When Dispatch stops while its log pipe is blocked, the last log lines of its jobs no longer
+  meet a queue that earlier lines filled, so they are not dropped. This includes a stop before
+  the server opens its routes.
+time: 2026-12-30T12:20:00Z
+custom:
+  Issue: INFRA-7297

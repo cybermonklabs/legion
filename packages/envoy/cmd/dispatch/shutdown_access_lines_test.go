@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -322,6 +323,39 @@ func TestABlockedLogPipeHoldsNoGitHubCall(t *testing.T) {
 	}
 	if first := []string{"open", "checkpoint", "attempt", "answer"}; len(kinds) < len(first) || !slices.Equal(kinds[:len(first)], first) {
 		t.Errorf("the receipts begin %q, want %q:\n%s", kinds, first, written)
+	}
+}
+
+func TestASignalMovesTheLogToTheStopQueueBeforeItEndsTheWork(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		early bool
+	}{
+		{name: "before the log queues start", early: true},
+		{name: "after they start"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			signals, signal := context.WithCancelCause(t.Context())
+			defer signal(nil)
+			work, cancelWork := context.WithCancelCause(context.Background())
+			defer cancelWork(nil)
+			state := &startupState{log: &switchedLines{}, met: metrics.New(), signals: signals, cancelWork: cancelWork}
+			arrived := errors.New("a signal")
+			if row.early {
+				signal(arrived)
+			}
+			defer state.startLogLines()()
+			signal(arrived)
+			testwait.Receive(t, "the signal to end the server's work", work.Done())
+			if state.log.queue.Load() != state.stopReport {
+				t.Error("the work ended while the log still wrote to the ordinary queue")
+			}
+			if cause := context.Cause(work); cause != arrived {
+				t.Errorf("the work ended because of %v, want the signal", cause)
+			}
+		})
 	}
 }
 
