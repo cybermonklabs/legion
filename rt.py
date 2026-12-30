@@ -149,7 +149,7 @@ if __name__ == '__main__':
             if 'page' in plans:
                 status, text, _ = get(port, '/_nested?name=page'); said = [x.split('plan:', 1) for x in json.loads(text) if 'plan:' in x] if status == 200 else []; inside = [dict(json.loads(x[1]), ms=float(x[0].split()[1])) for x in said]
                 if len(inside) < 2: bad |= not inside; print(f"NESTED row {n}: {len(inside)} plans, {text[:200] if not inside else 'so nothing ran inside a function'}")
-                for i, one in enumerate(sorted(inside, key=lambda x: -x['ms'])[1:7]): print(f"NESTED row {n}, statement {i + 1} inside: {' '.join(one.get('Query Text', '').split())[:160]}"); explained(f'row {n} inside {i + 1}', [{'Execution Time': one['ms'], 'Planning Time': 0, 'Plan': one['Plan']}])
+                for i, one in enumerate([x for x in sorted(inside, key=lambda x: -x['ms']) if '_candidates as' not in x.get('Query Text', '')][:6]): print(f"NESTED row {n}, statement {i + 1} inside: {' '.join(one.get('Query Text', '').split())[:160]}"); explained(f'row {n} inside {i + 1}', [{'Execution Time': one['ms'], 'Planning Time': 0, 'Plan': one['Plan']}])
                 out.write(json.dumps(dict(n=n, nested=inside)) + '\n')
             if n in os.environ.get('MEMORY', '').split(','):
                 for name in plans:
