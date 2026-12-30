@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -597,6 +598,41 @@ func TestAnAgentThatIsFasterThanTheHandlerWaits(t *testing.T) {
 	}
 	if err := c.Err(); err != nil {
 		t.Fatalf("the connection ended with %v", err)
+	}
+}
+
+type saysAtTheEnd struct {
+	net.Conn
+	last io.Reader
+}
+
+func (s saysAtTheEnd) Read(p []byte) (int, error) {
+	if n, err := s.Conn.Read(p); err == nil {
+		return n, nil
+	}
+	return s.last.Read(p)
+}
+
+func TestWhatWasReadBeforeCloseComes(t *testing.T) {
+	t.Parallel()
+	var last strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&last, `{"jsonrpc":"2.0","method":"session/update","params":`+chunk+"}\n", fmt.Sprint(i))
+	}
+	_, clientEnd := startAgent(t, resumeAndLoad, nil)
+	h := newRecorder()
+	c, err := Connect(t.Context(), saysAtTheEnd{clientEnd, strings.NewReader(last.String())}, Options{Handler: h})
+	if err != nil {
+		t.Fatalf("Connect = %v", err)
+	}
+	_ = c.Close()
+	select {
+	case <-c.Drained():
+	case <-time.After(wait):
+		t.Fatalf("the handler did not have the last updates within %s", wait)
+	}
+	if n := h.count(); n != 200 {
+		t.Fatalf("the handler got %d of the 200 updates that were read when the connection closed", n)
 	}
 }
 

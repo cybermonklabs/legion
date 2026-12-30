@@ -437,17 +437,21 @@ func (c *Conn) read(params json.RawMessage) Update {
 }
 
 // take puts one notification into the queue once it has room, and is false where the connection ended
-// before.
+// before. While the queue has room it takes each one, also after the end, because no update is dropped.
 func (c *Conn) take(n notification) bool {
 	select {
 	case c.queue <- n:
-		c.mu.Lock()
-		c.arrived++
-		c.mu.Unlock()
-		return true
-	case <-c.broken:
-		return false
+	default:
+		select {
+		case c.queue <- n:
+		case <-c.broken:
+			return false
+		}
 	}
+	c.mu.Lock()
+	c.arrived++
+	c.mu.Unlock()
+	return true
 }
 
 // errNoHead is behind a FaultEnvelope whose params are an object without what every update states.
