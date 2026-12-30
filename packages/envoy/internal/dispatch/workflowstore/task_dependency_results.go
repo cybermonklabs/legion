@@ -429,7 +429,7 @@ func (r *dependencyResultsReader) personCompletedPlanless(ctx context.Context, i
 		select coalesce((
 			select (closer.payload->>'closed_at')::timestamptz = i.closed_at
 			       and closer.payload #>> '{close,disposition}' in ($2, 'cancelled')
-			       and (closer.actor->>'kind' = 'user' or (closer.payload->>'closed_by_person')::boolean is true)
+			       and closer.actor->>'kind' = 'user' and coalesce(closer.actor->'act', 'null'::jsonb) = 'null'::jsonb
 			from events closer
 			where closer.issue_key = i.key and closer.type = 'issue.closed'
 			order by closer.seq desc limit 1), false)
