@@ -484,6 +484,15 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 			if stored := apitest.CommentsNamed(t, database, issue.Key, "On Bravo paragraph"); !wait.edits && stored != 1 {
 				t.Errorf("the comment is stored %d times, want once", stored)
 			}
+			if wait.edits {
+				if err := deps.Docs.(*docs.Service).Evict(context.Background(), issue.PrimaryArtifactID); err != nil {
+					t.Fatalf("close the document's room, so that the next read is of the stored document: %v", err)
+				}
+				stored := strings.Contains(testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID), "Charlie paragraph.")
+				if want := wait.want == http.StatusOK; stored != want {
+					t.Errorf("the edit was answered %d, and it is stored: %t, want %t", answer.Code, stored, want)
+				}
+			}
 			requireUsualIdleBound(t, database)
 		})
 	}
