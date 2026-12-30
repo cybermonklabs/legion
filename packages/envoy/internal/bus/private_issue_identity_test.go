@@ -17,10 +17,12 @@ func TestAPrivateEventsMessageIdentityAgreesWithItsPublicFormAndFastBatch(t *tes
 		{"private.BB.notifications.dispatch.project.BB.project.updated", "notifications.dispatch.project.BB.project.updated"},
 		{"private.BB.notifications.dispatch.project.BB.project.access_changed", "notifications.dispatch.project.BB.project.access_changed"},
 		{"private.BB.notifications.dispatch.document.BB.design-md.artifact.version", "notifications.dispatch.document.BB.design-md.artifact.version"},
-		{"private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded", "private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded"},
+		{"private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded", "notifications.dispatch.record.BB.BB-1.plan.recorded"},
+		{"private.BB.notifications.dispatch.record.BB.BB-1.step.recorded", "notifications.dispatch.record.BB.BB-1.step.recorded"},
 		{"private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated", "private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated"},
 		{"private.AA.notifications.dispatch.project.BB.project.updated", "private.AA.notifications.dispatch.project.BB.project.updated"},
 		{"private.AA.notifications.dispatch.document.BB.design-md.artifact.version", "private.AA.notifications.dispatch.document.BB.design-md.artifact.version"},
+		{"private.AA.notifications.dispatch.record.BB.BB-1.plan.recorded", "private.AA.notifications.dispatch.record.BB.BB-1.plan.recorded"},
 	} {
 		item := contracts.Envelope{Source: "dispatch", EventID: "event-id-is-not-the-key", DedupeKey: "dispatch-17", Topic: row.topic, Payload: "{}"}
 		want := "dispatch-17:" + row.identity

@@ -61,7 +61,7 @@ func TestAnEventSaysWhetherItsProjectWasPrivateAtItsWrite(t *testing.T) {
 			{"an issue", model.Event{IssueKey: &issue, Type: "issue.updated", Payload: map[string]any{"title": "Issue"}}},
 			{"a linked document", model.Event{IssueKey: &issue, Type: "artifact.version", Payload: map[string]any{"artifact_id": linked}}},
 			{"an unlinked document", model.Event{ArtifactID: &unlinked, Type: "artifact.version", Payload: map[string]any{"artifact_id": unlinked}}},
-			{"a project", model.Event{ProjectKey: &project.key, Type: "project.updated", Payload: map[string]any{"name": project.key}}},
+			{"a project", model.Event{ProjectKey: &project.key, Type: "project.updated", Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: project.key}}}},
 			{"a plan's record", model.Event{Type: model.PlanRecordedEventType, Payload: model.PlanRecordedEventPayload{
 				PlanRecord: model.PlanRecord{ID: "plan-" + issue, Issue: issue, Generation: 1, Source: "default"}, Changed: []string{"issue"}}}},
 			{"a step's record", model.Event{Type: model.StepRecordedEventType, Payload: model.StepRecordedEventPayload{

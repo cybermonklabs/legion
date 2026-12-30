@@ -210,6 +210,8 @@ func TestAPrivateEventsSecondIssueMustBeOneItsReaderMaySee(t *testing.T) {
 	}
 }
 
+// TestARecordOfAPrivateProjectReachesItsControllerOnItsPublicTopicAlone publishes one record on its
+// private subject, which the stream drops as a repeat where it holds the record's public copy.
 func TestARecordOfAPrivateProjectReachesItsControllerOnItsPublicTopicAlone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -221,9 +223,10 @@ func TestARecordOfAPrivateProjectReachesItsControllerOnItsPublicTopicAlone(t *te
 	for _, row := range []struct {
 		name         string
 		publicStored bool
+		withheld     int64
 	}{
-		{"still queued when the project turns private", false},
-		{"stored in public with a lost answer", true},
+		{"still queued when the project turns private", false, 1},
+		{"stored in public with a lost answer", true, -1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -255,11 +258,14 @@ func TestARecordOfAPrivateProjectReachesItsControllerOnItsPublicTopicAlone(t *te
 			rig.makePrivate(t, "BB")
 			store(private)
 			marker, _ := rig.storeEvent(t, infraEvent)
-			receive(reader, private)
+			if !row.publicStored {
+				receive(reader, private)
+			}
 			reader.noneBefore(t, marker)
 			stranger.noneBefore(t, marker)
-			if got := rig.withheld(t, withheldPrivateProject); got != 1 {
-				t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1: the other project's session alone", withheldPrivateProject, got)
+			if got := rig.withheld(t, withheldPrivateProject); got != row.withheld {
+				t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want %d: the other project's session where the private copy is stored, and no series where it is not",
+					withheldPrivateProject, got, row.withheld)
 			}
 		})
 	}

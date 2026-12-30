@@ -29,7 +29,7 @@ Each reading has its own bus window, which refuses a write past the reading's li
 An issue, project or document event carries that reading as `sent_visibility` and `sent_revision`.
 
 A private event of these families has no public copy, and keeps the message identity of its public project-keyed subject.
-Legion plan and step record payloads go to one record subject, public or private by the same rule for the issue's project.
+Legion plan and step record payloads go to one record subject, public or private by the same rule for the issue's project, and have the message identity of the public one in both cases.
 Missing visibility leaves the event owed for retry and produces no public copy.
 A reading that fails, or takes longer than one second, is asked once for its batch: the sends that need it wait with no attempt counted, and copies to agents and roles go on.
 

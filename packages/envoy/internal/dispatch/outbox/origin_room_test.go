@@ -68,7 +68,7 @@ type roomSend struct {
 
 func (s roomSend) copySubject(t *testing.T) string {
 	t.Helper()
-	if s.rig.form && !s.rig.path.kept {
+	if bool(s.rig.form) && !s.rig.path.kept {
 		return dispatchForm(t, "TT", s.holder)
 	}
 	return contracts.LegacyAgentSubject(s.holder)

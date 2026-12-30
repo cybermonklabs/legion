@@ -756,9 +756,11 @@ The three share one module, which pins their dependency versions, and one image;
   An event written while its project was public takes the lane that its project has when the send leaves.
   The event of a switch to private counts as written in private, and the event of a switch to public as written in public.
   An event that does not say what its project was, as one that an earlier build wrote, goes out in public only where the project never had a switch.
-  A session whose broker token does not name the project gets no event that was written in private, also after the project is public again: an event reaches those who could read it when it was written.
+  A session whose broker token does not name the project gets no event that was written in private on the subject of its issue, project or document, and no record that was written in private, also after the project is public again.
   The daemon of another project does not read the private lane, so it gets no such event either; the event of the switch to public is public.
-  That reading is made after the batch was read and serves sends for 5 seconds.
+  A copy addressed to one session, as a message, a mention and a role's forward are, goes on that session's own subject, and the listener judges it by the project's visibility when it hands the copy over (`privateFrameVerdict`).
+  So a session whose token does not name the project can get such a copy once the project is public again, when it can read the message in Dispatch as well.
+  The outbox makes its reading after the batch was read, and one reading serves sends for 5 seconds.
   Each reading has a bus window of its own, which writes nothing past those 5 seconds; the outbox then reads again, and an event whose readings expire three times waits with no attempt counted.
   So a send can still go out in public up to 5 seconds after its project turned private.
   The bound does not hold for bytes that a stopped process or a blocked connection keeps between the bus's last check and the wire.
@@ -772,8 +774,8 @@ The three share one module, which pins their dependency versions, and one image;
   An issue event on the public lane goes out on two subjects, `notifications.dispatch.issue.<KEY>.<type>` and `notifications.dispatch.issue.<PROJECT>.<KEY>.<type>`.
   A project event and a document event on the public lane go out on one, `notifications.dispatch.project.<PROJECT>.<type>` and `notifications.dispatch.document.<PROJECT>.<slug>.<type>`.
   Each of these events on the private lane goes out once, on the project-keyed subject after `private.<PROJECT>.`, with no public copy.
-  Its message id is the one that public subject has, so the retry of a public event after its project turned private is dropped as a repeat where that copy is stored.
-  A private record keeps a message id of its own.
+  Its message id is the one that public subject has, and the message id of a private record is the one its public record subject has.
+  So the retry of a public event or record after its project turned private is dropped as a repeat where that copy is stored.
   A subject already recorded for an event counts for the other form too, so a change of visibility makes the outbox send no recorded copy again.
   The owner copies of issue, project and document events carry the reading they were sent under: `sent_visibility`, and `sent_revision`, the revision of the project's newest switch or 0.
   These say what the project was at the send, so an event that was written in private can say `public` on the private lane.

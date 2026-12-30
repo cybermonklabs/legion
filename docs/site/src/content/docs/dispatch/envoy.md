@@ -467,8 +467,9 @@ Unlinked project documents and project settings have one subject each, and in a 
 The outbox reads the project's visibility just before it publishes an event, and one reading serves for 5 seconds.
 So an event can still go out on its public subject up to 5 seconds after its project turned private.
 An event written while its project was private goes out on the private subject also after the project is public again.
-A session whose broker token does not name the project does not get such an event.
-It retries an event whose project it does not know or whose visibility it cannot read.
+A session whose broker token does not name the project does not get such an event from that subject, also after the project is public again.
+A message, a mention or a role's copy for that session goes on the session's own subject, so the session can get it once the project is public again.
+The outbox retries an event whose project it does not know or whose visibility it cannot read.
 An event already sent stays where it is.
 
 The payload of each of these messages carries `sent_visibility`, `public` or `private`, and `sent_revision`, the revision of the project's newest change of visibility, or 0 where it never had one.

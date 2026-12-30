@@ -594,9 +594,9 @@ func DispatchOutboxInbox(machineID string) string {
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
 //
-// Dispatch may also publish private.*.notifications.dispatch.record.>, the private form of a
-// project's Legion records. NATS cannot require its first project token to equal the record's own,
-// so the publisher must enforce that equality.
+// Dispatch may also publish the private form of a project's issue, project and document events and
+// of its Legion records. NATS cannot require the first project token of such a subject to equal the
+// event's own, so the publisher must enforce that equality.
 //
 // Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
 // Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish

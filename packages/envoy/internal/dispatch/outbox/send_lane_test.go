@@ -165,7 +165,7 @@ func (s *sendLaneScene) appendOwnerEvents(t *testing.T, note string) []model.Eve
 	by := model.Actor{Kind: "system", ID: "lane-writer"}
 	return appendEvents(t, s.database, s.broker,
 		model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: by, Payload: map[string]any{"changed": []string{"title"}, "title": note}},
-		model.Event{ProjectKey: new("TT"), Type: "project.updated", Actor: by, Payload: map[string]any{"name": note}},
+		model.Event{ProjectKey: new("TT"), Type: "project.updated", Actor: by, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: note}}},
 		model.Event{ArtifactID: &s.document, Type: "artifact.version", Actor: by, Payload: map[string]any{"artifact_id": s.document, "note": note}},
 	)
 }
@@ -576,10 +576,9 @@ func TestABatchUnderAFreshReadingMayFinishInPublicAndTheNextEventIsPrivateFromTh
 
 // TestARetryOnTheOtherLaneStoresNoCopyUnderAKnownMessageID sends three issue, project and document
 // events each and two Legion records, loses the messages or only the answers about their stored
-// copies, changes the project's visibility and sends them all again. A private event has the message
-// id of its public project-keyed copy, so the stream drops the repeat; a Legion record has an id of
-// its own on each lane, so it is stored once more once the project is private. What was written in
-// private goes on the private lane again and has no public copy, though the project is public.
+// copies, changes the project's visibility and sends them all again. Each private copy has the message
+// id of its public project-keyed copy, so the stream drops the repeat. What was written in private
+// goes on the private lane again and has no public copy, though the project is public.
 func TestARetryOnTheOtherLaneStoresNoCopyUnderAKnownMessageID(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -627,17 +626,12 @@ func TestARetryOnTheOtherLaneStoresNoCopyUnderAKnownMessageID(t *testing.T) {
 			scene.switchTo(t, row.to)
 			scene.makeDue(t)
 			scene.scan(t).await(t)
-			for _, record := range records {
-				switch {
-				case !wasPrivate:
-					want[record.id] = append(want[record.id], recordCopies(record, true)[0])
-				case !row.stored:
-					want[record.id] = recordCopies(record, true)
-				}
-			}
-			for _, event := range written {
-				if !row.stored {
+			if !row.stored {
+				for _, event := range written {
 					want[event.ID] = copiesOf(event, true, scene.stamp(t))
+				}
+				for _, record := range records {
+					want[record.id] = recordCopies(record, true)
 				}
 			}
 			for _, change := range scene.accessChanges(t) {
@@ -1009,7 +1003,7 @@ func TestAPrivateProjectsEventsReachItsOwnReadersAlone(t *testing.T) {
 	appendFamilies := func(project, note string) {
 		appendEvents(t, database, broker,
 			model.Event{IssueKey: new(project + "-1"), Type: "issue.updated", Actor: by, Payload: map[string]any{"title": project + note}},
-			model.Event{ProjectKey: new(project), Type: "project.updated", Actor: by, Payload: map[string]any{"name": project + note}},
+			model.Event{ProjectKey: new(project), Type: "project.updated", Actor: by, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: project + note}}},
 			model.Event{ArtifactID: new(documents[project]), Type: "artifact.version", Actor: by, Payload: map[string]any{"note": project + note}},
 		)
 	}
@@ -1061,7 +1055,7 @@ func TestAPrivateProjectsEventsReachItsOwnReadersAlone(t *testing.T) {
 // TestAStampedCopyKeepsItsFrame stamps an event's own frame and its stand-in, and no record or wake.
 func TestAStampedCopyKeepsItsFrame(t *testing.T) {
 	t.Parallel()
-	event := model.Event{ID: 91, IssueKey: new("TT-1"), Project: "TT", Type: "issue.updated", Payload: map[string]any{"title": strings.Repeat("x", 2*standInPayloadFieldBytes)}}
+	event := model.Event{ID: 91, IssueKey: new("TT-1"), Project: "TT", Type: "issue.updated", Payload: map[string]any{"title": strings.Repeat("x", 2*model.StandInFieldBytes)}}
 	item, subjects, err := Envelope(event, "")
 	if err != nil {
 		t.Fatal(err)
