@@ -6920,8 +6920,8 @@ A dispatch tree older than the command (INFRA-598's 9b92ac14 has no `stored-orde
 applied to the scratch copy only: it copies that commit's
 `packages/envoy/internal/dispatch/docs/storedorder.go` and
 `packages/envoy/cmd/dispatch/storedorder.go` into it, and inserts that commit's `stored-order`
-entry of the subcommand table (`packages/envoy/cmd/dispatch/subcommands.go`, from its
-`{"stored-order", func(` line to the `}},` that closes it) on the line after the dispatch tree's
+entry of the subcommand table (`packages/envoy/cmd/dispatch/subcommands.go`, from the line that
+opens the entry to the `}},` that closes it) on the line after the dispatch tree's
 table opener `var subcommands = []subcommand{`. `up` refuses a source without that entry, a source
 whose copied file is a link or no regular file, and a dispatch table that holds the opener on
 other than exactly one line, naming the anchor. For 9b92ac14 with INFRA-707's head, nothing else
