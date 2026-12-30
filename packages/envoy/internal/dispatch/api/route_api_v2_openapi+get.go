@@ -34,7 +34,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"which the document writes on the row's /api/v2 operation as x-cli ({\"bindings\": [...]} or " +
 			"{\"no_command\": \"<reason>\"}) and x-data-checks, and never on a /api/v1 operation; no row " +
 			"states them yet.",
-		Handler:  s.getOpenAPIV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			s.openAPIV2Handler(w, r)
+		},
 		Resource: "openapi", Kind: kindBytes,
 		Shape: routeShape{
 			Status:             http.StatusOK,
