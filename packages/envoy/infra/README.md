@@ -21,7 +21,7 @@ plugin and work with any Pulumi language.
 
 Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
 Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a static listener, daemon or seeded hub listener.
-The two nonempty lists build each user's protected-consumer denies; the [hub input reference](docs/nats-hub.md#the-hubs-inputs) and [permission sets](docs/nats-permissions.md#permission-sets) describe their refusals and owner rules.
+The two nonempty lists build each user's protected-consumer denies; the [hub input reference](docs/nats-hub.md#the-hubs-inputs) and [permission sets](../natsgrant/protected.go) describe their refusals and owner rules.
 
 ## Commands and runbooks
 
@@ -34,7 +34,7 @@ The two nonempty lists build each user's protected-consumer denies; the [hub inp
 - <a name="envoy-infra-fanout"></a>`envoy-infra fanout marks`: end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
 - <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
 - <a name="envoy-infra-render"></a>[`envoy-infra render`](docs/render.md): print AWS startup scripts, listener environment or metric filters without Pulumi.
-- <a name="nats-authorization"></a>[NATS authorization](docs/nats-authorization.md) and <a name="permission-sets"></a>[permission sets](docs/nats-permissions.md): configure static users and the broker's authorization callout.
+- <a name="nats-authorization"></a>[NATS authorization](docs/nats-authorization.md) and <a name="permission-sets"></a>[permission sets](core/permissions.go): configure static users and the broker's authorization callout.
 - <a name="the-listeners-sender-limit"></a>[Listener sender limits](docs/listener-tuning.md): set a rate and burst per session.
 - <a name="the-consumer-name-mode-and-the-writer-holds-update-rule"></a>[Writer hold and consumer names](docs/writer-hold.md): configure deployments for a writer hold; see also [hold recovery](#restoring-a-lost-hold-row) and [hold signing-key rotation](#rotating-the-hold-signing-key).
 - <a name="proving-a-move-with-a-preview"></a>[Adopting resources with Pulumi](docs/pulumi-adoption.md): read the preview before applying a move.
@@ -54,7 +54,7 @@ The two nonempty lists build each user's protected-consumer denies; the [hub inp
 - <a name="the-session-listener"></a>[Clustered hub session listener](docs/clustered-nats-hub.md#the-session-listener) and <a name="the-protected-statefulset"></a>[growing its disk](docs/clustered-nats-hub.md#the-protected-statefulset).
 - <a name="making-a-seed"></a>[Making a NATS seed](docs/nats-seeds.md#making-a-seed), <a name="what-check-and-verify-print"></a>[checking a stored seed](docs/nats-seeds.md#what-check-and-verify-print), and <a name="what-a-mounted-seed-shows"></a>[checking a mounted seed](docs/nats-seeds.md#what-a-mounted-seed-shows).
 - <a name="until-the-cutover-create---break-glass"></a>[Creating a bucket with a listener credential](docs/buckets.md#until-the-cutover-create---break-glass).
-- <a name="standalone-intake-receiver-permissions"></a>[Standalone intake receiver permissions](docs/nats-permissions.md#standalone-intake-receiver-permissions).
+- <a name="standalone-intake-receiver-permissions"></a>[Standalone intake receiver permissions](../natsgrant/intake.go).
 
 ## Install
 
