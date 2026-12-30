@@ -44,6 +44,7 @@ type moveUnit struct {
 	fixed      string
 	registers  bool
 	unresolved bool
+	wrapper    bool
 	place      string
 }
 
@@ -98,6 +99,7 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 				unit.fixed = "core"
 				if filepath.Base(d.file.name) == "server_embedding.go" {
 					unit.fixed = "api"
+					unit.wrapper = p.serverWrapper(d) != nil
 				}
 			}
 			if isTestBridge(d) && p.testBridgeUsesServer(d) {
@@ -140,6 +142,12 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 	}
 	closeMoveDependencies(edges, ranks)
 	for _, edge := range edges {
+		// The api server that wraps core.Server is the receiver of every route method. A method
+		// that moves keeps its receiver and names only: it becomes a method of its own package's
+		// Server, which wraps the same core.Server.
+		if edge.to.wrapper {
+			continue
+		}
 		if ranks[edge.from.place] < ranks[edge.to.place] {
 			blockers = append(blockers, fmt.Sprintf("upward dependency: %s (%s) uses %s (%s)", moveLocation(edge.d), edge.from.place, moveLocation(edge.use), edge.to.place))
 		}
@@ -160,6 +168,7 @@ func planMovesWithDiagnostics(p *pkg, placements io.Reader, subjects []string) (
 			warnings = append(warnings, fmt.Sprintf("unplaced declaration retained in api: %s", moveLocation(d)))
 		}
 	}
+	blockers = append(blockers, wrapperFieldBlockers(p, plan)...)
 	for key, row := range table {
 		if !row.used {
 			warnings = append(warnings, fmt.Sprintf("placement row %d absent from current program: %s:%s (%s)", row.line, key.file, key.name, row.owner))
@@ -563,4 +572,74 @@ func closeMoveDependencies(edges []moveEdge, ranks map[string]int) {
 
 func moveLocation(d *decl) string {
 	return filepath.Base(d.file.name) + ":" + d.name()
+}
+
+// serverWrapper returns the struct of the api server when an earlier move left it as a wrapper of
+// core.Server, and nil otherwise.
+func (p *pkg) serverWrapper(d *decl) *types.Struct {
+	obj, ok := p.types.Scope().Lookup("server").(*types.TypeName)
+	if !ok || d == nil || p.declOf(obj) != d {
+		return nil
+	}
+	shape, ok := obj.Type().Underlying().(*types.Struct)
+	if !ok {
+		return nil
+	}
+	for i := range shape.NumFields() {
+		if field := shape.Field(i); field.Embedded() && p.coreServerPointer(field.Type()) {
+			return shape
+		}
+	}
+	return nil
+}
+
+// coreServerPointer says whether t is *core.Server of this package's core.
+func (p *pkg) coreServerPointer(t types.Type) bool {
+	ptr, ok := types.Unalias(t).(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return false
+	}
+	return named.Obj().Name() == "Server" && named.Obj().Pkg().Path() == p.path+"/core"
+}
+
+// wrapperFieldBlockers refuses a moved declaration that reads a field the api server declares
+// beside the core.Server it wraps: outside api a server is a core.Server or a subject's Server,
+// and neither holds that field.
+func wrapperFieldBlockers(p *pkg, plan map[*decl]string) []string {
+	var shape *types.Struct
+	for _, d := range p.decls {
+		if d.kind == "type" && d.name() == "server" {
+			shape = p.serverWrapper(d)
+		}
+	}
+	if shape == nil {
+		return nil
+	}
+	own := map[types.Object]bool{}
+	for i := range shape.NumFields() {
+		if field := shape.Field(i); !field.Embedded() {
+			own[field] = true
+		}
+	}
+	var blockers []string
+	for _, d := range p.decls {
+		if isMoveTest(d) || d.node == nil || plan[d] == "api" {
+			continue
+		}
+		ast.Inspect(d.node, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if s := p.info.Selections[sel]; s != nil && s.Kind() == types.FieldVal && own[s.Obj()] {
+				blockers = append(blockers, fmt.Sprintf("%s (%s) uses the api server field %s", moveLocation(d), plan[d], s.Obj().Name()))
+			}
+			return true
+		})
+	}
+	return blockers
 }
