@@ -119,3 +119,84 @@ func TestTheRecountWritesASettledWindowsVectorRowOnlyWhereItDiffers(t *testing.T
 		})
 	}
 }
+
+func TestAModelChangeEmbedsASettledWindowsCurrentText(t *testing.T) {
+	t.Parallel()
+	const current, between = "The text the window went back to", "The text between"
+	for _, schema := range []string{"expand", "contract"} {
+		for _, settledBy := range []string{"the take", "the recount"} {
+			t.Run(schema+"/"+settledBy, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				db := storetest.Open(t)
+				activateTestQueue(t, db)
+				seedIssue(t, db, "NEXT", "NEXT-1", "An issue whose document is embedded again")
+				window := seedSpec(t, db.Pool, "NEXT", "NEXT-1", "## Summary\n\nThe document.\n") + "#b1"
+				if schema == "contract" {
+					mustExec(t, db.Pool, kepttriggers.DropSQL)
+				}
+				clearFixtureIssueMarks(t, db)
+				headWindowVector(t, db.Pool, window, foreignIdentity, current, "2025-01-01")
+				mustExec(t, db.Pool, `update embeddings set text_snapshot = $2, content_hash = $2, covers = array['old-block']
+					where kind = 'document_block' and id = $1`, window, between)
+				mustExec(t, db.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers)
+					values ('document_block', $1, $2, $2, array['new-block'])
+					on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
+						covers = excluded.covers, dead = false, next_attempt_at = now()`, window, current)
+				deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: newPlaceEmbedder(foreignIdentity)})
+				take := func() {
+					t.Helper()
+					for range 5 {
+						if _, failed, blocked, _, err := ProcessBatch(ctx, deps); err != nil || failed != 0 || blocked {
+							t.Fatalf("a take failed %d, blocked %t: %v", failed, blocked, err)
+						}
+						if pendingCount(t, db) == 0 {
+							return
+						}
+					}
+					t.Fatalf("%d rows wait after five takes", pendingCount(t, db))
+				}
+				if settledBy == "the take" {
+					take()
+				} else {
+					var activated time.Time
+					if err := db.Pool.QueryRow(ctx, `select activated_at from search_upkeep_state where id`).Scan(&activated); err != nil {
+						t.Fatal(err)
+					}
+					tx, err := db.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = tx.Rollback(ctx) }()
+					if err := repairUpkeepWindowAges(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: window}}, activated); err != nil {
+						t.Fatal(err)
+					}
+					if err := tx.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var settled bool
+				if err := db.Pool.QueryRow(ctx, `select not exists (select from embedding_queue where kind = 'document_block' and id = $1)
+					and exists (select from embeddings where kind = 'document_block' and id = $1 and model = $2 and embedded_hash = $3)`,
+					window, foreignIdentity, current).Scan(&settled); err != nil || !settled {
+					t.Fatalf("the window was not settled with its first vector: %v", err)
+				}
+
+				next := newPlaceEmbedder(configuredIdentity)
+				deps.Embedder = next
+				if _, err := recheckCoverage(ctx, deps); err != nil {
+					t.Fatal(err)
+				}
+				take()
+				if texts := embeddedTexts(next); !texts[current] || texts[between] {
+					t.Fatalf("the next model embedded %v, want the window's current text %q", texts, current)
+				}
+				var holds bool
+				if err := db.Pool.QueryRow(ctx, `select coalesce(model = $2 and embedded_hash = $3 and text_snapshot = $3 and covers = array['new-block'], false)
+					from embeddings where kind = 'document_block' and id = $1`, window, configuredIdentity, current).Scan(&holds); err != nil || !holds {
+					t.Fatalf("the window's row does not hold the next model's vector of its current text and its new block: %v", err)
+				}
+			})
+		}
+	}
+}
