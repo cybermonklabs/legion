@@ -56,6 +56,7 @@ type copyOptions struct {
 	AfterCopyFills    []string
 	Probe             copyTargetProbe
 	StopAfterSteps    int
+	CountDump         bool
 	SearchShardRows   int
 	TextShardBlocks   int64
 	RowShardBlocks    int64
@@ -204,6 +205,10 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			return nil, fmt.Errorf("copy schema refused before writing:\n%s", strings.Join(failures, "\n"))
 		}
 	}
+	counts, err := progress.requireDumpCounts(ctx, opts, rec, logger)
+	if err != nil {
+		return nil, err
+	}
 	if rec == nil {
 		end, err := copyDataEnd(ctx, database.Pool, source)
 		if err != nil {
@@ -214,6 +219,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			return nil, fmt.Errorf("census: %w", err)
 		}
 		rec.Source = source
+		rec.DumpCounts = counts
 		rec.ImageMigrated = opts.ImageMigrated
 		rec.WriteDisplayTrees = opts.ImageMigrated && opts.WriteDisplayTrees
 		openChecks, err := countOpenChecks(ctx, database.Pool)
@@ -793,6 +799,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	}
 
 	opts := copyOptions{
+		CountDump:         true,
 		CopyID:            strings.TrimSpace(cfg.copyID),
 		Multiple:          cfg.multiple,
 		OutDir:            strings.TrimSpace(cfg.outDir),
