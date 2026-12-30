@@ -191,6 +191,7 @@ An earlier listener reads no answer and asks nobody, so it can give a session th
    Never write the answer by hand: Dispatch's items would then reach every session that follows their topic.
 
 3. Start 30 seconds after the answer reads `open`: until then a listener can still go by the `restricted` that it read last and add to the store or to a list, while it reports `envoy_privacy_answer_unknown 0`.
+   Where step 1 went on without an answer, count the 30 seconds from the read that showed none, and then check once more that every listener reports `envoy_privacy_answer_unknown 0`: a listener whose own reads fail can go by an answer that was lost for as long, and reports 1 after that.
    Let the store of waiting items empty: `nats stream info KV_envoy_waiting_items` must show no message.
    An earlier listener gives none of them back, and they have no expiry, so what is left stays there until a listener of this release runs again.
 
