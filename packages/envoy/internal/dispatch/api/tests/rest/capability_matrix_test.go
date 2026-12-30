@@ -189,44 +189,22 @@ func matrixWantOf(each capabilityMatrixCase, class apitest.CredentialClass) apit
 		}
 		scoped := class
 		scoped.Name = "project-scoped"
-		want := each.want(scoped)
-		switch {
-		case want.Gap != "":
-			return want
-		case matrixRowsHiddenAtTheGate[each.tool], matrixTargetHiddenAtTheGate(each),
-			each.tool == "dispatch_result" && each.targets["issue"] == "":
-			return apitest.WantDenied("PROJECT_SCOPE")
-		case want.Reason == "INPUT_REFUSED",
-			want.Verdict == "denied" && (want.Code == "PROJECT_SCOPE" || matrixBeforeTheTargets[want.Code]):
+		if want := each.want(scoped); want.Gap != "" || want.Verdict == "denied" && matrixBeforeTheTargets[want.Code] {
 			return want
 		}
-		return wantTargetWritable()
+		return apitest.WantDenied("PROJECT_SCOPE")
 	}
 	return each.want(class)
 }
 
 var matrixBeforeTheTargets = map[string]bool{
-	"OAUTH_SCOPE_REQUIRED": true, "ACTOR_SESSION_MISMATCH": true, "SESSION_SCOPE": true, "ISSUE_CREATE_SCOPE_REQUIRED": true,
+	"OAUTH_SCOPE_REQUIRED": true, "SESSION_SCOPE": true, "ISSUE_CREATE_SCOPE_REQUIRED": true,
 	"PROJECT_SCOPE_DEPLOYMENT": true,
-}
-
-func matrixBodyBeforeTheTarget(code string) *apitest.MatrixWant {
-	return new(apitest.WantDenied(code))
 }
 
 var matrixRowsHiddenAtTheGate = map[string]bool{
 	"dispatch_edit_comment": true, "dispatch_delete_comment": true, "dispatch_resolve_comment": true,
 	"dispatch_edit_message": true, "dispatch_delete_message": true, "dispatch_edit_ask": true, "dispatch_resolve_ask": true,
-}
-
-func matrixTargetHiddenAtTheGate(each capabilityMatrixCase) bool {
-	switch each.tool {
-	case "dispatch_edit_ask", "dispatch_resolve_ask", "dispatch_follow", "dispatch_unfollow":
-		return true
-	case "dispatch_comment", "dispatch_suggest":
-		return each.targets["issue"] != ""
-	}
-	return false
 }
 
 var matrixUnseenTarget = wantTargetNotReadable()
