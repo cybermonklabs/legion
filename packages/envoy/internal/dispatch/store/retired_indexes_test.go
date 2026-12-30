@@ -888,7 +888,8 @@ func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testin
 // IndexRetired answers true for each meaning_vectors partition's graph of every kind,
 // <partition>_hnsw, schema-qualified, and for no graph of one kind of a partition, whose name holds
 // the partition's name too: a LIKE pattern on meaning_vectors_p_%_hnsw would take those as well.
-// RetiredIndexes still lists the fixed names alone, since a partition's name is the database's.
+// RetiredIndexes still lists the fixed names alone, since a partition's name is the database's. A
+// store retires by the same answer, so it owes and declares no build of such a graph.
 func TestIndexRetiredAnswersForEachMeaningVectorPartitionsAllKindGraph(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_a123456789_hnsw"} {
@@ -904,6 +905,11 @@ func TestIndexRetiredAnswersForEachMeaningVectorPartitionsAllKindGraph(t *testin
 	for _, name := range notRetired {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
+		}
+	}
+	for name, want := range map[string]bool{"meaning_vectors_p_labl_hnsw": true, MeaningGraphName("meaning_vectors_p_labl", "issue"): false} {
+		if got := (&Store{}).retires(IndexName{Schema: "public", Index: name}); got != want {
+			t.Errorf("a store retires %s %t, want %t", name, got, want)
 		}
 	}
 	if listed := RetiredIndexes(); !slices.Equal(listed, listedRetiredIndexes) {

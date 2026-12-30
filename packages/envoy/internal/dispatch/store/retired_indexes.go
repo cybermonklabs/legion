@@ -154,7 +154,7 @@ func (s *Store) retiredIndexes() []retiredIndex {
 }
 
 func (s *Store) retires(index IndexName) bool {
-	return slices.ContainsFunc(s.retiredIndexes(), func(retired retiredIndex) bool {
+	return IndexRetired(index.String()) || slices.ContainsFunc(s.retired, func(retired retiredIndex) bool {
 		return retired.schema == index.Schema && retired.name == index.Index
 	})
 }
