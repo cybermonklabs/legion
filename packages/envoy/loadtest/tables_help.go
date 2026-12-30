@@ -858,10 +858,10 @@ its triggers, without the added round trip.
   connections held by rooms p50 / p99 / max: The backends counted per sample. [count;
       rooms.connections.held]
   shared-pool share: Over every sample, the counted backends whose pool is not
-      dispatch-room-appends, dispatch-rooms or dispatch-compaction, divided by all counted backends.
-      The pool is application_name without the process identity at its end, or the part of that
-      after the last /. A build whose room appends use the shared pool reads 100%. [percent;
-      rooms.connections.shared_pool_share]
+      dispatch-room-appends, dispatch-rooms, dispatch-document-checks or dispatch-compaction,
+      divided by all counted backends. The pool is application_name without the process identity at
+      its end, or the part of that after the last /. A build whose room appends use the shared pool
+      reads 100%. [percent; rooms.connections.shared_pool_share]
   append batches / updates / round trips: The append_batches, appended_updates and
       append_round_trips of dispatch_rooms in the window. [count; rooms.batches]
   batch sizes (updates: batches): The batch_sizes of dispatch_rooms in the window: for each bucket

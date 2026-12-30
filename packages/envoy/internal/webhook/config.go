@@ -26,6 +26,8 @@ const CICopiesEnvVar = "ENVOY_GITHUB_CI_COPIES"
 
 const BodiesEnvVar = "ENVOY_GITHUB_BODIES"
 
+const RepositoryCacheEnvVar = "ENVOY_GITHUB_REPOSITORY_CACHE"
+
 // MergeStateFormEnvVar is the switch that moves each merge-state copy from its session's agent
 // subject onto its merge-state form (native.MergeStateSubject).
 const MergeStateFormEnvVar = "ENVOY_GITHUB_MERGE_STATE_FORM"
@@ -46,6 +48,7 @@ type GitHubWebhook struct {
 	CILane            bool
 	CICopies          bool
 	Bodies            bool
+	RepositoryCache   bool
 	MergeStateForm    bool
 }
 
@@ -140,6 +143,10 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if err != nil {
 		return err
 	}
+	repositoryCache, err := onOrUnset(RepositoryCacheEnvVar)
+	if err != nil {
+		return err
+	}
 	mergeStateForm, err := onOrUnset(MergeStateFormEnvVar)
 	if err != nil {
 		return err
@@ -154,6 +161,7 @@ func loadGitHub(cfg *WebhookConfig) error {
 		CILane:            ciLane,
 		CICopies:          ciCopies,
 		Bodies:            bodies,
+		RepositoryCache:   repositoryCache,
 		MergeStateForm:    mergeStateForm,
 	}
 	return nil
