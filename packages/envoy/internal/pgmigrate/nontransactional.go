@@ -361,7 +361,7 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	}
 	if execErr != nil || statement.Drop {
 		var answer *pgconn.PgError
-		mayBeValid = !statement.Drop && !errors.As(execErr, &answer) && !pgconn.SafeToRetry(execErr)
+		mayBeValid = !statement.Drop && !errors.As(execErr, &answer)
 		return execErr
 	}
 	check := ctx
