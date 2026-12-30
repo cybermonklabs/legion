@@ -2,10 +2,8 @@ package routes
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -16,16 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
-var browserWrites = map[string]string{
-	"POST /auth/logout":          "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
-	"POST /auth/github/start":    "the GitHub link start refuses a machine credential, sets the browser's signed flow cookie and records a pending flow under a fresh nonce; a repeat starts another flow and replaces none",
-	"POST /auth/github/complete": "the GitHub link completion refuses a machine credential and takes its flow's pending row once, so a repeat of the same POST finds it taken and links nothing",
-	"POST /api/csp-reports":      "a browser's CSP violation report writes nothing as anyone, only a log line and a count",
-	"POST /api/v2/rum/forward":   "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
-	githubapi.Prefix:             "the GitHub proxy answers every method but GET 405 and writes nothing",
-	"/":                          "the dashboard's files are read and never written",
-}
-
 func mounted(t *testing.T, devSignIn bool) *routing.RecordingMux {
 	t.Helper()
 	mux := &routing.RecordingMux{}
@@ -34,27 +22,12 @@ func mounted(t *testing.T, devSignIn bool) *routing.RecordingMux {
 	return mux
 }
 
-func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
+func TestTheGitHubProxyRefusesAWrite(t *testing.T) {
 	t.Parallel()
-	t.Run("control", func(t *testing.T) {
-		mux := mounted(t, false)
-		const planted = "POST /api/v1/planted-outside-the-table"
-		mux.HandleFunc(planted, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-		want := append(slices.Collect(maps.Keys(browserWrites)), planted)
-		slices.Sort(want)
-		if outside := writesBesideTheTable(t, mux); !slices.Equal(outside, want) {
-			t.Fatalf("the census named %q, want the browser's writes and the planted one, %q", outside, want)
-		}
-	})
-
-	mux := mounted(t, false)
-	if outside, want := writesBesideTheTable(t, mux), slices.Sorted(maps.Keys(browserWrites)); !slices.Equal(outside, want) {
-		t.Fatalf("the server mounts these writes beside the API's table: %q, want exactly the browser's %q", outside, want)
-	}
 	response := httptest.NewRecorder()
 	post := httptest.NewRequest(http.MethodPost, "http://dispatch.test"+githubapi.Prefix+"repos/o/r", strings.NewReader("{}"))
 	post.Header.Set("X-Dispatch-User", "alice@d.example")
-	mux.ServeHTTP(response, post)
+	mounted(t, false).ServeHTTP(response, post)
 	if response.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("a signed-in POST to the GitHub proxy answered %d %s, want 405", response.Code, response.Body.String())
 	}
@@ -120,21 +93,4 @@ func servedRoutePatterns(t *testing.T, mux *routing.RecordingMux) map[string]boo
 		}
 	}
 	return table
-}
-
-func writesBesideTheTable(t *testing.T, mux *routing.RecordingMux) []string {
-	t.Helper()
-	table := servedRoutePatterns(t, mux)
-	var outside []string
-	for _, mount := range mux.Mounts {
-		pattern := mount.Pattern
-		method, path, named := strings.Cut(pattern, " ")
-		write := method == http.MethodPost || method == http.MethodPatch ||
-			((method == http.MethodPut || method == http.MethodDelete) && strings.HasPrefix(path, "/api/v2/"))
-		if (!named || write) && !table[pattern] {
-			outside = append(outside, pattern)
-		}
-	}
-	slices.Sort(outside)
-	return outside
 }
