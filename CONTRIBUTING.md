@@ -25,6 +25,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   To repeat a split run, rerun all jobs.
   Results from an earlier attempt cannot complete a later one.
 
+- A push to a pull request cancels the first attempt of `ci` on the head it replaced, also when the new head conflicts with the base and GitHub starts no run for it.
+  A reopen or a ready for review of the same head starts a new first attempt and cancels the older one.
+  A push does not cancel `Full CI`; marking the pull request ready for review again replaces its run.
+  A rerun and a merge bot staging run are never cancelled this way.
+  GitHub does not promise to deliver two pushes in order. If a push's cancel arrives after a later push has restored the head it replaced, it cancels that head's new `ci` run, and the head shows only a cancelled `ci`: rerun all jobs.
+  If it arrives before the old run starts, or GitHub sends no push event for it, the old run goes on to its end.
+
 - The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
   It does not block merging.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
@@ -78,6 +85,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
   Test deadlines must fit those limits.
   If committed checker files change, the comparison base's checker runs on both committed trees concurrently.
+  For comparisons from `2121ea967` that include `face9e6d2`, both replays use the latter commit's verified `bazel/slow_tests.py` for moved shards.
+  That rule charges each extra shard to a removed or shortened test.
+  Neither replay reads the candidate's checker.
   Before the candidate's checker starts, the comparison saves new findings from the base checker.
   A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
