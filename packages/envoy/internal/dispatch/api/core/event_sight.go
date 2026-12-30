@@ -25,15 +25,17 @@ import (
 
 const defaultAssigneeEvent = "settings.project_default_assignee.updated"
 
-var projectOwnEvents = map[string]bool{
-	"project.created":                      true,
-	"project.updated":                      true,
-	"project.access_changed":               true,
-	ProjectControllerChangedEvent:          true,
-	defaultAssigneeEvent:                   true,
-	"settings.architecture_source.updated": true,
-	"settings.repo_project.updated":        true,
-	"settings.spec_source.updated":         true,
+// LimitedProjectEvents are the types of an event on a project alone, with neither an issue nor a document, that every limited
+// member of the project reads. The people whom the member does not know are taken out. An event of any other type on a project
+// alone reaches a limited member only where its payload's login is their own.
+var LimitedProjectEvents = []string{
+	"architecture.sync_failed", "architecture.synced", "deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed",
+	"project.access_changed", ProjectControllerChangedEvent, "project.created", "project.updated",
+	"settings.architecture_source.updated", defaultAssigneeEvent, "settings.repo_project.updated", "settings.spec_source.updated",
+}
+
+func onProjectAlone(event model.Event) bool {
+	return event.IssueKey == nil && event.ArtifactID == nil && event.Project != ""
 }
 
 const approvalFollowersKey = "approval_followers"
@@ -54,11 +56,15 @@ type EventSight struct {
 	seesEveryWriter        bool
 	follows                map[string]map[string][]asks.FollowEntry
 	agents                 agentJudge
-	hiddenActs             map[string]bool
 	posts                  map[string]postSight
 	items                  map[referencedItem]bool
 	pullRequests           map[delivery.PullRequestKey]bool
 	resultRoles            map[string]string
+}
+
+type sightOfEvent struct {
+	EventSight
+	hiddenActs map[string]bool
 }
 
 type eventNames struct {
@@ -152,7 +158,7 @@ func (names *eventNames) add(event model.Event) error {
 	if !ok {
 		return errEventPayloadNotJSON
 	}
-	if projectOwnEvents[event.Type] {
+	if onProjectAlone(event) {
 		names.projects = append(names.projects, event.Project)
 	}
 	names.agents = append(names.agents, workflowActor(event.Actor), agentOfAct(event.Actor))
@@ -421,7 +427,7 @@ func (sight EventSight) sees(project string) bool {
 }
 
 func (sight EventSight) actorOf(event model.Event) (model.Actor, bool) {
-	if !sight.viewer.Open && projectOwnEvents[event.Type] && (event.Type == defaultAssigneeEvent || sight.hidesPerson(event.Project, event.Actor)) {
+	if !sight.viewer.Open && onProjectAlone(event) && (event.Type == defaultAssigneeEvent || sight.hidesPerson(event.Project, event.Actor)) {
 		return hiddenActor, true
 	}
 	return sight.agents.shown(event.Actor)
@@ -438,34 +444,34 @@ func (sight EventSight) hidesPerson(project string, actor model.Actor) bool {
 	return person != "" && !known
 }
 
-func (sight EventSight) besideHiddenActs(event model.Event, payload json.RawMessage) (EventSight, error) {
+func (sight EventSight) of(event model.Event, payload json.RawMessage) (sightOfEvent, error) {
 	agents, err := contracts.FindDispatchAgents(payload)
 	if err != nil {
-		return sight, err
+		return sightOfEvent{}, err
 	}
-	sight.hiddenActs = map[string]bool{}
+	hidden := map[string]bool{}
 	for _, agent := range append(agents.Named(), workflowActor(event.Actor), agentOfAct(event.Actor)) {
 		if sight.agents.hides(agent) {
 			for _, session := range agent.Sessions() {
-				sight.hiddenActs[session] = true
+				hidden[session] = true
 			}
 		}
 	}
-	return sight, nil
+	return sightOfEvent{sight, hidden}, nil
 }
 
-func (sight EventSight) seesSession(session string) bool {
+func (sight sightOfEvent) seesSession(session string) bool {
 	return !sight.hiddenActs[session] && sight.seesAgent(session)
 }
 
 func (sight EventSight) projectPayload(event model.Event, payload json.RawMessage) (json.RawMessage, bool, error) {
 	changed := false
 	if isJSONObject(payload) {
-		beside, err := sight.besideHiddenActs(event, payload)
+		ofEvent, err := sight.of(event, payload)
 		if err != nil {
 			return nil, false, err
 		}
-		projected, err := beside.projectFields(event, payload)
+		projected, err := ofEvent.projectFields(event, payload)
 		if err != nil {
 			return nil, false, err
 		}
@@ -484,7 +490,7 @@ func (sight EventSight) projectPayload(event model.Event, payload json.RawMessag
 	return shown, changed || hidden, nil
 }
 
-func (sight EventSight) projectFields(event model.Event, payload json.RawMessage) (json.RawMessage, error) {
+func (sight sightOfEvent) projectFields(event model.Event, payload json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		return nil, err
@@ -518,7 +524,7 @@ func (sight EventSight) projectFields(event model.Event, payload json.RawMessage
 	return contracts.EncodeInStoredOrder(payload, fields)
 }
 
-func (sight EventSight) hideFollowers(event model.Event, payload json.RawMessage, fields map[string]json.RawMessage) (bool, error) {
+func (sight sightOfEvent) hideFollowers(event model.Event, payload json.RawMessage, fields map[string]json.RawMessage) (bool, error) {
 	followers, err := eventFollowersOf(event.Type, payload)
 	if err != nil {
 		return false, err
@@ -538,7 +544,7 @@ func (sight EventSight) hideFollowers(event model.Event, payload json.RawMessage
 	return changed, err
 }
 
-func (sight EventSight) hideNamedSessions(event model.Event, _ json.RawMessage, fields map[string]json.RawMessage) (bool, error) {
+func (sight sightOfEvent) hideNamedSessions(event model.Event, _ json.RawMessage, fields map[string]json.RawMessage) (bool, error) {
 	return hideSessions(event.Type, fields, sight.seesSession)
 }
 
@@ -614,31 +620,31 @@ func (sight EventSight) hidePriorities(event model.Event, _ json.RawMessage, fie
 }
 
 func (sight EventSight) hidePeople(event model.Event, _ json.RawMessage, fields map[string]json.RawMessage) (bool, error) {
-	if sight.viewer.Open || !projectOwnEvents[event.Type] {
+	if sight.viewer.Open || !onProjectAlone(event) {
 		return false, nil
 	}
 	if event.Type == defaultAssigneeEvent {
 		return sight.hideDefaultAssignee(fields)
 	}
-	changed := false
+	changed, err := sight.hidePersonIn(event.Project, fields, "recorded_by")
+	if err != nil {
+		return false, err
+	}
 	for _, member := range [...]string{"source", "mapping"} {
 		raw := fields[member]
 		if !isJSONObject(raw) {
 			continue
 		}
 		var setting map[string]json.RawMessage
-		var creator struct {
-			By model.Actor `json:"created_by"`
-		}
-		if err := errors.Join(json.Unmarshal(raw, &setting), json.Unmarshal(raw, &creator)); err != nil {
+		if err := json.Unmarshal(raw, &setting); err != nil {
 			return false, err
 		}
-		if !sight.hidesPerson(event.Project, creator.By) {
+		hidden, err := sight.hidePersonIn(event.Project, setting, "created_by")
+		if err != nil {
+			return false, err
+		}
+		if !hidden {
 			continue
-		}
-		var err error
-		if setting["created_by"], err = json.Marshal(hiddenActor); err != nil {
-			return false, err
 		}
 		if fields[member], err = contracts.EncodeInStoredOrder(raw, setting); err != nil {
 			return false, err
@@ -646,6 +652,19 @@ func (sight EventSight) hidePeople(event model.Event, _ json.RawMessage, fields 
 		changed = true
 	}
 	return changed, nil
+}
+
+func (sight EventSight) hidePersonIn(project string, fields map[string]json.RawMessage, member string) (bool, error) {
+	if !isJSONObject(fields[member]) {
+		return false, nil
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(fields[member], &actor); err != nil || !sight.hidesPerson(project, actor) {
+		return false, err
+	}
+	hidden, err := json.Marshal(hiddenActor)
+	fields[member] = hidden
+	return true, err
 }
 
 func (sight EventSight) hideDefaultAssignee(fields map[string]json.RawMessage) (bool, error) {

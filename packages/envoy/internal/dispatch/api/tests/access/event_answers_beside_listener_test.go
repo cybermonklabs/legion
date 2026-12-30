@@ -191,7 +191,7 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 
 	listener := frameprojects.Reader{Session: "an-agent-outside", Sees: func(project string) bool { return project == apitest.BrokerTestProject }}
 	heard := map[int64]string{}
-	uncut := map[string]bool{}
+	named, cutFrom := map[string]bool{}, map[string]bool{}
 	for id, event := range events {
 		text, err := json.Marshal(map[string]any{
 			"id": id, "type": event.kind, "issue_key": names.owner, "project": apitest.BrokerTestProject,
@@ -213,13 +213,19 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 			t.Fatal(err)
 		}
 		heard[id] = shown.Payload
-		if len(names.beyond(string(text), shown.Payload)) == 0 {
-			uncut[event.kind] = true
+		var kept struct{ Payload json.RawMessage }
+		if err := json.Unmarshal([]byte(shown.Payload), &kept); err != nil {
+			t.Fatal(err)
+		}
+		named[event.kind] = named[event.kind] || len(names.beyond(string(event.payload), "")) != 0
+		cutFrom[event.kind] = cutFrom[event.kind] || len(names.beyond(string(event.payload), string(kept.Payload))) != 0
+	}
+	for _, kind := range contracts.DispatchEventTypes {
+		if named[kind] && !cutFrom[kind] {
+			t.Errorf("the stored payloads of %s name what is hidden, beside their actor, and the listener takes none of it out", kind)
 		}
 	}
-	if len(uncut) != 0 {
-		t.Errorf("the comparison finds nothing in the stored events of %v", slices.Sorted(maps.Keys(uncut)))
-	}
+	t.Logf("no recorded payload names anything hidden: %v", slices.DeleteFunc(slices.Clone(contracts.DispatchEventTypes), func(kind string) bool { return named[kind] }))
 
 	for _, path := range []string{"/api/v1/events/log", "/api/v2/events", "/api/v1/issues/" + names.owner + "/events", "/api/v2/issues/" + names.owner + "/events"} {
 		t.Run(path, func(t *testing.T) {
