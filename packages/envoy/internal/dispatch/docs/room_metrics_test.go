@@ -468,7 +468,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 			})
 		},
 		documentFoldedChannel: func(t *testing.T) {
-			rose := rise(t, registryA, func() { taskA.roomFolded(context.Background(), artifactID) })
+			rose := roomSyncRise(t, registryA, func() { taskA.roomFolded(context.Background(), artifactID) })
 			if want := map[string]int64{documentFoldedChannel: 1}; !maps.Equal(rose, want) {
 				t.Errorf("a fold raised %v, want %v", rose, want)
 			}
