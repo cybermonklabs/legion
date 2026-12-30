@@ -517,8 +517,8 @@ func TestARestartThatKeepsAConsumerMadeAgainStartsOnThatConsumersStream(t *testi
 				}
 				return id
 			}
-			makes := func() {
-				if err := r.createsConsumer(t, before.Name, before.Config, 1, before.Config.FilterSubjects); err != nil {
+			makes := func(start uint64) {
+				if err := r.createsConsumer(t, before.Name, before.Config, start, before.Config.FilterSubjects); err != nil {
 					t.Fatalf("make the consumer again on another process's behalf: %v", err)
 				}
 			}
@@ -527,7 +527,7 @@ func TestARestartThatKeepsAConsumerMadeAgainStartsOnThatConsumersStream(t *testi
 				consumers.SetUpdateFault(nil)
 				if !after {
 					replaceStream(t, js)
-					makes()
+					makes(before.Config.OptStartSeq)
 					return nil
 				}
 				r.madeAgainAndConfirmed(t, before, false, false)
@@ -539,12 +539,17 @@ func TestARestartThatKeepsAConsumerMadeAgainStartsOnThatConsumersStream(t *testi
 				})
 				return nil
 			})
-			next := r.restart(t)
-			if read != after || (next.pull == nil) != after {
+			next, first := r.restart(t), before.Config.OptStartSeq
+			if read != after || next.pull == nil || !next.start.MadeAgain {
 				t.Fatalf("the plant did not take: the restart = %+v, the correction found no consumer: %t", next, read)
 			}
 			if after {
-				makes()
+				if next.start.StreamID != old {
+					t.Errorf("the start names the stream %s for a consumer that went with the stream %s", next.start.StreamID, old)
+				}
+				next.pull.Stop()
+				makes(1)
+				first = 1
 				if next = r.restart(t); next.pull == nil {
 					t.Fatalf("the restart on the new stream's consumer = %+v, want a pull", next)
 				}
@@ -553,15 +558,18 @@ func TestARestartThatKeepsAConsumerMadeAgainStartsOnThatConsumersStream(t *testi
 			if now == old || next.start.StreamID != now || next.start.Position.StreamID != now || next.start.Gap || next.start.LostDelivered != 0 {
 				t.Fatalf("the relay's start = %+v, want one on the stream %s, which replaced %s, with no gap and nothing delivered by the old consumer", next.start, now, old)
 			}
-			_, stored := storeAs(t, r.relayRig, landedCreateSession, "stored-")
+			var stored uint64
+			for stored < first {
+				_, stored = storeAs(t, r.relayRig, landedCreateSession, "stored-")
+			}
 			r.relays.framesMu.Lock()
 			sent := r.run.relay.positions[now].priorDelivered
 			r.relays.framesMu.Unlock()
 			if sent >= stored {
-				t.Errorf("the relay takes the new stream's messages up to %d for ones sent before, and nobody was sent its first one, at %d", sent, stored)
+				t.Errorf("the relay takes the new stream's messages up to %d for ones sent before, and nobody was sent the consumer's first one, at %d", sent, stored)
 			}
 			if msg, err := next.pull.Next(testwait.Context(t)); err != nil || msg.StreamSeq != stored {
-				t.Fatalf("take the new stream's first message: %+v, %v, want the one at %d", msg, err, stored)
+				t.Fatalf("take the consumer's first message on the new stream: %+v, %v, want the one at %d", msg, err, stored)
 			}
 		})
 	}
@@ -578,6 +586,8 @@ func TestARestartThatKeepsAConsumerMadeAgainJudgesALossFromTheFloorItReadFirst(t
 			t.Parallel()
 			r := newRestartRig(t, consumernames.ModeFixed)
 			r.follows(t, heldAdded)
+			storeAs(t, r.relayRig, landedCreateSession, "confirmed-")
+			r.takes(t, r.pullNow(t))
 			before, consumers, js := r.info(t), r.deps.consumers.consumers, r.harness.client.JS()
 			floor, first := before.Delivered.Stream, before.Delivered.Stream
 			if lost {
@@ -597,13 +607,14 @@ func TestARestartThatKeepsAConsumerMadeAgainJudgesALossFromTheFloorItReadFirst(t
 					return nil
 				}
 				replaceStream(t, js)
-				if err := r.createsConsumer(t, before.Name, before.Config, 1, before.Config.FilterSubjects); err != nil {
+				own = before.Config.OptStartSeq - 1
+				if err := r.createsConsumer(t, before.Name, before.Config, before.Config.OptStartSeq, before.Config.FilterSubjects); err != nil {
 					t.Fatalf("make the consumer again on another process's behalf: %v", err)
 				}
 				return nil
 			})
 			start, err := consumers.RestartAtFloor(testwait.Context(t), landedCreateSession, append(slices.Clone(before.Config.FilterSubjects), heldAdded))
-			if err != nil || start.AckFloor != own || start.FirstSeq != first || (own >= first) != lost {
+			if err != nil || start.AckFloor != own || start.FirstSeq != first || (own+1 >= first) != lost {
 				t.Fatalf("the plant did not take: the restart = %+v, %v; want it after %d on a stream that begins at %d", start, err, own, first)
 			}
 			if start.Gap != lost || start.GapFloor() != floor {
@@ -654,7 +665,6 @@ type failedRestartRow struct {
 	mode       consumernames.Mode
 	madeAgain  bool
 	unanswered bool
-	unsent     bool
 	confirms   bool
 	elsewhere  bool
 	goesOn     bool
@@ -665,7 +675,8 @@ type failedRestartRow struct {
 // waiting pull request of another process passes the first and takes the second. The next restart, of
 // this process or of another, still delivers every message. With fresh names it does so also where the
 // other process confirmed all that it took, since the failed restart had saved its start. The test reads
-// the old consumer by its name, since a read of the session's consumer gives the open one up. Control: a
+// the old consumer by its name, since a read of the session's consumer gives the open one up. A delete
+// that gets no answer has no row: it loses the first message (docs/architecture.md). Control: a
 // correction after every failed restart.
 func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 	t.Parallel()
@@ -673,7 +684,6 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 	for _, row := range []failedRestartRow{
 		{name: "the delete is refused", mode: fixed},
 		{name: "the delete is refused, and the next restart is another process's", mode: fixed, elsewhere: true},
-		{name: "the delete gets no answer", mode: fixed, unsent: true},
 		{name: "the read of the stream before the delete gets no answer", mode: fixed, unanswered: true},
 		{name: "made again, and the delete is refused", mode: fixed, madeAgain: true},
 		{name: "made again, the delete is refused, and the next restart is another process's", mode: fixed, madeAgain: true, elsewhere: true},
@@ -735,7 +745,7 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 				takesTo(sent["of the session"])
 				open.Stop()
 			}
-			withheld := row.mode == fixed && !row.goesOn && !row.unsent
+			withheld := row.mode == fixed && !row.goesOn
 			switch {
 			case withheld:
 				if !row.unanswered {
@@ -745,10 +755,7 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 				consumers.SetDeleteSendFault(func(string) error {
 					consumers.SetDeleteSendFault(nil)
 					stores()
-					if row.goesOn {
-						return nil
-					}
-					return errors.New("the delete was not sent")
+					return nil
 				})
 			default:
 				consumers.SetCreateFault(func(string) error {

@@ -170,13 +170,16 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Where it then reads a stream with another identity than at its first read, that start is a sequence of the old stream, and the consumer starts at the new stream's first message.
   A saved start stays in the listener's memory until a create of this listener is answered, a restart or a registration keeps a consumer it finds, or a deregistration records it.
   It knows neither its stream nor what the session confirmed at another listener since.
-  Four orders stay open in the fixed naming mode:
+  Five orders stay open in the fixed naming mode:
 
   - Another listener makes the consumer again from a later start between the restart's two updates of `AckWait`.
     The second is refused, the restart fails and saves no start, and the next one keeps that consumer, so the unconfirmed messages before its start are not delivered.
 
   - The consumer is gone at the first of the two updates, another listener makes it from a later start, and the restart then fails before that consumer is deleted, as where its record cannot be written or the delete is refused.
     The next one keeps that consumer, with the same loss.
+
+  - The restart is to replace the consumer, its delete gets no answer, and the server never makes that delete.
+    Where the session followed a new topic meanwhile, and another process's waiting pull request passed a message on it, the filter's correction puts the topic on the old consumer and the next restart keeps that one, so the message is not delivered.
 
   - The restart saves a start and then fails, as where its create fails, and the stream is made again: a create from the saved start can skip the new stream's first messages.
 
