@@ -73,21 +73,30 @@ cases_dir=
 seed_ref=
 seed_commit=
 seed_pull=
+gh_seconds=120
+gh_bounded() { timeout "$gh_seconds" gh "$@" 2>"$work/gh-bounded.err"; }
+gh_said() {
+  if [ "$1" = 124 ]; then
+    printf 'gh gave no answer within %ss' "$gh_seconds"
+  else
+    printf 'gh exited %s: %s' "$1" "$(tr '\n' ' ' <"$work/gh-bounded.err")"
+  fi
+}
 
 cleanup_scenario() {
   [ -n "$seed_ref" ] && [ -n "$proof_human" ] || return 0
   local branch=${seed_ref#refs/heads/} head pull
-  head=$(timeout 60 gh api --paginate "repos/$repo/git/matching-refs/${seed_ref#refs/}" |
+  head=$(gh_bounded api --paginate "repos/$repo/git/matching-refs/${seed_ref#refs/}" |
     jq -ers --arg ref "$seed_ref" 'add | map(select(.ref == $ref)) | first
       | if . == null then "" else .object.sha // error("missing ref SHA") end') || {
-    note "could not read $repo $seed_ref; left the seed resources alone"
+    note "could not read $repo $seed_ref ($(gh_said $?)); left the seed resources alone"
     return 1
   }
   if [ -n "$head" ] && [ "$head" != "$seed_commit" ]; then
     note "$repo $seed_ref points to $head, not this run's $seed_commit; left the seed resources alone"
     return 1
   fi
-  pull=$(timeout 60 gh api --paginate -X GET "repos/$repo/pulls" -f state=open -f head="${repo%%/*}:$branch" |
+  pull=$(gh_bounded api --paginate -X GET "repos/$repo/pulls" -f state=open -f head="${repo%%/*}:$branch" |
     jq -ers --arg repo "$repo" --arg branch "$branch" --arg sha "$seed_commit" --arg author "$proof_human" --arg pull "$seed_pull" '
       add | map(select(.head.repo.full_name == $repo and .head.ref == $branch))
       | if length == 0 then ""
@@ -100,15 +109,15 @@ cleanup_scenario() {
   }
   if [ -n "$pull" ]; then
     seed_pull=$pull
-    timeout 60 gh api -X PATCH "repos/$repo/pulls/$seed_pull" -f state=closed >/dev/null || {
-      note "could not close $repo pull request #$seed_pull; kept $seed_ref"
+    gh_bounded api -X PATCH "repos/$repo/pulls/$seed_pull" -f state=closed >/dev/null || {
+      note "could not close $repo pull request #$seed_pull ($(gh_said $?)); kept $seed_ref"
       return 1
     }
     note "closed $repo seed pull request #$seed_pull at $seed_commit"
   fi
   if [ -n "$head" ]; then
-    timeout 60 gh api -X DELETE "repos/$repo/git/refs/${seed_ref#refs/}" >/dev/null || {
-      note "could not delete $repo $seed_ref at $seed_commit"
+    gh_bounded api -X DELETE "repos/$repo/git/refs/${seed_ref#refs/}" >/dev/null || {
+      note "could not delete $repo $seed_ref at $seed_commit ($(gh_said $?))"
       return 1
     }
     note "deleted $repo $seed_ref at $seed_commit"
@@ -131,38 +140,38 @@ seed_case() {
       fail "this checkout's git holds no $source at $commit, the case file the run seeds: fetch $commit into it"
     mode=$(git -C "$root" ls-tree "$commit" -- "$source" | awk '{print $1}')
     blob=$(git -C "$root" show "$commit:$source" | base64 -w0 | jq -Rs '{content: ., encoding: "base64"}' |
-      timeout 120 gh api -X POST "repos/$repo/git/blobs" --input - --jq .sha) || fail "GitHub took no blob of $source"
+      gh_bounded api -X POST "repos/$repo/git/blobs" --input - --jq .sha) || fail "GitHub took no blob of $source: $(gh_said $?)"
     tree_entries=$(jq -c --arg path "$cases_dir/$path" --arg mode "$mode" --arg sha "$blob" '. + [{path: $path, mode: $mode, type: "blob", sha: $sha}]' <<<"$tree_entries")
   done
-  base=$(timeout 60 gh api "repos/$repo/git/ref/heads/main" --jq .object.sha) || fail "GitHub answered no head of $repo's main"
-  base_tree=$(timeout 60 gh api "repos/$repo/git/commits/$base" --jq .tree.sha) || fail "GitHub answered no tree of $base"
+  base=$(gh_bounded api "repos/$repo/git/ref/heads/main" --jq .object.sha) || fail "could not read the head of $repo's main: $(gh_said $?)"
+  base_tree=$(gh_bounded api "repos/$repo/git/commits/$base" --jq .tree.sha) || fail "could not read the tree of $base: $(gh_said $?)"
   tree=$(jq -cn --arg base "$base_tree" --argjson entries "$tree_entries" '{base_tree: $base, tree: $entries}' |
-    timeout 120 gh api -X POST "repos/$repo/git/trees" --input - --jq .sha) || fail "GitHub took no tree of the case files"
+    gh_bounded api -X POST "repos/$repo/git/trees" --input - --jq .sha) || fail "GitHub took no tree of the case files: $(gh_said $?)"
   seed_commit=$(jq -cn --arg tree "$tree" --arg base "$base" \
     --arg message "Seed the existing cases of workflow production run $project (${work##*.})" \
-    '{message: $message, tree: $tree, parents: [$base]}' | timeout 60 gh api -X POST "repos/$repo/git/commits" --input - --jq .sha) ||
-    fail "GitHub took no commit of the case files"
+    '{message: $message, tree: $tree, parents: [$base]}' | gh_bounded api -X POST "repos/$repo/git/commits" --input - --jq .sha) ||
+    fail "GitHub took no commit of the case files: $(gh_said $?)"
   [[ $seed_commit =~ ^[0-9a-f]{40}$ ]] || fail "GitHub did not name the case files' commit"
   seed_ref="refs/heads/$branch"
   note "the case files are at $seed_commit, under $cases_dir/, for $repo $seed_ref"
-  timeout 60 gh api -X POST "repos/$repo/git/refs" -f ref="$seed_ref" -f sha="$seed_commit" >/dev/null ||
-    fail "GitHub made no branch $branch"
-  seed_pull=$(timeout 60 gh api -X POST "repos/$repo/pulls" -f head="$branch" -f base=main \
+  gh_bounded api -X POST "repos/$repo/git/refs" -f ref="$seed_ref" -f sha="$seed_commit" >/dev/null ||
+    fail "GitHub made no branch $branch: $(gh_said $?)"
+  seed_pull=$(gh_bounded api -X POST "repos/$repo/pulls" -f head="$branch" -f base=main \
     -f title="Seed workflow production run $project" -f body="The files of the existing cases the run's issues change." --jq '.number | numbers') ||
-    fail "GitHub opened no pull request of $branch"
+    fail "GitHub opened no pull request of $branch: $(gh_said $?)"
   [[ $seed_pull =~ ^[1-9][0-9]*$ ]] || fail "GitHub did not name the pull request of $branch"
   note "the case files are pull request #$seed_pull of $repo at $seed_commit, under $cases_dir/"
   deadline=$((SECONDS + 900))
   while :; do
-    state=$(timeout 60 gh api "repos/$repo/commits/$seed_commit/check-runs" --jq '[.check_runs[] | select(.name == "gate")] | first | (.conclusion // .status // "none")' 2>/dev/null) || state=unread
+    state=$(gh_bounded api "repos/$repo/commits/$seed_commit/check-runs" --jq '[.check_runs[] | select(.name == "gate")] | first | (.conclusion // .status // "none")') || state=unread
     [ "$state" != success ] || break
     if [ "$state" = failure ] || ((SECONDS > deadline)); then
       fail "main's required check gate is $state on the case files' pull request #$seed_pull"
     fi
     sleep 10
   done
-  timeout 120 gh api -X PUT "repos/$repo/pulls/$seed_pull/merge" -f merge_method=squash -f sha="$seed_commit" >/dev/null ||
-    fail "GitHub did not merge the case files' pull request #$seed_pull"
+  gh_bounded api -X PUT "repos/$repo/pulls/$seed_pull/merge" -f merge_method=squash -f sha="$seed_commit" >/dev/null ||
+    fail "GitHub did not merge the case files' pull request #$seed_pull: $(gh_said $?)"
   cleanup_scenario || true
   note "the case files merged into $repo's main"
 }
@@ -340,11 +349,14 @@ operations() {
   } | jq -s -c .
 }
 run_pulls() {
-  local numbers number
-  numbers=$(timeout 60 gh api --paginate "repos/$repo/pulls?state=all&per_page=100" --jq ".[] | select(.head.ref | startswith(\"legion/$project-\")) | .number") || return 1
+  local numbers number commits answer
+  numbers=$(gh_bounded api --paginate "repos/$repo/pulls?state=all&per_page=100" --jq ".[] | select(.head.ref | startswith(\"legion/$project-\")) | .number") ||
+    { echo "could not list $repo's pull requests: $(gh_said $?)" >&2; return 1; }
   for number in $numbers; do
-    jq -c --argjson commits "$(timeout 60 gh api --paginate "repos/$repo/pulls/$number/commits?per_page=100" --jq '.[].sha' | jq -R . | jq -s -c .)" \
-      '. + {commits: $commits}' <<<"$(pull "$number")"
+    commits=$(gh_bounded api --paginate "repos/$repo/pulls/$number/commits?per_page=100" --jq '.[].sha') ||
+      { echo "could not list the commits of $repo#$number: $(gh_said $?)" >&2; return 1; }
+    answer=$(pull "$number") || { echo "could not read $repo#$number" >&2; return 1; }
+    jq -c --argjson commits "$(jq -Rn '[inputs | select(length > 0)]' <<<"$commits")" '. + {commits: $commits}' <<<"$answer"
   done | jq -s -c .
 }
 project_issues() {

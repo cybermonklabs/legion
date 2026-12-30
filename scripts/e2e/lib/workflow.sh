@@ -141,10 +141,10 @@ proof_human_login='sjawhar-agent[bot]'
 proof_human=
 require_proof_human() {
   local login found said status=0
-  login=$(GH_REPO="$repo" timeout 60 gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login 2>"$work/proof-human.err") ||
+  login=$(GH_REPO="$repo" timeout 120 gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login 2>"$work/proof-human.err") ||
     { status=$?; login=; }
   found=${login:-no account}
-  [ "$status" != 124 ] || found="no account (gh gave no answer within 60 s)"
+  [ "$status" != 124 ] || found="no account (gh gave no answer within 120 s)"
   said=$(<"$work/proof-human.err")
   said=${said//$'\n'/ }
   [ "$login" = "$proof_human_login" ] ||
@@ -155,7 +155,7 @@ require_proof_human() {
 
 smoke_branch_state() {
   local refs
-  refs=$(timeout 60 gh api "repos/$repo/git/matching-refs/heads/$1" --jq ".[] | select(.ref == \"refs/heads/$1\") | .ref") || return 1
+  refs=$(timeout 120 gh api "repos/$repo/git/matching-refs/heads/$1" --jq ".[] | select(.ref == \"refs/heads/$1\") | .ref") || return 1
   if [ -n "$refs" ]; then echo present; else echo absent; fi
 }
 smoke_rate_limit_wait=900
@@ -164,14 +164,14 @@ smoke_commit_files() {
   err=$(mktemp)
   for attempt in 1 2; do
     status=0
-    out=$(timeout 60 gh api "repos/$repo/commits/$commit" --jq '.files[].filename' 2>"$err") || status=$?
+    out=$(timeout 120 gh api "repos/$repo/commits/$commit" --jq '.files[].filename' 2>"$err") || status=$?
     if [ "$status" = 0 ]; then
       rm -f "$err"
       printf '%s\n' "$out"
       return 0
     fi
     if grep -qi 'rate limit' "$err" && [ "$attempt" = 1 ]; then
-      reset=$(timeout 60 gh api rate_limit --jq '.resources.core.reset' 2>/dev/null) || reset=
+      reset=$(timeout 120 gh api rate_limit --jq '.resources.core.reset' 2>/dev/null) || reset=
       case "$reset" in '' | *[!0-9]*) break ;; esac
       wait=$((reset - $(date +%s) + 5))
       if [ "$wait" -gt "$smoke_rate_limit_wait" ]; then break; fi

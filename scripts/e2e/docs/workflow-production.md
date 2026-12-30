@@ -36,6 +36,10 @@ Before it files any issue, the person commits each file the work changes, at the
 - INFRA-3149's cache-superseded defect (`maintenance-off`): `cache-superseded.sh` turns off git's automatic maintenance in the repository it fetches into, and its test checks the fetch's trace.
   It is #10972's, at its base `602387a`.
 
+Each of the driver's own GitHub calls, which seed the cases, clean up the seed and capture the run's pull requests, may take 120 s.
+A `gh` that mints a token on each call can take more than a minute on a busy machine.
+A call that fails names what `gh` wrote to stderr, or that `gh` gave no answer within 120 s, and does not say that GitHub answered.
+
 Each issue's Verification document holds the check of its work: the commands that fail at the case's base and pass at its fix, which the tester runs at the head it tests and records with `dispatch result`.
 The deployment's instructions give each agent the fixture, and each spec gives its plan as `plan_task` blocks its managing architect registers as written.
 
