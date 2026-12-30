@@ -11,7 +11,12 @@ import {
   useState,
 } from "react";
 
-import { artifactQueryOptions, issueQuery, type SignedInUser, whoAmIQuery } from "../../api/queries";
+import {
+  artifactQueryOptions,
+  issueQuery,
+  type SignedInUser,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
