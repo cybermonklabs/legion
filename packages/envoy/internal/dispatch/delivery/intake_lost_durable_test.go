@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *testing.T) {
 	t.Parallel()
 	loseDurableOutsideATakeOver(t, false)

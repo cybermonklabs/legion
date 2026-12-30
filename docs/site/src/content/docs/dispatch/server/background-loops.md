@@ -134,11 +134,11 @@ A process with no GitHub App key does not run this intake and reads no settlemen
 The hold's row records the position after the last event that the durable's acknowledgements cover, while the durable is bound and after the intake stops, because no fence reaches a delete in NATS: one that an earlier holder sent can remove the durable of the next holder.
 A take-over that finds no durable begins at that position, so that the intake handles the events published since.
 The row's `token` in `duty_holds` is the durable's deliver subject, followed by ` start=<position>` where a position is recorded, so a query that compares the token with a deliver subject must leave that suffix out.
-A take-over that finds no durable and no recorded position, as in a new database, begins at the end of the stream, so that the intake does not replay the history that the stream retains.
+While two builds run, a worker of an older build that takes over can still write the deliver subject alone, which erases the recorded position.
+A take-over that finds no durable and no recorded position, as in a new database or after such a write, begins at the end of the stream, so that the intake does not replay the history that the stream retains.
 The events before that end are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
 A recorded position beyond the end reported by the take-over's one stream-info read falls back to that read's first retained message, even when the read trails the stream's current state.
 That fallback can replay every event the stream still retains.
-A replayed push whose hand-off was already committed starts no further import, but the intake still receives and handles the replay.
 When a recorded position precedes the stream's first retained message, the take-over records a merge-window gap because the missing events cannot be replayed.
 
 An intake that stops hands its waiting messages back only after its running handlers have ended, so that the next holder cannot start a pull request's next message while this process still works on the one before it.
