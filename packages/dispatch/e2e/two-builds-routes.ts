@@ -20,6 +20,9 @@ export const walkRoutes = ROUTES.flatMap((route) => {
 export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
 
 export const lazyPieces = {
+  "agent-messages":
+    "the messages of an agent opened on the Agents page (features/agents/AgentMessageList.tsx), " +
+    "which that page asks for after its first draw (features/agents/AgentsPage.tsx)",
   "answer-card":
     "the search bar's answer card (features/search/GoingCard.tsx), which the bar shows above " +
     "its hits once a reader who turned the card on pauses on words that are no issue key and " +

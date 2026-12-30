@@ -562,7 +562,19 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) => [heading(page, "Inbox")],
       url: "/replies",
     },
-    { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
+    {
+      loads: ["agent-messages"],
+      press: (page) =>
+        page
+          .locator(`[data-agent-row="${session.session_id}"]`)
+          .getByRole("button", { exact: true, name: session.title }),
+      route: "/agents",
+      shows: (page) => [
+        heading(page, "Agents"),
+        page.getByRole("list", { exact: true, name: `Conversation with ${session.title}` }),
+      ],
+      url: "/agents",
+    },
     {
       addsNoAsset: true,
       route: "/agents/workspace",
