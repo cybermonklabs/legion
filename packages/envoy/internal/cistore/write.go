@@ -221,6 +221,19 @@ func (s *Store) unmerged(st State, ids []checkRunID) []checkRunID {
 	return slices.DeleteFunc(slices.Clone(ids), func(id checkRunID) bool { return merges[id] })
 }
 
+func (s *Store) replacementsMoved(st State, before, after []checkRunID) bool {
+	missing := func(ids, from []checkRunID) []checkRunID {
+		return slices.DeleteFunc(slices.Clone(ids), func(id checkRunID) bool {
+			_, held := slices.BinarySearch(from, id)
+			return held
+		})
+	}
+	return len(missing(after, before)) > 0 || slices.ContainsFunc(s.unmerged(st, missing(before, after)), func(id checkRunID) bool {
+		_, listed := st.listed(id)
+		return listed
+	})
+}
+
 func (s *Store) rearmChangedReport(st *State, before recordEvidence) {
 	after := s.evidenceOf(*st)
 	changed := after.hash != before.hash
@@ -230,11 +243,7 @@ func (s *Store) rearmChangedReport(st *State, before recordEvidence) {
 			rearm(st)
 		}
 	}
-	if !changed && after.proven == before.proven && after.observed == before.observed &&
-		!slices.ContainsFunc(after.replaced, func(id checkRunID) bool {
-			_, told := slices.BinarySearch(before.replaced, id)
-			return !told
-		}) {
+	if !changed && after.proven == before.proven && after.observed == before.observed && !s.replacementsMoved(*st, before.replaced, after.replaced) {
 		return
 	}
 	rearm(st)

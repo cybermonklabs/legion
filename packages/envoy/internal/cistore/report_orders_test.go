@@ -1530,6 +1530,51 @@ func TestARenameThatReplacesAReportedFailureSettlesTheHeadAgain(t *testing.T) {
 	}
 }
 
+func TestAReplacedFailureThatIsCurrentAgainSettlesTheHeadAgain(t *testing.T) {
+	t.Parallel()
+	const app = "271000"
+	for n, called := range bothOrdersOfTwoNames {
+		t.Run("test called "+called["test"], func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(8970+n)
+			started := appRunAt(h, called["lint"], 102, app, "", "15:03")
+			started.Status, started.CompletedAt = "in_progress", ""
+			ended := appRunAt(h, called["test"], 102, app, "success", "15:06")
+			ended.AppID = ""
+			r.record(appRunAt(h, called["test"], 101, app, "failure", "15:02"), started, appRunAt(h, called["lint"], 103, app, "success", "15:05"), ended)
+			sum := r.wantSettled(h, 1, RunCounts{Passed: 2}, "a newer run ended under the name of the failure")
+			if !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
+				t.Fatalf("runs %v are replaced, want run 101", sum.SupersededRunIDs)
+			}
+			late := appRunAt(h, called["lint"], 102, app, "success", "15:06")
+			r.record(late)
+			sum = r.wantSettled(h, 2, RunCounts{Passed: 2, Failed: 1}, "a late copy gives the newer run another name at the same time")
+			if len(sum.SupersededRunIDs) > 0 {
+				t.Fatalf("runs %v are replaced, want none", sum.SupersededRunIDs)
+			}
+			r.record(late)
+			r.wantSettled(h, 2, RunCounts{Passed: 2, Failed: 1}, "the same fact again")
+		})
+	}
+}
+
+func TestAMarkOnAReplacedMergeCheckSettlesNothingAgain(t *testing.T) {
+	t.Parallel()
+	s := &Store{clock: clock.Real()}
+	run := func(id checkRunID, conclusion, at string) Check {
+		return Check{Name: checknames.MergeWindowCheck, CheckRunID: id, AppID: "271000", Status: "completed", Conclusion: conclusion, StartedAt: at, CompletedAt: at, ObservedAt: at}
+	}
+	older, newer := run(1, "failure", "2026-11-19T15:01:00Z"), run(2, "success", "2026-11-19T15:02:00Z")
+	st := State{RunsWhole: true, SettledEmitted: true, Checks: map[string]Check{newer.Name: newer}, Runs: map[string][]Check{newer.Name: {older, newer}}}
+	before := s.evidenceOf(st)
+	if !slices.Equal(before.replaced, []checkRunID{1}) {
+		t.Fatalf("runs %v are replaced, want run 1", before.replaced)
+	}
+	st.Runs[newer.Name][0].MergeWindow = true
+	if s.rearmChangedReport(&st, before); !st.SettledEmitted {
+		t.Fatal("the mark of a replaced merge check arms the head again, want nothing")
+	}
+}
+
 func TestANameThatTheTimesShowToBeEarlierIsNotTheLast(t *testing.T) {
 	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
