@@ -1846,38 +1846,6 @@ function rejectedByBob(root: Comment): Comment {
   };
 }
 
-test("Accept refused because the suggestion was already decided reads the thread again and offers no retry", async () => {
-  const user = userEvent.setup();
-  const root = suggested("decided-comment");
-  const decided = rejectedByBob(root);
-  const stub = stubLists({ comments: [root] });
-  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
-  const write = spyOn(api, "acceptComment").mockRejectedValue(
-    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
-  );
-  const client = newQueryClient();
-  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
-  try {
-    await screen.findByText(root.body);
-    await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    const accept = screen.getByRole("button", { name: "Accept suggestion" });
-    stub.lists.comments = [decided];
-    const reads = list.mock.calls.length;
-    await user.click(accept);
-    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads));
-    await waitFor(() => expect(screen.getByText(DECIDED_WORDS)).not.toBeNull());
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(await screen.findByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
-    expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
-  } finally {
-    view.unmount();
-    client.clear();
-    write.mockRestore();
-    stub.restore();
-  }
-});
-
 test("under Open, a folded suggestion that another person rejected first stays in the list with the refusal of its Accept", async () => {
   const user = userEvent.setup();
   const root = suggested("folded-comment");
@@ -1899,6 +1867,33 @@ test("under Open, a folded suggestion that another person rejected first stays i
     expect(screen.getByText(DECIDED_WORDS)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Expand thread" }));
     expect(screen.getByText(/^Rejected by/)).toHaveTextContent("Rejected by bob");
+    expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(write).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    client.clear();
+    write.mockRestore();
+    stub.restore();
+  }
+});
+
+test("under Closed, an open suggestion whose Accept failed for another reason than a decision is not listed", async () => {
+  const user = userEvent.setup();
+  const root = suggested("open-comment");
+  const stub = stubLists({ comments: [root] });
+  const write = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "CAP_EXCEEDED", error: "the document is full" })
+  );
+  const client = newQueryClient();
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+  try {
+    await user.click(await screen.findByRole("button", { name: "Accept suggestion" }));
+    await screen.findByText("the document is full");
+    await user.click(screen.getByRole("button", { name: "Closed" }));
+    expect(screen.queryByText(root.body)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    expect(screen.getByText("the document is full")).toBeVisible();
   } finally {
     view.unmount();
     client.clear();
@@ -1943,8 +1938,8 @@ test.each([
       expect(screen.getAllByText(COMMENTS_FAILED, { exact: false })).toHaveLength(1);
       expect(within(place).queryByRole("button", { name: "Accept suggestion" })).toBeNull();
       expect(within(place).queryByRole("button", { name: "Reject suggestion" })).toBeNull();
-      expect(document.activeElement).not.toBe(document.body);
-      expect(place).toContainElement(document.activeElement as HTMLElement);
+      expect(within(place).queryByRole("button", { name: "Resolve" })).toBeNull();
+      expect(within(place).getByRole("button", { name: "Cancel reply" })).toHaveFocus();
 
       const retry = screen.getByRole("button", { name: "Retry" });
       list.mockReturnValue(reread.promise);

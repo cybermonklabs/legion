@@ -328,10 +328,8 @@ function ItemControls({
       : undefined;
   const actionFailure = actions.actionFailure?.id === item.id ? actions.actionFailure : undefined;
   const head = comment !== undefined && comment.reply_to === null && comment.ask_id === null;
-  const undecided =
-    comment?.suggestion !== null &&
-    comment?.suggestion?.accepted === null &&
-    actionFailure?.decided !== true;
+  const undecided = comment?.suggestion?.accepted === null;
+  const decisionUnread = undecided && actionFailure?.decided === true;
   const orphaned = comment?.anchor?.orphaned === true;
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
   const own = isReader(comment?.author, viewer);
@@ -417,7 +415,7 @@ function ItemControls({
         >
           {pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
         </PageButton>
-        {!isClosed && head && comment !== undefined ? (
+        {!isClosed && head && comment !== undefined && !decisionUnread ? (
           <PageButton
             onClick={(event) => {
               armHeldClick(event);
@@ -429,7 +427,7 @@ function ItemControls({
             {comment.resolved ? CONTROL_LABELS.reopen_thread : CONTROL_LABELS.resolve}
           </PageButton>
         ) : null}
-        {!isClosed && head && undecided && !orphaned ? (
+        {!isClosed && head && undecided && !decisionUnread && !orphaned ? (
           <>
             {anchored ? (
               <PageButton

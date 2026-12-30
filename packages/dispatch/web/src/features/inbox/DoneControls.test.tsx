@@ -79,6 +79,24 @@ function renderLine(answered: AnsweredAsk, done: DoneView = view().done) {
   );
 }
 
+function linesIn(queryClient: DispatchQueryClient): (answered: AnsweredAsk) => ReactNode {
+  const { done } = view();
+  return (answered) => (
+    <QueryClientProvider client={queryClient}>
+      <DoneViewContext value={done}>
+        <DoneActLine answered={answered} />
+      </DoneViewContext>
+    </QueryClientProvider>
+  );
+}
+
+const pendingChanges = (queryClient: DispatchQueryClient) =>
+  writesOf(queryClient)
+    .rows()
+    .map(({ label, status }) => ({ label, status }));
+
+const AGREE_REFUSED = [{ label: "Answer agreed", status: "refused" }];
+
 function MarkedLine({ answered }: { answered: AnsweredAsk }): ReactNode {
   const marks = useQuery(myAgreementsQuery([answered.id]));
   const byEvent = new Map((marks.data?.rows ?? []).map((mark) => [mark.answer_event_id, mark]));
@@ -200,7 +218,7 @@ test("a mark on a replaced answer draws no mark on the answer that replaced it",
   expect(document.querySelector('[data-done-agree="101"]')).toBeNull();
 });
 
-test("an Agree still being saved for one answer draws no mark on the answer that replaced it", async () => {
+test("an Agree still being saved for one answer draws no mark on the answer that replaced it, and its refusal is still told", async () => {
   const user = userEvent.setup();
   const first = answeredAsk([answerEntry({ event_id: 101 })]);
   const replaced = answeredAsk([
@@ -210,14 +228,7 @@ test("an Agree still being saved for one answer draws no mark on the answer that
   const held = Promise.withResolvers<Result<"/api/v1/asks/{id}/agreement", "put">>();
   const agreements = answerAgreements().mockReturnValue(held.promise);
   const queryClient = client();
-  const done = view().done;
-  const line = (answered: AnsweredAsk) => (
-    <QueryClientProvider client={queryClient}>
-      <DoneViewContext value={done}>
-        <DoneActLine answered={answered} />
-      </DoneViewContext>
-    </QueryClientProvider>
-  );
+  const line = linesIn(queryClient);
   const rendered = render(line(first));
   try {
     const pressed = document.querySelector('[data-done-agree="101"]') as HTMLElement;
@@ -238,6 +249,7 @@ test("an Agree still being saved for one answer draws no mark on the answer that
     await waitFor(() => expect(replacement).not.toHaveAttribute("aria-disabled"));
     expect(replacement).not.toHaveAccessibleDescription();
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED);
   } finally {
     held.resolve({
       agreed: true,
@@ -250,19 +262,33 @@ test("an Agree still being saved for one answer draws no mark on the answer that
   }
 });
 
+test("an Agree refused because the answer was replaced is still told once the page reads the replacement", async () => {
+  const user = userEvent.setup();
+  answerAgreements().mockRejectedValue(
+    new ApiError(409, { code: "ANSWER_NOT_CURRENT", error: "the answer was replaced" })
+  );
+  const queryClient = client();
+  const line = linesIn(queryClient);
+  const rendered = render(line(answeredAsk([answerEntry()])));
+  try {
+    await user.click(screen.getByRole("button", { name: "Agree" }));
+    await waitFor(() => expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED));
+    expect(screen.queryByRole("alert")).toBeNull();
+    rendered.rerender(line(answeredAsk([answerEntry({ current: false })])));
+    expect(screen.queryByRole("button", { name: "Agree" })).toBeNull();
+    expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED);
+  } finally {
+    rendered.unmount();
+    queryClient.clear();
+  }
+});
+
 test("an Agree still being saved for one question leaves the next question's Agree free, and its refusal is still told", async () => {
   const user = userEvent.setup();
   const held = Promise.withResolvers<Result<"/api/v1/asks/{id}/agreement", "put">>();
   const agreements = answerAgreements().mockReturnValueOnce(held.promise);
   const queryClient = client();
-  const done = view().done;
-  const line = (answered: AnsweredAsk) => (
-    <QueryClientProvider client={queryClient}>
-      <DoneViewContext value={done}>
-        <DoneActLine answered={answered} />
-      </DoneViewContext>
-    </QueryClientProvider>
-  );
+  const line = linesIn(queryClient);
   const rendered = render(line(answeredAsk([answerEntry({ event_id: 101 })])));
   try {
     await user.click(screen.getByRole("button", { name: "Agree" }));
@@ -278,13 +304,7 @@ test("an Agree still being saved for one question leaves the next question's Agr
       held.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your question" }));
       await held.promise.catch(() => undefined);
     });
-    await waitFor(() =>
-      expect(
-        writesOf(queryClient)
-          .rows()
-          .map(({ label, status }) => ({ label, status }))
-      ).toEqual([{ label: "Answer agreed", status: "refused" }])
-    );
+    await waitFor(() => expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED));
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     held.reject(new Error("the test ended"));
