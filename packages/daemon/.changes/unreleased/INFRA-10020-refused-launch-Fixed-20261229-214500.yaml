@@ -5,8 +5,7 @@ body: |-
   event of the issue arrived. The daemon now reads the issue again, writes the warning
   `task launch: Dispatch has not confirmed it; its claim waits for the next paced read of the issue`,
   and starts the worker once Dispatch confirms the launch. The same holds for a launch whose pull
-  request has no commit to start at yet, for a refusal right before the process starts, and for the
-  retro of an issue that has closed.
+  request has no commit to start at yet, and for a refusal right before the process starts.
 
   A task that an earlier release had queued, and that the import of its issue carried over, now
   reaches its worker. Before, the daemon sent the task before Dispatch had the worker's session, so
