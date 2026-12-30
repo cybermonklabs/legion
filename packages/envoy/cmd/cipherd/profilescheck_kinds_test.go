@@ -370,6 +370,7 @@ func TestProfilesCheckListsANameThatLeavesTheProxy(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 	t.Parallel()
+	t.Run("legacy profile scope widening", checkLegacyProfileScopeWidening)
 	const (
 		storageLimit = "/enterprises/example-enterprise/actions/cache/storage-limit"
 		streamKey    = "/enterprises/example-enterprise/audit-log/stream-key"
@@ -501,6 +502,7 @@ func TestProfilesCheckComparesEachKindBothFilesDeclareWithoutTheTags(t *testing.
 // that kind with no store read, and refused.
 func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 	t.Parallel()
+	t.Run("legacy allow without source tags", checkLegacyAllowWithoutSourceTags)
 	getOnly := kindsCopy(t, func(file jsonObject) {
 		entryOf(t, file, "kinds", "anthropic")["allow"] = rows("", "GET", "/v1/organizations/")
 	})
@@ -537,7 +539,7 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 	}
 }
 
-func TestProfilesCheckValidatesLegacyAllowWithoutSourceTags(t *testing.T) {
+func checkLegacyAllowWithoutSourceTags(t *testing.T) {
 	t.Parallel()
 	const profileFile = `{"kinds":%s,"profiles":[{"name":"EXAMPLE_READ","proxy":{"hosts":["legacy.example.test"],"allow":[{"method":"GET","pathPrefix":"/v1/"}]},"allow":[{"method":"GET","pathPrefix":%q}]}]}`
 	const named = `[{"name":"example","hosts":["explicit.example.test"],"ways":["swap"]}]`
@@ -554,7 +556,7 @@ func TestProfilesCheckValidatesLegacyAllowWithoutSourceTags(t *testing.T) {
 	}
 }
 
-func TestProfilesCheckReportsLegacyProfileScopeWidening(t *testing.T) {
+func checkLegacyProfileScopeWidening(t *testing.T) {
 	t.Parallel()
 	const profileFile = `{"generation":%d,"kinds":%s,"profiles":[{"name":"EXAMPLE_READ","source":"EXAMPLE_SOURCE","proxy":{"hosts":["api.example.test","files.example.test"],"allow":[{"method":"GET","pathPrefix":"/v1/"}]},"allow":%s}]}`
 	const (
