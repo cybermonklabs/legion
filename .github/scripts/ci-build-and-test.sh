@@ -96,7 +96,7 @@ ci_bazel_run() {
     # A cancel that comes before timeout started is passed on right after it starts. It is passed on once:
     # `sent++` is one command, so a trap cannot run between its test and its set.
     # The trap stays until this command's status is saved.
-    local said said_pid='' pid='' sent=0 stopped=0 traps
+    local said said_pid='' pid='' sent=0 traps
     traps=$(trap -p INT TERM)
     trap 'ci_bazel_cancelled=1; if [[ -n $pid ]] && ((sent++ == 0)); then ci_bazel_cancel "$pid"; fi' INT TERM
     if [[ -z ${ci_bazel_cancelled-} ]]; then
@@ -114,12 +114,8 @@ ci_bazel_run() {
     fi
     if [[ -n $pid ]]; then
       if [[ -n ${ci_bazel_cancelled-} ]] && ((sent++ == 0)); then ci_bazel_cancel "$pid"; fi
-      # The waits write nothing: as it reaps a timeout that KILL ended, bash writes a note of the kill to stderr, and a full
-      # stderr (the runner reading the step's output late) would hold the shell there, before it reads the time below.
-      # timeout's own lines say that it sent KILL.
-      while kill -0 "$pid" 2> /dev/null; do wait "$pid" 2> /dev/null || :; done
-      wait "$pid" 2> /dev/null || ended[0]=$?
-      stopped=$SECONDS
+      while kill -0 "$pid" 2> /dev/null; do wait "$pid" || :; done
+      wait "$pid" || ended[0]=$?
     elif [[ -n $said_pid ]]; then
       ended[0]=1
     else
@@ -145,33 +141,18 @@ ci_bazel_run() {
     fi
     trap - INT TERM
     eval "$traps"
-    # 137 is also the status of a client that something else killed, so it is an expiry only when timeout said KILL and
-    # ended at or after its deadline plus the grace. After its deadline's TERM, timeout sends KILL after the grace. After
-    # the TERM of a cancel that came before the deadline, it sends KILL after the grace or at its deadline, whichever is
-    # first: never after the deadline. The time is read when the shell has reaped timeout, before anything it writes to
-    # stderr, such as what ci_bazel_said prints, can hold it on a full stderr. A cancel after the deadline does not change an expiry:
-    # the runner's at the step's time limit comes about 10 seconds after the budget ends, which can be before the KILL.
+    # 137 is also the status of a client that something else killed.
     if [[ $status == 124 ]] ||
-      { [[ $status == 137 && ${ended[1]} != 0 ]] && (( stopped >= ci_bazel_deadline + grace )); }; then
+      { [[ $status == 137 && ${ended[1]} != 0 ]] && (( SECONDS >= ci_bazel_deadline + grace )); }; then
       expired=1
-      # When this marker cannot be written, the step still exits 124, and .exit gets 124 (in place of timeout's 137
-      # after its KILL, or of a status write that failed) so that record_phase still reads an expiry. The file is read,
-      # and one that holds 124 already is not written again, since a write that fails after the truncation would empty
-      # it. Only a regular file is read, since a read of a device such as /dev/full would not end. When every write
-      # fails, as on a full disk, the record says interrupted, and the step still exits 124.
-      if ! : > "$state/$command.expired"; then
-        local recorded=''
-        if [[ -f "$state/$command.exit" ]]; then read -r recorded 2> /dev/null < "$state/$command.exit" || :; fi
-        [[ $recorded == 124 ]] || printf '124\n' > "$state/$command.exit" || :
-      fi
+      : > "$state/$command.expired" || :
     fi
   else
     status=124 expired=1
   fi
   if [[ -n $expired ]]; then ci_bazel_expired=1; fi
   case $status in 3[2346789] | 45) ci_bazel_outside=1 ;; esac
-  # A command that the budget gave no time also gets this line, so a budget line follows all of Bazel's in every expiry.
-  if [[ -n $expired ]] && { [[ $command != test ]] || (( remaining <= 0 )); }; then
+  if [[ -n $expired && $command != test ]]; then
     judged='with no tests judged'
     if [[ -e "$state/test.exit" ]]; then judged='after the tests had ended'; fi
     printf '::error::Bazel build budget expired %s (budget: %s s, elapsed: %s s).\n' \
@@ -229,13 +210,8 @@ record_phase() {
     test) events=bep ;;
     guard) events=go-work-sum-bep command=test ;;
   esac
-  # The status counts only in the form that printf writes for an exit status, 0 to 255 with no leading zero, read from a
-  # regular file. Any other content, or one that could not be written or read, leaves the command interrupted, or timed
-  # out when its marker says so: ci-failed-targets.py refuses an exit code that its termination does not allow.
-  local recorded=''
-  if [[ -f "$state/$phase.exit" ]]; then recorded=$(cat -- "$state/$phase.exit" 2> /dev/null) || recorded=''; fi
-  if [[ $recorded =~ ^(0|[1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$ ]]; then
-    status=$recorded
+  if [[ -s "$state/$phase.exit" ]]; then
+    status=$(<"$state/$phase.exit")
     args+=(--exit-code "$status")
     case $status in
       8 | 12[4-9] | 1[3-9]? | 2??) termination=interrupted ;;
@@ -244,7 +220,7 @@ record_phase() {
   elif phase_started "$phase" || [[ -s "$state/command" && $(<"$state/command") == "$phase" ]]; then
     termination=interrupted
   fi
-  if [[ -e "$state/$phase.expired" || $status == 124 ]]; then termination=timed_out; fi
+  if [[ -e "$state/$phase.expired" ]]; then termination=timed_out; fi
   if [[ $termination != not_started ]]; then args+=(--command "$command" --phase "$phase"); fi
   if [[ $termination == timed_out || $termination == interrupted ]] && [[ -s "$state/$events.size" ]]; then
     args+=(--stopped-at "$(<"$state/$events.size")")
@@ -275,14 +251,7 @@ record() {
     record_phase build "$test_bep" "$BEP_DIR/ci-failed-targets.json" "$@"
     return
   fi
-  # A first build that passed has a status of 0 and no event file (ci.yaml removes it). Any other first build that
-  # started gets a record: one that failed, ran out of time (its marker comes with 124, 137 or no status), or left a
-  # status that could not be written or read.
-  local first_build=''
-  if [[ -f "$state/test-build.exit" ]]; then
-    first_build=$(cat -- "$state/test-build.exit" 2> /dev/null) || first_build=''
-  fi
-  if [[ -f "$BEP_DIR/test-build.json" ]] || { phase_started test-build && [[ $first_build != 0 ]]; }; then
+  if [[ -f "$BEP_DIR/test-build.json" || $(cat "$state/test-build.exit" 2> /dev/null || echo 0) != 0 ]]; then
     record_phase test-build "$BEP_DIR/test-build.json" "$BEP_DIR/ci-failed-targets-test-build.json" "$@" || status=$?
   fi
   if phase_started guard; then

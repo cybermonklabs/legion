@@ -727,7 +727,7 @@ jobs:
           BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
         run: |
           set -euo pipefail
-          trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve" || :' EXIT
+          trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
             PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
