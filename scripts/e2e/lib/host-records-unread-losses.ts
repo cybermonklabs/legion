@@ -12,6 +12,7 @@ export interface UnreadLossesOptions {
   readonly rows: (words: string) => Promise<readonly string[]>;
 }
 
+const QUIET_MS = 15_000;
 const LOSS = "messages may be missing";
 const FURTHER_LOSSES =
   "More messages can be lost in the same way until this session takes its next one or starts again after a stop.";
@@ -29,6 +30,15 @@ export async function unreadLosses(options: UnreadLossesOptions): Promise<void> 
       await stackCommand("listeners-resume");
     }
     await comeBack();
+  };
+  const loseWhileRunning = async (label: string): Promise<void> => {
+    const releaseMail = await relay.holdMail(session);
+    try {
+      const { ack } = await relay.publish(session, `HOST-RECORDS-unread-${label}`);
+      await relay.expireStreamThrough(ack.stream, ack.seq);
+    } finally {
+      await releaseMail();
+    }
   };
   const toldInAll = async (expected: number): Promise<void> => {
     await until(
@@ -54,4 +64,22 @@ export async function unreadLosses(options: UnreadLossesOptions): Promise<void> 
   await lose("third");
   await handle("after-the-third-loss");
   await toldInAll(3);
+
+  await loseWhileRunning("fourth");
+  await until(
+    "a loss of the running session to be told",
+    async () => ((await told()).length > 3 ? true : undefined),
+    180_000
+  );
+  for (const label of ["fifth", "sixth"]) {
+    await loseWhileRunning(label);
+    await Bun.sleep(QUIET_MS);
+    assert.equal(
+      (await told()).length,
+      4,
+      "A further loss was told before the session took its next message"
+    );
+  }
+  await handle("after-the-running-losses");
+  await toldInAll(5);
 }

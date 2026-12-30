@@ -16,8 +16,7 @@ export class PiModelDoor {
   constructor(
     readonly model: Model,
     readonly evidence: string,
-    hostname: string,
-    advertise: string
+    hostname: string
   ) {
     const server = Bun.serve({
       hostname,
@@ -26,7 +25,7 @@ export class PiModelDoor {
       fetch: (request) => this.answer(request),
     });
     server.unref();
-    this.url = `http://${advertise}:${server.port}`;
+    this.url = `http://${hostname}:${server.port}`;
   }
   command(mark: string, then = ""): string {
     return `!${this.model.command(mark)}${then}`;

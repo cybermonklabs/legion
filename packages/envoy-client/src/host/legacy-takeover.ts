@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { dedupeKeyNamesItsEvent } from "@legion/contracts";
 import { readInboundCard } from "../inbound-card";
 import type { HandledIdentity } from "./identity";
 import { commandKey, decideDelivery, digestOfWords, namesOf } from "./identity";
@@ -31,6 +32,28 @@ export function identityFromCard(binding: Binding, content: string): HandledIden
     eventId: card.id,
     sender: card.sessionId ?? card.from,
     wordsDigest: digestOfWords(card.said),
+  };
+}
+
+export function legacyCardIdentity(
+  identity: HandledIdentity,
+  dedupeKey: string | undefined
+): HandledIdentity {
+  if (dedupeKey === undefined) return identity;
+  if (identity.source !== "github" && identity.source !== "slack") {
+    return { ...identity, dedupeKey };
+  }
+  const sourceEventId = identity.sourceEventId ?? dedupeKey.slice(dedupeKey.indexOf(".") + 1);
+  return {
+    ...identity,
+    dedupeKey,
+    ...(dedupeKeyNamesItsEvent({
+      source: identity.source,
+      source_event_id: sourceEventId,
+      dedupe_key: dedupeKey,
+    })
+      ? { sourceEventId }
+      : {}),
   };
 }
 
@@ -83,10 +106,20 @@ export type LegacyTakeoverInput = {
   readonly now: number;
   readonly checkpoint: TakeoverCheckpoint;
   readonly follows:
-    | { readonly kind: "replace"; readonly topics: readonly string[] }
+    | {
+        readonly kind: "replace";
+        readonly topics: readonly string[];
+        readonly unfollowed?: readonly string[];
+        readonly unreleasedShortKeys?: readonly string[];
+      }
     | { readonly kind: "retain" }
     | { readonly kind: "unavailable"; readonly reason: string };
-  readonly rows: Iterable<{ readonly content: string; readonly effect: DurableEffect }>;
+  readonly rows: Iterable<
+    { readonly effect: DurableEffect } & (
+      | { readonly content: string }
+      | { readonly identity: HandledIdentity }
+    )
+  >;
   readonly people: Iterable<{
     readonly identity: HandledIdentity;
     readonly evidence?: LegacyEvidence;
@@ -133,7 +166,9 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
   for (const row of input.rows) {
     if (!sameBinding(binding, row.effect.row.binding))
       return { kind: "unavailable", reason: "Imported row belongs to another binding" };
-    const identity = identityFromCard(binding, row.content);
+    const identity = "identity" in row ? row.identity : identityFromCard(binding, row.content);
+    if (identity !== undefined && identity.sessionId !== binding.sessionId)
+      return { kind: "unavailable", reason: "Imported identity belongs to another binding" };
     if (identity !== undefined) addEvidence(identity, { kind: "conversation", effect: row.effect });
   }
   for (const person of input.people) {
@@ -158,6 +193,12 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
       make("follow-change", {
         operation: "replace",
         topics: [...new Set(input.follows.topics)],
+        ...(input.follows.unfollowed === undefined
+          ? {}
+          : { unfollowed: [...new Set(input.follows.unfollowed)] }),
+        ...(input.follows.unreleasedShortKeys === undefined
+          ? {}
+          : { unreleasedShortKeys: [...new Set(input.follows.unreleasedShortKeys)] }),
       })
     );
   const priorSources = new Map(

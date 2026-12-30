@@ -14,17 +14,17 @@ The evidence directory must be new or empty and outside the checkout.
 `HOST_RECORDS_PREBUILT_DIR` can provide source-matched service executables through the existing stack helper.
 Harness installation and production plugin packing still use the driver's own paths.
 
-`--host` names the host whose start the wrapper checks, `claude` where it is left out.
+`--host` names the host whose start the wrapper checks, `pi` where it is left out.
 Codex has no start schedule, so the wrapper refuses it.
 The wrapper fixes placement to `local` and case to `startup`, and does not define another proof implementation.
 `HOST_RECORDS_VALIDATE_ONLY=1` checks the selector without starting services.
 Only the model provider is scripted.
 
-- **Claude Code, `keeper-message`:** the production launcher and keeper are real.
-  The schedule checks a rejected keeper request, exactly one eligible SQL transcript row, exactly one SQL completion and `done` after both saves.
-
 - **Oh My Pi, `waiting-mail`:** a stopped session comes back to mail that waited for it.
   The [schedule](lib/host-records-pi-startup.md) checks that this start takes at most 10 seconds longer than one with no mail, and that each message shows once.
+
+- **Claude Code, `keeper-message`:** the production launcher and keeper are real.
+  The schedule checks a rejected keeper request, exactly one eligible SQL transcript row, exactly one SQL completion and `done` after both saves.
 
 The [scenario helper](lib/host-records-scenarios.md) describes the held production boundaries.
 Evidence includes source identity, install and packaging logs, process output, launcher frames and local and SQL captures.

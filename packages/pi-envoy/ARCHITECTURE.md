@@ -28,7 +28,10 @@ claude-envoy is the same design for Claude Code.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the session's store holds the message's line and its append-only host record (`envoy-host-record`).
-  The parent session receives a card only through its own relay; a task subagent receives only the topics it follows through that relay.
+  The parent session receives a message only through its own relay.
+  Through the same relay a task subagent receives the topics that it follows and the messages to its private address, which go to the parent where the subagent cannot take them.
+  For a message to a private address, the parent saves a `hand-over` in its own records before the subagent gets it, and a completion once the subagent has saved it, so the parent can say after a restart that it may be a repeat.
+  For a post on a topic that only subagents follow, it saves neither, only the relay position: the post is answered once each of these subagents has saved it, ended or failed to take it.
   If the relay closes while a parent card is prepared or waits for the store, the frame goes back at once, and a later relay of that session shows the card or finds its line.
   A card that Oh My Pi takes back unwritten, at an abort, is handed over again, and one that it drops at a change of session goes back with that session.
   A card is registered as waiting for its write before Oh My Pi gets it, since the host can report it written before the call returns.
@@ -47,6 +50,9 @@ claude-envoy is the same design for Claude Code.
 
 - Before Oh My Pi gets a card, the plugin saves a note that it hands the card over (`hand-over`); for a person's message the saved accept is that note.
   A start that finds the note and no line cannot tell whether the agent acted on the message, so the message shows again with the line that it may be a repeat (`MAY_BE_A_REPEAT`), also where it had only waited in Oh My Pi's queue or for its picture.
+  A prior hand-over without a line stays a possible repeat even if Dispatch did not accept a user turn.
+  An accepted Retry carries that warning in its typed words too, without changing a shell or slash command.
+  A Retry in another mode is the same possible repeat, whether it is typed or comes as a card, and a Stop treats it so too.
   An older plugin reads past the note, which no record needs to be understood.
   An Oh My Pi without `sendUserInput` gives a person's message no tag, and its line cannot be told from the same words of someone else, so the plugin answers that message when the running process finds its turn by the text, and saves no line for it.
   So a message that such a session took and had not answered when it ended can show again after a restart, as a card.
@@ -65,12 +71,26 @@ claude-envoy is the same design for Claude Code.
   That covers a comment too, since a repeat of a person's words is found by id, recipient and attempt, not by their kind.
   Each imported record gets a new id, since a later takeover can compute the same content again and the records refuse a used id on another record.
   The follow times are saved with a relay position only when they changed, so a position without them leaves the times saved before it as they are.
+  A fork inherits the newest follows and unfollows in the copied journal, whether a replay-state entry or host records hold them.
+  It inherits no relay position, handled-message records or native consumer identity from the original session.
+  A later release's entries that name the fork still belong to it; the copied prefix does not erase them.
+  A card in the copied conversation counts as shown in the fork, whichever session wrote it.
+  A returned command whose refusal is already in flight shares that answer without waiting for its old acceptance continuation, so later messages can reach the resumed session while the refusal and earlier save are held.
 
 - A person's message stays where a Stop finds it from its arrival until Oh My Pi queues it, or until the start of a shell command is saved, whatever it waits for: the records, a read of Dispatch, the accept, or another message's picture.
   It is in `heldInputs` before Dispatch is asked and in `pendingInputs` from then on, with no gap between them, and each step after a wait checks again that no Stop took it back.
+  A Stop during a read of an earlier process's attempt treats its outcome as unknown until Dispatch says what was accepted.
+  That uncertainty affects the Stop only, so a never-accepted attempt can still be taken anew.
+  A Stop that cancels the read releases the delivery lane while its reply waits, so later mail can show.
+  Once Oh My Pi queues an untagged card, the plugin cannot take that copy back, so a Stop leaves it out instead of calling it withdrawn.
   Where Dispatch is still asked for the message, its answer decides: an accepted message is taken back then, and the Stop's answer waits for it.
   That Stop is saved on the attempt at the press, so a kill before Dispatch's answer leaves the message taken back.
   A Stop names a message as withdrawn only once the records hold the withdrawal of its newest attempt made up to the press, the one that Dispatch marks as not run, and no copy of that attempt has shown or still waits, since the person would otherwise read "not run" of words that the agent has.
+  The same possible-repeat fact that adds the warning to a recovered card or typed Retry makes its Stop outcome `stop-not-known`.
+  It stays unknown even where this process takes back its waiting copy before Pi gets it.
+  A possible-repeat typed turn leaves the unwritten-turn list before its bounded Stop save, so idle heartbeats cannot answer it first.
+  The held-input path uses the same save-before-answer order.
+  A Stop answer remains pending until its completion record saves; a failed completion save retries through the same Stop notice path instead of losing the frame.
   The answer waits at most `STOP_SAVE_WAIT_MS` for those records, and the person of each message that it leaves out is told that the outcome is not known, which the record then says too (`stop-not-known`).
   Where Dispatch refuses to say what a Stop told the person, nobody knows it, so the message neither runs nor shows and counts as a failed delivery, and after the last try the agent gets the notice of a message that was not shown.
   On a host without `withdrawQueued` a Stop takes no message back: it aborts the turn, and keeps a shell command from its start while that start is still being saved.
@@ -84,7 +104,10 @@ claude-envoy is the same design for Claude Code.
   Whether it may run is decided at that save (`begin` in the shared delivery) and not when it came, since a copy can start, or a Stop can come, while it waits.
   A command that the session could not start within a minute of its accept does not run, since its person no longer expects it.
   Only the time that the process was gone since the accept's record and the time that the records were silent count, so a command behind a long turn or a picture still runs.
+  Silence starts when the unanswered store question was issued, not when a refusal or timeout arrives.
   A started command that comes back never runs again: Dispatch is asked first whether its person has an answer, and is told that the result is not known only where there is none.
+  A late command that Dispatch never accepted is a card, not a command refusal; an acceptance-attempt alone does not prove a take.
+  Where no hand-over is saved, an unaccepted attempt is asked again before choosing a turn or a card.
   A command that was sent before an upgraded session began its records never runs either, since it may have run already.
   Between that save and the start, the plugin also writes `envoy-dispatch-command-receipt`, the one entry by which a release without these records sees that the command was started, so a return to it neither runs the command nor shows it as a card.
   This build decides nothing by its own mark.
@@ -127,14 +150,26 @@ claude-envoy is the same design for Claude Code.
   The host's roster or transcript ancestry identifies the owning relay.
   Worker-thread subagents use the main thread's relay through a process-local channel.
   The parent can revive a parked child to deliver a reply.
+  A child attaches before its revival has ended, and a message written by then starts a turn that the revival waits for, after which Oh My Pi closes the child because it no longer runs.
+  So the parent writes a direct message only once the revival has ended.
   A revived child's dedupe starts empty, so the parent writes each direct message a child took into its own host records: the parent drops a copy that they hold before any revive, and a restart does not tell it to the parent.
+  Oh My Pi reports each entry of a burst to the child one after another, so a child can close, or be handed a message again, before it has confirmed what it took.
+  It then looks in its own session: a message its model has answered was taken, and one that stands there unanswered was not, because Oh My Pi also writes the messages a closing session still queues.
+  A child's written event or answer is not a durable save: its own session manager must confirm the listed line before the parent completes the message.
+  A refused or timed-out child save is retried without submitting the line again.
+  Identity, the repeat line and the session's store hold live together in `src/subagent-inbox.ts`, and the worker protocol carries the identity unchanged.
+  A saved line without an answer is replayed with `MAY_BE_A_REPEAT` and starts a turn; a saved answer is matched by identity, never stream position.
+  All messages for that subagent share one hold, which tells that conversation after a minute without a store answer and once again when the store answers.
+  When the child ends, one final save is attempted; an unconfirmed line remains mail for the parent, marked as a possible repeat.
   The parent also routes ordinary topics to the main-thread conversations that follow them, and still takes the posts that a role's ended topic is owed.
   Subagent interests are not restored as the parent's on resume, except private addresses, which are held until their subagent comes back or their waiting mail is told.
 
 - While the parent's registration holds a private address, an agent's message for it ends in the subagent's conversation or in its parent's, never in a silent `done` (`src/ended-subagent-mail.ts`).
   Only a subagent that cannot be woken, or that ended, loses its address: one that is attached and slow to write keeps it, because a worker thread at work writes later than the parent waits.
   A subagent that is attached again takes its address back at once, with the mail its parent has not been told; only a card already handed to the parent stays the parent's.
-  The parent's host records hold each message that it was told of, and only then is the message answered, so a kill before that brings it back.
+  The parent's notice carries the full identity of every message it covers, so a restart finds each saved line before making a new group.
+  A notice handed over without a confirmed line can show again with the possible-repeat warning.
+  The warning is a line beginning `This may be a repeat` on a card or typed Retry, and a `repeat:` field with those words in an ended-subagent notice.
   The address is released only after a quiet time, within one unbroken connection, that is longer than the listener's longest wait before it sends a refused message again, because an edge listener has few messages out at once and a release drops those still behind them.
 
 - A Legion controller is told every event delivered to its conversation; a person's Dispatch post to it is first checked against Dispatch's stored copy.
@@ -147,19 +182,71 @@ claude-envoy is the same design for Claude Code.
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
 
+- What a transcript comes from is `incomplete` until a proof makes it `none` or `sessions` (`src/transcript-sources.ts`).
+  A wrong `none` shows somebody a conversation that is hidden from them, and nobody can take it back; an `incomplete` too many costs a reader one session.
+  The proof is the whole chain: in each session of it the header has the id that the child names, the file is named for that id, no entry shows words of a session that no header names, and the last header names no `parentSession`.
+  A header that does not fit, such as one whose `parentSession` is no text, proves nothing, and no statement keeps a session from being registered.
+
+- Words that the host itself carries over make a source, and words that somebody writes anew are a message.
+  A fork, a branch, an import, a resumed history and a plan that is approved into a new session are carried over: the text of the other session goes on there as it stood.
+  An Envoy message, text that a person pastes, a prompt that an agent writes for another session, and what an extension or a client puts into a session that it opens are written anew: they can reach any running session at any time, so no list of sources could be complete for them.
+  The host's memory is neither: it is a store that a session searches, as it reads a file or an issue, and what a store may give to whom belongs to the store.
+  `PLACES` in `src/transcript-sources.test.ts` lists each place in the host's source that opens a session or starts a thread, with the words that go along and their sign, and a new version of the host needs that list read again.
+
+- Four signs in the entries show words of a session that no header names: the import entry `foreign_session_import`, an entry id that begins as only the host's importers begin theirs, a `mode_change` with `approvedPlanFilePath` that no `plan` mode comes before, and `session_init`, which only a subagent's transcript has.
+  The ids show an import whose entry was damaged, since the host drops a damaged entry when it writes the file again.
+  A session that made its plan itself has the `plan` mode first, so the entries are read in their order from the start, and the host's list and each file of the chain go through the same function.
+  A subagent's transcript can get a new id whose header names the parent and not the subagent's former id.
+  The transcript of an advisor holds the words of the session it watches and shows none of the four: only its file, which is not named for its id, tells it from a session of its own.
+
+- A statement about a session that names no parent is looked at again at each message and before each answer.
+  The host announces the new session for an approved plan first and writes the approval and the plan into it after that, so the session says `none` while it is empty and then names the session that was left.
+  After a restart nothing names that session, so the statement is `incomplete`.
+  Each of the other three signs makes the statement `incomplete` without the session that was left, since those words do not come from it.
+
+- The session's own part of that chain comes from the host's manager (`getHeader`, `getEntries`), since a host that keeps its sessions in a database, as in a Legion pod, has no file of them.
+  The host's list proves nothing where the host left out a record that it could not parse, has not yet read the entries before the newest compaction, or has closed the session and emptied the list.
+  A host that does not count the records it left out has its session's file read instead.
+
+- The parents' part comes from their session files, which the plugin reads itself.
+  The host's own reader of a header stops after 4 KB, where a long list of directories can still hide the parent, and a branch of an imported session holds the other agent's words without the entry that says so, which stands behind the message where it left: only its parent's file, read whole, shows it.
+  The host finds a parent that is named by its id alone or that moved (`pi.pi`), and an id that two files have proves nothing.
+  A parent that is in a database alone cannot be read, so a fork of it is whole only in the process that made the fork, and `incomplete` with the parent's id once it is resumed.
+  A session whose header names the session that was just left takes over that one's proof only where its own entries, read whole, and the name of its file show nothing else; otherwise it is read as any other.
+
+- A session without an entry, or that the host keeps in memory alone (`--no-session`), proves something only where the plugin saw it begin.
+  It began in itself where the host says that a session starts, its header names no parent, and each of its entries is of a kind that is known to hold no words.
+  A branch of a session that the host keeps in memory has no `parentSession`, so the plugin takes the session that it left at `session_branch`, as far as that one was proven.
+
+- The first registration of a session waits for the files that its chain still needs, at most `TRANSCRIPT_SOURCES_WAIT_MS` and once for each session.
+  A parent that cannot be read must not keep a session from being reached: the registration then says `incomplete`, and the next two try the chain again without waiting.
+  They try no further, since a parent that is gone would be searched for in the whole session store at every heartbeat.
+  Whenever a longer list or a proof comes after a shorter list was stated, the session sends its state again and registers again.
+
 - A history request reads a subagent's record only through the cursor the session made for it when the session's own `task` lifecycle event named that record for a subagent the session listed (`src/agent-stream-work.ts`, `src/subagent-transcripts.ts`, pi-shared's `src/agent-stream-children.ts`).
   The cursor is a random token, not a path, so a request from a browser can only choose among the subagents the session has listed, and any other cursor of that form gets no answer; a move to another session, but not a fork of the whole session, forgets every cursor.
   The record is read through the session's own storage (`sessionManager.getStorage()`), whose keys are paths that need not exist on the disk, as in a SQL store.
-  It is read from where the last read stopped, after a check that the last line read is still in place, and it follows the leaf Oh My Pi would load (`activeLeafId`).
+  It is read from where the last read stopped, in windows of 8 MiB, or more for a longer line, and it follows the leaf Oh My Pi would load (`activeLeafId`).
+  Each window starts with the last line already read; when that line is no longer in place, the record was rewritten, and it is read again from its start.
+  One request does that at most three times; when the line is missing once more, it gets no answer.
   A record that is no longer where the event named it is read from the session's present folder, as `/move` takes the records along.
-  A record the store has in neither place (`ENOENT`) reads as empty, and any other failed read gets no answer, so a fault of the store never shows as an empty transcript.
+  A record the store has in neither place (`ENOENT`) reads as empty when nothing of it was read before, and any other failed read gets no answer, so a fault of the store never shows as an empty transcript.
   At most four subagents keep a parsed record and a ready page index in memory, and none past a minute with no read.
+
+- A page of a subagent's record says what the session says of itself, and what the record brings besides (`subagent` in `src/transcript-sources.ts`), since the page goes out as the session's.
+  The record's header decides: a parent that is the session, or that the session names already, brings nothing, and any other parent is followed as a session's own is.
+  The session's id stands in no such list, and the session's own statement takes nothing over from a subagent, whose result reaches it as a message.
+  Every subagent's record has a `session_init` and is named for the agent, so neither counts against the record itself, and both still count against a parent behind it.
+  Oh My Pi copies a consulted session (`seance`) whole into the record, and the header names it twice: by its id as `parentSession` and by its path as `seanceSource`.
+  A record that moves to a file of its own can get the session as its `parentSession` and keeps `seanceSource`, so where the two differ the page says `incomplete` and names the consulted session.
+  The statement belongs to the read that gave the page its rows and is made when the page is, so a record that is replaced in between never puts its statement on the old rows.
+  The files behind a record are read once for as long as the record is held, since a consulted session can be long.
 
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
 
 - On Linux, at load, before Oh My Pi takes the snapshot of `process.env` it builds every command's and every service's environment from, the extension sets `OMP_SERVICE_REQUESTER` to name its own process, `<boot id>:<pid>:<start ticks>`, over any inherited value (`src/service-requester.ts`).
-  agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited (its limits: `packages/envoy/cmd/cipher/README.md`, `register`); where `/proc` cannot name it the value is empty, which the helper refuses.
+  agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited; where `/proc` cannot name it the value is empty, which the helper refuses.
 
 ## Build and deploy
 

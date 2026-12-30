@@ -682,7 +682,8 @@ describe("a Stop says only what it knows", () => {
         rowProbe(() => back.stopAnswers().length > 0)
       );
       reading.resolve();
-      expect(recorded(back.journal())).toBe("withdrawn");
+      expect(recorded(back.journal())).toBe("stop-not-known");
+      expect(back.dispatch.replies).toEqual([toldNotKnown()]);
       expect(withdrawn()).toEqual([]);
     })
   );

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Model } from "./host-records-model";
 import type { Relay } from "./host-records-relay-wire";
-import { type Json, record, until } from "./host-records-runtime";
+import { record, until } from "./host-records-runtime";
 
 export interface CutCommandOptions {
   readonly relay: Relay;
@@ -40,13 +40,10 @@ export async function cutCommand(options: CutCommandOptions): Promise<void> {
   });
   await relay.settled(session, mark, floor, 180_000);
   const seen = async (build: "base" | "head") => {
-    const { replies = [] } = await relay.messageThread(id);
     const counts = {
       ran: model.ran(mark),
       rows: await rows(mark),
-      told: replies.filter(
-        (reply: Json) => reply.in_reply_to === id && /not known|unknown/i.test(reply.body)
-      ).length,
+      told: (await relay.repliesTo(id)).filter((reply) => /not known|unknown/i.test(reply)).length,
     };
     record(join(dir, "cut-command.jsonl"), { build, stood, ...counts });
     return counts;

@@ -316,7 +316,7 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
     return async (endedBefore: string): Promise<void> => {
       await until(
         "the first card to be listed",
-        rowProbe(() => isListed || host.settled(endedBefore).length > 0)
+        rowProbe(() => isListed || (unlisted.length > 0 && host.settled(endedBefore).length > 0))
       );
       list();
       await settle();

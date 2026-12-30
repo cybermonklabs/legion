@@ -82,10 +82,9 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 
 - `queued-send-withdrawn` witnesses a stream for at least 30 seconds.
   The host queue and submission log identify the unique Send and its tag.
-  The page's request and Dispatch's answer name the running turn.
-  Stop returns exactly that Dispatch id, removes its queued body, and saves one `withdrawn` completion of that message in an `envoy-host-record` entry, without a user message.
+  Stop returns exactly that Dispatch id, removes its queued body, and records one private withdrawal entry without a user message.
   The next unrelated model request excludes the body.
-  No model request contains an `envoy-host-record` entry.
+  No model request contains the private entry.
   The page shows Not run and Send again.
 
   One resend creates one new id, tagged user message and model request.
@@ -291,6 +290,12 @@ Use each other check name in the same `LIVE_STOP_ONLY` form.
   The native transcript must contain its real echo, stdout and Markdown context report.
   The reply must equal that native context report, not the printed-nothing fallback.
   The same native process/session must remain, and the live page, reload and replay must show the command once without its native echo.
+
+- `claude-tmux-admission-hold`: A separate interactive tmux session with a running turn.
+  A first Send reaches the mod as a queued row.
+  The rig then holds every state answer of the mod, so the second Send waits for its admission.
+  Chromium presses Stop while that answer is held, and the rig releases the answers after the Stop answer.
+  Neither Send may run in the five minutes after Stop, Stop must withdraw both, and Dispatch and the page must show the held Send as they show the queued one.
 
 - `claude-tmux-note-control`: Three fresh runs with only the note append removed from an archived scratch copy.
   Saves the exact mutation diff, withdrawn token, marker-file outcome and native tool-call outcome.

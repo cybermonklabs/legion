@@ -15,9 +15,9 @@ const STALL_MS = 35_000;
 
 const RECORD_ENTRY = "envoy-host-record";
 const boundaries = [
-  { name: "before-effect", rows: 0, completed: false },
-  { name: "after-confirmRow", rows: 1, completed: false },
-  { name: "after-append", rows: 1, completed: true },
+  { name: "before-effect", topicHold: "findRow", rows: 0, completed: false },
+  { name: "after-confirmRow", topicHold: "after-confirmRow", rows: 1, completed: false },
+  { name: "after-append", topicHold: "after-confirmRow", rows: 1, completed: true },
 ] as const;
 
 export async function messageKinds(scenarios: PiScenarios, dir: string): Promise<void> {
@@ -34,11 +34,7 @@ export async function messageKinds(scenarios: PiScenarios, dir: string): Promise
       let eventId: string | undefined;
       if (kind === "topic") {
         eventId = randomUUID();
-        await host.control(
-          boundary.name === "before-effect" ? "findRow" : boundary.name,
-          "hold",
-          eventId
-        );
+        await host.control(boundary.topicHold, "hold", eventId);
         await relay.publish(host.id, words, { event_id: eventId }, topic);
       } else {
         await host.control("before-hand");
@@ -48,9 +44,22 @@ export async function messageKinds(scenarios: PiScenarios, dir: string): Promise
         if (boundary.name !== "before-effect") await host.control(boundary.name, "hold", eventId);
       }
       const delivery = await relay.delivery(host.id, words, floor);
-      if (boundary.name !== "before-effect")
+      if (kind === "topic") {
+        await scenarios.boundary(host, boundary.topicHold, from, eventId);
+        if (boundary.name === "after-append") {
+          await host.control("after-append", "hold", eventId);
+          const { id: completion } = await scenarios.committed(host, delivery);
+          await until("the hold after the append of the post's completion", async () =>
+            jsonl(await host.file("events"))
+              .slice(from)
+              .find(
+                (event) =>
+                  event.operation === "after-append" && event.recordIds?.includes(completion)
+              )
+          );
+        }
+      } else if (boundary.name !== "before-effect")
         await scenarios.boundary(host, boundary.name, from, eventId);
-      else if (kind === "topic") await scenarios.boundary(host, "findRow", from, eventId);
       assert.equal(
         (await scenarios.rows(host, words)).length,
         boundary.rows,
@@ -116,7 +125,7 @@ export async function sideQuestion(scenarios: PiScenarios, dir: string): Promise
   const from = await scenarios.eventCount(host);
   await host.control("append", "hold", JSON.parse(third.delivery.data).event_id);
   model.release(unrecorded);
-  await scenarios.boundary(host, "append", from);
+  await scenarios.boundary(host, "append", from, JSON.parse(third.delivery.data).event_id);
   assert.equal(
     (await scenarios.told(host, third.id)).replies.length,
     1,
@@ -388,6 +397,30 @@ export async function laterAttempts(scenarios: PiScenarios, dir: string): Promis
   await scenarios.restart(host, () => age(host, [{ id, words, ms: 2 * HOUR_MS }]));
   await relay.done(await scenarios.laterAttempt(host, delivery, id, 3));
   await scenarios.shown(host, words, 2);
+
+  const own = piTag("retry-under-its-own-key");
+  const first = await scenarios.personMail(host, own);
+  await scenarios.shown(host, own);
+  await scenarios.committed(host, first.delivery);
+  await relay.done(first.delivery);
+  const { attempt } = await relay.retryPerson(first.id);
+  const retry = await relay.deliverDirectly(
+    host.id,
+    JSON.stringify({
+      ...JSON.parse(relay.laterAttempt(first.delivery.data, attempt)),
+      dedupe_key: `host-records-retry-${randomUUID()}`,
+    })
+  );
+  await relay.done(retry);
+  const shown = await scenarios.shown(host, own, 2);
+  assert.equal(
+    shown.filter(({ card }) => card === true).length,
+    1,
+    "A Retry under a key of its own did not come as one card"
+  );
+  await scenarios.restart(host);
+  await relay.done(await relay.redeliver(retry));
+  await scenarios.shown(host, own, 2);
 }
 
 export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string): Promise<void> {

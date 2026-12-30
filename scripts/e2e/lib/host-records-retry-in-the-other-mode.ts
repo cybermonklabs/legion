@@ -172,14 +172,12 @@ export async function shownInEachMode(
 }
 
 async function toldOf(relay: Relay, id: string): Promise<readonly Json[]> {
-  const { message, replies = [] } = await relay.messageThread(id);
+  const { message } = await relay.messageThread(id);
   return [
     ...(message.deliveries as Json[])
       .filter(({ error }) => typeof error === "string" && error !== "")
       .map(({ attempt, error }) => ({ attempt, words: error })),
-    ...(replies as Json[])
-      .filter(({ in_reply_to }) => in_reply_to === id)
-      .map(({ body }) => ({ words: body })),
+    ...(await relay.repliesTo(id)).map((words) => ({ words })),
   ];
 }
 

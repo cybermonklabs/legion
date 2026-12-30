@@ -105,7 +105,7 @@ export interface ConsumerFrame extends RelayFrame {
 
 export interface ConsumerDeliveryHost {
   deliver(frame: ConsumerFrame): void | Promise<void>;
-  gap(notice: ConsumerGapNotice): void;
+  gap(notice: ConsumerGapNotice): void | "stored";
   durableGap?(notice: KeyedGapNotice): Promise<void>;
   isForSubagent?(mail: StoredMail): boolean;
   log(message: string, error?: unknown): void;
@@ -201,6 +201,7 @@ interface Entry {
   readonly late: boolean;
   readonly replies: string[];
   readonly key: string;
+  readonly persistAfterDone: boolean;
   firstPending: string | undefined;
   stopProgress: () => void;
   settled: boolean;
@@ -243,6 +244,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let registeredResume: ResumePoint | undefined;
   let gapTold = false;
   let replacedTold = false;
+  let noticesStored: boolean | undefined;
   let gapFloor: number | undefined;
   const keyedGaps = new Set<string>();
   const confirmedGaps: EnvoyGapKey[] = [];
@@ -276,9 +278,13 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     );
   const tellGap = (kind: ConsumerGapNotice["kind"], key?: EnvoyGapKey) => {
     if (kind === "stream_recreated") replacedTold = true;
-    safely("gap notice", () =>
-      host.gap({ kind, message: GAP_MESSAGES[kind], ...(key === undefined ? {} : { key }) })
-    );
+    let stored = false;
+    safely("gap notice", () => {
+      stored =
+        host.gap({ kind, message: GAP_MESSAGES[kind], ...(key === undefined ? {} : { key }) }) ===
+        "stored";
+    });
+    noticesStored = stored && noticesStored !== false;
   };
   const tellKeyedGap = async ({ stream_id, sequence }: EnvoyGapKey): Promise<void> => {
     const key: EnvoyGapKey = { stream_id, sequence };
@@ -368,6 +374,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (body === "done" && entry.frame.streamID === streamID) {
       held.delete(entry.frame.streamSeq);
       written = Math.max(written ?? 0, entry.frame.streamSeq);
+      if (entry.persistAfterDone) safely("gap notice save", () => persist());
     }
     release(entry);
   };
@@ -523,6 +530,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   }
 
   const receive = (message: RelayMessage) => {
+    noticesStored = undefined;
+    take(message);
+    if (noticesStored) safely("gap notice save", () => persist());
+  };
+
+  const take = (message: RelayMessage) => {
     if (message.headers?.get(RelayHeader.probe) === "1") {
       if (message.reply !== undefined && message.reply !== "") send(message.reply, "done");
       return;
@@ -618,6 +631,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       late,
       replies: [frame.reply],
       key,
+      persistAfterDone: noticesStored === true,
       firstPending,
       stopProgress: () => undefined,
       settled: false,

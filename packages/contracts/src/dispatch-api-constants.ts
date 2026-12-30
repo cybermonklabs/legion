@@ -453,11 +453,11 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route (`PUT` and `DELETE` are idempotent already, except the `/api/v1` `DELETE` of a subscriber:
- * each call stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2`
- * and a key): a repeat with the same key and the same request, once the first has finished, is
- * answered with the first's stored status and body and `IDEMPOTENCY_REPLAYED_HEADER`, and runs
- * nothing again; the same key with a different request is
+ * route (`PUT` and `DELETE` are idempotent already, except the `DELETE` of a subscriber: without
+ * a key each call stores an unsubscribe request of its own, so a caller that repeats one uses
+ * `/api/v2` and a key): a repeat with the same key and the same request, once the first has
+ * finished, is answered with the first's stored status and body and
+ * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
@@ -601,13 +601,13 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * stated; every other place that relies on it points here.
  *
  * Dispatch keys a targeted message's send by message and mode (`<message>:<mode>`) and a comment
- * mention's by comment, target and the mode the comment recorded on that mention
- * (`<comment>:<target>:<the mention's mode>`, whatever mode each attempt went in), the same for
- * every attempt, and the listener makes that key, scoped to the recipient
- * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a send that already landed -
- * in the same mode, or in any mode at all for a mention - therefore repeats that frame's dedupe
- * key, and only that: the listener mints a new
- * `event_id` for every send. Two things recognise the repeat inside this window. The notification
+ * mention's by comment, target, the mode the comment recorded on that mention and, from the
+ * second attempt on, the attempt's number (`<comment>:<target>:<the mention's mode>[:<attempt>]`,
+ * whatever mode the attempt went in), and the listener makes that key, scoped to the recipient
+ * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a message in the mode of a
+ * send that already landed, and a resend of any one attempt, therefore repeat that frame's dedupe
+ * key, and only that: the listener mints a new `event_id` for every send. A Retry of a mention
+ * has a key of its own and reaches the session again. Two things recognise the repeat inside this window. The notification
  * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
  * listener's routes, whatever the key's form, and of every key that names its event
  * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
@@ -619,37 +619,39 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *   `duplicate`. Every session is reached from that stored copy — by the relay of its own
  *   consumer, or by the listener's push to its serve port — so the stream's check sits between
  *   the bus and each of them.
- * - Each host hands its agent at most one frame per such key inside this window, through
- *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`, which catches a repeat the
- *   stream's own window no longer holds. A frame the host answered with an error instead (a BTW
- *   whose side turn failed) was never handed over, so the host releases its key and a same-mode
- *   re-send of it reaches the agent.
+ * - Each host hands its agent at most one frame per such key inside this window, which catches a
+ *   repeat the stream's own window no longer holds: an Oh My Pi session by the host records in its
+ *   journal (`repeats` in `@legion/envoy-client/host/identity`), a Claude Code or Codex session by
+ *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`. A frame the host answered with an
+ *   error instead (a BTW whose side turn failed) was never handed over, so it makes no later frame
+ *   a repeat, and a same-mode re-send of it reaches the agent.
  *
  * It fails in three places. A host's `createDeliveryDedupe` holds its keys in memory, so a host
  * that keeps nothing else and restarts after the first frame landed has forgotten it, and a Retry
  * reaches that agent a second time; that is ordinary, not rare: `claude --resume` starts a new
  * channel process on the same conversation, and a Sandbox pod resumes its session in a new
- * process. pi-envoy and claude-envoy, from the releases that carry
- * `@legion/envoy-client/delivery-ledger`, also keep a ledger of the frames their session was handed (pi-envoy in the session's
- * transcript, claude-envoy in a file per session id) and drop a repeat it holds after a restart,
- * for 72 hours and up to 20,000 frames; only a crash between the hand-over and the ledger write
- * still lets that Retry through. Older plugins still forget, and the dashboard cannot tell which
- * one a session runs. The stream stores a re-send of an attempt the session answered with an
- * error no more than any other repeat, so a session the listener pushes to never receives it, and
- * its attempt reads as a duplicate. The dashboard therefore offers no same-mode Retry for such an
- * attempt and points at a mode change, which is a new key for a targeted message - a comment
- * mention's mode change repeats the mention's one key, so it delivers nothing once an attempt of
- * that mention reached the session; sending that Retry under a new key is
- * LEGION-431. And a host keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest
- * past it, so a re-send of a key it was handed before that many later ones reaches the agent
- * again. The limit is two and a half times what the whole stream stored in
+ * process. Two plugins remember past a restart. pi-envoy, from the releases that carry
+ * `@legion/envoy-client/host/records`, records each frame in the session's journal for as long as
+ * the conversation lasts, and drops a Retry for 72 hours after its agent saw the message, unless
+ * the words were corrected since. claude-envoy, from the releases that carry
+ * `@legion/envoy-client/delivery-ledger`, keeps a ledger of the frames its session was handed, in a
+ * file per session id, for 72 hours and up to 20,000 frames. Only a crash between the hand-over and
+ * that save still lets that Retry through. Older plugins still forget, and the dashboard cannot
+ * tell which one a session runs. The stream stores a re-send of an attempt the session answered
+ * with an error no more than any other repeat, so a session the listener pushes to never receives
+ * it, and its attempt reads as a duplicate. The dashboard therefore offers no same-mode Retry for
+ * such an attempt and points at a mode change, which is a new key for a targeted message. A Retry of a
+ * comment's mention is an attempt with a key of its own in every mode, so it reaches the session
+ * again. And `createDeliveryDedupe` keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest
+ * past it, so a re-send of a key that a host using it was handed before that many later ones reaches the
+ * agent again. The limit is two and a half times what the whole stream stored in
  * one window when it was set, so a host reaches it only once traffic grows past that or a
  * producer floods a topic it follows.
  *
- * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
- * under a key of the caller's own form is recognised by the stream alone, so after this window it
- * is stored and delivered again. The dashboard makes the promise only inside the window, and names
- * the restart (`packages/dispatch/web/src/features/conversation/delivery.ts`).
+ * Past the window neither takes the key for a repeat, and a same-mode retry is a second delivery.
+ * A repeat under a key of the caller's own form is recognised by the stream alone, so after this
+ * window it is stored and delivered again. The dashboard makes the promise only inside the window,
+ * and names the restart (`packages/dispatch/web/src/features/conversation/delivery.ts`).
  * `scripts/gen-go.ts` emits this as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go`
  * uses for both the stream's duplicate window and its retention.
  *

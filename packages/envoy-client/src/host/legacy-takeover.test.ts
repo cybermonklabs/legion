@@ -10,6 +10,7 @@ import {
   decideCommand,
   identityFromCard,
   type LegacyTakeoverInput,
+  legacyCardIdentity,
   needsLegacyTakeover,
 } from "./legacy-takeover";
 import { type CommandPayload, type HostRecord, projectRecords, type RecordView } from "./records";
@@ -69,6 +70,50 @@ describe("legacy takeover computation", () => {
     ).toBe("unseen");
     expect(savedFollows(view).state).toEqual({ topics: ["X"] });
   });
+
+  test.each(["github", "slack"])(
+    "a pre-read %s identity retains its event key after takeover",
+    (source) => {
+      const identity = legacyCardIdentity(
+        { sessionId: BINDING.sessionId, source, eventId: "first-envelope" },
+        `${source}.source-event`
+      );
+      const result = found(
+        computeLegacyTakeover({
+          binding: BINDING,
+          view: empty(),
+          now: T0,
+          checkpoint: { sources },
+          follows: { kind: "retain" },
+          rows: [{ identity, effect: EFFECT }],
+          people: [],
+          commands: [],
+        })
+      );
+      const view = found(projectRecords(BINDING, result));
+      expect(
+        decideDelivery(
+          view,
+          { ...identity, eventId: "second-envelope", sourceEventId: "source-event" },
+          undefined,
+          T0
+        ).kind
+      ).toBe("handled");
+      expect(
+        decideDelivery(
+          view,
+          {
+            ...identity,
+            eventId: "unrelated-envelope",
+            sourceEventId: "another-event",
+            dedupeKey: `${source}.another-event`,
+          },
+          undefined,
+          T0
+        ).kind
+      ).toBe("unseen");
+    }
+  );
 
   test("imports exact attributed person evidence but never promotes acceptance alone", () => {
     const result = found(
@@ -154,7 +199,12 @@ describe("legacy takeover computation", () => {
         view: upgraded,
         now: T0 + HOUR,
         checkpoint: changed,
-        follows: { kind: "replace", topics: ["Y"] },
+        follows: {
+          kind: "replace",
+          topics: ["Y"],
+          unfollowed: ["Z"],
+          unreleasedShortKeys: ["a1"],
+        },
         rows: [],
         people: [
           { identity: PERSON, evidence: { kind: "take", source: "take", fingerprint: "taken" } },
@@ -163,7 +213,11 @@ describe("legacy takeover computation", () => {
       })
     );
     const restored = found(projectRecords(BINDING, [...first, ...records]));
-    expect(savedFollows(restored).state).toEqual({ topics: ["Y"] });
+    expect(savedFollows(restored).state).toEqual({
+      topics: ["Y"],
+      unfollowed: ["Z"],
+      unreleasedShortKeys: ["a1"],
+    });
     expect(restored.initialization?.firstUpgradedAt).toBe(T0 + HOUR);
     expect(decideCommand(restored, PERSON, T0 + 2 * HOUR).kind).toBe("result-not-known");
     expect(decideDelivery(restored, PERSON, undefined, T0 + 100 * HOUR).kind).toBe("handled");
