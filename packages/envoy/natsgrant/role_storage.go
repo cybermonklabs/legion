@@ -14,6 +14,10 @@ import (
 // the prefix to the role service's.
 const RoleStorageInbox = ReplyRoot + ".role-storage.service.roleleases"
 
+// PrivateRoleWakes are the subjects on which the role service wakes the daemon of a private project: each
+// that listenerwire.ProjectWakeSubject gives for one.
+const PrivateRoleWakes = "private.*." + bus.LegionWakeTopic
+
 // RoleStorage is the grant of the role service's storage identity, on which its engine keeps the
 // leases, the succession, the outcomes and the role mailboxes, reads what other programs record, and
 // stores its notices and wakes. It writes the groups' records only to put back a spoiled value, but it
@@ -59,7 +63,7 @@ func RoleStorage() Permissions {
 		bus.KeptDaemonPrefix+"*.*.*",
 		bus.LegionWakeTopic,
 		contracts.LegionWakeSubject("*"),
-		bus.PrivateLegionWakeSubjects(),
+		PrivateRoleWakes,
 		native.SessionLivePrefix+"*.*",
 		LoginSubject,
 	)

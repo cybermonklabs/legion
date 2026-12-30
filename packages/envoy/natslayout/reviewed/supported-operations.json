@@ -2187,7 +2187,7 @@
   {
     "kind": "role-storage",
     "operation": "stored-publish",
-    "subject": "private.p1.notifications.legion.p1.wake",
+    "subject": "private.p1.notifications.legion.wake",
     "crosses": true
   },
   {

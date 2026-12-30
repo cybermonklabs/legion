@@ -55,8 +55,9 @@ accounts {
       {"accounts": ["CLICKHOUSE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"}
       {"accounts": ["CLICKHOUSE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.>"}
-      {"accounts": ["FANOUT", "ROLE"], "service": "private.*.notifications.legion.*.wake"}
+      {"accounts": ["FANOUT"], "service": "private.*.notifications.legion.*.wake"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.notice.*.*"}
+      {"accounts": ["ROLE"], "service": "private.*.notifications.legion.wake"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.INFO.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.NAMES.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
@@ -891,7 +892,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.notice.*.*"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.wake"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.wake"}}
-      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.*.wake"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.wake"}}
       {"stream": {"account": "ROLELEASES", "subject": "_INBOX_envoy.role-storage.service.roleleases.>"}}
     ]
   }
