@@ -14,6 +14,18 @@ The three share one module, which pins their dependency versions, and one image;
   The listener saves a verified checks settlement under its claim ID before sending it, so a replacement listener can resend the same envelope without another GitHub read.
   A retry still depends on the claim's generation and verified snapshot, which a change in the head's CI evidence can invalidate.
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
+  The listener keeps its own reports until NATS has them (`reportKeeper`, `cmd/listener/kept_reports.go`): its exceptions, the wakes its routes report, and `listener_ready`.
+  The keeper holds at most 10,000 reports and 32 MiB of them (`keptReportsMax`, `keptReportBytesMax`), counted as each report's whole message, the texts kept beside it and 1.5 KiB.
+  The smallest listener that the infrastructure components build has 512 MiB, of which webhook bodies may take 64 MiB.
+  The stop waits for that line within its 10 s, also where NATS refused the report just then.
+  A report made after that is tried once, and the listener waits for its end after the drain.
+  There it first waits for each role handover, each delivery and each publish or send that still runs, for the role forwards that one started and for the `listener_ready` loop, since each can raise a report, the 10 s end no request, and a drain without a connection waits for no delivery.
+  The drain and all of these waits share 13 s (`stopClientDrain`), however long the steps before them took.
+  At their end the keeper takes its last step (`terminate`), also where the 13 s ran out: each report that is still open logs its line and counts as `stopped`, and one that is made after that is named at once and not tried.
+  A try that NATS takes in the moment of the last step is named as lost although its report is stored, and of a listener that is killed only the WARN of each first failed try is left.
+  A fan-out refusal whose exception is dropped so also clears the attempt record that the refusal wrote, and no later one of the same key, so an identical redelivery decides the refusal again and makes a new exception, where it would otherwise be skipped as already attempted.
+  The record is this process's own.
+  Where two pods share a machine id and a message's exception and its acknowledgement both failed, the pod that takes over judges the message again, so its sender can get the kept exception beside a delivery or beside a second exception.
 
 - The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
   `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.
