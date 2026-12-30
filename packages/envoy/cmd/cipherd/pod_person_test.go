@@ -934,7 +934,31 @@ func TestManagedPersonPodRechecksCredentialDeliveryAndRenewal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, response = b.signed(pod, "/v1/requests", map[string]any{"request": request, "session_id": nil})
+	sendRequest := func(token string) (int, []byte) {
+		t.Helper()
+		const path = "/v1/requests"
+		presented, err := proof.Sign(pod.key, pod.enrollmentID, http.MethodPost, b.base+path, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers := map[string]string{"Proof": presented}
+		if token != "" {
+			headers[oauthwire.ManagedPodProofHeader] = token
+		}
+		return b.post(path, headers, map[string]any{"request": request, "session_id": nil})
+	}
+	staleRecipient := live
+	staleRecipient.podUID = "replacement-pod-uid"
+	state.Store(&staleRecipient)
+	status, response = sendRequest(oldToken)
+	state.Store(&live)
+	if status != http.StatusForbidden || !strings.Contains(string(response), "MANAGED_POD_UNVERIFIED") {
+		t.Fatalf("credential request after replacing the original Pod returned %d %s; want 403 MANAGED_POD_UNVERIFIED", status, response)
+	}
+	if status, response := sendRequest(""); status != http.StatusForbidden || !strings.Contains(string(response), "MANAGED_POD_PROOF_REQUIRED") {
+		t.Fatalf("credential request without Pod proof returned %d %s; want 403 MANAGED_POD_PROOF_REQUIRED", status, response)
+	}
+	status, response = sendRequest(oldToken)
 	var pending struct {
 		RequestID string `json:"request_id"`
 		RecordID  string `json:"record_id"`
