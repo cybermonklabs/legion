@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrationtest"
 )
 
-const approvalStepKeyVersion, keptForgottenVersion = 20261229163244, 20261229143831
+const approvalStepKeyVersion, keptForgottenVersion = 20261230125723, 20261229143831
 
 func (c *bothApprovals) goesBack(past ...int) string {
 	c.t.Helper()

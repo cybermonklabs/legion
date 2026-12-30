@@ -1,4 +1,4 @@
--- 20261229163244_readmitted_approval_step_key.up.sql — one kept approval for each design step of a root.
+-- 20261230125723_readmitted_approval_step_key.up.sql — one kept approval for each design step of a root.
 --
 -- A root that is admitted again can owe its architect the approval of its criteria and the approval of its
 -- spec. Its rows of readmitted_approvals had the root as their key, so one of the two was lost. The key is
@@ -78,7 +78,7 @@
 --   end if;
 -- end $way_back$;
 -- alter table readmitted_approvals drop constraint readmitted_approvals_pkey, add primary key (issue);
--- delete from schema_version where version = 20261229163244;
+-- delete from schema_version where version = 20261230125723;
 -- commit;
 delete from readmitted_approvals where step = 'decisions';
 alter table readmitted_approvals drop constraint readmitted_approvals_pkey, add primary key (issue, step);

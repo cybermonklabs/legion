@@ -167,7 +167,7 @@ func TestAReadmissionKeepsBothStepsApprovals(t *testing.T) {
 			}
 
 			told(t, pool, tc.want)
-			_, err := pool.Exec(ctx, migrationtest.WaysBackAsOne(t, 20261229163244, 20261229143831))
+			_, err := pool.Exec(ctx, migrationtest.WaysBackAsOne(t, 20261230125723, 20261229143831))
 			if len(tc.want) < 2 {
 				if err != nil {
 					t.Fatalf("both ways back after a run that owed the approval of one step at most = %v, want them to run", err)

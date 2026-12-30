@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	approvalStepKeyVersion = 20261229163244
+	approvalStepKeyVersion = 20261230125723
 	approvalStepKeyRelease = "the release that keeps an approval for each step"
 
 	approvalKeyColumns = `select string_agg(a.attname, ',' order by k.n) from pg_index i

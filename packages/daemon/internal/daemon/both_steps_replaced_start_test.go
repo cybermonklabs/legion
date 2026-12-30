@@ -168,6 +168,23 @@ func aStartOfAnEarlierRunTellsWhatItHolds(t *testing.T) {
 	}
 }
 
+func aStartThatATaskLaunchTookOverKeepsItsApproval(t *testing.T) {
+	r := newOwingStart(t)
+	r.admitPass()
+	r.finishes(r.runs(r.startRow()))
+	start := *r.machine().Claim().Pending
+	launch := claim.TaskLaunch{Issue: r.key, Task: "default", Attempt: "attempt-1", Launch: 1}
+	if err := r.machine().AdoptQueuedTaskDelivery(r.ctx, start.ID, supervise.RequestDeliver{Claim: r.token, Task: start.Task, TaskLaunch: &launch}); err != nil {
+		t.Fatalf("take the start over for a task launch: %v", err)
+	}
+	r.bringUp()
+	r.wantOwed("while the task is held", "criteria 7/8 held", "spec 7/8")
+	r.hears(supervise.StreamTurnStart{Claim: r.token, DeliveryID: start.ID})
+	r.wantOwed("once the task's turn began", "spec 7/8")
+	r.turnOfTheStartEndsInAProviderError(start.ID)
+	r.wantOwed("after the provider error", "criteria 7/8 held", "spec 7/8")
+}
+
 func (r *owingStart) isHeldAsAnEarlierReleaseHolds(owed record.KeptApproval, delivery string) {
 	r.t.Helper()
 	r.write("hold an approval that the start does not name", func(ctx context.Context, tx pgx.Tx) error {
