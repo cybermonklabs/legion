@@ -111,7 +111,7 @@ case_migrate_step() (
   local row
   for row in '{"migrate", migrateCommand},' '{name: "migrate", run: migrateCommand},'; do
     write_fixture_record "$BIN/envoy-dispatch" "$row"
-    jq -e '.migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null || fail "writer did not record migrate_step=true for $row"
+    jq -e '.migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null || fail "writer did not record migrate_step=true for the row $row"
   done
   launch
   expect_trace $'migrate\nlaunch\nreadyz\nreadyz\nreadyz\nhealthz\nhealthz'
@@ -140,7 +140,7 @@ write_fixture_record() {
   local tree=$ROOT/tree table_row=$2
   mkdir -p -- "$tree/cmd/dispatch" "$tree/internal/dispatch/store/migrations"
   : >"$tree/internal/dispatch/store/migrations/0001_first.up.sql"
-  printf 'var other = []subcommand{\n\t{"migrate", unused},\n}\nvar subcommands = []subcommand{\n\t%s\n}\n' \
+  printf 'var other = []subcommand{\n\t{"migrate", unused},\n\t{name: "migrate", run: unused},\n}\nvar subcommands = []subcommand{\n\t%s\n}\n' \
     "$table_row" >"$tree/cmd/dispatch/subcommands.go"
   go() { printf '%s: go1.27.3\n' "$2"; }
   write_build_json "$1" "$tree" head tree false '' '' false
