@@ -60,23 +60,37 @@ A place has many names: through a link, over `..`, from an open directory, by a 
 path that the unit used. Who changed what goes by the place itself: the device and the inode of its directory, and the last
 name (`src/name.rs`). So what one unit does under one name closes the answers that another one got under any other.
 
-**A look at a place that the unit itself made or changed is its own only while no other unit has touched that place since.**
-Else the record has the gap `moved`. No question can say it: what one unit made and another one took away is "nothing", and that
-is true at the next start as well. A unit that finds what it had left is kept, so two units can use one lock file in turn.
+**A unit raced with another one if that one changed anything that the unit looked at, and had not ended before the look.** Then
+nothing in its record says what it saw, so `Seen::raced` names the place and the other unit, and `Seen::missing` says that the
+record is not whole (`src/races.rs`). These count as a change of a place:
 
-The gap `moved` also stands for these, since nobody can tell what the unit saw:
+- a write to the file, also by another name of it, and other rights;
+- a name that comes or goes: the place itself, a link on the way there, or an entry of a directory that the unit listed;
+- a directory above it that got another name.
 
-- Another unit changed a place while the call that asked for it was under way, or was about to change it when it was asked. The
-  recorder answers before the kernel makes the call. `/proc/<thread>/syscall` says where a thread waits, and for one that runs
-  only that it runs, so one that computes for more than 2 ms after its look counts as still in it.
-- Another unit moved the directory in which the unit works or that it has open, or took it away.
-- A file has its old content again, with another time, after another unit wrote to it.
+The places that the unit made itself count too: what one unit made and another one took away is "nothing", and that is true at
+the next start as well, so no question says it.
+
+**Nobody asks which of the two came first.** The recorder hears of a call before the kernel makes it, so of two calls at the
+same time it knows no order. And a unit that holds a file open reads there later what others write, in a call that names no
+file. Only the end of a unit is an order that holds: it did all that it did before that.
+
+What belongs to no unit counts for each unit that it reaches, if it was done before the unit began. If a process outside the
+units changes a place while a unit that looks there is at work, the unit has the gap `moved`. So does a unit that works in a
+directory, or has one open, that another one took away or replaced.
 
 So these units are not kept, or not each time:
 
 - **A unit that waits in a loop for a file that another one makes**, such as a socket or a "ready" file of a server. It saw
   "nothing" and then the file. Let it wait for something of its own (a pipe, an answer), or make both one unit.
-- **Two units that write to one file or list one directory in which both make files.** Give each a directory of its own.
+- **Two units that write to one file, or that list one directory in which both make files.** Give each a directory of its own.
+- **Two units that take one lock file in turn while both are at work.** Neither disturbs the other, but no question says so.
+
+What this rule does not see:
+
+- Units that are open together in one process have what they do in common, so none of them races with another one of these.
+- A process or a thread that a unit leaves can have a call under way when the unit ends. The recorder heard of it before the
+  end, and the kernel makes it after that.
 
 ## What the client has to say
 
