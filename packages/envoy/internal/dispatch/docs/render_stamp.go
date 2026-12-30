@@ -33,8 +33,14 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node, sch
 			"artifact", artifactID, "error", err)
 		return RenderStamp{}
 	}
+	stamp := stampWithoutToken(schema)
+	stamp.Token = &token
+	return stamp
+}
+
+func stampWithoutToken(schema pmdoc.Schema) RenderStamp {
 	renderer := pmdoc.RendererVersion
-	return RenderStamp{Token: &token, Renderer: &renderer, SchemaDigest: schema.Digest()}
+	return RenderStamp{Renderer: &renderer, SchemaDigest: schema.Digest()}
 }
 
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {

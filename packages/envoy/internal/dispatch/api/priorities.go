@@ -553,11 +553,7 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 }
 
 func priorityEvent(actor model.Actor, id, change string) model.Event {
-	return model.Event{
-		Type:    "priority.updated",
-		Actor:   actor,
-		Payload: model.PriorityEventPayload{ID: id, Change: change},
-	}
+	return model.PriorityUpdated.New(model.Event{}, actor, model.PriorityEventPayload{ID: id, Change: change})
 }
 
 // id answer (refusePriorityWrite). A priority somebody deleted still answers its history: the

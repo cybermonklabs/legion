@@ -817,8 +817,8 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 		where `+threadReadMoves, login, threadID, readThrough); err != nil {
 		return nil, err
 	}
-	event := core.ProjectOwner(project).Event(
-		"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login, ThreadID: threadID},
+	event := model.UserThreadStateUpdated.New(
+		model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login, ThreadID: threadID},
 	)
 	return &event, nil
 }

@@ -42,6 +42,22 @@ class RoutingTest(unittest.TestCase):
             other=['//packages/envoy/infrastructure:test', '//packages/envoy/scripts-old:test'],
         )
 
+    def test_web_and_scripts_share_the_tools_worker_load(self):
+        design = '//packages/design:consumer_browser_shard_5'
+        editor = '//packages/proof-editor:editor_test'
+        script = '//scripts:delivery_test'
+        library = '//scripts/e2e/lib:check'
+        model = '//tests/models:order_test'
+        root = '//:root_test'
+        smoke = '//packages/envoy/scripts:smoke_test'
+        self.assert_parts(layout=[design, LAYOUT[0], editor], web=[WEB], scripts=[smoke, library, script],
+                          tools=[root, '//packages/design-old:test', '//scripts-old:test', '//tests/models-old:test'],
+                          other=[model])
+        self.assert_parts(layout=[LAYOUT[0]], web=[WEB], tools=[root, design, editor, library, script, model],
+                          other=['//packages/envoy:test'])
+        self.assert_parts(layout=[LAYOUT[0]], web=[WEB], scripts=[smoke],
+                          tools=[root, design, editor, library, script, '//tests/models-old:test'], other=[])
+
     def test_server_and_infra_without_api_or_root_changes(self):
         self.assert_parts(infra=[WRITER], programs=[DISPATCH], vets=['//packages/envoy:go_vet_linux'],
                           other=['//packages/envoy/internal/bus:test'])
@@ -56,6 +72,21 @@ class RoutingTest(unittest.TestCase):
                           other=['//packages/envoy/cmdline:test', '//packages/envoy/internal/bus:test',
                                  '//packages/envoy/internal/dispatch/apiv2:test'])
         self.assert_parts(infra=[WRITER], other=[DISPATCH])
+
+    def test_dispatch_with_an_api_subpackage(self):
+        delivery = '//packages/envoy/internal/dispatch/api/tests/delivery:test'
+        sibling = '//packages/envoy/internal/dispatch/apiv2:test'
+        self.assert_parts(programs=[DISPATCH], vets=['//packages/envoy:go_vet_linux'], other=[delivery])
+        self.assert_parts(programs=[DISPATCH], api=[delivery],
+                          other=['//packages/envoy/internal/bus:test', sibling])
+        server = 'packages/envoy/cmd/dispatch'
+        self.assertEqual(ROUTER['plan']({server, 'packages/envoy/internal/dispatch/apiv2'}), [])
+        self.assertEqual(ROUTER['plan']({'packages/envoy/internal/dispatch/api/tests/delivery'}), [])
+
+    def test_api_subpackage_without_dispatch_keeps_the_existing_split(self):
+        self.assert_parts(scripts=['//packages/envoy/scripts:smoke_test'],
+                          other=['//packages/envoy/internal/dispatch/api/tests/delivery:envoy_gofmt_test',
+                                 '//packages/envoy:go_vet_linux'])
 
     def test_dispatch_and_listener_share_work_with_existing_api_part(self):
         listener = '//packages/envoy/cmd/listener:listener_multiprocess_election_6_to_10_test'
@@ -182,6 +213,12 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(ROUTER['plan']({'', listener + '-old'}), [])
         self.assertEqual(ROUTER['plan']({'', listener, 'packages/envoy/cmd/dispatch'}),
                          ['tools', 'programs', 'other'])
+
+    def test_root_scripts_and_api_split_checks_from_server(self):
+        self.assert_parts(tools=['//:check', '//scripts:guard'], other=[API])
+        packages = {'', 'scripts', ROUTER['API']}
+        for missing in packages:
+            self.assertEqual([], ROUTER['plan'](packages - {missing}))
 
     def test_root_and_dispatch_command(self):
         self.assert_parts(tools=['//:ci_required_test', '//docs/site:typecheck'],

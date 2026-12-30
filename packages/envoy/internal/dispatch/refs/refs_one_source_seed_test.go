@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -11,11 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -317,9 +317,8 @@ func TestTheSampledCountReadsTheSeedsOwnPredicates(t *testing.T) {
 		t.Fatalf("run the sample file whole: %v", err)
 	}
 	_, err := database.Pool.Exec(ctx, `begin transaction read only; insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid()); rollback;`)
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != "25006" {
-		t.Fatalf("a write in a read-only transaction answered %v, want it refused (25006)", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+		t.Fatalf("a write in a read-only transaction answered %v, want it refused (%s)", err, pgerrcode.ReadOnlySQLTransaction)
 	}
 
 	tx := formsOwedFixture(t)

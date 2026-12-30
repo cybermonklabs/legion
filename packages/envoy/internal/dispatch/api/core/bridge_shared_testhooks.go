@@ -272,6 +272,14 @@ const CompressibleMinimumForTest = CompressibleMinimum
 
 const ControllerRuleForTest = ControllerRuleForAPI
 
+var CountAuthorFirstForTest = countAuthorFirst
+
+const SearchNobodysItemForTest = searchNobodysItem
+
+func SearchBM25AuthorCountForTest(count string) string {
+	return searchBM25AuthorCount(count, searchBM25ReadParams(searchSince))
+}
+
 var CountBM25ForTest = countBM25
 
 var CurrentSessionMoveForTest = CurrentSessionMove
@@ -480,8 +488,6 @@ func FootnoteParseOfForTest(ctx context.Context, markdown, artifactID string, ra
 var NestedBlocksForTest = nestedBlocks
 
 type GoingActionV2ForTest = GoingActionV2
-
-const GoingActionsPathForTest = goingActionsPath
 
 const GoingCataloguePathForTest = GoingCataloguePath
 
@@ -1207,6 +1213,8 @@ var ScopedCommentSideTablesQueryForTest = scopedCommentSideTablesQuery
 var ScopelessCredentialForTest = scopelessCredential
 
 var SearchBM25AnyWordForTest = searchBM25AnyWord
+
+const SearchBM25AuthorForTest = searchBM25Author
 
 var SearchBM25CountArgumentsForTest = searchBM25CountArguments
 
