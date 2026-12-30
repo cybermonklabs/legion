@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// runPackaged runs a program of the image and returns what it printed. It fails the test unless the program exits 0.
 func runPackaged(t *testing.T, program string, args ...string) string {
 	t.Helper()
 	if underBazel() {
