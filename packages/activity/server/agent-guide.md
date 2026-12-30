@@ -72,7 +72,7 @@ curl --fail-with-body "$ACTIVITY_URL/api/v2/projects/ACME/activity/experiments/e
 - `roles`: for each role, its sessions, hours, time split, tool time, model calls, cost and unmeasured sessions, with up to 8 sessions of most work in `top`. `include=sessions` adds the session rows in `sessions`.
 - `cost`: the model cost in USD and the model calls. `others`: the sessions on the same hosts that belong to no experiment, in the same window.
 - `delivered`: the merges, proofs and proof changes, by day, with the merges in `pulls` and the direct pushes that change a proof file in `commits`. `per_proof`: `total.parts.work` and `cost.usd`, each divided by the delivered proofs.
-- `grades`: the grade runs of each measure, or no measure with the reason in `grades.reason`. `record`: the experiment's MLflow record, or null with the reason in `sources.record.reason`.
+- `grades`: no grade numbers yet. `grades.measures` is empty, and `grades.reason` and `sources.grades.reason` say why. Report the experiment's grades as unknown with that reason: not as 0, and not as a grade from another read. `record`: the experiment's MLflow record, or null with the reason in `sources.record.reason`.
 - `sources`: for each source, when it was read and the publication it read. Report a source's age from its `published_at`.
 
 ### The comparison
@@ -112,7 +112,7 @@ A number that these routes do not know is null, never 0 and never left out, and 
 - a `*_unknown` member: `sessions_unknown`, `hours_unknown`, `open_ms_unknown`, `calls_unknown` for the call counts, `usd_unknown`, `tools_work_unknown` for each `work_ms` in `tools`, and `total_unknown`. `total_unknown` and a role's `sessions_unknown` are objects: show `detail`, and read `reason` as a code.
 - a `*_reason` member: `work_ms_reason` and `usd_reason`, which also give the reason for a null `per_proof.proofs`; in a comparison selection or period, `proofs_reason`; and in a measure, `baseline_reason`, `compared_reason`, `spread_reason`, `false_alarm_rate_reason` and `detection_rate_reason`. A null `difference` has the reasons of the null `baseline` or `compared`.
 - `parts_unknown`, which gives each null part of `parts` with its reason.
-- `reason`, for an object whose numbers share one cause: `delivered`, each measure and grade run in `grades`, and each source in `sources`.
+- `reason`, for an object whose numbers share one cause: `delivered`, `grades` and each source in `sources`.
 
 A `not_verifiable` measure's `reason` says why it has no verdict, and its `issue_difference` and `issue_threshold` can then be null.
 
