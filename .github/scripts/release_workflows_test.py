@@ -1367,10 +1367,19 @@ fi
     for branch, title in (("Main", f"Test images · {sha}"), ("main", "Test images · latest")):
         assert run(source, BUILD_BRANCH=branch, BUILD_TITLE=title).returncode != 0
         assert not output.exists() and not calls.exists()
-    result = run(source, BUILD_BRANCH="main", BUILD_TITLE=f"Test images · {sha} · request")
-    assert result.returncode == 0, result
-    selected = output.read_text().strip().removeprefix("commit=")
-    assert selected == sha, selected
+    run_name = yaml.safe_load((workflows / "release.yaml").read_text())["run-name"]
+    for request, target, named in (("request", "", ""), ("", "legion-v1.2.3", "legion-v1.2.3"),
+                                   ("request", "legion-v1.2.3", "legion-v1.2.3"), ("", "legion-v1.2.3`", "")):
+        output.unlink(missing_ok=True)
+        summary.unlink(missing_ok=True)
+        title = rendered(run_name, {"github": {"event_name": "workflow_dispatch"}, "inputs": {
+            "source_commit": sha, "request_id": request, "rollback_target": target}})
+        assert request in title and target in title, title
+        result = run(source, BUILD_BRANCH="main", BUILD_TITLE=title)
+        assert result.returncode == 0, result
+        selected = output.read_text().strip().removeprefix("commit=")
+        assert selected == sha, selected
+        assert re.findall(r"rollback check ran against `([^`]+)`", summary.read_text()) == [named][:bool(named)], summary.read_text()
 
     def recipe_requirements(commit, **overrides):
         output.unlink(missing_ok=True)

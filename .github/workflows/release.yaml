@@ -1,7 +1,8 @@
 name: Release Packages
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' &&
-      format('Test images · {0}{1}', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '') || '' }}
+      format('Test images · {0}{1}{2}', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '',
+        inputs.rollback_target && format(' · checked against {0}', inputs.rollback_target) || '') || '' }}
 on:
   push:
     branches: [main]
@@ -16,8 +17,8 @@ on:
         type: string
       rollback_target:
         description: >-
-          Optional daemon release tag, such as legion-v1.2.3, that source_commit contains. The rollback check
-          then qualifies the image for publication against this release, not the newest published one.
+          For a source_commit without the newest published daemon release: the tag, such as legion-v1.2.3, of
+          the newest published one that it contains. The rollback check then compares the image with that release.
         type: string
 
 permissions: {}

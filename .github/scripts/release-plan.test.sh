@@ -402,7 +402,8 @@ rollback_target() {
 
 a_test_image_names_its_rollback_target() {
   local answer note tag
-  remote "1.0.0:$initial:public" "1.2.0:$newer:public"
+  remote "0.9.0:$initial:public" "1.0.0:$initial:public" "1.0.1:$older:bare" "1.0.2:$older:draft" \
+    "1.0.3:$older:prerelease" "1.2.0:$newer:public"
   checkout "$newer"
   git clone -q "$origin" "$work/source"
   git -C "$work/source" checkout -q --detach "$older"
@@ -414,21 +415,21 @@ a_test_image_names_its_rollback_target() {
 |1.2.0|`widget-v1.2.0`, the newest published release.
 widget-v1.0.0|1.0.0|`widget-v1.0.0`, which rollback_target names. The newest published release is `widget-v1.2.0`.
 ROWS
-  while IFS='|' read -r tag note; do
+  for tag in widget-v0.9.0 widget-v1.0.1 widget-v1.0.2 widget-v1.0.3 widget-v1.2.0 widget-v7.0.0 1.0.0 'widget-v1.0.0;id'; do
     rollback_target "$tag"
-    [ "$status" -ne 0 ] && [ ! -s "$work/output" ] && [ ! -s "$work/summary" ] && grep -Fq "$note" <<< "$result" ||
-      fail "expected $tag to be refused with: $note"
-  done <<'ROWS'
-widget-v1.2.0|which the source commit does not contain
-widget-v7.0.0|no such tag exists
-1.0.0|must be a release tag
-widget-v1.0|must be a release tag
-gadget-v1.0.0|must be a release tag
-ROWS
+    [ "$status" -ne 0 ] && [ ! -s "$work/output" ] && [ ! -s "$work/summary" ] &&
+      grep -Fq 'must be widget-v1.0.0, the newest published release that the source commit contains' <<< "$result" ||
+      fail "expected $tag to be refused"
+  done
   git -C "$work/source" checkout -q --detach "$newer"
   rollback_target widget-v1.2.0
   [ "$status" -eq 0 ] && grep -Fq ', the newest published release.' "$work/summary" ||
     fail 'expected the newest release by name to be called the newest'
+  remote "1.2.0:$newer:public"
+  git -C "$work/source" checkout -q --detach "$older"
+  rollback_target widget-v1.2.0
+  [ "$status" -ne 0 ] && [ ! -s "$work/output" ] && grep -Fq 'contains no published widget-v* release' <<< "$result" ||
+    fail 'expected a source older than every release to be refused'
 }
 
 scenarios=("$@")
