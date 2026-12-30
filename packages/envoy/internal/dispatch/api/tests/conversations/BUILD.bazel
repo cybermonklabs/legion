@@ -83,6 +83,7 @@ go_test(
         "live_agent_replay_test.go",
         "live_agent_test.go",
         "live_events_horizon_test.go",
+        "live_events_lost_project_test.go",
         "live_events_test.go",
         "live_socket_build_test.go",
         "live_socket_cutover_test.go",

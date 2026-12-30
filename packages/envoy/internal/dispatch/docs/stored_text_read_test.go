@@ -253,7 +253,7 @@ func TestStoredTextReadKeepsAVersionThisBuildCannotRender(t *testing.T) {
 				if err := service.InjectUnknownElementForTest(t.Context(), artifactID); err != nil {
 					t.Fatalf("write a newer build's element: %v", err)
 				}
-				testwait.Eventually(t, "the element to be stored", func() bool { return !service.hasPendingUpdates(artifactID) })
+				waitForLandedAppends(t, service, artifactID)
 			}
 			respellLatestVersion(t, service.store, artifactID, newer, pmdoc.RendererVersion)
 			if _, err := service.store.Pool.Exec(t.Context(), `

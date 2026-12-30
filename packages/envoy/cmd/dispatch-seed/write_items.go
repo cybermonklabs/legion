@@ -406,6 +406,21 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			return fmt.Errorf("write the comment nodes of %d to %d: %w", from, to, err)
 		}
 		mentions := newMentionRows("comment")
+		batch := store.NewWriteBatch(ctx)
+		windowFrom := from
+		flush := func(end int) error {
+			if err := batch.Send(ctx, tx); err != nil {
+				return err
+			}
+			for index := windowFrom; index < end; index++ {
+				comment := r.plan.comments[index]
+				if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
+					return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
+				}
+			}
+			windowFrom = end
+			return nil
+		}
 		for index := from; index < to; index++ {
 			comment := r.plan.comments[index]
 			body, beforeEdit, anchor := r.drawComment(comment)
@@ -445,30 +460,35 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				arguments = append(arguments, answers)
 			}
 			arguments = append(arguments, graphstore.KindComment, comment.ID)
-			if _, err := tx.Exec(ctx, insert, arguments...); err != nil {
-				return fmt.Errorf("comment %s: %w", comment.ID, err)
-			}
+			batch.Queue("comment "+comment.ID, insert, arguments...)
+			located := text.ExtractAt(body, seedOrigins)
 			if comment.Edited {
+				if err := flush(index); err != nil {
+					return err
+				}
 				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
 					comment.CreatedAt, text.ExtractAt(beforeEdit, seedOrigins), nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
-			}
-			at := comment.CreatedAt
-			if comment.Edited {
-				at = comment.CreatedAt.Add(time.Hour)
-			}
-			// Every reference the seed's own texts write is an address, which the code rule keeps
-			// wherever it stands (text.Located.Address), so the scan is what the index holds.
-			located := text.ExtractAt(body, seedOrigins)
-			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins, at,
-				located, nil); err != nil {
-				return fmt.Errorf("index comment %s: %w", comment.ID, err)
-			}
-			if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
-				return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
+				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins,
+					comment.CreatedAt.Add(time.Hour), located, nil); err != nil {
+					return fmt.Errorf("index comment %s: %w", comment.ID, err)
+				}
+				if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
+					return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
+				}
+				windowFrom = index + 1
+			} else {
+				planned, err := refs.PlanNewItemIndex(refs.ItemComment, body, seedOrigins, located)
+				if err != nil {
+					return fmt.Errorf("index comment %s: %w", comment.ID, err)
+				}
+				planned.For(comment.ID, comment.CreatedAt).Queue(&batch)
 			}
 			mentions.add(comment.ID, text.Refs(located), comment.CreatedAt)
+		}
+		if err := flush(to); err != nil {
+			return err
 		}
 		return mentions.write(ctx, tx)
 	})
@@ -528,6 +548,7 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 		if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {
 			return fmt.Errorf("the messages' nodes: %w", err)
 		}
+		batch := store.NewWriteBatch(ctx)
 		for index := from; index < to; index++ {
 			message := r.plan.messages[index]
 			body, beforeReindex := r.drawMessage(message)
@@ -539,28 +560,40 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 				node := "message/" + r.plan.messages[message.RepliesTo].ID + "#b1"
 				repliesTo = &node
 			}
-			if _, err := tx.Exec(ctx, `
+			batch.Queue("message "+message.ID, `
 				insert into messages (id, issue_key, author, body, created_at, in_reply_to, replies_to_block)
 				values ($1, $2, $3::jsonb, $4, $5, $6, $7)
 			`, message.ID, r.plan.issues[message.Issue].Key, seedActor, body, message.CreatedAt,
-				inReplyTo, repliesTo); err != nil {
-				return fmt.Errorf("message %s: %w", message.ID, err)
-			}
-			if message.Reindexed {
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, beforeReindex, seedOrigins,
-					message.CreatedAt, text.ExtractAt(beforeReindex, seedOrigins), nil); err != nil {
-					return fmt.Errorf("index message %s under the older parser: %w", message.ID, err)
-				}
-			}
+				inReplyTo, repliesTo)
 			located := text.ExtractAt(body, seedOrigins)
-			if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, body, seedOrigins,
-				message.CreatedAt, located, nil); err != nil {
+			indexedBody, indexedLocated := body, located
+			if message.Reindexed {
+				indexedBody, indexedLocated = beforeReindex, text.ExtractAt(beforeReindex, seedOrigins)
+			}
+			planned, err := refs.PlanNewItemIndex(refs.ItemMessage, indexedBody, seedOrigins, indexedLocated)
+			if err != nil {
 				return fmt.Errorf("index message %s: %w", message.ID, err)
 			}
+			indexing := planned.For(message.ID, message.CreatedAt)
+			indexing.Queue(&batch)
+			if message.Reindexed {
+				reindexed, err := refs.PlanItemIndex(indexing.Held(), refs.ItemMessage, message.ID, body, seedOrigins,
+					message.CreatedAt, located, nil)
+				if err != nil {
+					return fmt.Errorf("reindex message %s: %w", message.ID, err)
+				}
+				reindexed.Queue(&batch)
+			}
+			mentions.add(message.ID, text.Refs(located), message.CreatedAt)
+		}
+		if err := batch.Send(ctx, tx); err != nil {
+			return err
+		}
+		for index := from; index < to; index++ {
+			message := r.plan.messages[index]
 			if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemMessage, message.ID); err != nil {
 				return fmt.Errorf("write the windows of message %s: %w", message.ID, err)
 			}
-			mentions.add(message.ID, text.Refs(located), message.CreatedAt)
 		}
 		if err := mentions.write(ctx, tx); err != nil {
 			return err

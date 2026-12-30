@@ -111,7 +111,7 @@ func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, 
 	answer := core.HoldAnswer(w)
 	handler(answer, missing)
 	answer.Rename(unheld, requested)
-	answer.Send(w)
+	answer.Send()
 }
 
 func unheldIDLike(requested string) string {
