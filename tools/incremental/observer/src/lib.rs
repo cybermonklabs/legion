@@ -304,8 +304,11 @@ impl Watched {
     ///
     /// The program says that its start is over by a look at `<mark>/ready/<unit>` ([`Settings::mark`]) right before the unit's
     /// own code. That counts from the process that made the begin mark or from one below it, once in the life of a process.
-    /// Where several units are open there it has to come for each of them, and the start was over at the first. A file that is used again after the look is none of these, whoever uses it and
-    /// by which path, and so is one that was open at the look. Without the look there are none.
+    /// Where several units are open there it has to come for each of them, and the start was over at the first. A file that is
+    /// used again after the look is none of these, whoever uses it and by which path. Nor is one that a process of the unit or
+    /// of its family still held at the look, since a read of that does not stop: it had it open or mapped, a message that
+    /// nobody has taken yet carried it, or a thread was just opening it. The program that such a process runs is not meant.
+    /// Without the look there are none, and also where nobody could tell what was held.
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         self.world.at_start(unit, files)
     }

@@ -5,6 +5,7 @@
 //! same with the calls that its own standard library has.
 
 use std::io::{BufRead, Write};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 /// The name of a unit in a mark: every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex.
@@ -29,6 +30,55 @@ fn read(path: &str) -> usize {
     std::fs::read(path).map(|bytes| bytes.len()).unwrap_or(0)
 }
 
+/// Starts a process that opens a file once its parent has ended, and gives its number once it has.
+fn orphan(path: &str) -> (i32, std::io::PipeReader) {
+    let (mut from, to) = std::io::pipe().expect("a pipe");
+    let path = std::ffi::CString::new(path).expect("a path");
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        unsafe {
+            let parent = libc::getpid();
+            let (mut called, call) = std::io::pipe().expect("a pipe");
+            if libc::fork() == 0 {
+                let pid = libc::getpid();
+                libc::access(path.as_ptr(), libc::F_OK);
+                libc::write(call.as_raw_fd(), c"x".as_ptr().cast(), 1);
+                while libc::getppid() == parent {
+                    libc::usleep(1000);
+                }
+                libc::open(path.as_ptr(), libc::O_RDONLY);
+                libc::write(to.as_raw_fd(), (&raw const pid).cast(), 4);
+                loop {
+                    libc::pause();
+                }
+            }
+            std::io::Read::read_exact(&mut called, &mut [0]).expect("its first call");
+            libc::_exit(0);
+        }
+    }
+    unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+    drop(to);
+    let mut pid = [0; 4];
+    std::io::Read::read_exact(&mut from, &mut pid).expect("its number");
+    (i32::from_ne_bytes(pid), from)
+}
+
+/// Sends a file over a socket. Then only the message holds it.
+fn send(path: &str) {
+    let file = std::fs::File::open(path).expect("a file");
+    let (to, from) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
+    let mut part = libc::iovec { iov_base: c"x".as_ptr() as _, iov_len: 1 };
+    // The length, the level and the kind, and then the descriptor.
+    let mut head = [20u64, 0, 0];
+    head[1] = u64::from(libc::SOL_SOCKET.cast_unsigned()) | u64::from(libc::SCM_RIGHTS.cast_unsigned()) << 32;
+    head[2] = u64::from(file.as_raw_fd().cast_unsigned());
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    (message.msg_iov, message.msg_iovlen) = (&raw mut part, 1);
+    (message.msg_control, message.msg_controllen) = (head.as_mut_ptr().cast(), 24);
+    assert_eq!(unsafe { libc::sendmsg(to.as_raw_fd(), &raw const message, 0) }, 1);
+    std::mem::forget((to, from));
+}
+
 fn main() {
     let mark_at = std::env::var_os("INCREMENTAL_MARK").map(PathBuf::from);
     let mut over: Vec<std::process::Child> = Vec::new();
@@ -36,6 +86,7 @@ fn main() {
     let mut servers = Vec::new();
     let mut held: Vec<std::fs::File> = Vec::new();
     let mut helper: Option<std::process::Child> = None;
+    let mut lost: Option<(i32, std::io::PipeReader)> = None;
     if std::env::args().nth(1).as_deref() == Some("again") {
         println!("ok");
     }
@@ -122,6 +173,13 @@ fn main() {
                 let mut started = std::process::Command::new("/bin/sh");
                 helper = Some(started.args(["-c", line]).stdin(piped()).stdout(piped()).spawn().expect("a helper"));
             }
+            // The same, with what it reads each time.
+            "reader" => {
+                let line = "while read what; do read one < $what; echo $one; done";
+                let mut started = std::process::Command::new("/bin/sh");
+                let started = started.args(["-c", line]).stdin(piped()).stdout(piped());
+                helper = Some(started.spawn().expect("a helper"));
+            }
             // Another program that answers so.
             "starts" => {
                 let mut started = std::process::Command::new(&what);
@@ -145,6 +203,85 @@ fn main() {
                 while unsafe { libc::poll(&raw mut poll, 1, 0) } == 0 {
                     let _ = one.stdin.as_mut().expect("its input").write_all(b"\n");
                 }
+            }
+            // Maps a file and closes it.
+            "map" => {
+                let file = std::fs::File::open(&what).expect("a file");
+                let (read, own) = (libc::PROT_READ, libc::MAP_PRIVATE);
+                let at = unsafe { libc::mmap(std::ptr::null_mut(), 1, read, own, file.as_raw_fd(), 0) };
+                assert_ne!(at, libc::MAP_FAILED);
+            }
+            // Sends a file to a socket that nobody has read yet, and closes it.
+            "send" => send(&what),
+            // An orphan that has a file open.
+            "orphan" => lost = Some(orphan(&what)),
+            "orphan-ends" => {
+                let (pid, mut from) = lost.take().expect("an orphan");
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+                std::io::Read::read_to_end(&mut from, &mut Vec::new()).expect("its end");
+                // Its files are closed a moment before it has ended.
+                let stat = || std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+                while !stat().is_empty() && !stat().contains(") Z ") {
+                    std::thread::yield_now();
+                }
+            }
+            // A thread that is in the middle of the call that opens this pipe, for as long as nobody writes to it.
+            "opens" => {
+                let pipe = std::ffi::CString::new(what.clone()).expect("a path");
+                assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+                let (say, said) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    say.send(unsafe { libc::gettid() }).expect("somebody waits");
+                    std::fs::File::open(&what)
+                });
+                let tid = said.recv().expect("its number");
+                let stat = || std::fs::read_to_string(format!("/proc/self/task/{tid}/stat")).expect("its state");
+                while !stat().contains(") S ") {
+                    std::thread::yield_now();
+                }
+            }
+            // A process of this program that does a whole unit and has nothing open that this one has.
+            "forks" => {
+                let at = mark_at.as_ref().expect("a mark");
+                let child = unsafe { libc::fork() };
+                if child == 0 {
+                    unsafe { libc::syscall(libc::SYS_close_range, 3, libc::c_int::MAX, 0) };
+                    ["begin", "ready", "end"].iter().for_each(|word| mark(at, word, &what));
+                    unsafe { libc::_exit(0) };
+                }
+                unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+            }
+            // A process of this program that is in a unit of its own and has a file open, until this one ends.
+            "beside" => {
+                let at = mark_at.as_ref().expect("a mark");
+                let (mut ended, end) = std::io::pipe().expect("a pipe");
+                let (mut opened, open) = std::io::pipe().expect("a pipe");
+                if unsafe { libc::fork() } == 0 {
+                    drop(end);
+                    mark(at, "begin", "beside");
+                    let _file = std::fs::File::open(&what).expect("a file");
+                    unsafe { libc::write(open.as_raw_fd(), c"x".as_ptr().cast(), 1) };
+                    let _ = std::io::Read::read(&mut ended, &mut [0]);
+                    unsafe { libc::_exit(0) };
+                }
+                std::io::Read::read_exact(&mut opened, &mut [0]).expect("it has the file");
+                std::mem::forget(end);
+            }
+            // A thread with a table of descriptors of its own.
+            "apart" => {
+                let (say, said) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    // Not `unshare`: a container can refuse that one. It closes nothing, since no descriptor has this number.
+                    let (none, own) = (libc::c_int::MAX, libc::CLOSE_RANGE_UNSHARE);
+                    assert_eq!(unsafe { libc::syscall(libc::SYS_close_range, none, none, own) }, 0);
+                    let file = std::fs::File::open(&what).expect("a file");
+                    say.send(()).expect("somebody waits");
+                    loop {
+                        std::thread::park();
+                        drop(file.metadata());
+                    }
+                });
+                said.recv().expect("it has the file");
             }
             "lock" => drop(std::fs::File::open(&what).expect("a file").try_lock()),
             "serve" => {
