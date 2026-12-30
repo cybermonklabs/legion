@@ -254,7 +254,10 @@ func TestTheAnswersReadOnAPIV2CarriesTheCallersOwnMarkOnEachAnswer(t *testing.T)
 		}
 	}
 
-	schema := contract.SchemaAt(t, "paths", route.Pattern, strings.ToLower(route.Method), "responses", "200", "content", "application/json", "schema")
+	schema, err := contract.CompileAt("paths", route.Pattern, strings.ToLower(route.Method), "responses", "200", "content", "application/json", "schema")
+	if err != nil {
+		t.Fatal(err)
+	}
 	withoutMark := maps.Clone(full[markedAt])
 	delete(withoutMark, "agreement")
 	requirePageRefused(t, schema, route, response, "an answer with no agreement", markedAt, withoutMark)

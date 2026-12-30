@@ -21,6 +21,11 @@
       "type": "string"
     },
     "ask_state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved"
+      ],
       "type": "string"
     },
     "at": {
