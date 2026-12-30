@@ -38,6 +38,6 @@ ygo bounds those per room by `MaxPendingItems`, a count of items and, separately
 
 ## Tests
 
-Use the tagged memory, multi-process and two-build suites for resident-memory, multi-process and two-build compatibility claims; the ordinary server target does not run them.
+Use the tagged memory, multi-process and two-build suites for resident-memory, multi-process and two-build compatibility claims: `//packages/envoy/cmd/dispatch:dispatch_memory_test`, `dispatch_multiprocess_test`, `dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test`; the ordinary server target does not run them.
 `dispatch_memory_test` skips the memory tests that have targets of their own.
 
