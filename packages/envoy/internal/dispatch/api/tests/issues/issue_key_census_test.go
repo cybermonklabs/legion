@@ -281,8 +281,12 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 			unborn := apitest.NextIssueKey(t, issues.tour.Database, project)
 			body := tourBodyMap(t, request.Body)
 			row.mutate(body, unborn)
+			accepted := request
 			request.Body = body
 			issues.Run(t, issues.tour.Served, row, route, request, unborn)
+			if row.valid {
+				apitest.WantStatus(t, row.Name()+" naming an issue that exists", issues.tour.Send(t, route, accepted, ""), http.StatusOK)
+			}
 		}})
 	}
 	return cases
@@ -350,6 +354,7 @@ type issueKeyRow struct {
 	status   int
 	code     string
 	namesKey bool
+	valid    bool
 	setup    func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest
 	base     func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest)
 	mutate   func(body map[string]any, unborn string)
@@ -623,6 +628,10 @@ func issueKeyBodyRows() []issueKeyRow {
 		row.writes = tables
 		return row
 	}
+	valid := func(row issueKeyRow) issueKeyRow {
+		row.valid = true
+		return row
+	}
 	check := "dispatch://$/artifact/verification-md#b-k1"
 	block := "dispatch://$/verification-md#b-k1"
 	var rows []issueKeyRow
@@ -693,7 +702,7 @@ func issueKeyBodyRows() []issueKeyRow {
 		)
 	}
 	rows = append(rows,
-		answered(take, "team_issue", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", fromStep("", pathIssueProject), setting(map[string]any{"team_issue": "$"})),
+		valid(answered(take, "team_issue", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", outsideTakeBase, setting(map[string]any{"team_issue": "$"}))),
 		answered(take, "dependency_inputs[].issue", http.StatusConflict, "RUN_REPORT_CONFLICT", fromStep("", pathIssueProject), setting(map[string]any{"dependency_inputs": []any{dependency}})),
 		answered(taskImport, "plan.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, setting(map[string]any{"plan.issue": "$"})),
 		refused(taskImport, "plan.tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported(map[string]any{"child_issue": "$"})),
@@ -704,8 +713,8 @@ func issueKeyBodyRows() []issueKeyRow {
 			"qualified_needs": []any{map[string]any{"reference": "dispatch://$", "issue": "ABSENT-1"}}})),
 		refused(taskImport, "plan.tasks[].dependency_inputs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported(map[string]any{
 			"dependency_inputs": []any{dependency}})),
-		issueKeyRow{route: taskImport, field: "attempts[].report.issue", status: http.StatusConflict, code: "RUN_REPORT_CONFLICT", base: taskImportBase, mutate: importedReportOf("attempts")},
-		issueKeyRow{route: taskImport + "/continuation", field: "attempt.report.issue", status: http.StatusConflict, code: "RUN_REPORT_CONFLICT", base: taskContinuationBase, mutate: importedReportOf("attempt")},
+		answered(taskImport, "attempts[].report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, importedReport),
+		valid(answered(taskImport+"/continuation", "attempt.report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskContinuationBase, setting(map[string]any{"attempt.report.issue": "$"}))),
 	)
 	now := time.Now().UTC().Format(time.RFC3339)
 	for route, through := range map[string]string{
@@ -838,19 +847,29 @@ func taskImportBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFor
 	return project, request
 }
 
-func taskContinuationBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+func taskContinuationBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteForTest) (string, testserver.TourRequest) {
 	t.Helper()
-	project, request := taskImportBase(t, tour, route)
-	written := request.Body.(map[string]any)
-	imported := tour.Send(t, tour.MountedRoute(t, "PUT /api/v2/issues/{key}/workflow/import"), request, "")
-	if imported.Code != http.StatusOK {
-		t.Fatalf("import the task work of %s: %d %s", request.Path["key"], imported.Code, imported.Body.String())
-	}
-	request.Body = map[string]any{
-		"import_id": written["import_id"], "plan_id": written["plan"].(map[string]any)["id"], "generation": 1, "start": 1,
-		"attempt": importedAttempt(request.Path["key"]),
-	}
+	issue := tour.Issue(t)
+	project := projectOfKey(t, issue.Key)
+	request := testserver.OutageByItsDaemon(t, tour, project, nil)
+	continuation := testserver.PrepareTaskContinuation(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: request.As}, "session-earlier-tester", true, true)
+	request.Path, request.Body = map[string]string{"key": issue.Key}, continuation.Body(continuation.Attempt)
 	return project, request
+}
+
+func outsideTakeBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	issue := tour.Issue(t)
+	project := projectOfKey(t, issue.Key)
+	source := testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, project, nil).As}
+	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	testserver.SetDefaultRepository(t, tour.Handler, project, "acme/source")
+	apitest.SetIssueStatus(t, tour.Handler, issue.Key, "backlog")
+	taker, team := testserver.ActiveTaskTeam(t, tour)
+	return projectOfKey(t, taker.Issue.Key), testserver.TourRequest{
+		Path: map[string]string{"key": issue.Key, "task": "work"}, As: taker.Daemon,
+		Body: apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "work"), "acme/source", "implementer"),
+	}
 }
 
 func importedAttempt(issue string) map[string]any {
@@ -861,16 +880,11 @@ func importedAttempt(issue string) map[string]any {
 	}
 }
 
-func importedReportOf(field string) func(map[string]any, string) {
-	return func(body map[string]any, unborn string) {
-		attempt, one := body[field].(map[string]any)
-		if !one {
-			attempt = body[field].([]any)[0].(map[string]any)
-		}
-		attempt["report"] = map[string]any{
-			"id": uuid.NewString(), "issue": unborn, "run": attempt["id"], "launch": 1, "session": "session-imported",
-			"status": "accepted", "summary": "Checked the work.", "verdict": "pass", "commit": apitest.TaskWorkflowHead,
-		}
+func importedReport(body map[string]any, unborn string) {
+	attempt := body["attempts"].([]any)[0].(map[string]any)
+	attempt["report"] = map[string]any{
+		"id": uuid.NewString(), "issue": unborn, "run": attempt["id"], "launch": 1, "session": "session-imported",
+		"status": "accepted", "summary": "Checked the work.", "verdict": "pass", "commit": apitest.TaskWorkflowHead,
 	}
 }
 

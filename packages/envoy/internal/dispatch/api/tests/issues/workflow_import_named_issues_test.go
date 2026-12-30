@@ -22,6 +22,14 @@ func TestATaskImportChecksTheIssuesItsTasksName(t *testing.T) {
 	binds := func(id, child string) map[string]any {
 		return map[string]any{"id": id, "role": "tester", "merges": false, "child_issue": child}
 	}
+	holds := func(id string, issues ...string) map[string]any {
+		inputs := make([]any, len(issues))
+		for index, issue := range issues {
+			inputs[index] = map[string]any{"issue": issue, "task_key": "work", "attempt": uuid.NewString()}
+		}
+		return map[string]any{"id": id, "role": "tester", "merges": false, "dependency_inputs": inputs}
+	}
+	const absent = "ABSENT-1"
 	for _, test := range []struct {
 		name   string
 		tasks  func(child string) []any
@@ -34,10 +42,19 @@ func TestATaskImportChecksTheIssuesItsTasksName(t *testing.T) {
 			func(string) string { return "can bind " + foreign + " only if it is already a child" }},
 		{"one child for two tasks", func(child string) []any { return []any{binds("check", child), binds("again", child)} },
 			func(child string) string { return "binds child " + child + " more than once" }},
-		{"a dependency result of a hidden issue", func(string) []any {
-			return []any{map[string]any{"id": "check", "role": "tester", "merges": false,
-				"dependency_inputs": []any{map[string]any{"issue": hidden, "task_key": "work", "attempt": uuid.NewString()}}}}
-		}, func(string) string { return "dependency result of missing or inaccessible issue " + hidden }},
+		{"a dependency result of a hidden issue", func(string) []any { return []any{holds("check", hidden)} },
+			func(string) string {
+				return "task check holds a dependency result of missing or inaccessible issue " + hidden
+			}},
+		{"a hidden issue's result before a missing one's", func(child string) []any { return []any{holds("check", child, hidden, absent)} },
+			func(string) string {
+				return "task check holds a dependency result of missing or inaccessible issue " + hidden
+			}},
+		{"a missing issue's result in a task before a hidden one's", func(child string) []any {
+			return []any{holds("check", child, absent), holds("again", hidden)}
+		}, func(string) string {
+			return "task check holds a dependency result of missing or inaccessible issue " + absent
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, request := taskImportBase(t, tour, core.ApiRouteForTest{})
