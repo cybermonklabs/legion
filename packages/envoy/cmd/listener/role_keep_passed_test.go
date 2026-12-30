@@ -682,11 +682,12 @@ func TestAKeptRoleCopyWhoseOriginAloneNamesAPrivateProjectWaitsForAHolderWithTha
 			withoutToken, withToken := rig.personToken(privIntruder, "INFRA"), rig.personToken(privOwner, "INFRA", "PRIV")
 			requireStatus(t, rig.subscribe(t, withoutToken, privIntruder, infraEvent), http.StatusOK, "the registration without the project")
 			requireStatus(t, rig.subscribe(t, withToken, privOwner, infraEvent), http.StatusOK, "the registration with the project")
+			cfg := *rig.deps.delivery
 			requireStatus(t, rig.claimAs(t, withoutToken, privIntruder, role), http.StatusOK, "the first holder's claim")
+			awaitKeptHandoversIdle(t, &cfg, role)
 			if row.private {
 				rig.makePrivate(t, "PRIV")
 			}
-			cfg := *rig.deps.delivery
 			item := listenerCopy(role, "ses_priv_role_sender", "a message for the role")
 			kept, err := keepRoleMessage(cfg, role, item, bus.ForwardKeep(contracts.RoleTopicPrefix+"PRIV."+role, bus.Keep{}))
 			if err != nil {
@@ -694,7 +695,7 @@ func TestAKeptRoleCopyWhoseOriginAloneNamesAPrivateProjectWaitsForAHolderWithTha
 			}
 			first := cfg
 			if row.noListAnswer != "" {
-				first.private, first.privacy, first.roleKeepDrains = nil, readAnswers(t, row.noListAnswer), newRoleKeepGuards()
+				first.private, first.privacy = nil, readAnswers(t, row.noListAnswer)
 			}
 			drain := func(by listenerDeliveryHandlerConfig) bus.KeptRoleCursor {
 				t.Helper()
