@@ -2239,9 +2239,14 @@ impl Case {
 
     /// Two runs, and then one where nothing changed, in which u1 is kept on its layer: the plug-in is not asked its param. A
     /// repair that kept no layer would pass the rest of a test.
+    ///
+    /// What was written within a tick of the clock before a look can change again and keep its time, so nothing is known of it.
+    /// In a release build a run is over sooner than that.
     fn kept_on_its_layer(&self) {
         self.run();
+        std::thread::sleep(Duration::from_millis(70));
         self.run();
+        std::thread::sleep(Duration::from_millis(70));
         let asked = self.asked(1);
         let (said, errors) = self.run();
         assert_eq!((said["u1"].as_str(), self.asked(1)), ("kept", asked), "nothing changed: {errors}");
