@@ -50,7 +50,7 @@ func TestALegacyFooterNamingAPartyInfersNothing(t *testing.T) {
 	requireInferred(t, "the footer naming a record", legacyQuestion("Which way?", legacyTarget),
 		legacyRefFooter(legacyQuestion("Which way?", legacyTarget)))
 
-	const party = "dispatch://person/alice"
+	const party = "dispatch://person/alice@example.com"
 	if ref, ok := text.ParseRef(party, text.Origins{}); !ok || !ref.IsParty() {
 		t.Fatalf("%s reads as %+v (%t), want a party reference", party, ref, ok)
 	}

@@ -1201,6 +1201,24 @@ describe("asks check their pictures before any upload", () => {
     expect(server.patched[0]).not.toHaveProperty("question");
   });
 
+  test("edit-ask --image sends a given delete_count with the edit and not with the preflight, which stores nothing", async () => {
+    const server = editDispatch(`Which route is open now?\n\n${NORTH_LINE}`, {
+      listed: [EDIT_PREFLIGHT_ROUTE],
+    });
+
+    await run(
+      "dispatch_edit_ask",
+      { ask: ASK_ID, images: [file("south.png", PNG)], delete_count: 2 },
+      server.fetchImpl
+    );
+
+    expect(server.posted).toHaveLength(1);
+    expect(server.posted[0]).toMatchObject({ uploads: [{ name: "south.png" }] });
+    expect(server.posted[0]).not.toHaveProperty("delete_count");
+    expect(server.patched).toHaveLength(1);
+    expect(server.patched[0]?.delete_count).toBe(2);
+  });
+
   test("edit-ask --image with --question on a server with no edit preflight writes the new picture lines in place of the old ones", async () => {
     const server = editDispatch(
       `Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`,

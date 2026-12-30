@@ -716,8 +716,13 @@ async function prepareEdit(
     };
   };
   if (attachmentServer === true && (pictureChange === "replace" || dryRun)) {
+    // The preflight stores nothing in a document, so it takes no delete_count.
+    const { delete_count: _count, ...change } = editInput(
+      [],
+      pictureChange === "clear" ? [] : undefined
+    );
     await preflight(client, `/api/v2/asks/${encodeURIComponent(id)}/preflight`, {
-      ...editInput([], pictureChange === "clear" ? [] : undefined),
+      ...change,
       ...(pictureChange === "replace" ? { uploads: plannedUploads(photos) } : {}),
     });
   }

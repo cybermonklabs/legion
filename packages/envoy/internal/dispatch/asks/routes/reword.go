@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-// EditAskInput is what a change of an ask's words gives. A field that is nil stays.
-type EditAskInput struct {
+// EditAskChange is the change an edit of an ask makes to its words. A field that is nil stays.
+type EditAskChange struct {
 	Question         *string            `json:"question" description:"New wording. When authored_question is supplied, question carries the rendered text for older servers."`
 	AuthoredQuestion *string            `json:"authored_question,omitempty" description:"New authored wording when question carries the rendered text for older servers."`
 	Ref              *string            `json:"ref,omitempty" description:"Omit to keep the attached reference, send a Dispatch reference to replace it, or send an empty string to clear it. For a block-backed ask, edit the document."`
@@ -23,12 +23,18 @@ type EditAskInput struct {
 	Multiple         *bool              `json:"multiple"`
 	Urgency          *string            `json:"urgency" closedset:"urgency"`
 	Actor            *model.Actor       `json:"actor"`
-	DeleteCount      *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
 }
 
-func (input EditAskInput) empty() bool {
+func (input EditAskChange) empty() bool {
 	return input.Question == nil && input.AuthoredQuestion == nil && input.Ref == nil && input.Pictures == nil &&
 		input.Options == nil && input.Multiple == nil && input.Urgency == nil
+}
+
+// EditAskInput is what a change of an ask's words gives: the change, and for an ask a document's
+// block holds, the document's count of deletes the change was made at.
+type EditAskInput struct {
+	EditAskChange
+	DeleteCount *int64 `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
 }
 
 // EditAskV2Input rewords an ask, or hands it to another person.
@@ -59,8 +65,10 @@ func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
 }
 
 // EditAskPreflightInput describes an edit of an ask and the images that will be uploaded before it.
+// It takes no delete_count: the preflight stores nothing in a document, so it has no count to check.
 type EditAskPreflightInput struct {
-	EditAskV2Input
+	EditAskChange
+	AskedOf *string            `json:"asked_of"`
 	Uploads []AskPictureUpload `json:"uploads,omitempty" description:"Images to upload before the edit, each one more picture after pictures, in order; without pictures, the uploads alone are the ask's pictures from now on. Dispatch gives each upload the address its upload would get once the earlier ones are stored."`
 }
 
@@ -80,7 +88,7 @@ func (h *Routes) PreflightEdit(w http.ResponseWriter, r *http.Request, input Edi
 
 // preflightEdit goes through the steps of EditV2 in its order, and stops before each write.
 func (h *Routes) preflightEdit(r *http.Request, id string, input EditAskPreflightInput) error {
-	edit := input.EditAskV2Input
+	edit := EditAskV2Input{EditAskInput: EditAskInput{EditAskChange: input.EditAskChange}, AskedOf: input.AskedOf}
 	if len(input.Uploads) > 0 && edit.Pictures == nil {
 		edit.Pictures = &[]AskPictureInput{}
 	}
