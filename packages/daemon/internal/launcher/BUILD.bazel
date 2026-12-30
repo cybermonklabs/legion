@@ -166,6 +166,7 @@ go_test(
         "daemonend_stray_test.go",
         "daemonend_test.go",
         "drain_running_held_test.go",
+        "freeze_linux_test.go",
         "freeze_test.go",
         "gitlocks_jj_test.go",
         "gitlocks_test.go",

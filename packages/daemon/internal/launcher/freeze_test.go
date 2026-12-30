@@ -105,6 +105,11 @@ func (g *rig) beatingTree(generation uint64) beatingTree {
 	if got := g.start(start); !got.OK {
 		g.t.Fatalf("start of generation %d = %#v", generation, got)
 	}
+	return awaitBeatingTree(g.t, dir, "generation "+strconv.FormatUint(generation, 10))
+}
+
+func awaitBeatingTree(t *testing.T, dir, what string) beatingTree {
+	t.Helper()
 	tree := beatingTree{dir: dir}
 	read := func(name string) (int, bool) {
 		body, err := os.ReadFile(filepath.Join(dir, name))
@@ -114,7 +119,7 @@ func (g *rig) beatingTree(generation uint64) beatingTree {
 		pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
 		return pid, err == nil
 	}
-	if !testwait.Holds(waitBound(g.t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		var shell, child bool
 		tree.shell, shell = read("shell.pid")
 		tree.child, child = read("child.pid")
@@ -122,9 +127,9 @@ func (g *rig) beatingTree(generation uint64) beatingTree {
 		_, beatChild := read("child")
 		return shell && child && beatShell && beatChild
 	}) {
-		g.t.Fatalf("generation %d never wrote both its pids and a beat of each", generation)
+		t.Fatalf("%s never wrote both its pids and a beat of each", what)
 	}
-	g.t.Cleanup(func() { killGroupLedBy(tree.shell) })
+	t.Cleanup(func() { killGroupLedBy(tree.shell) })
 	return tree
 }
 
