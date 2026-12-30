@@ -108,13 +108,11 @@ function MachineView({ machine }: { machine: string }): ReactNode {
 
   return (
     <section aria-label={`Machine ${machine}`} data-machine={machine} data-testid="machine-page">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
+      <header className={`mb-4 border-b pb-4 ${borderDefault}`}>
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/machines">
           ← Machines
         </Link>
-        <h1
-          className={`mt-1 min-w-0 break-words text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
-        >
+        <h1 className={`mt-1 min-w-0 break-words text-xl font-semibold ${textPrimaryOnCanvas}`}>
           {machine}
         </h1>
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>

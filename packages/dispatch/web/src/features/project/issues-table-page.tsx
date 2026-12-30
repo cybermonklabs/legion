@@ -54,7 +54,9 @@ const COUNT_SEGMENT_MIN = 24;
 
 const STRIP_BOX = `rounded-lg border p-3 ${borderDefault}`;
 
-const STRIP_COUNTS = `mb-2 h-7 truncate text-xl ${textSecondaryOnCanvas}`;
+const STRIP_COUNTS = `mb-2 flex h-7 items-center ${textSecondaryOnCanvas}`;
+
+const STRIP_COUNTS_LINE = "min-w-0 truncate text-sm";
 
 const STRIP_COUNT = `text-xl font-semibold tabular-nums ${textPrimaryOnCanvas}`;
 
@@ -139,13 +141,13 @@ export function IssueTableStatus({
         className={STRIP_COUNTS}
         title={`${queuedCount} in Legion's queue, ${runningCount} running, ${epics.length} ${epicWord}`}
       >
-        <span className="mr-4 text-sm">
-          <b className={STRIP_COUNT}>{queuedCount}</b> in Legion's queue
-        </span>
-        <span className="mr-4 text-sm">
-          <b className={STRIP_COUNT}>{runningCount}</b> running
-        </span>
-        <span className="text-sm">
+        <span className={STRIP_COUNTS_LINE}>
+          <span className="mr-4">
+            <b className={STRIP_COUNT}>{queuedCount}</b> in Legion's queue
+          </span>
+          <span className="mr-4">
+            <b className={STRIP_COUNT}>{runningCount}</b> running
+          </span>
           <b className={STRIP_COUNT}>{epics.length}</b> {epicWord}
         </span>
       </p>
@@ -222,7 +224,7 @@ export function IssueTableStatusWaiting({
   return (
     <div className={STRIP_BOX} data-testid={STRIP_TEST_ID}>
       <p aria-live={failed ? undefined : "polite"} className={STRIP_COUNTS} title={counts}>
-        <span className="text-sm">{counts}</span>
+        <span className={STRIP_COUNTS_LINE}>{counts}</span>
       </p>
       <div aria-hidden className={STRIP_BAR} />
       <div className={STRIP_LEGEND}>

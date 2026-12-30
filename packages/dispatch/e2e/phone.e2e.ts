@@ -16,6 +16,7 @@ import {
   getAsk,
   patchIssue,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import {
   actionBar,
   barAction,
@@ -758,6 +759,29 @@ async function expectStacked(control: Locator): Promise<void> {
     expect.soft(row.top).toBeGreaterThanOrEqual(rows[index - 1].bottom - 1);
   }
 }
+
+// SLOW(>=2s): Opens five pages at the reader's own font size.
+test("a page's title breaks inside its column at 280 px with a 32 px font", async ({ page }) => {
+  const login = "alexandria@example.com";
+  await page.setViewportSize({ height: 800, width: 280 });
+  await setDefaultFont(page, 32);
+  for (const { path, title } of [
+    { path: "/agents", title: "Agents" },
+    { path: "/agents/broadcasts", title: "Broadcasts" },
+    { path: "/machines", title: "Machines" },
+    { path: "/priorities", title: "Priorities" },
+    { path: `/people/${login}`, title: login },
+  ]) {
+    await page.goto(path);
+    const heading = page.getByRole("heading", { exact: true, level: 1, name: title });
+    await expect(heading).toBeVisible();
+    const over = await heading.evaluate((element) => ({
+      page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      title: element.scrollWidth - element.clientWidth,
+    }));
+    expect.soft(over, path).toEqual({ page: 0, title: 0 });
+  }
+});
 
 // If this test fails because it is brittle, delete it.
 test("a long name ends in an ellipsis wherever a link or control truncates it @phone", async ({

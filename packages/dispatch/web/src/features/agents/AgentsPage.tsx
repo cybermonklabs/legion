@@ -1842,8 +1842,8 @@ export function AgentsPage(): ReactNode {
       }
       ref={listRef}
     >
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
+      <header className={`mb-4 border-b pb-4 ${borderDefault}`}>
+        <h1 className={`min-w-0 break-words text-xl font-semibold ${textPrimaryOnCanvas}`}>
           Agents
         </h1>
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>

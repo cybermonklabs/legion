@@ -1673,7 +1673,7 @@ test("the status strip keeps each of its lines' heights while the rest of the is
     expect(screen.queryByRole("group", { name: "Issues by status" })).toBeNull();
     const waiting = stripLines();
     expect(waiting).toEqual([
-      ["h-7", "mb-2", "text-xl"],
+      ["h-7", "mb-2"],
       ["h-11", "md:h-7", "touch-floor:h-11"],
       ["mt-2", "text-xs"],
     ]);
@@ -1688,7 +1688,9 @@ test("the status strip keeps each of its lines' heights while the rest of the is
       text: "",
     };
     expect(legendReserve()).toEqual(reserve);
-    expect(counts.closest("p")?.className).toContain("truncate");
+    const countsLine = () => screen.getByTestId(STRIP_TEST_ID).firstElementChild?.firstElementChild;
+    expect(countsLine()).toBe(counts);
+    expect([...counts.classList].sort()).toEqual(["min-w-0", "text-sm", "truncate"]);
     expect(screen.getByText("Filters and sorts wait for every issue.").className).toContain(
       "truncate"
     );
@@ -1700,7 +1702,7 @@ test("the status strip keeps each of its lines' heights while the rest of the is
     expect(legendNames(bar)?.className.split(" ")).toEqual(
       expect.arrayContaining(["flex-wrap", "md:flex-nowrap"])
     );
-    expect(screen.getByTestId(STRIP_TEST_ID).firstElementChild?.className).toContain("truncate");
+    expect(countsLine()?.className).toBe(counts.className);
   } finally {
     await act(async () => later.resolve());
   }

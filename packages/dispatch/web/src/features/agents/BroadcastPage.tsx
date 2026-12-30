@@ -217,7 +217,7 @@ export function BroadcastPage(): ReactNode {
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents/broadcasts">
           ← All broadcasts
         </Link>
-        <h1 className={`mt-1 text-xl font-semibold ${textPrimaryOnCanvas}`}>
+        <h1 className={`mt-1 min-w-0 break-words text-xl font-semibold ${textPrimaryOnCanvas}`}>
           Broadcast to {recipients.length} {recipients.length === 1 ? "agent" : "agents"}
         </h1>
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>

@@ -54,7 +54,7 @@ export function PersonPage(): ReactNode {
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/">
           ← Inbox
         </Link>
-        <h1 className={`mt-1 text-xl font-semibold ${textPrimaryOnCanvas}`}>
+        <h1 className={`mt-1 min-w-0 break-words text-xl font-semibold ${textPrimaryOnCanvas}`}>
           {nodes.data.pages[0]?.person ?? login}
         </h1>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>

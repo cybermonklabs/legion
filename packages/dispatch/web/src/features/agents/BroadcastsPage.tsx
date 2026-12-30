@@ -45,7 +45,9 @@ export function BroadcastsPage(): ReactNode {
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">
           ← Agents
         </Link>
-        <h1 className={`mt-1 text-xl font-semibold ${textPrimaryOnCanvas}`}>Broadcasts</h1>
+        <h1 className={`mt-1 min-w-0 break-words text-xl font-semibold ${textPrimaryOnCanvas}`}>
+          Broadcasts
+        </h1>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
           One message sent to many agents, and how each of them answered.
         </p>
