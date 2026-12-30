@@ -49,6 +49,7 @@ func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 			target := request.Target(corpus)
 			answer, reads := listingStatementsSent(t, forced.handler, forced.trace, target)
 			listed := request.listed(t, target, answer)
+			logRankRevisionBlocks(t, forced, request.name, listed)
 			t.Run("buffers", func(t *testing.T) {
 				warmed := forced.warm(t, target, time.Now(), time.Hour)
 				readings := forced.explainReads(t, reads, warmed)
@@ -534,4 +535,53 @@ func (c listCorpus) readWhileAWriterHolds(t *testing.T, forced forcedPlan, table
 
 func pgIdentifier(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+func logRankRevisionBlocks(t *testing.T, forced forcedPlan, name string, listed []displaymodel.IssueSummary) {
+	t.Helper()
+	ctx := context.Background()
+	keys := make([]string, 0, len(listed))
+	for _, issue := range listed {
+		keys = append(keys, issue.Key)
+	}
+	tx, err := beginAsRequest(forced.server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	counts := func() map[string]int64 {
+		rows, err := tx.Query(ctx, `select c.relname::text, pg_stat_get_xact_blocks_fetched(c.oid) from pg_class c
+			where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'i') and pg_stat_get_xact_blocks_fetched(c.oid) > 0`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		held := map[string]int64{}
+		for rows.Next() {
+			var relation string
+			var blocks int64
+			if err := rows.Scan(&relation, &blocks); err != nil {
+				t.Fatal(err)
+			}
+			held[relation] = blocks
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	call := func() (answered int) {
+		if err := tx.QueryRow(ctx, "select count(*) from public.dispatch_issue_rank_revisions($1)", keys).Scan(&answered); err != nil {
+			t.Fatal(err)
+		}
+		return answered
+	}
+	call()
+	before := counts()
+	answered := call()
+	for relation, blocks := range counts() {
+		if spent := blocks - before[relation]; spent > 0 {
+			t.Errorf("WALK %s: %d keys, %d answered: %s %d blocks", name, len(keys), answered, relation, spent)
+		}
+	}
 }
