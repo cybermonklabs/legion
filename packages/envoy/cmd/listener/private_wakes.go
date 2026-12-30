@@ -154,7 +154,7 @@ func wakeSubjects(project wakeProject, list privateAnswer, host bool) ([]string,
 		for i, owner := range owners {
 			subjects[i] = privateWakeSubject(owner)
 		}
-		return subjects, nil
+		return append(subjects, bus.LegionWakeTopic), nil
 	case project.token == "" || host:
 		return []string{bus.LegionWakeTopic}, nil
 	}
