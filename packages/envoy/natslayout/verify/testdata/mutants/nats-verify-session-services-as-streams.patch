@@ -1,0 +1,15 @@
+# nats-verify-session-services-as-streams: live-crossing reads only the live names among the streams, so an answer address of a session crosses from CLIENTS as a stream.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/stream-from-clients-catchup-answers
+# must fail: TestTheVerifierRefuses/stream-from-clients-roles-answers
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1036,7 +1036,7 @@
+ 		if x.Stream == nil || (x.From == natslayout.MailboxesAccount && x.Account == natslayout.SessionAccount && x.Subject == natslayout.LiveSubjects) {
+ 			continue
+ 		}
+-		for _, subject := range append([]string{live}, j.rows.sessionServices...) {
++		for _, subject := range []string{live} {
+ 			if natsgrant.SubjectsOverlap(x.Stream.Subject, subject) || natsgrant.SubjectsOverlap(x.Subject, subject) {
+ 				j.refuse(RuleLiveCrossing, x.Account, x.Subject, "it comes from %s as a stream, which would carry an answer of the server to a session on another server: only the copies of %s cross so, to %s", x.From, natslayout.MailboxesAccount, natslayout.SessionAccount)
+ 				break

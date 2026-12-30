@@ -5,7 +5,7 @@
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/reset/into-notifications
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/first-flow-control/into-notifications
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/second-flow-control/into-notifications
-# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/containment-declaration
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/session-declaration
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
 @@ -504,9 +504,6 @@

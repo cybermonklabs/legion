@@ -190,6 +190,11 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 				storeOf(`    imports: [{stream: {account: "CLIENTS", subject: "events.>"}, prefix: "notifications.envoy.control"}]`+"\n")),
 			want:    map[string][]string{hold: {"static:holder"}, control: {"static:edge-c"}},
 			refused: refusedOf(control, "the static user edge-c")},
+		{name: "a stream import another account takes from the global account, where the hub's own users sit", families: censusTable(),
+			authConf: stackUsers(namedUser("edge-b", userC, `"events.>"`)) + accountsOf("  \"$G\" {\n"+exportOf("stream", "events.>")+"  }",
+				storeOf(`    imports: [{stream: {account: "$G", subject: "events.>"}, prefix: "notifications.envoy.control"}]`+"\n")),
+			want:    map[string][]string{hold: {"static:holder"}, control: {"static:edge-b"}},
+			refused: refusedOf(control, "the static user edge-b")},
 		{name: "a chain of service imports", families: censusTable(),
 			authConf: stackUsers() + accountsOf(
 				clientsOf(`"harmless.>"`, serviceImport("RELAY", "relay.in", "harmless.relay")),
@@ -331,10 +336,9 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 				"accounts.CLIENTS.users[0].permissions.publish.allow[5]" + form,
 				"accounts.CLIENTS.users[0].permissions.publish.deny[0]" + form,
 			}, "\n")},
-		{name: "accounts of nats-server's own, whose services every account imports and whose users answer them", families: censusTable(), captured: bothRows,
+		{name: "the system account, whose services every account imports and whose users answer them", families: censusTable(), captured: bothRows,
 			authConf: "accounts {\n  \"$SYS\": { users: [" + onHold(userA) + "] }\n  \"$G\": {}\n}\n",
-			refusal: read + "accounts.$G is no account name in the form that the render writes\n" +
-				"accounts.$SYS is no account name in the form that the render writes"},
+			refusal:  read + "accounts.$SYS is no account name in the form that the render writes"},
 		{name: "a key it does not know, in each block it reads", families: censusTable(), captured: bothRows,
 			authConf: `leafnodes: {}
 authorization { default_permissions: {}, Users: [], users: [

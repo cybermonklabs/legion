@@ -1,5 +1,6 @@
-// Package natslayout declares the NATS account layout that takes the hub out of the global
-// account, and the names it shares: which step a server runs, read from the tags its render writes.
+// Package natslayout declares the NATS account layout that gives the hub's programs accounts of
+// their own while today's stores stay in the global account, and the names it shares: which step a
+// server runs, read from the tags its render writes, and which kinds of program have changed over.
 package natslayout
 
 import (
@@ -11,11 +12,11 @@ import (
 // auth service places every client in the one account it is configured with.
 type Step string
 
-// The steps a render can declare: none, and the containment cut, which moves every store and
-// client out of the global account, each store into the account that holds it.
+// The steps a render can declare: none, and session, which declares the global account with today's
+// stores beside an account for each kind of program and for each new store.
 const (
-	StepNone        Step = ""
-	StepContainment Step = "containment"
+	StepNone    Step = ""
+	StepSession Step = "session"
 )
 
 const StepAnnotation = "envoy-infra.sjawhar.dev/layout-step"
@@ -24,10 +25,10 @@ const StepAnnotation = "envoy-infra.sjawhar.dev/layout-step"
 // name is refused, naming it.
 func ParseStep(name string) (Step, error) {
 	switch step := Step(name); step {
-	case StepNone, StepContainment:
+	case StepNone, StepSession:
 		return step, nil
 	}
-	return StepNone, fmt.Errorf("natslayout: %q is no layout step; the step is %q", name, StepContainment)
+	return StepNone, fmt.Errorf("natslayout: %q is no layout step; the step is %q", name, StepSession)
 }
 
 // StepTagPrefix begins the one server tag that names a server's step. nats-server copies a

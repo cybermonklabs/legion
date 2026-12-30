@@ -1,0 +1,14 @@
+# nats-verify-live-name-published-in-clients: live-crossing lets a login of CLIENTS publish a session's live name.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/live-subject-published-in-clients
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1044,7 +1044,7 @@
+ 		}
+ 	}
+ 	for _, o := range j.placed(natslayout.ClientsAccount) {
+-		if o.hasGrant && publishes(o.grant, live) {
++		if o.hasGrant && publishes(o.grant, live) && live == "" {
+ 			j.refuse(RuleLiveCrossing, o.account, occupantName(o.Occupant), "it publishes a session's live subject, which only the role service's own login pushes to the sessions")
+ 		}
+ 		if o.hasGrant && subscribes(o.grant, live) {

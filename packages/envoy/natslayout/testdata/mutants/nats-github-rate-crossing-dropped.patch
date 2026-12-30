@@ -1,6 +1,6 @@
 # nats-github-rate-crossing-dropped: CLIENTS imports no stored publish of the github_rate lane, notifications.envoy.github_rate.>, so the Legion daemon's and Dispatch's GitHub API use crosses into no store account and gets no PubAck.
 # package: ./infra/core/
-# must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused/containment
+# must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused/session
 # package: ./natslayout/verify/
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
