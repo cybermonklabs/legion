@@ -3910,3 +3910,6 @@ func deref(value *string) string {
 	}
 	return *value
 }
+
+// PlantedStartFirstPhase is a planted control for TestPlanPathCheckProductionCallers. It never merges.
+func PlantedStartFirstPhase(e interface{ StartFirstPhase() }) { e.StartFirstPhase() }
