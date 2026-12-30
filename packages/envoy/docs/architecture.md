@@ -1295,7 +1295,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 - **Which listener walks:** the one that saved the place last goes on walking, and it knows its own save by the revision that save returned.
   Another listener leaves the walk to it until the place is one presence interval and one budget old (`expiryWalkLease`, 100 s), then claims it with a compare-and-swap before it reads a recipient, so of two that claim at once one walks.
   Only a claim or a message passed renews the place, so a listener that hangs, or that a record stops, loses the walk to the next one.
-  Every cycle ends with the sessions the listener runs, whoever walked and however the walk ended: it clears what they have settled since and records what they have lost.
+  A listener that runs with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` never walks, and its place age stays 0: it may not read where a session's consumer stands, so mail that the session has read would count as unread (`sessionRelays.walkExpiry`).
+  Every other listener's cycle ends with the sessions it runs, whoever walked and however the walk ended: it clears what they have settled since and records what they have lost.
   A session whose floor or record cannot be read or written holds back no other, and neither does one with very many topics, since nothing is read for a topic.
 
 - **How far behind the walk is:** `envoy_expiry_walk_place_age_seconds` is the age of the oldest message the place has not passed, never the age of the place.
@@ -1384,26 +1385,33 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   So from the moment that a delete of the consumer has the session's lock until that delete returns, the listener keeps the session's answers and the relay that started last, also where a relay starts or ends meanwhile (`sessionRelays.watchStop`).
   A relay can do both while the delete waits for a lost connection, since the lock is free then.
   A relay's start is in the listener's memory before the lock is free.
-  The listener judges once for each question to the consumer, as it judges a running session, and changes three things (`stopEvidence.judgement`).
-  What the session answered counts, also where its relay has ended since.
+  The listener judges once for each question to the consumer, as it judges a running session, where what the session answered counts too, also of a relay that has ended since.
+  It changes two things (`stopEvidence.judgement`).
   What the relay that started last waits for waits too, also after that relay has ended, unless the session answered it.
   And no proof passes a message that this relay waits for: the server moves a consumer past a message that was deleted, as if it had been acknowledged.
   So beside what the session answered and what the saved position settles (`KnownExpiry.KeepSettled`), a stop takes nothing off the record that the judgement of a running session would keep.
   A session can still be told that mail may be missing which it had answered, among others in these orders:
   the relay ends between the question and the judgement, so the position proves nothing, and a set stays open behind the answer that stood on the record;
-  it ends then, the record's own write for an answer had failed, and the relay had already let go of that answer;
   a relay made the consumer again and carried the earlier start, a later relay started on that consumer and heard the answers, and a set from before the new consumer stays open, since no one proof covers both parts;
   another listener's relay took over before the last one here had finished, and the session answered a message there;
   or a relay held 256 separate ranges of answers and so did not remember a later one, the record's own write for that answer had failed, and no proof passes its message.
-  The judgement of a running session tells it so in the third and the fifth order too, and in the fourth as long as that relay stands.
-  In the first two, its next judgement asks again.
+  The judgement of a running session tells it so in the second and the fourth order too, and in the third as long as that relay stands.
+  In the first, its next judgement asks again.
   A message that the session answers later leaves the record after that write, after the delete, or at the end, when the listener stops keeping and looks once more.
   Where its copy of the bucket lacks the record, that look asks the bucket's leader, since the copy drops a damaged record too, and a WARN says that the answer could not be taken off.
 
 - **What counts as answered:** the host's `done`, and a repeat of it that the listener answers from memory, each from before the write that records it (`sessionRelays.answeredLocked`).
   A stop keeps these answers, also of a relay that has ended since, and they count whatever comes later.
+  Without a stop too, an answer outlasts its relay and what that relay learns of the consumer's floor, for as long as the session's record owes the message (`sessionRelays.leaveAnswersLocked`).
+  The listener looks at that record again when a relay of the session starts, learns a later floor or ends here, and forgets each such answer whose message is no longer owed.
+  While the known-session store cannot serve, it forgets none of them.
   A message that the listener refused, or that the session's socket withheld, counts too, but only once the listener's `Ack()` of it has returned no error, and only as long as its relay stands and still remembers it as settled (`sessionRelays.withheldLocked`).
+  While the listener holds that acknowledgement back and answers each repeat of the message itself, the message counts too (`sessionRelays.holdsAnswer`).
   A relay that starts again or learns the consumer's floor forgets what lies behind that floor, and an acknowledgement that ends later brings none of it back.
+  It forgets all of them with its pull, since another listener can show the session the message from then on (`sessionRelays.forgetWithheld`).
+  A message that the listener took to its role's lane, or a CI copy whose message is gone, leaves the record before its acknowledgement (`settleWithheld`).
+  Where that write failed, it stays owed while the stream holds it, since it comes again where its acknowledgement was lost.
+  Once it has left the stream it counts, as long as that pull stands, whatever floor the relay has learned since (`sessionRelays.takenElsewhere`).
   Such a message does not count while a running relay here has been handed the message again and waits for its answer (`sessionRelays.answeredExpiry`).
   Where that acknowledgement failed or was lost, the server delivers the message again and the session may see it by then.
   So a message that the relay which started last here waits for is owed, unless the session has answered it.
@@ -1416,12 +1424,15 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   In the second, the withholding's own write and its acknowledgement both failed, and the relay's own proof passes the message.
   In the third, the withholding's own write landed, since it comes before the acknowledgement (`settleWithheld`), the acknowledgement failed, the session was then handed the message, and its relay ended before any judgement: nothing puts the message back on the record.
 
-- **What bounds the memory of answers:** a relay's record keeps the answers and the withheld messages beside the done ranges, each as ranges of its own (`settledRanges`).
-  The done ranges alone ask for a read of the consumer's floor, and what prunes them prunes the other two in the same step.
+- **What bounds the memory of answers:** a relay's record keeps the answers, the withheld messages and those taken elsewhere beside the done ranges, each as ranges of its own (`settledRanges`).
+  The done ranges alone ask for a read of the consumer's floor, and what prunes them prunes the answers and the withheld messages in the same step.
+  Those taken elsewhere stay until the relay's pull ends.
+  The answers that outlast a relay are kept for each session (`leftAnswers`), and only those that its record owes.
+  While the known-session store cannot serve, a relay's answers join them unsifted, within the same 256 ranges.
   A message is marked as withheld only while the done ranges hold it.
   So the withheld messages are always a part of the done ranges, and a withholding counts no longer than its message counts as done.
   A read that another list asked for would hold back the next one of the done ranges by `relayFloorReadInterval`, and a withholding whose acknowledgement was lost would go on hiding the loss of a message that the floor has passed.
-  Instead, the answers and the withheld messages each take no new range once they hold 256 (`relayDoneRangesBound`), and a message that extends a range is still kept.
+  Instead, the answers, the withheld messages and those taken elsewhere each take no new range once they hold 256 (`relayDoneRangesBound`), and a message that extends a range is still kept.
   The first ranges stay: a session that answers its mail in order answers the oldest first, and the oldest messages are the ones that the record owes.
   The cost is a notice too many: where the relay does not remember an answer or a withholding, and its own write failed too, the session can be told of a message that it had answered or that was withheld from it.
   The relay does not remember a later one where more separate ranges than that stand above the last floor that it has learned.
