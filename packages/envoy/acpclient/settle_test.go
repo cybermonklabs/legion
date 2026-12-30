@@ -139,6 +139,19 @@ func TestTheReadersCauseIsKeptBeforeThePipeEnds(t *testing.T) {
 	}
 }
 
+func TestTheAgentsUpdatesComeAlsoAfterTheSDKHasEnded(t *testing.T) {
+	t.Parallel()
+	c := &Conn{queue: make(chan notification, 1)}
+	c.cond = sync.NewCond(&c.mu)
+	toSDK, fromSplit := io.Pipe()
+	_ = toSDK.Close()
+	c.split(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{}}`+"\n"+
+		`{"jsonrpc":"2.0","method":"session/update","params":`+fmt.Sprintf(chunk, "last")+"}\n"), fromSplit)
+	if n := len(c.queue); n != 1 {
+		t.Fatalf("the queue has %d updates, want the one after the line for the SDK", n)
+	}
+}
+
 // Err names why reading the agent ended, and not only that it did. The second case is the
 // control: an ordinary end has no cause of its own and reads as the connection's end, so a check
 // that cannot tell the two apart fails here.

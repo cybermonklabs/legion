@@ -202,7 +202,6 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 		// its next write for ever.
 		_ = toSDK.CloseWithError(errConnEnded)
 		c.end(nil)
-		_ = rw.Close()
 	}()
 
 	client := o.Client
@@ -229,7 +228,8 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 // Agent is the agent's name, version and capabilities, as the agent stated them.
 func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
 
-// Done closes when the connection ends.
+// Done closes when the connection ends. What the agent wrote before still comes, until its output ends
+// or the caller calls Close.
 func (c *Conn) Done() <-chan struct{} { return c.ended }
 
 // Drained closes when the agent's output has ended and the handler has had each notification of it.
@@ -356,9 +356,7 @@ func (c *Conn) split(r io.Reader, w *io.PipeWriter) {
 			c.take(next)
 			continue
 		}
-		if _, err := w.Write(append(line, '\n')); err != nil {
-			return
-		}
+		_, _ = w.Write(append(line, '\n'))
 	}
 
 	// The cause is kept before the pipe ends, because the SDK's end reads it.
@@ -545,8 +543,7 @@ func (c *Conn) end(cause error) {
 // errClosedByCaller is Err's answer after Close.
 var errClosedByCaller = errors.New("acpclient: the caller closed the connection")
 
-// agentInput is what the SDK writes to. A failed write ends the connection with its own cause. What the
-// agent wrote before is still read, until its output ends or the caller calls Close.
+// agentInput is what the SDK writes to. A failed write ends the connection with its own cause.
 type agentInput struct{ c *Conn }
 
 func (w agentInput) Write(p []byte) (int, error) {
