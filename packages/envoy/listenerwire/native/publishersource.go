@@ -27,9 +27,6 @@ func PublisherSourceAllowed(source, originSubject string) bool {
 	if source == "" || source == senderClaimedSource {
 		return true
 	}
-	if rest, private := strings.CutPrefix(originSubject, "private."); private {
-		_, originSubject, _ = strings.Cut(rest, ".")
-	}
 	for _, lane := range publisherSourceLanes[source] {
 		if onPublisherLane(lane, originSubject) {
 			return true
