@@ -322,7 +322,7 @@ async function introspects(
     if (typeof answer.exp !== "number" || !Number.isInteger(answer.exp)) return 0;
     const until =
       typeof answer.not_held_until === "number" ? answer.not_held_until - now / 1000 : Infinity;
-    return Math.max(0, Math.floor(Math.min(8, answer.exp - 1 - now / 1000, until)));
+    return Math.max(0, Math.floor(Math.min(6, answer.exp - 1 - now / 1000, until)));
   };
   const validFor = answer.valid_for;
   const validityMatches =
