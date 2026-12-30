@@ -1,5 +1,5 @@
 kind: Fixed
-body: Two overlapping reads of a repository's default branch no longer drop a good answer. When one read got the new branch and an overlapping read failed, the daemon kept neither answer, so its next lookup asked GitHub again or used the older branch for up to 24 hours. A good answer is now kept unless a repository event arrived during its read or a read that started later is already kept.
+body: Two overlapping reads of a repository's default branch no longer drop a good answer. When one read got the new branch and an overlapping read failed, the daemon kept neither answer, so its next lookup asked GitHub again or used the older branch for up to 24 hours. A good answer is now kept unless a repository event arrived during its read or a read that started later is already kept. Within a repository event's window, an answer that shows the branch from before the event no longer replaces one read after the event that already showed the change. A Named lookup returns the newer answer the cache keeps, and a Named lookup during a Fresh read shares the Named read already in flight instead of asking GitHub.
 time: 2026-12-30T16:12:51Z
 custom:
     Issue: INFRA-10385
