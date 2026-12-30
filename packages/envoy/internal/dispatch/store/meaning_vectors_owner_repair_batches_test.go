@@ -150,6 +150,10 @@ func TestAnInterruptedRepairGoesOnAndDropsNoLaterEntry(t *testing.T) {
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 10)
+	originalEntries := queuedEntries(t, db)
+	if len(originalEntries) != 1 {
+		t.Fatalf("before the interrupted pass the queue holds %v, want the single seeded entry", originalEntries)
+	}
 	slowCopies(t, ctx, db, "0.3", "")
 	interrupted, interrupt := context.WithCancel(ctx)
 	defer interrupt()
@@ -163,19 +167,42 @@ func TestAnInterruptedRepairGoesOnAndDropsNoLaterEntry(t *testing.T) {
 		return copies, copies != 0
 	})
 	interrupt()
-	if err := testwait.Receive(t, "the interrupted pass", ended); err == nil {
-		t.Error("control: the pass ended before it was interrupted")
+	err := testwait.Receive(t, "the interrupted pass", ended)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the interrupted pass returned %v, want caller cancellation", err)
+	}
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) && len(joined.Unwrap()) != 1 {
+		t.Fatalf("the interrupted pass combined cancellation with another error: %v", err)
 	}
 	if copies := copiesOf(t, db, repairedDocument, "second"); copies == 0 || copies == 10 {
 		t.Errorf("the interrupted repair left %d of 10 copies repaired, want a part", copies)
 	}
-	repair := claimedRepair(t, ctx, db)
-	execFixture(t, ctx, db, "queue the owner again", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', $1)`, repairedDocument)
+	repair := testwait.Until(t, "the interrupted owner's repair to become claimable", func() (*meaningVectorOwnerRepair, bool) {
+		repair, err := claimMeaningVectorOwnerRepair(ctx, db.Pool, nil)
+		if err != nil {
+			t.Fatalf("claim the interrupted owner's repair: %v", err)
+		}
+		return repair, repair != nil
+	})
+	if repair.kind != "document_block" || repair.owner != repairedDocument || !slices.Equal(repair.entries, originalEntries) {
+		t.Fatalf("claimed %s/%s with entries %v, want the interrupted document %s with %v",
+			repair.kind, repair.owner, repair.entries, repairedDocument, originalEntries)
+	}
+	var laterEntry int64
+	if err := db.Pool.QueryRow(ctx, `insert into meaning_vectors_owner_repairs (kind, owner_id)
+		values ('document_block', $1) returning id`, repairedDocument).Scan(&laterEntry); err != nil {
+		t.Fatalf("queue the owner again: %v", err)
+	}
+	execFixture(t, ctx, db, "stop slowing the resumed repair", `drop trigger slow_copy on public.meaning_vectors`)
 	finishTurn(t, ctx, db, repair)
-	if left := queuedEntries(t, db); len(left) != 1 || holdsAny(left, repair.entries) {
-		t.Errorf("once the owner is repaired the entries %d are queued, want the one that was queued after the claim of %d", left, repair.entries)
+	if left := queuedEntries(t, db); !slices.Equal(left, []int64{laterEntry}) {
+		t.Errorf("once the owner is repaired the entries %v are queued, want the later entry %d", left, laterEntry)
 	}
 	repairRun(t, db, 10, 1)
+	if left := queuedEntries(t, db); len(left) != 0 {
+		t.Errorf("the later repair left entries %v queued, want the queue empty", left)
+	}
 	if copies := copiesOf(t, db, repairedDocument, "second"); copies != 10 {
 		t.Errorf("in the end %d copies are repaired, want 10", copies)
 	}
