@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import type { SessionMailGap, SessionMailPage } from "@legion/contracts/envoy-native";
+import type {
+  SessionCallRefusal,
+  SessionMailGap,
+  SessionMailPage,
+} from "@legion/contracts/envoy-native";
 import {
   ack,
   copy,
@@ -142,6 +146,38 @@ for (const { what, given, isEnd } of [
   });
 }
 
+for (const [what, happens] of [
+  ["heartbeats", (rig: Rig) => beat(beat(rig, { list_seq: 13n }), { list_seq: null })],
+  ["a new connection", reconnect],
+  ["new rights", (rig: Rig) => rig.event({ kind: "rights" }).event({ kind: "up" }).run()],
+  ["replaces_wanted", (rig: Rig) => beat(rig, { list_seq: 12n, replaces_wanted: true })],
+] as const)
+  test(`FO5: a marked start without a saved list asks the host once, and over ${what} no list goes before its answer and the save of its topics`, () => {
+    const marked = { ...T, wasFollowed: true } as const;
+    const host = new SessionRecord({ changes: [marked], isNew: false, listWasAsked: true });
+    const rig = host.start();
+    expect(rig.last("list").request).toMatchObject({ request: { start: true, base: null } });
+    const standing = { ...list, list_seq: 12n, topics: ["U"] };
+    rig.answer("list", { status: "changed", context_id: "c", list: standing });
+    happens(rig);
+    expect(rig.calls("list")).toHaveLength(1);
+    host.whole(rig, [marked]);
+    happens(rig);
+    expect(rig.calls("list")).toHaveLength(1);
+    host.saveAll(rig);
+    expect(host.told()).toEqual({ on: ["T"], off: [] });
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: true, whole: false, base: { list_seq: 12n }, add: [] },
+    });
+    rig.answer("list", { ...STORED, list: { ...standing, list_seq: 13n } });
+    expect(rig.last("list").request).toMatchObject({ request: { start: false, add: ["T"] } });
+    rig.answer("list", { ...STORED, list: { ...standing, list_seq: 14n, topics: ["U", "T"] } });
+    host.saveAll(rig);
+    expect(host.options.changes).toEqual([]);
+    expect(host.told()).toEqual({ on: ["T"], off: [] });
+    expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
+  });
+
 test("FO5: a gap that names a move carries no topics of the recovery", () => {
   const { rig } = recovered();
   rig.answer("mail", page([], 0n, { gaps: [{ ...gap(), kind: "went_to", to: "q" }] }));
@@ -196,7 +232,8 @@ test("FO5: a page of exactly 32 own gaps without more and without a wait has pas
     rig.event({ kind: "word", call: call ?? 0, word: "handled" }).run();
   }
   expect(slept(rig)).toEqual(gaps.map(() => true));
-  expect(host.save(rig).listAskIsOver).toBe(true);
+  host.saveAll(rig);
+  expect(ends(host)).toBe(1);
   expect(host.options.listWasAsked).toBe(false);
 });
 
@@ -218,4 +255,135 @@ test("LO11: a lower list in a signed-in program adds the host's topics back with
   beat(rig, { list_seq: 11n, newest: new Map(), gaps: true });
   rig.answer("mail", page([], 0n, { gaps: [gap()] }));
   expect(slept(rig)).toEqual([false]);
+});
+
+for (const stop of ["before", "after"] as const)
+  test(`FO12: a topic that the service took off is not followed again when the program stops ${stop} the save that tells of it`, () => {
+    const host = new SessionRecord({
+      changes: [{ id: "t", topic: "T", kind: "follow", wasFollowed: true }],
+      isNew: false,
+      savedList,
+    });
+    const off = {
+      status: "changed",
+      context_id: "c",
+      list: {
+        ...list,
+        list_seq: 12n,
+        topics: [],
+        taken_off: new Map([["private_project", ["T"]]]),
+      },
+    };
+    const first = host.start().answer("list", off);
+    if (stop === "after") host.saveAll(first);
+    const rig = host.start().answer("list", off);
+    host.saveAll(rig);
+    rig.answer("list", { ...stored(13n), list: { ...list, list_seq: 13n, topics: [] } });
+    host.saveAll(rig);
+    for (const { request } of rig.calls("list"))
+      expect(request).toMatchObject({ request: { whole: false, add: [] } });
+    expect(host.told().on).toEqual([]);
+    expect(host.options.changes).toEqual([]);
+  });
+
+for (const hasBase of [true, false])
+  test(`FO5: a quiet session reads once at once after its recovery, and that page ends the mark: ${hasBase ? "with" : "without"} a remembered list`, () => {
+    const host = new SessionRecord({ changes: [], isNew: false, savedList });
+    const rig = host
+      .start()
+      .answer("list", stored(10n))
+      .answer("mail", page([copy(1)]));
+    host.saveAll(rig);
+    host.handle(rig, "m1");
+    ack(rig);
+    const log = hasBase ? {} : { log_id: "l2" };
+    beat(rig, { list_seq: hasBase ? 9n : 1n, ...log });
+    rig.answer("list", { status: "no_list" });
+    host.saveAll(rig);
+    if (rig.state.whole !== undefined) host.whole(rig, [T]);
+    const reads = rig.calls("mail").length;
+    rig.answer("list", stored(11n, hasBase ? "l1" : "l2"));
+    host.saveAll(rig);
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+    expect([marks(host), ends(host)]).toEqual([1, 0]);
+    for (const [after, count] of [
+      [5_000, 2],
+      [15_000, 3],
+      [35_000, 4],
+    ] as const) {
+      rig.advance(after - 1);
+      expect(rig.calls("mail")).toHaveLength(reads + count - 1);
+      rig.advance(after);
+      expect(rig.calls("mail")).toHaveLength(reads + count);
+    }
+    rig.answer("mail", page([], 1n));
+    host.saveAll(rig);
+    expect([marks(host), ends(host), host.options.listWasAsked]).toEqual([1, 1, false]);
+    rig.advance(rig.now + 60_000);
+    expect(rig.calls("mail")).toHaveLength(reads + 4);
+  });
+
+test.each([
+  {
+    what: "a read that was refused for want of a list holds it back no longer",
+    refusal: { code: "no_list" },
+    first: 0,
+  },
+  {
+    what: "it keeps to a wait that the service has named",
+    refusal: { code: "unavailable", retry_after_ms: 60_000 },
+    first: 60_000,
+  },
+] as const)(
+  "rule 3: once the sign-in of a recovery is stored, one read goes at once: $what",
+  ({ refusal, first }) => {
+    const host = new SessionRecord({ changes: [], isNew: false, savedList });
+    const rig = host.start().answer("list", stored(10n));
+    host.saveAll(rig);
+    const refuse = (word: SessionCallRefusal) =>
+      rig
+        .event({
+          kind: "answer",
+          call: rig.last("mail").call,
+          answer: { request_id: "x", refusal: word },
+        })
+        .run();
+    refuse(refusal);
+    if (refusal.code !== "no_list") beat(rig, { list_seq: 9n });
+    rig.answer("list", { status: "no_list" });
+    host.saveAll(rig);
+    rig.answer("list", stored(11n));
+    host.saveAll(rig);
+    if (first > 0) {
+      rig.advance(first - 1);
+      expect(rig.calls("mail")).toHaveLength(1);
+      rig.advance(first);
+    }
+    expect(rig.calls("mail")).toHaveLength(2);
+
+    for (const [count, wait] of [5_000, 10_000, 20_000].entries()) {
+      refuse({ code: "no_list" });
+      rig.answer("list", stored(11n));
+      host.saveAll(rig);
+      const at = rig.now + wait;
+      rig.advance(at - 1);
+      expect(rig.calls("mail")).toHaveLength(2 + count);
+      rig.advance(at);
+      expect(rig.calls("mail")).toHaveLength(3 + count);
+    }
+  }
+);
+
+test("FO4: a program that stops once the host has saved that its follows are gone follows none of them after the start", () => {
+  const host = new SessionRecord({ changes: [], isNew: false, savedList });
+  const first = host.start().answer("list", stored(10n)).answer("mail", page());
+  host.saveAll(first);
+  beat(first, { log_id: "l2" });
+  first.answer("list", { status: "no_list" });
+  host.saveAll(first);
+  first.event({ kind: "whole", words: "not-known" }).run();
+  expect(host.save(first).followsGone).toBe(true);
+  const rig = host.start().answer("list", { status: "no_list" });
+  host.saveAll(rig);
+  expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: [] } });
 });

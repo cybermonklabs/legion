@@ -12,6 +12,7 @@ import {
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
+import { listOnceSaved } from "../native/session-news";
 
 const follow = { id: "t", topic: "T", kind: "follow" } as const;
 
@@ -202,7 +203,7 @@ test("FO12.1: after the heartbeat removes T1, the later follow stores only T2 an
   const standing = serve(rig, removed);
   host.saveAll(rig);
   expect(standing.topics).toEqual(["T2", "T3"]);
-  expect(rig.state.follows.list?.topics).toEqual(["T2", "T3"]);
+  expect(listOnceSaved(rig.state.follows)?.topics).toEqual(["T2", "T3"]);
   expect(host.options.savedList?.topics).toEqual(["T2", "T3"]);
   expect(host.options.changes).toEqual([]);
   expect(host.saved.flatMap(({ takenOff }) => takenOff)).toEqual([
@@ -229,7 +230,7 @@ for (const followsAgain of [false, true]) {
     const standing = serve(rig, first);
     host.saveAll(rig);
     expect(standing.topics).toEqual(topics);
-    expect(rig.state.follows.list?.topics).toEqual(topics);
+    expect(listOnceSaved(rig.state.follows)?.topics).toEqual(topics);
     expect(host.options.savedList?.topics).toEqual(topics);
     expect(host.options.changes).toEqual([]);
     expect(host.saved.flatMap(({ answered }) => answered)).toEqual(
@@ -266,7 +267,7 @@ test("FO19.1: partial whole acceptance keeps the accepted order and opens mail a
     { topic: "T2", reason: "list_full" },
     { topic: "T4", reason: "list_full" },
   ]);
-  expect(rig.state.follows.list?.topics).toEqual(["T3", "T1"]);
+  expect(listOnceSaved(rig.state.follows)?.topics).toEqual(["T3", "T1"]);
   expect(host.options.savedList?.topics).toEqual(["T3", "T1"]);
   expect(host.options.changes).toEqual([]);
   expect(rig.calls("mail")).toHaveLength(1);
@@ -277,4 +278,35 @@ test("FO19.1: partial whole acceptance keeps the accepted order and opens mail a
   const count = rig.calls("list").length;
   rig.advance(120_000);
   expect(rig.calls("list")).toHaveLength(count);
+});
+
+test("FO17: a topic in later is not told as gone while a save is slow, and the library's own follow of it goes out after its time", () => {
+  const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["C", "B"] };
+  const host = new SessionRecord({ changes: [], isNew: false, listWasAsked: true, savedList });
+  const rig = host.start();
+  const stored = (list_seq: bigint, topics: readonly string[]) => ({
+    ...STORED,
+    list: { ...list, list_seq, topics },
+  });
+  rig.answer("list", stored(11n, ["C", "B"]));
+  host.change(rig, [{ id: "x", topic: "X", kind: "follow" }]);
+  rig.answer("list", { status: "no_list" });
+  expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: ["C", "B"] } });
+  const later = { topics: ["C"], retry_after_ms: 30_000 };
+  rig.answer("list", { ...stored(12n, ["B"]), later });
+  expect(rig.last("list").request).toMatchObject({ request: { whole: false, add: ["X"] } });
+  rig.answer("list", stored(13n, ["B", "X"]));
+  expect(host.saved).toEqual([]);
+  host.saveAll(rig);
+  expect(host.told()).toEqual({ on: [], off: [] });
+  expect(host.options.changes).toMatchObject([{ topic: "C", kind: "follow" }]);
+  const lists = rig.calls("list").length;
+  rig.advance(29_999);
+  expect(rig.calls("list")).toHaveLength(lists);
+  rig.advance(30_000);
+  expect(rig.last("list").request).toMatchObject({ request: { add: ["C"], remove: [] } });
+  rig.answer("list", stored(14n, ["B", "X", "C"]));
+  host.saveAll(rig);
+  expect(host.told()).toEqual({ on: [], off: [] });
+  expect(host.options).toMatchObject({ changes: [], savedList: { topics: ["B", "X", "C"] } });
 });

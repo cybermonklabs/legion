@@ -8,10 +8,29 @@ for (const status of ["stored", "changed", "no_list"] as const) {
     const first = b.send(start);
     b.now += 5_000;
     const retry = b.send(start);
-    b.answer(first, status === "no_list" ? { status } : status === "changed" ? { status, list } : { status, list, added: [], refused: [] });
-    const before = b.judge.text(b.now, new Map(), () => true, () => true);
+    b.answer(
+      first,
+      status === "no_list"
+        ? { status }
+        : status === "changed"
+          ? { status, list }
+          : { status, list, added: [], refused: [] }
+    );
+    const before = b.judge.text(
+      b.now,
+      new Map(),
+      () => true,
+      () => true
+    );
     b.answer(retry, { status: "changed", list: { ...list, list_seq: 90n } });
-    expect(b.judge.text(b.now, new Map(), () => true, () => true)).toEqual(before);
+    expect(
+      b.judge.text(
+        b.now,
+        new Map(),
+        () => true,
+        () => true
+      )
+    ).toEqual(before);
     b.send(start);
     expect(b.judge.faults.some((fault) => fault.includes("one_at_a_time"))).toBe(false);
   });
@@ -24,9 +43,21 @@ test("list_too_large ends every outstanding try of that list", () => {
   b.now += 5_000;
   const retry = b.send(start);
   b.refuse(first, "list_too_large");
-  const before = b.judge.text(b.now, new Map(), () => true, () => true);
+  const before = b.judge.text(
+    b.now,
+    new Map(),
+    () => true,
+    () => true
+  );
   b.answer(retry, { status: "changed", list });
-  expect(b.judge.text(b.now, new Map(), () => true, () => true)).toEqual(before);
+  expect(
+    b.judge.text(
+      b.now,
+      new Map(),
+      () => true,
+      () => true
+    )
+  ).toEqual(before);
   b.send(start);
   expect(b.judge.faults.some((fault) => fault.includes("one_at_a_time"))).toBe(false);
 });
@@ -43,6 +74,10 @@ for (const code of ["unavailable", "bad_request"] as const) {
     if (start.verb !== "list" || "end" in start.request) throw new Error("wrong fixture");
     b.send({ verb: "list", request: { ...start.request, start: false, base: list } });
     expect(b.judge.faults.some((fault) => fault.includes("no_start"))).toBe(false);
-    expect(b.judge.faults.some((fault) => fault.includes(code === "unavailable" ? "before_wait" : "after_bad_request"))).toBe(true);
+    expect(
+      b.judge.faults.some((fault) =>
+        fault.includes(code === "unavailable" ? "before_wait" : "after_bad_request")
+      )
+    ).toBe(true);
   });
 }

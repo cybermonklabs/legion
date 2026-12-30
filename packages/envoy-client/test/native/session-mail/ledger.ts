@@ -158,6 +158,7 @@ export class Ledger {
       },
       ...this.#newEntry(current),
       ...this.#writtenNow(),
+      since: this.state.writeSerial,
       ended,
     };
     this.#append(session, entry);
@@ -168,7 +169,12 @@ export class Ledger {
     const { log, records } = this.state;
     log.lists.set(session, structuredClone(entry));
     records.lists.set(session, structuredClone(entry));
-    log.entries.push({ kind: "list", session, entry: structuredClone(entry) });
+    log.entries.push({
+      kind: "list",
+      session,
+      entry: structuredClone(entry),
+      storedAt: this.clock.now(),
+    });
     this.onWrite();
   }
 
@@ -201,7 +207,7 @@ export class Ledger {
     if (view.isListLost) this.noteLostList(session, losses, look.ended);
     else this.noteFound(session, losses, look.ended);
     record.whole_wanted = view.wanted;
-    record.told_list = view.toldList;
+    record.write_back = view.writeBack;
     record.mailbox_id = mailboxes.id;
     record.log_id = log.id;
     record.records_id = records.id;
@@ -244,7 +250,7 @@ export class Ledger {
 
   /** @internal The same entry once more: it keeps its write id and its count, and its number is new. */
   #putBack(session: string, current: StoredList): void {
-    delete this.record(session).told_list;
+    delete this.record(session).write_back;
     const log_seq = growLog(this.state, this.clock.now());
     this.#append(session, {
       ...current,

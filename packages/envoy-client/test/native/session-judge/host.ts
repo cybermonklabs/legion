@@ -7,8 +7,11 @@ export interface Open {
   readonly item: SessionItem;
 }
 
+export const ELSEWHERE = "changed_elsewhere";
+
 /** @internal What the host has on its disk, and the calls that it has not answered. `wish` is what its agent asked for
- * last, less what it heard as refused or taken off. `isAsked` stands from the ask for the whole list until that is over. */
+ * last, less what it heard as refused or taken off. `isAsked` stands from the ask for the whole list until that is over,
+ * and `knowsNoList` from the word that it does not know its list until it saves the next one. */
 export interface Host {
   readonly open: readonly Open[];
   readonly handled: ReadonlySet<string>;
@@ -20,6 +23,7 @@ export interface Host {
   readonly wish: ReadonlySet<string>;
   readonly words: number;
   readonly isAsked: boolean;
+  readonly knowsNoList: boolean;
 }
 
 export const EMPTY_HOST: Host = {
@@ -32,6 +36,7 @@ export const EMPTY_HOST: Host = {
   wish: new Set(),
   words: 0,
   isAsked: false,
+  knowsNoList: false,
 };
 
 export function gapName(gap: SessionMailGap): string {
@@ -62,9 +67,9 @@ function markOf(host: Host, topic: string): { readonly wasFollowed?: true } {
 
 export function asks(
   host: Host,
-  topic: string
+  topic: string,
+  kind: TopicChange["kind"] = host.wish.has(topic) ? "unfollow" : "follow"
 ): { readonly host: Host; readonly change: TopicChange } {
-  const kind = host.wish.has(topic) ? "unfollow" : "follow";
   const words = host.words + 1;
   const change: TopicChange = {
     id: `c${words}`,
@@ -76,7 +81,51 @@ export function asks(
   return { host: { ...host, words, wish, changes: [...host.changes, change] }, change };
 }
 
-export function saves(host: Host, news: SessionNews): Host {
+export const removedBy = ({ takenOff }: Pick<SessionNews, "takenOff">): ReadonlySet<string> =>
+  new Set(takenOff.flatMap(({ topic, reason }) => (reason === ELSEWHERE ? [] : [topic])));
+
+export const newestOf = (
+  changes: readonly TopicChange[]
+): ReadonlyMap<string, TopicChange["kind"]> =>
+  new Map(changes.map(({ topic, kind }) => [topic, kind]));
+
+/** @internal A removal by the service ends the waiting follows of what was followed before, and a list that the news brings
+ * is saved as it comes. A topic that the host alone had is no loss of its wish where the list `isAddedBack`. */
+export function saves(host: Host, news: SessionNews, isAddedBack = false): Host {
+  const removed = removedBy(news);
+  const told = new Set(news.takenOn.map(({ topic }) => topic));
+  const changes = [...(news.changes ?? []), ...host.changes]
+    .filter(
+      ({ id, topic, kind, wasFollowed }) =>
+        !news.answered.includes(id) &&
+        !(kind === "follow" && wasFollowed === true && removed.has(topic))
+    )
+    .map(({ wasFollowed, ...word }) =>
+      wasFollowed === true && !told.has(word.topic) ? { ...word, wasFollowed } : word
+    );
+  const topics =
+    news.list?.topics ??
+    (news.followsGone ? [] : host.topics.filter((topic) => !removed.has(topic)));
+  return {
+    ...host,
+    wish: wishAfter(host, news, changes, host.knowsNoList || !isAddedBack),
+    topics,
+    changes,
+    isAsked: (host.isAsked || news.listWasAsked === true) && news.listAskIsOver !== true,
+    knowsNoList: host.knowsNoList && news.list === undefined,
+    ...(news.list === undefined ? {} : { at: news.list.at }),
+  };
+}
+
+function wishAfter(
+  host: Host,
+  news: SessionNews,
+  changes: readonly TopicChange[],
+  canBeGone: boolean
+): ReadonlySet<string> {
+  const waits = newestOf(changes);
+  if (news.followsGone)
+    return new Set([...waits].flatMap(([topic, kind]) => (kind === "follow" ? [topic] : [])));
   let { wish } = host;
   if (host.at === undefined && news.list !== undefined) {
     for (const topic of news.list.topics) {
@@ -86,62 +135,49 @@ export function saves(host: Host, news: SessionNews): Host {
     }
   }
   const isAskedAnew = (topic: string) =>
-    host.changes.some(
-      (word) => word.topic === topic && word.kind === "follow" && !news.answered.includes(word.id)
-    );
-  const isLower =
-    news.list !== undefined &&
-    host.at?.logId === news.list.at.logId &&
-    host.at.listSeq > news.list.at.listSeq;
-  const isNewer =
-    news.list !== undefined &&
-    host.at?.logId === news.list.at.logId &&
-    host.at.listSeq < news.list.at.listSeq;
-  const canBeGone = (!host.isAsked || isNewer) && !isLower;
+    changes.some((word) => word.topic === topic && word.kind === "follow");
   for (const { topic } of news.refused) if (!isAskedAnew(topic)) wish = without(wish, topic);
   for (const { topic, reason } of news.takenOff)
-    if (reason !== "changed_elsewhere" || (canBeGone && !isAskedAnew(topic)))
+    if (reason === ELSEWHERE ? canBeGone && !isAskedAnew(topic) : waits.get(topic) !== "follow")
       wish = without(wish, topic);
   for (const { topic, reason } of news.takenOn) {
-    const isEnded = host.changes.some(
-      (word) => word.topic === topic && word.kind === "unfollow" && !news.answered.includes(word.id)
-    );
+    const isEnded = changes.some((word) => word.topic === topic && word.kind === "unfollow");
     if (reason === "move" || (!isEnded && news.list?.topics.includes(topic)))
       wish = withOne(wish, topic);
   }
-  const told = new Set(news.takenOn.map(({ topic }) => topic));
-  return {
-    ...host,
-    wish,
-    isAsked: (host.isAsked || news.listWasAsked === true) && news.listAskIsOver !== true,
-    ...(news.list === undefined ? {} : { topics: news.list.topics, at: news.list.at }),
-    changes: [...(news.changes ?? []), ...host.changes]
-      .filter(({ id }) => !news.answered.includes(id))
-      .map(({ wasFollowed, ...word }) =>
-        wasFollowed === true && !told.has(word.topic) ? { ...word, wasFollowed } : word
-      ),
-  };
+  return wish;
 }
 
+/** @internal The topics that the host follows or wishes. One that waits already is given under the id that it has. */
 export function wholeList(host: Host): {
   readonly host: Host;
   readonly words: readonly TopicChange[];
 } {
-  const words = host.topics.map(
-    (topic, at): TopicChange => ({
-      id: `c${host.words + at + 1}`,
-      topic,
-      kind: "follow",
-      ...markOf(host, topic),
-    })
-  );
+  const waits = new Map(host.changes.map((word) => [word.topic, word]));
+  const made = host.topics
+    .filter((topic) => !waits.has(topic))
+    .map(
+      (topic, at): TopicChange => ({
+        id: `c${host.words + at + 1}`,
+        topic,
+        kind: "follow",
+        ...markOf(host, topic),
+      })
+    );
   return {
-    words,
+    words: [...made, ...[...waits.values()].filter(({ kind }) => kind === "follow")],
     host: {
       ...host,
-      isAsked: host.isAsked,
-      words: host.words + words.length,
-      changes: [...words, ...host.changes],
+      words: host.words + made.length,
+      changes: [...made, ...host.changes],
+      knowsNoList: false,
     },
   };
+}
+
+export function forgetsList(host: Host): Host {
+  const waits = newestOf(host.changes);
+  const wish = new Set(host.topics.filter((topic) => waits.get(topic) !== "unfollow"));
+  for (const [topic, kind] of waits) if (kind === "follow") wish.add(topic);
+  return { ...host, wish, knowsNoList: true };
 }

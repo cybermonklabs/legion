@@ -35,10 +35,12 @@ test("LV2: a hole drops live text, names reach, and honors the page wait", () =>
   rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(42) } }).run();
   expect(messages(rig)).toEqual([]);
   expect(rig.state.row.entries).toEqual([]);
-  expect(rig.last("mail").request).toMatchObject({
-    verb: "mail",
-    request: expect.objectContaining({ reach: 42n, after: new Map([[session, 40n]]) }),
-  });
+  expect(rig.last("mail").request).toEqual(
+    expect.objectContaining({
+      verb: "mail",
+      request: expect.objectContaining({ reach: 42n, after: new Map([[session, 40n]]) }),
+    })
+  );
   rig.answer("mail", page([], 40n, { retry_after_ms: 1000 }));
   const count = rig.calls("mail").length;
   rig.advance(999);
@@ -180,12 +182,14 @@ test("LV11: a live gap is read and its notice precedes the following copy", () =
   const notice = rig.given()[0];
   if (notice === undefined) throw new Error("no gap");
   rig.event({ kind: "word", call: notice.call, word: "handled" }).run();
-  expect(rig.last("receipt").request).toMatchObject({
-    request: expect.objectContaining({
-      places: new Map([[session, { seq: 42n, log_seq: 420n, log_id: "l1" }]]),
-      gaps: [gap()],
-    }),
-  });
+  expect(rig.last("receipt").request).toEqual(
+    expect.objectContaining({
+      request: expect.objectContaining({
+        places: new Map([[session, { seq: 42n, log_seq: 420n, log_id: "l1" }]]),
+        gaps: [gap()],
+      }),
+    })
+  );
 });
 
 test("LV12: a restored live identity replaces the in-flight read without either old reach", () => {
@@ -298,7 +302,7 @@ test("LV12: a lost answer after a reset repeats at the original five-second boun
   expect(rig.calls("mail")).toHaveLength(2);
   rig.advance(5000);
   expect(rig.calls("mail")).toHaveLength(3);
-  expect([...openCalls(rig.state)]).toHaveLength(1);
+  expect([...openCalls(rig.state)]).toHaveLength(2);
 });
 
 test("LV12: a page-specific wait ends with its mailbox identity", () => {

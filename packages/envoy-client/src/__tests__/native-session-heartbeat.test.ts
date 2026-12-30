@@ -10,10 +10,13 @@ import {
   page,
   Rig,
   reconnect,
+  STORED,
   session,
 } from "../../test/native/session-bench";
 import { heartbeatFence, heartbeatMail, status } from "../native/session";
 import { ask } from "../native/wait";
+
+const DAY = 86_400_000;
 
 test("HB1: a stationary handled place does not itself request mail", () => {
   const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3)]));
@@ -193,6 +196,33 @@ test("HB5: mail thirty-day and receipt ten-millisecond named waits clamp on the 
   rig.advance(86_400_000);
   expect(rig.calls("mail")).toHaveLength(reads + 1);
 });
+
+for (const [named, days] of [
+  ["one day", 1],
+  ["30 days", 30],
+] as const)
+  test.each(["no change", "a new connection", "new rights"] as const)(
+    `HB5: a read that is told to wait ${named} goes after one day at any random part, over %s`,
+    (change) => {
+      for (const random of [0.001, 0.999]) {
+        const rig = idle();
+        rig.random = () => random;
+        rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+        const refusal = { code: "unavailable", retry_after_ms: days * DAY } as const;
+        const answer = { request_id: "long", refusal };
+        rig.event({ kind: "answer", call: rig.last("mail").call, answer }).run();
+        rig.advance(DAY / 2);
+        if (change === "a new connection") reconnect(rig);
+        if (change === "new rights")
+          rig.event({ kind: "rights" }).event({ kind: "up" }).run().answer("list", STORED);
+        const reads = rig.calls("mail").length;
+        rig.advance(DAY - 1);
+        expect(rig.calls("mail")).toHaveLength(reads);
+        rig.advance(DAY);
+        expect(rig.calls("mail")).toHaveLength(reads + 1);
+      }
+    }
+  );
 
 test("HB5: another mailbox does not shorten a named mail wait", () => {
   const rig = new Rig().start();

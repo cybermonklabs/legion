@@ -192,3 +192,30 @@ for (const verb of ["list", "mail", "receipt"] as const) {
     });
   }
 }
+
+for (const isWhole of [false, true])
+  test(`rule 11: a list that is too large and cannot be split goes again with growing pauses, ${isWhole ? "as the whole list" : "with ends alone"}`, () => {
+    const rig = idle();
+    rig.event({ kind: "changes", changes: [{ id: "t", topic: "T", kind: "unfollow" }] }).run();
+    if (isWhole) {
+      rig.answer("list", { status: "no_list" });
+      saveAll(rig);
+    }
+    const { request } = rig.last("list");
+    expect(request).toMatchObject({ request: { whole: isWhole } });
+    for (const pause of [5_000, 10_000, 20_000]) {
+      const [count, now] = [rig.calls("list").length, rig.now];
+      rig
+        .event({
+          kind: "answer",
+          call: rig.last("list").call,
+          answer: { request_id: "x", refusal: { code: "list_too_large" } },
+        })
+        .run();
+      rig.advance(now + pause - 1);
+      expect(rig.calls("list")).toHaveLength(count);
+      rig.advance(now + pause);
+      expect(rig.calls("list")).toHaveLength(count + 1);
+      expect(rig.last("list").request).toEqual(request);
+    }
+  });
