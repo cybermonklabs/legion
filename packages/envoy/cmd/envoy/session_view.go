@@ -1,0 +1,24 @@
+package main
+
+import (
+	"github.com/sjawhar/envoy/clikit"
+	"github.com/spf13/cobra"
+)
+
+func addSessionView(program *clikit.Program, parent *cobra.Command) {
+	cmd := &cobra.Command{Use: "view (SESSION | --self)", Short: "Show one Envoy session.", RunE: runSessionView}
+	clikit.AddOutputFlags(cmd)
+	cmd.Flags().Bool("self", false, "Show the detected credential session and reply address")
+	parent.AddCommand(cmd)
+	program.Declare(cmd, clikit.Declaration{
+		Kind: clikit.Composite, Source: "local",
+		Description: "A session ID reads that session from the listener. With --self, discover the calling session and its reply address. It does not list other sessions. Use session list to search for sessions.",
+		Input:       "None. The command does not read stdin.",
+		Output:      "Details for SESSION. With --self, credential_session names the owner session and reply_address is where direct replies go, or null when no reply address is set.",
+		Fields:      []string{"session_id", "state", "machine_id", "host", "machine_label", "tmux_place", "dir", "port", "title", "capabilities", "self_subscribed", "topics", "roles", "updated_at", "last_seen", "plugin", "plugin_version", "delivery", "client_instance_id", "credential_session", "reply_address"},
+		Errors:      "There is no matching or detected session, or a request failed (no_session, turn_over, SESSION_CHANGED).",
+		Authority:   "The local socket acts for its owning session. Without a socket, the listener requires a detected session and its credential under the usual listener rules.",
+		Examples:    []clikit.Example{{Command: "envoy session view --self", Class: "fake"}},
+		Arguments:   []clikit.Argument{{Name: "SESSION", Binding: "session", Required: false, Selector: "self", Description: "SESSION identifies the item. Without it, use --self."}},
+	})
+}

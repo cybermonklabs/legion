@@ -1,0 +1,31 @@
+package main
+
+import (
+	"github.com/sjawhar/envoy/clikit"
+	"github.com/spf13/cobra"
+)
+
+func addSessionBroadcast(program *clikit.Program, parent *cobra.Command) {
+	cmd := &cobra.Command{Use: "broadcast", Short: "Send a direct message to each session in a filtered snapshot.", RunE: runSessionBroadcast}
+	clikit.AddOutputFlags(cmd)
+	sessionFilterFlags(cmd, true)
+	messageFlags(cmd)
+	cmd.Flags().String("invocation-id", "", "UUID from which recipient keys are derived; defaults to a generated UUID")
+	cmd.Flags().Bool("dry-run", false, "Read and show the listener snapshot without sending")
+	cmd.Args = broadcastArgs
+	parent.AddCommand(cmd)
+	program.Declare(cmd, clikit.Declaration{
+		Kind: clikit.Composite, Source: "local",
+		Description: "Read every page of the matching session list, then send to each recipient other than the caller. A dry run reads the listener and prints that snapshot without sending. A later send reads a new snapshot and can reach a different set. Use session send for one recipient.",
+		Input:       "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them. A preview can run without a body.",
+		Output:      "The preview returns items and total. A send reports every recipient it reached. Each recipient has a key derived from the invocation ID and that session ID.",
+		Fields:      []string{"items", "total", "invocation_id", "sent", "failed"},
+		Errors:      "The snapshot or a delivery failed. The problem lists each write step and what happened to it.",
+		Authority:   "Uses the configured listener bearer or broker credential. Managed calls use their owner session and cannot fall back to another session. A standalone call with no available credential requires a listener that accepts unauthenticated calls.",
+		Examples:    []clikit.Example{{Command: "envoy session broadcast --dry-run --all-machines --title example", Class: "fake"}},
+		Marks:       clikit.Marks{Writes: true, Idempotent: true},
+		ExitCodes:   []clikit.Exit{{Code: outcomeUnknown, Meaning: "A write may have landed. Rerun with the original --invocation-id and inputs."}},
+		Flags:       messageFlagDetails(),
+		Steps:       []clikit.WriteStep{{Name: "send to each recipient", Condition: "--dry-run is false", BuiltFromRead: true}},
+	})
+}

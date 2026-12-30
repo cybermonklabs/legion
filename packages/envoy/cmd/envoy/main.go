@@ -1,0 +1,78 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+
+	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+)
+
+func main() { os.Exit(newProgram(migration).Run(context.Background(), os.Args[1:])) }
+
+func newProgram(table []migrationRow) *clikit.Program {
+	plantRead("constructor")
+	root := &cobra.Command{Use: "envoy", Short: "Find Envoy sessions and exchange messages"}
+	program := &clikit.Program{
+		Root: root, Version: buildversion.String(), Build: buildversion.Current(), Settings: &settings,
+		Environment: environmentHelp, OutputHelp: outputHelp,
+	}
+	session := group(root, "session", "Find sessions and send direct messages")
+	topic := group(root, "topic", "Publish messages and manage topic subscriptions")
+	inbox := group(root, "inbox", "Read received messages")
+	role := group(root, "role", "Look up and claim roles")
+	config := group(root, "config", "Inspect Envoy's settings")
+	slack := group(root, "slack", "Use the Slack integration")
+	message := group(slack, "message", "Send Slack messages")
+
+	addSessionList(program, session)
+	addSessionView(program, session)
+	addSessionSend(program, session)
+	addSessionBroadcast(program, session)
+	addTopicPublish(program, topic)
+	addTopicFollow(program, topic)
+	addTopicUnfollow(program, topic)
+	addTopicList(program, topic)
+	addInboxView(program, inbox)
+	addRoleView(program, role)
+	addRoleClaim(program, role)
+	addConfigView(program, config)
+	addConfigCheck(program, config)
+	addSlackMessageSend(program, message)
+
+	program.Before = func(args []string) (*cobra.Command, error) {
+		return retiredCall(root, role, table, args)
+	}
+	program.GroupError = func(cmd *cobra.Command, _ []string) error {
+		if cmd == role {
+			for _, row := range table {
+				if row.Command == "role" && row.Class != unchanged {
+					return migrationError(row)
+				}
+			}
+		}
+		return nil
+	}
+	program.Prepare()
+	flagError := root.FlagErrorFunc()
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		var unknown *pflag.NotExistError
+		if errors.As(err, &unknown) && unknown.GetSpecifiedName() == "source" && unknown.GetSpecifiedShortnames() == "" {
+			return clikit.Usage("Remove --source. Envoy sends every message as source agent.")
+		}
+		return flagError(cmd, err)
+	})
+	plantParseRead(root)
+	return program
+}
+
+var settings clikit.Settings
+
+func group(parent *cobra.Command, name, summary string) *cobra.Command {
+	command := &cobra.Command{Use: name, Short: summary}
+	parent.AddCommand(command)
+	return command
+}
