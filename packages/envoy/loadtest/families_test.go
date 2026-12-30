@@ -172,11 +172,14 @@ func serverMounts(t *testing.T) []dispatchapi.MountedRoute {
 		if !ok {
 			return true
 		}
-		if selector, ok := call.Fun.(*ast.SelectorExpr); !ok || selector.Sel.Name != "Mount" || len(call.Args) != 4 {
+		if selector, ok := call.Fun.(*ast.SelectorExpr); !ok || selector.Sel.Name != "Mount" {
 			return true
 		}
+		if len(call.Args) != 5 {
+			t.Fatalf("UNKNOWN: %s: a mount of %d arguments, where this test reads a module, a mux, a method, a pattern and what it serves", fset.Position(call.Pos()), len(call.Args))
+		}
 		var method string
-		switch arg := call.Args[1].(type) {
+		switch arg := call.Args[2].(type) {
 		case *ast.SelectorExpr:
 			method = strings.ToUpper(strings.TrimPrefix(arg.Sel.Name, "Method"))
 		case *ast.BasicLit:
@@ -186,7 +189,7 @@ func serverMounts(t *testing.T) []dispatchapi.MountedRoute {
 		default:
 			t.Fatalf("%s: a mount whose method this test cannot read", fset.Position(call.Pos()))
 		}
-		literal, ok := call.Args[2].(*ast.BasicLit)
+		literal, ok := call.Args[3].(*ast.BasicLit)
 		if !ok {
 			t.Fatalf("%s: a mount whose pattern this test cannot read", fset.Position(call.Pos()))
 		}

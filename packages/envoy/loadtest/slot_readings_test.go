@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"go/ast"
-	"go/token"
 	"maps"
 	"math"
 	"os"
@@ -14,8 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 var slotsFrom = time.Date(2026, 12, 29, 11, 20, 0, 0, time.UTC)
@@ -503,35 +500,23 @@ func TestTheMinuteReadingsTakeOneSampleOfEachMinute(t *testing.T) {
 // record has its place to the slot here.
 func TestTheSlotReadingsNameWhatTheServerNames(t *testing.T) {
 	t.Parallel()
-	files, err := gosource.ParseDir(token.NewFileSet(), apiPackageDir, gosource.AllNonTest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	src := serverAPISource(t)
 	limit, steps := "", []string{}
-	for _, file := range files {
-		ast.Inspect(file, func(node ast.Node) bool {
-			spec, ok := node.(*ast.ValueSpec)
+	for _, full := range slices.Sorted(maps.Keys(src.values)) {
+		value := src.values[full]
+		_, name, _ := strings.Cut(full, ".")
+		switch {
+		case name == "meaningSearchLimit" || name == "DefaultMeaningSlots":
+			if lit, ok := value.expr.(*ast.BasicLit); ok {
+				limit = lit.Value
+			}
+		case value.constant && (strings.HasPrefix(name, "searchStep") || strings.HasPrefix(name, "SearchStep")):
+			step, ok := src.str(value)
 			if !ok {
-				return true
+				t.Fatalf("UNKNOWN: the server's step %s is written as no string that this reading finds", full)
 			}
-			for i, name := range spec.Names {
-				if i >= len(spec.Values) {
-					break
-				}
-				value, ok := spec.Values[i].(*ast.BasicLit)
-				switch {
-				case ok && (name.Name == "meaningSearchLimit" || name.Name == "DefaultMeaningSlots"):
-					limit = value.Value
-				case ok && strings.HasPrefix(name.Name, "searchStep"):
-					step, err := strconv.Unquote(value.Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					steps = append(steps, step)
-				}
-			}
-			return true
-		})
+			steps = append(steps, step)
+		}
 	}
 	if limit != strconv.Itoa(defaultMeaningSlots) {
 		t.Errorf("the server's default is %q slots, and the readings count %d for a pod that sets none", limit, defaultMeaningSlots)
