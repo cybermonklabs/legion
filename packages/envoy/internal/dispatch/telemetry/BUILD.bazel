@@ -274,6 +274,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_private_issue_migration_test": [
         "TestPrivateIssueMigrationKeepsPublicRowsAndStoresOnlyMatchingPrivateFrames",
     ],
+    "telemetry_containers_private_event_lanes_test": [
+        "TestAPrivateLaneEventMakesTheRowOfItsPublicCopy",
+    ],
+    "telemetry_containers_private_event_lanes_public_test": [
+        "TestAPrivateLaneEventReachesNoPublicViewOfTheEvents",
+    ],
     "telemetry_containers_4_test": [
         "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
     ],
@@ -477,6 +483,8 @@ _PART_BUDGETS = {
     "telemetry_containers_next_comparable_check_test": ("small", 60),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
     "telemetry_containers_private_credit_refresh_test": ("small", 60),
+    "telemetry_containers_private_event_lanes_public_test": ("small", 60),
+    "telemetry_containers_private_event_lanes_test": ("small", 60),
     "telemetry_containers_private_rows_test": ("small", 60),
     "telemetry_containers_project_deploys_public_test": ("small", 60),
     "telemetry_containers_project_deploys_test": ("small", 60),
@@ -611,6 +619,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_prerequisite_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_credit_refresh_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_private_event_lanes_public_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_private_event_lanes_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_rows_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_project_deploys_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_project_deploys_test": _MIGRATED_CLICKHOUSE,
@@ -693,6 +703,7 @@ go_test(
         "linear_views_test.go",
         "no_loss_test.go",
         "prerequisite_edges_test.go",
+        "private_event_lanes_test.go",
         "private_issue_events_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",

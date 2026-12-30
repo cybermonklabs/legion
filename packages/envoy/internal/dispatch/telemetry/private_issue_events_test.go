@@ -39,6 +39,9 @@ func TestPrivateIssueMigrationKeepsPublicRowsAndStoresOnlyMatchingPrivateFrames(
 	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT event_id FROM events.dispatch_events FINAL WHERE event_id BETWEEN 99101 AND 99108 ORDER BY event_id"); got != "99101\n99102\n99103" {
 		t.Fatalf("stored event identities = %q, want old public, matching private issue and target reconciliation only", got)
 	}
+	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT sent_visibility, sent_revision FROM events.dispatch_events FINAL WHERE event_id = 99101"); got != "\t\\N" {
+		t.Fatalf("the event stored before its row had a sent state reads %q, want no state and no revision", got)
+	}
 	if got := store.Query(t, telemetrytest.Reader, "SELECT event_id FROM events.dispatch_events_public WHERE event_id BETWEEN 99101 AND 99108 ORDER BY event_id"); got != "99101" {
 		t.Fatalf("public reader received private event identity: %q", got)
 	}
