@@ -609,7 +609,7 @@ func TestAnswerReadsAKeyFileThroughItsCommand(t *testing.T) {
 		t.Errorf("the stand-in got %d model requests; want one carrying the file's key", len(requests))
 	}
 	err := filepath.WalkDir(filepath.Join(r.dir, "engine"), func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
+		if err != nil || !entry.Type().IsRegular() {
 			return err
 		}
 		raw, err := os.ReadFile(path)
