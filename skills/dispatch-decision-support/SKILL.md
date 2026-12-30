@@ -9,7 +9,7 @@ metadata:
 
 Find earlier answers, reviews and principle lines that bear on a question. Return evidence, never an answer for the person.
 
-**Done when:** a fresh reader returns linked, dated quotations newest first, marking earlier answers to the same question, or `[]`; the caller presents the result as `skill://asking-well` says.
+**Done when:** a fresh reader returns checked, linked quotations newest first with dates and same-question marks, or `[]`.
 
 ## 1. Start a fresh reader
 
@@ -78,10 +78,12 @@ Use `kind` values `answer`, `review` or `principle`.
    Without command execution, check every date for a full RFC 3339 timestamp with seconds and timezone, then compare every adjacent pair as instants, newest first. Date-only values and relevance-ordered lists are invalid. Reformat dates without changing their instant or precision; never invent midnight.
    Fix errors and repeat validation after any edit. Return only the checked list; the check cannot verify quotations or scope.
 
-## 4. Use the list
+## 4. Use the findings
 
-1. **Caller: validate.** In this skill's directory, pipe it to `python3 scripts/validate_list.py`.
-   If it fails, ask the finder once for a valid list; validate again. If it fails twice, report "the finder returned no valid list" as `skill://asking-well` says. Never use those answers.
-2. **Ask.** Follow `skill://using-dispatch`. Write the ask, with each valid item and each failed or unavailable read from the reader's tool log, as `skill://asking-well` says; `[]` is not an answer.
-3. **No authority.** It chooses no option, approves no version, grants no access and marks nothing Done.
+1. **Validate the list.** In this skill's directory, pipe it to `python3 scripts/validate_list.py`.
+   If invalid, ask the finder once for a new list. Use it only if it passes validation.
+2. **Use settled answers.** If an earlier answer still settles the question, follow it and skip the ask.
+3. **Ask only if needed.** Follow `skill://using-dispatch`. Leave the list, its quotations and principle lines out of the ask.
+   For a repeat, link that one earlier answer and say what changed, if anything.
+4. **No authority.** It chooses no option, approves no version, grants no access and marks nothing Done.
    Owner proxies use their own judging procedure, not the finder's judgment.

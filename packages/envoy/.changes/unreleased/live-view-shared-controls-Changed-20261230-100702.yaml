@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  In an agent's live view, the delivery picker, Jump to latest, the keyboard toggle and the Dismiss link of the attachment notice now look and behave like Dispatch's other controls.
+  The delivery picker opens Dispatch's own list instead of the browser's, with the same modes, the same keys and the same name for a screen reader.
+time: 2026-12-30T10:07:02Z
+custom:
+  Issue: LINUX-2501

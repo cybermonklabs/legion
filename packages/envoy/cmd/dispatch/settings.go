@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -32,7 +33,22 @@ type setting struct {
 	File        bool
 	Required    string
 	Description string
+	Integer     *integerRule
 }
+
+type integerRule struct {
+	Min, Max    int64
+	Expected    string
+	RefuseBlank bool
+}
+
+var positiveInteger = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer"}
+
+var poolConnections = &integerRule{Min: 0, Max: math.MaxInt, Expected: "a whole number of connections", RefuseBlank: true}
+
+var tokensPerMinute = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer, the deployment's tokens-per-minute quota"}
+
+var verdictAppNumber = &integerRule{Min: 1, Max: math.MaxInt64, Expected: "the verdict App's numeric ID"}
 
 type settingGroup struct {
 	Order    int
@@ -75,17 +91,11 @@ func orderedSettings(groups []settingGroup) []setting {
 func collectPoolSizes(env settingValues, problems *settingProblems) store.PoolSizes {
 	var sizes store.PoolSizes
 	for _, pool := range sizes.Settings() {
-		value, set := env.lookup(pool.Setting)
-		if !set {
-			continue
+		size, set, err := integerSetting(env, pool.Setting)
+		problems.invalid(pool.Setting, err)
+		if set {
+			*pool.Size = new(int(size))
 		}
-		raw := strings.TrimSpace(value)
-		n, err := strconv.Atoi(raw)
-		if err != nil || strings.TrimLeft(raw, "0123456789") != "" {
-			problems.invalid(pool.Setting, fmt.Errorf("%s=%q (expected a whole number of connections)", pool.Setting, value))
-			continue
-		}
-		*pool.Size = new(n)
 	}
 	return sizes
 }
@@ -153,6 +163,138 @@ func warnRetiredSettings(env settingValues) {
 	}
 }
 
+func refuseBlankFileSettings(env settingValues) error {
+	if blank := blankFileSettings(env); len(blank) > 0 {
+		return blankFileSetting(blank[0])
+	}
+	return nil
+}
+
+func blankFileSettings(env settingValues) []string {
+	var blank []string
+	for _, row := range settings() {
+		names := []string{row.Name}
+		switch {
+		case row.File:
+			names = []string{row.fileVariable(), row.Name}
+		case !strings.HasSuffix(row.Name, "_FILE"):
+			continue
+		}
+		for _, name := range names {
+			if value, set := env.lookup(name); set && strings.TrimSpace(value) == "" {
+				blank = append(blank, name)
+			}
+		}
+	}
+	return blank
+}
+
+func blankFileSetting(name string) error {
+	return &settingFileError{name, "empty", fmt.Errorf("%s is set but empty", name)}
+}
+
+const (
+	blockIndexWakeSetting         = "DISPATCH_TEST_BLOCK_INDEX_WAKE"
+	migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
+)
+
+var testSettingNames = []string{
+	"DISPATCH_TEST_HOOKS",
+	"DISPATCH_TEST_EXTRA_LEASE_CALLER",
+	"DISPATCH_TEST_SETTLE_DELAY",
+	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD",
+	"DISPATCH_TEST_STREAM_KEEP_PERIOD",
+	"DISPATCH_TEST_MARK_WAIT",
+	"DISPATCH_TEST_UNRECORDED_MARK_TTL",
+	"DISPATCH_TEST_ROOM_QUERY_DEADLINE",
+	"DISPATCH_TEST_ROOM_REREAD",
+	"DISPATCH_TEST_ROOM_DROP_LEGACY",
+	"DISPATCH_TEST_STORE_DELIVERY_LIMIT",
+	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
+	"DISPATCH_TEST_CREDENTIAL_CHECK",
+	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW",
+	"DISPATCH_TEST_DEFINE_BOUND",
+	"DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE",
+	"DISPATCH_TEST_HORIZON_STALL_AFTER",
+	"DISPATCH_TEST_HORIZON_WARN_EVERY",
+	"DISPATCH_TEST_EDIT_NOTICE_QUIET",
+	blockIndexWakeSetting,
+	migrateTestRetryBudgetSetting,
+	"DISPATCH_TEST_ROSTER_UNCACHED",
+	"DISPATCH_TEST_EMBEDDER_OFF",
+	"DISPATCH_TEST_CREATE_STAGED",
+	"DISPATCH_TEST_RECONCILE_AT_START",
+	"DISPATCH_TEST_MIGRATE_WAIT_ONCE",
+	"DISPATCH_TEST_HOLD_DECISIONS_STEP",     // kept for one release: decisions-step
+	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", // kept for one release: decisions-step
+	"DISPATCH_TEST_VERSION_PASS_INTERVAL",
+	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
+	"DISPATCH_TEST_MERGE_BOT_FAST",
+	"DISPATCH_TEST_CI_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE",
+	"DISPATCH_TEST_DB_SAMPLE_INTERVAL",
+	"DISPATCH_TEST_DB_SIZE_INTERVAL",
+	"DISPATCH_TEST_DB_SIZE_RETRY",
+	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS",
+	"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS",
+	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE",
+	"DISPATCH_TEST_ENVOY_CALL_DEADLINE",
+	"DISPATCH_TEST_REDELIVERY_INTERVAL",
+	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_LEASE_INTERVAL",
+	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY",
+	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE",
+	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL",
+	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD",
+	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD",
+	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL",
+	"DISPATCH_TEST_PROCESS_HEARTBEAT",
+	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT",
+	"DISPATCH_TEST_BOOT_REPAIR_RETRY",
+	"DISPATCH_TEST_HTTP_DRAIN",
+	"DISPATCH_TEST_DELIVERY_COMMIT",
+	"DISPATCH_TEST_POOL_BUDGET",
+	"DISPATCH_TEST_POOL_IDLE",
+	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT",
+	"DISPATCH_TEST_CI_RECONCILE_AT_START",
+	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY",
+	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD",
+	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND",
+	"DISPATCH_TEST_SEARCH_INDEX_RETRY",
+	"DISPATCH_TEST_RATE_READING_BEFORE_RESET",
+	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD",
+	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY",
+	"DISPATCH_TEST_OIDC_GIVE_UP",
+	"DISPATCH_TEST_RUM_INTAKE_ORIGIN",
+	"DISPATCH_TEST_MODEL_URL",
+	"DISPATCH_TEST_MODELS",
+	"DISPATCH_TEST_MODELS_AZURE_ENDPOINT",
+	"DISPATCH_TEST_MODELS_AZURE_API_VERSION",
+	"DISPATCH_TEST_MODELS_AZURE_SCOPE",
+	"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE",
+	"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT",
+	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE",
+	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE",
+	"DISPATCH_TEST_BROKER_IAM_URL",
+}
+
+func refuseTestSettings(env settingValues, problems *settingProblems) {
+	if testSettingsTaken {
+		return
+	}
+	for _, name := range testSettingNames {
+		if env.get(name) != "" {
+			problems.add(name, "refused", fmt.Errorf("%s is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it", name))
+			if problems.stop() {
+				return
+			}
+		}
+	}
+}
+
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
 }
@@ -166,7 +308,11 @@ type settingValue struct {
 
 func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
-	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings))
+	count := len(rows) + len(removedSettings) + len(retiredSettings)
+	if !testSettingsTaken {
+		count += len(testSettingNames)
+	}
+	values := make(settingValues, count)
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -182,6 +328,11 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	}
 	for _, retired := range retiredSettings {
 		read(retired.Name)
+	}
+	if !testSettingsTaken {
+		for _, name := range testSettingNames {
+			read(name)
+		}
 	}
 	return values
 }
@@ -203,21 +354,52 @@ func (values settingValues) get(name string) string {
 	return value
 }
 
-func fileSetting(env settingValues, name string) (string, *settingFileError) {
+func fileSetting(env settingValues, name string) (value, variable string, err error) {
 	fileVariable := name + "_FILE"
 	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			class := fileerr.Class(err)
-			return "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
+			return "", "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
 		}
-		value := strings.TrimSpace(string(data))
-		if value == "" {
-			return "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
+		if value = strings.TrimSpace(string(data)); value == "" {
+			return "", "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
 		}
-		return value, nil
+		return value, fileVariable, nil
 	}
-	return strings.TrimSpace(env.get(name)), nil
+	if value = strings.TrimSpace(env.get(name)); value == "" {
+		return "", "", nil
+	}
+	return value, name, nil
+}
+
+func integerSetting(env settingValues, name string) (int64, bool, error) {
+	rule := integerRuleOf(name)
+	raw, set := env.lookup(name)
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		if set && rule.RefuseBlank {
+			return 0, false, fmt.Errorf("%s is set but empty", name)
+		}
+		return 0, false, nil
+	}
+	if n, ok := text.Digits(value); ok && n >= rule.Min && n <= rule.Max {
+		return n, true, nil
+	}
+	return 0, false, fmt.Errorf("%s=%q (expected %s)", name, value, rule.Expected)
+}
+
+func integerRuleOf(name string) *integerRule {
+	for _, row := range settings() {
+		if row.Name != name {
+			continue
+		}
+		if row.Integer != nil {
+			return row.Integer
+		}
+		break
+	}
+	panic(fmt.Sprintf("envoy-dispatch reads %s as an integer, which its settings table (cmd/dispatch/settings_*.go) does not list as an integer row", name))
 }
 
 type settingEntry struct {
@@ -311,7 +493,7 @@ func mergeWindowCIGateWithoutRepos(env settingValues) error {
 	return nil
 }
 func mergeBotModesWithoutRepos(env settingValues) error {
-	if err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
+	if _, err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
 	}
 	return nil
@@ -348,7 +530,11 @@ func mergeBotStacksWithoutRepos(env settingValues) error {
 }
 
 func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
-	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
+	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if err != nil {
+		return mergewindow.ApprovalCheck{}, err
+	}
+	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID, repos)
 	if err != nil {
 		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
@@ -356,7 +542,11 @@ func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.Ap
 }
 
 func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
-	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")); err != nil {
+	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if err != nil {
+		return err
+	}
+	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
 	return nil
@@ -429,14 +619,8 @@ func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *setting
 			problems.invalid(name, err)
 		}
 	}
-	var id int64
-	var idErr error
-	if raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID")); raw != "" {
-		if id, idErr = strconv.ParseInt(raw, 10, 64); idErr != nil || id <= 0 {
-			idErr = fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
-		}
-		problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
-	}
+	id, _, idErr := integerSetting(env, "DISPATCH_CANCEL_APP_ID")
+	problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
 	var pem string
 	var pemErr error
 	if raw := env.get("DISPATCH_CANCEL_APP_PEM_B64"); strings.TrimSpace(raw) != "" {

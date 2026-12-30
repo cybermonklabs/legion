@@ -42,26 +42,6 @@ func Backfill(ctx context.Context, database *store.Store, out io.Writer) (Backfi
 }
 
 func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule int) (BackfillReport, error) {
-	report, moved := backfillBeforeAskNodesAt(ctx, database, out, rule)
-	if moved != nil && !onlyProjectMoved(moved) {
-		return report, moved
-	}
-	for _, write := range askPasses {
-		done, err := write(ctx, database)
-		report.Kinds = append(report.Kinds, done)
-		writeKindBackfill(out, done)
-		if err != nil {
-			return report, errors.Join(moved, err)
-		}
-	}
-	return report, moved
-}
-
-func BackfillBeforeAskNodes(ctx context.Context, database *store.Store, out io.Writer) (BackfillReport, error) {
-	return backfillBeforeAskNodesAt(ctx, database, out, refs.BlockIndexMarkingRule)
-}
-
-func backfillBeforeAskNodesAt(ctx context.Context, database *store.Store, out io.Writer, rule int) (BackfillReport, error) {
 	report := BackfillReport{}
 	if err := requireBackfillIndexes(ctx, database); err != nil {
 		return report, err

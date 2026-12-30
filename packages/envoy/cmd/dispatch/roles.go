@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 type jobID int
@@ -39,6 +41,7 @@ const (
 	jobBM25CountsFill
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
+	jobEmbedderKeepWarm
 	jobSchemaAdmission
 	jobGitHubRateReading
 	jobHorizonObserver
@@ -85,6 +88,8 @@ const (
 	jobLegionIntake
 	jobSearchCoverageCounts
 	jobSearchCoverageReport
+	jobSearchUpkeep
+	jobSearchUpkeepRecount
 	jobSuggestionOutcomeSweep
 	jobCheckStates
 	jobLegionFacts
@@ -126,11 +131,12 @@ var jobs = [...]struct {
 	jobBM25CountsFill:                 {"BM25 counts fill", apiRole, []string{"BM25 counts fill"}, []string{"search-items-fill"}},
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
+	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
-	jobEmbeddingQueue:                 {"embedding queue", workerRole, nil, nil},
+	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
@@ -172,6 +178,8 @@ var jobs = [...]struct {
 	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
 	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
 	jobSearchCoverageReport:           {"search coverage report", workerRole, []string{"search coverage report"}, []string{embedqueue.ReportLease}},
+	jobSearchUpkeep:                   {"search upkeep", workerRole, upkeep.LeaseCallers(), []string{upkeep.HoldName}},
+	jobSearchUpkeepRecount:            {"search upkeep recount", workerRole, nil, nil},
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
 	jobCheckStates:                    {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
 	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
@@ -197,6 +205,8 @@ func leaseCallersOf(set roles.Set) []string {
 type bootLeases struct {
 	jobs            [len(jobs)]*store.LeasePool
 	keywordFill     *store.RawLeasePool
+	embeddingQueue  *store.RawLeasePool
+	upkeep          *store.RawLeasePool
 	pushSender      *store.RawLeasePool
 	deliveryIntakes delivery.IntakeLeases
 	legionIntake    delivery.DurableLeases
@@ -213,6 +223,10 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 		switch jobID(id) {
 		case jobKeywordFill:
 			leases.keywordFill, err = callers.ForAll(job.callers...)
+		case jobEmbeddingQueue:
+			leases.embeddingQueue, err = callers.ForAll(job.callers...)
+		case jobSearchUpkeep:
+			leases.upkeep, err = callers.ForAll(job.callers...)
 		case jobPushSender:
 			leases.pushSender, err = callers.ForAll(job.callers...)
 		case jobDeliveryIntakes:
@@ -298,5 +312,5 @@ func logProcessRoles(ctx context.Context, boot bootConfig, callers int, process 
 		slog.Int("lease_callers", callers),
 		slog.String("process", process),
 	)
-	slog.LogAttrs(ctx, slog.LevelInfo, "dispatch: roles", fields...)
+	slog.LogAttrs(ctx, slog.LevelInfo, accesslog.RolesMessage, fields...)
 }
