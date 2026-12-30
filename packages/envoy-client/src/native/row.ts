@@ -76,9 +76,9 @@ export function putNext<T>(
   if (row.entries.some((entry) => entry.key === key)) return row;
   const entries = [...row.entries];
   const behind = entries.reduce((last, other, at) => (isEarlier(other.item) ? at + 1 : last), 0);
-  const isLater = (other: Entry<T>): boolean =>
-    row.pause === "from-first-held" ? !isOpen(other) : isWaiting(other) || isGone(other);
-  const next = entries.findIndex((other, at) => at >= behind && isLater(other));
+  const next = entries.findIndex(
+    (other, at) => at >= behind && (isWaiting(other) || isGone(other))
+  );
   entries.splice(next === -1 ? entries.length : next, 0, { key, item, place: WAITING });
   return { ...row, entries };
 }

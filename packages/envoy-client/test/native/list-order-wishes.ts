@@ -168,9 +168,10 @@ export class WishJudge {
       const isEnded = this.waiting.some(
         (wish) => wish.topic === topic && wish.kind === "unfollow" && !wishes.has(wish.id)
       );
+      const { from, to } = this.#waits.get(topic) ?? { from: 0, to: 0 };
       this.#waits.set(topic, {
-        from: this.#clock + (isEnded ? 0 : ms),
-        to: this.#clock + Math.min(DAY, ms * 1.25),
+        from: Math.max(from, this.#clock + (isEnded ? 0 : ms)),
+        to: Math.max(to, this.#clock + Math.min(DAY, ms * 1.25)),
       });
     }
     for (const refusal of refused) {
