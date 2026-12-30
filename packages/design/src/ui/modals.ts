@@ -83,7 +83,6 @@ export function moveAcrossModal(
   backwards: boolean
 ): boolean {
   const above = stopsAbove(modal, backwards);
-  if (above.length === 0) return false;
   const inside = tabStopsIn(modal, backwards);
   const stops = [...inside, ...above];
   const at = stops.indexOf(active);
@@ -91,7 +90,11 @@ export function moveAcrossModal(
   const next = at === -1 ? stopsBefore(active, inside) : at + 1;
   const ahead = [...stops.slice(next), ...stops.slice(0, at === -1 ? next : at)];
   if (backwards) ahead.reverse();
-  if (modal.contains(active) && ahead[0] !== undefined && modal.contains(ahead[0])) return false;
+  const behind = backwards ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING;
+  const [to] = ahead;
+  if (to !== undefined && modal.contains(active) && modal.contains(to)) {
+    if ((active.compareDocumentPosition(to) & behind) === 0) return false;
+  }
   for (const stop of ahead) {
     stop.focus();
     if (focused() === stop) break;
