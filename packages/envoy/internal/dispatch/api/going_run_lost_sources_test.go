@@ -143,7 +143,7 @@ func TestARunStartedAgainFinishesTheAnswerItShowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "",
-		func(a *AgentListener) { a.s.deps.ChangeWriter = &recordedWriter{answer: harbourAnswer} })
+		agentWrites(&recordedWriter{answer: harbourAnswer}))
 	testwait.Until(t, "the run to answer or to wait for its person", func() (string, bool) {
 		res := dispatchRequest(t, w.bob, http.MethodGet, commandBarRuns+"/"+run, nil, "")
 		requireCommandStatus(t, "read the run", res, http.StatusOK)

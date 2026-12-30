@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -35,16 +36,16 @@ func TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject(t *te
 				on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
 					sent_at = excluded.sent_at, expires_at = excluded.expires_at`, session, tc.project)
 			var listener *AgentListener
-			startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { listener = a })
+			startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(_ *goingagent.Agent, a *AgentListener) { listener = a })
 			reader := model.Actor{Kind: "user", ID: commandWitnessBob, Credential: personCredential, Proven: true}
-			work := &changeWork{a: listener}
-			if err := work.recordRead(t.Context(), reader, "/api/v1/agents",
+			var sources goingSourceList
+			if err := listener.recordRead(t.Context(), &sources, reader, "/api/v1/agents",
 				agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(`[{"session_id":"` + session + `","title":"Rekey the harbour"}]`)}); err != nil {
 				t.Fatal(err)
 			}
 			withheld := func() bool {
 				t.Helper()
-				lost, err := w.server.hiddenSources(t.Context(), reader, work.sources.all())
+				lost, err := w.server.hiddenSources(t.Context(), reader, sources.all())
 				if err != nil {
 					t.Fatal(err)
 				}

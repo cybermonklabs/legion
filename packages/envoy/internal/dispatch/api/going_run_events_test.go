@@ -66,7 +66,7 @@ func TestCommandBarTellsTheRunsReaderWhatBecameOfEachApprovedChange(t *testing.T
 		commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}, commandTick{Row: 2, Tick: true}, commandTick{Row: 3, Tick: true}), http.StatusOK)
 	w.answerWritesTo(closed, apicode.IssueClosed.Status(), errorBody{Code: apicode.IssueClosed.Name(), Error: "the issue is closed"})
 	w.answerWritesTo(hidden, apicode.IssueClosed.Status(), errorBody{Code: apicode.IssueClosed.Name(), Error: commandWitnessProject + "-9999 holds it"})
-	w.plannerCarriesOut(t, 0)
+	w.plannerCarriesOut(t, lastTryAtOnce)
 	run := w.reaches(t, path, "done")
 
 	want := []streamedRun{
@@ -119,7 +119,7 @@ func TestARowEventNamesNoIssueThatAReaderOfTheRunMayNotSee(t *testing.T) {
 	seedExec(t, w.db, "put the pier issue under the vault issue", `update issues set parent_key = $1 where key = $2`, private, grandchild)
 	path, _ := w.propose(t, "move it", agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: commandJSON(t, map[string]string{"issue": child, "parent": grandchild})})
 	requireCommandStatus(t, "approve the move", w.review(t, path, w.readPlan(t, path), commandTick{Row: 0, Tick: true}), http.StatusOK)
-	w.plannerCarriesOut(t, 0)
+	w.plannerCarriesOut(t, lastTryAtOnce)
 	w.reaches(t, path, "done")
 	if row := w.readPlan(t, path).Rows[0]; row.State != "failed" || !strings.Contains(row.Reason, private) {
 		t.Fatalf("control: the plan read gives %s %q, want the refusal that names %s", row.State, row.Reason, private)
@@ -213,7 +213,7 @@ func TestAnUndoTellsTheRunsReaderWhichChangesWentBackAndWhichStayed(t *testing.T
 	path, _ := w.propose(t, "close both", goingClose(t, back), goingClose(t, kept))
 	requireCommandStatus(t, "approve both closes", w.review(t, path, w.readPlan(t, path),
 		commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true}), http.StatusOK)
-	w.plannerCarriesOut(t, 0)
+	w.plannerCarriesOut(t, lastTryAtOnce)
 	w.requireRowsDone(t, w.reaches(t, path, "done"), 2)
 	requireCommandStatus(t, "Bob opens one again", dispatchRequest(t, w.bob, http.MethodPatch, "/api/v2/issues/"+kept,
 		map[string]string{"status": "in_progress"}, ""), http.StatusOK)

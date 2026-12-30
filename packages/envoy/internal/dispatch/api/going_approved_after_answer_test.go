@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -88,7 +89,7 @@ func TestAnApprovedChangeIsMadeWhateverTheAnswerBeforeItRead(t *testing.T) {
 			createTestIssue(t, w.alice, "VAULT", "Harbour gate waits for its key")
 			writer := &recordedWriter{answer: "[" + issue + "](1) waits for a spare part."}
 			startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"asks", "op:status"}, picks: map[string]string{"status:" + issue: "done"}},
-				"", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+				"", agentWrites(writer))
 			path := w.ask(t, goingRunInput{Words: tc.words, Line: "do"})
 			w.reaches(t, path, "waiting")
 			if w.replies(t, path) == "" {
@@ -131,12 +132,12 @@ func TestAnAnswerCutByARestartIsGivenWhateverItHadRead(t *testing.T) {
 			issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp sticks in frost")
 			path := w.ask(t, goingRunInput{Words: "how is " + issue + " going", Line: "ask"})
 			run := strings.TrimPrefix(path, commandBarRuns+"/")
-			planner := w.server.changePlanner(ctx)
-			claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "before-restart"})
+			agent, listener := w.server.agentOf(ctx)
+			claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: "before-restart"})
 			if refusal != nil || claim.Run == nil {
 				t.Fatalf("claim the run: %+v, %v", claim, refusal)
 			}
-			if _, err := (questionWork{&changeWork{a: planner, run: *claim.Run}}).Get(ctx, "Read "+tc.key, "/api/v2/issues/"+tc.key); err != nil {
+			if _, err := goingagent.NewWork(agent, *claim.Run).Question().Get(ctx, "Read "+tc.key, "/api/v2/issues/"+tc.key); err != nil {
 				t.Fatal(err)
 			}
 			if tc.grow {
@@ -148,7 +149,7 @@ func TestAnAnswerCutByARestartIsGivenWhateverItHadRead(t *testing.T) {
 			}
 			w.expireLease(t, run)
 			writer := &recordedWriter{answer: "[" + issue + "](1) waits for a spare part."}
-			startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+			startChangePlanner(t, w.server, &scriptedDecisions{}, "", agentWrites(writer))
 			if end := w.endOf(t, path); end != "done" {
 				t.Fatalf("the run ends %q after the restart, want done", end)
 			}
