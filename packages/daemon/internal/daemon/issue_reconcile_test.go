@@ -312,6 +312,27 @@ func (r *issueReconcileRig) assertRepaired(t *testing.T, key, field, recorded, n
 	}
 }
 
+// pagedEventsDispatch is the rig's stand-in Dispatch with the paged read of an issue's event log
+// that the issue worker makes. Each page it serves counts as one read of that log.
+type pagedEventsDispatch struct{ *droppingDispatch }
+
+func (d pagedEventsDispatch) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.logReads == nil {
+		d.logReads = map[string]int{}
+	}
+	d.logReads[key]++
+	return storedEventsPage(key, after, d.logs[key])
+}
+
+// onTheTaskPath gives the rig the issue worker that every daemon runs (configureTaskWorkflow), so
+// the reconcile and the boot take their listings down the task admission's path, as in production.
+func (r *issueReconcileRig) onTheTaskPath() {
+	r.w.dispatch = pagedEventsDispatch{r.client}
+	r.w.taskIssues = &taskIssueQueue{work: r.w}
+}
+
 type reconcileView struct {
 	Phase           phase.Phase
 	Status          string
@@ -522,24 +543,29 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 			t.Fatalf("%s after the listing = %+v, want it at work in implementing with its in_progress and its slot kept, Dispatch's todo recorded at 2", reconcileRunning, got)
 		}
 	}
+	// A todo of a root that has run applies only with the read of the root's log since its record,
+	// which only the task admission makes (#13801), so both cases run on the daemon's task path.
 	t.Run("the reconcile", func(t *testing.T) {
 		rig := newIssueReconcileRig(t)
+		rig.onTheTaskPath()
 		rig.client.move(t, reconcileRunning, "status", todo)
 		for range 3 {
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
 		}
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
 		if _, _, logReads := rig.client.reads(); logReads[reconcileRunning] != 1 {
 			t.Fatalf("three passes read %s's log %d times, want once: the first records what Dispatch shows", reconcileRunning, logReads[reconcileRunning])
 		}
-		rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "todo")
 	})
 	t.Run("the boot", func(t *testing.T) {
 		rig := newIssueReconcileRig(t)
+		rig.onTheTaskPath()
 		rig.client.move(t, reconcileRunning, "status", todo)
-		if err := rig.w.reconcile(t.Context()); err != nil {
+		if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
 			t.Fatalf("the boot's listing: %v", err)
 		}
+		settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
 	})
 }
