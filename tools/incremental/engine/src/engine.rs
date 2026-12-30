@@ -857,10 +857,8 @@ impl<'a> Engine<'a> {
         }
         let facts = &self.store.facts;
         let mut ways = Ways::new(&self.world);
-        // A directory that it said it made says nothing of what another one makes in there.
-        let wrote = self.touched_by.get(unit).map_or(&[][..], Vec::as_slice);
-        let is_mine = |at: &Path| self.made.around(at).contains(&unit) || wrote.iter().any(|path| path.starts_with(at));
-        let is_theirs = |at: &Path| self.made.around(at).into_iter().any(|maker| maker != unit) && !is_mine(at);
+        let is_theirs =
+            |at: &Path| self.made.around(at).into_iter().any(|maker| maker != unit) && !self.is_written_by(unit, at);
         let is_output = |number| matches!(facts.questions.get(number), Question::Output(maker, _) if maker != unit);
         let mut others_make = |number: QuestionNo| match facts.questions.get(number) {
             Question::Output(..) => is_output(number),
@@ -895,19 +893,7 @@ impl<'a> Engine<'a> {
                         // No time says since when the plug-in answers something else.
                         return (*self.answer(asker, note.question) != note.answer).then(|| text(question));
                     }
-                    if !World::answers(question) {
-                        return None;
-                    }
-                    let path = world::path_of(question);
-                    let is_so = self.world.answer(question).is_some_and(|now| holds(&note.answer, &now));
-                    let is_later = || ended.is_none_or(|by| self.world.since(question, by, false) != Since::Same);
-                    // What it wrote right before its end has a time from which nobody can tell that it was before.
-                    let is_by_it = || {
-                        matches!(question, Question::File(_) | Question::Link(_))
-                            && path.is_some_and(|path| is_mine(&self.world.place(path)))
-                    };
-                    let name = || path.map_or_else(|| text(question), str::to_owned);
-                    (!is_so && is_later() && !is_by_it()).then(name)
+                    self.changed_since(unit, *number, Some(ended))
                 };
                 other.iter().find_map(is_old)
             });
@@ -924,6 +910,65 @@ impl<'a> Engine<'a> {
         // Who vouches for it is not told: the unit is one that ran.
         let observed_by = record.observed_by.or(Some(Observer::PlugIn));
         Some(Rc::new(Record { notes, sees, observed_by, complete: Complete::Yes, ..Record::clone(&record) }))
+    }
+
+    /// Whether this unit made or wrote what is at this path or below it, by what it said. A directory that it made says nothing of
+    /// what another one makes in there.
+    fn is_written_by(&self, unit: &str, at: &Path) -> bool {
+        let wrote = self.touched_by.get(unit).into_iter().flatten();
+        self.made.around(at).contains(&unit) || wrote.into_iter().any(|path| path.starts_with(at))
+    }
+
+    /// What this note of a unit asks about, where the engine answers that itself and finds something else now. For a unit that ran,
+    /// `ended` is as of when it had ended, where that is known: what it changed itself before that does not count.
+    fn changed_since(&self, unit: &str, note: NoteNo, ended: Option<Option<Moment>>) -> Option<String> {
+        let note = self.store.facts.notes.get(note);
+        let question = self.store.facts.questions.get(note.question);
+        if !World::answers(question) || self.world.answer(question).is_some_and(|now| holds(&note.answer, &now)) {
+            return None;
+        }
+        let path = world::path_of(question);
+        if let Some(ended) = ended {
+            // What it wrote right before its end has a time from which nobody can tell that it was before.
+            let is_by_it = matches!(question, Question::File(_) | Question::Link(_))
+                && path.is_some_and(|path| self.is_written_by(unit, &self.world.place(path)));
+            if is_by_it || ended.is_some_and(|by| self.world.since(question, by, false) == Since::Same) {
+                return None;
+            }
+        }
+        Some(path.map_or_else(|| text(question), str::to_owned))
+    }
+
+    /// Says of each unit where something that it read changed again after all had been decided once more. This run decides no third
+    /// time, and the next one does. An answer of the plug-in is not asked again for this.
+    pub(crate) fn tell_left(&mut self) {
+        self.moved();
+        let mut left = Vec::new();
+        // Each unit with a note that is so shares it with most others.
+        let mut is_so: Set<NoteNo> = Set::default();
+        for (unit, held) in self.held.iter().filter(|(unit, _)| !self.told_old.contains(*unit)) {
+            let ran = self.ran_in_this(unit);
+            let ended = ran.as_ref().map(|(by, _)| held.at.as_of(u64::try_from(by.as_nanos()).ok()?));
+            let Some(record) = ran.as_ref().map(|(_, record)| record).or(held.record.as_ref()) else { continue };
+            let changed = record.notes.iter().flat_map(|list| list.iter()).find_map(|note| {
+                if is_so.contains(note) {
+                    return None;
+                }
+                let changed = self.changed_since(unit, *note, ended);
+                if changed.is_none() && ended.is_none() {
+                    is_so.insert(*note);
+                }
+                changed
+            });
+            left.extend(changed.map(|name| (unit.clone(), name)));
+        }
+        left.sort_unstable();
+        for (unit, name) in left {
+            let what =
+                "changed after all had been decided once more, and one run does that once: the next run decides it";
+            crate::aside::tell(&format!("{unit}: {name} {what}"));
+            self.told_old.insert(unit);
+        }
     }
 
     /// When this unit ended in this run, where it ran in it, and the record of that, for a host that looks back.
