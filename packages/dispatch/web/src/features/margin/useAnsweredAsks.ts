@@ -113,13 +113,14 @@ export function useAnsweredAsks(
     const answeredInRefused = new Set(
       refused?.flatMap((ask) => (ask.state === "answered" && ask.answer !== null ? [ask.id] : []))
     );
+    const unanswered = (asks: readonly AskWithTrees[]) =>
+      asks.filter(({ id }) => !answeredInRefused.has(id));
     if (alternate === undefined) {
       return {
         all: preferred,
-        listed: preferred,
+        listed: unanswered(preferred),
         listedReadAt: () => preferredAt,
-        listedAnswered: (id: string) =>
-          answeredInRefused.has(id) || preferredAnswers?.has(id) === true,
+        listedAnswered: (id: string) => preferredAnswers?.has(id) === true,
       };
     }
     const byId = new Map(preferred.map((ask) => [ask.id, ask]));
@@ -137,10 +138,9 @@ export function useAnsweredAsks(
     const all = fromAlternate.size === 0 ? preferred : [...byId.values()];
     return {
       all,
-      listed: overlapping ? all : preferred,
+      listed: unanswered(overlapping ? all : preferred),
       listedReadAt: (id: string) => (fromAlternate.has(id) ? alternateAt : preferredAt),
       listedAnswered: (id: string) =>
-        answeredInRefused.has(id) ||
         (fromAlternate.has(id) ? alternateAnswers : preferredAnswers)?.has(id) === true,
     };
   }, [

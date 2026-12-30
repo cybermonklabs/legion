@@ -32,6 +32,7 @@ import {
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { readState } from "../../api/page-error";
 import { issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -1238,6 +1239,58 @@ test("a pending margin card keeps its place when a later-started document read m
     view.unmount();
     client.clear();
     for (const spy of [lists, write, getAsk, getIssue]) spy.mockRestore();
+  }
+});
+
+test("an ask that a refused whole list had as answered leaves Needs you when a returning reader reaches the margin", async () => {
+  const user = userEvent.setup();
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const answered: Ask = {
+    ...anchoredAsk,
+    answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "bob" },
+    state: "answered",
+  };
+  const pending = { ...unanchoredAsk, id: "unrelated-pending" };
+  const wholeAsks = issueAsksQuery(issue.key).queryKey;
+  const refused = new ApiError(403, { code: "FORBIDDEN", error: "not a member" });
+  const read = (queryKey: readonly unknown[], answer: () => Promise<IssueAskRow[]>) =>
+    client.prefetchQuery({ queryFn: answer, queryKey, staleTime: 0 });
+  client.setQueryData(["issue", issue.key], issue);
+  client.setQueryData(["user-state"], {});
+  client.setQueryData(issueMarginCommentsKey(issue.key, specArtifact.id), []);
+  await read(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, async () => [
+    askRow(anchoredAsk),
+    askRow(pending),
+  ]);
+  await read(wholeAsks, async () => [askRow(answered), askRow(pending)]);
+  await read(wholeAsks, () => Promise.reject(refused));
+  expect(readState(client, wholeAsks).kind, "SETUP: the whole list is refused").toBe("refused");
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const getAsk = answerAskThreads(anchoredAsk, pending);
+  const lists = spyOn(api, "listIssueAsks").mockRejectedValue(refused);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await marginAskCard(anchoredAsk.id, "needs-you");
+    const pendingCard = await marginAskCard(pending.id, "needs-you");
+    await user.click(within(pendingCard).getByRole("radio", { name: "Ship" }));
+    await waitFor(() =>
+      expect(document.querySelector(`[data-margin-item="${anchoredAsk.id}"]`)).toBeNull()
+    );
+    await marginAskCard(pending.id, "needs-you");
+  } finally {
+    view.unmount();
+    client.clear();
+    for (const spy of [lists, getAsk, getIssue]) spy.mockRestore();
   }
 });
 

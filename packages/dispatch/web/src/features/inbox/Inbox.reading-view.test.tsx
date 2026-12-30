@@ -30,7 +30,14 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
-import { armHandOff, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
+import {
+  armHandOff,
+  holdHandOff,
+  pressArmed,
+  pressLive,
+  pressMadeIn,
+  pressOfWrite,
+} from "../../components/focus-place";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
 import type * as BrowserTimings from "../../lib/browser-timings";
 import * as browserTimings from "../../lib/browser-timings";
@@ -2507,6 +2514,8 @@ test("below the split width an open row the reader's own Assign to me left in th
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
+    const press = pressOfWrite();
+    expect(pressLive(press)).toBe(true);
     served = [
       {
         ...(rows[0] as InboxRow),
@@ -2523,6 +2532,7 @@ test("below the split width an open row the reader's own Assign to me left in th
       expect(within(view).queryByRole("button", { name: /Assign CORE-3 to me/ })).toBeNull()
     );
     expect(address()).toBe("/?item=ask-oa&assignee=everyone");
+    await waitFor(() => expect(pressLive(press)).toBe(false));
 
     served = [rows[1] as InboxRow];
     await act(async () => {

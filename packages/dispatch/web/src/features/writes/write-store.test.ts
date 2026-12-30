@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, jest, mock, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -2163,12 +2164,15 @@ test("the press of a write that was made before lasts for ACTION_BOUND_MS after 
       expect(await landed).toBeNull();
       expect(reads).toBe(2);
       await tick(ACTION_BOUND_MS + 1_000);
+      await turn();
       expect(pressLive(press)).toBe(true);
 
       reread.resolve(["bob"]);
       await tick(ACTION_BOUND_MS - 1_000);
+      await turn();
       expect(pressLive(press)).toBe(true);
       await tick(2_000);
+      await turn();
       expect(pressLive(press)).toBe(false);
     } finally {
       stop();
@@ -2196,10 +2200,12 @@ test("a quiet write made under an armed press lasts with that press", async () =
         write: attemptOf(patch, () => answer.promise),
       });
       await tick(ACTION_BOUND_MS + 1_000);
+      await turn();
       expect(pressLive(press)).toBe(true);
       answer.resolve(null);
       await landed;
       await tick(ACTION_BOUND_MS + 1_000);
+      await turn();
       expect(pressLive(press)).toBe(false);
     } finally {
       define.remove();
