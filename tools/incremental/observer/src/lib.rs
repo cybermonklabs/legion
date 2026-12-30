@@ -352,6 +352,15 @@ impl Watched {
         self.world.looked_at(unit, files)
     }
 
+    /// Those of these files that the program of this unit used as it started ([`at_start`](Self::at_start)), and that were one
+    /// and the same file at each use after that too: with the same number on the disk, and neither its content nor anything
+    /// else of it changed, by this unit or by one that ran beside it. Each is named as in the questions. A client can say of
+    /// such a file what stands for its bytes. A directory is none of these, without the look that ends the start there are
+    /// none, and there are none once the record of the unit is made.
+    pub fn unchanged(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+        self.world.unchanged(unit, files)
+    }
+
     /// Those of these files, with all that is below them, that were not there whenever anything that counts for this unit looked
     /// at them, each named as in the questions. A memory gave the unit nothing there, so the unit did that work itself. A path in
     /// `but` is none of these. Neither is one at which somebody else put something while the unit ran, since it can have looked

@@ -1532,3 +1532,70 @@ fn what_a_unit_beside_put_into_a_memory_was_there_for_the_other_one() {
         worker.end();
     }
 }
+
+/// A client says what stands for the bytes of a program that a unit used again after its start. That holds only for the file that
+/// started.
+#[test]
+fn a_file_of_the_start_is_unchanged_only_where_it_was_the_same_at_each_use() {
+    // The order `else` is somebody's who is not the work: it writes there.
+    let cases: [(&str, &[&str], &[&str]); 9] = [
+        ("used to start alone", &["read a.txt", "ready one"], &["a.txt"]),
+        ("and read again", &["read a.txt", "ready one", "read a.txt"], &["a.txt"]),
+        ("and by another program", &["read a.txt", "ready one", "runs /bin/cat a.txt"], &["a.txt"]),
+        ("not used to start", &["ready one", "read a.txt"], &[]),
+        ("it never said that its start was over", &["read a.txt", "read a.txt"], &[]),
+        ("it wrote there", &["read a.txt", "ready one", "make a.txt", "read a.txt"], &[]),
+        ("it put another one there", &["read a.txt", "ready one", "take a.txt", "make a.txt", "read a.txt"], &[]),
+        ("somebody else wrote there", &["read a.txt", "ready one", "else a.txt", "read a.txt"], &[]),
+        ("before it was over", &["read a.txt", "else a.txt", "ready one", "read a.txt"], &[]),
+    ];
+    for (number, (name, orders, wants)) in cases.into_iter().enumerate() {
+        let (scratch, settings) = ready(&format!("unchanged-{number}"));
+        let mut worker = start(&settings, &scratch.at);
+        for order in [&["begin one"], orders, &["end one"]].concat() {
+            match order.strip_prefix("else ") {
+                Some(at) => drop(scratch.write(at, "else\n")),
+                None => assert_eq!(worker.ask(order), "ok", "{name}: {order}"),
+            }
+        }
+        let files = ["a.txt", "b.txt", "."].map(|one| scratch.at.join(one));
+        assert_eq!(worker.watched.unchanged("one", &files), wants, "{name}");
+        worker.end();
+    }
+}
+
+/// The same with a unit beside it that writes to the file: that is no one and the same file at each use, also where the write came
+/// before the first use or after the last one, since no order counts.
+#[test]
+fn a_file_of_the_start_that_a_unit_beside_wrote_was_not_the_same_at_each_use() {
+    let (same, with_two): (&[&str], &[(&str, &str)]) = (&["a.txt"], &[("a.txt", "two")]);
+    // Each unit uses the file as it starts and once more. `U` stands for that.
+    let uses = ["read a.txt", "ready one", "read a.txt"];
+    let cases: [(&str, &[&str], &[&str], &[(&str, &str)]); 6] = [
+        ("before the first use", &["works two", "begin one", "ask =a.txt", "U"], &[], with_two),
+        ("after the last use", &["works two", "begin one", "U", "ask =a.txt"], &[], with_two),
+        ("another file", &["works two", "begin one", "ask =b.txt", "U", "ask =b.txt"], same, &[]),
+        ("it only read it too", &["works two", "begin one", "ask a.txt", "U", "ask a.txt"], same, &[]),
+        ("it was over before", &["works two", "ask =a.txt", "ask end", "begin one", "U"], same, &[]),
+        ("nobody is beside it", &["begin one", "U"], same, &[]),
+    ];
+    for (number, (name, orders, wants, with)) in cases.into_iter().enumerate() {
+        let (scratch, settings) = ready(&format!("unchanged-at-once-{number}"));
+        let mut worker = start(&settings, &scratch.at);
+        let all = orders.iter().flat_map(|one| if *one == "U" { uses.to_vec() } else { vec![*one] });
+        for order in all.chain(["end one"]) {
+            assert_eq!(worker.ask(order), "ok", "{name}: {order}");
+        }
+        let unchanged = worker.watched.unchanged("one", &[scratch.at.join("a.txt")]);
+        assert_eq!(unchanged, wants, "{name}");
+        let parts: Vec<_> = unchanged.iter().map(|path| scratch.at.join(path)).collect();
+        let seen = worker.watched.seen("one", &[], &parts);
+        assert_eq!(raced(&seen), with, "{name}: {seen:?}");
+        assert_eq!(
+            worker.watched.unchanged("one", &[scratch.at.join("a.txt")]),
+            Vec::<String>::new(),
+            "{name}: its record is made"
+        );
+        worker.end();
+    }
+}

@@ -686,6 +686,74 @@ fn a_program_that_uses_its_own_file_after_its_code_began_runs_when_that_changes_
     assert_eq!(project.ran(), ["again", "child", "exe", "late", "link", "named", "reads"]);
 }
 
+/// Runs units whose program is a copy of `prog` that lies in this directory only for this run. Gives those that ran, each with why.
+/// `swaps` has a copy of its own: what it puts there is no longer the same file for any unit beside it.
+fn ran_in(project: &mut Project, dir: &str) -> BTreeMap<String, String> {
+    let (at, own) = (format!("{dir}/prog"), format!("{dir}/own/prog"));
+    fs::create_dir_all(project.scratch.path(dir).join("own")).unwrap();
+    for copy in [&at, &own] {
+        fs::copy(project.scratch.path("prog"), project.scratch.path(copy)).unwrap();
+    }
+    let does = [
+        ("again", "again"),
+        ("cat", "cat:{at}"),
+        ("child", "child"),
+        ("exe", "read:/proc/self/exe"),
+        ("never", "never"),
+        ("nothing", "nothing"),
+        ("read", "read:{at}"),
+        ("swaps", "swaps"),
+    ];
+    let unit = |(name, what): (&str, &str)| {
+        let program = if name == "swaps" { &own } else { &at };
+        format!("{name}=after:{program}:{}", what.replace("{at}", &at))
+    };
+    project.units = does.iter().map(|one| &*unit(*one).leak()).collect();
+    let ran = project.run().into_iter().filter(|(_, how)| how.starts_with("ran")).collect();
+    fs::remove_dir_all(project.scratch.path(dir)).unwrap();
+    ran
+}
+
+/// A plug-in can say what stands for the bytes of a file of the start. Then that can lie elsewhere the next time, and a unit that used
+/// it after its own code began runs only when these bytes change. It has to be one and the same file at each use.
+#[test]
+fn what_stands_for_the_bytes_of_a_program_counts_for_a_unit_that_used_them_after_its_start() {
+    let mut project = Project::new(&[], &["--watch", "--accept", "plug-in"]);
+    fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), project.scratch.path("prog")).unwrap();
+    let after_edit = ["again", "cat", "child", "exe", "never", "read", "swaps"];
+    // One never said that its start was over, and one put another file there.
+    let whole = ["never", "swaps"];
+    assert_eq!(ran_in(&mut project, "one").len(), 8);
+    let ran = ran_in(&mut project, "two");
+    assert!(ran.keys().eq(&whole), "{ran:#?}");
+    edit_program(&project);
+    let ran = ran_in(&mut project, "three");
+    assert!(ran.keys().eq(&after_edit), "{ran:#?}");
+    let ran = ran_in(&mut project, "four");
+    assert!(ran.keys().eq(&whole), "{ran:#?}");
+    let has = |unit: &str| {
+        let record = project.records(unit)[0].to_string();
+        (record.contains(r#"{"own":["bytes","prog"]}"#), record.contains(r#"/prog""#))
+    };
+    assert_eq!((has("read"), has("nothing"), has("swaps")), ((true, false), (false, false), (false, true)));
+}
+
+/// The memory of a program goes out only where the record has the bytes of that program. What stands for them is not enough: it says
+/// nothing of which file the program was.
+#[test]
+fn a_memory_counts_where_only_something_else_stands_for_the_bytes_of_its_program() {
+    let project = Project::new(&["uses=after:one/prog:memory"], &["--watch", "--accept", "plug-in"]);
+    project.scratch.write("store/x", "one");
+    fs::create_dir(project.scratch.path("one")).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), project.scratch.path("one/prog")).unwrap();
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    let record = project.records("uses")[0].to_string();
+    assert!(record.contains(r#"{"own":["bytes","prog"]}"#) && !record.contains(r#""one/prog""#), "{record}");
+    project.scratch.write("store/x", "two");
+    assert_eq!(project.ran(), ["uses"]);
+}
+
 /// A part with both words hides a file only where both hold.
 #[test]
 fn a_part_of_the_start_and_of_programs_hides_only_what_these_programs_used_to_start() {
