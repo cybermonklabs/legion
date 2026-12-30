@@ -2,7 +2,7 @@
 --
 -- A comment with no issue and no document never owes embedding windows, whichever build writes.
 --
--- comment_block_state_owner, a BEFORE INSERT OR UPDATE row trigger on a write that leaves a mark of
+-- comment_block_state_owner, a row trigger before a write of windows_owed_at that leaves a mark of
 -- owed windows, clears the mark for such a comment, by one probe of comments' primary key. The
 -- window arm of either build windows a comment by that mark alone, and the trigger of a comment's
 -- write, its index and a rebuild each set it, so such a comment, whose text its conversation alone
@@ -27,6 +27,6 @@ begin
 end;
 $$;
 
-create trigger comment_block_state_owner before insert or update on comment_block_state
+create trigger comment_block_state_owner before insert or update of windows_owed_at on comment_block_state
   for each row when (new.windows_owed_at is not null)
   execute function comment_block_state_owner();

@@ -60,6 +60,10 @@
 -- trigger writes nothing back, and while it makes a comment, so the comment's triggers owe nothing
 -- (20261230170021) and count no reply again (20261230170022).
 --
+-- A trigger on an update names the columns its function reads. The row security's propagation and
+-- its fill write a row's project keys alone, in up to every row of these tables, and such a write
+-- runs none of the bridge.
+--
 -- The release before this one writes both tables without knowing the bridge. Rolling back past it is
 -- an image rollback alone.
 set local lock_timeout = '500ms';
@@ -186,12 +190,13 @@ begin
     select d.delivery, d.created_at from public.message_deliveries d where d.message_id = m.id order by d.attempt limit 1) f
   where m.id = any (v_ids) and m.target is not null
   on conflict (comment_id, target) do nothing;
-  insert into public.comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, reply_id,
-                                         created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency,
-                                         connected_only, withdrawn_at, command_outcome, command_outcome_at, queues_unknown_session)
-  select d.message_id, m.target, d.attempt, d.delivery, nullif(d.session_id, ''), d.envelope_id, d.state, d.error, d.reply_id,
-         d.created_at, d.claimed_at, d.duplicate, d.requested_by, d.accepted_at, d.accepted_as, d.urgency, d.connected_only,
-         d.withdrawn_at, d.command_outcome, d.command_outcome_at, true
+  insert into public.comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error,
+                                         error_author, reply_id, created_at, claimed_at, duplicate, requested_by, accepted_at,
+                                         accepted_as, urgency, connected_only, withdrawn_at, command_outcome, command_outcome_at,
+                                         queues_unknown_session)
+  select d.message_id, m.target, d.attempt, d.delivery, nullif(d.session_id, ''), d.envelope_id, d.state, d.error,
+         d.error_author, d.reply_id, d.created_at, d.claimed_at, d.duplicate, d.requested_by, d.accepted_at, d.accepted_as,
+         d.urgency, d.connected_only, d.withdrawn_at, d.command_outcome, d.command_outcome_at, true
   from public.message_deliveries d join public.messages m on m.id = d.message_id
   where d.message_id = any (v_ids) and m.target is not null
   on conflict (comment_id, target, attempt) do nothing;
@@ -335,7 +340,7 @@ begin
   return null;
 end;
 $$;
-create trigger write_comment_of_message after insert or update on messages
+create trigger write_comment_of_message after insert or update of body, edited_at, deleted_at, deleted_by on messages
   for each row execute function write_comment_of_message();
 
 create function write_comment_history_of_message() returns trigger language plpgsql as $$
@@ -386,12 +391,13 @@ begin
     values (new.message_id, v_target, new.delivery, case when v_target like 'session:%' then substring(v_target from 9) end,
             public.message_retry_mention_added(new.message_id, new.created_at))
     on conflict (comment_id, target) do nothing;
-    insert into public.comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, reply_id,
-                                           created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency,
-                                           connected_only, withdrawn_at, command_outcome, command_outcome_at, queues_unknown_session)
+    insert into public.comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error,
+                                           error_author, reply_id, created_at, claimed_at, duplicate, requested_by, accepted_at,
+                                           accepted_as, urgency, connected_only, withdrawn_at, command_outcome, command_outcome_at,
+                                           queues_unknown_session)
     values (new.message_id, v_target, new.attempt, new.delivery, nullif(new.session_id, ''), new.envelope_id, new.state, new.error,
-            new.reply_id, new.created_at, new.claimed_at, new.duplicate, new.requested_by, new.accepted_at, new.accepted_as,
-            new.urgency, new.connected_only, new.withdrawn_at, new.command_outcome, new.command_outcome_at, true);
+            new.error_author, new.reply_id, new.created_at, new.claimed_at, new.duplicate, new.requested_by, new.accepted_at,
+            new.accepted_as, new.urgency, new.connected_only, new.withdrawn_at, new.command_outcome, new.command_outcome_at, true);
   elsif tg_op = 'UPDATE' then
     update public.comment_deliveries c set
       delivery = case when new.delivery is distinct from old.delivery then new.delivery else c.delivery end,
@@ -399,6 +405,8 @@ begin
       envelope_id = case when new.envelope_id is distinct from old.envelope_id then new.envelope_id else c.envelope_id end,
       state = case when c.reply_id is null and new.state is distinct from old.state then new.state else c.state end,
       error = case when c.reply_id is null and new.error is distinct from old.error then new.error else c.error end,
+      error_author = case when c.reply_id is null and new.error_author is distinct from old.error_author then new.error_author
+                          else c.error_author end,
       reply_id = coalesce(c.reply_id, new.reply_id),
       claimed_at = case when new.claimed_at is distinct from old.claimed_at then new.claimed_at else c.claimed_at end,
       duplicate = case when new.duplicate is distinct from old.duplicate then new.duplicate else c.duplicate end,
@@ -419,7 +427,11 @@ begin
   return null;
 end;
 $$;
-create trigger write_comment_attempt_of_message after insert or update on message_deliveries
+create trigger write_comment_attempt_of_message after insert or update of
+    delivery, session_id, envelope_id, state, error, error_author, reply_id,
+    claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency, connected_only, withdrawn_at,
+    command_outcome, command_outcome_at
+  on message_deliveries
   for each row execute function write_comment_attempt_of_message();
 
 create function write_message_attempt_of_comment() returns trigger language plpgsql as $$
@@ -435,16 +447,17 @@ begin
   select id into v_reply from public.messages where id = new.reply_id;
   v_saved := public.message_bridge_enter();
   if tg_op = 'INSERT' then
-    insert into public.message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, reply_id, created_at,
-                                           claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency, connected_only,
-                                           withdrawn_at, command_outcome, command_outcome_at)
-    values (new.comment_id, new.attempt, new.delivery, v_session, new.envelope_id, new.state, new.error, v_reply,
-            new.created_at, new.claimed_at, new.duplicate, new.requested_by, new.accepted_at, new.accepted_as, new.urgency,
+    insert into public.message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, error_author,
+                                           reply_id, created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as,
+                                           urgency, connected_only, withdrawn_at, command_outcome, command_outcome_at)
+    values (new.comment_id, new.attempt, new.delivery, v_session, new.envelope_id, new.state, new.error, new.error_author,
+            v_reply, new.created_at, new.claimed_at, new.duplicate, new.requested_by, new.accepted_at, new.accepted_as, new.urgency,
             new.connected_only, new.withdrawn_at, new.command_outcome, new.command_outcome_at);
   else
     update public.message_deliveries m set
       delivery = new.delivery, session_id = v_session, envelope_id = new.envelope_id, state = new.state,
-      error = new.error, reply_id = coalesce(m.reply_id, v_reply), claimed_at = new.claimed_at, duplicate = new.duplicate,
+      error = new.error, error_author = new.error_author, reply_id = coalesce(m.reply_id, v_reply),
+      claimed_at = new.claimed_at, duplicate = new.duplicate,
       requested_by = new.requested_by, accepted_at = new.accepted_at, accepted_as = new.accepted_as, urgency = new.urgency,
       connected_only = new.connected_only, withdrawn_at = new.withdrawn_at,
       command_outcome = coalesce(m.command_outcome, new.command_outcome),
@@ -455,7 +468,11 @@ begin
   return null;
 end;
 $$;
-create trigger write_message_attempt_of_comment after insert or update on comment_deliveries
+create trigger write_message_attempt_of_comment after insert or update of
+    delivery, session_id, envelope_id, state, error, error_author, reply_id,
+    claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency, connected_only, withdrawn_at,
+    command_outcome, command_outcome_at
+  on comment_deliveries
   for each row execute function write_message_attempt_of_comment();
 
 create function delete_message_of_comment() returns trigger language plpgsql as $$
@@ -489,7 +506,8 @@ begin
   return null;
 end;
 $$;
-create trigger write_comment_dismissal_of_message after insert or update or delete on user_agent_thread_dismissed
+create trigger write_comment_dismissal_of_message
+  after insert or update of login, message_id, dismissed_at or delete on user_agent_thread_dismissed
   for each row execute function write_comment_dismissal_of_message();
 
 create function write_comment_send_key_of_message() returns trigger language plpgsql as $$
@@ -501,7 +519,8 @@ begin
   return null;
 end;
 $$;
-create trigger write_comment_send_key_of_message after insert or update on message_send_request_keys
+create trigger write_comment_send_key_of_message
+  after insert or update of message_id, send_request_key on message_send_request_keys
   for each row execute function write_comment_send_key_of_message();
 
 create function write_comment_source_of_message() returns trigger language plpgsql as $$

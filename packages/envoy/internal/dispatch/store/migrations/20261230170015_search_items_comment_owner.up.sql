@@ -6,12 +6,15 @@
 -- item by hand. A row of a direct post would reach an open viewer through the keyword arm that reads
 -- search_items, and its words would enter the index's statistics.
 --
--- search_items_comment_owner, a BEFORE INSERT OR UPDATE row trigger on search_items whose
+-- search_items_comment_owner, a row trigger before each write of an item in search_items whose
 -- condition is the comment kind, drops the write, returning null, of a comment that has neither
 -- an issue nor a document, by one probe of comments' primary key. An id that is no uuid names no
 -- comment, and a comment that is gone is let through, and the drain deletes its row as before.
 -- None stands before it: no build that writes a comment with neither an issue nor a document runs
 -- before its migrations are done, and the release before this one writes none.
+--
+-- An update runs it only where it names a column of the item: the row security's propagation and its
+-- fill write a row's project keys alone. An upsert is judged by its insert.
 --
 -- `create trigger` takes SHARE ROW EXCLUSIVE on search_items, which holds every write and no read,
 -- so nothing here reads a table. Half a second, shorter than deadlock_timeout, makes this migration
@@ -33,6 +36,8 @@ begin
   return new;
 end $$;
 
-create trigger search_items_comment_owner before insert or update on search_items
+create trigger search_items_comment_owner before insert or update of kind, id, project_key, issue_key, author, written_at,
+    node_kind, node_id, name, text, search
+  on search_items
   for each row when (new.kind = 'comment')
   execute function search_items_comment_owner();

@@ -6,7 +6,7 @@
 -- of the bm25 indexes, which every reader of search_items weighs a word by. The drain of the release
 -- before this one writes such rows, and its walk counts them.
 --
--- search_items_no_message, a BEFORE INSERT OR UPDATE row trigger whose condition is the message
+-- search_items_no_message, a row trigger before each write of an item whose condition is the message
 -- kind, finds the comment by one probe of comments' primary key. Where it stands, the trigger drops
 -- the write, returning null, and deletes the message's row, which holds the words of before that
 -- write: an edited or a deleted message is then found by none of them. A message with no comment is
@@ -16,6 +16,9 @@
 -- process of this release serves. So the counts need no recount, and the release before this one,
 -- beside this one or after a rollback, finds the post by its comment's row and has no row of a
 -- message to take off a count.
+--
+-- An update runs it only where it names a column of the item: the row security's propagation and its
+-- fill write a row's project keys alone. An upsert is judged by its insert.
 --
 -- It stands after the bridge, which makes the comment of each message written from then on and refuses
 -- a database that holds a message with neither an issue nor a session: that database keeps the
@@ -40,6 +43,8 @@ begin
   return null;
 end $$;
 
-create trigger search_items_no_message before insert or update on search_items
+create trigger search_items_no_message before insert or update of kind, id, project_key, issue_key, author, written_at,
+    node_kind, node_id, name, text, search
+  on search_items
   for each row when (new.kind = 'message')
   execute function search_items_no_message();

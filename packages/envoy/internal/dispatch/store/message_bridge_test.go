@@ -427,6 +427,8 @@ func TestAnErrorReportOfTheReleaseBeforeLeavesAnAnsweredAttempt(t *testing.T) {
 	b.attempt(failed, 1, "s1", "sent")
 	b.exec(olderErrorReport, failed)
 	b.want("the comment's attempt with no answer after the report", "failed: The session stopped.", commentState, failed)
+	b.exec(`update message_deliveries set error = 'The words of s1.', error_author = '{"kind":"session","id":"s1"}' where message_id = $1`, failed)
+	b.want("the words of the comment's report and who wrote them", "The words of s1. s1", `select error || ' ' || (error_author->>'id') from comment_deliveries where comment_id = $1`, failed)
 	b.answerOfThisRelease(failed, "The answer after the report.")
 	b.want("the comment's attempt after a later answer", "sent", commentState, failed)
 	b.want("the message's attempt after a later answer", "sent", messageState, failed)
