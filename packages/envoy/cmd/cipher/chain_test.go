@@ -762,6 +762,7 @@ func TestABoundGrantRechecksTheSignInAfterTheLaunchDiagnostic(t *testing.T) {
 	const enrollment = "signin-enrollment"
 	binding, _ := rig.requireBindingReport(broker.URL(), "sign-in", enrollment)
 	fresh := newChainRig(t, "", nil)
+	fresh.state = filepath.Join(fresh.state, `tmp with space-q?x-sq'x-back\slash-sq[x`)
 	writeSignInFixture(t, fresh, "ada@example.com")
 	recordPath := func(r *chainRig) string {
 		t.Helper()
