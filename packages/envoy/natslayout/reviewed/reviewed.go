@@ -25,10 +25,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-//go:embed placements.json families.json crossings.json route-exclusion.json residual-exceptions.json supported-operations.json writer-grants.json cut-writers.json
+//go:embed placements.json stores.json families.json crossings.json route-exclusion.json residual-exceptions.json supported-operations.json writer-grants.json cut-writers.json
 var files embed.FS
 
-var steps = []string{"containment"}
+var steps = []string{"session"}
 
 // The identities the reviewed rows name: the writers of the family table, the holders of the
 // residual exceptions and of the fixture grants. The listener processes are the NATS listener, the
@@ -63,7 +63,7 @@ const (
 	// ClassMayJoin: the family's writers sit in CLIENTS, and it crosses from there once a reviewed
 	// change names its writers and accepts the exposure.
 	ClassMayJoin Class = "may-join"
-	// ClassNoCrossing: no crossing carries the family at all.
+	// ClassNoCrossing: no crossing carries the family into an account whose stream captures it.
 	ClassNoCrossing Class = "no-crossing"
 )
 
@@ -83,11 +83,16 @@ const (
 // a token and no user, and every static user.
 type Occupant struct{ Kind, User string }
 
-// Placement is where a step places an occupant.
+// Placement is where a step places an occupant once its kind has changed over, or whatever kinds
+// have with Always.
 type Placement struct {
 	Occupant
 	Account string
+	Always  bool
 }
+
+// StreamCrossing is a stream that From exports and To imports under its own name.
+type StreamCrossing struct{ From, To, Subject string }
 
 // Family is one row of the protected family table. Writers are the identities that may publish the
 // family; Except are the patterns of rows under Pattern whose writers this row leaves out.
@@ -119,6 +124,14 @@ type Grant = natsgrant.Permissions
 
 // Placements are the placements step declares, nil for a step the rows do not name.
 func Placements(step string) []Placement { return slices.Clone(loaded().placements[step]) }
+
+// Stores are the stores step declares, each with the account that holds it, nil for a step the rows
+// do not name.
+func Stores(step string) map[string]string { return maps.Clone(loaded().stores[step]) }
+
+// StreamCrossings are the stream crossings between accounts, each way a crossing of its own. A
+// stack's edge machines and the context source's rows add theirs beside them.
+func StreamCrossings() []StreamCrossing { return slices.Clone(loaded().streams) }
 
 // Families are the rows of the protected family table.
 func Families() []Family {
@@ -188,6 +201,8 @@ func cloneGrant(grant Grant) Grant {
 
 type reviewedData struct {
 	placements      map[string][]Placement
+	stores          map[string]map[string]string
+	streams         []StreamCrossing
 	families        []Family
 	closed          []string
 	legionLanes     []string
@@ -203,6 +218,7 @@ var fileDecoders = []struct {
 	decode func(raw []byte, into *reviewedData) error
 }{
 	{"placements.json", decodePlacements},
+	{"stores.json", decodeStores},
 	{"families.json", decodeFamilies},
 	{"crossings.json", decodeCrossings},
 	{"route-exclusion.json", decodeRouteExclusion},
@@ -239,6 +255,7 @@ type placementRow struct {
 	Kind    string `json:"kind"`
 	User    string `json:"user"`
 	Account string `json:"account"`
+	Always  bool   `json:"always"`
 }
 
 func decodePlacements(raw []byte, into *reviewedData) error {
@@ -258,17 +275,47 @@ func decodePlacements(raw []byte, into *reviewedData) error {
 		if slices.ContainsFunc(into.placements[row.Step], func(p Placement) bool { return p.Occupant == occupant }) {
 			return fmt.Errorf("%s places %s/%s twice", row.Step, row.Kind, row.User)
 		}
-		into.placements[row.Step] = append(into.placements[row.Step], Placement{Occupant: occupant, Account: row.Account})
+		into.placements[row.Step] = append(into.placements[row.Step], Placement{Occupant: occupant, Account: row.Account, Always: row.Always})
+	}
+	return nil
+}
+
+type storeRow struct {
+	Step    string `json:"step"`
+	Store   string `json:"store"`
+	Account string `json:"account"`
+}
+
+func decodeStores(raw []byte, into *reviewedData) error {
+	var rows []storeRow
+	if err := decodeStrict(raw, &rows); err != nil {
+		return err
+	}
+	into.stores = map[string]map[string]string{}
+	for _, row := range rows {
+		if !slices.Contains(steps, row.Step) {
+			return fmt.Errorf("the step %q is no reviewed step", row.Step)
+		}
+		if row.Store == "" || row.Account == "" {
+			return fmt.Errorf("a store of %s names no store or no account", row.Step)
+		}
+		if _, twice := into.stores[row.Step][row.Store]; twice {
+			return fmt.Errorf("%s places %s twice", row.Step, row.Store)
+		}
+		if into.stores[row.Step] == nil {
+			into.stores[row.Step] = map[string]string{}
+		}
+		into.stores[row.Step][row.Store] = row.Account
 	}
 	return nil
 }
 
 type stepAccounts struct {
-	Containment []string `json:"containment"`
+	Session []string `json:"session"`
 }
 
 type stepAccount struct {
-	Containment string `json:"containment"`
+	Session string `json:"session"`
 }
 
 type familyRow struct {
@@ -316,10 +363,10 @@ func decodeFamilies(raw []byte, into *reviewedData) error {
 			Except:  row.Except,
 			Class:   row.Class,
 			WriterAccounts: map[string][]string{
-				"containment": row.WriterAccounts.Containment,
+				"session": row.WriterAccounts.Session,
 			},
 			CaptureAccount: map[string]string{
-				"containment": row.CaptureAccount.Containment,
+				"session": row.CaptureAccount.Session,
 			},
 		})
 	}
@@ -327,8 +374,15 @@ func decodeFamilies(raw []byte, into *reviewedData) error {
 }
 
 type crossingsFile struct {
-	Closed      []string `json:"closed"`
-	LegionLanes []string `json:"legion_lanes"`
+	Closed      []string    `json:"closed"`
+	LegionLanes []string    `json:"legion_lanes"`
+	Streams     []streamRow `json:"streams"`
+}
+
+type streamRow struct {
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Subject string `json:"subject"`
 }
 
 func decodeCrossings(raw []byte, into *reviewedData) error {
@@ -341,6 +395,17 @@ func decodeCrossings(raw []byte, into *reviewedData) error {
 	}
 	if err := subjectsOnce(file.LegionLanes); err != nil {
 		return fmt.Errorf("the legion lanes: %w", err)
+	}
+	into.streams = nil
+	for _, row := range file.Streams {
+		crossing := StreamCrossing(row)
+		switch {
+		case row.From == "" || row.To == "" || row.Subject == "" || row.From == row.To:
+			return fmt.Errorf("a stream crossing of %q names no two accounts or no subject", row.Subject)
+		case slices.Contains(into.streams, crossing):
+			return fmt.Errorf("the stream %s crosses twice from %s to %s", row.Subject, row.From, row.To)
+		}
+		into.streams = append(into.streams, crossing)
 	}
 	into.closed, into.legionLanes = file.Closed, file.LegionLanes
 	return nil
