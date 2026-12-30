@@ -534,7 +534,7 @@ func (s *SessionConsumers) fittingFilters(create jetstream.ConsumerConfig) (fitt
 	if len(create.FilterSubjects) == len(wanted) {
 		return wanted, nil, nil
 	}
-	return create.FilterSubjects, refused, nil
+	return wanted, refused, nil
 }
 
 func (s *SessionConsumers) createTooLarge(create jetstream.ConsumerConfig, room int64) error {
