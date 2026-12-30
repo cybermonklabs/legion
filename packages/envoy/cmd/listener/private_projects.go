@@ -449,20 +449,18 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 	if conn == nil {
 		return nil, nil, errors.New("the listener has no NATS connection")
 	}
+	ctx = bus.WithQuestionLimit(ctx, p.clock, each)
 	if !p.kv.Opened() || p.kvConn != conn {
 		js, err := bus.JetStreamOn(conn, nats.MaxWait(bus.RequestTimeout))
 		if err != nil {
 			return nil, nil, fmt.Errorf("open the private projects' JetStream: %w", err)
 		}
-		opening, cancel := clock.WithShownTimeout(p.clock, ctx, each)
-		kv, err := bus.OpenKeyValue(opening, conn, js, bus.PrivateProjectsBucket)
-		cancel()
+		kv, err := bus.OpenKeyValue(ctx, conn, js, bus.PrivateProjectsBucket)
 		if err != nil {
 			return nil, nil, err
 		}
 		p.kv, p.kvConn, p.fullAt = kv, conn, time.Time{}
 	}
-	ctx = bus.WithQuestionLimit(ctx, p.clock, each)
 	state, err := p.kv.ReadLeadersState(ctx)
 	if err != nil {
 		return nil, nil, err

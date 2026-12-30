@@ -73,12 +73,17 @@ func OpenKeyValueWaiting(ctx context.Context, conn *nats.Conn, js nats.JetStream
 
 func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
-	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
+	kv, err := withinQuestionLimit(ctx, func(ctx context.Context) (nats.KeyValue, error) {
+		kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
+		return kv, err
+	})
 	eventline.APIError("openExisting", "STREAM.INFO", err)
 	if err != nil {
 		return KeyValue{}, err
 	}
-	handle, err := wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
+	handle, err := withinQuestionLimit(ctx, func(ctx context.Context) (KeyValue, error) {
+		return wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
+	})
 	eventline.APIError("openExisting", "STREAM.INFO", err)
 	return handle, err
 }

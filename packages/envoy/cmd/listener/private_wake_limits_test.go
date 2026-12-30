@@ -179,6 +179,52 @@ func TestAHubThatAnswersEachQuestionSlowlyStillGivesANewList(t *testing.T) {
 	}
 }
 
+func TestAHubThatAnswersEachQuestionOfTheOpeningSlowlyStillGivesAList(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bus.PrivateProjectsBucket)
+	reads := startListReads(t, testnats.Connect(t, relay.URL()))
+	if reads.list.absent() != 1 {
+		t.Fatalf("precondition: the listener found a bucket before one was made:\n%s", reads.logs.String())
+	}
+	if _, err := createSyncedBucket(t, js).Put("PRIV", []byte("private")); err != nil {
+		t.Fatal(err)
+	}
+
+	relay.PassThenDrop(1, math.MaxInt)
+	const lost = "an opening whose second question gets no answer"
+	reads.begin(t, lost)
+	testwait.Until(t, "the hub to be asked the second question of the opening", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent > 1
+	})
+	reads.clock.Advance(privateProjectsReadLimit)
+	if failing := reads.end(t, lost); !failing {
+		t.Fatalf("an opening with an unanswered question did not fail after %s:\n%s", privateProjectsReadLimit, reads.logs.String())
+	}
+
+	firstAnswer, secondAnswer := make(chan struct{}), make(chan struct{})
+	relay.HoldNext(firstAnswer)
+	const slow = "an opening with slow answers"
+	began := reads.begin(t, slow)
+	awaitAsked(t, "the first question of the opening", relay)
+	reads.clock.Advance(privateProjectsReadLimit - time.Nanosecond)
+	relay.HoldNext(secondAnswer)
+	close(firstAnswer)
+	awaitAsked(t, "the second question of the opening", relay)
+	reads.clock.Advance(privateProjectsReadLimit - time.Nanosecond)
+	close(secondAnswer)
+	failing := reads.end(t, slow)
+	if projects, readable := reads.list.currentWithin(wakeListAge); failing || !readable || !slices.Equal(projects, []string{"PRIV"}) {
+		t.Errorf("after an opening that took %s of answers within %s each, the listener holds the list %v for its wakes (readable %t), want PRIV:\n%s",
+			reads.clock.Now().Sub(began), privateProjectsReadLimit, projects, readable, reads.logs.String())
+	}
+}
+
 func TestTheWakeOfAMessageThatFindsNoRoomToWaitIsGivenUpAtItsFirstDelivery(t *testing.T) {
 	t.Parallel()
 	const waiting, late, waitingEvent = "ses_waiting_follower", "ses_late_follower", "notifications.team.waiting-event"

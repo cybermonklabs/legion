@@ -103,12 +103,7 @@ type wakeSession struct {
 }
 
 func (s wakeSession) agentOf(projects []string) (agent, unread bool) {
-	recorded := false
 	for _, scope := range s.scopes {
-		if !scope.known {
-			continue
-		}
-		recorded = true
 		receives := scope.stoppedMail().receives
 		if slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(receives, project) }) {
 			return false, false
@@ -117,7 +112,7 @@ func (s wakeSession) agentOf(projects []string) (agent, unread bool) {
 	if s.owner != "" && !slices.Contains(projects, s.owner) {
 		return false, false
 	}
-	return !s.unread && recorded && s.owner != "", s.unread
+	return !s.unread && len(s.scopes) > 0 && s.owner != "", s.unread
 }
 
 func (s wakeSession) owners(private []string) (owners []string, judged bool) {

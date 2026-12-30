@@ -4432,7 +4432,7 @@ A session that registers with a token that names no project has no such registra
 
 While the listener has no list that it read in the last 10 seconds (`wakeListAge`), it sends no wake, not for a public project either, because it cannot tell which wake is private.
 It also sends none for a session whose records it cannot read while some project is private.
-It asks for the list every 2 s, and each question to the hub waits at most 3 s for its answer (`privateProjectsReadLimit`): the stream's state, each page of the keys and each entry.
+It asks for the list every 2 s, and each question to the hub waits at most 3 s for its answer (`privateProjectsReadLimit`): the two that open the bucket, the stream's state, each page of the keys and each entry.
 So after one lost answer the next refresh reads the list before the last one is 10 seconds old, and the loss holds no wake.
 The whole refresh has 10 s (`bus.RequestTimeout`), so a hub that answers each question slowly still gives a new list.
 It holds a wake that it cannot judge and sends it by itself after the read answers again, with no further message:
