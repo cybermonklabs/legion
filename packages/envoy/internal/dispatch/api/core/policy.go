@@ -1,0 +1,129 @@
+package core
+
+import (
+	"net/http"
+	"reflect"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+)
+
+// Policy is every fact of one route that the chain of layers around its handler reads and that is
+// no part of its request and answer types: who may call it, what its write belongs to, what a
+// limited credential may do there, how its body is bounded and keyed, its shape columns, its
+// refusals and its command bindings. A route file's declaration and a row state these as flat
+// fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
+// (WithDefaults).
+type Policy struct {
+	Caller                  Caller
+	Authorities             []AuthorityRule
+	Sight                   SightClass
+	AdminsReach             bool
+	AccessAccountsReach     bool
+	PrivacyStoresReach      bool
+	Read                    Read
+	Scope                   WriteScope
+	ProjectOf               ProjectPath
+	SessionPath             string
+	DocumentOwner           DocumentOwnerKind
+	IDs                     *IDRoute
+	HidesRow                func(id string) error
+	ApproveOnly             bool
+	ApproveState            string
+	ApproveApprovalAsks     bool
+	Delegation              DelegationWrite
+	DelegationState         string
+	DelegationRead          bool
+	ResultsScope            bool
+	DeploysScope            bool
+	Judge                   *JudgeAdmission
+	PublisherReads          bool
+	TargetsPathIssue        bool
+	SendsOnLaterPost        bool
+	OutsideTeam             OutsideTeam
+	CallerIntrospection     bool
+	CreatesCredential       bool
+	CreatesCredentialStates []string
+	VariesOnAsks            bool
+	BodyLimit               BodyLimit
+	NoRequestKey            bool
+	RequiresRequestKey      bool
+	NoWriteRecipients       bool
+	Resumes                 bool
+	AnswerHoldsSecret       bool
+	NoSession               bool
+	Versions                Versions
+	OfINFRA979              bool
+	Resource                string
+	Kind                    ResourceKind
+	Key                     string
+	TimeFields              []string
+	Position                PositionField
+	CrossProject            bool
+	OwnProjectOnly          bool
+	CacheControl            string
+	List                    ListBounds
+	Refusals                []apicode.Refusal
+	CLI                     []CLIBinding
+	NoCommand               string
+	DataChecks              []DataCheck
+	Freshness               Freshness
+	Deadline                Deadline
+	StatusChangeForm        bool
+	AnswersLatency          bool
+	RefusesCut              bool
+	RefusesClosedOwner      bool
+	AbsentFields            []absent.Field
+}
+
+// Freshness is how fresh a route's answer must be. Its zero value is every route's today.
+type Freshness int
+
+// Deadline is how long a route's request may run. Its zero value is every route's today.
+type Deadline int
+
+// JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
+// project-free credential calls only the GET routes that state one, and the limited-token gate
+// answers it 401 on every other route.
+type JudgeAdmission struct {
+	Slug string
+}
+
+// WithDefaults is p with each field it leaves at its zero value taken from defaults.
+func (p Policy) WithDefaults(defaults Policy) Policy {
+	filled := reflect.ValueOf(&p).Elem()
+	source := reflect.ValueOf(defaults)
+	for index := range filled.NumField() {
+		if field := filled.Field(index); field.IsZero() {
+			field.Set(source.Field(index))
+		}
+	}
+	return p
+}
+
+func (row RouteRow) policy() Policy {
+	return Policy{
+		Caller: row.Caller, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
+		Authorities: row.Authorities, Read: row.Read,
+		Scope: row.Scope, ProjectOf: ProjectPathOf(row.ProjectOf, row.Pattern), SessionPath: row.SessionPath,
+		DocumentOwner: row.DocumentOwner, IDs: row.IDs, HidesRow: row.HidesRow, CallerIntrospection: row.CallerIntrospection,
+		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
+		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
+		RequiresRequestKey: row.RequiresRequestKey, NoWriteRecipients: row.NoWriteRecipients,
+		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
+		OfINFRA979: row.OfINFRA979, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
+		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
+		List: row.List, Refusals: row.Refusals, CLI: row.CLI, NoCommand: row.NoCommand,
+		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
+		StatusChangeForm: row.StatusChangeForm, AnswersLatency: row.AnswersLatency,
+		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
+		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
+		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
+		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
+	}
+}
+
+func AdmitsDelegation(p Policy, method string) bool {
+	return p.CallerIntrospection || p.Delegation != "" || p.DelegationRead ||
+		(method == http.MethodGet && p.Read.Writes == ReadWritesNothing)
+}
