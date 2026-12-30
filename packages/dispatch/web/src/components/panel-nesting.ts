@@ -19,13 +19,6 @@ interface OpenPanel {
 
 const openPanels = new Map<HTMLElement, OpenPanel>();
 
-export function panelOf(trigger: Element): HTMLElement | null {
-  for (const [panel, { anchorRef }] of openPanels) {
-    if (anchorRef.current === trigger) return panel;
-  }
-  return null;
-}
-
 const openingHeard = new Set<(dialog: HTMLElement) => void>();
 
 export function tellPanelsDialogOpens(dialog: HTMLElement): void {

@@ -19,12 +19,6 @@ import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
 import { Chip } from "../Chip";
 import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
-import {
-  type ControlRowScope,
-  DISPLAY_IN_MORE,
-  keepHandBack,
-  useControlRowKeys,
-} from "../control-keys";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
 import { DisplayMenu, type DisplayMenuProps } from "../DisplayMenu";
 import { type FilterChip, filterChips } from "../filter-chips";
@@ -295,7 +289,6 @@ export interface ControlRowProps<TData = unknown> {
   readonly columns?: ColumnsMenuProps<TData> & { readonly Menu: typeof ColumnsMenu };
   readonly display?: DisplayMenuProps;
   readonly hint?: ViewPanelOptions & { readonly label: string };
-  readonly keyScope?: ControlRowScope;
   readonly main?: BarActionProps;
   readonly narrowClearInMore?: boolean;
   readonly narrowDisplayInMore?: boolean;
@@ -316,7 +309,6 @@ export function ControlRow<TData = unknown>({
   columns,
   display,
   hint,
-  keyScope,
   main,
   narrowClearInMore = false,
   narrowDisplayInMore = false,
@@ -328,7 +320,6 @@ export function ControlRow<TData = unknown>({
   trigger,
 }: ControlRowProps<TData>): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null);
-  useControlRowKeys(keyScope, rowRef);
   const handOff = useLeavingWatch<HandOff>();
   const boxRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -339,8 +330,7 @@ export function ControlRow<TData = unknown>({
   const focusedDisplay = useRef<Element | null>(null);
   const layoutBefore = useRef(layout);
 
-  const [narrowWidth, narrowedByReader, byReader] = useNarrowBar(rowRef);
-  const narrowBar = narrowWidth || (chips !== undefined && search === undefined);
+  const [narrowBar, narrowedByReader, byReader] = useNarrowBar(rowRef);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
 
@@ -448,18 +438,17 @@ export function ControlRow<TData = unknown>({
   });
   const displayWasInMore = useRef(displayInMore);
   useLayoutEffect(() => {
-    const moved = displayInMore !== displayWasInMore.current;
+    const moved = displayInMore && !displayWasInMore.current;
     displayWasInMore.current = displayInMore;
     const held = focusedDisplay.current;
     const taken = held !== null && !held.isConnected;
     if (taken) focusedDisplay.current = null;
     const menu = displayNow.current;
-    const root = rowRef.current;
-    if (!moved || menu === undefined || !menu.open || root === null) return;
-    if (displayInMore) menu.onOpenChange(false);
-    if (keepHandBack(root) || !displayInMore) return;
-    if (!taken || !narrowedByReader.current || !focusOnDocument()) return;
-    const more = controlIn(root, CONTROL.moreMenu);
+    if (!moved || menu === undefined || !menu.open) return;
+    menu.onOpenChange(false);
+    if (!taken || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null)
+      return;
+    const more = controlIn(rowRef.current, CONTROL.moreMenu);
     if (more !== null) focusNoScroll(more);
   });
   const noteFocus = useFocusPlace((element) => {
@@ -718,7 +707,6 @@ export function ControlRow<TData = unknown>({
       className={className === undefined ? own : `${own} ${className}`}
       data-control={CONTROL.controlRow}
       data-list-part="controls"
-      {...(displayInMore ? { [DISPLAY_IN_MORE]: "" } : undefined)}
       {...ARM_ON_PRESS}
       onBlur={onBlur}
       onFocus={onFocus}

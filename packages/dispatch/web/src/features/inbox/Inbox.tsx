@@ -4458,7 +4458,8 @@ function InboxBody({
   // header taller: the bar is one line that
   // never wraps, its chips in that line, and the filter panel, the display menu and **More** are
   // portalled over the page (`AnchoredPanel`), and the selection bar is drawn over the list. The
-  // drawer's bar has no search box, so it takes the narrow layout at every width.
+  // drawer is at most 28rem wide from 768 px, so in a window 768 px wide or wider its bar takes
+  // the narrow layout by its own width.
   //
   // On a phone the head is one bar of 44 px (`PhoneInboxBar`): the shell's navigation, the
   // page's name with its count, Inbox search, which opens the row's search box in the bar,
@@ -4476,7 +4477,6 @@ function InboxBody({
       chips={chips}
       clear={clearFilters}
       display={displayMenu}
-      keyScope={keymapScope === DIALOG_SCOPE ? "dialog" : "inbox"}
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
       narrowClearInMore
       narrowDisplayInMore
