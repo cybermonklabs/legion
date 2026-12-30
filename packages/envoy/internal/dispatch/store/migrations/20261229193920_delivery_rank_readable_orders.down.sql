@@ -1,13 +1,11 @@
 -- Run by hand, and never while a project is private or prepares to be, or while a person is a limited member: the release
 -- before counts the issues of every project in each stored order.
-create or replace function public.delivery_rank_visibility_revision() returns trigger
-language plpgsql security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
+create or replace function public.delivery_rank_visibility_revision() returns trigger language plpgsql as $$
 begin
   perform delivery_rank_advance_project(new.key);
   return null;
 end $$;
+grant execute on function public.delivery_rank_visibility_revision() to public;
 create or replace trigger delivery_rank_visibility_revision after update of visibility on public.projects
   for each row when (old.visibility is distinct from new.visibility)
   execute function public.delivery_rank_visibility_revision();
