@@ -377,10 +377,11 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
 }
 
 export function markOf(id: string): HTMLElement {
-  const mark = document.querySelector<HTMLElement>(
-    `[data-inbox-row="${id}"] input[type="checkbox"]`
+  const marks = document.querySelectorAll<HTMLElement>(
+    `[data-inbox-row="${id}"] [role="checkbox"]`
   );
-  if (mark === null) throw new Error(`${id} mark missing`);
+  const [mark] = marks;
+  if (mark === undefined || marks.length > 1) throw new Error(`${id} has ${marks.length} marks`);
   return mark;
 }
 
@@ -396,5 +397,5 @@ export async function handOnFromMenu(
   await user.click(await within(scope).findByRole("button", { name: "More actions" }));
   await user.click(await screen.findByRole("menuitem", { name: /^Hand this question to/ }));
   const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-  await user.click(await within(picker).findByRole("button", { name: new RegExp(`^${login}`) }));
+  await user.click(await within(picker).findByRole("option", { name: new RegExp(`^${login}`) }));
 }
