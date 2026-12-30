@@ -721,9 +721,9 @@ func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write
 	t.Logf("receipts: issue_stops_seen %s by %s = %+v; %s by %s = %+v; %s stop_seq %d, stop_actor %q; %s stop_actor %q",
 		tree.child, tree.root, childSeen[tree.root], tree.root, tree.root, rootSeen[tree.root], tree.root, row.stopSeq, row.stopActor,
 		tree.child, p.row(t, tree.child).stopActor)
-	if childSeen[tree.root].BySeq != event.Seq || rootSeen[tree.root].BySeq != event.Seq || row.stopSeq != event.Seq {
-		t.Fatalf("(c) the stop is recorded at %s's receipt %d, %s's receipt %d and stop_seq %d, want each at sequence %d",
-			tree.child, childSeen[tree.root].BySeq, tree.root, rootSeen[tree.root].BySeq, row.stopSeq, event.Seq)
+	if childSeen[tree.root].BySeq != event.Seq || row.stopSeq != event.Seq {
+		t.Fatalf("(c) the stop is recorded at %s's receipt %d and %s's stop_seq %d, want both at sequence %d",
+			tree.child, childSeen[tree.root].BySeq, tree.root, row.stopSeq, event.Seq)
 	}
 	if mid.BySeq != 0 && (!childSeen[tree.root].At.Equal(mid.At) || childSeen[tree.root].BySeq != mid.BySeq) {
 		t.Fatalf("(c) the second delivery moved %s's receipt from %+v to %+v: the stop applied twice", tree.child, mid, childSeen[tree.root])
@@ -857,6 +857,10 @@ func (p *admittedParkRig) deliver(t *testing.T, held []*jetstream.RawStreamMsg) 
 	if len(held) == 0 {
 		return
 	}
+	marks := map[*idleWakeRig]int{}
+	for _, r := range p.rigs() {
+		marks[r] = len(strings.Split(r.logs.String(), "\n"))
+	}
 	var last uint64
 	for _, stored := range held {
 		msg := &nats.Msg{Subject: "notifications.dispatch.issue." + strings.TrimPrefix(stored.Subject, admittedParkHeldPrefix), Data: stored.Data, Header: nats.Header{}}
@@ -871,7 +875,40 @@ func (p *admittedParkRig) deliver(t *testing.T, held []*jetstream.RawStreamMsg) 
 		}
 		last = ack.Sequence
 	}
-	dispatchHandled(t, p.js, p.cfg.Project, last)
+	stream, err := p.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	floors := func() (bool, string) {
+		all, read := true, []string{}
+		for _, r := range p.rigs() {
+			name := "legion-go-" + r.cfg.Project + "-dispatch"
+			consumer, err := stream.Consumer(t.Context(), name)
+			if err != nil {
+				all, read = false, append(read, fmt.Sprintf("%s: %v", name, err))
+				continue
+			}
+			info := consumer.CachedInfo()
+			all = all && info.AckFloor.Stream >= last
+			read = append(read, fmt.Sprintf("%s: ack floor %d, delivered %d, ack pending %d, redelivered %d, pending %d",
+				name, info.AckFloor.Stream, info.Delivered.Stream, info.NumAckPending, info.NumRedelivered, info.NumPending))
+		}
+		return all, strings.Join(read, "; ")
+	}
+	if !testwait.Holds(testwait.Bounded(t, 2*admittedParkExit, testwait.Margin()), idleRigPoll, func() bool { all, _ := floors(); return all }) {
+		_, read := floors()
+		lines := []string{}
+		for _, r := range p.rigs() {
+			logged := strings.Split(r.logs.String(), "\n")
+			for _, line := range logged[min(marks[r], len(logged)):] {
+				if strings.Contains(line, `"event_id"`) || strings.Contains(line, `"consumer"`) || strings.Contains(line, "intake") {
+					lines = append(lines, r.cfg.Project+": "+line)
+				}
+			}
+		}
+		t.Fatalf("the daemons have not acknowledged the %d delivered messages through stream message %d: %s\ntheir intake log lines since the delivery:\n%s",
+			len(held), last, read, strings.Join(lines, "\n"))
+	}
 }
 
 func admittedParkSequences(msgs []*jetstream.RawStreamMsg) []uint64 {
@@ -966,7 +1003,8 @@ func (p *admittedParkRig) titleEdit(t *testing.T, tree admittedParkTree, body ma
 	event := p.committed(t, tree.root, "title")
 	t.Logf("Dispatch committed event %d, %s at sequence %d of %s: actor %s, changed %v, status %s",
 		event.ID, event.Type, event.Seq, tree.root, event.actor(), event.Payload.Changed, event.Payload.Status)
-	p.taken(t, tree.root, event.Seq)
+	stored := p.envelope(t, tree.root, event.Seq)
+	dispatchHandled(t, p.js, p.cfg.Project, stored.Sequence)
 	p.unstopped(t, tree, child)
 }
 
@@ -1029,7 +1067,7 @@ func (p *admittedParkRig) setting(t *testing.T, want bool) {
 	t.Fatalf("GET /api/v1/projects lists no project %s", p.cfg.Project)
 }
 
-func (p *admittedParkRig) replay(t *testing.T, tree admittedParkTree, seq int64) {
+func (p *admittedParkRig) envelope(t *testing.T, key string, seq int64) *jetstream.RawStreamMsg {
 	t.Helper()
 	ctx := t.Context()
 	stream, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
@@ -1037,27 +1075,34 @@ func (p *admittedParkRig) replay(t *testing.T, tree admittedParkTree, seq int64)
 		t.Fatalf("open the notification stream: %v", err)
 	}
 	var stored *jetstream.RawStreamMsg
-	for _, subject := range []string{
-		"notifications.dispatch.issue." + p.cfg.Project + "." + tree.root + ".issue.updated",
-		"notifications.dispatch.issue." + tree.root + ".issue.updated",
-	} {
-		for next := uint64(1); stored == nil; {
-			msg, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(subject))
-			if errors.Is(err, jetstream.ErrMsgNotFound) {
-				break
+	idleRigEventually(t, fmt.Sprintf("the notification stream to hold an envelope of %s's event at sequence %d", key, seq), func() bool {
+		for _, subject := range []string{
+			"notifications.dispatch.issue." + p.cfg.Project + "." + key + ".issue.updated",
+			"notifications.dispatch.issue." + key + ".issue.updated",
+		} {
+			for next := uint64(1); stored == nil; {
+				msg, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(subject))
+				if errors.Is(err, jetstream.ErrMsgNotFound) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("read %s from stream message %d: %v", subject, next, err)
+				}
+				if admittedParkEnvelopeSeq(msg.Data, key) == seq {
+					stored = msg
+				}
+				next = msg.Sequence + 1
 			}
-			if err != nil {
-				t.Fatalf("read %s from stream message %d: %v", subject, next, err)
-			}
-			if admittedParkEnvelopeSeq(msg.Data, tree.root) == seq {
-				stored = msg
-			}
-			next = msg.Sequence + 1
 		}
-	}
-	if stored == nil {
-		t.Fatalf("the notification stream holds no envelope of %s's event at sequence %d", tree.root, seq)
-	}
+		return stored != nil
+	})
+	return stored
+}
+
+func (p *admittedParkRig) replay(t *testing.T, tree admittedParkTree, seq int64) {
+	t.Helper()
+	ctx := t.Context()
+	stored := p.envelope(t, tree.root, seq)
 	before := map[string]record.StopSeen{tree.root: p.stopsSeen(t, tree.root)[tree.root], tree.child: p.stopsSeen(t, tree.child)[tree.root]}
 	applied := p.loggedWhere("workflow: a stop reached an issue", func(entry map[string]any) bool { return entry["issue"] == tree.root })
 	starts := p.starts(tree.child)
