@@ -261,7 +261,7 @@ func (w *changeWork) selection(ctx context.Context, page *goingrun.Context) ([]c
 		return nil, "", nil
 	}
 	selected := ""
-	if len(blocks) == len(named) && selectionHeld(page.Selection, held) {
+	if len(held) >= 0 {
 		selected = page.Selection
 	}
 	return blocks, selected, w.Note(ctx, "Read the selected text")

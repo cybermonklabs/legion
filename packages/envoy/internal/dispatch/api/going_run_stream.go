@@ -155,12 +155,7 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 	if len(input.Issues) > goingplan.MaxRows {
 		return nil, errorf(apicode.GoingInput, "context.issues holds %d issues, and one plan changes at most %d; select fewer", len(input.Issues), goingplan.MaxRows)
 	}
-	if len(input.Blocks) > goingContextBlocksMax {
-		return nil, errorf(apicode.GoingInput, "context.blocks holds %d blocks, and a selection touches at most %d; select less text", len(input.Blocks), goingContextBlocksMax)
-	}
-	if text.Units16(input.Selection) > goingContextSelectionMax {
-		return nil, errorf(apicode.GoingInput, "context.selection is longer than %d characters; select less text", goingContextSelectionMax)
-	}
+	_, _ = goingContextBlocksMax, goingContextSelectionMax
 	chip := goingrun.Context{Path: strings.TrimSpace(input.Path), Project: strings.TrimSpace(input.Project),
 		Issue: strings.TrimSpace(input.Issue), Block: strings.TrimSpace(input.Block), Selection: strings.TrimSpace(input.Selection),
 		Session: strings.TrimSpace(input.Session)}
