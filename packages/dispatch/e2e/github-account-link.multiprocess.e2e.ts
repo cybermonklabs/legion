@@ -690,8 +690,6 @@ async function answerCompletions(
 
 const pastTheFirstWait = 2_000;
 
-// SLOW(>=2s): two completion POSTs meet an older build's missing route, and the third links after the relay's 1 and 2 s waits.
-// If this test fails because it is brittle, delete it.
 test("Connect GitHub pressed on the page of a person who is no longer signed in links nobody", async ({
   page,
 }) => {
@@ -714,6 +712,8 @@ test("Connect GitHub pressed on the page of a person who is no longer signed in 
   await expectUnlinked(page.context());
 });
 
+// SLOW(>=2s): two completion POSTs meet an older build's missing route, and the third links after the relay's 1 and 2 s waits.
+// If this test fails because it is brittle, delete it.
 test("the relay sends its completion again past an older build's missing route", async ({
   page,
 }) => {

@@ -4,6 +4,7 @@ import { type Location, useLocation } from "react-router-dom";
 import { focusPageMain } from "../features/shell/roving";
 import { afterComponents } from "./after-components";
 import {
+  actsAtOnce,
   controlOfPress,
   firstFocusableIn,
   focusLossOwnerOf,
@@ -23,17 +24,31 @@ export function focusGoesTo(selector: string): { readonly [FOCUS_GOES_TO]: strin
   return { [FOCUS_GOES_TO]: selector };
 }
 
-function focusNamedBy(control: Element): boolean {
+interface NamedLanding {
+  readonly part: Element;
+  readonly selector: string;
+}
+
+function landingsNamedAt(control: Element): readonly NamedLanding[] {
+  const landings: NamedLanding[] = [];
   for (
     let part = control.closest(`[${FOCUS_GOES_TO}]`);
     part !== null;
     part = part.parentElement?.closest(`[${FOCUS_GOES_TO}]`) ?? null
   ) {
-    if (present(part)) continue;
-    const named = document.querySelector<HTMLElement>(part.getAttribute(FOCUS_GOES_TO) ?? "");
+    landings.push({ part, selector: part.getAttribute(FOCUS_GOES_TO) ?? "" });
+  }
+  return landings;
+}
+
+function focusNamed({ byPointer, landings }: ReaderPress): boolean {
+  for (const { part, selector } of landings) {
+    if (present(part) && part.getAttribute(FOCUS_GOES_TO) === selector) continue;
+    const named = document.querySelector<HTMLElement>(selector);
     if (named === null || !present(named)) continue;
     const own = named.hasAttribute("tabindex") || named.tabIndex >= 0;
     const landing = own ? named : (firstFocusableIn(named, present) ?? ownStopOf(named));
+    if (byPointer && actsAtOnce(landing)) continue;
     if (landWhole(landing)) return true;
   }
   return false;
@@ -46,6 +61,7 @@ interface ReaderPress {
   readonly followsLink: boolean;
   readonly from: Location;
   readonly handledByPart: () => boolean;
+  readonly landings: readonly NamedLanding[];
 }
 
 function readerPressOf(event: Event, from: Location): ReaderPress | null {
@@ -59,6 +75,7 @@ function readerPressOf(event: Event, from: Location): ReaderPress | null {
     followsLink: control.matches("a[href]"),
     from,
     handledByPart: () => owner?.() === true,
+    landings: landingsNamedAt(control),
   };
 }
 
@@ -71,7 +88,7 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
     let forget = () => {};
     const handOn = (press: ReaderPress, again: boolean) => {
       forget = afterComponents(() => {
-        const { back, byPointer, control, followsLink, from, handledByPart } = press;
+        const { back, byPointer, followsLink, from, handledByPart } = press;
         if (!focusWentWith()) return;
         if (pressArmed()) {
           if (again) handOn(press, false);
@@ -79,7 +96,7 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
         }
         if (here.current.pathname !== from.pathname) return;
         if (followsLink && here.current.key !== from.key) return;
-        if (handledByPart() || focusNamedBy(control)) return;
+        if (handledByPart() || focusNamed(press)) return;
         back(byPointer ? isIdle : undefined);
         if (focusLost()) focusPageMain(main.current, { preventScroll: true });
       });
@@ -110,7 +127,7 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
     if (!moved && press?.followsLink !== true) return;
     afterComponents(() => {
       if (!focusWentWith(moved ? undefined : press?.control) || press?.handledByPart()) return;
-      if (press !== null && focusNamedBy(press.control)) return;
+      if (press !== null && focusNamed(press)) return;
       focusPageMain(main.current, { preventScroll: true });
     });
   }, [location, main]);

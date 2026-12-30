@@ -12,6 +12,7 @@ import {
 } from "../../theme/shell-classes";
 
 export function ComposerAskSettings({
+  addOptionId,
   children,
   disabled,
   multiple,
@@ -21,6 +22,7 @@ export function ComposerAskSettings({
   sending,
   urgency,
 }: {
+  readonly addOptionId: string;
   readonly children: ReactNode;
   readonly disabled: boolean;
   readonly multiple: boolean;
@@ -63,6 +65,7 @@ export function ComposerAskSettings({
           <p className={`text-sm font-medium ${textSecondaryOnSurface}`}>Options</p>
           <button
             className={`text-sm font-medium ${linkText} ${linkHoverText}`}
+            id={addOptionId}
             onClick={onAddOption}
             type="button"
           >

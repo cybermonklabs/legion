@@ -856,12 +856,12 @@ const TAKEN_AWAY: Record<string, (page: Page) => Promise<TakenAway>> = {
     return {
       act: () => control.press("Enter"),
       control,
-      target: page.getByRole("button", { name: /components? with no tracked work/ }),
+      target: page.getByRole("navigation", { name: "Component level" }),
     };
   },
   "Edit of one's own reply in the margin": async (page) => {
-    const { card, root } = await quoteCard(page);
-    await createComment(root.issue_key, { body: "On the brown again.", reply_to: root.id });
+    const { card, issue, root } = await quoteCard(page);
+    await createComment(issue.key, { body: "On the brown again.", reply_to: root.id });
     const own = card.getByRole("listitem").filter({ hasText: "On the brown again." });
     const control = own.getByRole("button", { exact: true, name: "Edit" });
     return { act: () => control.press("Enter"), control, target: card.getByLabel("Edit comment") };
@@ -931,7 +931,7 @@ const TAKEN_AWAY: Record<string, (page: Page) => Promise<TakenAway>> = {
     return {
       act: () => control.press("Escape"),
       control,
-      target: page.getByRole("main"),
+      target: inboxList(page).locator("[data-inbox-row]").first(),
     };
   },
   "A component's link of the architecture page": async (page) => {

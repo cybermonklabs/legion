@@ -34,6 +34,7 @@ import {
 import type { AskUrgency } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
+import { focusGoesTo } from "../../components/press-focus";
 import { QueryError, type QueryErrorProps, RETRYING } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ownRead, useReadButton } from "../../components/read-button";
@@ -1818,6 +1819,9 @@ interface AskFields {
   readonly urgency: AskUrgency;
 }
 
+const addOptionId = (composer: string) => `${composer}-add-option`;
+const removeOptionId = (composer: string, index: number) => `${composer}-remove-option-${index}`;
+
 function renderComposerAskOptionRow(
   option: AskOptionDraft,
   index: number,
@@ -1825,8 +1829,11 @@ function renderComposerAskOptionRow(
   controls: SharedControls,
   askFields: AskFields
 ): ReactNode {
-  const { pickerIssue, pickerProject, sending } = controls;
-  const { addAskOption, updateAskOption } = askFields;
+  const { footId, pickerIssue, pickerProject, sending } = controls;
+  const { addAskOption, askOptions, updateAskOption } = askFields;
+  const left = askOptions.length - 1;
+  const landing =
+    left === 0 ? addOptionId(footId) : removeOptionId(footId, Math.min(index, left - 1));
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" key={option.id}>
       <div className="space-y-2">
@@ -1867,6 +1874,8 @@ function renderComposerAskOptionRow(
       <button
         aria-label={`Remove option ${index + 1}`}
         data-acts-at-once=""
+        id={removeOptionId(footId, index)}
+        {...focusGoesTo(`#${CSS.escape(landing)}`)}
         className={`self-start rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${secondaryButtonText} ${dangerHoverBorder} ${hoverToDangerText}`}
         onClick={() =>
           askFields.setAskOptions((current) =>
@@ -2005,6 +2014,7 @@ function ComposerControls({
       {controls.deliveryNotices}
       {controls.kind === "ask" ? (
         <ComposerAskSettings
+          addOptionId={addOptionId(controls.footId)}
           disabled={controls.offered !== undefined}
           multiple={askFields.multiple}
           onAddOption={askFields.addAskOption}
