@@ -252,17 +252,25 @@ func startTurnTransaction(ctx context.Context, tx pgx.Tx) (context.Context, func
 }
 
 type turnWriter struct {
-	pool    *Pool
-	queue   *turnQueue
-	limits  TurnLimits
-	request *turnRequest
-	opening func(ctx context.Context, tx pgx.Tx) error
-	turn    *turn
-	started time.Time
+	pool      *Pool
+	queue     *turnQueue
+	limits    TurnLimits
+	request   *turnRequest
+	opening   func(ctx context.Context, tx pgx.Tx) error
+	options   pgx.TxOptions
+	step      *stepWait
+	turn      *turn
+	started   time.Time
+	firstHeld time.Time
 }
 
 func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
-	w.turn, w.started = w.queue.join(w.request), time.Now()
+	w.started = time.Now()
+	if w.step != nil {
+		w.turn = w.joinStep()
+	} else {
+		w.turn = w.queue.join(w.request)
+	}
 	granted := false
 	defer func() {
 		took := time.Since(w.started)
@@ -307,6 +315,9 @@ func turnOutcome(granted bool, err error) string {
 }
 
 func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool, err error) {
+	if w.step != nil {
+		return w.awaitStep(ctx, elsewhere)
+	}
 	if lock, admitted := w.queue.admit(w.turn); !admitted {
 		return false, &TurnRefusedError{Owner: lock.owner, Full: true, Limit: w.limits}
 	}
@@ -350,7 +361,16 @@ func (w *turnWriter) left() (time.Duration, bool) {
 	return w.request.left(w.limits.Wait) - time.Since(w.started), true
 }
 
+func (w *turnWriter) noteHeld() {
+	if w.firstHeld.IsZero() {
+		w.firstHeld = time.Now()
+	}
+}
+
 func (w *turnWriter) expired(elsewhere turnLock) error {
+	if w.step != nil {
+		return errTurnBusy
+	}
 	busy := w.queue.busiest(w.turn)
 	if busy == (turnLock{}) {
 		busy = elsewhere
@@ -360,6 +380,7 @@ func (w *turnWriter) expired(elsewhere turnLock) error {
 
 func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere turnLock, err error) {
 	var tx *turnTx
+	w.firstHeld = time.Time{}
 	granted := false
 	defer func() {
 		if granted {
@@ -369,12 +390,15 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 			_ = tx.Rollback(ctx)
 		}
 		w.queue.giveBack(w.turn)
+		if w.step != nil && tx != nil {
+			w.queue.yield(w.turn)
+		}
 	}()
 	known := w.queue.knownInOrder(w.turn)
 	if len(known) > 0 && !inLine && !w.queue.claimKnown(w.turn, false) {
 		return nil, turnLock{}, errTurnBusy
 	}
-	opened, err := w.pool.conn.BeginTx(ctx, pgx.TxOptions{})
+	opened, err := w.pool.conn.BeginTx(ctx, w.options)
 	if err != nil {
 		return nil, turnLock{}, err
 	}
@@ -438,6 +462,9 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 	}
 	batch := &pgx.Batch{}
 	left, limited := w.left()
+	if w.step != nil {
+		left, limited = w.partialLeft(len(locks))
+	}
 	if limited {
 		if left <= 0 {
 			return errLineUnnamed
@@ -451,6 +478,7 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 	err := tx.SendBatch(ctx, batch).Close()
 	switch {
 	case err == nil:
+		w.noteHeld()
 		return nil
 	case ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled):
 		return errTurnBusy
@@ -584,15 +612,64 @@ func LockRows(ctx context.Context, tx pgx.Tx, sql string, args ...any) (pgconn.C
 	if turn == nil {
 		return ExecLockWaitTag(ctx, tx, sql, args...)
 	}
-	if turn.busy {
-		return pgconn.CommandTag{}, errTurnBusy
-	}
-	tag, err := tx.Exec(ctx, sql+" nowait", args...)
-	if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		turn.busy, turn.elsewhere = true, turnLock{rows: true}
-		return pgconn.CommandTag{}, errTurnBusy
-	}
+	var tag pgconn.CommandTag
+	err := turn.tryRows(func() (err error) {
+		tag, err = tx.Exec(ctx, sql+onlyTried, args...)
+		return err
+	})
 	return tag, err
+}
+
+// ReadLockedRows is LockRows for a statement that reads the rows it locks. It calls read for each.
+func ReadLockedRows(ctx context.Context, q LockWaiter, read func(pgx.CollectableRow) error, sql string, args ...any) error {
+	collect := func(rows pgx.Rows) error {
+		_, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) { return struct{}{}, read(row) })
+		return err
+	}
+	batch := &pgx.Batch{}
+	if turn := openingTurn(q); turn != nil {
+		batch.Queue(sql+onlyTried, args...).Query(collect)
+		return turn.tryRows(func() error { return q.SendBatch(ctx, batch).Close() })
+	}
+	restore := QueueLiftDefaultStatementTimeout(batch)
+	batch.Queue(sql, args...).Query(collect)
+	restore()
+	return q.SendBatch(ctx, batch).Close()
+}
+
+const onlyTried = " nowait"
+
+func (t *turnTx) tryRows(try func() error) error {
+	if t.busy {
+		return errTurnBusy
+	}
+	err := try()
+	if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.busy, t.elsewhere = true, turnLock{rows: true}
+		return errTurnBusy
+	}
+	if err == nil {
+		t.writer.noteHeld()
+	}
+	return err
+}
+
+// LockRow is LockRows for one row that sql reads into dest, for duty.CheckFence: this package
+// imports duty, which finds the method on its transaction.
+func (t *turnTx) LockRow(ctx context.Context, sql string, args []any, dest ...any) error {
+	return t.lockRow(ctx, t.Tx, sql, args, dest)
+}
+
+// LockRow is the method of the transaction that s is a savepoint of.
+func (s *turnSavepoint) LockRow(ctx context.Context, sql string, args []any, dest ...any) error {
+	return s.root.lockRow(ctx, s.Tx, sql, args, dest)
+}
+
+func (t *turnTx) lockRow(ctx context.Context, tx pgx.Tx, sql string, args, dest []any) error {
+	if !t.opening {
+		return tx.QueryRow(ctx, sql, args...).Scan(dest...)
+	}
+	return t.tryRows(func() error { return tx.QueryRow(ctx, sql+onlyTried, args...).Scan(dest...) })
 }
 
 const ownersTryLockShared = `select listed.lock_key from pg_catalog.unnest($2::text[]) as listed(lock_key)
@@ -606,6 +683,9 @@ type turnTx struct {
 	rolledBack bool
 	elsewhere  turnLock
 	reached    int
+	limit      *holdLimit
+	over       bool
+	endedAt    time.Time
 }
 
 type turnSavepoint struct {
@@ -634,16 +714,27 @@ func beginTurnSavepoint(ctx context.Context, tx pgx.Tx, root *turnTx) (pgx.Tx, e
 }
 
 func (t *turnTx) Commit(ctx context.Context) error {
-	defer t.writer.queue.end(t.writer.turn)
+	defer t.end()
+	if !t.limit.stop() {
+		_ = t.Tx.Rollback(context.WithoutCancel(ctx))
+		return errHoldEnded
+	}
 	return t.Tx.Commit(ctx)
 }
 
 func (t *turnTx) Rollback(ctx context.Context) error {
 	t.rolledBack = true
 	if !t.opening {
-		defer t.writer.queue.end(t.writer.turn)
+		defer t.end()
 	}
 	return t.Tx.Rollback(ctx)
+}
+
+func (t *turnTx) end() {
+	if !t.over {
+		t.over, t.endedAt = true, time.Now()
+	}
+	t.writer.queue.end(t.writer.turn)
 }
 
 func turnOf(tx any) *turnTx {
@@ -719,13 +810,15 @@ func (t *turnTx) tryAndRead(ctx context.Context, q OwnerLocker, locks []turnLock
 		_ = results.Close()
 		return fmt.Errorf("try %s: %w", locks[0].name(), err)
 	}
-	for _, lock := range locks {
-		if !slices.Contains(held, lock.tryAnswer()) {
-			t.busy, t.elsewhere = true, lock
-			_ = results.Close()
-			return errTurnBusy
-		}
+	if missing := slices.DeleteFunc(slices.Clone(locks), func(lock turnLock) bool {
+		return slices.Contains(held, lock.tryAnswer())
+	}); len(missing) > 0 {
+		t.busy, t.elsewhere = true, missing[0]
+		t.writer.queue.noteBusy(t.writer.turn, missing)
+		_ = results.Close()
+		return errTurnBusy
 	}
+	t.writer.noteHeld()
 	if read != nil {
 		return read.scan(results)
 	}
