@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
@@ -19,6 +20,9 @@ CACHE_HEAP = [
     "TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound",
     "TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound",
 ]
+
+# keep
+COMMENT_TRIALS = ["TestCommentTrialWrites"]
 
 # keep
 MANY_MARKS = ["TestRenderWritesATextUnderManyMarksInNLogNWork"]
@@ -221,6 +225,7 @@ go_test(
         "carry_fallback_test.go",
         "change_request_release_test.go",
         "code_held_lines_test.go",
+        "comment_trials_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
         "counted_std_test.go",
@@ -359,6 +364,7 @@ go_test(
         "typed_splice_test.go",
         "uncovered_blocks_test.go",
         "units16_cases_test.go",
+        "update_runs_test.go",
         "update_test.go",
         "update_text_equality_test.go",
         "valid_document_test.go",
@@ -382,7 +388,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP + DRAWN_UPLOADS),
+        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP + DRAWN_UPLOADS + COMMENT_TRIALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -461,6 +467,13 @@ go_test_part(
         anchored(CACHE_HEAP),
     ],
     shared = True,
+)
+
+# keep
+go_test_by_hand(
+    name = "pmdoc_comment_trials",
+    of = "pmdoc_test",
+    tests = COMMENT_TRIALS,
 )
 
 # keep

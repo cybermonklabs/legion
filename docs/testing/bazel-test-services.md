@@ -34,10 +34,12 @@ Both `bazel build` and `bazel test` use the runner's disk under Bazel's output b
 This lets a cold `bazel test` unpack the Go modules and the Bun install together without filling a shared memory filesystem.
 The sandbox's `TEST_TMPDIR` and private `/tmp` remain on a different filesystem from `/dev/shm`, so tests can exercise cross-filesystem operations.
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
-On Linux with unprivileged user namespaces, run the sandbox canaries with the CI options:
+On Linux with unprivileged user namespaces, generate the Bazel options with `sandbox-rc.sh` and give them to Bazel, rather than reading `sandbox.bazelrc` directly: the mount of the committed `/etc/hosts` file exists only in the generated output, and its bytes go into the test cache key.
 
 ```sh
-bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:all
+sandbox_rc=$(mktemp)
+bash .github/actions/setup-bazel/sandbox-rc.sh > "$sandbox_rc" &&
+  bazel --bazelrc="$sandbox_rc" test --config=ci //tools/testservices/sandboxcanary:all
 ```
 
 One canary asks for a separate network namespace; the other checks that the default gives it one.
@@ -126,6 +128,11 @@ The `state_before_*` targets apply only the migrations older than their cutoff, 
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`.
 So a test saves that time only where it is the first of its target to start the store, or where the tests of the target share one store.
+Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
+On a busy disk, a server that reads the executable one page at a time for its integrity check can spend most of the test waiting for it.
+After eight seconds the launcher tells the readers to stop and gives them one second to exit before it kills them.
+The server starts even if a reader fails or the launcher cannot write the warning.
+The server still checks its executable, and the read and restore count against the test's time limit.
 The `clickhouse` service starts empty and each test applies its migrations.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
 Four tests apply all of them on purpose.
