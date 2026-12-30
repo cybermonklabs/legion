@@ -947,7 +947,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         {isCompactViewport && !issueFrame && !inboxBarOnPhone ? (
           <PaletteScope name="rail">
             <header
-              className={`flex flex-wrap items-center justify-between border-b px-3 xl:hidden [&_button]:border-0 [&_button]:px-2 ${railBorder} ${railBg} ${railText}`}
+              className={`flex flex-wrap items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}
             >
               <div className="flex min-w-min flex-1 flex-wrap items-center gap-x-2 gap-y-1">
                 {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
@@ -964,7 +964,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                         onClick={() => setInboxDrawer("open")}
                         onFocus={preloadInboxDrawer}
                         onPointerEnter={preloadInboxDrawer}
-                        variant="ghost"
+                        variant="plain"
                       >
                         Peek
                       </Button>
@@ -980,7 +980,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     aria-label="Open agents"
                     onClick={() => setAgentSheetOpen(true)}
                     ref={agentSheetTrigger}
-                    variant="ghost"
+                    variant="plain"
                   >
                     ▤
                   </Button>
@@ -989,7 +989,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   aria-expanded={navigationOpen}
                   aria-label="Open navigation"
                   onClick={() => setNavigationOpen(true)}
-                  variant="ghost"
+                  variant="plain"
                 >
                   Menu
                 </Button>
@@ -1038,10 +1038,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <aside
               aria-label="Collapsed sidebar"
               // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-y-0 left-0 z-10 hidden w-14 items-center justify-center border-r p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
+              className={`fixed inset-y-0 left-0 z-10 hidden w-14 border-r p-1 xl:block ${railBorder} ${railBg} ${railText}`}
               data-testid="sidebar-rail"
             >
               <IconButton
+                fill
                 icon="chevron-right"
                 label="Show sidebar"
                 onClick={() => setSidebarHidden(false)}

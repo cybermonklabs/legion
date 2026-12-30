@@ -13,13 +13,33 @@ export async function seedNavColumn(api: typeof Api) {
   for (const session of [sessionIds.planner, sessionIds.tester]) {
     await api.putAgentState(session, { pinned: true });
   }
-  const projects = ["CORE", "OPS", "WEB", "DOCS"];
-  for (const key of projects) await api.createProject({ key, name: `Project ${key}` });
+  const asked = await api.createAgentMessage(sessionIds.planner, {
+    body: "Which build is live?",
+    delivery: "aside",
+  });
+  for (const followUp of [false, true]) {
+    await api.replyToMessageDelivery(
+      asked.id,
+      { attempt: 1, body: followUp ? "It is still live." : "Build 41 is live." },
+      { id: sessionIds.planner, kind: "session" },
+      { followUp }
+    );
+  }
+  const projects = [
+    { key: "CORE", name: "Project CORE" },
+    { key: "OPS", name: "Project OPS" },
+    { key: "WEB", name: "Public website" },
+    { key: "DOCS", name: "Documentation" },
+  ];
+  for (const project of projects) await api.createProject(project);
   const issues: string[] = [];
   for (const status of ["todo", "backlog", "in_progress", "testing", "todo", "backlog"] as const) {
     const project = projects[issues.length % projects.length];
     if (!project) throw new Error("missing navigation project");
-    const issue = await api.createIssue({ project, title: `Pinned work ${issues.length + 1}` });
+    const issue = await api.createIssue({
+      project: project.key,
+      title: `Pinned work ${issues.length + 1}`,
+    });
     await api.patchIssue(issue.key, { status });
     await api.putIssueState(issue.key, { pinned: true });
     issues.push(issue.key);
@@ -49,13 +69,4 @@ export async function visitNavigation(page: Page, path: string, width: number) {
     await page.getByRole("button", { name: "Open navigation" }).click();
     await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
   }
-}
-
-if (import.meta.main) {
-  const url = new URL(process.argv[2] ?? "");
-  if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname)) {
-    throw new Error("Use the disposable local Dispatch harness");
-  }
-  process.env.PLAYWRIGHT_BASE_URL = url.origin;
-  console.log(await seedNavColumn(await import("./api")));
 }

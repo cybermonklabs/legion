@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { installCountingStorage } from "../../__tests__/counting-storage";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
@@ -297,6 +298,30 @@ test("a list that another tab folds hands the focus inside it to its own fold bu
   foldInAnotherTab("agents", true);
   expect(document.getElementById("rail-pinned-agents")).toBeNull();
   expect(document.activeElement).toBe(away);
+});
+
+test("a list folds and opens when the browser refuses to store the choice", async () => {
+  const user = userEvent.setup();
+  renderRail({ agentState: pins });
+  await waitFor(() => expect(rowTexts()).toHaveLength(3));
+  const storage = installCountingStorage();
+  spies.push({ mockRestore: storage.restore });
+  window.localStorage.setItem = () => {
+    throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  };
+
+  await user.click(screen.getByRole("button", { name: "Hide pinned agents" }));
+  expect(document.getElementById("rail-pinned-agents")).toBeNull();
+  expect(window.localStorage.getItem("dispatch.sidebar.fold.agents:alice")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Show pinned agents" }));
+  expect(rowTexts()).toHaveLength(3);
+});
+
+test("an unread number is drawn as the other muted numbers, and still says what it counts", async () => {
+  renderRail({ agentState: pins });
+  await waitFor(() => expect(rowTexts()).toHaveLength(3));
+  const number = within(pinnedRows()[0] as HTMLElement).getByTitle("New replies 2");
+  expect(number.querySelector('[data-slot="count"]')).toHaveTextContent("2");
 });
 
 test("the rail says where the pin is when nothing is pinned", async () => {

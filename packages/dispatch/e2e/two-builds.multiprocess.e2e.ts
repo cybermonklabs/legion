@@ -1246,6 +1246,21 @@ async function roll(
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
   const stale = from.name === "A" ? await context.newPage() : undefined;
   const tips = stale ? [await context.newPage(), await context.newPage()] : [];
+  let accountRequests = 0;
+  const gone = { status: 404, contentType: "text/plain", body: "not found" };
+  for (const tab of tips) {
+    await tab.route(
+      (url) => tooltipPopupChunk.test(url.pathname),
+      (route) => route.fulfill(gone)
+    );
+  }
+  await stale?.route(
+    (url) => accountActionsChunk.test(url.pathname),
+    async (route) => {
+      accountRequests++;
+      await route.fulfill(gone);
+    }
+  );
 
   let stopped = false;
   let walking = false;
@@ -1440,10 +1455,6 @@ async function roll(
         tips.map(async (tab, index) => {
           const input = index === 0 ? "keyboard" : "pointer";
           const reloads = await recordTabReloads(tab, [3, 2, 1]);
-          await tab.route(
-            (url) => tooltipPopupChunk.test(url.pathname),
-            (route) => route.fulfill({ status: 404, contentType: "text/plain", body: "not found" })
-          );
           const failed = tab.waitForResponse((res) =>
             tooltipPopupChunk.test(new URL(res.url()).pathname)
           );
@@ -1461,7 +1472,6 @@ async function roll(
               requestAnimationFrame(() => requestAnimationFrame(() => done()))
             );
           }, response.url());
-          console.log("OLD_TAB_TOOLTIP_404", input, from.dist.entry, to.dist.entry);
           await expect.soft(search, `${input} keeps Search available`).toBeVisible();
           if (!(await search.isVisible())) return;
           if (input === "keyboard") await expect.soft(search).toBeFocused();
@@ -1479,26 +1489,18 @@ async function roll(
       );
       expect.soft(outcomes.filter((result) => result.status === "rejected")).toEqual([]);
       const spent = await recordTabReloads(stale, [3, 2, 1]);
-      let requests = 0;
-      await stale.route(
-        (url) => accountActionsChunk.test(url.pathname),
-        async (route) => {
-          requests++;
-          await route.fulfill({ status: 404, contentType: "text/plain", body: "not found" });
-        }
-      );
+      expect(accountRequests, "the menu's code asked for before its first press").toBe(0);
       const missing = stale.waitForResponse((response) =>
         accountActionsChunk.test(new URL(response.url()).pathname)
       );
       await stale.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
       expect((await missing).status()).toBe(404);
-      console.log("OLD_TAB_ACCOUNT_404", from.dist.entry, to.dist.entry);
       const signOut = stale.getByRole("button", { name: "Sign out", exact: true });
       await expect(signOut).toBeVisible();
       await expect(stale.getByRole("link", { name: "alice", exact: true })).toBeFocused();
       await expect(heading(stale, "Inbox")).toBeVisible();
       expect(await tabReloads(stale)).toEqual(spent);
-      expect(requests).toBe(1);
+      expect(accountRequests).toBe(1);
       await signOut.press("Enter");
       await expect(stale.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     }

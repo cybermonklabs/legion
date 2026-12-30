@@ -28,6 +28,7 @@ interface NavRowProps {
   count?: number | undefined;
   detail?: string;
   description?: string;
+  tooltip?: string;
   status?: string;
   active?: boolean;
   shortcut?: string;
@@ -51,11 +52,12 @@ export function NavRow({
   shortcut = "Enter",
   status,
   to,
+  tooltip,
 }: NavRowProps) {
   const RowLink = agent ? WorkspaceLink : Link;
-  const title = detail ? `${label} ${detail}` : label;
+  const words = tooltip ?? description ?? (detail ? `${label} ${detail}` : label);
   return (
-    <Tooltip label={description ?? title} shortcut={keyTokens(shortcut).join(" ")}>
+    <Tooltip label={words} shortcut={keyTokens(shortcut).join(" ")}>
       <RowLink
         aria-current={active ? "page" : undefined}
         className={`${CONTROL_TARGET} flex! min-h-9! min-w-0 flex-auto flex-wrap items-center gap-x-2 rounded-md px-2 py-1 text-sm text-text md:min-h-7! hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus aria-[current=page]:bg-surface-hover aria-[current=page]:text-accent forced-colors:aria-[current=page]:underline`}

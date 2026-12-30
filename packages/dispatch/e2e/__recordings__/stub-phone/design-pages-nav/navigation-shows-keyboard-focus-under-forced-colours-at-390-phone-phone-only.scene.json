@@ -1,9 +1,21 @@
 {
   "projects": [
-    "CORE",
-    "OPS",
-    "WEB",
-    "DOCS"
+    {
+      "key": "CORE",
+      "name": "Project CORE"
+    },
+    {
+      "key": "OPS",
+      "name": "Project OPS"
+    },
+    {
+      "key": "WEB",
+      "name": "Public website"
+    },
+    {
+      "key": "DOCS",
+      "name": "Documentation"
+    }
   ],
   "issues": [
     "CORE-1",

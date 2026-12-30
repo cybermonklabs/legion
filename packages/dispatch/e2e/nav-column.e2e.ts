@@ -66,10 +66,9 @@ const INBOX_WITH_COLUMN_READS = [
 
 function eachRead(url: URL): string[] {
   if (url.pathname === "/api/v1/reference-reads") return url.searchParams.getAll("read");
-  if (url.pathname === "/api/v1/agents/states") {
-    return url.searchParams
-      .getAll("id")
-      .map((id) => `${url.pathname}?${new URLSearchParams({ id })}`);
+  const ids = url.searchParams.getAll("id");
+  if (url.pathname === "/api/v1/agents/states" && ids.length > 0) {
+    return ids.map((id) => `${url.pathname}?${new URLSearchParams({ id })}`);
   }
   return [url.pathname + url.search];
 }
@@ -217,16 +216,20 @@ function navigationCases() {
   }
 
   // SLOW(>=2s): the seeded column, then the account menu opened and closed twice by keyboard.
-  test("the account menu opens from the app name by keyboard on its first item, and Escape returns focus", async ({
+  test("the account menu opens from the app name by keyboard on its first item, by ArrowUp on its last, and Escape returns focus", async ({
     page,
   }) => {
     await seedNavColumn(api);
     await open(page);
     const trigger = page.getByRole("button", { name: "Dispatch", exact: true });
     const menu = page.getByRole("menu", { name: "Account", exact: true });
-    for (const opening of ["first", "second"]) {
+    for (const { key, landing, opening } of [
+      { key: "ArrowUp", landing: "Sign out", opening: "first" },
+      { key: "Enter", landing: "alice", opening: "second" },
+      { key: "ArrowUp", landing: "Sign out", opening: "third" },
+    ]) {
       await trigger.focus();
-      await page.keyboard.press("Enter");
+      await page.keyboard.press(key);
       await expect(menu.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
       if ((page.viewportSize()?.width ?? 0) < 1280) {
         const drawer = page.getByRole("dialog", { name: "Navigation" });
@@ -238,8 +241,8 @@ function navigationCases() {
           .toBeVisible();
       }
       await expect(
-        menu.getByRole("menuitem", { name: "alice", exact: true }),
-        `${opening} opening`
+        menu.getByRole("menuitem", { name: landing, exact: true }),
+        `${opening} opening, by ${key}`
       ).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(trigger).toBeFocused();
@@ -271,6 +274,10 @@ function navigationCases() {
     await retry.scrollIntoViewIfNeeded();
     await expect(retry).toBeInViewport();
     expect(await covered(refusal)).toEqual([]);
+
+    await retry.press("Enter");
+    await expect.poll(() => logouts, "Retry sends the sign-out again").toBe(2);
+    await expect(trigger).toBeFocused();
   });
 
   // SLOW(>=2s): the seeded Inbox waits for its summary batch and an idle network before the reads are compared.
@@ -294,11 +301,10 @@ function navigationCases() {
     await visitNavigation(page, "/", width);
     const nav = page.getByRole("navigation", { name: "Navigation" });
     await expect(nav.locator('a[href="/projects/CORE"]')).toBeVisible();
-    await expect(nav.getByRole("link", { name: /^Inbox/ })).toContainText("3");
+    await expect(nav.getByRole("link", { name: /^Inbox/ })).toContainText("4");
     await expect(nav.locator('a[href^="/agents/"][href$="/live"]')).toHaveCount(2);
     expect((await summaries).ok(), "Inbox reference batch").toBe(true);
     await page.waitForLoadState("networkidle");
-    console.log("NAV_READS", width, JSON.stringify(reads));
     expect(reads.filter((path) => path.startsWith("/api/v1/issues?"))).toEqual([
       "/api/v1/issues?pinned=true",
     ]);
@@ -429,7 +435,47 @@ test.describe("touch tablet", () => {
         matchMedia("(forced-colors: active)").matches,
       ])
     ).toEqual([1024, true, true, true]);
-    await expectDesignAudits(page, '[data-slot="nav-surface"]', "Navigation");
+    await expectDesignAudits(page, 'div[data-palette="rail"]', "Navigation");
+  });
+
+  // SLOW(>=2s): the seeded drawer, a failed refresh of Projects with its own retries, and a held read.
+  test("above a list that is kept, a tap on the lower edge of Retry reads again and opens no project", async ({
+    page,
+  }) => {
+    await seedNavColumn(api);
+    const nav = await open(page);
+    const section = nav.getByRole("region", { name: "Projects" });
+    const first = section.getByRole("link").first();
+    await expect(section.getByRole("link")).toHaveCount(4);
+    const release = Promise.withResolvers<void>();
+    let held = false;
+    let retried = 0;
+    await page.route("**/api/v1/projects", async (route) => {
+      if (held) {
+        retried++;
+        await release.promise;
+        await route.continue();
+      } else await route.fulfill({ status: 503, json: { message: "Unavailable" } });
+    });
+    await api.createProject({ key: "NEXT", name: "Next" });
+    const retry = section.getByRole("button", { name: "Retry projects" });
+    await expect(retry).toBeVisible({ timeout: 15_000 });
+    await expect(first).toBeVisible();
+    await retry.scrollIntoViewIfNeeded();
+    const face = await retry.boundingBox();
+    if (face === null) throw new Error("Retry has no box");
+    held = true;
+    const before = page.url();
+    try {
+      await page.touchscreen.tap(face.x + face.width / 2, face.y + face.height - 2);
+      await expect.poll(() => retried, "the tap reads the projects again").toBe(1);
+      expect(page.url(), "the tap opens no project").toBe(before);
+      await expect(retry).toHaveAttribute("aria-busy", "true");
+    } finally {
+      release.resolve();
+    }
+    await expect(section.getByRole("link", { name: "Next" })).toBeVisible();
+    await expect(retry).toHaveCount(0);
   });
 });
 
@@ -482,7 +528,7 @@ test("a late account menu leaves focus with the reader", async ({ page }) => {
 });
 
 // SLOW(>=2s): a sign-in, the column, a refused menu chunk, and the profile page the second Enter opens.
-test("an account menu whose code cannot load leaves the second Enter on the profile link, never on Sign out", async ({
+test("an account menu whose code cannot load leaves the second Enter on the profile link, never on Sign out, and opens at a later press", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -505,5 +551,8 @@ test("an account menu whose code cannot load leaves the second Enter on the prof
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/people\/alice$/);
   expect(logouts).toBe(0);
-  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toHaveCount(0);
+  await page.unroute(/\/assets\/AccountActions-[\w-]+\.js$/);
+  await page.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
+  await expect(page.getByRole("menuitem", { name: "alice", exact: true })).toBeFocused();
 });

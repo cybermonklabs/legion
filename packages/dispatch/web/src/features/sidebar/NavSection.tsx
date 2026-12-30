@@ -1,4 +1,4 @@
-import { Button, Collapsible } from "@legion/design/ui";
+import { Button, CONTROL_GAP, Collapsible } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useUserPreference } from "../shell/userPreference";
@@ -31,7 +31,9 @@ export function NavSection({
   region?: RefObject<HTMLElement | null>;
   next?: RefObject<HTMLElement | null>;
 }) {
-  const [closed, setClosed] = useUserPreference(`sidebar.fold.${name}`, folded, String);
+  const [stored, store] = useUserPreference(`sidebar.fold.${name}`, folded, String);
+  const [unstored, setUnstored] = useState<boolean>();
+  const closed = unstored ?? stored;
   const local = useRef<HTMLElement>(null);
   const section = region ?? local;
   const [retrying, setRetrying] = useState(false);
@@ -39,6 +41,15 @@ export function NavSection({
     (section.current ?? next?.current)?.querySelector<HTMLButtonElement>("button[aria-expanded]")
   );
   if (empty && !retrying) return null;
+
+  function fold(next: boolean) {
+    try {
+      store(next);
+      setUnstored(undefined);
+    } catch {
+      setUnstored(next);
+    }
+  }
 
   async function retryRead() {
     setRetrying(true);
@@ -68,7 +79,7 @@ export function NavSection({
           onClick={retryRead}
           pending={retrying}
           ref={handOn}
-          variant="ghost"
+          variant="plain"
         >
           Retry
         </Button>
@@ -81,23 +92,19 @@ export function NavSection({
       <Collapsible
         controls={controls}
         label={label}
-        onOpenChange={(next) => setClosed(!next)}
+        onOpenChange={(open) => fold(!open)}
         open={!closed}
         variant="navigation"
         triggerLabel={`${closed ? "Show" : "Hide"} ${label.toLowerCase()}`}
       >
-        <div ref={handOn}>
-          {replaces ? (
-            notice
-          ) : read.isPending ? (
+        <div className={`flex min-w-0 flex-col ${CONTROL_GAP}`} ref={handOn}>
+          {notice}
+          {replaces ? null : read.isPending ? (
             <p className="text-sm text-text-muted" id={controls}>
               Loading {words}…
             </p>
           ) : (
-            <>
-              {notice}
-              {children}
-            </>
+            children
           )}
         </div>
       </Collapsible>

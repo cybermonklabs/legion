@@ -116,9 +116,12 @@ export function designPageRows(routes: readonly DesignRoute[]) {
       async function visit(page: Page) {
         await page.setViewportSize({ width, height: phone ? 844 : 1000 });
         await visitNavigation(page, route.path, width);
-        await expect(
-          page.locator('[data-slot="nav-surface"] a[href="/projects/CORE"]')
-        ).toBeVisible();
+        const column = page.locator('[data-slot="nav-surface"]');
+        await expect(column.locator('a[href="/projects/CORE"]')).toBeVisible();
+        await expect(column.getByRole("link", { name: /^Inbox \d/ })).toBeVisible();
+        if (route.path === "/" && width >= 1280) {
+          await expect(page.getByRole("textbox", { name: "Your answer" }).first()).toBeVisible();
+        }
       }
       test(`${route.name} keeps sizes and type at ${width}${suffix}`, async ({ page, scene }) => {
         expect(scene.projects.length).toBeGreaterThan(0);
@@ -132,9 +135,6 @@ export function designPageRows(routes: readonly DesignRoute[]) {
       }) => {
         expect(scene.projects.length).toBeGreaterThan(0);
         await visit(page);
-        if (route.path === "/" && width >= 1280) {
-          await expect(page.getByRole("textbox", { name: "Your answer" }).first()).toBeVisible();
-        }
         await walkFocus(page, route);
       });
     }

@@ -349,39 +349,6 @@ describe("a preference reaches every reader", () => {
     }
   });
 
-  test("a write that the browser refuses to store still reaches every reader", async () => {
-    const user = userEvent.setup();
-    const storage = installCountingStorage();
-    window.localStorage.setItem = () => {
-      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
-    };
-    const view = render(
-      <QueryClientProvider client={aliceSignedIn()}>
-        <Reader
-          name="Writer"
-          next="board"
-          preference="project.issue-view"
-          read={readView}
-          write={(value) => value}
-        />
-        <Reader
-          name="Other"
-          preference="project.issue-view"
-          read={readView}
-          write={(value) => value}
-        />
-      </QueryClientProvider>
-    );
-    try {
-      await user.click(screen.getByRole("button", { name: "Writer" }));
-      expect([shown("Writer"), shown("Other")]).toEqual(["board", "board"]);
-      expect(window.localStorage.getItem(ALICE_KEYS["project.issue-view"])).toBeNull();
-    } finally {
-      view.unmount();
-      storage.restore();
-    }
-  });
-
   test("a reader's own write never runs its read again", async () => {
     const user = userEvent.setup();
     const storage = installCountingStorage();

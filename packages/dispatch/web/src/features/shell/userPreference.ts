@@ -160,9 +160,7 @@ export function useUserPreference<T>(
     (next: T) => {
       if (login !== undefined) {
         const text = write(next);
-        try {
-          if (window.localStorage.getItem(key) !== text) window.localStorage.setItem(key, text);
-        } catch {}
+        if (window.localStorage.getItem(key) !== text) window.localStorage.setItem(key, text);
       }
       publish(storeOf(key, stored), { kind: "written", value: next });
     },

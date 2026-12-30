@@ -318,7 +318,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › railFocusOverlayBg": ["focus:bg=slate-950/slate-950"],
   "shell-classes.ts › railFocusOverlayText": ["focus:text=slate-100/slate-100"],
   "shell-classes.ts › railHoverBg": ["hover:bg=slate-800/slate-800"],
-  "shell-classes.ts › railHoverText": ["hover:text=slate-100/slate-100"],
   "shell-classes.ts › railNeedsYouBadgeBg": ["bg=amber-500/amber-500"],
   "shell-classes.ts › railNeedsYouBadgeText": ["text=slate-950/slate-950"],
   "shell-classes.ts › railSecondaryText": ["text=slate-300/slate-300"],

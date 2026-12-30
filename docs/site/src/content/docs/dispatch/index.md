@@ -39,7 +39,7 @@ Dispatch sits beside Legion and the Secrets Broker.
 | **Settings** | Projects with their default assignees and default repositories, architecture sources, and the tokens your agents use. |
 
 The navigation column links to **Inbox**, **Agents**, **Priorities**, pinned issues, projects
-and **Settings**. In a narrow window, choose **Open navigation** to open the column in a drawer.
+and **Settings**. In a narrow window, choose **Menu** to open the column in a drawer.
 Open **Dispatch** at the top to visit your profile or sign out.
 
 The **Inbox** count includes open asks and credential requests waiting on you, plus unread

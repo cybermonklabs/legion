@@ -16,11 +16,9 @@ export function RailButton({
   shortcut: string;
 }): ReactNode {
   return (
-    <div
-      className={`${className} flex flex-col [&>button]:justify-start [&>button]:border-0 [&>button]:px-2`}
-    >
+    <div className={`${className} flex flex-col`}>
       <Tooltip label={label} shortcut={shortcut}>
-        <Button aria-keyshortcuts={ariaKeyshortcuts} onClick={onOpen} variant="ghost">
+        <Button aria-keyshortcuts={ariaKeyshortcuts} onClick={onOpen} variant="plain">
           {label}
         </Button>
       </Tooltip>

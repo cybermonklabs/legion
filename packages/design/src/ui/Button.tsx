@@ -1,5 +1,5 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
-import { buttonLook, isStandard, type StandardButtonVariant } from "./button-look";
+import { buttonLook, isStandard, PLAIN_LOOK, type StandardButtonVariant } from "./button-look";
 import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
@@ -8,7 +8,7 @@ import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
-export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
+export type ButtonVariant = StandardButtonVariant | "plain" | OwnLookVariant;
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
@@ -22,7 +22,8 @@ const TEXT_LINK = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-
 
 const TEXT_NAME = `${CONTROL_TARGET} flex min-w-0 flex-1 cursor-pointer items-center text-left aria-disabled:cursor-default aria-disabled:opacity-60`;
 
-const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
+const OWN_LOOK: Readonly<Record<"plain" | OwnLookVariant | TextVariant, string>> = {
+  plain: PLAIN_LOOK,
   "secondary-compact": COMPACT_SECONDARY,
   "secondary-small": SMALL_SECONDARY,
   link: `${TEXT_LINK} text-primary dark:text-accent`,
@@ -56,6 +57,7 @@ export function PressButton({
   refused,
   pending = false,
   square,
+  fill = false,
   wrap = false,
   type = "button",
   onClick,
@@ -66,9 +68,15 @@ export function PressButton({
   ...props
 }: PressProps &
   (
-    | { readonly square: true; readonly variant?: IconButtonVariant; readonly wrap?: never }
+    | {
+        readonly square: true;
+        readonly variant?: IconButtonVariant;
+        readonly fill?: boolean;
+        readonly wrap?: never;
+      }
     | {
         readonly square: false;
+        readonly fill?: never;
         readonly variant?: ButtonVariant | TextVariant;
         readonly wrap?: boolean;
       }
@@ -87,7 +95,7 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={`${isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}${wrap ? ` ${WRAPS}` : ""}`}
+        className={`${isStandard(variant) ? buttonLook(variant, square, fill) : OWN_LOOK[variant]}${wrap ? ` ${WRAPS}` : ""}`}
         data-design-focus={nativeFocus ? undefined : ""}
         onClick={(event) => {
           if (held) {
@@ -117,7 +125,7 @@ export function PressButton({
 
 export type ButtonProps = PressProps & { readonly children: string } & (
     | {
-        readonly variant?: StandardButtonVariant;
+        readonly variant?: StandardButtonVariant | "plain";
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }

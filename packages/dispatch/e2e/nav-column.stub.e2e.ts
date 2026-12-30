@@ -42,22 +42,42 @@ function outOfPlace(page: Page, bar: string): Promise<string[]> {
   });
 }
 
-const COLUMN_COLOURS = { background: [2, 6, 24], link: [241, 245, 249], words: [241, 245, 249] };
+const MUTED = [202, 213, 226];
+const COLUMN_COLOURS = {
+  attention: { fill: [254, 154, 0], words: [2, 6, 24] },
+  background: [2, 6, 24],
+  counts: { agent: MUTED, issue: MUTED, project: MUTED },
+  link: [241, 245, 249],
+  words: [241, 245, 249],
+};
 
-function columnColours(link: Locator): Promise<Record<string, number[]>> {
-  return link.evaluate((node) => {
-    const column = node.closest("nav");
+function columnColours(nav: Locator): Promise<unknown> {
+  return nav.evaluate((column) => {
     const pixel = new OffscreenCanvas(1, 1).getContext("2d");
-    if (column === null || pixel === null) throw new Error("Missing navigation surface");
+    if (pixel === null) throw new Error("No canvas to read a colour from");
+    const part = (selector: string) => {
+      const found = column.querySelector(selector);
+      if (found === null) throw new Error(`The column holds no ${selector}`);
+      return found;
+    };
     const read = (colour: string) => {
       pixel.clearRect(0, 0, 1, 1);
       pixel.fillStyle = colour;
       pixel.fillRect(0, 0, 1, 1);
       return [...pixel.getImageData(0, 0, 1, 1).data.slice(0, 3)];
     };
+    const number = (row: string) =>
+      read(getComputedStyle(part(`${row} [data-slot="count"] > *`)).color);
+    const mark = getComputedStyle(part('a[href="/"] [data-slot="attention-mark"]'));
     return {
+      attention: { fill: read(mark.backgroundColor), words: read(mark.color) },
       background: read(getComputedStyle(column).backgroundColor),
-      link: read(getComputedStyle(node).color),
+      counts: {
+        agent: number("li:has([href$='/live'])"),
+        issue: number("li:has([href='/issues/CORE-1'])"),
+        project: number("li:has([href='/projects/CORE'])"),
+      },
+      link: read(getComputedStyle(part('a[href="/projects/CORE"]')).color),
       words: read(getComputedStyle(column).color),
     };
   });
@@ -77,14 +97,15 @@ for (const width of [1440, 1024, 390]) {
     await expect(quick).toHaveCount(2);
     await expect(quick.locator("kbd")).toHaveCount(0);
     const inbox = nav.getByRole("link", { name: /^Inbox/ });
-    await expect(inbox).toContainText("3");
+    await expect(inbox).toContainText("4");
     await expect(nav.locator('[data-slot="attention-mark"]')).toHaveCount(1);
-    await expect(inbox.locator('[data-slot="attention-mark"]')).toHaveText("3");
-    for (const key of scene.projects) {
+    await expect(inbox.locator('[data-slot="attention-mark"]')).toHaveText("4");
+    await expect(nav.getByTitle("New replies 2")).toHaveText("2");
+    for (const { key, name } of scene.projects) {
       const project = nav.locator(`a[href="/projects/${key}"]`);
       await expect(project).toHaveCount(1);
       await expect(project.getByText(key, { exact: true })).toHaveCount(0);
-      await expect(project.getByText(`Project ${key}`, { exact: true })).toHaveCount(1);
+      await expect(project.getByText(name, { exact: true })).toHaveCount(1);
       await expect(project.locator('[data-slot="attention-mark"]')).toHaveCount(0);
     }
     for (const key of scene.issues)
@@ -114,9 +135,8 @@ for (const width of [1440, 1024, 390]) {
       await inbox.evaluate((node) =>
         node.closest("aside")?.scrollTo({ top: 0, behavior: "instant" })
       );
-      const project = nav.locator('a[href="/projects/CORE"]');
       await expect
-        .poll(() => columnColours(project), { message: `the column's colours in ${theme}` })
+        .poll(() => columnColours(nav), { message: `the column's colours in ${theme}` })
         .toEqual(COLUMN_COLOURS);
       await page.screenshot({
         animations: "disabled",
@@ -130,37 +150,81 @@ for (const width of [1440, 1024, 390]) {
         });
       }
     }
-    for (const [name, key] of [
-      ["Inbox", navigationShortcuts.inbox],
-      ["Agents", navigationShortcuts.agents],
-      ["Settings", navigationShortcuts.settings],
-    ] as const) {
-      const link = nav.getByRole("link", { name: new RegExp(`^${name}`) });
+    const column = page.locator('aside[aria-label="Navigation"]');
+    const unpin = "Unpin Planner from the sidebar";
+    for (const { key, label, name, trigger } of [
+      {
+        key: navigationShortcuts.search,
+        label: "Search",
+        name: "Search",
+        trigger: column.getByRole("button", { exact: true, name: "Search" }),
+      },
+      { key: navigationShortcuts.inbox, label: "Inbox", name: "Inbox", trigger: inbox },
+      {
+        key: navigationShortcuts.agents,
+        label: "Agents",
+        name: "Agents",
+        trigger: nav.getByRole("link", { name: /^Agents/ }),
+      },
+      {
+        key: "Enter",
+        label: unpin,
+        name: "Unpin",
+        trigger: nav.getByRole("button", { exact: true, name: unpin }),
+      },
+      {
+        key: "Enter",
+        label: "CORE-1 Pinned work 1",
+        name: "a pinned issue",
+        trigger: nav.locator('a[href="/issues/CORE-1"]'),
+      },
+      {
+        key: "Enter",
+        label: "Public website · WEB",
+        name: "a project",
+        trigger: nav.locator('a[href="/projects/WEB"]'),
+      },
+      {
+        key: navigationShortcuts.settings,
+        label: "Settings",
+        name: "Settings",
+        trigger: nav.getByRole("link", { name: "Settings" }),
+      },
+    ]) {
       for (const action of phone ? ["focus"] : ["hover", "focus"]) {
         if (action === "hover") {
-          await link.hover();
+          await trigger.hover();
         } else {
           for (let stop = 0; stop < 40; stop++) {
             await page.keyboard.press("Tab");
-            if (await link.evaluate((node) => document.activeElement === node)) break;
+            if (await trigger.evaluate((node) => document.activeElement === node)) break;
           }
-          await expect(link).toBeFocused();
+          await expect(trigger).toBeFocused();
         }
         const tip = page.getByRole("tooltip");
         await expect(tip).toHaveCount(1);
         await expect(tip).toBeVisible();
+        await expect(tip.locator(":scope > span"), `${name}: words on ${action}`).toHaveText(label);
         await expect(tip.locator("kbd"), `${name}: shortcut on ${action}`).toBeVisible();
         await expect(tip.locator("kbd"), `${name}: shortcut on ${action}`).toHaveText(key);
         const id = await tip.getAttribute("id");
         expect(id, name).toBeTruthy();
-        expect((await link.getAttribute("aria-describedby"))?.split(/\s+/u)).toContain(id);
+        expect((await trigger.getAttribute("aria-describedby"))?.split(/\s+/u)).toContain(id);
         await page.keyboard.press("Escape");
         await expect(tip).toHaveCount(0);
         await page.mouse.move(0, 0);
       }
     }
-    if (!phone) return;
     await visitNavigation(page, "/no-such-page", width);
+    const peek = page.getByRole("button", { name: "Peek at the inbox without leaving this page" });
+    for (const [side, size] of [
+      ["padding-left", "8px"],
+      ["padding-right", "8px"],
+      ["border-left-width", "0px"],
+    ] as const) {
+      await expect(peek, `Peek's ${side}`).toHaveCSS(side, size);
+    }
+    if (!phone) return;
     for (const [font, narrow] of [
       [LARGE_FONT, 280],
       [32, 320],
@@ -174,3 +238,26 @@ for (const width of [1440, 1024, 390]) {
     }
   });
 }
+
+test("a press anywhere on the strip of the hidden column opens it, and its chevron stands in the middle", async ({
+  page,
+  scene,
+}) => {
+  expect(scene.projects.length).toBeGreaterThan(0);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await visitNavigation(page, "/", 1440);
+  const nav = page.getByRole("navigation", { name: "Navigation" });
+  const strip = page.getByTestId("sidebar-rail");
+  const show = strip.getByRole("button", { exact: true, name: "Show sidebar" });
+  for (const y of [8, 450, 892]) {
+    await page.getByRole("button", { exact: true, name: "Hide sidebar" }).click();
+    await expect(nav).toHaveCount(0);
+    const middle = await show.locator("svg").evaluate((icon) => {
+      const box = icon.getBoundingClientRect();
+      return [Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2)];
+    });
+    expect(middle).toEqual([28, 450]);
+    await page.mouse.click(28, y);
+    await expect(nav, `after a press at ${y} px`).toBeVisible();
+  }
+});

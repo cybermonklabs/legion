@@ -58,7 +58,7 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
 - `bun run test:web:late-reads` is `test:web` with `web/src/__tests__/hold-read-answers.ts` added last to its preloads.
   That file wraps the `queryFn` of every TanStack query, so each read's answer reaches its cache one turn of the real event loop after its request has answered, while what a page draws without a read comes at once.
   A row that waits for what the page draws at once, then reads what a read brings without waiting for it, fails there under every seed, where under `test:web` it fails only on a runner loaded enough to split the two commits:
-  a row of `settings.test.tsx` read the sidebar's Settings link after the page's heading, and the sidebar draws its links only once its inbox, pinned issues and projects have answered.
+  a row of `settings.test.tsx` read the sidebar's Settings link after the page's heading, and the sidebar of that time drew its links only once its inbox, pinned issues and projects had answered.
   The wait is the real `setImmediate`, which a fake clock does not hold, and a cache a row seeds, a mutation and a write of the page's store run no `queryFn`, so none of them is held.
   A row that fails there and passes under `test:web` reads before it waits.
   Waiting fixes none of three other kinds of failure, which the head of `hold-read-answers.ts` names:

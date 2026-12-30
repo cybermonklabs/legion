@@ -184,7 +184,7 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
     expect(pinnedIssue.querySelector('[data-status-glyph="todo"]')).not.toBeNull();
     expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Core 3" })).toHaveTextContent("3");
-    expect(screen.getByRole("link", { name: /OPS.*Operations/ })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Operations" }).textContent).toBe("Operations");
     expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
   } finally {
     sidebar.view.unmount();
@@ -405,7 +405,8 @@ test("sidebar keeps its hide control available while navigation loads", async ()
   );
 
   try {
-    expect(screen.getByText("Loading navigation…")).toBeTruthy();
+    expect(screen.getByText("Loading pinned…")).toBeTruthy();
+    expect(screen.getByText("Loading projects…")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Hide sidebar" }));
     expect(hideCount).toBe(1);
   } finally {
@@ -449,7 +450,7 @@ test("Priorities shows its 0, and the Inbox, a pinned issue and a project with n
     sidebar.listIssues.mockResolvedValue([issue({ open_asks: 0 })]);
     await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
     expect(screen.getByRole("link", { name: /^CORE-1/ }).textContent).toBe("CORE-1Pinned work");
-    expect(screen.getByRole("link", { name: /^OPS/ }).textContent).toBe("OPSOperations");
+    expect(screen.getByRole("link", { name: "Operations" }).textContent).toBe("Operations");
     expect(sidebar.getAsksWaitingCount).toHaveBeenCalled();
     expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox");
   } finally {
@@ -578,6 +579,47 @@ test("a first read of Projects that fails stands in place of the list", async ()
     expect(document.getElementById("rail-projects")).toContainElement(
       within(region).getByRole("button", { name: "Retry projects" })
     );
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
+test("a project's row shows its name alone, with its key in the tooltip, and shows the key where two names are the same or one is empty", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    await screen.findByRole("link", { name: "Core 3" });
+    sidebar.listProjects.mockResolvedValue([
+      project({ key: "ACME", name: "Acme tools", open_asks: 0 }),
+      project({ key: "OPS", name: "Operations", open_asks: 0 }),
+      project({ key: "OLD", name: " operations ", open_asks: 0 }),
+      project({ key: "NONE", name: " ", open_asks: 0 }),
+      project({ key: "WEB", name: "web", open_asks: 0 }),
+    ]);
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    const region = screen.getByRole("region", { name: "Projects" });
+    expect(within(region).getAllByRole("link")).toHaveLength(5);
+    for (const { key, name, tooltip } of [
+      { key: "ACME", name: "Acme tools", tooltip: "Acme tools · ACME" },
+      { key: "OPS", name: "Operations OPS", tooltip: "Operations · OPS" },
+      { key: "OLD", name: "operations OLD", tooltip: "operations · OLD" },
+      { key: "NONE", name: "NONE", tooltip: "NONE" },
+      { key: "WEB", name: "web", tooltip: "web" },
+    ]) {
+      const link = within(region).getByRole("link", { name });
+      expect(link).toHaveAttribute("href", `/projects/${key}`);
+      await act(async () => {
+        link.focus();
+        await frameAndTasks();
+      });
+      expect((await screen.findByRole("tooltip")).textContent, key).toBe(`${tooltip}Enter`);
+    }
   } finally {
     sidebar.view.unmount();
   }

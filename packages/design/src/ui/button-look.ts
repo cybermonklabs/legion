@@ -21,6 +21,16 @@ export function isStandard(variant: string): variant is StandardButtonVariant {
   return variant in VARIANT;
 }
 
-export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
-  return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
+const BARE = `${CONTROL_TARGET} ${CONTROL_FACE} inline-flex shrink-0 cursor-pointer select-none items-center gap-2 rounded-md bg-transparent px-2 font-medium not-aria-disabled:hover:bg-surface-hover aria-disabled:cursor-default aria-disabled:opacity-60`;
+
+export const PLAIN_LOOK = `${BARE} whitespace-nowrap text-sm text-text`;
+
+export const HEADING_LOOK = `${BARE} max-w-full text-left text-xs text-text-muted`;
+
+export function buttonLook(
+  variant: StandardButtonVariant,
+  square: boolean,
+  fill: boolean = false
+): string {
+  return `${CONTROL_TARGET} ${square ? (fill ? "size-full" : CONTROL_SQUARE) : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
 }

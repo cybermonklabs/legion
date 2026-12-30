@@ -109,6 +109,9 @@ export function Page() {
             <Button onClick={press} refused="Checks have not passed" variant="danger-outline">
               Revert
             </Button>
+            <Button onClick={press} refused="Checks have not passed" variant="plain">
+              Postpone
+            </Button>
             <Button onClick={press} pending>
               Rebuild
             </Button>

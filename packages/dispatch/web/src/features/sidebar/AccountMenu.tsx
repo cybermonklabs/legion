@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import {
   type ComponentProps,
-  type MouseEvent,
+  type FocusEvent,
   type RefObject,
   useId,
   useLayoutEffect,
@@ -9,10 +9,11 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-import { useFocusPlace } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { buildPersonPath } from "../refs/page-routes";
 import type AccountActions from "./AccountActions";
+import type { OpeningKey } from "./AccountActions";
 import { importAccountActions } from "./account-actions-loader";
 
 type AccountActionsComponent = typeof AccountActions;
@@ -20,26 +21,41 @@ type AccountActionsComponent = typeof AccountActions;
 function AccountFallback({
   login,
   onClose,
+  onLeave,
   onSignOut,
   pending,
   trigger,
-}: ComponentProps<AccountActionsComponent>) {
+}: Pick<
+  ComponentProps<AccountActionsComponent>,
+  "login" | "onClose" | "onSignOut" | "pending" | "trigger"
+> & { onLeave: () => void }) {
+  const place = useRef<HTMLDivElement>(null);
   const profile = useRef<HTMLAnchorElement>(null);
   useLayoutEffect(() => {
     if (document.activeElement === document.body) profile.current?.focus({ preventScroll: true });
   }, []);
+  function noteLeaving({ relatedTarget }: FocusEvent) {
+    if (relatedTarget !== null && place.current?.contains(relatedTarget) === false) onLeave();
+  }
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <div className="flex min-w-0 flex-wrap items-center gap-2 pr-3" ref={place}>
       <Link
         className="truncate text-sm"
         data-design-focus=""
+        onBlur={noteLeaving}
         onClick={onClose}
         ref={profile}
         to={buildPersonPath(login)}
       >
         {login}
       </Link>
-      <Button {...heldPress(pending, onSignOut)} pending={pending} ref={trigger} variant="ghost">
+      <Button
+        {...heldPress(pending, onSignOut)}
+        onBlur={noteLeaving}
+        pending={pending}
+        ref={trigger}
+        variant="plain"
+      >
         {pending ? "Signing out…" : "Sign out"}
       </Button>
     </div>
@@ -68,53 +84,62 @@ export function AccountMenu({
   const trigger = useRef<HTMLButtonElement>(null);
   const opening = useRef(false);
   const [loading, setLoading] = useState(false);
-  const [opened, setOpened] = useState<{ Actions: AccountActionsComponent; keyboard: boolean }>();
-  const noteFocus = useFocusPlace(
-    () => area.current,
-    () => trigger.current
-  );
+  const [opened, setOpened] = useState<{
+    Actions: AccountActionsComponent | undefined;
+    replay: OpeningKey | undefined;
+  }>();
+  const handOn = useFocusHandOff(() => trigger.current);
 
   function leaveOpening() {
     opening.current = false;
     setLoading(false);
   }
 
-  async function openAccount(event: MouseEvent<HTMLButtonElement>) {
-    const opener = event.currentTarget;
-    const keyboard = event.detail === 0;
+  async function openAccount(opener: HTMLButtonElement, replay: OpeningKey | undefined) {
     opener.focus({ preventScroll: true });
     opening.current = true;
     setLoading(true);
     const Actions = await importAccountActions().then(
       (module) => module.default,
-      () => AccountFallback
+      () => undefined
     );
     if (
       opening.current &&
       trigger.current === opener &&
       opener.ownerDocument.activeElement === opener
     ) {
-      setOpened({ Actions, keyboard });
+      setOpened({ Actions, replay });
     }
     setLoading(false);
   }
 
   return (
     <div ref={area}>
-      <div className="flex flex-wrap items-center justify-between gap-y-2 [&>button]:border-0 [&>button]:px-2">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-y-2 ${compact ? "" : "pr-8"}`}
+      >
         <span className="sr-only" id={identity}>
           Signed in as {login}
         </span>
-        {opened ? (
+        {opened && opened.Actions === undefined ? (
+          <AccountFallback
+            login={login}
+            onClose={onClose}
+            onLeave={() => setOpened(undefined)}
+            onSignOut={onSignOut}
+            pending={pending}
+            trigger={trigger}
+          />
+        ) : opened?.Actions ? (
           <opened.Actions
             container={compact ? area : undefined}
             identity={identity}
-            keyboard={opened.keyboard}
             login={login}
             onClose={onClose}
             onSignOut={onSignOut}
             pending={pending}
             refusal={refusal}
+            replay={opened.replay}
             trigger={trigger}
           />
         ) : (
@@ -124,17 +149,24 @@ export function AccountMenu({
             aria-haspopup="menu"
             icon="chevron-down"
             onBlur={leaveOpening}
-            onClick={openAccount}
+            onClick={(event) =>
+              openAccount(event.currentTarget, event.detail === 0 ? "Enter" : undefined)
+            }
             onKeyDown={(event) => {
               if (event.key === "Escape" && !event.nativeEvent.isComposing) leaveOpening();
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
-                event.currentTarget.click();
+                if (!loading) {
+                  void openAccount(
+                    event.currentTarget,
+                    event.key === "ArrowUp" ? "ArrowUp" : "Enter"
+                  );
+                }
               }
             }}
             pending={loading}
             ref={trigger}
-            variant="ghost"
+            variant="plain"
           >
             Dispatch
           </Button>
@@ -144,7 +176,7 @@ export function AccountMenu({
             aria-label="Close navigation"
             onClick={onClose}
             ref={closeButtonRef}
-            variant="ghost"
+            variant="plain"
           >
             Close
           </Button>
@@ -153,12 +185,7 @@ export function AccountMenu({
       {refusal ? (
         <div className="text-sm text-danger" role="alert">
           {refusal}{" "}
-          <Button
-            {...heldPress(pending, onSignOut)}
-            onFocus={noteFocus}
-            pending={pending}
-            variant="ghost"
-          >
+          <Button {...heldPress(pending, onSignOut)} pending={pending} ref={handOn} variant="plain">
             Retry
           </Button>
         </div>

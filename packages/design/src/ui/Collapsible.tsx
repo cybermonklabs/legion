@@ -1,16 +1,16 @@
 import type { Collapsible as BaseCollapsible } from "@base-ui/react/collapsible";
-import { createChangeEventDetails } from "@base-ui/react/internals/createBaseUIEventDetails";
 import { type ReactNode, useId, useState } from "react";
-import { buttonLook } from "./Button";
+import { buttonLook, HEADING_LOOK } from "./button-look";
 import { CONTROL_GAP } from "./control-size";
 import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
 
 export type CollapsibleProps = Omit<
   BaseCollapsible.Root.Props,
-  "children" | "className" | "render" | "style"
+  "children" | "className" | "onOpenChange" | "render" | "style"
 > & {
   readonly label: string;
+  readonly onOpenChange?: (open: boolean) => void;
   readonly variant?: "default" | "navigation";
   readonly triggerLabel?: string;
   readonly controls?: string;
@@ -38,9 +38,6 @@ export function Collapsible({
     "data-open": shown ? "" : undefined,
   };
   const navigation = variant === "navigation";
-  const heading = navigation
-    ? " max-w-full border-0! px-2! text-left text-xs! whitespace-normal! text-text-muted!"
-    : "";
   return (
     <div {...props} {...state} className={`flex flex-col ${navigation ? CONTROL_GAP : "gap-2"}`}>
       <button
@@ -48,15 +45,14 @@ export function Collapsible({
         aria-controls={shown ? (controls ?? panel) : undefined}
         aria-expanded={shown}
         aria-label={triggerLabel}
-        className={`group self-start ${buttonLook("ghost", false)}${heading}`}
+        className={`group self-start ${navigation ? HEADING_LOOK : buttonLook("ghost", false)}`}
         data-design-focus=""
         data-disabled={disabled ? "" : undefined}
         data-panel-open={shown ? "" : undefined}
         disabled={disabled}
-        onClick={(event) => {
-          const details = createChangeEventDetails("trigger-press", event.nativeEvent);
-          onOpenChange?.(!shown, details);
-          if (!details.isCanceled) setOwnOpen(!shown);
+        onClick={() => {
+          onOpenChange?.(!shown);
+          setOwnOpen(!shown);
         }}
         tabIndex={0}
         type="button"

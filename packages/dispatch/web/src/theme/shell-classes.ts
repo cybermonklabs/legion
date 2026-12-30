@@ -72,7 +72,6 @@ export const railText = "text-rail-ink";
 export const railSecondaryText = "text-rail-ink-secondary";
 export const railAccentText = "text-rail-accent";
 export const railAccentHoverText = "hover:text-rail-accent-hover";
-export const railHoverText = "hover:text-rail-ink";
 export const railActiveBg = "bg-rail-raised";
 export const railFocusOverlayBg = "focus:bg-rail";
 export const railFocusOverlayText = "focus:text-rail-ink";

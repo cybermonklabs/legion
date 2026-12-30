@@ -564,7 +564,7 @@ for (const scheme of SCHEMES) {
       "aria-busy",
       "true"
     );
-    for (const name of ["Merge", "Discard", "Publish", "Revert", "Rebuild"]) {
+    for (const name of ["Merge", "Discard", "Publish", "Revert", "Postpone", "Rebuild"]) {
       const button = page.getByRole("button", { exact: true, name });
       await expect(button, `${name} is not held`).toHaveAttribute("aria-disabled", "true");
       const before = await button.evaluate(fill);

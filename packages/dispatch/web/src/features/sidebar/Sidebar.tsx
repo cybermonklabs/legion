@@ -6,7 +6,7 @@ import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { prioritySummaryQuery, projectsQuery, userAgentStateQuery } from "../../api/queries";
-import type { AuthenticatedUser } from "../../api/types";
+import type { AuthenticatedUser, Project } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { heldPress } from "../../components/held-press";
 import { useLiveViews } from "../agent-view/live-views";
@@ -27,10 +27,26 @@ import {
   unknownToShell,
 } from "../refs/page-routes";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
+import { NavCount } from "./NavCount";
 import { NavRow, NavSurface } from "./NavRow";
 import { NavSection } from "./NavSection";
 
 const LIST = `flex min-w-0 flex-col ${CONTROL_GAP}`;
+
+function projectWords(projects: readonly Project[]) {
+  const named = new Map<string, number>();
+  const same = (words: string) => words.trim().toLowerCase();
+  for (const { name } of projects) named.set(same(name), (named.get(same(name)) ?? 0) + 1);
+  return ({ key, name }: Project) => {
+    const label = name.trim();
+    if (label === "") return { label: key };
+    return {
+      detail: (named.get(same(name)) ?? 0) > 1 ? key : "",
+      label,
+      tooltip: same(name) === same(key) ? label : `${label} · ${key}`,
+    };
+  };
+}
 
 function PinnedAgentRow({
   onNavigate,
@@ -61,8 +77,8 @@ function PinnedAgentRow({
         to={buildAgentLivePath({ left: sessionId, right: null })}
       />
       {unread > 0 ? (
-        <span className="text-xs text-text-muted" title={unreadRepliesLabel(unread)}>
-          {unread}
+        <span title={unreadRepliesLabel(unread)}>
+          <NavCount value={unread} />
         </span>
       ) : null}
       <Tooltip label={`Unpin ${name} from the sidebar`} shortcut="Enter">
@@ -95,6 +111,7 @@ export function Sidebar({
   });
   const projects = useQuery(projectsQuery());
   const projectRegion = useRef<HTMLElement>(null);
+  const wordsOf = projectWords(projects.data ?? []);
   const summary = useQuery(prioritySummaryQuery());
   const priorities = summary.data;
   const faults =
@@ -126,9 +143,6 @@ export function Sidebar({
           </Tooltip>
         </div>
       ) : null}
-      {pinned.isPending || projects.isPending ? (
-        <p className="sr-only">Loading navigation…</p>
-      ) : null}
       <div className={`${CONTROL_ROW} min-w-0`}>
         <NavRow
           active={routeIsInbox(pathname)}
@@ -147,7 +161,7 @@ export function Sidebar({
               onClick={onOpenInboxDrawer}
               onFocus={preloadInboxDrawer}
               onPointerEnter={preloadInboxDrawer}
-              variant="ghost"
+              variant="plain"
             >
               Peek
             </Button>
@@ -225,23 +239,17 @@ export function Sidebar({
         region={projectRegion}
       >
         <ul className={LIST} id="rail-projects">
-          {projects.data?.map((project) => {
-            const name = project.name.trim();
-            const key = project.key.toLowerCase();
-            const same = name.toLowerCase() === key || name.toLowerCase() === `project ${key}`;
-            return (
-              <li key={project.key}>
-                <NavRow
-                  active={project.key === projectKey}
-                  count={project.open_asks || undefined}
-                  detail={same ? "" : name}
-                  label={same ? name : project.key}
-                  onNavigate={onNavigate}
-                  to={buildProjectPath({ kind: "project", project: project.key })}
-                />
-              </li>
-            );
-          })}
+          {projects.data?.map((project) => (
+            <li key={project.key}>
+              <NavRow
+                active={project.key === projectKey}
+                count={project.open_asks || undefined}
+                onNavigate={onNavigate}
+                to={buildProjectPath({ kind: "project", project: project.key })}
+                {...wordsOf(project)}
+              />
+            </li>
+          ))}
         </ul>
       </NavSection>
       {user.kind === "user" ? (
