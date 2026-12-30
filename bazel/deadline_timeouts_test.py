@@ -322,6 +322,15 @@ time.sleep(10)
 
     @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux process descriptors")
     def test_a_canceled_deadline_cleans_up_its_workload_group_on_success(self):
+        self._assert_canceled_deadline_status(0)
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux process descriptors")
+    def test_deadline_preserves_status_when_timeout_exits_during_term_trap(self):
+        for status in (0, 7):
+            with self.subTest(status=status):
+                self._assert_canceled_deadline_status(status, finish_in_trap=True)
+
+    def _assert_canceled_deadline_status(self, expected_status, finish_in_trap=False):
         workload = """
 import signal
 import subprocess
@@ -329,7 +338,7 @@ import sys
 
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 child = subprocess.Popen(["sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(int(sys.argv[1])))
 print(child.pid, flush=True)
 signal.pause()
 """
@@ -341,17 +350,50 @@ signal.pause()
             "TEST_SRCDIR": str(REPO),
             "LEGION_COMMAND_CASE": "bazel/sh/command-result.sh",
         }
-        command = [REPO / "bazel/sh/deadline.sh", "10", sys.executable, "-c", workload]
-        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, start_new_session=True) as supervisor:
+        root = Path(scratch.name)
+        if finish_in_trap:
+            trap_hook = root / "trap-hook.sh"
+            trap_hook.write_text(r"""
+if [[ $0 == */bazel/sh/deadline.sh ]]; then
+    kill() {
+        builtin kill "$@" || return
+        if [[ $# == 2 && $1 == -TERM ]]; then
+            local limit=$((SECONDS + 4))
+            while builtin kill -0 "$2" 2>/dev/null; do
+                if ((SECONDS >= limit)); then
+                    printf '%s\n' 'timeout PID still alive' > wait-witness
+                    return 1
+                fi
+                IFS= read -r -t 0.01 || :
+            done
+            printf '%s\n' 'timeout PID gone before TERM trap returned' > wait-witness
+        fi
+    }
+fi
+""")
+            env["BASH_ENV"] = str(trap_hook)
+        command = [REPO / "bazel/sh/deadline.sh", "10", sys.executable, "-c", workload, str(expected_status)]
+        with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              start_new_session=True) as supervisor:
             self.assertTrue(select.select([supervisor.stdout], [], [], 5)[0])
             pid = int(supervisor.stdout.readline())
             process = os.pidfd_open(pid)
             try:
                 supervisor.terminate()
-                self.assertEqual(supervisor.wait(timeout=5), 0)
+                status = supervisor.wait(timeout=5)
+                if finish_in_trap:
+                    witness = root / "wait-witness"
+                    self.assertTrue(witness.is_file(), "the deadline's TERM trap did not run")
+                    self.assertEqual(witness.read_text().strip(), "timeout PID gone before TERM trap returned")
+                self.assertEqual(status, expected_status)
                 case, = ElementTree.parse(report).getroot().iter("testcase")
                 self.assertGreater(float(case.get("time")), 0)
-                self.assertIsNone(case.find("failure"))
+                failure = case.find("failure")
+                if expected_status == 0:
+                    self.assertIsNone(failure)
+                else:
+                    self.assertIsNotNone(failure)
+                    self.assertEqual(failure.get("message"), f"command exited {expected_status}")
                 self.assertTrue(select.select([process], [], [], 1)[0],
                                 "the canceled command left a running child")
             finally:
