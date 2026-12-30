@@ -661,6 +661,10 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
+	restoreReadiness, err := pauseTriggers(ctx, tx, copyReadinessTriggers, nil)
+	if err != nil {
+		return nil, err
+	}
 	if err := documentMaps.writeBranches(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -712,6 +716,12 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	renamed := make([]string, len(keyRenames))
 	for i, r := range keyRenames {
 		renamed[i] = r.new
+	}
+	if err := restoreReadiness(); err != nil {
+		return nil, err
+	}
+	if err := renameOwedMarks(ctx, tx, keyRenames); err != nil {
+		return nil, err
 	}
 	if err := checkpoint.saveTx(ctx, tx, x, privateProjects, renamed, reseed); err != nil {
 		return nil, err
@@ -1420,6 +1430,11 @@ func (x *copyPrivateIDs) issueKey(key string) string {
 	}
 	return x.key(project) + "-" + number
 }
+
+// copyReadinessTriggers take the rename of a private branch or commit for a move of its pull request:
+// they forget the base that the server observed for it, and owe its issue a readiness that nothing
+// changed.
+var copyReadinessTriggers = []string{"pull_request_heads_base_observation", "owe_workflow_task_readiness_write", "owe_workflow_task_readiness_trunk"}
 
 func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() error, error) {
 	if !pause {

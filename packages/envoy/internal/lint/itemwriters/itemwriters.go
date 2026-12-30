@@ -324,6 +324,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"shiftTableTimes":   copyScratchException,
 		"writeDeferred":     copyScratchException,
 	},
+	"loadtest/copy_owed_marks.go": {
+		"renameOwedMarks": copyScratchException,
+	},
 	"loadtest/copy_private_ids.go": {
 		"dropOldKeyRows": copyScratchException,
 		"rewriteRows":    copyScratchException,
