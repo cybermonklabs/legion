@@ -7,7 +7,7 @@ use crate::plan::Plan;
 use crate::plugin::WithoutRun;
 use crate::store::Record;
 use crate::{Early, Error, Result};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -72,9 +72,10 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// ([`Engine::later`]).
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     engine.begin_run();
-    let ends = pass(engine, wanted, jobs);
-    engine.end_run();
-    ends
+    let ends = pass(engine, wanted, jobs).and_then(|ends| engine.note_struck().map(|()| ends));
+    // Also where the run ends with an error: what ended before that has its result.
+    let is_said = engine.end_run();
+    ends.and_then(|ends| is_said.map(|()| ends))
 }
 
 /// Passes over the units until one stands ([`settle`]).
@@ -360,6 +361,27 @@ struct Open {
     units: Vec<(Unit, Why)>,
     until: Option<Instant>,
     ended: bool,
+}
+
+/// Units that run at the same time.
+#[derive(Clone, Default)]
+struct Beside<'a> {
+    units: HashSet<&'a str>,
+    /// With whom these raced.
+    raced: HashSet<&'a str>,
+}
+
+impl<'a> Beside<'a> {
+    fn add(&mut self, engine: &'a Engine, unit: &'a str) {
+        self.units.insert(unit);
+        self.raced.extend(engine.raced_with(unit));
+    }
+
+    /// Whether this unit raced with none of them. The record of one of the two is enough: the other one can have looked at
+    /// nothing, or miss something for another reason.
+    fn can_have(&self, engine: &Engine, unit: &str) -> bool {
+        !self.raced.contains(unit) && !engine.raced_with(unit).any(|other| self.units.contains(other))
+    }
 }
 
 /// A unit that has an end.
@@ -766,6 +788,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                     continue;
                 }
                 Verdict::Run(why) => {
+                    self.engine.note_raced(&unit.unit);
                     self.queue.push((unit, why));
                     continue;
                 }
@@ -786,6 +809,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             done.push(unit.unit.clone());
             let end = match given {
                 Ok(Some(why)) => {
+                    self.engine.note_raced(&unit.unit);
                     self.queue.push((unit, why));
                     continue;
                 }
@@ -838,10 +862,17 @@ impl<'a, 'b> Drive<'a, 'b> {
     }
 
     /// The places in the queue of the units that go in one request, for the first such group that fits. Units of one asker
-    /// go together, but not those with a limit to their time and those without.
+    /// go together, but not those with a limit to their time and those without. A unit waits while one runs with which it raced
+    /// in an earlier run ([`crate::reason::Gap::Raced`]), and for nothing else: what does not run holds nobody back, so where
+    /// nothing runs there is always a group. Of two in one group that raced, the second one waits for a later request.
     fn group(&self, fits: impl Fn(usize) -> bool) -> Option<BTreeSet<usize>> {
+        let mut running = Beside::default();
+        self.open.values().flat_map(|open| &open.units).for_each(|(unit, _)| running.add(self.engine, &unit.unit));
         let mut seen = BTreeSet::new();
         for (place, (unit, _)) in self.queue.iter().enumerate() {
+            if !running.can_have(self.engine, &unit.unit) {
+                continue;
+            }
             let is_alone = |unit: &Unit| unit.asker.is_none() || self.alone.contains(&unit.unit);
             if !is_alone(unit) && !seen.insert((&unit.asker, unit.time_ms.is_some())) {
                 continue;
@@ -850,7 +881,14 @@ impl<'a, 'b> Drive<'a, 'b> {
                 let of_one = (&other.asker, other.time_ms.is_some()) == (&unit.asker, unit.time_ms.is_some());
                 other.unit == unit.unit || !is_alone(unit) && !is_alone(other) && of_one
             };
-            let group = self.queue.iter().enumerate().skip(place).filter(|(_, (other, _))| is_with(other));
+            let mut with = running.clone();
+            let group = self.queue.iter().enumerate().skip(place).filter(|(_, (other, _))| {
+                let is_one = is_with(other) && with.can_have(self.engine, &other.unit);
+                if is_one {
+                    with.add(self.engine, &other.unit);
+                }
+                is_one
+            });
             let (places, beside): (BTreeSet<usize>, Vec<Option<usize>>) =
                 group.map(|(place, (unit, _))| (place, unit.beside)).unzip();
             if fits(beside.into_iter().flatten().min().unwrap_or(usize::MAX)) {

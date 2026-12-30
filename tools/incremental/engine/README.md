@@ -159,6 +159,13 @@ A request can hold any units that are ready.
 Those with one `asker` come together where they can.
 Your program lives until the engine ends, so it can keep workers warm between requests.
 
+- `why` says what is wrong with the last record of the unit: `"no_record"`, `{"changed": …}`, `{"used": …}` or `{"output_lost": …}`, each with what it is about, or `{"excluded": …}` where the record may not be used whatever is found now.
+  That one has a `kind` for a program and the same in words: `{"excluded": {"kind": "failed", "why": "it failed"}}`.
+  The words can change with any version of the engine, so act on the kind.
+  The kinds are `failed`, `incomplete`, `unseen`, `version`, `withdrawn`, `asked`, `load`, `moved` (with `question`), `lacks`, `view` and `output`.
+  `incomplete` and `output` also have a `gap`, with what it is about beside it: `{"kind": "incomplete", "gap": "raced", "path": "r/x", "unit": "demo", "why": "…"}`.
+  `src/reason.rs` says of each kind and each gap what it means and what stands beside it. A gap that you do not know is one of a later engine.
+
 - `ended` is `done`, `failed`, `not_run` if another unit ended the process first, or `again` if another run in the project may have changed what the unit reads or makes since you got it.
   After `again`, the engine looks at everything anew and decides the unit once more.
   A unit that skipped itself is `done`. It is complete only if the engine watched it: then the record holds what made it skip.
@@ -232,6 +239,17 @@ Use them only if the new result is the same as one from nothing.
   Ask it in `asks`, give the answer of after the run in `asked`, and name it in `sets`.
   Then only the newest result of the unit is kept, and only while that file is there: without it, the unit begins from nothing.
   Name the output that it reads of its last run in `parts`.
+
+- `own` names the places that are the unit's own doing, for a unit that looks at what it changed itself and does not say so in `asked`:
+  `{"changed": ["r/", "r/x"], "seen": ["r/x"], "listed": ["r"], "began": 1798608000000000000, "ended": 1798608001000000000}`.
+  `changed` has each path that the unit made, changed, renamed or removed and that is no output.
+  A directory that it only made ends with `/`; any other path stands for all below it too.
+  `seen` has those of them at which it looked after that, and `listed` the directories that it made and then listed.
+  A path is where the thing really is, with no link on the way to it, from the root or absolute.
+  `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
+  Without them the time counts from when the engine gave the unit out until it heard of the end, so give them where one process runs several units one after the other.
+  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it.
+  The other unit loses nothing by that, and neither do two units that only write to one place.
 
 An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
 A link in a directory that is an output is kept the same way.

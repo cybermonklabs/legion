@@ -376,7 +376,8 @@ fn without_a_table_of_its_own_a_file_that_is_open_has_no_answer() {
         assert!(matches!(settle("db/base"), End::Ran(Why::NoRecord, _)));
         let again = settle("db/base");
         let End::Ran(Why::Excluded(why), _) = &again else { panic!("{again:?}") };
-        assert!(why.contains("is open in the process that asks") && why.contains("db/base"), "{why}");
+        assert_eq!(kind_of(why), "incomplete/no_answer", "{why}");
+        assert!(why.why.contains("is open in the process that asks") && why.why.contains("db/base"), "{why}");
         assert!(is_locked(&host));
     });
 }
