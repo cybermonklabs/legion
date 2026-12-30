@@ -1,9 +1,9 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: core.JsonArtifactUpload{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: core.ArtifactUploadV2{}, Advice: core.WriteAdvice{},
+			Status: http.StatusCreated, Response: core.ArtifactUploadV2{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{core.DocumentWriteAdvice{}}, Refusals: core.UploadPreconditionRefusalAnswers(),
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,

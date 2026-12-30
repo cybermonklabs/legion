@@ -42,7 +42,6 @@ PUBLISH_ORDER = {
 }
 
 KNOWN_FAILURES = {
-    '//packages/daemon/internal/core/workflow:workflow_test',
     '//packages/dispatch:e2e_cross_build_previous_store',
     '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',

@@ -284,7 +284,7 @@ func TestClosedVersionBlocksKeepsRepeatedTextInItsPlaceWhenALiveRepeatIsGone(t *
 	if err != nil {
 		t.Fatalf("render the live document: %v", err)
 	}
-	markdown, blocks, err := closedVersionBlocks(stored, live, liveBlocks, rowsOfTree(t, version))
+	markdown, blocks, err := closedVersionBlocks(stored, live, blockOffsetsOf(liveBlocks), rowsOfTree(t, version))
 	if err != nil {
 		t.Fatalf("match the version's blocks: %v", err)
 	}
@@ -385,14 +385,14 @@ func TestTwoLargeTextsAreMatchedInSeconds(t *testing.T) {
 				indexed = rowsOfTree(t, test.indexed)
 			}
 			type match struct {
-				blocks []model.ArtifactBlock
+				blocks []pmdoc.BlockOffset
 				took   time.Duration
 				err    error
 			}
 			matched := make(chan match, 1)
 			go func() {
 				start := time.Now()
-				_, blocks, err := closedVersionBlocks(stored, live, liveBlocks, indexed)
+				_, blocks, err := closedVersionBlocks(stored, live, blockOffsetsOf(liveBlocks), indexed)
 				matched <- match{blocks: blocks, took: time.Since(start), err: err}
 			}()
 			got, ended := testwait.Within(matched, giveUp)
