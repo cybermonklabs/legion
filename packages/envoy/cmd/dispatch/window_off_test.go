@@ -373,9 +373,9 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		bound, _ := consumer()
 		return bound
 	})
-	sequence := publishWindowOffPullRequest(t, publisher, 7, "ACME-1", "feature", subjectHead)
+	sequence := publishWindowOffPullRequest(t, publisher, github, 7, "ACME-1", "feature", subjectHead)
 	if brokerRead {
-		sequence = publishWindowOffPullRequest(t, publisher, 8, "ACME-2", "queued", github.broker.peer)
+		sequence = publishWindowOffPullRequest(t, publisher, github, 8, "ACME-2", "queued", github.broker.peer)
 		testwait.Eventually(t, "delivery intake to acknowledge both pull requests", func() bool {
 			_, acknowledged := consumer()
 			return acknowledged >= sequence
@@ -403,24 +403,25 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	return process, github, database
 }
 
-func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client, number int, issue, ref, head string) uint64 {
+func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client, github *windowOffGitHub, number int, issue, ref, head string) uint64 {
 	t.Helper()
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	suffix := ""
 	if number != 7 {
 		suffix = fmt.Sprintf("-%d", number)
 	}
+	pull := map[string]any{
+		"number": float64(number),
+		"state":  "open", "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
+		"body": "Dispatch: " + issue,
+		"head": map[string]any{"sha": head, "ref": ref, "repo": repo},
+		"base": map[string]any{"ref": "main", "repo": repo},
+	}
+	github.answerPull(number, pull)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr" + suffix, EventID: "window-off-event" + suffix, TraceID: "window-off-trace" + suffix,
 		Body: map[string]any{
-			"action": "opened", "number": float64(number), "repository": repo,
-			"pull_request": map[string]any{
-				"number": float64(number),
-				"state":  "open", "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
-				"body": "Dispatch: " + issue,
-				"head": map[string]any{"sha": head, "ref": ref, "repo": repo},
-				"base": map[string]any{"ref": "main"},
-			},
+			"action": "opened", "number": float64(number), "repository": repo, "pull_request": pull,
 		},
 	}, "@legion")
 	if len(items) != 1 || items[0].Topic != fmt.Sprintf("notifications.github.acme.window.pr.%d", number) {
@@ -445,6 +446,26 @@ type windowOffGitHub struct {
 	mu      sync.Mutex
 	seen    []windowOffRequest
 	refused []string
+	pulls   map[string]string
+}
+
+func (g *windowOffGitHub) answerPull(number int, pull map[string]any) {
+	body, err := json.Marshal(pull)
+	if err != nil {
+		g.t.Fatalf("encode pull request #%d: %v", number, err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.pulls == nil {
+		g.pulls = map[string]string{}
+	}
+	g.pulls[fmt.Sprintf("%s/pulls/%d", windowOffRepoPath, number)] = string(body)
+}
+
+func (g *windowOffGitHub) pull(path string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pulls[path]
 }
 
 func (g *windowOffGitHub) requests(windowOnly bool) []string {
@@ -542,10 +563,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if g.broker != nil {
 			answer = `{"id":1,"full_name":"` + windowOffRepo + `","default_branch":"main","private":true}`
 		}
-	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8":
-		// The delivery reconcile reads an open pull request's head again at its interval. A pull
-		// request GitHub does not find leaves its issue unread, and the evaluator then posts no check.
-		window, answer = false, g.pullRequest(strings.HasSuffix(label, "/8"))
 	case "POST /app/installations/1/access_tokens":
 		var grant struct {
 			Permissions   map[string]string `json:"permissions"`
@@ -585,6 +602,8 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		kind, data := g.graphQL(query.Query, query.Variables)
 		label += " (" + kind + ")"
 		answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
+	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8":
+		window, answer = false, g.pull(r.URL.Path)
 	case "GET " + windowOffRepoPath + "/rules/branches/main":
 		answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"}]}}]`
 		if g.broker != nil {
@@ -622,20 +641,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(status)
 	_, _ = fmt.Fprint(w, answer)
-}
-
-func (g *windowOffGitHub) pullRequest(peer bool) string {
-	number, issue, ref, head := 7, "ACME-1", "feature", windowOffHead
-	if g.broker != nil {
-		head = g.broker.head
-	}
-	if peer {
-		number, issue, ref, head = 8, "ACME-2", "queued", g.broker.peer
-	}
-	return fmt.Sprintf(`{"number":%d,"state":"open","title":%q,"body":%q,"html_url":%q,"created_at":"2026-01-01T00:00:00Z",
-		"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
-		number, issue+": Window test", "Dispatch: "+issue, fmt.Sprintf("https://github.com/%s/pull/%d", windowOffRepo, number),
-		ref, head, windowOffRepo, windowOffRepo)
 }
 
 func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind, data string) {

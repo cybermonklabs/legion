@@ -19,7 +19,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -300,6 +303,58 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 	}
 }
 
+// The delete's last statement evicts another from a statement cache of one, so the store closes that
+// one's preparation just before the COMMIT (store.Commit). The proxy drops everything Postgres sends
+// after that close, so the bound ends the transaction while the close waits, and the COMMIT is never
+// sent: 503 TRANSACTION_TIMEOUT at the bound, and nothing written.
+func TestADeleteStoppedInTheCloseBeforeItsCommitAnswersTransactionTimeout(t *testing.T) {
+	// Not parallel: it holds the answer to a wall-clock bound, half a second past serverTransactionBound
+	limit := core.ServerTransactionBoundForTest + 500*time.Millisecond
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
+	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", "A delete whose last close the bound ends", "# Spec\n")
+	document := apitest.EmptyDocument(t, handler, issue.Key, "Draft notes")
+	before := readTransactionRuleRows(t, database, issue.Key, document.ID)
+
+	proxy := newPostgresProxy(t, deps)
+	callHandler, callPID := proxiedConnectionHandler(t, deps, proxy, func(config *pgxpool.Config) {
+		config.ConnConfig.StatementCacheCapacity = 1
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, closeBeforeCommit{proxy})
+	})
+	started := time.Now()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- apitest.RemoveDocument(t, callHandler, document.ID) }()
+	response := answerWithin(t, "a delete whose last close's answer the proxy drops", started, limit, answered)
+	took := time.Since(started)
+	select {
+	case <-proxy.closeAnswerDropped:
+	default:
+		t.Fatalf("the delete answered status=%d body=%s, and the proxy dropped the answer to no close of its backend %d, so the case proves nothing",
+			response.Code, response.Body.String(), callPID)
+	}
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
+		t.Fatalf("a delete the bound stopped in the close before its COMMIT answered after %s: status=%d body=%s, want 503 TRANSACTION_TIMEOUT: "+
+			"nothing was written", took, response.Code, response.Body.String())
+	}
+	if took < core.ServerTransactionBoundForTest {
+		t.Fatalf("the delete answered 503 TRANSACTION_TIMEOUT after %s, before the bound of %s ran out", took, core.ServerTransactionBoundForTest)
+	}
+	requireBackendGoneBy(t, database, callPID, started.Add(limit))
+	if after := readTransactionRuleRows(t, database, issue.Key, document.ID); after != before {
+		t.Fatalf("a delete that answered 503 TRANSACTION_TIMEOUT changed the document's rows from %+v to %+v", before, after)
+	}
+}
+
+type closeBeforeCommit struct{ proxy *postgresProxy }
+
+func (c closeBeforeCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == store.ClearArguments && conn.PgConn().TxStatus() == 'T' {
+		c.proxy.closeArmed.Store(conn.PgConn().PID())
+	}
+	return ctx
+}
+
+func (closeBeforeCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 const lateLockWaitStart = 3 * time.Second
 
 func requireBackendGoneBy(t *testing.T, database *store.Store, pid uint32, by time.Time) {
@@ -364,12 +419,15 @@ func answerWithin(t *testing.T, what string, started time.Time, limit time.Durat
 	}
 }
 
-func proxiedConnectionHandler(t *testing.T, deps core.Deps, proxy *postgresProxy) (http.Handler, uint32) {
+func proxiedConnectionHandler(t *testing.T, deps core.Deps, proxy *postgresProxy, configure ...func(*pgxpool.Config)) (http.Handler, uint32) {
 	t.Helper()
 	config := deps.Store.Pool.Config()
 	config.ConnConfig.TLSConfig = nil
 	config.ConnConfig.Fallbacks = nil
 	config.ConnConfig.DialFunc = proxy.Dial
+	for _, fn := range configure {
+		fn(config)
+	}
 	_, handler, pid := testserver.OneConnectionServerOn(t, deps, config)
 	return handler, pid
 }
@@ -387,6 +445,8 @@ type postgresProxy struct {
 	statementArmed         atomic.Uint32
 	statementText          []byte
 	statementAnswerDropped chan struct{}
+	closeArmed             atomic.Uint32
+	closeAnswerDropped     chan struct{}
 	mu                     sync.Mutex
 	open                   []net.Conn
 	served                 sync.WaitGroup
@@ -399,7 +459,7 @@ func newPostgresProxy(t *testing.T, deps core.Deps) *postgresProxy {
 	if err != nil {
 		t.Fatalf("listen for the proxy to Postgres: %v", err)
 	}
-	proxy := &postgresProxy{listener: listener, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{})}
+	proxy := &postgresProxy{listener: listener, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{}), closeAnswerDropped: make(chan struct{})}
 	proxy.network, proxy.address = pgconn.NetworkAddress(config.Host, config.Port)
 	proxy.served.Go(proxy.accept)
 	testcleanup.Add(t, func() {
@@ -485,6 +545,10 @@ func (p *postgresProxy) Serve(client net.Conn) {
 			bytes.Contains(message[5:], p.statementText) && p.statementArmed.CompareAndSwap(backend, 0) {
 			dropping.Store(true)
 			close(p.statementAnswerDropped)
+		}
+		if message[0] == 'C' && backend != 0 && p.closeArmed.CompareAndSwap(backend, 0) {
+			dropping.Store(true)
+			close(p.closeAnswerDropped)
 		}
 		if _, err := upstream.Write(message); err != nil {
 			return
