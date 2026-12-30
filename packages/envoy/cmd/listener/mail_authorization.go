@@ -81,7 +81,7 @@ func registrationContinuity(held session.Admission, caller ciphertoken.Caller, k
 	return nil
 }
 
-func checkedRegistrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string) (session.Admission, error) {
+func checkedRegistrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string, moves ...session.RegistrationMove) (session.Admission, error) {
 	caller, _ := brokerCaller(r)
 	readOnly := errors.New("registration continuity checked")
 	var checked session.Admission
@@ -91,15 +91,15 @@ func checkedRegistrationAuthority(ctx context.Context, r *http.Request, known *s
 		}
 		checked = held
 		return readOnly
-	})
+	}, moves...)
 	if errors.Is(err, readOnly) {
 		return checked, nil
 	}
 	return admission, err
 }
 
-func registrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string) error {
-	_, err := checkedRegistrationAuthority(ctx, r, known, sessionID, proof)
+func registrationAuthority(ctx context.Context, r *http.Request, known *session.KnownSessions, sessionID, proof string, moves ...session.RegistrationMove) error {
+	_, err := checkedRegistrationAuthority(ctx, r, known, sessionID, proof, moves...)
 	return err
 }
 
@@ -116,18 +116,18 @@ func ownSessionAuthority(ctx context.Context, r *http.Request, known *session.Kn
 	return admission, true, err
 }
 
-func registrationCleanupAuthority(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string) error {
-	if err := registrationAuthority(ctx, r, d.known, sessionID, proof); err != nil {
+func registrationCleanupAuthority(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, moves ...session.RegistrationMove) error {
+	if err := registrationAuthority(ctx, r, d.known, sessionID, proof, moves...); err != nil {
 		return err
 	}
 	return unboundRegistrationAuthority(ctx, r, d.sessions, sessionID)
 }
 
-func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time) error {
+func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time, moves ...session.RegistrationMove) error {
 	clk := d.clk()
 	ctx, cancel := clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
 	defer cancel()
-	return registrationCleanupAuthority(ctx, r, d, sessionID, proof)
+	return registrationCleanupAuthority(ctx, r, d, sessionID, proof, moves...)
 }
 
 func unboundRegistrationAuthority(ctx context.Context, r *http.Request, sessions *session.SessionRegistry, sessionID string) error {
