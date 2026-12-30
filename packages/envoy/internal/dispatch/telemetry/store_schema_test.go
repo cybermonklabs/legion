@@ -505,6 +505,12 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 	close(work)
 	readers.Wait()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatalf("probe: flush logs: %v", err)
+	}
+	for _, row := range strings.Split(store.Query(t, telemetrytest.Admin, "SELECT user, extract(query, 'FROM events[.]([a-z0-9_]+)'), type, query_duration_ms, ProfileEvents['QueryAnalysisMicroseconds'], ProfileEvents['QueryPlanBuildMicroseconds'], ProfileEvents['OSCPUVirtualTimeMicroseconds'], ProfileEvents['RealTimeMicroseconds'], ProfileEvents['OSCPUWaitMicroseconds'] FROM system.query_log WHERE type != 'QueryStart' AND query LIKE 'SELECT count() FROM events.%' AND event_time >= now() - 900 ORDER BY event_time_microseconds"), "\n") {
+		t.Logf("QLOG\t%s", row)
+	}
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "CREATE VIEW events.limits_control AS SELECT {n:UInt8} AS n"); err != nil {
 		t.Fatalf("control: make a view of a parameter no sample stands for: %v", err)
 	}
