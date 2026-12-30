@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -177,6 +178,154 @@ func TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration(t *testing.T) 
 				t.Errorf("selected result %v, want no earlier result", selected)
 			}
 		})
+	}
+
+	t.Run("independent-task-generations-and-unrelated-block", func(t *testing.T) {
+		stage, source := twoGenerationSource(t, twoGenerationPassedHead)
+		stage.Tasks = json.RawMessage(`[
+			{"id":"default","block_id":"b-default","role":"planner","generation":4,"legacy_task":"default","legacy_place":1,"merges":true},
+			{"id":"docs","block_id":"b-docs","role":"implementer","generation":4,"legacy_task":"docs","legacy_place":2,"merges":true}
+		]`)
+		source.Runs[0].BlockID, source.Runs[1].BlockID = "b-default", "b-default"
+		source.Tasks[0].BlockID, source.Tasks[1].BlockID = "b-default", "b-default"
+		newest := source.Runs[0]
+		older := reason802OlderRuns(newest)[0]
+		older.Task, older.BlockID, older.Place = "docs", "b-docs", 2
+		unrelated := newest
+		unrelated.Task, unrelated.BlockID, unrelated.Place = "docs", "b-retired-docs", 2
+		unrelated.Record.ID, unrelated.Record.Report, unrelated.Record.Session = twoGenerationSecondRun, twoGenerationSecondReport, twoGenerationSecondSession
+		source.Runs = append(source.Runs, older, unrelated)
+		source.Tasks = append(source.Tasks,
+			store.LegacyTaskState{Task: "docs", BlockID: "b-docs", Generation: 2, State: "done", PassedHead: older.EndCommit},
+			store.LegacyTaskState{Task: "docs", BlockID: "b-retired-docs", Generation: 3, State: "done", PassedHead: unrelated.EndCommit},
+		)
+		for _, order := range []string{"forward", "reverse"} {
+			t.Run(order, func(t *testing.T) {
+				ordered := source
+				if order == "reverse" {
+					ordered.Runs, ordered.Tasks = slices.Clone(source.Runs), slices.Clone(source.Tasks)
+					slices.Reverse(ordered.Runs)
+					slices.Reverse(ordered.Tasks)
+				}
+				imported, err := convertTaskWorkflow(twoGenerationIssue, stage, twoGenerationTeam, ordered, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if imported.Plan == nil || len(imported.Plan.Tasks) != 2 {
+					t.Fatalf("imported plan = %+v, want the two selected tasks", imported.Plan)
+				}
+				if kept := findImportAttempt(imported.Attempts, unrelated.Record.ID); kept != nil {
+					t.Fatalf("unrelated block supplied an imported attempt: %+v", kept)
+				}
+				if len(imported.Attempts) != 3 {
+					t.Fatalf("imported attempts = %+v, want the two deliveries and current planner", imported.Attempts)
+				}
+				requireReason802HistoricalAttempt(t, imported.Attempts, newest, true)
+				requireReason802HistoricalAttempt(t, imported.Attempts, older, true)
+			})
+		}
+	})
+
+	for _, tc := range []struct {
+		name         string
+		currentIndex int
+	}{
+		{name: "current-report-first", currentIndex: 0},
+		{name: "current-report-last", currentIndex: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const handoff = "9f72e8b9-2035-410e-92a1-2fde3d054a1b"
+			binding := store.LegacyTaskBinding{
+				ID: "e8434ae6-2dd4-4c47-bed5-094224ef9568", Run: twoGenerationPlannerRun, Number: 7,
+				Claim: "current-planner-claim", Session: twoGenerationPlannerSession, Given: true, Retired: true,
+			}
+			stage, source := twoGenerationSource(t, twoGenerationPassedHead)
+			historical := source.Runs[0]
+			planner := &source.Runs[1]
+			planner.State, planner.Claim, planner.Wait = "closed", binding.Claim, nil
+			planner.Record.Result, planner.Record.Report = "failed", handoff
+			if tc.currentIndex == 0 {
+				slices.Reverse(source.Runs)
+			}
+			imported, err := convertTaskWorkflow(twoGenerationIssue, stage, twoGenerationTeam, source, []store.LegacyTaskBinding{binding})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(imported.Attempts) != 2 || imported.Attempts[tc.currentIndex].ID != twoGenerationPlannerRun {
+				t.Fatalf("imported attempts = %+v, want current run at index %d", imported.Attempts, tc.currentIndex)
+			}
+			current := imported.Attempts[tc.currentIndex]
+			if !current.Current || current.Result || current.Task != twoGenerationTask || current.Decision != "fail" ||
+				current.Report == nil || current.Report.Verdict != "fail" || current.Report.Run != twoGenerationPlannerRun ||
+				current.Report.HandoffID != handoff || current.Report.Session != binding.Session || current.Report.Launch != binding.Number {
+				t.Fatalf("current attempt lost its exact report: %+v, report %+v", current, current.Report)
+			}
+			if len(current.Launches) != 1 {
+				t.Fatalf("current attempt launches = %+v, want the recorded launch only", current.Launches)
+			}
+			launch := current.Launches[0]
+			if launch.BindingID != binding.ID || launch.Number != binding.Number || launch.Session != binding.Session ||
+				launch.Agent != binding.Claim || !launch.Retired {
+				t.Fatalf("current launch = %+v, want the retired binding %+v", launch, binding)
+			}
+			requireReason802HistoricalAttempt(t, imported.Attempts, historical, false)
+		})
+	}
+
+	for _, tc := range []struct {
+		name       string
+		role       string
+		uncounted  bool
+		wantResult bool
+	}{
+		{name: "counted-newer-run-without-passed-head", role: "implementer"},
+		{name: "planning-only-newer-activity", role: "planner", wantResult: true},
+		{name: "uncounted-newer-activity", role: "implementer", uncounted: true, wantResult: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stage, source := twoGenerationSource(t, twoGenerationPassedHead)
+			stage.Tasks = json.RawMessage(`[
+				{"id":"default","block_id":"b-default","role":"planner","generation":4,"legacy_task":"default","legacy_place":1,"merges":true}
+			]`)
+			source.Tasks[0].BlockID, source.Tasks[0].PassedHead = "b-default", ""
+			source.Tasks[1].BlockID = "b-default"
+			source.Runs[0].BlockID, source.Runs[1].BlockID = "b-default", "b-default"
+			older := reason802OlderRuns(source.Runs[0])[0]
+			newer := &source.Runs[0]
+			newer.Role, newer.Record.Result = tc.role, "failed"
+			newer.EndCommit, newer.Record.EndCommit, newer.PRRepo, newer.PRNumber = "", "", "", 0
+			if tc.uncounted {
+				newer.Starts, newer.Record.ID = 0, ""
+			}
+			newerID := newer.ID(twoGenerationIssue)
+			source.Tasks = append(source.Tasks, store.LegacyTaskState{
+				Task: twoGenerationTask, BlockID: "b-default", Generation: 2, State: "done", PassedHead: older.EndCommit,
+			})
+			source.Runs = append([]store.LegacyTaskRun{older}, source.Runs...)
+			imported, err := convertTaskWorkflow(twoGenerationIssue, stage, twoGenerationTeam, source, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kept := findImportAttempt(imported.Attempts, newerID); kept != nil {
+				t.Fatalf("failed run was imported as earlier delivery: %+v", kept)
+			}
+			requireReason802HistoricalAttempt(t, imported.Attempts, older, tc.wantResult)
+		})
+	}
+}
+
+func requireReason802HistoricalAttempt(t *testing.T, attempts []dispatch.TaskImportAttempt, run store.LegacyTaskRun, result bool) {
+	t.Helper()
+	attempt := findImportAttempt(attempts, run.Record.ID)
+	if attempt == nil || attempt.Task != run.Task || attempt.LegacyTask != run.Task || attempt.LegacyPlace != run.Place ||
+		attempt.Current || attempt.Result != result || attempt.Decision != "pass" {
+		t.Fatalf("generation %d run %s imported as %+v, want historical task %s with result=%v", run.Generation, run.Record.ID, attempt, run.Task, result)
+	}
+	report := attempt.Report
+	if report == nil || report.Run != run.Record.ID || report.HandoffID != run.Record.Report ||
+		report.Commit != run.EndCommit || report.Session != run.Record.Session || report.PullRequest == nil ||
+		report.PullRequest.Repository != run.PRRepo || report.PullRequest.Number != run.PRNumber {
+		t.Fatalf("generation %d run %s lost its exact report: %+v", run.Generation, run.Record.ID, report)
 	}
 }
 

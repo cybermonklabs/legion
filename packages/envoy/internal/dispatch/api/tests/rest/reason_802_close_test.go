@@ -173,6 +173,9 @@ func anchorReason802Delivery(t *testing.T, loaded *reason802Import) {
 			if placement["repository"] != reason802Repository || placement["pull_request"] != float64(reason802Pull) {
 				t.Fatalf("the delivered launch names a different pull: %+v", placement)
 			}
+			if placement["repository_id"] != nil || placement["pull_id"] != nil {
+				t.Fatalf("the imported fixture already carries GitHub IDs before the test supplies them: %+v", placement)
+			}
 			placement["repository_id"], placement["pull_id"] = apitest.TestPullIDs(reason802Repository, reason802Pull)
 			return
 		}
@@ -276,18 +279,19 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 	if artifacts := os.Getenv("LEGION_GO_JOB_ARTIFACTS"); artifacts != "" && os.Getenv("LEGION_TEST_REASON802_GENERATIONS_WRITE") == "1" {
 		dir = filepath.Join(artifacts, "reason802-generations")
 	}
-	t.Run("unique-newest-delivery", func(t *testing.T) {
-		const check = "delivery-receipt"
-		const reportedCommit = "8f0ecfb8a1ee42b3e6378561532842befd2946a3"
+	const check = "delivery-receipt"
+	const reportedCommit = "8f0ecfb8a1ee42b3e6378561532842befd2946a3"
+	newFinalizedRig := func(t *testing.T, comparison string) (reason802Rig, *atomic.Int32) {
+		t.Helper()
 		workflow := testserver.NewTaskWorkflowRig(t)
 		workflow.ServeTaskPullIdentity(reason802Repository, reason802Pull)
 		testserver.SetDefaultRepository(t, workflow.Handler, core.LegionProjectOfForTest(workflow.Issue.Key), reason802Repository)
-		var includes atomic.Int32
+		compares := new(atomic.Int32)
 		comparePrefix := "/repos/" + reason802Repository + "/compare/"
 		workflow.Github.Answer(http.MethodGet, comparePrefix+reason802PullHead+"..."+reportedCommit,
 			func(w http.ResponseWriter, _ *http.Request) {
-				includes.Add(1)
-				core.WriteJSON(w, http.StatusOK, map[string]string{"status": "behind"})
+				compares.Add(1)
+				core.WriteJSON(w, http.StatusOK, map[string]string{"status": comparison})
 			})
 		workflow.Github.Answer(http.MethodGet, comparePrefix+"main..."+reason802Squash,
 			func(w http.ResponseWriter, _ *http.Request) {
@@ -303,6 +307,10 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		rig.endPlanner(t)
 		verification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "verification.md", apitest.CiCheckBlock(check, `when="after_merge"`))
 		apitest.ApproveVersion(t, rig.Handler, verification.Artifact.ID, "alice", 1)
+		return rig, compares
+	}
+	t.Run("unique-newest-delivery", func(t *testing.T) {
+		rig, compares := newFinalizedRig(t, "behind")
 		testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseCheckPending, check)
 		if got := rig.EventCount(t, rig.Issue.Key, "issue.closed"); got != 0 {
 			t.Fatalf("found %d close events before the independent result", got)
@@ -322,13 +330,29 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 			mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
 			t.Fatalf("verified close for request %s recorded %d events, mark %+v", request, got, mark)
 		}
-		if includes.Load() == 0 {
+		if compares.Load() == 0 {
 			t.Fatal("the protected pull's final head was never compared with the exact imported commit")
 		}
 		if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_merge_inclusions
 			where accepted_attempt = $1 and reported_sha = $2 and head_sha = $3 and merge_sha = $4 and included`,
 			reason802Delivered, reportedCommit, reason802PullHead, reason802Squash); count != 1 {
 			t.Fatalf("found %d durable inclusions for the original delivery, want exactly one", count)
+		}
+	})
+	t.Run("finalized-pull-excludes-reported-commit", func(t *testing.T) {
+		rig, compares := newFinalizedRig(t, "diverged")
+		testserver.CloseCheckResult(t, rig.Handler, rig.Issue.Key, check, "pass", reason802Squash)
+		testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseDeliveryMissing, rig.task, reportedCommit,
+			"not part of the history of finalized pull request head "+reason802PullHead, "The protected merge is "+reason802Squash)
+		if compares.Load() == 0 {
+			t.Fatal("the protected pull's final head was never compared with the exact imported commit")
+		}
+		if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_merge_inclusions
+			where accepted_attempt = $1 and included`, reason802Delivered); count != 0 {
+			t.Fatalf("found %d positive inclusions for the excluded report", count)
+		}
+		if got := rig.EventCount(t, rig.Issue.Key, "issue.closed"); got != 0 {
+			t.Fatalf("a finalized pull that excluded the report wrote %d close events", got)
 		}
 	})
 	t.Run("missing-original-launch-identity", func(t *testing.T) {
