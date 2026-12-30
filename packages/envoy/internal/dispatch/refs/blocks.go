@@ -1282,7 +1282,7 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 	// marker that listed the document, so the clear and the windows it stands for cannot come
 	// apart (DocumentsOwedWindows).
 	return writeWindows(ctx, tx, DocumentWindowKind, artifactID,
-		DocumentWindows(title, markdown, blocks), blockState{
+		documentWindows(title, markdown, blocks), blockState{
 			query: `update document_block_versions v set windows_owed_at = null
 			          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
 			args: []any{artifactID},
@@ -1322,9 +1322,7 @@ const settleUnindexedDocumentWindowsStatement = `
 	)
 	select exists (select 1 from unindexed)`
 
-// DocumentWindows builds the windows for a document in the same order as its block index.
-// Blocks with ids the index does not use are omitted.
-func DocumentWindows(title, markdown string, blocks []pmdoc.BlockOffset) []itemblocks.Window {
+func documentWindows(title, markdown string, blocks []pmdoc.BlockOffset) []itemblocks.Window {
 	nodes := versionNodes{blocks: blocks, repeated: repeatedBlockIDs(blocks)}
 	return itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes))
 }
