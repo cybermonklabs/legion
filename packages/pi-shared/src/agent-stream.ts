@@ -1903,7 +1903,7 @@ export class AgentStreamPublisher {
       return { frames: [], session_id: sessionID, transcriptSources, v: AGENT_STREAM_PROTOCOL };
     }
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
-    return { ...this.#replay(sessionID, history), transcriptSources };
+    return { ...this.#replay(sessionID, history), seq: this.#seq, transcriptSources };
   }
 
   #replay(

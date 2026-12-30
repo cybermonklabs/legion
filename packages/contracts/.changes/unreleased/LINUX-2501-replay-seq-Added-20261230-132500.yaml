@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `AgentStreamReplay` has an optional `seq`: the publisher's frame counter when it answered. A to-do or
+  subagent frame with a higher `seq` changed after the replay.
+time: 2026-12-30T13:25:00Z
+custom:
+  Issue: LINUX-2501

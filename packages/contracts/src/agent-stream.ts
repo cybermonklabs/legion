@@ -552,6 +552,7 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
+  readonly seq?: number;
   readonly transcriptSources?: TranscriptSources;
 }
 

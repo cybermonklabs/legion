@@ -186,7 +186,6 @@ export function useLiveAnnouncement(
     replays,
     saidTurn: undefined as string | undefined,
     seen: null as Seen | null,
-    settle: undefined as number | undefined,
     timer: undefined as number | undefined,
   });
 
@@ -213,12 +212,6 @@ export function useLiveAnnouncement(
       held.lastCurrent = undefined;
       held.awaitsPlan = !planRestored;
       held.awaitsSubagents = !subagentsRestored;
-      window.clearTimeout(held.settle);
-      held.settle = window.setTimeout(() => {
-        if (held.conversation.plan === undefined) held.awaitsPlan = false;
-        if (held.conversation.subagents === undefined) held.awaitsSubagents = false;
-        held.settle = undefined;
-      }, ANNOUNCE_GAP_MS);
       return;
     }
     if (before !== null && mayStillRun(before.turn, now.turn)) {
@@ -271,9 +264,7 @@ export function useLiveAnnouncement(
     const held = memory.current;
     return () => {
       window.clearTimeout(held.timer);
-      window.clearTimeout(held.settle);
       held.timer = undefined;
-      held.settle = undefined;
       held.pending = null;
     };
   }, []);

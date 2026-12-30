@@ -108,7 +108,11 @@ function subscription(session: string): string {
 
 function replay(
   frames: readonly unknown[],
-  { earlier = null, session = SESSION }: { earlier?: string | null; session?: string } = {}
+  {
+    earlier = null,
+    seq,
+    session = SESSION,
+  }: { earlier?: string | null; seq?: number; session?: string } = {}
 ): void {
   const socket = sockets.latest();
   if (socket.readyState !== 1) act(() => socket.open());
@@ -119,7 +123,7 @@ function replay(
       type: "agent",
       sub,
       event: "replay",
-      data: { earlier, frames: frames as AgentStreamFrame[], session_id: session, v: 1 },
+      data: { earlier, frames: frames as AgentStreamFrame[], seq, session_id: session, v: 1 },
     });
   });
 }
@@ -450,8 +454,7 @@ test("the first to-do and the first subagent of a session that had none are said
   await liveView();
   const heard = listen();
   await onFakeClock(async () => {
-    replay([said("Ready.", 1_000, 1)]);
-    await tick(2 * ANNOUNCE_GAP_MS);
+    replay([said("Ready.", 1_000, 1)], { seq: 1 });
     live(plan(2, "Write the parser"));
     await tick(ANNOUNCE_GAP_MS);
     live(subagents(3, { Child: "running" }));
@@ -459,6 +462,57 @@ test("the first to-do and the first subagent of a session that had none are said
     await tick(ANNOUNCE_GAP_MS);
   });
   expect(heard()).toEqual(["Current to-do: Write the parser.", "Subagent Child: done."]);
+});
+
+test("the to-do list and the ended subagent that a session kept are not said on the first load, however late they come", async () => {
+  renderViews();
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)], { seq: 3 });
+    await tick(20 * ANNOUNCE_GAP_MS);
+    live(plan(2, "Write the parser"));
+    live(subagents(3, { Child: "completed", Other: "running" }));
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual([]);
+    live(plan(4, "Write the importer"));
+    await tick(ANNOUNCE_GAP_MS);
+    live(subagents(5, { Child: "completed", Other: "failed" }));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Other: failed."]);
+});
+
+test("a change made after the replay is said although the session never sent the state it replaced", async () => {
+  await liveView();
+  live(plan(2, "Write the parser"));
+  live(subagents(3, { Child: "running" }));
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)], { seq: 3 });
+    live(plan(4, "Write the importer"));
+    await tick(ANNOUNCE_GAP_MS);
+    live(subagents(5, { Child: "completed" }));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Child: done."]);
+});
+
+test("an older plugin's replay has no counter, so the first list after it says nothing and the next change is said", async () => {
+  renderViews();
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)]);
+    await tick(20 * ANNOUNCE_GAP_MS);
+    live(plan(2, "Write the parser"));
+    live(subagents(3, { Child: "completed", Other: "running" }));
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual([]);
+    live(plan(4, "Write the importer"));
+    await tick(ANNOUNCE_GAP_MS);
+    live(subagents(5, { Child: "completed", Other: "completed" }));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Other: done."]);
 });
 
 const outOfSight = (seq: number) => ({

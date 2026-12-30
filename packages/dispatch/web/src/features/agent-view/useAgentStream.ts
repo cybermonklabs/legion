@@ -108,6 +108,7 @@ interface Heard {
   readonly replayedIds: ReadonlySet<string>;
   readonly restored: RestoredActivity;
   readonly replays: number;
+  readonly replayedThrough: number | undefined;
   readonly responding: boolean | undefined;
   readonly answered: boolean;
   readonly refused: boolean;
@@ -121,16 +122,20 @@ const NOTHING_HEARD: Heard = {
   history: EMPTY_HISTORY,
   replayedIds: new Set<string>(),
   refused: false,
+  replayedThrough: undefined,
   replays: 0,
   responding: undefined,
   restored: { plan: undefined, subagents: undefined },
 };
 
 function restoredBy(
-  kind: string | undefined,
-  { replays, restored }: Heard,
-  { plan, subagents }: AgentConversation
+  frame: { readonly kind: string; readonly seq: number } | undefined,
+  { conversation: before, replayedThrough, replays, restored }: Heard,
+  now: AgentConversation
 ): RestoredActivity {
+  if (frame === undefined) return restored;
+  const { kind, seq } = frame;
+  const { plan, subagents } = replayedThrough !== undefined && seq > replayedThrough ? before : now;
   if (kind === "plan" && restored.plan?.replay !== replays) {
     return { ...restored, plan: { replay: replays, state: plan } };
   }
@@ -193,7 +198,7 @@ function readConversation(value: unknown): AgentStreamConversationFrame | undefi
     : undefined;
 }
 
-function isUnwatchedWatermark(value: unknown): value is number {
+function isSequence(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
@@ -202,7 +207,7 @@ function readReplayNotice(value: unknown): number | undefined {
   const frame = value as AgentStreamReplayNeededFrame;
   return frame.v === AGENT_STREAM_PROTOCOL &&
     frame.kind === "replay-needed" &&
-    isUnwatchedWatermark(frame.seq)
+    isSequence(frame.seq)
     ? frame.seq
     : undefined;
 }
@@ -311,12 +316,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             replay.v === AGENT_STREAM_PROTOCOL &&
             "session_id" in replay &&
             replay.session_id === scope.sessionID &&
-            isUnwatchedWatermark(replay.unwatchedThrough)
+            isSequence(replay.unwatchedThrough)
           ) {
             freshRecovery = replay.unwatchedThrough > handledUnwatchedThrough;
             handledUnwatchedThrough = Math.max(handledUnwatchedThrough, replay.unwatchedThrough);
           }
           const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
+          const replayedThrough =
+            "seq" in replay && isSequence(replay.seq) ? replay.seq : undefined;
           if (current.picturesRestarted) current.replayedSinceRestart = true;
           stopRead();
           update((previous) => {
@@ -338,6 +345,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               ...rebuilt,
               conversationId,
               replayedIds,
+              replayedThrough,
               replays,
             };
           });
@@ -376,7 +384,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               renderable === undefined
                 ? previous.conversation
                 : applyRenderableFrame(previous.conversation, renderable);
-            const restored = restoredBy(renderable?.kind, previous, conversation);
+            const restored = restoredBy(renderable, previous, conversation);
             if (
               previous.answered &&
               previous.responding === true &&
