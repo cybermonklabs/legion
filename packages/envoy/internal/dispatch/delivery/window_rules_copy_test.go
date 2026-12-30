@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -247,6 +248,94 @@ func TestADeletedRulesetStaysDeleted(t *testing.T) {
 	without71("after a start's read that does not list ruleset 71")
 	route(windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:02:00Z", []map[string]any{windowCheckRule("merge-bot", 99)}))
 	without71("after an edit older than the deletion, delivered after the start's read")
+}
+
+// A ruleset that a read at a server start no longer lists stays out of the copy for each edit of it
+// older than that list. GitHub deleted it, and its deletion's delivery has not come: the delivery of
+// an edit made before the deletion can still arrive after the start. An edit made after the list,
+// as where the ruleset applies to branches again, brings it back.
+//
+// Fails where the start's read drops the ruleset's row, so that a late, older edit writes the
+// ruleset again.
+func TestARulesetAStartNoLongerListsTakesNoOlderEdit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, _ := newWindowTestReconcile(t, &windowTestCI{})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := windowRulesIntake(t, r)
+	route := func(event *contracts.Envelope) {
+		t.Helper()
+		if _, err := in.route(ctx, nil, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requires := func(when string, want ...string) {
+		t.Helper()
+		repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
+		if err != nil || repository == nil || !slices.Equal(repository.RequiredChecks, want) || !repository.Rules.Read {
+			t.Fatalf("%s, the repository's rules = %+v, %v; want %v, read", when, repository, err, want)
+		}
+	}
+	mergeBot := []map[string]any{windowCheckRule("merge-bot", 99)}
+	route(windowRulesetEventAt(t, "created", 71, "active", "2026-09-03T12:03:00Z", mergeBot))
+	requires("after ruleset 71 was created", "CodeQL", "ci-ok", "merge-bot")
+	r.rulesMu.Lock()
+	r.rulesRead = nil // a new server start, after GitHub deleted ruleset 71 and before the deletion's delivery
+	r.rulesMu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requires("after a start's read that does not list ruleset 71", "CodeQL", "ci-ok")
+	route(windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:05:00Z", mergeBot))
+	requires("after an edit made before the start's list, delivered after it", "CodeQL", "ci-ok")
+	var listed time.Time
+	if err := r.pool.QueryRow(ctx, `select (witness->>'updated_at')::timestamptz from merge_window_readiness_policy_fences
+		where repo = 'acme/widgets' and ruleset_id = 71 and witness->>'action' = 'absent'`).Scan(&listed); err != nil {
+		t.Fatalf("the copy holds no absence of ruleset 71: %v", err)
+	}
+	route(windowRulesetEventAt(t, "edited", 71, "active", listed.Add(time.Minute).UTC().Format(time.RFC3339), mergeBot))
+	requires("after an edit made after the start's list", "CodeQL", "ci-ok", "merge-bot")
+}
+
+// A read at a server start that fails leaves the rules unread, also where an earlier start wrote
+// the copy: GitHub sends no event for a change to a ruleset of the organization, so that copy can
+// hold rules GitHub no longer applies. Until a read succeeds, the merge bot reads no rules (it starts
+// no group and lands nothing), and the readiness of a pull request holds no rules.
+//
+// Fails where a start whose read failed takes the rules from the copy an earlier start wrote.
+func TestAFailedReadAtAStartLeavesTheRulesUnread(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	read := func(when string, want bool) {
+		t.Helper()
+		repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
+		if err != nil || repository == nil || repository.Rules.Read != want {
+			t.Fatalf("%s, the repository's rules = %+v, %v; want read %v", when, repository, err, want)
+		}
+		if rules := readGitHubReadinessTest(t, r)["rules"]; (rules != nil) != want {
+			t.Fatalf("%s, the readiness of #7 holds rules %v; want rules %v", when, rules, want)
+		}
+	}
+	read("after the first start", true)
+	fake.mu.Lock()
+	fake.refuseRulesets = true
+	fake.mu.Unlock()
+	r.rulesMu.Lock()
+	r.rulesRead = nil // a new server start, whose read of the rulesets fails
+	r.rulesMu.Unlock()
+	_ = r.Pass(ctx)
+	_ = r.sweepGitHubReadiness(ctx)
+	read("after a start whose read failed", false)
+	fake.mu.Lock()
+	fake.refuseRulesets = false
+	fake.mu.Unlock()
+	primeReadiness(t, r)
+	read("after the read succeeded", true)
 }
 
 // A delivery that carries a ruleset without its rules, at the revision the copy already holds with
