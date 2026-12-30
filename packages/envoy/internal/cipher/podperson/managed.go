@@ -185,10 +185,10 @@ func (p *Persons) ManagedRecipientForLogin(ctx context.Context, token string, cl
 	if engineeringMarked(pod.Annotations) {
 		return worker.verifyEngineering(ctx, claims, pod)
 	}
-	return p.managedRecipient(ctx, worker, claims, name, pod)
+	return p.managedRecipient(ctx, worker, claims, name, pod, nil)
 }
 
-func (p *Persons) managedRecipient(ctx context.Context, worker ManagedWorker, claims identity.PodClaims, name string, pod Pod) (*Recipient, error) {
+func (p *Persons) managedRecipient(ctx context.Context, worker ManagedWorker, claims identity.PodClaims, name string, pod Pod, assignment *identity.SandboxAssignment) (*Recipient, error) {
 	if reason := p.notRostered(claims.Issuer, claims.Subject, true); !worker.complete() || reason != "" {
 		return nil, ErrManagedPodUnverified
 	}
@@ -199,7 +199,7 @@ func (p *Persons) managedRecipient(ctx context.Context, worker ManagedWorker, cl
 	if err := p.SnapshotForRecipient(claims.Issuer, claims.Subject, person, true).Err(); err != nil {
 		return nil, err
 	}
-	return p.verifyManaged(ctx, worker, claims, name, pod, person)
+	return p.verifyManaged(ctx, worker, claims, name, pod, person, assignment)
 }
 
 // PersonOfPodForLogin keeps a managed launch binding with a personal launcher credential.
@@ -255,7 +255,7 @@ func (p *Persons) managedOwner(s ManagedSettings, pod Pod, name string) (string,
 	return owner, nil
 }
 
-func (p *Persons) verifyManaged(ctx context.Context, m ManagedWorker, claims identity.PodClaims, name string, pod Pod, person string) (*Recipient, error) {
+func (p *Persons) verifyManaged(ctx context.Context, m ManagedWorker, claims identity.PodClaims, name string, pod Pod, person string, assignment *identity.SandboxAssignment) (*Recipient, error) {
 	s := m.Settings
 	launcher, session := pod.Annotations[s.LauncherAnnotation], pod.Labels[s.SessionLabel]
 	if pod.Name != name || pod.Namespace != Namespace(claims.Subject) || pod.Deleting ||
@@ -307,11 +307,15 @@ func (p *Persons) verifyManaged(ctx context.Context, m ManagedWorker, claims ide
 	recipient := &Recipient{Owner: person, WorkspaceID: id, OwnerIssuer: s.OwnerIssuer, OwnerSubject: ownerSubject, Launcher: launcher, Session: session,
 		Issuer: claims.Issuer, Namespace: pod.Namespace, Pod: pod.Name, PodUID: pod.UID, Parent: *parent, WorkerAPI: m.Worker.URL}
 	// The worker reserves placement marks for its copy of a manager Sandbox.
-	// A placement-enabled namespace can also hold a direct launch.
+	// A placement-enabled namespace can also hold a direct launch. The reserved
+	// marks identify a copy even when its placement settings are incomplete.
 	stamp, hasStamp := box.Annotations[s.PlacementAnnotation]
 	origin, hasOrigin := box.Labels[s.PlacementOriginLabel]
 	workloadName, hasWorkload := box.Annotations[s.PlacementWorkloadAnnotation]
-	if hasStamp || hasOrigin || hasWorkload {
+	_, hasReservedStamp := box.Annotations["agent-session/placement-manager-uid"]
+	_, hasReservedOrigin := box.Labels["kueue.x-k8s.io/multikueue-origin"]
+	_, hasReservedWorkload := box.Annotations["kueue.x-k8s.io/prebuilt-workload-name"]
+	if hasStamp || hasOrigin || hasWorkload || hasReservedStamp || hasReservedOrigin || hasReservedWorkload {
 		if s.PlacementAnnotation == "" || s.PlacementOriginLabel == "" || s.PlacementOrigin == "" || s.PlacementWorkloadAnnotation == "" ||
 			stamp == "" || origin != s.PlacementOrigin || workloadName != parent.Name {
 			return nil, ErrManagedPodUnverified
@@ -323,6 +327,10 @@ func (p *Persons) verifyManaged(ctx context.Context, m ManagedWorker, claims ide
 	}
 	if err := m.Worker.verifyProtection(ctx, s.Protection); err != nil {
 		return nil, err
+	}
+	if recorded := box.Annotations[RecordedSessionAnnotation]; assignment != nil && sessionID(recorded) &&
+		pod.Annotations[podRecordedSessionAnnotation] == recorded {
+		*assignment = identity.SandboxAssignment{UID: parent.UID, Session: recorded}
 	}
 	return recipient, nil
 }

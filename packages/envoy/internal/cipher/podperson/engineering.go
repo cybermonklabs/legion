@@ -22,8 +22,9 @@ const (
 	engineeringRequest     = "agent-session/launch-request"
 	engineeringRequestUID  = "agent-session/launch-request-uid"
 	engineeringGeneration  = "agent-session/launch-generation"
-	engineeringSession     = "agent-session/omp-session"
 	engineeringRecorded    = "agent-session/recorded-session"
+
+	podRecordedSessionAnnotation = "agent-session/omp-session"
 )
 
 var engineeringGenerationPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
@@ -59,6 +60,7 @@ func (p *Persons) ManagedForExchange(ctx context.Context, token string, claims i
 		return "", identity.SandboxAssignment{}, err
 	}
 	var recipient *Recipient
+	var assignment identity.SandboxAssignment
 	switch {
 	case engineeringMarked(pod.Annotations):
 		if settings := worker.Settings.Engineering; settings == nil || settings.ExchangeAudience != audience {
@@ -66,14 +68,17 @@ func (p *Persons) ManagedForExchange(ctx context.Context, token string, claims i
 		}
 		recipient, err = worker.verifyEngineering(ctx, claims, pod)
 	case worker.Settings.protected(pod, name):
-		recipient, err = p.managedRecipient(ctx, worker, claims, name, pod)
+		recipient, err = p.managedRecipient(ctx, worker, claims, name, pod, &assignment)
 	default:
 		return "", identity.SandboxAssignment{}, nil
 	}
 	if err != nil {
 		return "", identity.SandboxAssignment{}, err
 	}
-	return recipient.Owner, identity.SandboxAssignment{UID: recipient.Parent.UID, Session: recipient.Session}, nil
+	if recipient.IsEngineering() {
+		assignment = identity.SandboxAssignment{UID: recipient.Parent.UID, Session: recipient.Session}
+	}
+	return recipient.Owner, assignment, nil
 }
 
 func engineeringMarked(annotations map[string]string) bool {
@@ -101,7 +106,7 @@ func (m ManagedWorker) verifyEngineering(ctx context.Context, claims identity.Po
 		return nil, ErrManagedPodUnverified
 	}
 	parent := pod.controllerSandbox()
-	recorded, generation := pod.Annotations[engineeringSession], pod.Annotations[engineeringGeneration]
+	recorded, generation := pod.Annotations[podRecordedSessionAnnotation], pod.Annotations[engineeringGeneration]
 	if parent == nil || parent.Name != pod.Name || !sessionID(recorded) || !engineeringGenerationPattern.MatchString(generation) {
 		return nil, ErrManagedPodUnverified
 	}
