@@ -41,7 +41,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		BodyLimit: handoffBodyLimit,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, handoffInputRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, handoffInputRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
 		},
 		DecisionBlockExempt: handoffExemption,

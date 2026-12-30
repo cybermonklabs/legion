@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		ProjectOf:   core.ProjectPathProjectForAPI,
 		Resource:    "controller", Kind: core.KindSingletonForAPI,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, projectInputRefusal, core.ActingSessionMismatchRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, projectInputRefusal, core.ActingSessionMismatchRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.ControllerClearNotTheDaemonOrAPerson, Code: apicode.RoleHolderForbidden},
 		},
