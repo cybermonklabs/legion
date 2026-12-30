@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -58,26 +59,34 @@ func fillIssueListTemplate(ctx context.Context, database *store.Store) error {
 
 func openIssueListCorpus(t *testing.T) (*store.Store, issuelistseed.Corpus, builtChangedAfterRows) {
 	t.Helper()
-	database := storetest.OpenFilled(t, issueListTemplate)
+	database := openTemplate(t, issueListTemplate)
 	return database, issueListRows.corpus, issueListRows.changed
+}
+
+var templateTests = map[string][]string{
+	restoreTemplate.Key: {"TestKeywordVersionsRestoreWritesEachWholeVectorBack"},
+	issueListTemplate.Key: {
+		"TestTheV2IssueFiltersAnswerOnABuiltServer",
+		"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer",
+		"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart2",
+		"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart3",
+	},
+}
+
+func openTemplate(t *testing.T, template storetest.Filled) *store.Store {
+	t.Helper()
+	test, _, _ := strings.Cut(t.Name(), "/")
+	if !slices.Contains(templateTests[template.Key], test) {
+		t.Fatalf("templateTests does not name %s for the template %q: name it there, or TestMain does not make the template and its seed runs in the test's own time", test, template.Key)
+	}
+	return storetest.OpenFilled(t, template)
 }
 
 func selectedTemplates() []storetest.Filled {
 	var selected []storetest.Filled
-	for _, each := range []struct {
-		template storetest.Filled
-		tests    []string
-	}{
-		{restoreTemplate, []string{"TestKeywordVersionsRestoreWritesEachWholeVectorBack"}},
-		{issueListTemplate, []string{
-			"TestTheV2IssueFiltersAnswerOnABuiltServer",
-			"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer",
-			"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart2",
-			"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart3",
-		}},
-	} {
-		if slices.ContainsFunc(each.tests, selectedTopLevel) {
-			selected = append(selected, each.template)
+	for _, template := range []storetest.Filled{restoreTemplate, issueListTemplate} {
+		if slices.ContainsFunc(templateTests[template.Key], selectedTopLevel) {
+			selected = append(selected, template)
 		}
 	}
 	return selected

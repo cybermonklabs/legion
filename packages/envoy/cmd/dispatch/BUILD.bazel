@@ -1289,6 +1289,10 @@ go_test_part(
     ],
     deadline = 60,
     shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:4000",
+    ],
 )
 
 # keep

@@ -2481,7 +2481,7 @@ func runKeywordVersionsRestore(t *testing.T, database *store.Store) (int, string
 
 func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 	t.Parallel()
-	database := storetest.OpenFilled(t, restoreTemplate)
+	database := openTemplate(t, restoreTemplate)
 	parent := t
 	var (
 		whole, sweptVectors map[string]string
