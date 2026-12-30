@@ -1228,20 +1228,37 @@ function renderTexts(
     );
   }
   const { head, headPart, rest } = cardBlocks(content, FRAME_LIMIT, origins);
-  const pictures = scan(reachedParts(cardBlocks(content, FRAME_LIMIT, reached).rest, reached));
-  const retain = retaining(pictures);
   const card = head === undefined ? undefined : agentStreamCard(head, CARD_HEAD_CAP);
   const cardId =
     card?.message === undefined ? undefined : storedFacts(host).details?.dispatchMessageId;
-  if (card?.message !== undefined && cardId !== undefined) {
-    const cardMessage = card.message;
-    const texts = (function* () {
+  const cardMessage = cardId === undefined ? undefined : card?.message;
+  const headTexts = function* (into: number[]): Generator<string> {
+    if (cardMessage !== undefined) {
       for (const text of deliveredTexts(cardMessage)) {
-        origins.push(-1);
+        into.push(-1);
         yield text;
       }
-      yield* rest;
-    })();
+    } else if (head !== undefined) {
+      into.push(headPart);
+      yield formatAgentStreamPiCardText(card?.from, card?.words ?? fenced(head, FRAME_LIMIT));
+    }
+  };
+  const walkedRest = cardBlocks(content, FRAME_LIMIT, reached).rest;
+  const pictures = scan(
+    reachedParts(
+      (function* () {
+        yield* headTexts(reached);
+        yield* walkedRest;
+      })(),
+      reached
+    )
+  );
+  const retain = retaining(pictures);
+  const texts = (function* () {
+    yield* headTexts(origins);
+    yield* rest;
+  })();
+  if (cardMessage !== undefined && cardId !== undefined) {
     return fittedTexts(
       "texts",
       {
@@ -1257,13 +1274,6 @@ function renderTexts(
       { retain }
     );
   }
-  const texts = (function* () {
-    if (head !== undefined) {
-      origins.push(headPart);
-      yield formatAgentStreamPiCardText(card?.from, card?.words ?? fenced(head, FRAME_LIMIT));
-    }
-    yield* rest;
-  })();
   return fittedTexts("texts", base, texts, undefined, pictures, facts, "none", { retain });
 }
 

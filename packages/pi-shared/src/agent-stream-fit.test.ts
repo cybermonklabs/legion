@@ -329,6 +329,36 @@ test.each([
   expect(reads).toEqual({ before: 1, after: 0 });
 });
 
+test("T9 a card whose head the text cut removes opens no picture part after it", () => {
+  const reads = { before: 0, after: 0 };
+  const counted = (side: keyof typeof reads) => ({
+    type: "image",
+    mimeType: "image/png",
+    get data() {
+      reads[side] += 1;
+      return picture.data;
+    },
+  });
+  const after = counted("after");
+  const body = rendered(
+    renderBody(
+      readable({
+        role: "custom",
+        timestamp: 1,
+        content: [
+          counted("before"),
+          { type: "text", text: "x".repeat(2 * historyBytes) },
+          ...Array.from({ length: 10_000 }, () => after),
+        ],
+      }),
+      rowFacts()
+    )
+  );
+  expect(decoded(body.plain).texts.at(-1).endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  expect(body.pictures).toBeUndefined();
+  expect(reads).toEqual({ before: 1, after: 0 });
+});
+
 test("T9 a conversation row counts no omitted picture whose place the cut removed", () => {
   const blob = { type: "image", data: "blob:held-elsewhere", mimeType: "image/png" };
   const filler = (length: number) =>
