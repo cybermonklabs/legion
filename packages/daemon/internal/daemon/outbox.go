@@ -56,7 +56,7 @@ import (
 )
 
 const (
-	outboxDeliveryPrefix = "outbox:"
+	outboxDeliveryPrefix = supervise.OutboxDeliveryPrefix
 	outboxLease          = 30 * time.Second
 	outboxSettleTimeout  = 5 * time.Second
 	releaseHoldSpacing   = 30 * time.Second
