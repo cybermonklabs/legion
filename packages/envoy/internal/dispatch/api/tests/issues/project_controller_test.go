@@ -516,7 +516,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 			if cleared.revised {
 				revision++
 			}
-			record := apitest.DecodeBody[apitest.ControllerAPIRecord](t, answer)
+			record := apitest.DecodeBody[api.ProjectControllerRecordForTest](t, answer)
 			if record.Session != nil || record.WrittenAt == nil || !record.WrittenAt.After(*restored.WrittenAt) {
 				t.Fatalf("clear by %s returned %+v, want no session and a write time after %v", cleared.name, record, restored.WrittenAt)
 			}
@@ -524,7 +524,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 				"previous_session": apitest.BrokerTestSession, "written_at": record.WrittenAt,
 			})
 			stored := rig.StoredControllerWrittenAt(t, project)
-			requireControllerRecord(t, record, nil, stored, new(revision))
+			requireControllerRecord(t, apitest.ControllerAPIRecord(record), nil, stored, new(revision))
 			requireControllerRecord(t, rig.ReadController(t, project), nil, stored, new(revision))
 			if after := rig.ControllerChanges(t, project); after != before+1 {
 				t.Errorf("the clear by %s appended %d controller change events, want 1", cleared.name, after-before)
