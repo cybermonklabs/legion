@@ -327,9 +327,6 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	if f.imageMigrated {
 		return f.waitImageBootWork(ctx, db)
 	}
-	if err := f.waitImageWork(ctx, db, owedIndexesWork); err != nil {
-		return err
-	}
 	for _, work := range bootwork.Works {
 		present, err := work.Present(ctx, db)
 		if err != nil {
@@ -435,11 +432,6 @@ func (f seedFinisher) waitOnly(ctx context.Context, db pgSession) error {
 	}
 	if err := seedFinishOnly[f.only](ctx, db); err != nil {
 		return err
-	}
-	if work.Name == "meaning_vectors" {
-		if err := f.waitImageWork(ctx, db, owedIndexesWork); err != nil {
-			return err
-		}
 	}
 	f.lg.Printf("waiting for Dispatch's %s alone (-only): %s", work.Name, work.What)
 	if err := f.waitWork(ctx, db, work); err != nil {

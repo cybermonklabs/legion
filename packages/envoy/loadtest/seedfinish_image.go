@@ -36,7 +36,6 @@ var owedIndexesWork = imageSeedWork{"owed_indexes", []string{"index_build_declar
 
 var imageSeedWorks = []imageSeedWork{
 	{"meaning_vectors_fill", []string{"meaning_vectors_fill"}, `select case when coalesce(bool_and(done and not paused), false) then 'ready' else 'pending:meaning_vectors_fill is unfinished or paused' end from public.meaning_vectors_fill where singleton`},
-	owedIndexesWork,
 	{"meaning_vectors", []string{"meaning_vectors", "projects"}, imageGraphsSQL},
 	{"meaning_vectors_residency", []string{"meaning_vectors_residency", "meaning_vectors_residency_epochs"}, imageResidencySQL},
 	{"search_indexes", []string{"search_items"}, imageSearchSQL},
