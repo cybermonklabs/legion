@@ -34,21 +34,22 @@ var SessionTieLockStatement = NormalizedStatement(`
 
 var SessionTieWriteStatement = NormalizedStatement(`
 	with held as (
-		select count(*) > 0 as owned, coalesce(bool_and(login = $2), false) as tied, max(first_at) as at
+		select coalesce(bool_and(login = $2), false) as tied, coalesce(bool_and(login = $2), true) or $3 as newest,
+			max(first_at) as at
 		from (
 			select login, first_at from public.session_owners
 			where session_id = $1 order by first_at desc fetch first row with ties
 		) newest
 	), written as (
 		insert into session_owners (session_id, login, first_at)
-		select $1, $2, case when owned and $4 then at - interval '1 microsecond'
-			else greatest(clock_timestamp(), at + interval '1 microsecond') end
+		select $1, $2, case when newest then greatest(clock_timestamp(), at + interval '1 microsecond')
+			else at - interval '1 microsecond' end
 		from held
-		where not tied and (not owned or $3 or $4 and not exists (
+		where not tied and (newest or $4 and not exists (
 			select 1 from session_owners where session_id = $1 and login = $2))
 		returning 1
 	)
-	select owned, tied, (select ` + events.AnnounceSessionAccess + `::text from written) from held`)
+	select newest, (select ` + events.AnnounceSessionAccess + `::text from written) from held`)
 
 const CallerSessionStatement = "select generation from user_sessions where login = $1"
 
