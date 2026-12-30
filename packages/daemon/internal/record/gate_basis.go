@@ -6,7 +6,7 @@ import (
 )
 
 func (g DesignGate) OnBasis() bool {
-	return g.Basis != nil && g.Basis.Pending == nil
+	return g.Basis != nil
 }
 
 func (g DesignGate) PendingOnBasis() bool {
