@@ -571,28 +571,22 @@ func (s *sourceRead) Read(p []byte) (int, error) {
 // connection's deadlines reaches it through this wrapper.
 func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 
-// Handler serves one route and logs the request when it ends. route is the route's own pattern
+// HandlerOn serves one route and logs the request when it ends. route is the route's own pattern
 // (`/api/v1/issues/{key}`), mounted once, so the line groups a route's requests together whatever
 // ids their paths carry. A handler that panics (an artifact download whose store fails mid-stream
 // aborts with http.ErrAbortHandler) still writes its line, marked aborted=true, as the panic
 // passes on to net/http, unless the request was marked closed by its client (MarkClosedByClient):
 // that line reads 499 and carries no aborted, whether the handler ended its body by panicking or
-// not. The time the line records is read on the real clock, and the line goes to the line's output
-// as it is when the line is written (SetOutput, else stderr). Its address is the caller's as
-// Dispatch keys it (auth.ForwardedAddress). Each request's database time is charged to its caller
-// on shares (Shares), nil charging nothing.
-func Handler(route string, next http.Handler, shares *Shares) http.Handler {
-	return HandlerOn(route, next, nil, nil, shares)
-}
-
-// HandlerOn is Handler timing each request on clk, nil being clock.Real(), and writing its line to
-// logger, nil being the line's output (SetOutput, else stderr), and the one debug line of a request
-// its client closed (ClosedByClient) to logger too, nil being the default logger, charging each
-// request's database time on shares. A server that times work of its own inside the request on a
-// clock a test drives (api's Deps.Clock, which the answers read's sessionanswers.Latency shares in
-// a test) times the request's line on that clock too, so the line and that work read one clock; a
-// server that writes its own lines to a logger of its own (api's Deps.Logger) writes its requests'
-// lines there too.
+// not. The line's address is the caller's as Dispatch keys it (auth.ForwardedAddress). Each
+// request's database time is charged to its caller on shares (Shares), nil charging nothing.
+//
+// Each request is timed on clk, nil being clock.Real(). Its line goes to logger, nil being the
+// line's output as it is when the line is written (SetOutput, else stderr), and the one debug line
+// of a request its client closed (ClosedByClient) goes to logger too, nil being the default logger.
+// A server that times work of its own inside the request on a clock a test drives (api's
+// Deps.Clock, which the answers read's sessionanswers.Latency shares in a test) times the request's
+// line on that clock too, so the line and that work read one clock; a server that writes its own
+// lines to a logger of its own (api's Deps.Logger) writes its requests' lines there too.
 func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -600,7 +594,8 @@ func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Lo
 	})
 }
 
-// HandlerFunc is Handler for a handler function, which is how every Dispatch route is written.
+// HandlerFunc is HandlerOn for a handler function with a nil clock and a nil logger, which is how
+// every Dispatch route is written.
 func HandlerFunc(route string, next http.HandlerFunc, shares *Shares) http.HandlerFunc {
 	return HandlerFuncOn(route, next, nil, nil, shares)
 }
@@ -612,10 +607,10 @@ func HandlerFuncOn(route string, next http.HandlerFunc, clk clock.Clock, logger 
 }
 
 // Refused answers r with refuse, written before any route of the server read r, and logs the
-// request as Handler logs a route's, so the line holds the same fields and each request's database
+// request as HandlerOn logs a route's, so the line holds the same fields and each request's database
 // time is charged on shares as a route's is: the middleware around the router refuses there a
 // request from a trusted proxy whose X-Forwarded-For that proxy could not have written, and no
-// route's Handler ever sees it. Its route is RefusedRoute, and its address is the connection's
+// route's handler ever sees it. Its route is RefusedRoute, and its address is the connection's
 // own: the header that would name another is the one refused.
 func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, shares *Shares) {
 	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
