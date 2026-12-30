@@ -866,30 +866,38 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 		switch {
 		case path.Base(en.Path) == "go.mod":
 			if mod := modfile.ModulePath(blobs[en.OID]); mod != "" {
-				modules[mod] = path.Dir(en.Path)
+				modules[path.Dir(en.Path)] = mod
 			}
 		case en.Type == "blob" && en.Mode != "120000" && strings.HasSuffix(en.Path, ".go") && !strings.HasSuffix(en.Path, "_test.go"):
 			goFiles[path.Dir(en.Path)] = append(goFiles[path.Dir(en.Path)], en)
 		}
 	}
-	e.localImports = map[string][]*gitx.Entry{}
-	for dir, files := range goFiles {
-		best, root := "", ""
-		for mod, candidate := range modules {
+	moduleRoot := func(dir string) string {
+		root := ""
+		for candidate := range modules {
 			within := candidate == "." || dir == candidate || strings.HasPrefix(dir, candidate+"/")
 			if within && len(candidate) > len(root) {
-				best, root = mod, candidate
+				root = candidate
 			}
 		}
-		if best == "" {
+		return root
+	}
+	sourceRoot := moduleRoot(e.x.srcDir)
+	e.localImports = map[string][]*gitx.Entry{}
+	for _, dir := range slices.Sorted(maps.Keys(goFiles)) {
+		root := moduleRoot(dir)
+		if root == "" {
 			continue
 		}
 		rel := dir
 		if root != "." {
 			rel = strings.TrimPrefix(strings.TrimPrefix(dir, root), "/")
 		}
-		p := path.Join(best, rel)
-		e.localImports[p] = files
+		p := path.Join(modules[root], rel)
+		if _, taken := e.localImports[p]; taken && root != sourceRoot {
+			continue
+		}
+		e.localImports[p] = goFiles[dir]
 		addName(p)
 	}
 	var oids []string

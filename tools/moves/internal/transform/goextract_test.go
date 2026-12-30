@@ -1013,6 +1013,24 @@ func TestGoExtractSecondReviewRegressions(t *testing.T) {
 		refusedAs(t, err, "private-method", anchorsDir+"/other.go:4")
 	})
 
+	t.Run("a second module of the same path leaves the source module's imports typed", func(t *testing.T) {
+		t.Parallel()
+		source := "package model\n\nimport \"example.com/m/value\"\n\ntype Anchor struct{}\nfunc (Anchor) label() string { return \"anchor\" }\ntype Unmoved struct{}\nfunc (Unmoved) label() string { return \"unmoved\" }\nfunc Label(u Unmoved) string { return value.Keep(u).label() }\n"
+		files := map[string]string{
+			"go.mod":                       "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":         source,
+			"value/value.go":               "package value\n\nfunc Keep[T any](v T) T { return v }\n",
+			"a/testdata/m/go.mod":          "module example.com/m\n\ngo 1.27\n",
+			"a/testdata/m/value/value.go":  "package value\n\nfunc Keep[T any](v T) string { return \"\" }\n",
+			"zz/testdata/m/go.mod":         "module example.com/m\n\ngo 1.27\n",
+			"zz/testdata/m/value/value.go": "package value\n\nfunc Keep[T any](v T) string { return \"\" }\n",
+		}
+		r, _, tree := repo(t, files)
+		if _, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, true)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("partially typed local imports retain resolved members", func(t *testing.T) {
 		t.Parallel()
 		source := "package model\n\nimport \"example.com/m/value\"\n\ntype Anchor struct{}\nfunc (Anchor) label() string { return \"anchor\" }\ntype Unmoved struct{}\nfunc (Unmoved) label() string { return \"unmoved\" }\nfunc Label(u Unmoved) string { return value.Keep(u).label() }\n"
