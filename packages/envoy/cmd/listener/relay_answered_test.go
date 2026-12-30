@@ -799,18 +799,20 @@ func TestAStopTriesTheWriteItOvertookOnceMoreOnEachPath(t *testing.T) {
 func TestAStopSettlesAProbesRoleReceiptBeforeItsAcknowledgement(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name          string
-		waits, stored bool
+		name                     string
+		waits, stored, handsBack bool
 	}{
-		{"the stop comes while the receipt goes out", false, true},
-		{"the stop comes before the receipt is claimed", true, true},
-		{"the receipt cannot be stored", false, false},
+		{"the stop comes while the receipt goes out", false, true, false},
+		{"the stop comes before the receipt is claimed", true, true, false},
+		{"the receipt cannot be stored", false, false, false},
+		{"the receipt outlasts the wait before the lease release", false, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			settings := answerSettings{}
 			rig := newToldRig(t, settings)
 			rig.relays.nakDelay = 20 * time.Millisecond
+			released := make(chan struct{})
 			path := answerPaths[3]
 			frame := path.handOver(t, rig)
 			rig.failWrites(1)
@@ -823,6 +825,12 @@ func TestAStopSettlesAProbesRoleReceiptBeforeItsAcknowledgement(t *testing.T) {
 				rig.fake.Advance(2 * bus.SessionPullDrainWait)
 				if !rig.relays.runs.wait(testwait.Context(t)) {
 					t.Error("the relay's run waits for the receipt past the time for its hand-over")
+				}
+				if row.handsBack {
+					select {
+					case <-released:
+					case <-ctx.Done():
+					}
 				}
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -846,7 +854,12 @@ func TestAStopSettlesAProbesRoleReceiptBeforeItsAcknowledgement(t *testing.T) {
 			stopped := make(chan struct{})
 			go func() {
 				defer close(stopped)
-				rig.relays.stop(testwait.Context(t))
+				ctx := testwait.Context(t)
+				if row.handsBack {
+					rig.relays.waitCleanStopWrites(ctx, handBackRelayWritesWait)
+				}
+				close(released)
+				rig.relays.stop(ctx)
 			}()
 			testwait.Receive(t, "the stop to begin", rig.relays.ctx.Done())
 			if !rig.relays.runs.wait(testwait.Context(t)) {
