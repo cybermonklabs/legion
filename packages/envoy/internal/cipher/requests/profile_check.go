@@ -127,7 +127,7 @@ func (m *Machine) checkProfiles(ctx context.Context, principal SessionPrincipal,
 	if !profiled {
 		return false, nil
 	}
-	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+	requester, err := m.requesterForNames(ctx, m.Store.Pool, principal, enr, facts, set, names)
 	if err != nil {
 		m.skippedNarrowingCheck(enr.ID, "", "the requester could not be read", err)
 		return false, nil

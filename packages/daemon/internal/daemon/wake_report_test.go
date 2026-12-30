@@ -6,7 +6,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/envoy/consumernames"
 )
 
 type storedWakeReport struct {
@@ -28,7 +28,7 @@ func decodeWakeReport(data []byte) (storedWakeReport, bool) {
 }
 
 func wakeAcked(ctx context.Context, js jetstream.JetStream, project string, sequence uint64) bool {
-	consumer, err := js.Consumer(ctx, "ENVOY_NOTIFICATIONS", intake.WakeConsumerName(project))
+	consumer, err := js.Consumer(ctx, "ENVOY_NOTIFICATIONS", consumernames.DaemonConsumerName(project, consumernames.DaemonWake))
 	if err != nil {
 		return false
 	}
