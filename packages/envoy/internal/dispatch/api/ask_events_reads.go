@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,7 +41,7 @@ var eventIDsStatement = workflowRecordVisibilitySQL("$4") + `
 	  and ` + workflowRecordVisibleSQL
 
 func (s *server) readEventIDs(r *http.Request, who model.Actor, after, through int64, limit int) ([]eventIDRead, error) {
-	credential, err := s.requestCredentialArgument(r)
+	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +50,7 @@ func (s *server) readEventIDs(r *http.Request, who model.Actor, after, through i
 	if visible, judged := directConversationEventVisibleSQL(who, &args); judged {
 		statement += " and " + visible
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), statement+` order by e.id limit $3`, args...)
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), statement+` order by e.id limit $3`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -135,48 +136,48 @@ var askEventDetailStatement = workflowRecordVisibilitySQL("$8") +
 	  and ` + askEventPerson + ` = $4 and ` + askEventWaitingOn + ` = 'human'`
 
 func (s *server) getAskEvent(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
-		writeError(w, r, apicode.InvalidQuery, "event id must be a positive integer")
+		core.WriteError(w, r, apicode.InvalidQuery, "event id must be a positive integer")
 		return
 	}
-	query := v2Query[askEventDetailQuery](r)
+	query := core.V2Query[askEventDetailQuery](r)
 	if query.Assignee != "me" || query.Kind == "" {
-		writeError(w, r, apicode.InvalidQuery, "assignee=me and kind=ask or approval are required")
+		core.WriteError(w, r, apicode.InvalidQuery, "assignee=me and kind=ask or approval are required")
 		return
 	}
 	kind, err := inboxAskKind(query.Kind)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	credential, err := s.requestCredentialArgument(r)
+	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(r.Context(), referencesSinceWait)
+	through, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	events, err := s.readEventRows(r.Context(), caller, askEventDetailStatement, id, through, kind,
+	events, err := s.ReadEventRows(r.Context(), caller, askEventDetailStatement, id, through, kind,
 		model.CanonicalLogin(caller.ID), projectScopeValues(query.Project), projectScopeValues(query.ExcludeProject),
 		query.ExcludeQuestionPrefix, string(credential))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if len(events) == 0 {
-		writeError(w, r, apicode.NotFound, "event not found")
+		core.WriteError(w, r, apicode.NotFound, "event not found")
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	attachEventTrees(events, reader)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, events[0])
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	core.AttachEventTrees(events, reader)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, events[0])
 }
