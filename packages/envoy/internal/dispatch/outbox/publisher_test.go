@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 
@@ -905,7 +906,7 @@ func TestRunRoutesAskReplyToAuthorEvenWhenIssueRoutedElsewhere(t *testing.T) {
 	if items[0].Topic != "notifications.dispatch.issue.T-1.comment.created" {
 		t.Fatalf("issue topic = %q", items[0].Topic)
 	}
-	if items[1].Topic != "notifications.role.legion-controller-x" {
+	if items[1].Topic != subjectnamestest.RoleTopic("legion-controller-x") {
 		t.Fatalf("issue route topic = %q, want the issue's own route", items[1].Topic)
 	}
 	if items[2].Topic != "notifications.agent.session-asker" {
@@ -1012,7 +1013,7 @@ func TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor(t *testing.T) {
 	items := publisher.all()
 	wantTopics := []string{
 		"notifications.dispatch.issue.T-1.message.answered",
-		"notifications.role.legion-controller-x",
+		subjectnamestest.RoleTopic("legion-controller-x"),
 		"notifications.agent.session-writer",
 		"notifications.dispatch.issue.TT.T-1.message.answered",
 	}
@@ -1262,7 +1263,7 @@ func TestRunRoutesAskResolutionToTheAskerAndHumanResolutionToTheRoute(t *testing
 		{
 			name:            "human resolution",
 			actor:           model.Actor{Kind: "user", ID: "alice"},
-			wantTopics:      []string{"notifications.dispatch.issue.T-1.ask.resolved", "notifications.role.legion-controller-x", "notifications.agent.session-asker", "notifications.dispatch.issue.TT.T-1.ask.resolved"},
+			wantTopics:      []string{"notifications.dispatch.issue.T-1.ask.resolved", subjectnamestest.RoleTopic("legion-controller-x"), "notifications.agent.session-asker", "notifications.dispatch.issue.TT.T-1.ask.resolved"},
 			wantRouteNotify: true,
 		},
 		{
@@ -1396,7 +1397,7 @@ func TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords(t *testing.T) {
 	})
 	wantTopics := []string{
 		"notifications.dispatch.issue.T-1.ask.resolved",
-		"notifications.role.legion-controller-x",
+		subjectnamestest.RoleTopic("legion-controller-x"),
 		"notifications.agent.session-asker",
 		"notifications.agent.session-replier",
 		"notifications.dispatch.issue.TT.T-1.ask.resolved",
@@ -1439,7 +1440,7 @@ func TestRunAddsBoundRoutePublication(t *testing.T) {
 	for _, tc := range []struct {
 		name, route, wantTopic string
 	}{
-		{"role", "role:legion-controller-x", "notifications.role.legion-controller-x"},
+		{"role", "role:legion-controller-x", subjectnamestest.RoleTopic("legion-controller-x")},
 		{"session", "session:5a660655-04ad-4ce0-8a9b-93dd03c412b7", "notifications.agent.5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1570,7 +1571,7 @@ func TestRunPublishesEveryEventButRoutesOnlyNotifyingEvents(t *testing.T) {
 			issueTopic = append(issueTopic, item)
 		case "notifications.dispatch.issue.TT.T-1.message.created":
 			projectTopic = append(projectTopic, item)
-		case "notifications.role.legion-controller-x":
+		case subjectnamestest.RoleTopic("legion-controller-x"):
 			roleRoute = append(roleRoute, item)
 		}
 	}
@@ -1710,7 +1711,7 @@ func TestRunRetriesEventWhenRequiredRoleRouteFails(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Retry role delivery"}},
 	})
-	publisher := &recordingPublisher{failTopic: "notifications.role.legion-controller-x"}
+	publisher := &recordingPublisher{failTopic: subjectnamestest.RoleTopic("legion-controller-x")}
 	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
 	defer stop()
 
@@ -1729,8 +1730,8 @@ func TestRunRetriesEventWhenRequiredRoleRouteFails(t *testing.T) {
 	if items[0].Topic != "notifications.dispatch.issue.T-1.message.created" {
 		t.Fatalf("issue topic = %q, want notifications.dispatch.issue.T-1.message.created", items[0].Topic)
 	}
-	if items[2].Topic != "notifications.role.legion-controller-x" {
-		t.Fatalf("retried route topic = %q, want notifications.role.legion-controller-x", items[2].Topic)
+	if items[2].Topic != subjectnamestest.RoleTopic("legion-controller-x") {
+		t.Fatalf("retried route topic = %q, want %s", items[2].Topic, subjectnamestest.RoleTopic("legion-controller-x"))
 	}
 }
 

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -649,11 +648,11 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 		t.Fatal("the annotation did not reach GitHub")
 	}
 
-	taken, err := store.TryLockOwners(ctx, rig.rig.Database.Pool, store.IssueOwner(rig.issue))
+	free, err := apitest.IssueOwnerIsFree(ctx, rig.rig.Database, rig.issue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(taken) != 1 {
+	if !free {
 		t.Fatal("the annotation held the issue lock while waiting for GitHub")
 	}
 	apitest.RequireTaken(t, "retract the earlier result while GitHub is waiting",

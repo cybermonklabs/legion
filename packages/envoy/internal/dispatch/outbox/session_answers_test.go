@@ -88,7 +88,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 			t.Fatalf("%s reached %v, want the asker's own topic", name, topics)
 		}
 	}
-	if topics := destinations(roleComment); !slices.Contains(topics, contracts.RoleTopicPrefix+"reviewer") || slices.Contains(topics, askerTopic) {
+	if topics := destinations(roleComment); !slices.Contains(topics, roleTopic) || slices.Contains(topics, askerTopic) {
 		t.Fatalf("the routed comment reached %v, want the role's topic and not the asker's", topics)
 	}
 
