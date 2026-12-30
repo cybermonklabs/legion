@@ -143,18 +143,20 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	var answer *nats.Msg
-	if kv.owner != nil {
-		answer, err = kv.owner.requestConfirmed(ctx, subject, request)
-	} else {
-		answer, err = RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
-	}
+	answer, err := kv.requestStream(ctx, subject, request)
 	if err != nil {
 		return subjectsPage{}, err
 	}
 	page, err := decodeSubjectsPage(answer.Data)
 	eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
 	return page, err
+}
+
+func (kv KeyValue) requestStream(ctx context.Context, subject string, request []byte) (*nats.Msg, error) {
+	if kv.owner != nil {
+		return kv.owner.requestConfirmed(ctx, subject, request)
+	}
+	return RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
 }
 
 func decodeSubjectsPage(data []byte) (subjectsPage, error) {
