@@ -440,17 +440,6 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if err != nil {
 		return err
 	}
-	if recipient != nil {
-		moved, err := q.doneMovedBeforeNotice(ctx, *recipient, fact.By, fact.Seq)
-		if err != nil {
-			return err
-		}
-		if moved > 0 {
-			q.work.log.Info("issue worker: a stop notice after a move of a done issue that its record has not taken waits for that move",
-				"issue", fact.Issue, "event_id", id, "seq", fact.Seq, "by", fact.By, "move", moved, "recorded", recipient.LastDispatchSeq)
-			return nil
-		}
-	}
 	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
 	// the walk of the same stop took its fence first and the workflow applied nothing. Where another
 	// stop already holds the issue at a known event (StopSeq > 0), the notice raises that event to its
@@ -465,9 +454,12 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		if err != nil || held == nil {
 			return err
 		}
-		by, raises := stopNoticeRaisesHold(*held, stop.By)
-		if !raises {
-			return nil
+		by := stop.By
+		if held.StoppedBy != stop.By {
+			if held.StoppedBy == "" || held.StopSeq == 0 {
+				return nil
+			}
+			by = held.StoppedBy
 		}
 		_, err = q.work.records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.Seq)
 		return err
@@ -477,57 +469,6 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		return err
 	}
 	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
-}
-
-func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient record.Issue, by string, seq int64) (int64, error) {
-	if _, raises := stopNoticeRaisesHold(recipient, by); raises || !recipient.Behind(seq-1) {
-		return 0, nil
-	}
-	if done, err := q.stopShowsDone(ctx, recipient); err != nil || !done {
-		return 0, err
-	}
-	moved, err := intake.ReadNewestStatusChangeThrough(ctx, q.work.dispatch.EventsPage, recipient.Key, recipient.LastDispatchSeq, seq-1)
-	if err != nil {
-		return 0, fmt.Errorf("read the event log of %s from %d through %d for a move before its stop notice at %d: %w", recipient.Key, recipient.LastDispatchSeq, seq-1, seq, err)
-	}
-	if moved == nil || moved.Status == record.DoneStatus {
-		return 0, nil
-	}
-	current, err := q.readTaskIssue(ctx, "read the recipient of a stop notice after its event log", recipient.Key)
-	if err != nil || current == nil || !current.Behind(moved.Seq) {
-		return 0, err
-	}
-	if _, raises := stopNoticeRaisesHold(*current, by); raises {
-		return 0, nil
-	}
-	if done, err := q.stopShowsDone(ctx, *current); err != nil || !done {
-		return 0, err
-	}
-	return moved.Seq, nil
-}
-
-func stopNoticeRaisesHold(held record.Issue, by string) (string, bool) {
-	if held.StoppedBy == by {
-		return by, true
-	}
-	if held.StoppedBy == "" || held.StopSeq == 0 {
-		return "", false
-	}
-	return held.StoppedBy, true
-}
-
-func (q *taskIssueQueue) stopShowsDone(ctx context.Context, recipient record.Issue) (bool, error) {
-	return store.ReadOnly(ctx, q.work.pool, "read the status Dispatch shows of the recipient of a stop notice", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		rows, err := q.work.records.DispatchIssuesOf(ctx, tx, []string{recipient.Key})
-		if err != nil {
-			return false, err
-		}
-		var mirrored *record.DispatchIssueRow
-		if i := slices.IndexFunc(rows, func(row record.DispatchIssueRow) bool { return row.Key == recipient.Key }); i >= 0 {
-			mirrored = &rows[i]
-		}
-		return record.StopShownStatus(recipient, mirrored) == record.DoneStatus, nil
-	})
 }
 
 func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {
