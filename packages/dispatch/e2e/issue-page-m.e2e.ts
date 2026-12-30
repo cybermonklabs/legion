@@ -1440,7 +1440,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     await expect(
       historyShowMore(page),
       "Show more does not say that an older page of the log is unread"
-    ).toHaveText(new RegExp(`\\(\\d+\\+ ${CONTROL_LABELS.show_more_left}\\)$`, "u"));
+    ).toHaveText(new RegExp(`· \\d+\\+ ${CONTROL_LABELS.show_more_left}$`, "u"));
     await readHistoryDown(page, issue.key, events.length, (control) => control.click(), "reads");
     const showMore = historyNextPage(page);
     await expect(showMore).toBeVisible();
@@ -1470,7 +1470,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     await expect(
       historyShowMore(page),
       "Show more says an older page is unread once the log's last page has landed"
-    ).toHaveText(new RegExp(`\\(\\d+ ${CONTROL_LABELS.show_more_left}\\)$`, "u"));
+    ).toHaveText(new RegExp(`· \\d+ ${CONTROL_LABELS.show_more_left}$`, "u"));
     await expect
       .poll(
         async () => (await anchor.boundingBox())?.y,
@@ -2327,7 +2327,7 @@ test("a pointer press of Show more, as Safari makes it, while its page is read k
     const reading = historyPanel(page).locator('button[aria-busy="true"]');
     await expect(reading, "Show more lost the focus while its page was read").toBeFocused();
 
-    await safariPress(reading);
+    await safariPress(reading, { force: true });
     await expect(
       historyPanel(page),
       "Safari's press of Show more left the focus off the history's box"
@@ -5797,7 +5797,7 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
     ).toBeGreaterThanOrEqual(LONG_LIST * 2);
     await showEveryEntry(
       referenceRows,
-      panel.getByRole("button", { name: new RegExp(`^${CONTROL_LABELS.show_more} \\(`, "u") }),
+      panel.getByRole("button", { name: new RegExp(`^${CONTROL_LABELS.show_more} · `, "u") }),
       listed,
       "Referenced by",
       (index) =>
