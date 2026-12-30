@@ -59,14 +59,27 @@ What the right column shows follows the row:
   to answer in, then the document the block sits in. The column opens at the card's head.
   In the card head's **More** (⋯), **Skip to the answer** brings the first option into view and
   puts the keyboard focus on it, and **Show in the document** brings the block itself into view.
-- A request to approve a document opens as a card: the request, its conversation, then that
-  document's latest version, with **Approve** and **Request changes** in the card's foot, which
-  stays at the bottom of the column.
+- A request to approve a document opens as a card: the request, then that document's latest
+  version, with **Approve** and **Request changes** in the card's foot, which stays at the bottom
+  of the column. A document of several versions has a version picker. While you read an older
+  version, **Approve** says which version it approves, for example **Approve v4**.
 - A question anchored on a quote, and a question on no document, open as the card described in
   [Answering an ask](#answering-an-ask).
-- A thread opens whole, every message in it, with the box to reply in the card's foot, which stays
-  at the bottom of the column. A thread anchored in a document opens inside that document, under
-  the text it is anchored to, and its reply box stands in that same foot.
+- A thread opens as a card with its first message, and its replies and the box to reply in the
+  card's foot. A thread anchored in a document opens inside that document, with its first message
+  under the text it is anchored to, and its replies and its reply box stand in that same foot.
+
+The conversation of every kind of item is in the card's foot, above the box. One line says who
+replied last, when, what they wrote and how many replies there are. Press the line to open the
+replies above it, and press it again, or press `Escape` in them, to fold them. The conversation
+opens by itself when the item and the box leave at least 35% of the column free. After you open or
+fold one, it stays as you left it until you reload the page. It opens at the first reply you have
+not read, or at the newest reply when you have read them all. A folded conversation is not marked
+read.
+
+The first line of the card's head stays at the top of the column. Its **Previous item** and **Next
+item** buttons step through the list, and **Hide the list** gives the item the list's width until
+you choose **Show the list**.
 
 The Inbox selects its first row when it opens.
 Click a row to select it, or press `j` or `k`.
@@ -123,7 +136,8 @@ or in **Inbox options** on a phone), changes all of that:
   whatever you group by.
 - **Thread order**: whether a thread's replies read **Oldest first**, the default, or **Newest
   first**. This choice is yours everywhere: it sets the order of every thread in Dispatch, not
-  only the ones in the Inbox.
+  only the ones in the Inbox. Where the replies stand in a card's foot, above the reply box, the
+  newest is always last.
 
 The sort and the grouping are part of the page's address, so a link carries the view you are
 looking at. The thread order, the column width and the bands you folded are kept for your browser
