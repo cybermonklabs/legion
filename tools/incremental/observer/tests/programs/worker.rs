@@ -392,7 +392,8 @@ fn main() {
                 let (mut there, is_there) = std::io::pipe().expect("a pipe");
                 let child = unsafe { libc::fork() };
                 if child == 0 {
-                    drop(end);
+                    // The other children's pipes: a child that holds one keeps that child from its end.
+                    drop((end, beside.take(), calling.take()));
                     mark(at, "begin", &what);
                     let server = std::net::TcpListener::bind(&to).expect("the address");
                     unsafe { libc::write(is_there.as_raw_fd(), c"x".as_ptr().cast(), 1) };
@@ -421,7 +422,7 @@ fn main() {
                 let (mut done, is_done) = std::io::pipe().expect("a pipe");
                 let child = unsafe { libc::fork() };
                 if child == 0 {
-                    drop(end);
+                    drop((end, beside.take(), listening.take()));
                     mark(at, "begin", &what);
                     drop(std::net::TcpStream::connect(&to));
                     let server = listens.then(|| std::net::TcpListener::bind(&to).expect("the address"));
