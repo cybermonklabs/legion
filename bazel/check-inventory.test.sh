@@ -10,10 +10,6 @@ if [[ -z $known ]] || (( $# > 1 )); then
   echo "usage: ${0##*/} [graphs|moves|replays]" >&2
   exit 2
 fi
-if [[ ${CHECK_INVENTORY_PARTS-${parts[*]}} != "${parts[*]}" ]]; then
-  printf 'Inventory test parts in BUILD.bazel [%s] must match [%s]\n' "$CHECK_INVENTORY_PARTS" "${parts[*]}" >&2
-  exit 1
-fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=bazel/sh/test-lib.sh

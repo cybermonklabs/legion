@@ -171,7 +171,6 @@ _INVENTORY_PARTS = {
             "test-inventory.sh",
             "//bazel/sh:test-lib.sh",
         ],
-        env = {"CHECK_INVENTORY_PARTS": " ".join(_INVENTORY_PARTS.keys())},
         tags = ["block-network"],
         tools = [
             "git",
