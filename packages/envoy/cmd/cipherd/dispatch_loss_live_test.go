@@ -225,7 +225,7 @@ func newSignedStand(t *testing.T) *signedStand {
 
 	source := newFollowerSource(t)
 	source.wait = accesswire.MaxWait
-	members := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PP": {Visibility: "public"}, "QQ": {Visibility: "public"}, "RR": {Visibility: "public"}, project: {Visibility: "private", Owner: person}},
+	members := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PP": {Visibility: "public"}, "QQ": {Visibility: "public"}, "RR": {Visibility: "public"}, "SS": {Visibility: "public"}, project: {Visibility: "private", Owner: person}},
 		map[string]string{person: projectaccess.MemberFull, losesP: projectaccess.MemberFull, keepsP: projectaccess.MemberFull,
 			becomesLimited: projectaccess.MemberFull, unrelatedPerson: projectaccess.MemberFull})
 	behind, err := url.Parse(members.URL)
