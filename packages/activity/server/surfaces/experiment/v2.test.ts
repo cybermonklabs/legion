@@ -2008,6 +2008,62 @@ test.each([
   }
 );
 
+test("saved history the replica check did not verify, and the store's failed check of the saved tool time, reach the notes word for word", async () => {
+  using model = provedMeasuredDay();
+  const unverified = "Saved history lacks replica verification. Results may be incomplete.";
+  for (const surface of ["experiment", "pulls"])
+    model.db.run("INSERT INTO coverage VALUES (?, NULL, NULL, 'unknown', ?, NULL)", [
+      `${surface} history`,
+      unverified,
+    ]);
+  const served = await get(model, idItem, window);
+  expect(served.status).toBe(200);
+  expect(served.body.notes).toEqual(
+    expect.arrayContaining([`experiment history. ${unverified}`, `pulls history. ${unverified}`])
+  );
+  expect(served.body.notes).not.toContain(toolProofReason);
+  // A note says the saved history may be incomplete, so the numbers stay.
+  expect([served.body.total.sessions, served.body.total.hours, served.body.cost.usd]).toEqual([
+    1, 24, 0.5,
+  ]);
+  // A store that answers the replica status but refuses the check of the saved tool time.
+  const refusing: StoreReader = async function* (sql, _params, decode) {
+    if (sql.includes("FROM events.activity_replica_status_v1"))
+      yield decode(readyReplicaProjection);
+    else throw new Error(`The store refused: ${sql.slice(0, 40)}`);
+  };
+  const { status, body } = await get(model, idItem, window, refusing);
+  expect(status).toBe(200);
+  expect([body.total.tools_unknown, body.cost.usd_unknown]).toEqual([
+    toolProofReason,
+    toolProofReason,
+  ]);
+  expect(body.notes.filter((note: string) => note === toolProofReason)).toHaveLength(1);
+  // A history read refused for an open load across the window's start holds the host's tool time:
+  // the page's line on the experiment's tool time and model cost then words the hold.
+  model.db.run(
+    `INSERT INTO experiment_read_refusals (kind, generation_id, observed_at, refusals)
+     VALUES ('history', 'g', ?, ?)`,
+    [
+      day.to,
+      JSON.stringify([
+        {
+          host: measured[0],
+          status: "open_load",
+          from: day.from - hour,
+          to: day.from + hour,
+          observedAt: day.to,
+        },
+      ]),
+    ]
+  );
+  const held = await get(model, idItem, window, refusing);
+  const hold =
+    "Tool time and model cost are unknown because a load has not committed or a load started during the read on box-1.";
+  expect([held.status, held.body.cost.usd_unknown]).toEqual([200, hold]);
+  expect(held.body.notes.filter((note: string) => note === hold)).toHaveLength(1);
+});
+
 test("a notice of a member with a reason leaves the reason in the reader's words, and stands among the notes", async () => {
   using model = provedMeasuredDay();
   costHour(model, measured, day.from + 2 * hour, 1, 1);
