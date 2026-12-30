@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
 VETS = {
@@ -65,6 +66,8 @@ PUBLISH_ORDER = {
     'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
     'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
 }
+AIRLOCK = 'packages/envoy/scripts'
+MUTANTS = ':(glob)packages/envoy/**/testdata/mutants/*.patch'
 
 KNOWN_FAILURES = {
     '//packages/dispatch:e2e_cross_build_previous_store',
@@ -172,6 +175,8 @@ def related_targets(changed, definitions, script_tests):
         targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
     if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
+    if AIRLOCK in changed:
+        targets[AIRLOCK] = {'airlock_mutants_apply*_test'}
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -284,7 +289,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_test=None, gazel
             labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
-            if (package in changed or label in related or extra) and not any(
+            if (package in changed or any(fnmatchcase(label, name) for name in related) or extra) and not any(
                 'manual' in attr.get('stringListValue', []) for attr in tags
             ):
                 labels.add(label)
@@ -352,6 +357,26 @@ def gazelle_changed(base, head):
     return False
 
 
+def mutants_changed(base, head, paths):
+    """Whether a changed path is a mutant patch of airlock-mutants.sh, a file that one names, or the last of a directory
+    that the header of one names. Where no patch changed, the base has the patches of the head."""
+    diff = ('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
+    if git(*diff, MUTANTS):
+        return True
+    changed = set(git(*diff, 'packages/envoy').split('\0')[:-1])
+    if not changed:
+        return False
+    grep = subprocess.run(['git', 'grep', '-ahE', r'^(---|\+\+\+|# package:) ', head, '--', MUTANTS],
+                          stdout=subprocess.PIPE)
+    if grep.returncode not in (0, 1):
+        sys.exit(f'git grep of the mutant patches failed (exit {grep.returncode})')
+    lines = grep.stdout.decode('utf-8', 'surrogateescape')
+    files = re.findall(r'(?m)^(?:---|\+\+\+) [^/\n]*/([^\t\n]+)', lines)
+    directories = [f'packages/envoy/{name}' for name in re.findall(r'(?m)^# package: \./(\S+)/', lines)]
+    removed = {parent.as_posix() for path in changed for parent in PurePosixPath(path).parents} - paths.keys()
+    return not (changed.isdisjoint(files) and removed.isdisjoint(directories))
+
+
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
@@ -360,6 +385,8 @@ def select(base, head, mode='required'):
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     if mode == 'required':
         changed = before | packages
+        if mutants_changed(base, head, paths):
+            changed.add(AIRLOCK)
         related = related_targets(changed, new_tree, script_tests)
         previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), gazelle)
     guard = None
