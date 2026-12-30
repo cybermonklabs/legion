@@ -1,6 +1,7 @@
 package textcheck
 
 import (
+	"errors"
 	"go/ast"
 	"go/token"
 	"os"
@@ -17,7 +18,7 @@ var (
 )
 
 func roleMailUses(directory string) (uses []string, err error) {
-	_, err = goFiles([]string{directory}, true, func(_ string, file *ast.File, fileSet *token.FileSet) {
+	read, err := goFiles([]string{directory}, true, func(_ string, file *ast.File, fileSet *token.FileSet) {
 		ast.Inspect(file, func(node ast.Node) bool {
 			var name *ast.Ident
 			switch node := node.(type) {
@@ -32,6 +33,9 @@ func roleMailUses(directory string) (uses []string, err error) {
 			return true
 		})
 	})
+	if err == nil && read == 0 {
+		err = errors.New("this test finds no Go file there: under Bazel, its go_files belong in the data of textcheck_test")
+	}
 	return uses, err
 }
 
@@ -41,7 +45,9 @@ func TestOnlyAListedProgramTakesRoleMail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, list, _ := strings.Cut(string(raw), "    visibility = [\n")
+	_, library, _ := strings.Cut(string(raw), "    name = \"nativeclient\",\n")
+	library, _, _ = strings.Cut(library, "\n)")
+	_, list, _ := strings.Cut(library, "    visibility = [\n")
 	list, _, closed := strings.Cut(list, "\n    ]")
 	if !closed {
 		t.Fatal("nativeclient/BUILD.bazel holds no list of the programs that may import the library")
@@ -83,5 +89,8 @@ func TestEachWayToRoleMailIsSeen(t *testing.T) {
 		if uses, err := roleMailUses(root); err != nil || !slices.Equal(uses, want) {
 			t.Errorf("%s: uses %q and %v, want %q", body, uses, err, want)
 		}
+	}
+	if uses, err := roleMailUses(t.TempDir()); err == nil {
+		t.Errorf("a directory with no Go file: uses %q and no error, want it refused", uses)
 	}
 }
