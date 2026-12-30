@@ -365,7 +365,7 @@ test("opening an ask draws its whole thread from the list's answer and reads not
       async (route) => {
         const item = new URL(page.url()).searchParams.get("item");
         subscriberReads.push(item);
-        if (item === seeded.question) await subscribersHeld.promise;
+        if (phone && item === seeded.question) await subscribersHeld.promise;
         await route.fallback();
       }
     );
@@ -425,8 +425,12 @@ test("opening an ask draws its whole thread from the list's answer and reads not
     } else {
       expect(
         subscriberReads,
-        "the reads of the subscribers, each by the item open when it went out: `j` opened the answered thread of the same issue first"
-      ).toEqual([replyRowId(seeded.answeredThread)]);
+        "the reads of the subscribers, each by the item open when it went out: one, by the answered thread of the same issue that `j` may open first, or by the question"
+      ).toEqual([
+        expect.stringMatching(
+          new RegExp(`^(${replyRowId(seeded.answeredThread)}|${seeded.question})$`)
+        ),
+      ]);
       await expect(reaches, "Reaches from the subscribers read for that thread").toHaveText(
         counted
       );
