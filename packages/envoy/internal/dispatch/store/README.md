@@ -444,6 +444,10 @@ After logical replication applies INSERT, UPDATE or DELETE changes to counted ta
 Do not put extracted file text in `artifact_versions.markdown`, which readers treat as a document's content.
 Require `kind = 'file'` when reading `file_text`: an older build can convert a file to a document without removing the extracted row.
 A file that an agent session owns has no row there, because search is meant to read only the files of issues and projects.
+The write of a text file's search item holds the lock that every search write waits for: one to three seconds for each MiB of prose or of a log, and longer where no two words are alike.
+So the backlog lanes of all processes share one turn (`file_text_backlog_turn`), take one file in it, and pause 30 s for each MiB of its text, which keeps the backlog under a tenth of that lock's time, whatever the number of app pods.
+The search items worker of the release before reads no file, so during a roll it deletes the item of a file whose queue row it takes.
+So the backlog lane runs only while every live process serves its build, and then owes the item of each text file that the search table lacks (`file_text_search_owed`).
 
 **Build the search indexes outside schema migrations** because their measured builds over 3.84 GB of text in 696,000 rows took 18 min 22 s, which would hold startup.
 Write a build as text that the migration runner's own scanner reads, or from its parts (`pgmigrate.IndexBuild`), and do not parse its text with libpg_query, because the serving process would then carry the cost of the parser's WebAssembly module, which `packages/envoy/ARCHITECTURE.md` gives.
@@ -569,6 +573,7 @@ The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement
 In a transaction, send a statement whose only work is to take a lock through a lock-wait helper such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
 On a connection that holds no transaction, queue `LiftDefaultStatementTimeout` before it.
 A lock inside a statement that also reads or writes rows keeps that statement's timeout, the default or its own.
+No lint finds a new lock wait that misses this rule, so a review has to.
 Give a statement that Query Insights named past 30 s twice its longest measurement, rounded up to 10 s, or 140 s where Query Insights gives only a band, 16.8 to 67 s.
 Some statements that production measured past 30 s have no such bound, because no Query Insights row names them: twelve rows of `pg_stat_statements` at 30 to 64 s, and one whose longest call took 141 s at a mean of 8 ms over 4,809,105 calls.
 They run under the default.
@@ -775,7 +780,8 @@ The triggers that copy a change of `embeddings` take that key in shared mode bef
 The key is one for each owner and not for each window, because each key takes a place in PostgreSQL's shared lock table.
 Write vectors at READ COMMITTED, because a fixed snapshot can miss a copy that the fill committed while the writer waited for the key.
 
-Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockedInKeyOrder` in [`embedqueue/claim.go`](../embedqueue/claim.go) does.
+Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`embedqueue/store.go`](../embedqueue/store.go) does.
+A writer of windows takes the owner's search upkeep slot before these rows, because the embedder does.
 Two transactions that lock the same rows in different orders can each hold a row that the other waits for, and PostgreSQL ends one of them.
 An insert of several rows takes their keys in the same order, because another insert of the same key waits for it.
 A statement that locks with `skip locked` waits for no row and needs no order.

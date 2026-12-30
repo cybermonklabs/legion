@@ -155,11 +155,12 @@ type startupState struct {
 }
 
 type startupWakes struct {
+	upkeep                                            <-chan struct{}
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
 	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
-	blockIndexTest                                    <-chan struct{}
+	blockIndexTest                                    blockIndexTestWake
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}
@@ -170,6 +171,7 @@ type startupWakes struct {
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsEvents                                 <-chan struct{}
+	fileText                                          api.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}

@@ -173,11 +173,15 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
   -- descriptions, answer text and selected labels), so its snippet shows what the query matched,
-  -- with the answer read from the ask's node (askrows.FoundText).
+  -- with the answer read from the ask's node (askrows.FoundText). A document hit that is an
+  -- uploaded text file has no markdown, and its snippet is cut from its file text (file_text, the
+  -- text its search item holds).
   left join lateral (
     select case r.kind
       when 'issue' then r.issue_title
-      when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
+      when 'document' then coalesce(
+        (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1), -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
+        (select f.text from file_text f where f.artifact_id = r.artifact_id and f.state = 'text'))
       when 'comment' then (select ` + refs.StatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
       when 'ask' then (select k.found_text from ` + askrows.Judged(askrows.ID, askrows.FoundText) + ` k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
@@ -893,6 +897,13 @@ func (r searchReadRow) Scan(dest ...any) error {
 	return err
 }
 
+func (s *Server) searchReadFailed(ctx context.Context, err error) error {
+	if err == nil || errors.Is(err, ErrSearchTimedOut) || errors.Is(err, ErrSearchDeadlinePassed) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return err
+	}
+	return SearchFailed(ctx, SearchEndedAt(err, s.SearchSpan(ctx)))
+}
+
 func (s *Server) BeginMeaningScan(ctx context.Context) (pgx.Tx, error) {
 	bound, _ := s.SearchBounds(ctx)
 	return s.BeginSearchScan(ctx, searchMeaningScan, bound)
@@ -1363,7 +1374,10 @@ func (s *Server) RunSearch(ctx context.Context, origin searchorigin.Origin, para
 
 func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (response displaymodel.SearchResponse, err error) {
 	reads := s.SearchReads(parameters)
-	defer func() { trace.settle(ctx, response, err) }()
+	defer func() {
+		err = s.searchReadFailed(ctx, err)
+		trace.settle(ctx, response, err)
+	}()
 	if parameters.Versions == nil {
 		indexStep := trace.start(searchStepIndexes)
 		read, err := s.searchRead(ctx, reads)

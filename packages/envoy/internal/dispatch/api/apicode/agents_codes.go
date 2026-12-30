@@ -10,10 +10,6 @@ var (
 )
 
 var (
-	FrameInput = both("FRAME_INPUT", http.StatusBadRequest, "The agent stream test hook's frame or responder body is refused: for example the frame cannot be read or is not UTF-8 text, or the responder body is not JSON that decodes as an object with a boolean responding.")
-)
-
-var (
 	InterruptInput = both("INTERRUPT_INPUT", http.StatusBadRequest, "The turn_id of a request to stop an agent's turn is missing or not within its length limit.")
 )
 

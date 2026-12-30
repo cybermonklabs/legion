@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 var declaredMembers sync.Map
@@ -28,11 +30,6 @@ func MembersDeclaredBy(t reflect.Type) map[string]struct{} {
 	return cached.(map[string]struct{})
 }
 
-// A field exported by the API package split can remain private to the wire.
-func PublicWireField(field reflect.StructField) bool {
-	return field.IsExported() && field.Tag.Get("dispatch") != "private"
-}
-
 func collectDeclaredMembers(t reflect.Type, visit func(name string, field reflect.Type)) {
 	for i := range t.NumField() {
 		field := t.Field(i)
@@ -51,7 +48,7 @@ func collectDeclaredMembers(t reflect.Type, visit func(name string, field reflec
 				continue
 			}
 		}
-		if !PublicWireField(field) {
+		if !apiform.OnWire(field) {
 			continue
 		}
 		if name == "" {
