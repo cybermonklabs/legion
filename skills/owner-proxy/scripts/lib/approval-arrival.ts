@@ -34,7 +34,13 @@ export async function approvalArrival(
       throw new Error("The approval request event log is unreadable");
     for (const event of events) {
       const type = field(event, "type");
-      if (type !== "ask.opened" && type !== "ask.handed_back" && type !== "ask.edited") continue;
+      if (
+        type !== "ask.opened" &&
+        type !== "ask.handed_back" &&
+        type !== "ask.edited" &&
+        type !== "ask.asked_of"
+      )
+        continue;
       const ask = field(event, "payload");
       if (field(ask, "id") !== id || field(ask, "kind") !== "approval") continue;
       if (!requestsDocuments(field(ask, "approval"), documents)) continue;

@@ -38,9 +38,13 @@ function eventPage<T extends { seq: number }>(url: URL, events: T[]) {
   return { items: sorted.slice(offset, offset + limit), total: sorted.length, limit, offset };
 }
 
-test.each(["open", "answered"])(
-  "an approval that is %s uses its last unedited hand-back for the versions judged",
-  async (state) => {
+test.each([
+  { state: "open", handOn: false },
+  { state: "answered", handOn: false },
+  { state: "open", handOn: true },
+])(
+  "a $state approval uses its last request for the versions judged after a hand-back, hand-on=$handOn",
+  async ({ state, handOn }) => {
     const owner = { issue_key: issue, artifact_id: null };
     const ask = {
       ...owner,
@@ -51,7 +55,7 @@ test.each(["open", "answered"])(
       state,
       created_at: opened,
       edited_at: edited,
-      asked_of_at: null,
+      asked_of_at: handOn ? handedBack : null,
       approval: { ...spec, documents: [spec, verification] },
     };
     const requested = (
@@ -80,7 +84,7 @@ test.each(["open", "answered"])(
       requested(1, "ask.opened", opened, [{ ...spec, version: 1, requested_version: 1 }]),
       requested(2, "ask.edited", edited, [spec, { ...verification, requested_version: 2 }]),
       requested(3, "ask.handed_back", earlierHandBack),
-      requested(4, "ask.handed_back", handedBack, [verification, spec]),
+      requested(4, handOn ? "ask.asked_of" : "ask.handed_back", handedBack, [verification, spec]),
       requested(5, "ask.handed_back", later, [spec, verification], otherAskId),
       requested(6, "ask.edited", later, [spec, { ...verification, requested_version: 2 }]),
       requested(7, "ask.handed_back", later, [
