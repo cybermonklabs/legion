@@ -33,15 +33,15 @@ export function CardHead({
   const drawn: DrawnHead = { controlsRef, head, onRefusalHost: setRefusalHost, refusalHost };
   if (inPaneHead) return <PaneItemHead copy={copy} drawn={drawn} frame={band} />;
   const wrap = head.flow === "wrap";
-  const columns =
+  const lines =
     head.issue === undefined
-      ? "grid-cols-[minmax(0,1fr)_auto]"
-      : `grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 ${wrap ? "@max-[44rem]/askhead:pointer-coarse:pt-1 @max-[44rem]/askhead:pointer-coarse:pb-0" : ""}`;
+      ? ""
+      : `gap-y-1 ${wrap ? "pointer-coarse:pt-1 pointer-coarse:pb-0" : ""}`;
   const reading = inReadingView ? "min-h-9 max-md:py-0" : "";
   return (
     <div className="relative @container/askhead">
       <div
-        className={`relative grid ${wrap || inReadingView ? "items-start" : "items-center"} gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${columns} ${reading} ${dsCardHead}`}
+        className={`relative grid grid-cols-[minmax(0,1fr)_auto] ${wrap || inReadingView ? "items-start" : "items-center"} gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${lines} ${reading} ${dsCardHead}`}
         data-ask-card-actions=""
         data-ask-card-head=""
         data-ask-copy={copy}

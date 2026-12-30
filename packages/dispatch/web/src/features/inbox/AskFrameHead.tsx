@@ -13,7 +13,6 @@ import {
   type DispatchReferenceRoute,
   type DocumentOwner,
 } from "../refs/routes";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { AssignFacts } from "./AssignToMe";
 import { approvalAnswer } from "./ask-approval-answer";
 import { isDecisionAsk } from "./ask-decision";
@@ -172,8 +171,6 @@ export function AskFrameHead({
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const frame = useRef<HTMLDivElement>(null);
   const [controls, setControls] = useState<HTMLSpanElement | null>(null);
-  const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
-  const assignInMenu = inReadingView && handset;
   const [compactKind, setCompactKind] = useState(false);
   const issueKey = head.issue?.key ?? ask.issue_key ?? ask.issue?.key ?? null;
   const documentOwner = ask.document ?? owner;
@@ -329,7 +326,7 @@ export function AskFrameHead({
         frame={frame}
         head={{
           actions: {
-            assign: assign === undefined ? undefined : { facts: assign, inMenu: assignInMenu },
+            assign,
             dismiss: actions?.dismissThread,
             more: {
               ...more,

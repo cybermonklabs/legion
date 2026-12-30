@@ -15,7 +15,6 @@ import { useControlName } from "../inbox/useControlName";
 import { useWithinIssue } from "../inbox/within-issue";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 
 type ThreadHeadOwner = OpenAskOwner | { session: { id: string; name: string } } | null;
 
@@ -68,7 +67,6 @@ export function ThreadHead({
   const shownPriority =
     priority ?? (issueRead.data === undefined ? undefined : issuePriority(issueRead.data));
   const settled = ask === undefined ? undefined : askSettledState(ask);
-  const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const { name, reads } = useControlName(ask, undefined);
   const snoozeState = useAskSnoozeState(
     ask?.id ?? "",
@@ -91,8 +89,7 @@ export function ThreadHead({
         copy={reference === undefined ? undefined : buildDispatchReference(reference)}
         head={{
           actions: {
-            assign:
-              acts?.assign === undefined ? undefined : { facts: acts.assign, inMenu: handset },
+            assign: acts?.assign,
             dismiss: dismissThread,
             more: {
               ...(acts?.more ?? {
