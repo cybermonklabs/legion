@@ -280,6 +280,7 @@ function ThreadEarlierReplies({
 function ThreadTurns({
   composer,
   markNewest,
+  onQuote,
   openAtFirstUnread,
   replies,
   root,
@@ -290,6 +291,7 @@ function ThreadTurns({
 }: {
   composer: ReactNode;
   markNewest: DwellRef;
+  onQuote: ((blocks: readonly string[]) => void) | undefined;
   openAtFirstUnread: boolean;
   replies: readonly ThreadTurn[];
   root: ThreadTurn | undefined;
@@ -346,7 +348,9 @@ function ThreadTurns({
     const newest = replies.at(-1);
     return (
       <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
-        {root === undefined ? null : turnView(root)}
+        {root === undefined ? null : (
+          <QuotableText onQuote={onQuote}>{turnView(root)}</QuotableText>
+        )}
         <HeldFoot held>
           {newest === undefined ? null : (
             <FootConversation
@@ -363,8 +367,12 @@ function ThreadTurns({
               unread={unread.has(newest.id)}
             >
               <FramedThread value={true}>
-                {fold}
-                {shown.length === 0 ? null : <div className="space-y-4">{shown.map(turnView)}</div>}
+                <QuotableText onQuote={onQuote}>
+                  <div className="space-y-4">
+                    {fold}
+                    {shown.map(turnView)}
+                  </div>
+                </QuotableText>
               </FramedThread>
             </FootConversation>
           )}
@@ -374,17 +382,19 @@ function ThreadTurns({
     );
   }
   return (
-    <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
-      {framed ? (
-        <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
-      ) : null}
-      {root === undefined ? null : turnView(root)}
-      {composerFirst ? composer : fold}
-      {shown.length === 0 ? null : (
-        <div className={framed ? "space-y-4" : "space-y-2"}>{shown.map(turnView)}</div>
-      )}
-      {composerFirst ? fold : composer}
-    </div>
+    <QuotableText onQuote={onQuote}>
+      <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
+        {framed ? (
+          <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
+        ) : null}
+        {root === undefined ? null : turnView(root)}
+        {composerFirst ? composer : fold}
+        {shown.length === 0 ? null : (
+          <div className={framed ? "space-y-4" : "space-y-2"}>{shown.map(turnView)}</div>
+        )}
+        {composerFirst ? fold : composer}
+      </div>
+    </QuotableText>
   );
 }
 
@@ -465,25 +475,22 @@ function QuotableReplyThread({
   turnActions: TurnActions | undefined;
 }): ReactNode {
   return (
-    <QuotableText
+    <ThreadTurns
+      composer={composer}
+      markNewest={markNewest}
       onQuote={
         root === undefined || root.deleted !== null || sending
           ? undefined
           : (blocks) => quoteInto(threadSendKey(thread.thread_id), blocks)
       }
-    >
-      <ThreadTurns
-        composer={composer}
-        markNewest={markNewest}
-        openAtFirstUnread={openAtFirstUnread}
-        replies={replies}
-        root={root}
-        threadId={thread.thread_id}
-        threadOn={threadOwner(thread)}
-        turnActions={turnActions}
-        unread={unreadWrites(thread, [...(root === undefined ? [] : [root]), ...replies])}
-      />
-    </QuotableText>
+      openAtFirstUnread={openAtFirstUnread}
+      replies={replies}
+      root={root}
+      threadId={thread.thread_id}
+      threadOn={threadOwner(thread)}
+      turnActions={turnActions}
+      unread={unreadWrites(thread, [...(root === undefined ? [] : [root]), ...replies])}
+    />
   );
 }
 
@@ -849,7 +856,35 @@ function AgentThreadBody({
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   return (
     <>
-      <QuotableText
+      <ThreadTurns
+        composer={
+          agent === undefined || read === undefined || newest === undefined ? null : (
+            <div data-inbox-agent-composer="">
+              {noDelivery !== undefined ? (
+                <>
+                  <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
+                  <p className={`mt-1 text-sm ${dangerText}`} data-testid="agent-takes-no-messages">
+                    {noDelivery}
+                  </p>
+                </>
+              ) : null}
+              {}
+              <AgentMessageComposer
+                agent={agent}
+                hold={hold}
+                key={`composer:${thread.thread_id}`}
+                onCancelReply={noReturn}
+                onClose={noReturn}
+                replyParent={newest}
+                replyTo={agentReplyTo(agent, read, newest)}
+                sendKey={sendKey}
+                standing
+                thread={new Set(turns.map((shown) => shown.id))}
+              />
+            </div>
+          )
+        }
+        markNewest={markNewest}
         onQuote={
           agent === undefined ||
           read === undefined ||
@@ -862,48 +897,14 @@ function AgentThreadBody({
                 quoteInto(sendKey, blocks);
               }
         }
-      >
-        <ThreadTurns
-          composer={
-            agent === undefined || read === undefined || newest === undefined ? null : (
-              <div data-inbox-agent-composer="">
-                {noDelivery !== undefined ? (
-                  <>
-                    <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
-                    <p
-                      className={`mt-1 text-sm ${dangerText}`}
-                      data-testid="agent-takes-no-messages"
-                    >
-                      {noDelivery}
-                    </p>
-                  </>
-                ) : null}
-                {}
-                <AgentMessageComposer
-                  agent={agent}
-                  hold={hold}
-                  key={`composer:${thread.thread_id}`}
-                  onCancelReply={noReturn}
-                  onClose={noReturn}
-                  replyParent={newest}
-                  replyTo={agentReplyTo(agent, read, newest)}
-                  sendKey={sendKey}
-                  standing
-                  thread={new Set(turns.map((shown) => shown.id))}
-                />
-              </div>
-            )
-          }
-          markNewest={markNewest}
-          openAtFirstUnread={openAtFirstUnread}
-          replies={turns.slice(1)}
-          root={turns[0]}
-          threadId={thread.thread_id}
-          threadOn={null}
-          turnActions={turnActions}
-          unread={unreadWrites(thread, turns)}
-        />
-      </QuotableText>
+        openAtFirstUnread={openAtFirstUnread}
+        replies={turns.slice(1)}
+        root={turns[0]}
+        threadId={thread.thread_id}
+        threadOn={null}
+        turnActions={turnActions}
+        unread={unreadWrites(thread, turns)}
+      />
       {}
       {agent === undefined && !live.isPending ? (
         <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">

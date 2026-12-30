@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { holdFrames, nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -23,6 +23,7 @@ import type {
   ReferenceQuestions,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { HeldFootSlot } from "../ask-body/held-foot";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1676,69 +1677,83 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
   expect(createAgentMessage).toHaveBeenCalledTimes(1);
 });
 
-test("a selection in an Agent card's turns offers Quote reply and q puts it in the composer", async () => {
-  listed([session]);
-  spy("listAgentMessages", [
-    {
-      message: message("message-1", "Which checks have you read?"),
-      replies: [
-        message("reply-1", "Both hold: the mirror keeps **one lease per shard**.", {
-          author: { id: "planner", kind: "session" },
-          created_at: "2026-10-12T01:00:00Z",
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
-  ]);
-  const user = userEvent.setup();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+test.each([
+  { box: "Comment", place: "card" },
+  { box: "Reply", place: "foot" },
+])(
+  "a selection in an agent thread's reply in its $place offers Quote reply and q puts it in the composer",
+  async ({ box, place }) => {
+    listed([session]);
+    spy("listAgentMessages", [
+      {
+        message: message("message-1", "Which checks have you read?"),
+        replies: [
+          message("reply-1", "Both hold: the mirror keeps **one lease per shard**.", {
+            author: { id: "planner", kind: "session" },
+            created_at: "2026-10-12T01:00:00Z",
+            in_reply_to: "message-1",
+          }),
+        ],
+      } satisfies MessageRead,
+    ]);
+    const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
-  function InboxHost(): ReactNode {
-    useKeymapScope("inbox");
-    useSelectionBarKeys("inbox");
-    return (
-      <>
-        <ThreadRowCard thread={plannerAgentRow()} />
-        <SelectedWordsBar />
-      </>
+    function InboxHost(): ReactNode {
+      useKeymapScope("inbox");
+      useSelectionBarKeys("inbox");
+      const [slot, setSlot] = useState<HTMLElement | null>(null);
+      return (
+        <>
+          <HeldFootSlot value={place === "foot" ? slot : null}>
+            <ThreadRowCard thread={plannerAgentRow()} />
+          </HeldFootSlot>
+          <div data-testid="foot-slot" ref={setSlot} />
+          <SelectedWordsBar />
+        </>
+      );
+    }
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <InboxHost />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
     );
+
+    const composer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: box });
+    const threadBody = await screen.findByTestId(
+      place === "foot" ? "foot-slot" : "inbox-thread-agent"
+    );
+    const line = threadBody.querySelector<HTMLElement>('[data-foot-line][aria-expanded="false"]');
+    if (line !== null) await user.click(line);
+    const replyTurn = threadBody.querySelector(
+      '[data-inbox-thread-turn="reply-1"] .dispatch-markdown'
+    );
+    if (replyTurn === null) throw new Error("reply turn not drawn");
+    const range = document.createRange();
+    range.selectNodeContents(replyTurn);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    act(() => {
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+
+    const bar = await screen.findByRole("toolbar", { name: "Selected words" });
+    expect(within(bar).getByRole("button", { name: /Quote reply/ })).toBeTruthy();
+
+    await user.keyboard("q");
+    await waitFor(() =>
+      expect(composer.value).toBe("> Both hold: the mirror keeps **one lease per shard**.\n\n")
+    );
+    expect(document.activeElement).toBe(composer);
   }
-
-  render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          <InboxHost />
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-
-  const composer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-  const threadBody = await screen.findByTestId("inbox-thread-agent");
-  const replyTurn = threadBody.querySelector(
-    '[data-inbox-thread-turn="reply-1"] .dispatch-markdown'
-  );
-  if (replyTurn === null) throw new Error("reply turn not drawn");
-  const range = document.createRange();
-  range.selectNodeContents(replyTurn);
-  const selection = window.getSelection();
-  selection?.removeAllRanges();
-  selection?.addRange(range);
-  act(() => {
-    document.dispatchEvent(new Event("selectionchange"));
-  });
-
-  const bar = await screen.findByRole("toolbar", { name: "Selected words" });
-  expect(within(bar).getByRole("button", { name: /Quote reply/ })).toBeTruthy();
-
-  await user.keyboard("q");
-  await waitFor(() =>
-    expect(composer.value).toBe("> Both hold: the mirror keeps **one lease per shard**.\n\n")
-  );
-  expect(document.activeElement).toBe(composer);
-});
+);
 
 test("an Inbox comment item reads its own thread, not the issue's comments", async () => {
   const root = comment("comment-1", "Only this discussion.");
