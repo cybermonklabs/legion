@@ -370,6 +370,36 @@ func TestANewStreamStartsThePositionAgain(t *testing.T) {
 	require.Equal(t, listenerwire.SubscribeResume{StreamID: stream, Seq: new(uint64(2))}, *i.Registration().Resume)
 }
 
+func TestTheTextOfAnAsksNews(t *testing.T) {
+	shown := func(kind string, payload map[string]any) string {
+		raw, err := json.Marshal(map[string]any{"id": 1, "type": kind, "issue_key": "INFRA-1", "actor": map[string]any{"kind": "user", "id": "ana@example.com"}, "payload": payload})
+		require.NoError(t, err)
+		return cardText(listenerwire.Envelope{EventID: "e1", Source: "dispatch", Payload: string(raw)}, "notifications.agent."+ownSession, "")
+	}
+	ask := map[string]any{
+		"id": "a1", "question": "Which base\nfor the branch?", "options": []any{map[string]any{"label": "main"}}, "state": "answered",
+		"answer": map[string]any{"user": "ana@example.com", "selected": []string{"main"}, "text": "After the freeze."}, "anchor": nil, "multiple": false, "rewrite": map[string]any{"by": ""},
+	}
+	answered := shown("ask.answered", ask)
+	for _, want := range []string{
+		"dispatch: ask.answered on INFRA-1 by ana@example.com\n", "question: Which base for the branch?\n", "reply_with: dispatch comment --reply-to-ask a1 --body-file <file>\n",
+	} {
+		require.Contains(t, answered, want)
+	}
+	require.True(t, strings.HasSuffix(answered, "\n\nmain\n\nAfter the freeze."), answered)
+
+	comment := shown("comment.created", map[string]any{"id": "c1", "ask_id": "a1", "ask_question": "Which base?", "body": "Is main green?"})
+	require.Contains(t, comment, "question: Which base?\n")
+	require.Contains(t, comment, "reply_with: dispatch comment --reply-to-ask a1 --body-file <file>\n")
+	require.True(t, strings.HasSuffix(comment, "\n\nIs main green?"), comment)
+
+	opened := shown("ask.opened", ask)
+	require.Contains(t, opened, `"options":[{"label":"main"}]`)
+	for _, empty := range []string{"anchor", "multiple", "rewrite"} {
+		require.NotContains(t, opened, empty, "a field that says nothing")
+	}
+}
+
 func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
 	e := fromAgent("m1", "Is main green?")
 	e.Sender = &listenerwire.EnvelopeSender{Title: "INFRA-12 implementer"}

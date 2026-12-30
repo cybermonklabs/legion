@@ -3,6 +3,7 @@ package beside
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -76,12 +77,19 @@ type dispatchEvent struct {
 	Quiet    *bool            `json:"quiet"`
 	Delivery *json.RawMessage `json:"delivery"`
 	Payload  struct {
-		ID        string `json:"id"`
-		SessionID string `json:"session_id"`
-		Body      string `json:"body"`
-		Truncated bool   `json:"body_truncated"`
-		Omitted   bool   `json:"payload_omitted"`
-		Author    struct {
+		ID          string  `json:"id"`
+		SessionID   string  `json:"session_id"`
+		Body        string  `json:"body"`
+		Truncated   bool    `json:"body_truncated"`
+		Omitted     bool    `json:"payload_omitted"`
+		AskID       *string `json:"ask_id"`
+		AskQuestion string  `json:"ask_question"`
+		Question    string  `json:"question"`
+		Answer      *struct {
+			Selected []string `json:"selected"`
+			Text     string   `json:"text"`
+		} `json:"answer"`
+		Author struct {
 			Kind string `json:"kind"`
 		} `json:"author"`
 	} `json:"-"`
@@ -181,18 +189,32 @@ func cardText(e listenerwire.Envelope, topic, note string) string {
 		}
 		line("dispatch", what)
 		read := ""
-		switch event.Type {
-		case "comment.created":
-			reply, read = "dispatch comment --reply-to "+event.Payload.ID+" --body-file <file>", "dispatch read --comment "+event.Payload.ID
-		case "message.created":
-			reply, read = "dispatch message"+issue+" --in-reply-to "+event.Payload.ID+" --body-file <file>", "dispatch read --message "+event.Payload.ID
+		p := event.Payload
+		body = p.Body
+		switch {
+		case event.Type == "comment.created":
+			reply, read = "dispatch comment --reply-to "+p.ID+" --body-file <file>", "dispatch read --comment "+p.ID
+			if p.AskID != nil {
+				line("question", p.AskQuestion)
+				reply = "dispatch comment --reply-to-ask " + *p.AskID + " --body-file <file>"
+			}
+		case event.Type == "message.created":
+			reply, read = "dispatch message"+issue+" --in-reply-to "+p.ID+" --body-file <file>", "dispatch read --message "+p.ID
+		case strings.HasPrefix(event.Type, "ask.") && p.ID != "":
+			reply = "dispatch comment --reply-to-ask " + p.ID + " --body-file <file>"
+			if event.IssueKey != nil {
+				read = "dispatch read --ref dispatch://" + *event.IssueKey + "/ask/" + p.ID
+			}
+			if event.Type == "ask.answered" && p.Answer != nil {
+				line("question", p.Question)
+				body = strings.Trim(strings.Join(p.Answer.Selected, ", ")+"\n\n"+p.Answer.Text, "\n")
+			}
 		}
-		if event.Payload.Truncated || event.Payload.Omitted {
+		if p.Truncated || p.Omitted {
 			line("cut", "this is not all of it; read it with: "+firstOf(read, "dispatch read"+issue))
 		}
-		body = event.Payload.Body
 		if body == "" && note == "" {
-			body = string(event.Raw)
+			body = withoutEmpty(event.Raw)
 		}
 	}
 	if e.ExpectsReply != listenerwire.ExpectsReplyNone {
@@ -200,4 +222,33 @@ func cardText(e listenerwire.Envelope, topic, note string) string {
 	}
 	line("note", note)
 	return head.String() + "\n" + body
+}
+
+// withoutEmpty is raw without the fields that say nothing.
+func withoutEmpty(raw json.RawMessage) string {
+	var fields map[string]any
+	if json.Unmarshal(raw, &fields) != nil {
+		return string(raw)
+	}
+	empty(fields)
+	shown, err := json.Marshal(fields)
+	if err != nil {
+		return string(raw)
+	}
+	return string(shown)
+}
+
+// empty takes the empty fields out of v and reports whether nothing is left.
+func empty(v any) bool {
+	switch v := v.(type) {
+	case map[string]any:
+		maps.DeleteFunc(v, func(_ string, field any) bool { return empty(field) })
+		return len(v) == 0
+	case []any:
+		for _, item := range v {
+			empty(item)
+		}
+		return len(v) == 0
+	}
+	return v == nil || v == "" || v == false
 }
