@@ -94,6 +94,10 @@ one: by its device, its inode and the time at which it was made. If it is anothe
 all below it counts as changed by what belongs to no unit. It looks at each begin and each end of a unit, before a call of the
 work that can move or replace the directory, and else at the first use in each tick of the kernel's clock (1 to 10 ms).
 
+A file that the unit wrote itself is no question of its record, so nothing would say that somebody else wrote there too. When the
+unit looks at such a file and nobody has it open for writing, the recorder keeps its time and size. It compares them before the
+work changes the file the next time, and at the end of the unit.
+
 So these units are not kept, or not each time:
 
 - **A unit that waits in a loop for a file that another one makes**, such as a socket or a "ready" file of a server. It saw
@@ -109,6 +113,9 @@ What this rule does not see:
 - Something outside the work can put another directory in the place of one, and put the first one back, all within one tick of
   the clock. What a unit saw there in between is not known as such. Nor is a new directory with the inode of the old one, if both
   were made in the same tick or the file system does not say when a directory was made.
+- Something outside the work can write to a file of the unit's own before the unit's first look at it, while the work has it open
+  for writing, or in the same tick as the unit's last write and with the same size. The same holds for a file with more than one
+  name.
 
 ## What the client has to say
 

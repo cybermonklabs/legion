@@ -796,6 +796,47 @@ fn a_unit_is_not_kept_where_a_link_leads_now_to_what_it_makes_after_its_look() {
     }
 }
 
+/// The same for a file that the unit wrote itself. No question names it, so only its time says that somebody else wrote there.
+#[test]
+fn a_unit_is_not_kept_where_a_stranger_wrote_to_its_own_file() {
+    let mut cases = Cases::new("pairs-own-file");
+    let starts = [
+        ("a write r/d1/z mine; a read r/d1/z", "r/d1/z"),
+        ("a mkdir r/d2/m; a write r/d2/m/z mine; a read r/d2/m/z", "r/d2/m/z"),
+        ("a write r/d1/z x; a write r/l/z mine; a stat r/ll/z", "r/d1/z"),
+        ("a write r/d1/z mine; a link r/d1/z r/d2/m; a stat r/d1/z; a remove r/d2/m; a stat r/d1/z", "r/d1/z"),
+    ];
+    // What it does itself is no stranger's doing, also where it has the file open and nobody hears of its writes.
+    for (start, file) in starts {
+        for goes_on in [
+            format!("a sleep 15; a read {file}"),
+            format!("a sleep 15; a write {file} ours; a read {file}; a sleep 15; a append {file} 1; a read {file}"),
+            format!("a hold {file}; a read {file}; a sleep 15; a put 3; a read {file}"),
+            format!("a sleep 15; a rename {file} r/d2/v; a stat {file}; a read r/d2/v; a remove r/d2/v; a stat r/d2/v"),
+            format!("a sleep 15; a remove {file}; a stat {file}; a write {file} new; a read {file}"),
+        ] {
+            let [a, _] = cases.case(&lines(&format!("{start}; {goes_on}")), true);
+            assert_eq!(a.alone[0].as_ref(), Some(&a.saw), "{start}; {goes_on}");
+            assert!(a.is_kept(0), "it is not kept: {start}; {goes_on}: {:?} {:?}", a.gaps, a.broken[0]);
+        }
+    }
+    let all = starts.iter().flat_map(|(start, file)| {
+        let swaps = [
+            (format!("out write {file} theirs"), format!("out write {file} mine")),
+            (format!("out write {file} ours"), format!("a write {file} mine")),
+            (format!("out write {file} ours"), format!("a remove {file}")),
+            (format!("out remove {file}"), format!("out write {file} mine")),
+            (format!("out write r/d2/w ours; out rename r/d2/w {file}"), format!("a rename {file} r/d2/v")),
+        ];
+        swaps.into_iter().flat_map(move |(does, back)| {
+            let first = format!("{start}; a sleep 15; {does}; a read {file}");
+            [format!("{first}; {back}"), first]
+        })
+    });
+    let wrong = kept_wrongly(&mut cases, all);
+    assert!(wrong.is_empty(), "{} of 40: {wrong:#?}", wrong.len());
+}
+
 /// What one unit alone does, where a path says less than it seems to.
 #[test]
 fn a_unit_is_not_kept_over_a_change_that_its_paths_do_not_show() {

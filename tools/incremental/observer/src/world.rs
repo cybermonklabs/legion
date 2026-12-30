@@ -401,8 +401,9 @@ impl State {
     fn mark(&mut self, tid: i32, path: &[u8]) -> Option<crate::span::Look> {
         let look = self.spans.look(tid, path);
         for target in std::mem::take(&mut self.spans.over) {
-            let places = self.spans.looks_of(target).flat_map(|one| one.own_places.keys());
-            self.owned.look_again(places.map(|(place, _)| &**place));
+            let places = || self.spans.looks_of(target).flat_map(|one| one.own_places.keys());
+            self.owned.look_again(places().map(|(place, _)| &**place));
+            places().filter(|(_, kind)| *kind == FILE).for_each(|(place, _)| self.owned.unsettles(&place.name));
         }
         look
     }
@@ -500,6 +501,9 @@ impl World {
             Owner::Own if kind != NAMES || state.owned.is_alone_in(&to.name, target) => {
                 state.use_own(path, &to, who);
                 state.spans.note_own(target, to.clone(), kind);
+                if kind == FILE && state.spans.is_of_a_unit(target) {
+                    state.owned.settles(&to.name);
+                }
                 if kind == NAMES {
                     state.owned.lists(&to.name);
                     state.spans.targets[target].own_listed.insert(path.to_vec());
@@ -1781,8 +1785,12 @@ impl World {
                 self.write_at(tid, path);
             }),
             SYS_utime | SYS_utimes => with(cwd, args[0], &|path| self.sets_times(tid, path)),
-            // A null path changes the descriptor's own file, whose opening was seen.
-            SYS_utimensat | SYS_futimesat if args[1] == 0 => {}
+            // A null path changes the descriptor's own file, whose opening was seen. That need not have been one to write.
+            SYS_utimensat | SYS_futimesat if args[1] == 0 => {
+                if let Ok(path) = mem::fd_path(tid, args[0] as i32) {
+                    self.state().owned.unsettles(&path);
+                }
+            }
             SYS_utimensat if !follows(args[3]) => with(args[0], args[1], &|path| {
                 self.write_at(tid, path);
             }),
