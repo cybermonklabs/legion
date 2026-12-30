@@ -477,6 +477,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.serveLog(key, req, w)
 		return
 	}
+	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
+		req.URL.Query().Has("ids") {
+		b.readEvent(key, req, w)
+		return
+	}
 	if b.approvals.serve(w, req) {
 		return
 	}
