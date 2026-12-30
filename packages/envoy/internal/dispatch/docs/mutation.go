@@ -1606,7 +1606,7 @@ func (s *Service) loadDecodedTree(ctx context.Context, artifactID string) (*pmdo
 	})
 	if err != nil {
 		if store.ClientLeft(ctx, err) {
-			return nil, nil, clientEndedLoad(ctx, err)
+			return nil, nil, nil, clientEndedLoad(ctx, err)
 		}
 		if !blamesDocument(err) {
 			return nil, nil, nil, err

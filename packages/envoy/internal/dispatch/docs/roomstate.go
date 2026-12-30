@@ -513,6 +513,12 @@ func (s *Service) roomLoaded(room string) *residentLoad {
 	return load
 }
 
+func (s *Service) roomLoadedHere(room string) bool {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	return len(s.roomSlots.rooms[room].loads) > 0
+}
+
 func (s *Service) roomUnloaded(room string, load *residentLoad) {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
