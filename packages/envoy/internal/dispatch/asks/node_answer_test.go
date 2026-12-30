@@ -33,9 +33,9 @@ func TestReadRefusesEachValueOfTheNodeThatDoesNotParse(t *testing.T) {
 func TestReadNodeAnswerDecodesTheColumnAndApplyToLaysItOverTheRow(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 20, 9, 0, 0, 123456000, time.UTC)
-	node, err := ReadNodeAnswer(nil)
+	node, err := readNodeAnswer(nil)
 	if err != nil || node.Named {
-		t.Fatalf("ReadNodeAnswer(null) = %+v, %v, want an answer that names no node", node, err)
+		t.Fatalf("readNodeAnswer(null) = %+v, %v, want an answer that names no node", node, err)
 	}
 	row := model.Ask{State: StateAnswered, Answer: &model.AskAnswer{User: "bob", At: at}}
 	node.ApplyTo(&row)
@@ -43,14 +43,14 @@ func TestReadNodeAnswerDecodesTheColumnAndApplyToLaysItOverTheRow(t *testing.T) 
 		t.Errorf("a row that names no node reads %+v, want it as it was", row)
 	}
 
-	node, err = ReadNodeAnswer([]byte(`[
+	node, err = readNodeAnswer([]byte(`[
 		{"kind": "answer_state", "to_kind": "value", "to_id": "answered"},
 		{"kind": "answer", "to_kind": "value", "to_id": "Ship it."},
 		{"kind": "selected", "to_kind": "value", "to_id": "[\"Yes\"]"},
 		{"kind": "answered_at", "to_kind": "value", "to_id": "` + AnsweredAtValue(at) + `"},
 		{"kind": "answered_by", "to_kind": "person", "to_id": "alice"}]`))
 	if err != nil || !node.Named {
-		t.Fatalf("ReadNodeAnswer(facts) = %+v, %v, want an answer that names its node", node, err)
+		t.Fatalf("readNodeAnswer(facts) = %+v, %v, want an answer that names its node", node, err)
 	}
 	row = model.Ask{State: StateOpen}
 	node.ApplyTo(&row)
@@ -59,7 +59,7 @@ func TestReadNodeAnswerDecodesTheColumnAndApplyToLaysItOverTheRow(t *testing.T) 
 		t.Errorf("the row reads %+v with the answer %+v, want alice's answer as the node holds it", row, row.Answer)
 	}
 
-	if _, err := ReadNodeAnswer([]byte(`[{"kind": "answer_state", "to_kind": "value", "to_id": "half-answered"}]`)); !errors.Is(err, ErrNodeAnswerUnreadable) {
-		t.Errorf("ReadNodeAnswer(an answer state outside the three) = %v, want ErrNodeAnswerUnreadable", err)
+	if _, err := readNodeAnswer([]byte(`[{"kind": "answer_state", "to_kind": "value", "to_id": "half-answered"}]`)); !errors.Is(err, ErrNodeAnswerUnreadable) {
+		t.Errorf("readNodeAnswer(an answer state outside the three) = %v, want ErrNodeAnswerUnreadable", err)
 	}
 }
