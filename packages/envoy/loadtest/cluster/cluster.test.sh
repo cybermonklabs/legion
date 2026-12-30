@@ -4219,7 +4219,7 @@ pass "a handover that the recount refuses fails the run"
 
 FAKE_RECOUNT_FAIL=1 run_cluster open-docs --namespace "$ns" od-recount-failed --multiple 1 --markers
 ((RC == 1)) || fail "a rejected marker recount exited $RC"
-jq -e '.reasons | any(.kind == "open_docs" and (.detail | contains("recount failed")))' \
+jq -e '.reasons | any(.kind == "open_docs" and (.detail | contains("markers failed")))' \
   "$run_dir/steps/od-recount-failed/step-failed.json" >/dev/null || fail "a failed recount did not fail the run"
 
 for want in markers.json stored-text.jsonl; do

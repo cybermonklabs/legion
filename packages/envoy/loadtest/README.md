@@ -563,6 +563,7 @@ An outage or a count that did not begin and end inside the drive's measured wind
 
 The run directory is `${LOADTEST_CLUSTER_ROOT:-$TMPDIR/dispatch-loadtest-cluster}/<run id>/` on the worker: `state.json` (mode 600), the binaries, `cgroup.jsonl` (each container's CPU and memory every 5 s), `steps/<name>/`, `TABLES.md`, `STORED-ORDER.md`, `curves/` and `upload/`.
 A step directory adds to a local step's files `copy-meta.json`, `reset.json`, `cgroup.json`, `pg-disk.json`, Postgres's write-out counters before and after, the stored-order output, `CODEPATHS.md` (Dispatch's CPU and memory by code path; from `replay` or `collect`), and `step-failed.json` when it failed.
+`cgroup.json` fails a step for a time over its limit without a sample of a pod, but it takes a pod whose samples end for one that left, as a rolled pod does; the crash check fails a pod that ended otherwise.
 
 `loadgen curves` (`-series cluster`, or `loop` for the VM deployment) writes `CURVES.md`, `curves.csv`, `KNEES.md`, `refine.txt` and, with an hour, `TREND.md`.
 A step passes when each criterion of its series holds:

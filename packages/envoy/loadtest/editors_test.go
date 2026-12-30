@@ -138,6 +138,7 @@ func TestAnEditorSendsAndRenewsAwareness(t *testing.T) {
 		if err := peer.WriteMessage(gws.BinaryMessage, frame); err != nil {
 			t.Fatal(err)
 		}
+		return state.Cursor.Edit
 	}
 	if edit := awareness(read(hocuspocusAwareness)); edit != 0 {
 		t.Fatalf("the first cursor names edit %d, want none", edit)

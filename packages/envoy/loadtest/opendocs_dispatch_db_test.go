@@ -123,6 +123,11 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		t.Fatal("both URLs share a document process")
 	}
 
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
+		values (gen_random_uuid(), '{fingerprint}', $1, $1, $2, now() + interval '1 hour')`, pmdoc.SchemaVersion()-1, store.OwnerLockProtocol); err != nil {
+		t.Fatalf("add a live process of the build before this one: %v", err)
+	}
 	databaseURL := credentialFileAt(t, "database-url", database.Pool.Config().ConnString())
 	const project = "MARK"
 	writer := askSeedWriter{api: newAPI(urls[0], agentToken, 1)}
@@ -199,7 +204,7 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 	for i := range peers {
 		state := crdt.New()
 		header := http.Header{"X-Dispatch-User": []string{"opendocs-0-0"}}
-		peers[i] = docstest.Dial(t, strings.Replace(urls[i], "http://", "ws://", 1)+"/ws/doc/"+doc+"?"+schemapage.Query(), header, doc, state)
+		peers[i] = docstest.Dial(t, strings.Replace(urls[i], "http://", "ws://", 1)+"/ws/doc/"+doc+"?"+schemapage.QueryTyping(), header, doc, state)
 		if scope, err := peers[i].Authenticate(schema, 5*time.Second); err != nil || scope != "read-write" {
 			t.Fatalf("awareness peer %d granted %q (%v), want read-write", i, scope, err)
 		}
