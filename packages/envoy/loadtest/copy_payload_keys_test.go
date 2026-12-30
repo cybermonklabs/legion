@@ -1,22 +1,14 @@
 package main
 
 import (
-	"fmt"
 	"go/ast"
-	"go/token"
-	"io/fs"
 	"maps"
-	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 var payloadEventWord = regexp.MustCompile(`(?i)event|seq`)
@@ -31,8 +23,6 @@ var (
 
 func payloadKeyCandidates(t *testing.T) map[string][]string {
 	t.Helper()
-	module := strings.TrimSuffix(reflect.TypeFor[store.Pool]().PkgPath(), "/internal/dispatch/store")
-	fset := token.NewFileSet()
 	found := map[string][]string{}
 	add := func(key, site string) {
 		if payloadFieldName.MatchString(key) && payloadEventWord.MatchString(key) && !slices.Contains(found[key], site) {
@@ -54,142 +44,58 @@ func payloadKeyCandidates(t *testing.T) map[string][]string {
 	consts := map[string]string{}
 	type keyRef struct{ name, site string }
 	var refs []keyRef
-	queue, seen := []string{"cmd/dispatch"}, map[string]bool{"cmd/dispatch": true}
-	for len(queue) > 0 {
-		rel := queue[0]
-		queue = queue[1:]
-		dir := filepath.Join("..", filepath.FromSlash(rel))
-		parsed, err := gosource.ParseDir(fset, dir, gosource.BuildSelected)
-		if err != nil {
-			t.Fatal(err)
+	walkServerSource(t, func(source serverSource) {
+		source.stringConstants(consts)
+		key := func(e ast.Expr, at ast.Node) {
+			if s, ok := stringLiteral(e); ok {
+				add(s, source.site(at))
+			} else if name := source.constantName(e); name != "" {
+				refs = append(refs, keyRef{name, source.site(at)})
+			}
 		}
-		files := len(parsed)
-		for _, file := range parsed {
-			name := filepath.Base(fset.Position(file.Package).Filename)
-			imports := map[string]string{}
-			for _, spec := range file.Imports {
-				path, _ := strconv.Unquote(spec.Path.Value)
-				under, ok := strings.CutPrefix(path, module+"/")
-				if !ok {
-					continue
-				}
-				alias := under[strings.LastIndex(under, "/")+1:]
-				if spec.Name != nil {
-					alias = spec.Name.Name
-				}
-				imports[alias] = under
-				if !seen[under] {
-					seen[under] = true
-					queue = append(queue, under)
-				}
-			}
-			site := func(n ast.Node) string {
-				return fmt.Sprintf("%s/%s:%d", rel, name, fset.Position(n.Pos()).Line)
-			}
-			key := func(e ast.Expr, at ast.Node) {
-				switch e := e.(type) {
-				case *ast.BasicLit:
-					if s, ok := stringLiteral(e); ok {
-						add(s, site(at))
-					}
-				case *ast.Ident:
-					refs = append(refs, keyRef{rel + "." + e.Name, site(at)})
-				case *ast.SelectorExpr:
-					if x, ok := e.X.(*ast.Ident); ok && imports[x.Name] != "" {
-						refs = append(refs, keyRef{imports[x.Name] + "." + e.Sel.Name, site(at)})
-					}
-				}
-			}
-			for _, group := range file.Comments {
-				for _, c := range group.List {
-					patterns, ok := strings.CutPrefix(c.Text, "//go:embed ")
-					if !ok {
+		ast.Inspect(source.file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.StructType:
+				for _, field := range n.Fields.List {
+					if !integerType(field.Type) {
 						continue
 					}
-					for _, pattern := range strings.Fields(patterns) {
-						matches, err := filepath.Glob(filepath.Join(dir, strings.TrimPrefix(pattern, "all:")))
-						if err != nil {
-							t.Fatalf("%s: go:embed %s: %v", site(c), pattern, err)
+					var names []string
+					if field.Tag != nil {
+						tag, _ := strconv.Unquote(field.Tag.Value)
+						if name, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ","); name == "-" {
+							continue
+						} else if name != "" {
+							names = []string{name}
 						}
-						for _, match := range matches {
-							if err := filepath.WalkDir(match, func(path string, d fs.DirEntry, err error) error {
-								if err != nil || d.IsDir() || !strings.HasSuffix(path, ".sql") {
-									return err
-								}
-								text, err := os.ReadFile(path)
-								if err != nil {
-									return err
-								}
-								embedded, _ := filepath.Rel("..", path)
-								readSQL(string(text), filepath.ToSlash(embedded))
-								return nil
-							}); err != nil {
-								t.Fatalf("read %s's embedded %s: %v", rel, match, err)
+					}
+					if names == nil {
+						for _, ident := range field.Names {
+							if ident.IsExported() {
+								names = append(names, ident.Name)
 							}
 						}
 					}
+					for _, name := range names {
+						add(name, source.site(field))
+					}
+				}
+			case *ast.KeyValueExpr:
+				key(n.Key, n)
+			case *ast.AssignStmt:
+				for _, lhs := range n.Lhs {
+					if index, ok := lhs.(*ast.IndexExpr); ok {
+						key(index.Index, index)
+					}
+				}
+			case *ast.BasicLit:
+				if text, ok := stringLiteral(n); ok {
+					readSQL(text, source.site(n))
 				}
 			}
-			ast.Inspect(file, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.StructType:
-					for _, field := range n.Fields.List {
-						if !integerType(field.Type) {
-							continue
-						}
-						var names []string
-						if field.Tag != nil {
-							tag, _ := strconv.Unquote(field.Tag.Value)
-							if name, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ","); name == "-" {
-								continue
-							} else if name != "" {
-								names = []string{name}
-							}
-						}
-						if names == nil {
-							for _, ident := range field.Names {
-								if ident.IsExported() {
-									names = append(names, ident.Name)
-								}
-							}
-						}
-						for _, name := range names {
-							add(name, site(field))
-						}
-					}
-				case *ast.GenDecl:
-					if n.Tok == token.CONST {
-						for _, spec := range n.Specs {
-							values := spec.(*ast.ValueSpec)
-							for i, ident := range values.Names {
-								if i < len(values.Values) {
-									if s, ok := stringLiteral(values.Values[i]); ok {
-										consts[rel+"."+ident.Name] = s
-									}
-								}
-							}
-						}
-					}
-				case *ast.KeyValueExpr:
-					key(n.Key, n)
-				case *ast.AssignStmt:
-					for _, lhs := range n.Lhs {
-						if index, ok := lhs.(*ast.IndexExpr); ok {
-							key(index.Index, index)
-						}
-					}
-				case *ast.BasicLit:
-					if text, ok := stringLiteral(n); ok {
-						readSQL(text, site(n))
-					}
-				}
-				return true
-			})
-		}
-		if files == 0 {
-			t.Fatalf("%s holds no file of the server's build", rel)
-		}
-	}
+			return true
+		})
+	}, readSQL)
 	for _, ref := range refs {
 		if value, ok := consts[ref.name]; ok {
 			add(value, ref.site)
@@ -211,15 +117,6 @@ func integerType(e ast.Expr) bool {
 		}
 	}
 	return false
-}
-
-func stringLiteral(e ast.Expr) (string, bool) {
-	lit, ok := e.(*ast.BasicLit)
-	if !ok || lit.Kind != token.STRING {
-		return "", false
-	}
-	s, err := strconv.Unquote(lit.Value)
-	return s, err == nil
 }
 
 const payloadSQLFunction = "the name of a SQL function that writes, a key of the set writingSQLFunctions (store/sqlfunctions_generated.go)"
