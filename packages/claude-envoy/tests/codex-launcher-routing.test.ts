@@ -2792,7 +2792,6 @@ describe("owner loop: root and helper with host-abi and launcher socket", () => 
 test("PersonTurnEvent variants keep their distinguishing fields", () => {
   const delivery = { id: "d1", mode: "aside", attempt: 1 } as DispatchDelivery
 
-  // Channel variant: generation is required, storedAt and firstHandling are optional.
   const channel: ChannelPersonTurnEvent = {
     type: "person-turn",
     content: "",
@@ -2806,7 +2805,6 @@ test("PersonTurnEvent variants keep their distinguishing fields", () => {
     firstHandling: { key: "k", token: "t" },
   }
 
-  // Codex variant: frame is optional, carries storedAt and receivedAtMonotonicMs.
   const codex: CodexPersonTurnEvent = {
     type: "person-turn",
     content: "",
@@ -2818,14 +2816,11 @@ test("PersonTurnEvent variants keep their distinguishing fields", () => {
     frame: { storedAt: "2026-01-01T00:00:00Z", receivedAtMonotonicMs: 100 },
   }
 
-  // Both are valid PersonTurnEvent members.
   const events: PersonTurnEvent[] = [channel, codex]
   expect(events).toHaveLength(2)
 
-  // The lost-field case: codex frame fields are structurally present.
   expect(codex.frame?.storedAt).toBe("2026-01-01T00:00:00Z")
   expect(codex.frame?.receivedAtMonotonicMs).toBe(100)
 
-  // Channel required field is structurally present.
   expect(channel.generation).toBe(1)
 })

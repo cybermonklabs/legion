@@ -241,7 +241,6 @@ describe("the independent codex-envoy package", () => {
       }
     }
 
-    // every referenced dist file has an --outfile in the build script
     const buildScript: string = pkg.scripts.build
     for (const dist of distFiles) {
       expect(buildScript).toContain(`--outfile ${dist}`)
@@ -250,7 +249,6 @@ describe("the independent codex-envoy package", () => {
 
   test("the build script names only canonical sources, not local TS shims", () => {
     const buildScript: string = pkg.scripts.build
-    // each bun build entry references a real source file that exists
     const entries = [...buildScript.matchAll(/bun build (\S+)/g)].map(([, path]) => path as string)
     expect(entries.length).toBeGreaterThanOrEqual(4)
     for (const entry of entries) {
@@ -287,20 +285,16 @@ describe("the independent codex-envoy package", () => {
   })
 
   test("the prepack applies the codexSkill transform to disable-model-invocation skills", () => {
-    // The prepack runs: fronted-pack-skills.sh (stages raw copies) then prepack-skills.ts (transforms)
     expect(pkg.scripts.prepack).toContain("prepack-skills.ts")
     expect(existsSync(resolve(pluginRoot, "scripts", "prepack-skills.ts"))).toBe(true)
 
-    // Verify the transform produces the right output for each actual skill
     const repoSkills = resolve(packageRoot, "..", "..", "skills")
     for (const name of Object.keys(CODEX_EXPLICIT_SKILLS)) {
       const source = readFileSync(join(repoSkills, name, "SKILL.md"), "utf8")
       expect(source).toContain("disable-model-invocation: true")
 
       const { skill, openaiYaml } = codexSkill(name, source)
-      // The transform removes disable-model-invocation from the SKILL.md
       expect(skill).not.toContain("disable-model-invocation")
-      // The transform generates an openai.yaml with policy
       expect(openaiYaml).not.toBeNull()
       expect(openaiYaml).toContain("allow_implicit_invocation: false")
       expect(openaiYaml).toContain("interface:")
@@ -357,7 +351,6 @@ describe("the independent codex-dispatch package", () => {
       }
     }
 
-    // every referenced dist file has a bun build --outfile or build-dispatch-cli.sh in the build script
     const buildScript: string = dispatchPkg.scripts.build
     for (const dist of distFiles) {
       expect(

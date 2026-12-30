@@ -145,9 +145,7 @@ export function stopAllCommands(): void {
 }
 
 export interface CommandScope {
-  /** Wraps executeShellCommand, tracking live claim handles for this scope. */
   executeCommand: typeof executeShellCommand;
-  /** Stops only the live claims this scope owns, leaving other scopes intact. */
   stopAll: () => void;
 }
 

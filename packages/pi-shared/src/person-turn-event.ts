@@ -1,6 +1,5 @@
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 
-/** Fields common to every person-turn event, regardless of host. */
 interface PersonTurnEventBase {
   readonly type: "person-turn";
   readonly content: string;
@@ -11,7 +10,6 @@ interface PersonTurnEventBase {
   readonly actor: { readonly kind: string; readonly id?: string };
 }
 
-/** Claude Code variant: carries the subscription generation and optional first-handling claim. */
 export interface ChannelPersonTurnEvent extends PersonTurnEventBase {
   readonly generation: number;
   readonly storedAt?: string;
@@ -21,7 +19,6 @@ export interface ChannelPersonTurnEvent extends PersonTurnEventBase {
   };
 }
 
-/** Codex variant: carries the optional frame with timing data from the accept pipeline. */
 export interface CodexPersonTurnEvent extends PersonTurnEventBase {
   readonly frame?: {
     readonly storedAt: string;

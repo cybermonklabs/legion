@@ -32,8 +32,6 @@ function restore(): void {
   }
 }
 
-// The shared script has already staged the fronted skills into skills/.
-// Apply the codexSkill transform to each.
 try {
   for (const name of readdirSync(skillsDir)) {
     if (name === ".gitkeep") continue;
