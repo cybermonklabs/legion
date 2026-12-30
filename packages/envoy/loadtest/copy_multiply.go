@@ -1178,8 +1178,7 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	case table == "events" && c.Name == "id":
 		return "em.new_id", true
 	case c.Serial:
-		return fmt.Sprintf("%s + $1::integer * (select n.span from loadtest_copy.number_spans n where n.table_name = %s and n.column_name = %s)",
-			col, store.QuoteLiteral(table), store.QuoteLiteral(c.Name)), true
+		return "", false
 	case table == "issues" && c.Name == "number":
 		return col + " + $1 * lp.n_p", true
 	case table == "issues" && c.Name == "rank":
