@@ -83,7 +83,7 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	login, broker := connectTo(t, loginURL), connectTo(t, s.databaseURL)
 	for table, want := range map[string]int{
 		"nats_hold": 1, "nats_hold_log": 3, "connection_label_key": 1,
-		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "nats_login_schema_migrations": 2,
+		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "nats_login_schema_migrations": 3, "login_copies": 1,
 	} {
 		if got := rowsOf(t, login, table); got != want {
 			t.Errorf("the login's database holds %d rows of %s, want %d", got, table, want)
@@ -242,7 +242,8 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 			first := login.hold(row.statement...)
 			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
 			began := time.Now()
-			s.start(t, []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", config.NATSLoginDatabaseVariable + "=" + address, operatorAndDaemon})
+			s.brokers = []*brokerProcess{startBroker(t, brokerOptions{Binary: s.binary, Env: append(slices.Clone(s.env),
+				offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", config.NATSLoginDatabaseVariable+"="+address, operatorAndDaemon)})}
 			testwait.Receive(t, "the first connection to the login's database to go silent", first.process)
 			if row.poolsOpenBeforeThem {
 				testwait.Until(t, "the paths' pool to be refused the statements on its 8 connections, since no table is made", func() (refused int, all bool) {
@@ -253,6 +254,7 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			s.brokers[0].AwaitRecord(t, loginAnswering, nil)
 			s.session(t, "ses_released").releasedToken(t, s.brokers[0])
 			s.requireSecretReleased(t, "example-host")
 			if err := s.connectAccount(t, pathOperator); err != nil {
