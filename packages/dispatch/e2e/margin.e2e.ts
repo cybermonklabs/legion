@@ -32,6 +32,7 @@ import {
 } from "./editor";
 import { nextFrames } from "./frames";
 import { seedReviewList } from "./issue-layout-seed";
+import { modKey } from "./keyboard-palette";
 import { commentWithBody } from "./margin-helpers";
 import { setCommentAuthorService } from "./seed";
 import { navigateInApp } from "./sends";
@@ -1042,27 +1043,38 @@ test.describe("margin ask reads", () => {
     });
   });
 
-  // SLOW(>=2s): Seed both document and issue-only asks and check the rail opener's real response.
-  test("opening the desktop rail reads every ask", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    const { issue, questions } = await seedMarginAskReads();
-    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
-    const open = page.getByRole("button", { exact: true, name: "Show margin" });
-    await page.keyboard.press("Shift+M");
-    await capture.expectNoWholeRead("collapsing the margin warmed the whole-issue cache", () =>
-      expect(open).toBeVisible()
-    );
+  for (const openWith of ["rail button", "keyboard shortcut", "command palette"] as const) {
+    // SLOW(>=2s): Seed document and issue-only asks, then check the response after opening.
+    test(`opening the desktop margin with the ${openWith} reads every ask`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const { issue, questions } = await seedMarginAskReads();
+      const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
+      const open = page.getByRole("button", { exact: true, name: "Show margin" });
+      await page.keyboard.press("Shift+M");
+      await capture.expectNoWholeRead("collapsing the margin warmed the whole-issue cache", () =>
+        expect(open).toBeVisible()
+      );
 
-    await capture.expectWholeRead(questions, async () => {
-      await open.click();
-      await expect(page.getByTestId("margin-rail")).toHaveCount(0);
-      const margin = page.getByRole("complementary", { name: "Review margin" });
-      await expect(
-        margin.getByText("Which detail leads the report?", { exact: true })
-      ).toBeVisible();
-      await expect(margin.getByText("Who confirms the result?", { exact: true })).toBeVisible();
+      await capture.expectWholeRead(questions, async () => {
+        if (openWith === "keyboard shortcut") {
+          await page.keyboard.press("Shift+M");
+        } else if (openWith === "command palette") {
+          await page.keyboard.press(`${await modKey(page)}+k`);
+          const palette = page.getByRole("dialog", { name: "Search" });
+          await palette.getByRole("option", { name: "Toggle margin" }).click();
+          await expect(palette).toHaveCount(0);
+        } else {
+          await open.click();
+        }
+        await expect(page.getByTestId("margin-rail")).toHaveCount(0);
+        const margin = page.getByRole("complementary", { name: "Review margin" });
+        await expect(
+          margin.getByText("Which detail leads the report?", { exact: true })
+        ).toBeVisible();
+        await expect(margin.getByText("Who confirms the result?", { exact: true })).toBeVisible();
+      });
     });
-  });
+  }
 
   // SLOW(>=2s): Seed a scrollable list and check the whole-issue response after a keyboard scroll.
   test("scrolling the desktop list reads every ask", async ({ page }) => {
