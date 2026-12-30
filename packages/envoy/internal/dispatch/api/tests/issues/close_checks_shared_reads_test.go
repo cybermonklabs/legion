@@ -55,13 +55,16 @@ type mergedFamily struct {
 	served    *api.ServerForTest
 	confirms  *branchCommitConfirmations
 	issues    []string
+	checks    []string
 	passes    []string
 	childRepo string
 }
 
 func newMergedFamily(t *testing.T) *mergedFamily {
 	t.Helper()
-	family := &mergedFamily{confirms: &branchCommitConfirmations{}, childRepo: apitest.CloseCheckRepo + "-second"}
+	family := &mergedFamily{
+		confirms: &branchCommitConfirmations{}, childRepo: apitest.CloseCheckRepo + "-second", checks: []string{"k7", "k8", "k9"},
+	}
 	merges := map[string]string{}
 	options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true, family.childRepo: true}, nil, "main",
 		func(base, head string) (int, string) {
@@ -93,11 +96,11 @@ func newMergedFamily(t *testing.T) *mergedFamily {
 		if index == 2 {
 			repo = family.childRepo
 		}
-		pass := family.passes[index]
-		apitest.CloseCheckDocument(t, family.handler, issue, apitest.CiCheckBlock("k9", `when="after_merge"`))
+		check, pass := family.checks[index], family.passes[index]
+		apitest.CloseCheckDocument(t, family.handler, issue, apitest.CiCheckBlock(check, `when="after_merge"`))
 		apitest.WriteKnownMergeOnBase(t, family.database, repo, 12+index, merges[pass], issue, "main", merges[pass])
-		testserver.RecordAfterMerge(t, family.handler, issue, "k9", "tester", "pass", pass)
-		if stands := apitest.ReadAfterMerge(t, family.handler, issue)["k9"].PassStands; stands.Answer != "yes" {
+		testserver.RecordAfterMerge(t, family.handler, issue, check, "tester", "pass", pass)
+		if stands := apitest.ReadAfterMerge(t, family.handler, issue)[check].PassStands; stands.Answer != "yes" {
 			t.Fatalf("before the close the check of %s stands %+v, want yes", issue, stands)
 		}
 	}

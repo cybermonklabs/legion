@@ -43,8 +43,8 @@ func TestANoticeCommentAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 func TestAMessageRefusalAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 	for _, route := range []string{"issue", "agent"} {
 		t.Run(route, func(t *testing.T) {
-			ordinary := pmdoctest.WaitingCopySchema("poll")
-			pmdoctest.UseBlockSchema(t, pmdoctest.BothWaitingSchema("poll"))
+			ordinary, waiting := pmdoctest.WaitingCopySchema("poll"), pmdoctest.BothWaitingSchema("poll")
+			pmdoctest.UseBlockSchema(t, waiting)
 			tour := testserver.NewRouteTour(t)
 			path, input := "/api/v1/agents/"+apitest.TourRecipient+"/messages", map[string]any{"body": newlyWaitingAsk, "delivery": "btw"}
 			if route == "issue" {
@@ -78,7 +78,7 @@ func TestAMessageRefusalAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 			if stored != 1 {
 				t.Fatalf("%d messages are stored, want 1", stored)
 			}
-			if err := pmdoc.Install(pmdoctest.BothWaitingSchema("poll")); err != nil {
+			if err := pmdoc.Install(waiting); err != nil {
 				t.Fatal(err)
 			}
 			refused := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, path, input, "alice")
