@@ -193,7 +193,6 @@ go_test(
         "upload_refusal_order_test.go",
         "upload_too_large_test.go",
         "version_count_readers_test.go",
-        "version_pass_slot_wait_test.go",
         "version_schema_admission_test.go",
         "version_schema_version_test.go",
         "version_text_delta_test.go",

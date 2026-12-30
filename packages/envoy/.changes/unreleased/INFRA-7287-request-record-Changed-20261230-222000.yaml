@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A signed-in person's request records its time in one statement again, in place of a read and a transaction for the write. A row that another write holds is waited for under the server role's 30 s default, and a request with a shorter bound ends at that bound.
-time: 2026-12-30T22:20:00Z
-custom:
-  Issue: INFRA-7287

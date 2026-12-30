@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
@@ -153,7 +154,7 @@ func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners 
 	}
 	keys := lockKeys(owners)
 	batch := &LockBatch{}
-	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys)
+	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys).Exec(func(pgconn.CommandTag) error { return nil })
 	readStarted := false
 	var readErr error
 	if read != nil {

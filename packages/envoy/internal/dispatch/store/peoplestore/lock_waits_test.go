@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each write of a person's people row waits for the row past the role's default statement_timeout
+// Each write of a person's people row but RecordRequest's, whose caller ends the wait at 10 s
+// (identityReadTimeout), waits for the row past the role's default statement_timeout
 // (lockPersonRow, store.ExecLockWait): an owner write holds the person it names for share
 // (access.OwnerAllowed) through its whole transaction, and a sign-in, a confirmation, an end of a
 // sign-in, a boot's retirement of a refresh token stored in plain text, or Record's write for a
