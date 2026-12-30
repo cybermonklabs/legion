@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -140,8 +141,10 @@ func TestAPublishersOwnMarkOfACallersKeyIsNotBelieved(t *testing.T) {
 	}
 	var kept []bus.StoredMessage
 	testwait.Eventually(t, "the relay to copy the message to the role's lane", func() bool {
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 3*time.Second)
+		defer cancel()
 		var err error
-		kept, err = readStored(testwait.Context(t), rig.harness.client, bus.KeptRoleSubject(passRole))
+		kept, err = readStored(ctx, rig.harness.client, bus.KeptRoleSubject(passRole))
 		return err == nil && len(kept) == 1
 	})
 	if kept[0].Keep.Keyed {
