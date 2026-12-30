@@ -260,6 +260,8 @@ type RunReportRecoveryForTest = RunReportRecovery
 
 type SeenDocumentKeyForTest = seenDocumentKey
 
+var ServerCallerReadsRowForTest = (*Server).callerReadsRow
+
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
 
 var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
