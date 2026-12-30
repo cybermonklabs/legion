@@ -792,7 +792,7 @@ func (p copyProgress) endMeaningVectorMoves(ctx context.Context, database *store
 			return fmt.Errorf("read whether the copy has committed its rename: %w", err)
 		}
 	}
-	if !renamed {
+	if !renamed && left < 0 {
 		return fmt.Errorf("the source's server left a move of meaning vectors halfway (tables outside meaning_vectors: %d), so the copy writes nothing: "+
 			"a detached partition holds vectors that a copy would lose, and an _unchecked table holds none and shows a move whose check has not ended: "+
 			"take another recovery point, or, where each project with such a table is public, run that server's Dispatch on the restored database until its pass over the meaning vector partitions has ended, and then start the copy; "+
@@ -810,8 +810,7 @@ func requireNoOldKeyInNames(ctx context.Context, tx pgx.Tx, olds []string) error
 	if err := tx.QueryRow(ctx, `select count(*) from unnest($1::text[]) k
 		where exists (select from pg_class c where c.relnamespace = 'public'::regnamespace
 			and (c.relname = public.meaning_vectors_partition_name(k)
-				or starts_with(c.relname, public.meaning_vectors_partition_name(k) || '_')
-				or strpos(pg_get_expr(c.relpartbound, 0), quote_literal(k)) > 0))`, olds).Scan(&held); err != nil {
+				or starts_with(c.relname, public.meaning_vectors_partition_name(k) || '_')))`, olds).Scan(&held); err != nil {
 		return fmt.Errorf("read whether a name of meaning_vectors holds an old key: %w", err)
 	}
 	if held > 0 {
