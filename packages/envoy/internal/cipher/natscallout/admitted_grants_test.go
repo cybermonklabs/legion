@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
@@ -85,9 +86,7 @@ func everyAdmittedGrant(t *testing.T) []admittedGrant {
 			}
 		}
 	}
-	session, err := natsgrant.Session("ses_a")
-	require.NoError(t, err)
-	return append(admitted, admittedGrant{"session ses_a", session})
+	return append(admitted, admittedGrant{"session ses_a", sessionAnswer(t, newSession(t, "ses_a", time.Hour))})
 }
 
 // matchesAny reports whether a literal subject matches an entry of entries by nats-server's own
@@ -99,22 +98,19 @@ func matchesAny(entries []string, subject string, emptyMatches bool) bool {
 	return slices.ContainsFunc(entries, func(entry string) bool { return server.SubjectMatchesFilter(subject, entry) })
 }
 
-// No kind this service admits, in any phase, may publish either stream barrier but the operator
-// in the held phase: each admitted grant's publish allow admits neither barrier, or its publish
-// deny refuses both.
+// No kind this service admits, in any phase, may publish a stream's barrier but the operator in the
+// held phase: an admitted grant's publish allow does not admit the barrier, or its publish deny
+// refuses it.
 func TestEveryAdmittedKindIsDeniedTheBarriers(t *testing.T) {
 	t.Parallel()
-	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
 	for _, admitted := range everyAdmittedGrant(t) {
 		if admitted.name == fmt.Sprintf("%s (%s)", config.NATSOperator, natsgrant.OperatorPhaseHeld) {
 			continue
 		}
 		grant := admitted.grant
-		if !slices.ContainsFunc(barriers, func(barrier string) bool { return matchesAny(grant.Publish, barrier, true) }) {
-			continue
-		}
-		for _, barrier := range barriers {
-			require.True(t, matchesAny(grant.PublishDeny, barrier, false), "%s may publish %s: allow %q, deny %q", admitted.name, barrier, grant.Publish, grant.PublishDeny)
+		for _, barrier := range []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier, bus.RoleMailboxHoldBarrier} {
+			require.False(t, matchesAny(grant.Publish, barrier, true) && !matchesAny(grant.PublishDeny, barrier, false),
+				"%s may publish %s: allow %q, deny %q", admitted.name, barrier, grant.Publish, grant.PublishDeny)
 		}
 	}
 }

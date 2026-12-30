@@ -67,6 +67,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   If the worker dies between recording the attempt and recording its reply, submission stays uncertain until Codex supplies evidence.
   The queue reply settles admission, and only exact parent consumption or confirmed hook completion settles a managed take.
   A delivery key exists only for an authenticated Envoy envelope and is independent of the native message ID.
+  A program's relay delivery key is scoped by its subject (`envoy.program.<subject> <key>`), so its caller-chosen key cannot be mistaken for the daemon's update ask and leave a declared wait standing.
   When the reminder adopts an authenticated daemon owed response, it records the observed wait in the protected thread directory for the active launch generation.
   The bridge writes a private consumption receipt after the native app server reports the exact parent input, preserving the declaration sequence and update acknowledgment version.
   When the sequence is zero, it also copies the same-generation observed wait.
