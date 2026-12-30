@@ -11,6 +11,7 @@ import {
   getArtifactText,
   getAsk,
   listComments,
+  rejectSuggestion,
 } from "./api";
 import {
   actionBar,
@@ -29,6 +30,7 @@ import {
   setSheet,
 } from "./editor";
 import { nextFrames } from "./frames";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
 import { setCommentAuthorService } from "./seed";
 import { navigateInApp } from "./sends";
@@ -1045,5 +1047,56 @@ test("a browser reconnecting after an accept keeps the accepted text", async ({ 
     await expect(documentEditor(page)).toHaveText("The quick red fox");
   } finally {
     await bob.close();
+  }
+});
+
+// SLOW(>=2s): a spec with a suggestion seeded, its document opened, and another reader's rejection
+// written through the API before the press.
+test("an Accept refused in the margin is said on its card while Resolved is folded", async ({
+  browser,
+}) => {
+  await createProject({ key: "SUGG", name: "Suggestion cards" });
+  const issue = await createIssue({
+    project: "SUGG",
+    spec: initialMarkdown,
+    title: "Decided by someone else",
+  });
+  const suggestion = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "red" },
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.routeWebSocket(isLiveSocketUrl, (route) =>
+      route.close({ code: 1011, reason: "this row reads no live event" })
+    );
+    await page.goto(`/issues/${issue.key}/spec`);
+    const card = marginCard(page, suggestion.id);
+    const accept = card.getByRole("button", { name: "Accept suggestion" });
+    await expect(accept).toBeVisible();
+    await rejectSuggestion(suggestion.id, { login: "bob" });
+
+    const where = () =>
+      page.evaluate(() => {
+        const at = document.activeElement;
+        return at === null
+          ? "nothing"
+          : `${at.tagName} ${at.getAttribute("data-margin-item") ?? ""} ${(at.textContent ?? "").slice(0, 60)}`;
+      });
+    const seen: string[] = [];
+    await accept.focus();
+    seen.push(`before the press: ${await where()}`);
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByTestId("margin-sheet").getByRole("button", { name: "Resolved (1)" })
+    ).toBeVisible();
+    await page.waitForTimeout(1500);
+    seen.push(`after the card moved: ${await where()}`);
+    seen.push(`cards drawn: ${await card.count()}`);
+    expect(seen).toEqual(["probe"]);
+  } finally {
+    await alice.close();
   }
 });
