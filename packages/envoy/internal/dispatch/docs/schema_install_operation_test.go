@@ -168,7 +168,11 @@ func TestAnInstallDuringAnEditStoresAsTheBaseStoresOneVersion(t *testing.T) {
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnInstallBetweenTwoOperationsOfAWriteTakesTheSecondBesideABrowsersEdit(t *testing.T) {
-	const typed = "Outside paragraph, typed."
+	const (
+		typed  = "Outside paragraph, typed."
+		queued = "Inside the second callout, typed before the write stored anything."
+		reread = "Inside the second callout, typed before the write stored anything, then edited by the write."
+	)
 	for _, write := range []struct {
 		name          string
 		first, second func(ctx context.Context, service *Service, id string) error
@@ -218,12 +222,13 @@ func TestAnInstallBetweenTwoOperationsOfAWriteTakesTheSecondBesideABrowsersEdit(
 		},
 	} {
 		for _, meanwhile := range []struct {
-			name             string
-			browser, install bool
+			name                       string
+			unstored, browser, install bool
 		}{
-			{"a browser's edit alone", true, false},
-			{"an install alone", false, true},
-			{"a browser's edit and an install", true, true},
+			{"a browser's edit alone", false, true, false},
+			{"an install alone", false, false, true},
+			{"a browser's edit and an install", false, true, true},
+			{"a browser's edit and an install after an edit no row held at the first", true, true, true},
 		} {
 			t.Run(write.name+", "+meanwhile.name, func(t *testing.T) {
 				useCalloutKindUncreatable(t)
@@ -231,18 +236,36 @@ func TestAnInstallBetweenTwoOperationsOfAWriteTakesTheSecondBesideABrowsersEdit(
 				newRoomPeer(t, service, id, 1, reuseAlice, nil)
 				waitForLandedAppends(t, service, id)
 				if err := joinedWrite(service, func(ctx context.Context) error {
+					if meanwhile.unstored {
+						tx, _ := txFromContext(ctx)
+						if err := lockDocumentRoom(ctx, tx, id); err != nil {
+							return err
+						}
+						editAsPeer(t, service, id, replaceRun("Inside the second callout.", queued))
+						awaitAppendLandedOrQueued(t, service, id)
+						if !service.hasDurableAppend(id) {
+							t.Error("the browser's edit was stored before the first operation, so this row tests nothing")
+						}
+					}
 					if err := write.first(ctx, service, id); err != nil {
 						return fmt.Errorf("the first operation: %w", err)
 					}
 					if meanwhile.browser {
 						editAsPeer(t, service, id, replaceRun("Outside paragraph.", typed))
-						awaitAppendLandedOrQueued(t, service, id)
+						if !meanwhile.unstored {
+							awaitAppendLandedOrQueued(t, service, id)
+						}
 					}
 					if meanwhile.install {
-						installRespellingSchema(t)
+						installNow(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 					}
 					if err := write.second(ctx, service, id); err != nil {
 						return fmt.Errorf("the second operation: %w", err)
+					}
+					if meanwhile.unstored {
+						if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "replace", Find: queued, With: reread}}, reuseAgent, nil); err != nil {
+							return fmt.Errorf("the write's edit of the words no row held at the first operation: %w", err)
+						}
 					}
 					return nil
 				}); err != nil {
@@ -267,6 +290,13 @@ func TestAnInstallBetweenTwoOperationsOfAWriteTakesTheSecondBesideABrowsersEdit(
 				}
 				if got := strings.Count(text, typed); got != typings {
 					t.Errorf("the document holds %q, want the browser's edit in it %d times, got %d", text, typings, got)
+				}
+				held := 0
+				if meanwhile.unstored {
+					held = 1
+				}
+				if got := strings.Count(text, reread); got != held {
+					t.Errorf("the document holds %q, want the edit from before the first operation in it %d times as the write left it, got %d", text, held, got)
 				}
 				write.check(t, stored.Doc, text)
 			})
