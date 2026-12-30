@@ -307,6 +307,8 @@ The three share one module, which pins their dependency versions, and one image;
   Lock attempts use at most eight connections; at most six may retry, leaving two places for first attempts, whose 10 ms wait doubles to a two-second bound on retries.
   Catch-up reads use the rooms pool, so a settlement holding a shared connection cannot form a cycle with a catch-up holding the room lock.
   It takes the connection before the room's catch-up mutex, because a settlement uses that mutex with its transaction open and must not wait for another read to reach a connection.
+  The room of a retired document closes as soon as it loads, unless a settlement loads it: the settlement needs that room to store what the document still owes.
+  A settlement that finds its document retired or deleted closes the room when it ends with no retry to come.
 
 - A document has at most one owner, the process that may compact, prune or rebuild its stored history: the `doc_room_state` row names it beside a fence, which rises each time a process takes the document.
   Each of those writes checks the owner and the fence in its own transaction, so a process that has lost the document replaces nothing.
@@ -881,6 +883,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Clean progress, no-Unknown completion, cancellation, database errors and a stall without earlier eligible debt keep their other checkpoint behavior.
   The detailed response costs O(B + H log H) server work and O(H) deletion-list bytes for B blocks and H holes, plus lost-data entries; a client deadline does not bound that server work.
   Membership at that observation is not an anti-rollback guarantee.
+
+- A write of Dispatch waits for the lock of an issue, a document or a project only in `store.Pool.BeginInTurn`, which opens the write's transaction and takes its locks.
+  The writers of one process wait for each other in memory, in the order in which they came and with no connection, so one busy issue cannot take the pool's connections from the rest of the process.
+  A request pool and its system pool have one such order between them, so a request and the server's own work wait for each other in it.
+  Only a writer that waits for another process stands at a lock in Postgres, and at most eight do, for all locks together.
+  `store.TurnLimits` can refuse a request that has committed nothing, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
+  While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
+  A write that carries out a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile, and the row then tries again.
+  No limit ever applies to the record of what a stop withdrew, since a second stop finds no turn to stop.
+  Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
+  A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
+  A write that publishes to an open document keeps its turn until the publish is over (`store.HoldTurn`).
+  `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.

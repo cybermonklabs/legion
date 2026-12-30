@@ -12,7 +12,7 @@ import { control, controlRow, filterPicker } from "./filters";
 import { nextFrames } from "./frames";
 import { paneScroller, selectRow } from "./inbox-pane";
 import { agentRowId, holdReadMarks, seedAgentThread, THREAD_SESSION } from "./inbox-threads";
-import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
+import { issueRead, presetChooser, presetMenu } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -83,7 +83,7 @@ for (const { by, hasTouch, press } of presses) {
     try {
       const page = await context.newPage();
       const panels = await holdPanels(page);
-      await page.goto("/projects/CORE/issues");
+      await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
       const trigger = control(controlRow(page), CONTROL.panelTrigger);
       await expect(trigger).toBeVisible();
       await expect(page.getByText("in Legion's queue")).toBeVisible();
@@ -122,7 +122,8 @@ test("ArrowDown on the view chooser of an issue before the panels' script has co
     await withIssuePage(context, "alice");
     const page = await context.newPage();
     const panels = await holdPanels(page);
-    await gotoIssue(page, `/issues/${issue.key}/spec`);
+    await page.goto(`/issues/${issue.key}/spec`, { waitUntil: "commit" });
+    await issueRead(page, `/issues/${issue.key}/spec`);
     const chooser = presetChooser(page);
     await expect(chooser).toBeVisible();
     await panels.asked;
@@ -158,7 +159,7 @@ test("the Inbox's own keys wait while its Filter panel waits for the panels' scr
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === "/api/v1/me/inbox/dismiss") dismissed += 1;
     });
-    await page.goto("/");
+    await page.goto("/", { waitUntil: "commit" });
     await selectRow(page, thread);
     const row = controlRow(page.getByTestId("main-content"));
     const trigger = control(row, CONTROL.panelTrigger);
@@ -188,7 +189,7 @@ test("Escape while the panels' script is on its way closes the panel and not the
   try {
     const page = await context.newPage();
     const panels = await holdPanels(page);
-    await page.goto("/projects/CORE/issues");
+    await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
     await expect(page.getByText("First opening row")).toBeVisible();
     await page.keyboard.press("i");
     const drawer = page.getByTestId("inbox-drawer");

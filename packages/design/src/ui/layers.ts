@@ -11,13 +11,18 @@ export type PortalContainer = HTMLElement | ShadowRoot | RefObject<HTMLElement |
 
 export const ModalPortal = createContext<{ container: PortalContainer | undefined } | null>(null);
 export const MODAL_LAYER = "z-(--layer-modal)";
+export const NOTICE_CLASS = "z-(--layer-notice)";
+export const NOTICE_LAYER = `${NOTICE_CLASS} in-[body:has([data-anchored-panel]:not([aria-modal])):not(:has([data-anchored-panel][aria-modal]:not([data-closed])))]:z-(--layer-notice-under-list)`;
 export const PANEL_MARKER = { "data-anchored-panel": "", "data-design-focus": "" } as const;
+
+const POPUP_IN_MODAL_LAYER = "z-(--layer-popup-in-modal)";
+export const POPUP_IN_MODAL = `[class~="${POPUP_IN_MODAL_LAYER}"],[style*="--layer-popup-in-modal"]`;
 
 export function usePopupLayer(container?: PortalContainer | null) {
   const modal = useContext(ModalPortal);
   return {
     container: container === undefined ? modal?.container : container,
-    layer: modal ? "z-(--layer-popup-in-modal)" : "z-(--layer-popup)",
+    layer: modal ? POPUP_IN_MODAL_LAYER : "z-(--layer-popup)",
     zIndex: modal ? "var(--layer-popup-in-modal)" : "var(--layer-popup)",
   };
 }
@@ -30,9 +35,9 @@ export function stopPopupKey(event: KeyboardEvent) {
 
 export type RestoreFocus = () => HTMLElement | false | null | undefined;
 
-const PANEL = "[data-anchored-panel]";
+export const PANEL = "[data-anchored-panel]";
 
-function focused() {
+export function focused() {
   const active = document.activeElement;
   return active instanceof HTMLElement ? active : null;
 }

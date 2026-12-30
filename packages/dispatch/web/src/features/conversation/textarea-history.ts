@@ -115,7 +115,7 @@ interface Drop {
   recorded: boolean;
 }
 
-function revealCaret(node: HTMLTextAreaElement): void {
+export function revealCaret(node: HTMLTextAreaElement): void {
   if (node.scrollHeight <= node.clientHeight) return;
   const page = node.ownerDocument;
   const layout = page.defaultView?.getComputedStyle(node);

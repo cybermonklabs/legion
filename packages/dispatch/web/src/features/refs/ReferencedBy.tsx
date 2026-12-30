@@ -5,7 +5,7 @@ import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { pageRowAct } from "../../theme/classes";
 import {
@@ -398,6 +398,7 @@ export function ReferencedBy({
       if (retried !== undefined && answer.isError) retried.current = false;
     });
   };
+  const retryPress = useReadPress(query.isFetching, retry);
   const failed = standsFailed(query) || (retried === undefined && query.isError);
 
   return (
@@ -416,7 +417,7 @@ export function ReferencedBy({
           {}
           <button
             className={`font-medium underline ${tokens.link}`}
-            {...heldPress(query.isFetching, retry)}
+            {...retryPress}
             ref={retryRef}
             type="button"
           >

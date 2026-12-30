@@ -46,6 +46,7 @@ const PAGE_PALETTE: Readonly<Record<string, string>> = {
   "empty-state": "page-quiet",
   "on-primary": "page-paper",
   primary: "page-ink",
+  success: "page-passed",
   surface: "page-paper",
   "surface-hover": "page-mark",
   "surface-recessed": "page-paper",
@@ -166,8 +167,8 @@ const modernValues = declarations(css, true);
 const fallbackValues = declarations(css, false);
 
 const names = Object.keys(frozen);
-if (names.length !== 200)
-  throw new Error(`Expected 200 preserved colour roles, got ${names.length}`);
+if (names.length !== 199)
+  throw new Error(`Expected 199 preserved colour roles, got ${names.length}`);
 const differences = [
   ...strayColours(withoutComments(css)),
   ...paletteDifferences(withoutComments(css)),

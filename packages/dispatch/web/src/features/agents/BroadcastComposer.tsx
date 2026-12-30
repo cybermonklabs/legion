@@ -10,6 +10,7 @@ import { armHeldClick, heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import { overPageBoxLimit } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -252,7 +253,7 @@ export function BroadcastComposer({
       {}
       <MentionField
         body={body}
-        className="text-sm narrow-or-short:mt-0 narrow-or-short:max-h-32 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16"
+        className={`${overPageBoxLimit} narrow-or-short:mt-0 narrow-or-short:[--growing-limit:8rem] short:[--growing-limit:4rem]`}
         fieldRef={fieldRef}
         held={held}
         issueKey={isBroadcast ? undefined : mode.issueKey}
@@ -266,7 +267,7 @@ export function BroadcastComposer({
             ? "One message, sent to each selected agent"
             : "One comment, mentioning each selected agent"
         }
-        rows={3}
+        start="broadcast"
         writing={dispatchWritingBox("broadcast", isBroadcast ? "broadcast" : "comment")}
       />
       {notice}

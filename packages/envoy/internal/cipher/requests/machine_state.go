@@ -328,11 +328,10 @@ type TypeMinter struct {
 }
 
 // GiveBack tries to undo, at its upstream, one minted value of a type that a release minted for the
-// secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a release that failed after
-// the mint, a value minted for a check that no pod's proxy took (HandedValues), or a proxy's read
-// that failed after the mint. It is never handed a scope's token (scope_tokens.go), which other
-// releases hand out. form is the value form of the GitHub profile the name is served as, which
-// says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
+// secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a session's release or a
+// proxy's read that failed after the mint. It is never handed a scope's token (scope_tokens.go),
+// which other releases hand out. form is the value form of the GitHub profile the name is served
+// as, which says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
 // githubname.ValueToken or githubname.ValueApp, a JSON Web Token nothing revokes), and "" for a
 // name of any other type. It runs to a bound of its own whatever ctx does, logs what the upstream
 // did not confirm, and answers nothing, since nothing the release answers depends on it.
@@ -488,13 +487,6 @@ type Machine struct {
 	// release.go). A type with none, and a Machine with no map, leaves such a value to lapse. A
 	// scope's token (scopeTokens) is never given back, since other releases hand it out.
 	GiveBacks map[string]GiveBack
-	// AirlockPod is this pod's airlock proxy (proxy.Server), which a session's release hands each
-	// value it minted for a check that must mint, as the first value generation of the grant on
-	// this pod (HandedValues), and asks whether it already holds a generation of the grant, which
-	// answers the check with no mint at all. nil is a broker with no proxy port: such a release
-	// gives the value it minted back. The hand-off is memory of this process alone, so it never
-	// reaches another pod, which mints its own value at its own first call.
-	AirlockPod AirlockPod
 	// ScopeTokenReleases counts each release a scope's token served (scope_tokens.go), by the
 	// profile and the outcome: hit for a release served the token this machine held, miss for one
 	// that minted it (NewScopeTokenReleases). nil counts nothing.
