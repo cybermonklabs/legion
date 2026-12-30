@@ -461,6 +461,9 @@ func TestAnAlreadyAppliedTodoCannotClearALaterAncestorsStop(t *testing.T) {
 		t.Fatalf("premise: the child's first todo left Dispatch showing %s at %d, want todo at %d", got.DispatchStatus, got.LastDispatchSeq, move.Seq)
 	}
 	rig.personMove(ownerRoot, "backlog", true)
+	// The child runs again on its own todo, so the root's walk passes over it (workflow walkReaches);
+	// Dispatch's notice of the root's stop, written into the child's own log after that todo, stops it.
+	rig.noticeAsTheIssueWorker(ownerChild, ownerRoot, issue(t, rig.pool, ownerRoot).LastDispatchSeq, move.Seq+1)
 	stopped := issue(t, rig.pool, ownerChild)
 	if stopped.StoppedBy != ownerRoot || stopped.LastDispatchSeq != move.Seq || stopped.DispatchStatus != move.Status {
 		t.Fatalf("premise: the later ancestor stop left stopped_by=%q and Dispatch %s at %d, want its ancestor stop and the same todo",
@@ -698,6 +701,9 @@ func TestAChildsOwnTodoDuringItsRootsStopReentersItAtTheRootsResume(t *testing.T
 			rig.moveBy(ownerChild, "todo", false, by)
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
+			// The root's re-admission leaves its stranded child to the issue reconcile (admit
+			// rereadStrandedChildren), whose listing carries the child's own move back to todo.
+			rig.rereadAsTheIssueReconcile(ownerChild)
 			if got := issue(t, rig.pool, ownerChild); got.Phase == phase.Done || got.Generation != before.Generation+1 {
 				t.Fatalf("%s after a %s's todo during its root's stop and the root's resume stands at %s, generation %d; want it re-entered at generation %d",
 					ownerChild, by, got.Phase, got.Generation, before.Generation+1)
