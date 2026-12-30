@@ -1,0 +1,11 @@
+--- a/tests/models/suspended-marks/suspended_marks_small.qnt
++++ b/tests/models/suspended-marks/suspended_marks_small.qnt
+@@ -13,7 +13,7 @@
+   // has or will have again.
+   pure val OLD = -1
+   // An operator's end without a name keeps its id. It is no missing answer, whose id is 0.
+-  pure def place(ids: Set[int], id: int): int = if (id < 0) id else ids.filter(i => i > 0 and i <= id).size()
++  pure def place(ids: Set[int], id: int): int = ids.filter(i => i > 0 and i <= id).size()
+   // The kinds of loss of which an order can have one: that of the store of marks, that of its last mark without a word, a mark that nobody can
+   // decode any more, and a record of the owner that comes back from before the suspend. The scene names the one that can still happen, or all.
+   pure val LOSSES = Set("store", "mark", "damage", "record")

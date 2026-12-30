@@ -1,0 +1,11 @@
+--- a/tests/models/suspended-marks/suspended_marks_small.qnt
++++ b/tests/models/suspended-marks/suspended_marks_small.qnt
+@@ -82,7 +82,7 @@
+   pure def plainRecord(x: S::World, r: S::Record): S::Record = {
+     val isKept = r.st == "suspending" or r.st == "suspended"
+     // An end that is over is owed again where an answer to its mark turns up, and an agent that then sleeps against its record is started.
+-    val isStoreRead = canComeBack(x) or not(r.isEnded)
++    val isStoreRead = canComeBack(x) or (not(r.isEnded) and (r.st != "running" or not(r.isOver)))
+     { ...r, store: if (isStoreRead) r.store else 0, openStore: if (r.open > 0) r.openStore else 0,
+       unmarked: if (Set("suspended", "starting", "started").contains(r.st)) r.unmarked else 0,
+       mail: if (isKept) present(r.mail) else frozenOn(r), roles: if (isKept) present(r.roles) else S::NO_ANSWER }

@@ -1,0 +1,11 @@
+--- a/tests/models/suspended-marks/suspended_marks_small.qnt
++++ b/tests/models/suspended-marks/suspended_marks_small.qnt
+@@ -24,7 +24,7 @@
+   // the next one.
+   pure def before(x: S::World): S::Mark = {
+     val now = x.marks.get("a").rev
+-    if (not(canLose(x, "mark"))) S::NO_MARK else S::markBefore(x.oldMarks.get("a"), if (now > 0) now else x.seqs.get("marks") + 1)
++    if (not(canLose(x, "mark"))) S::NO_MARK else S::markBefore(x.oldMarks.get("a"), now)
+   }
+   // A mark that was lost without a word matters until its number is given out again and used up: while the store has yet to give it out, or
+   // the present mark has it.

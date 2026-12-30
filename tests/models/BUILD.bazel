@@ -61,6 +61,7 @@ _SUSPENDED_MARKS_LEGS = {
     "suspended-marks-small/order-faults": ["cpu:4"],
     "suspended-marks-small/owed-end-faults": ["cpu:4"],
     "suspended-marks-small/record-faults": ["cpu:4"],
+    "suspended-marks-small-form": ["cpu:4"],
 }
 
 # keep
