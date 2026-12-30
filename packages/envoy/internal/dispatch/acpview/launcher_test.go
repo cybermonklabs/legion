@@ -2,6 +2,7 @@ package acpview
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -129,6 +130,9 @@ func (l *launcher) serve(conn net.Conn) {
 func (l *launcher) runningTurn() string {
 	turn := l.turn
 	for _, raw := range l.lines {
+		if !bytes.Contains(raw, []byte("turn_")) {
+			continue
+		}
 		read, _ := readLine(raw)
 		switch read.update.Kind {
 		case "_turn_started":
@@ -142,6 +146,7 @@ func (l *launcher) runningTurn() string {
 
 func (l *launcher) part(asked legionacp.SessionHistoryParams) legionacp.SessionHistoryResult[json.RawMessage] {
 	answer := legionacp.SessionHistoryResult[json.RawMessage]{From: asked.To + 1, To: asked.To, Updates: []json.RawMessage{}}
+	owned := fmt.Appendf(nil, `{"sessionId":%q,`, asked.SessionID)
 	size := 0
 	for number := asked.To; number >= max(asked.From, l.dropped+1); number-- {
 		line := l.lines[number-1]
@@ -149,11 +154,7 @@ func (l *launcher) part(asked legionacp.SessionHistoryParams) legionacp.SessionH
 			break
 		}
 		answer.From = number
-		var owner struct {
-			SessionID string `json:"sessionId"`
-		}
-		_ = json.Unmarshal(line, &owner)
-		if owner.SessionID == asked.SessionID || l.leaks {
+		if bytes.HasPrefix(line, owned) || l.leaks {
 			answer.Updates = append(answer.Updates, line)
 		}
 	}

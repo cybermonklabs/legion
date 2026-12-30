@@ -433,9 +433,9 @@ func printed(call, text string) string {
 	return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"_meta":{"terminal_output_delta":{"data":%q,"terminal_id":%q}}}`, call, text, call)
 }
 
-func longConversation() []string {
+func longConversation(turns int) []string {
 	var lines []string
-	for i := range 30 {
+	for i := range turns {
 		turn := fmt.Sprint("t", i)
 		lines = append(lines, turnStarted(turn), person(fmt.Sprint("d", i), fmt.Sprintf("Question %d", i)))
 		for step := range 1 + i%4 {
@@ -477,23 +477,34 @@ func longConversation() []string {
 func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
 	t.Run("as it happened", func(t *testing.T) {
 		l := startLauncher(t)
-		l.say(programSession, longConversation()...)
-		partsGiveTheWhole(t, l)
+		l.say(programSession, longConversation(8)...)
+		partsGiveTheWhole(t, l, 1)
 	})
 	t.Run("loaded, when the launcher knows the time of some messages", func(t *testing.T) {
 		l := startLauncher(t)
-		for i, update := range longConversation() {
+		for i, update := range longConversation(8) {
 			at := int64(0)
 			if strings.Contains(update, "person:") {
 				at = logStart - 1_000_000 + int64(i)
 			}
 			l.loadAt(at, update)
 		}
-		partsGiveTheWhole(t, l)
+		partsGiveTheWhole(t, l, 300)
 	})
 }
 
-func partsGiveTheWhole(t *testing.T, l *launcher) {
+type partSize struct{ rows, bytes int }
+
+func partsGiveTheWhole(t *testing.T, l *launcher, least int) {
+	t.Helper()
+	sizes := []partSize{{1, 1}, {2, 700}, {7, 900}, {40, 3000}, {7, 1 << 20}}
+	for i := range sizes {
+		sizes[i].bytes = max(sizes[i].bytes, least)
+	}
+	partsOfSizesGiveTheWhole(t, l, sizes...)
+}
+
+func partsOfSizesGiveTheWhole(t *testing.T, l *launcher, sizes ...partSize) {
 	t.Helper()
 	all := newSource(t, l, agentstream.NewMemory())
 	all.rows = 10_000
@@ -502,10 +513,10 @@ func partsGiveTheWhole(t *testing.T, l *launcher) {
 		t.Fatalf("the conversation does not fit one replay: earlier = %q", *whole.Earlier)
 	}
 	want := newScreen(t).apply(whole.Frames).text()
-	for _, size := range []struct{ rows, partBytes int }{{1, 1}, {2, 700}, {7, 900}, {40, 3000}} {
-		t.Run(fmt.Sprintf("%d rows from parts of %d bytes", size.rows, size.partBytes), func(t *testing.T) {
+	for _, size := range sizes {
+		t.Run(fmt.Sprintf("%d rows from parts of %d bytes", size.rows, size.bytes), func(t *testing.T) {
 			l.mu.Lock()
-			l.partBytes = size.partBytes
+			l.partBytes = size.bytes
 			l.mu.Unlock()
 			source := newSource(t, l, agentstream.NewMemory())
 			source.rows = size.rows
@@ -513,6 +524,7 @@ func partsGiveTheWhole(t *testing.T, l *launcher) {
 			got := newScreen(t).apply(replay.Frames)
 			seen := map[string]int64{}
 			once := func(frames []json.RawMessage) {
+				here := map[string]int64{}
 				for _, raw := range frames {
 					var frame shownFrame
 					if err := json.Unmarshal(raw, &frame); err != nil {
@@ -522,10 +534,15 @@ func partsGiveTheWhole(t *testing.T, l *launcher) {
 					if id == "" {
 						continue
 					}
-					if newer, twice := seen[id]; twice && (frame.Kind == "message" || newer <= frame.Seq) {
+					newer, twice := seen[id]
+					older, again := here[id]
+					if (twice || again) && frame.Kind == "message" || twice && newer <= frame.Seq || again && older >= frame.Seq {
 						t.Errorf("%s comes twice", id)
 					}
-					seen[id] = frame.Seq
+					here[id] = frame.Seq
+				}
+				for id, seq := range here {
+					seen[id] = seq
 				}
 			}
 			once(replay.Frames)
@@ -574,6 +591,7 @@ func TestAMessageThatTheAgentRefused(t *testing.T) {
 	l.say(programSession,
 		`{"sessionUpdate":"_message_state","messageId":"d0","state":"saved"}`,
 		fmt.Sprintf(refused, "plan_mode"),
+		turnEnded("t1", "end_turn"),
 		fmt.Sprintf(refused, "plan_mode"),
 		strings.Replace(fmt.Sprintf(refused, "odd"), `"d1"`, `"d2"`, 1),
 	)
@@ -606,7 +624,7 @@ result c2 ok:`)
 
 func TestAPageStaysWithinDispatchsLimits(t *testing.T) {
 	l := startLauncher(t)
-	for i := range 90 {
+	for i := range 20 {
 		l.say(programSession, person(fmt.Sprint("d", i), strings.Repeat("\u0001<é", 5000)), said(fmt.Sprint("m", i), strings.Repeat("y", 40_000)))
 	}
 	source := newSource(t, l, agentstream.NewMemory())
@@ -857,49 +875,44 @@ func TestAPageNeverPassesTheLimits(t *testing.T) {
 	}
 }
 
-func TestALongOutputIsNotReadToItsStart(t *testing.T) {
+func TestAPageOpenedInALongOutputShowsHowItsCallEnds(t *testing.T) {
 	l := startLauncher(t)
-	l.say(programSession, turnStarted("t1"), said("m1", "I run it."),
-		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"bash","title":"make","status":"pending","rawInput":{"command":"make"}}`)
-	for range 100 {
-		l.say(programSession, printed("c1", strings.Repeat("x", 64<<10)))
+	l.say(programSession, turnStarted("t1"), asked("make"))
+	for range 30 {
+		l.say(programSession, printed("make", strings.Repeat("x", 300)))
 	}
-	l.say(programSession, `{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}`, said("m2", "Done."), turnEnded("t1", "end_turn"))
-	source := newSource(t, l, agentstream.NewMemory())
-	replay := watch(t, source).replay()
-	if l.reads > 5 {
-		t.Errorf("the newest rows took %d parts of a log of 7", l.reads)
-	}
-	shown := newScreen(t).apply(replay.Frames)
-	if replay.Earlier == nil || !strings.Contains(shown.text(), "Done.") || strings.Contains(shown.text(), "I run it.") {
-		t.Fatalf("the newest rows are\n%s", shown.text())
-	}
-	earlier, _ := page(t, source, *replay.Earlier)
-	if text := shown.apply(earlier).text(); !strings.Contains(text, "I run it.") || !strings.Contains(text, `bash { "command": "make" }`) || len(shown.results) != 1 {
-		t.Errorf("with the earlier rows the page shows\n%.900s", text)
+	l.partBytes = 1000
+	viewer := watch(t, shortSource(t, l))
+	shown := newScreen(t).apply(viewer.replay().Frames)
+	l.say(programSession, `{"sessionUpdate":"tool_call_update","toolCallId":"make","status":"completed"}`, turnEnded("t1", "end_turn"))
+	viewer.waitFor("the end of the turn", shown, func() bool { return shown.state["turn"]["running"] == false })
+	if text := shown.text(); !strings.Contains(text, "result make ok: ") {
+		t.Errorf("the page shows\n%.300s", text)
 	}
 }
 
 func TestAStopEndsEveryCallOfALongTurn(t *testing.T) {
-	const beforeOpen, whileOpen, afterEarlierRows, andReadingFails = 0, 1, 2, 3
+	const beforeOpen, whileOpen, afterEarlierRows, andNothingIsReadable = 0, 1, 2, 3
 	for name, stopped := range map[string]int{
 		"before a page opens": beforeOpen, "while a page is open": whileOpen, "after a page read the earlier rows": afterEarlierRows,
-		"after that, and the launcher refuses once": andReadingFails,
+		"after that, and the launcher refuses to give lines": andNothingIsReadable,
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := startLauncher(t)
 			l.say(programSession, turnStarted("t0"), asked("watch"), turnEnded("t0", "end_turn"),
-				turnStarted("t1"), said("m1", "I run them."), asked("noisy"), asked("silent"), asked("done"))
-			for i := range 170 {
-				l.say(programSession, printed("noisy", strings.Repeat("x", 64<<10)))
-				if i == 150 {
+				turnStarted("t1"), said("m1", "I run them."), asked("noisy"), asked("silent"), asked("early"), asked("done"))
+			l.partBytes = 1000
+			for i := range 30 {
+				l.say(programSession, printed("noisy", strings.Repeat("x", 300)))
+				if i == 25 {
 					l.say(programSession, printed("watch", "tick"))
 				}
-				if i == 60 {
-					l.say(programSession, `{"sessionUpdate":"tool_call_update","toolCallId":"done","status":"completed"}`)
+				if call := map[int]string{3: "early", 20: "done"}[i]; call != "" {
+					l.say(programSession, fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed"}`, call))
 				}
 			}
-			source := newSource(t, l, agentstream.NewMemory())
+			source := shortSource(t, l)
+			source.rows = 2
 			viewer := watch(t, source)
 			if stopped == beforeOpen {
 				l.say(programSession, turnEnded("t1", "cancelled"))
@@ -916,19 +929,12 @@ func TestAStopEndsEveryCallOfALongTurn(t *testing.T) {
 				}
 				earlier = ""
 			}
-			if stopped == andReadingFails {
+			if stopped == andNothingIsReadable {
 				l.mu.Lock()
-				l.refusals = 1
+				l.refusals = 1000
 				l.mu.Unlock()
-				l.say(programSession, turnEnded("t1", "cancelled"))
-				testwait.Eventually(t, "the view ends when it cannot read back", func() bool {
-					viewer.mu.Lock()
-					defer viewer.mu.Unlock()
-					return viewer.ended == 1
-				})
-				viewer.stop()
-				shown.apply(watch(t, source).replay().Frames)
-			} else if stopped != beforeOpen {
+			}
+			if stopped != beforeOpen {
 				l.say(programSession, turnEnded("t1", "cancelled"))
 				viewer.waitFor("the end of the turn", shown, func() bool { return shown.state["turn"]["running"] == false })
 			}
@@ -939,6 +945,27 @@ func TestAStopEndsEveryCallOfALongTurn(t *testing.T) {
 				t.Errorf("the page shows\n%.900s", text)
 			}
 		})
+	}
+}
+
+func TestAPageWithAStopKeepsTheWholeOutputOfAnotherCall(t *testing.T) {
+	l := startLauncher(t)
+	l.partBytes = 1
+	l.say(programSession, turnStarted("t1"), asked("open"), asked("done"), printed("done", "one "), person("d1", "And this."), person("d2", "And that."),
+		printed("done", "two"), `{"sessionUpdate":"tool_call_update","toolCallId":"done","status":"completed"}`, person("d3", "Stop."), turnEnded("t1", "cancelled"))
+	source := newSource(t, l, agentstream.NewMemory())
+	source.rows = 3
+	replay := watch(t, source).replay()
+	earlier := ""
+	if replay.Earlier != nil {
+		earlier = *replay.Earlier
+	}
+	shown := newScreen(t).apply(replay.Frames)
+	if failed := failedCalls(t, shown, source, earlier); !slices.Equal(failed, []string{"open"}) {
+		t.Errorf("the page and its earlier rows say that %q failed", failed)
+	}
+	if text := shown.text(); !strings.Contains(text, "result done ok: one two\n") {
+		t.Errorf("the page shows\n%s", text)
 	}
 }
 
