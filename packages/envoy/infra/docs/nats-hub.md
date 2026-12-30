@@ -2049,6 +2049,68 @@ A refusal names each server, each account and the kind of what differs:
 - No server reports an export's `response_threshold`, the `leafnodes` block, the users, or what it kept of an earlier file at a reload, such as a limit of `$SYS`.
   For these, only the entry `envoy-file` speaks.
 
+### The comparison in a deploy
+
+`envoy-infra:index:AccountGate` fails an update in which a server of a clustered hub does not run the accounts of the hub's file.
+So a deploy opens no store in a new account, and gives no store a new subject, before every server is shown to run that file.
+
+|Input|Value|
+|---|---|
+|`kubeconfig`|The hub's cluster, as `gcp:ClusteredNatsHub` takes it. It is a secret.|
+|`namespace`, `statefulSetName`|The hub's StatefulSet.|
+|`serviceName`|A Service that selects the hub's pods. Its Endpoints say where each server is.|
+|`accounts`|What `envoy-infra:index:declaredGraphDigest` gives of the hub's file, or `none` for a hub whose file has neither accounts nor a login level.|
+|`rollPartition`|The partition at which a setting of the stack holds the StatefulSet's roll. Leave it out where none does.|
+|`compareJob`|Where and as whom the comparison runs: `namespace`, `serviceAccountName`, `image` with the `envoy-infra` of the plugin's release, and `podLabels`.|
+|`storesJob`|The Job that makes the stores: `namespace`, `name` and `hash`. The hash changes with everything that this Job is told to make. Leave it out where the stack has no such Job.|
+
+**Place it between the hub and the stores.**
+It depends on the hub component, and the Job that makes the stores depends on it, as does whatever gives a store a new subject.
+Give the pod template of that Job the annotation `envoy-infra.sjawhar.dev/stores-hash` with the value of `storesJob.hash`.
+Without it, each deploy compares.
+
+**It asks in each update,** and in a preview it reads and starts nothing.
+It compares where one of these holds, and else reads some objects and changes none:
+
+- `envoy-deny-proofs` has no key `layout`, or the key is not `accounts`.
+
+- The StatefulSet is not the one of the last pass: its generation or its UID is another.
+
+- The Job that makes the stores is not there, has not succeeded or shows another hash.
+
+The comparison is one Job, `envoy-accounts-compare`, that runs `envoy-infra accounts-compare`.
+It reads each server's monitoring port, 8222, and signs in to no server.
+After a pass, the deploy writes the key `layout`.
+A failed run leaves no key and no state, so the next deploy compares again.
+
+**The hub component takes the keys `layout` and `apart` away before it writes the StatefulSet.**
+So neither stands from the first server that a change can reach until a comparison has passed, also where a deploy is cut off.
+The component does this with a Pulumi resource hook.
+A Pulumi CLI without resource hooks fails the update before the write.
+
+**A transform of your stack that touches the StatefulSet passes `args.Opts` on.**
+It may change properties, and options in a copy of `args.Opts`.
+One that returns options of its own drops the hook, and the keys then stand while the servers change.
+`AccountGate` says so in its next update, and compares in any case.
+
+**While a setting holds the roll half way,** some servers lack the pod template of now.
+Where `rollPartition` or an entry in `envoy-lacking-servers` holds each of them, the update passes, compares nothing and names them in one line.
+No store opens in a new account then, because the key `layout` is gone.
+A server that lacks the template and that nothing holds fails the update.
+Once each server has the template, the next update compares.
+
+**On a hub that goes back to no accounts,** the update takes both keys away where they still stand.
+
+|Who|Needs|
+|---|---|
+|The deploy's account, in the hub's namespace|`get` on the StatefulSet, its pods and the ConfigMap `envoy-lacking-servers`; `get` and `update` on the ConfigMap `envoy-deny-proofs`. In the namespace of `storesJob`, `get` on that Job.|
+|The deploy's account, in the namespace of `compareJob`|`create`, `get` and `delete` on Jobs; `list` on pods; `get` on `pods/log`.|
+|The ServiceAccount of `compareJob`, in the hub's namespace|`get` on the StatefulSet, on the ConfigMaps that its volume `config` holds and on the Endpoints of `serviceName`.|
+|The pods of `compareJob`|A way to port 8222 of the hub's pods. `podLabels` gives them the labels that your network policy selects.|
+
+**When it fails,** its error names each server with what is wrong there, as [the comparison](#the-file-that-each-server-runs) does, and no subject and no client.
+Repair the server, and deploy again.
+
 ### The login level
 
 `loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this

@@ -3,6 +3,7 @@ package natscensus_test
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscensus"
 )
@@ -64,11 +66,14 @@ func (p *monitored) read(t *testing.T) (map[string]natscensus.ServerAccounts, er
 func TestLiveAccountsAreReadFromTheMonitoringPort(t *testing.T) {
 	t.Parallel()
 	config := func(name, file string) string {
-		extra := ""
+		extra, weight := "", 40
+		if file != "first" {
+			weight = 60
+		}
 		if name == "n-2" {
 			extra = userAccount(gamma)
 		}
-		return withMetadata(censusConfig(fmt.Sprintf("\n    mappings = { %q: [ { destination: %q, weight: 40 } ] }", "orders", "orders.east"), extra), file)
+		return withMetadata(censusConfig(fmt.Sprintf("\n    mappings = { %q: [ { destination: %q, weight: %d } ] }", "orders", "orders.east", weight), extra), file)
 	}
 	c := startCensusCluster(t, func(name string) string { return config(name, "first") })
 	port := monitor(t, c)
@@ -172,6 +177,14 @@ func TestLiveAccountsOfAMonitoringPortThatFailsAreRefused(t *testing.T) {
 	port.servers[1].URL = ""
 	read, err = port.read(t)
 	requireSilent(t, err, "n-2")
+	requireHeard(t, ids, read, "n-1", "n-10")
+
+	port = monitor(t, c)
+	nobody := net.JoinHostPort(testport.LoopbackIP().String(), "1")
+	port.servers[1].URL = "http://" + nobody
+	read, err = port.read(t)
+	requireSilent(t, err, "n-2")
+	require.NotContains(t, err.Error(), nobody)
 	requireHeard(t, ids, read, "n-1", "n-10")
 
 	port = monitor(t, c)

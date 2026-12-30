@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -149,6 +150,9 @@ func (m monitor) get(ctx context.Context, path string, query url.Values) ([]byte
 	case err != nil:
 		if request, ok := errors.AsType[*url.Error](err); ok {
 			err = request.Err
+		}
+		if connection, ok := errors.AsType[*net.OpError](err); ok {
+			err = connection.Err
 		}
 		return nil, silent{fmt.Errorf("%w: %q did not answer %s: %w", ErrPartial, m.Name, path, err)}
 	case status != http.StatusOK:
