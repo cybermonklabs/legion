@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch's database holds a row policy on every table of content, for the role that a request is to take once
+  something can be hidden. Tables that no request uses are closed to that role. The row security switch stays off, so
+  every answer stays as it was: `envoy-dispatch row-security on` refuses while a key fill has not ended, a partition
+  lacks the policies of its table, or a request still has a right on a table that no request may use or on a table or
+  view whose class nobody has decided, and it names each. The explanation why a later check result replaces an earlier
+  one is read by whoever sees the projects of both. A row of Legion's figures or filings that names an issue which does
+  not exist is hidden from everybody once a project is private, until its next write after that issue exists. The
+  migrations wait up to 10 minutes for transactions that began before `dispatch_role_for_build` was replaced. If one is
+  still open then, the release fails and names its process, and the release before serves on: start it again once that
+  transaction has ended.
+time: 2026-12-29T09:30:00Z
+custom:
+  Issue: content-row-policies

@@ -32,6 +32,7 @@ func openRequestProbe(t *testing.T) (*Store, *Pool) {
 	} {
 		execFixture(t, ctx, system, "seed request probe", statement)
 	}
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +227,7 @@ func TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold(t *testing.T) {
 			if _, err := tx.Exec(ctx, `set local role `+role); err != nil {
 				t.Fatal(err)
 			}
-			if err := checkRequestRole(ctx, tx); err == nil || !strings.Contains(err.Error(), row.want) {
+			if err := checkRequestRole(ctx, tx, RequestRole); err == nil || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("startup check: %v, want %s", err, row.want)
 			}
 		})

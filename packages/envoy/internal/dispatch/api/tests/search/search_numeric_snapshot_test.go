@@ -89,6 +89,7 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 	t.Helper()
 	hook, trace := &apitest.AfterTheViewerRead{}, &apitest.StatementTrace{}
 	database := storetest.OpenFilled(t, filled)
+	storetest.TurnRowSecurityOn(t, database)
 	options := testserver.TestServerOptions{Store: database, Tracer: multitracer.New(hook, trace)}
 	if !arm.keywords {
 		embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"1": apitest.QueryVector()}}

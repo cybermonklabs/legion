@@ -382,17 +382,20 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 		if held {
 			return errTextTreeNameHeld
 		}
+		protection, err := rowSecurityPartitionSQL(RowSecurityClasses, "text_trees", name)
+		if err != nil {
+			return fmt.Errorf("protect %s: %w", name, err)
+		}
 		batch := &pgx.Batch{}
 		batch.Queue(`create table ` + pgx.Identifier{"public", name}.Sanitize() + ` (like public.text_trees including all)`)
+		batch.Queue(protection)
 		batch.Queue(attachTextTreePartitionSQL(name, version, version+1))
 		results := tx.SendBatch(ctx, batch)
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
-			return fmt.Errorf("create %s: %w", name, err)
-		}
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
-			return fmt.Errorf("attach %s: %w", name, err)
+		for _, step := range []string{"create", "protect", "attach"} {
+			if _, err := results.Exec(); err != nil {
+				_ = results.Close()
+				return fmt.Errorf("%s %s: %w", step, name, err)
+			}
 		}
 		if err := results.Close(); err != nil {
 			return fmt.Errorf("create and attach %s: %w", name, err)

@@ -70,15 +70,26 @@ const readerWordsAsked = `
 		select q.id, btrim(word) as word, q.written_at, place
 		from word_questions q, unnest(q.words) with ordinality as named(word, place)
 		where q.person = $1 and q.state = 'done' and q.about_words
+			and ($3::text is null or q.project = $3)
 			and ($2::timestamptz is null or q.written_at < $2) and btrim(word) <> ''
 	)`
 
 func (s *Store) ReaderWords(ctx context.Context, login string, before time.Time) ([]ReaderWord, error) {
-	words, _, err := s.ReaderWordsPage(ctx, login, before, readerWordsLimit, 0)
+	words, _, err := s.readerWordsPage(ctx, login, before, readerWordsLimit, 0, nil)
+	return words, err
+}
+
+// ReaderWordsInProject reads words only from questions placed in project before aggregation.
+func (s *Store) ReaderWordsInProject(ctx context.Context, login string, before time.Time, project string) ([]ReaderWord, error) {
+	words, _, err := s.readerWordsPage(ctx, login, before, readerWordsLimit, 0, &project)
 	return words, err
 }
 
 func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.Time, limit, offset int) (words []ReaderWord, total int, err error) {
+	return s.readerWordsPage(ctx, login, before, limit, offset, nil)
+}
+
+func (s *Store) readerWordsPage(ctx context.Context, login string, before time.Time, limit, offset int, project *string) (words []ReaderWord, total int, err error) {
 	var until *time.Time
 	if !before.IsZero() {
 		until = &before
@@ -87,7 +98,7 @@ func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.T
 		select (array_agg(word order by written_at desc, id desc, place desc))[1], count(distinct id)::int,
 			max(written_at), count(*) over ()::int
 		from asked group by lower(word)
-		order by max(written_at) desc, 1 limit $3 offset $4`, login, until, limit, offset)
+		order by max(written_at) desc, 1 limit $4 offset $5`, login, until, project, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read the words a person asked about: %w", err)
 	}
@@ -105,7 +116,7 @@ func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.T
 	}
 	if len(words) == 0 && offset > 0 {
 		if err := s.Pool.QueryRow(ctx, readerWordsAsked+`
-			select count(distinct lower(word))::int from asked`, login, until).Scan(&total); err != nil {
+			select count(distinct lower(word))::int from asked`, login, until, project).Scan(&total); err != nil {
 			return nil, 0, fmt.Errorf("count the words a person asked about: %w", err)
 		}
 	}

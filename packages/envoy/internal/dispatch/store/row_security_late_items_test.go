@@ -110,6 +110,63 @@ func TestACopyTakesTheKeysOfAnItemThatComesAfterIt(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, tables)
 }
 
+// TestALostCopyStaysClosedWhateverElseItNames holds the order of the targets. A table with one target keeps the marker of a
+// lost copy before that of a link and before a second project, whose readers would otherwise read the copy. The marker also
+// stands where a second item has no keys yet, or the key fill would find the row at each pass.
+func TestALostCopyStaysClosedWhateverElseItNames(t *testing.T) {
+	t.Parallel()
+	const items, rows = "marked_items", "marked_rows"
+	for each, want := range map[bool]string{
+		true:  "1 {*,SEEDB}, 2 {!,SEEDB}, 3 {!,*,SEEDB}, 4 {!}, 5 {SEEDB}",
+		false: "1 *, 2 !, 3 !, 4 !, 5 SEEDB",
+	} {
+		t.Run(fmt.Sprintf("list=%t", each), func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			seedContentProjects(t, database)
+			item := from{rowOf(items, "p.id = t.item_id")}
+			classes := RowSecurityList{
+				items: {Class: RowSecurityProject, KeyOrder: []string{"id"}, LockOrder: 100},
+				rows: {Class: RowSecurityLink, EachTarget: each, NobodyWhen: noneOf(item), EveryProjectWhen: "t.linked", KeyOrder: []string{"id"}, LockOrder: 200,
+					Parents: item, Owner: deploymentOwned, Targets: from{rowOf(items, "p.id = t.other_id")}},
+			}
+			changeRow(t, database, `create table marked_items (id int primary key, project_key text);
+				create table marked_rows (id int primary key, item_id int, other_id int, linked boolean, project_key text)`)
+			statements, err := rowSecuritySQL(classes, []string{items, rows})
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy, err := rowSecurityPolicySQL(classes, rows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changeRow(t, database, statements.Columns[items]+statements.Columns[rows]+statements.Stamps+policy+`grant select on marked_rows to dispatch_app`)
+			changeRow(t, database, `insert into marked_items values (1, 'SEEDA'), (2, 'SEEDB'), (3, null);
+				insert into marked_rows (id, item_id, other_id, linked) values (1, 1, 2, true), (2, 9, 2, false), (3, 9, 2, true), (4, 9, 3, false), (5, 1, 2, false)`)
+			contentWant(t, database, `select string_agg(id || ' ' || coalesce(`+classes[rows].TargetColumn()+`::text, 'no keys'), ', ' order by id) from marked_rows`, want)
+			statement, err := classes.fillStatement(rows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed := markerCopyPass(t, database, statement); changed != 0 {
+				t.Errorf("a pass of the key fill changed %d rows that have their keys, so it never ends", changed)
+			}
+			changeRow(t, database, `update projects set visibility = 'private', owner = 'carol@example.com' where key = 'SEEDB'`)
+			for sees, want := range map[string]string{"SEEDA": "", "SEEDA,SEEDB": "5", "SEEDA,SEEDB,*": "1 5"} {
+				readAsTextSearcher(t, database, Viewer{Person: "carol", Open: true}, func(tx pgx.Tx) {
+					var read string
+					if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_sees', $1, true)`, sees); err != nil {
+						t.Fatal(err)
+					}
+					if err := tx.QueryRow(t.Context(), `select coalesce(string_agg(id::text, ' ' order by id), '') from marked_rows`).Scan(&read); err != nil || read != want {
+						t.Errorf("a full member who sees %s reads the rows %q (%v), want %q", sees, read, err, want)
+					}
+				})
+			}
+		})
+	}
+}
+
 // TestNoProjectAndNoViewerNamesAMarker: a viewer whose list held a marker would read the rows that it closes.
 func TestNoProjectAndNoViewerNamesAMarker(t *testing.T) {
 	t.Parallel()

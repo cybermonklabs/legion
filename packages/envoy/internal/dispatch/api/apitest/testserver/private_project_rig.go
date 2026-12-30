@@ -9,10 +9,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type PrivateProjectRig struct {
@@ -23,6 +26,7 @@ type PrivateProjectRig struct {
 func NewPrivateProjectRig(t *testing.T, serving TestServerOptions, options ...func(*ciphertoken.Options)) *PrivateProjectRig {
 	t.Helper()
 	rig := &PrivateProjectRig{BrokerTokenRig: NewBrokerTokenRigOn(t, serving, options...), Caller: NewBrokerCaller(t)}
+	storetest.TurnRowSecurityOn(t, rig.Database)
 	for token, project := range map[string]string{apitest.ScopedToken: apitest.BrokerTestProject, apitest.NamingToken: apitest.PrivateTestProject} {
 		answer := apitest.LiveNamedToken(rig.Caller.Jkt)
 		answer.Projects = []string{project}
@@ -48,21 +52,16 @@ func (rig *PrivateProjectRig) Issue(t *testing.T, project, title string, fields 
 func (rig *PrivateProjectRig) MakePrivate(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, apitest.PrivateTestProject, apitest.BrokerTestPerson, by); err != nil {
-		t.Fatalf("give %s to %s: %v", apitest.PrivateTestProject, apitest.BrokerTestPerson, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", apitest.PrivateTestProject, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
-	}
+	apitest.AccessWrite(t, rig.Database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, apitest.PrivateTestProject, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 func (rig *PrivateProjectRig) Send(t *testing.T, token, method, path string, body any) *httptest.ResponseRecorder {

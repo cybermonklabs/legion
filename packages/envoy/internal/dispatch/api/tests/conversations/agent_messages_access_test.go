@@ -224,6 +224,7 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 			deps.Store = database
 			issue := apitest.CreateInteractionIssue(t, handler, "VAULT", "Snapshot review", "Read only the visible draft.")
 			testserver.SeedMember(t, database, deps, "bob", "full", "")
+			storetest.TurnRowSecurityOn(t, database)
 			const early, late = "Public draft", "Private draft"
 			message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 				"body": early, "target": "session:s1", "delivery": "btw",

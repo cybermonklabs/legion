@@ -23,12 +23,13 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into people (email, member_kind) values ('olga@example.com', 'full');
-		insert into projects (key, name, default_assignee, owner) values
-			('PP', 'P', 'olga@example.com', 'olga@example.com'),
-			('QQ', 'Q', 'olga@example.com', 'olga@example.com');
+		insert into projects (key, name, default_assignee, owner, visibility) values
+			('PP', 'P', 'olga@example.com', 'olga@example.com', 'private'),
+			('QQ', 'Q', 'olga@example.com', 'olga@example.com', 'public');
 	`); err != nil {
-		t.Fatalf("seed two public projects: %v", err)
+		t.Fatalf("seed a private and a public project: %v", err)
 	}
+	storetest.TurnRowSecurityOn(t, database)
 	by := model.Actor{Kind: "user", ID: "olga@example.com"}
 
 	inFlight, err := database.Pool.Begin(ctx)
@@ -36,12 +37,12 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = inFlight.Rollback(ctx) }()
-	if _, err := access.LockForAccessWrite(ctx, inFlight, "PP", "", ""); err != nil {
+	if _, err := access.LockForAccessWrite(ctx, inFlight, "PP", "", "", false); err != nil {
 		t.Fatalf("take P's lock: %v", err)
 	}
-	_, x, err := access.SetVisibility(ctx, inFlight, events.NewBroker(), "PP", model.ProjectPrivate, by)
+	_, x, err := access.SetVisibility(ctx, inFlight, events.NewBroker(), "PP", model.ProjectPublic, by)
 	if err != nil {
-		t.Fatalf("make P private in the open transaction: %v", err)
+		t.Fatalf("make P public in the open transaction: %v", err)
 	}
 
 	committed, err := database.Pool.Begin(ctx)
@@ -74,8 +75,8 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 		read[project.Project] = project
 	}
 	keepsInFlight := func(p telemetry.Visibility) error {
-		if p.Visibility != model.ProjectPublic || p.EventID >= uint64(x.ID) {
-			return fmt.Errorf("the snapshot reads P %q at event %d, want public at an id below its in-flight change's %d", p.Visibility, p.EventID, x.ID)
+		if p.Visibility != model.ProjectPrivate || p.EventID >= uint64(x.ID) {
+			return fmt.Errorf("the snapshot reads P %q at event %d, want private at an id below its in-flight change's %d", p.Visibility, p.EventID, x.ID)
 		}
 		return nil
 	}
@@ -88,7 +89,7 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	if err := keepsInFlight(telemetry.Visibility{Project: "PP", Visibility: read["PP"].Visibility, EventID: uint64(newest)}); err == nil {
 		t.Errorf("control: P's row stamped with the log's newest id %d passes the check, so the check cannot tell it from P's own id", newest)
 	}
-	t.Logf("P's in-flight change took %d, Q's %d; the snapshot read P public at %d and Q private at %d; the log's newest visible id was %d", x.ID, y.ID, read["PP"].EventID, read["QQ"].EventID, newest)
+	t.Logf("P's in-flight change took %d, Q's %d; the snapshot read P private at %d and Q private at %d; the log's newest visible id was %d", x.ID, y.ID, read["PP"].EventID, read["QQ"].EventID, newest)
 }
 
 func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type blockedAcrossProjects struct {
@@ -27,6 +28,7 @@ type blockedAcrossProjects struct {
 func newBlockedAcrossProjects(t *testing.T) blockedAcrossProjects {
 	t.Helper()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	storetest.TurnRowSecurityOn(t, database)
 	world := blockedAcrossProjects{rig: testserver.HubOn(t, handler, database, deps, testserver.NewStillHubClock(), nil)}
 	apitest.SeedLegionProjects(t, handler, "SEEN", "HIDE")
 	apitest.NameLegionDaemon(t, handler, "SEEN", "http://legion-seen.internal:13370")

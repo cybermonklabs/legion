@@ -110,6 +110,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 
 var versionPassLockSet = migrationLockSet{
 	migrations: versionPassMigrations,
+	after:      []string{"20261229080407_content_policy_other.up.sql"},
 	findings:   heldTableAnyLockFindings,
 }
 

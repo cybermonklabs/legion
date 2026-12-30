@@ -568,6 +568,7 @@ go_test(
         "room_settle_and_store_order_test.go",
         "room_state_joined_test.go",
         "room_state_locks_test.go",
+        "room_state_request_pool_test.go",
         "room_sync_lanes_test.go",
         "room_sync_test.go",
         "room_tx_end_test.go",

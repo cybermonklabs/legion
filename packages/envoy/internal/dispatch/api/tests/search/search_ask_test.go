@@ -361,6 +361,7 @@ func TestTheReadsAfterAPageSeeTheSnapshotOfTheirAccess(t *testing.T) {
 		t.Helper()
 		hook := &apitest.AfterTheViewerRead{}
 		w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: hook}, "VAULT", "Orrery restoration", "Gear notes.")
+		storetest.TurnRowSecurityOn(t, w.database)
 		testserver.SeedMember(t, w.database, (*api.ServerDepsForTest(w.served)), "bob", "full", "")
 		return w, hook
 	}
@@ -442,6 +443,7 @@ func TestAPastTimeKeywordSearchReadsItsPageInTheSnapshotOfItsAccess(t *testing.T
 	t.Parallel()
 	hook := &apitest.AfterTheViewerRead{}
 	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: hook}, "VAULT", "Orrery restoration", "Gear notes.")
+	storetest.TurnRowSecurityOn(t, w.database)
 	testserver.SeedMember(t, w.database, (*api.ServerDepsForTest(w.served)), "bob", "full", "")
 	kept := apitest.SearchComment(t, w.handler, w.issue, "alice", "The bezel is brass.")
 	deleted := apitest.SearchComment(t, w.handler, w.issue, "alice", "The bezel is steel.")
