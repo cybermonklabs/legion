@@ -453,12 +453,17 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return false, completionErr
 	}
 	state := judgeRun(jobs, s.SHA)
-	switch cievidence.Conclusion(pushRun.Conclusion).Class() {
-	case cievidence.ClassFail:
+	noResult := pushRun.Completed && noResultRun(pushRun.Conclusion)
+	switch class := cievidence.Conclusion(pushRun.Conclusion).Class(); {
+	case noResult:
+		if state == RunGreen {
+			state = RunIncomplete
+		}
+	case class == cievidence.ClassFail:
 		if pushRun.Completed {
 			state = RunRed
 		}
-	case cievidence.ClassPass:
+	case class == cievidence.ClassPass:
 	default:
 		if state == RunGreen {
 			state = RunIncomplete
@@ -482,7 +487,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
 		}
 	}
-	if pushRun.Completed && cievidence.Conclusion(pushRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
+	if noResult && state != RunRed {
 		return b.cancelStaging(ctx, s, push, []string{"workflow"}, PushOutsideCancel)
 	}
 	if push.CompletedAt.IsZero() || state == RunIncomplete {

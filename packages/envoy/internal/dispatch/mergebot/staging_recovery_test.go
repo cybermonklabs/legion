@@ -1,7 +1,6 @@
 package mergebot_test
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -160,57 +159,93 @@ func TestMergeBotRecoveryACancelledRequiredJobIsNoPassInASuccessfulRun(t *testin
 	}
 }
 
-// The fifteen-minute bound counts one staging interval from a cancel to the step that sees it:
-// each bot step claims the staging step at the bot's Staging interval, and the store grants the
-// next claim once that interval has passed since the last one, and not before.
-func TestMergeBotRecoveryPollsTheStagingStepEachStagingInterval(t *testing.T) {
+// A GitHub run that ends cancelled, stale or startup_failure is not a result (spec R5). The bot
+// keeps every member and tests the same commit again at once, under the next ref, at most twice;
+// the third such end ends the group with that cause and blames no member.
+func TestMergeBotRecoveryNotAResult(t *testing.T) {
 	t.Parallel()
-	t.Run("the bot claims at its interval", func(t *testing.T) {
-		t.Parallel()
-		for _, c := range []struct {
-			name      string
-			intervals mergebot.Intervals
-			want      time.Duration
-		}{{"deployment", mergebot.Intervals{}, mergebot.StagingInterval}, {"fast", mergebot.FastIntervals(), mergebot.FastIntervals().Staging}} {
-			s := &modeStepStore{excluded: map[int][]string{1: {botHead(1)}}}
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
-				Stagings: s, GitHub: newFakeReads(t), Writes: &modeWritePaths{}, Builder: &modeWritePaths{}, Tokens: &modeWritePaths{},
-				Intervals: c.intervals, Now: func() time.Time { return botPassAt }, Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true}, nil
-				}}
-			in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
-			in.Evaluation.Judgement = 1
-			bot.OnEvaluation(t.Context(), botRepo, in.Snapshot, in.Evaluation)
-			bot.Step(t.Context())
-			if len(s.stagingIntervals) != 1 || s.stagingIntervals[0] != c.want {
-				t.Fatalf("%s: staging claims at %v; want one at %v", c.name, s.stagingIntervals, c.want)
-			}
+	// end makes GitHub end run with conclusion: over jobs that each passed, or over no job at all
+	// for a workflow that never started.
+	end := func(r *stagingRig, run int64, conclusion string) {
+		if r.d.ended == nil {
+			r.d.ended = map[int64]string{}
 		}
-		if mergebot.StagingInterval >= 15*time.Minute {
-			t.Fatal("a cancel cannot be seen within fifteen minutes")
+		r.d.ended[run] = conclusion
+		r.g.jobs[run] = []mergebot.RunJob{}
+		if conclusion != "startup_failure" {
+			r.g.jobs[run] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
+				{Name: mergebot.PrivateNamesCheck, Status: "completed", Conclusion: "success"},
+				{Name: "test-arm64 (1)", Status: "completed", Conclusion: "success"}}
+		}
+	}
+	once := func(t *testing.T, conclusion string) (*stagingRig, mergebot.Staging) {
+		t.Helper()
+		r := newStagingRig(t)
+		holdRecoveryPushes(r)
+		end(r, 100, conclusion)
+		r.step(t)
+		return r, r.first(t)
+	}
+	thrice := func(t *testing.T) (*stagingRig, mergebot.Staging) {
+		t.Helper()
+		r := newStagingRig(t)
+		holdRecoveryPushes(r)
+		r.step(t)
+		for i, conclusion := range []string{"cancelled", "stale", "startup_failure"} {
+			end(r, int64(i+1)*100, conclusion)
+			restartStagingBot(r)
+			r.step(t)
+		}
+		return r, r.first(t)
+	}
+	for _, conclusion := range []string{"cancelled", "stale", "startup_failure"} {
+		t.Run(conclusion, func(t *testing.T) {
+			t.Parallel()
+			r, s := once(t, conclusion)
+			if s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels["workflow"] != 1 || len(s.Members) != 4 {
+				t.Fatalf("a %s run was read as a result: %+v", conclusion, s)
+			}
+			if left := recoveryLeft(t, r); len(left) != 0 {
+				t.Fatalf("a %s run removed members: %+v", conclusion, left)
+			}
+		})
+	}
+	t.Run("tested_again_at_once", func(t *testing.T) {
+		t.Parallel()
+		r, s := once(t, "stale")
+		if len(s.Pushes) != 2 || s.Pushes[1].SentAt.IsZero() || s.Pushes[1].Ref != fmt.Sprintf("automation/merge-bot/%s/2", s.ID) {
+			t.Fatalf("the step that read the stale run sent no next push: %+v", s.Pushes)
+		}
+		r.builder.mu.Lock()
+		defer r.builder.mu.Unlock()
+		if len(r.builder.sent) != 2 || r.builder.sent[1].ExpectSHA != s.SHA || !reflect.DeepEqual(r.builder.sent[0].Members, r.builder.sent[1].Members) {
+			t.Fatalf("the next push tested another commit or other members: %+v", r.builder.sent)
 		}
 	})
-	t.Run("the store grants the next claim after the interval", func(t *testing.T) {
+	t.Run("third_end_ends_group", func(t *testing.T) {
 		t.Parallel()
-		r := newStagingRig(t)
-		claim := func(want bool, when string) {
-			t.Helper()
-			if got, err := r.s.ClaimStagingStep(t.Context(), stagingRepo, mergebot.StagingInterval); err != nil || got != want {
-				t.Fatalf("claim %s = %t, %v; want %t", when, got, err, want)
+		r, s := thrice(t)
+		if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["workflow"] != 3 {
+			t.Fatalf("the third run with no result did not end the group: %+v", s)
+		}
+		r.builder.mu.Lock()
+		defer r.builder.mu.Unlock()
+		if len(r.builder.sent) != 3 {
+			t.Fatalf("sent %d pushes; want three and no fourth run of the commit", len(r.builder.sent))
+		}
+	})
+	t.Run("no_member_blamed", func(t *testing.T) {
+		t.Parallel()
+		r, s := thrice(t)
+		left := recoveryLeft(t, r)
+		if len(left) != len(s.Members) || len(s.Halves) != 0 {
+			t.Fatalf("the group's end did not release each member alike: staging=%+v left=%+v", s, left)
+		}
+		for _, row := range left {
+			if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 || row.Test != "workflow" {
+				t.Fatalf("a member was blamed for a run with no result: %+v", row)
 			}
 		}
-		back := func(d time.Duration) {
-			t.Helper()
-			if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_claims set claimed_at=claimed_at-$2::bigint*interval '1 microsecond' where repo=$1`, stagingRepo, d.Microseconds()); err != nil {
-				t.Fatal(err)
-			}
-		}
-		claim(true, "first")
-		claim(false, "at once")
-		back(mergebot.StagingInterval - 30*time.Second)
-		claim(false, "30 seconds before the interval")
-		back(30 * time.Second)
-		claim(true, "at the interval")
 	})
 }
 

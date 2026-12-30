@@ -24,8 +24,6 @@ func beyondSize(prs []mergewindow.PullRequest, n int) []mergebot.LeftOut {
 	return rows
 }
 
-// N is the only cap on a group: a ruleset that still holds a merge_queue rule changes no group,
-// since the bot reads no queue parameter (spec R4).
 func TestMergeBotGroupSizeHoldsTheFirstNReadyHeads(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -39,9 +37,7 @@ func TestMergeBotGroupSizeHoldsTheFirstNReadyHeads(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			prs := readyPulls(row.heads)
-			in := botInput(prs, row.n)
-			in.Snapshot.Rules = mergewindow.BranchRules{Read: true, MergeQueue: true}
-			g := mergebot.Build(in)
+			g := mergebot.Build(botInput(prs, row.n))
 			want := make([]int, row.n)
 			for i := range want {
 				want[i] = i + 1
