@@ -42,6 +42,7 @@ import { coveredPresses } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
+import { compactInboxLink } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
@@ -632,7 +633,7 @@ test("opening a row marks read the newer of two replies written in one milliseco
 });
 
 // If this test fails because it is brittle, delete it.
-test("on a phone the top bar keeps its counts on one line, and New replies opens the Agents page @phone @phone-only", async ({
+test("on a phone the top bar keeps Peek and the Inbox count, which holds the new replies, on one line @phone @phone-only", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
@@ -646,12 +647,12 @@ test("on a phone the top bar keeps its counts on one line, and New replies opens
     const page = await alice.newPage();
     await page.goto("/settings");
     const bar = page.locator("header").first();
-    const replies = bar.getByRole("link", { exact: true, name: "New replies 2" });
-    await expect(replies).toBeVisible();
+    const inbox = compactInboxLink(page);
+    await expect(inbox).toHaveText("Inbox 2");
+    await expect(bar.getByText(/^New repl/)).toHaveCount(0);
     const counts = [
       bar.getByRole("button", { name: "Peek at the inbox without leaving this page" }),
-      bar.getByRole("link", { name: /^Inbox/ }),
-      replies,
+      inbox,
     ];
     const tops: number[] = [];
     for (const count of counts) {
@@ -661,10 +662,6 @@ test("on a phone the top bar keeps its counts on one line, and New replies opens
     }
     expect(new Set(tops).size, `the counts' tops: ${tops.join(", ")}`).toBe(1);
     await assertPageFits(page);
-
-    await replies.click();
-    await expect(page).toHaveURL(/\/agents$/);
-    await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
   } finally {
     await alice.close();
   }
