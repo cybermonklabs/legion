@@ -94,6 +94,16 @@ func commitEnd(ctx context.Context, tx pgx.Tx, id string, end End) error {
 	return nil
 }
 
+func usedAdded(at int) string {
+	return fmt.Sprintf(`budget_used || jsonb_build_object(
+		    'calls', coalesce((budget_used->>'calls')::int, 0) + $%d,
+		    'working_ms', coalesce((budget_used->>'working_ms')::bigint, 0) + $%d,
+		    'tokens', coalesce((budget_used->>'tokens')::int, 0) + $%d,
+		    'model_ms', coalesce((budget_used->>'model_ms')::bigint, 0) + $%d,
+		    'pace_ms', coalesce((budget_used->>'pace_ms')::bigint, 0) + $%d,
+		    'tool_ms', coalesce((budget_used->>'tool_ms')::bigint, 0) + $%d)`, at, at+1, at+2, at+3, at+4, at+5)
+}
+
 // endRun requires the run row lock. The caller logs the returned record only after commit.
 func endRun(ctx context.Context, tx pgx.Tx, id string, end End) (modelrun.Record, error) {
 	record := modelrun.Record{Aid: "bar-run", Outcome: end.State}
@@ -102,13 +112,7 @@ func endRun(ctx context.Context, tx pgx.Tx, id string, end End) (modelrun.Record
 	if err := tx.QueryRow(ctx, `
 		update going_runs set state = $2, stop_reason = nullif($3, ''), lease_token = null, lease_owner = null,
 		  lease_ends_at = null, finished_at = statement_timestamp(),
-		  budget_used = budget_used || jsonb_build_object(
-		    'calls', coalesce((budget_used->>'calls')::int, 0) + $4,
-		    'working_ms', coalesce((budget_used->>'working_ms')::bigint, 0) + $5,
-		    'tokens', coalesce((budget_used->>'tokens')::int, 0) + $6,
-		    'model_ms', coalesce((budget_used->>'model_ms')::bigint, 0) + $7,
-		    'pace_ms', coalesce((budget_used->>'pace_ms')::bigint, 0) + $8,
-		    'tool_ms', coalesce((budget_used->>'tool_ms')::bigint, 0) + $9)
+		  budget_used = `+usedAdded(4)+`
 		where id = $1::uuid
 		returning id::text, created_at, first_text_at, finished_at, (budget_used->>'tokens')::int
 	`, id, end.State, end.Reason, end.Used.Calls, end.Used.WorkingMS, end.Used.Tokens, end.Used.ModelMS, end.Used.PaceMS, end.Used.ToolMS).

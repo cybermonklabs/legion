@@ -56,13 +56,15 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 		if err != nil {
 			return answer, goingAgentFailed(agentwire.CallRenew, err)
 		}
+		a.leases.drop(named.Run, named.LeaseToken)
 		if stopped {
 			answer.Stopped = append(answer.Stopped, named.Run)
 		} else {
 			answer.Lost = append(answer.Lost, named.Run)
 		}
 	}
-	if len(answer.Stopped) != 0 || len(answer.Lost) != 0 {
+	answer.Refused = a.refusedLeases(req.Leases)
+	if len(answer.Stopped) != 0 || len(answer.Lost) != 0 || len(answer.Refused) != 0 {
 		return answer, nil
 	}
 	wait := time.NewTimer(goingRenewWait)
@@ -83,7 +85,8 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 			}
 		}
 		answer.Renewed = kept
-		if len(answer.Stopped) != 0 {
+		answer.Refused = a.refusedLeases(req.Leases)
+		if len(answer.Stopped) != 0 || len(answer.Refused) != 0 {
 			done()
 			return answer, nil
 		}
@@ -104,6 +107,16 @@ func (a *AgentListener) goingRunStopped(ctx context.Context, run string) (bool, 
 	var stopped bool
 	err := a.s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from going_runs where id = $1::uuid and state = 'stopped')`, run).Scan(&stopped)
 	return stopped, err
+}
+
+func (a *AgentListener) refusedLeases(leases []agentwire.Lease) []agentwire.RefusedRun {
+	var refused []agentwire.RefusedRun
+	for _, lease := range leases {
+		if refusal := a.leases.refusal(lease.Run, lease.LeaseToken); refusal != nil {
+			refused = append(refused, agentwire.RefusedRun{Run: lease.Run, Error: refusal})
+		}
+	}
+	return refused
 }
 
 func (a *AgentListener) LastRenewal() time.Time {
@@ -130,6 +143,7 @@ func (a *AgentListener) AgentExited(ctx context.Context, stopping bool) (bool, e
 	defer a.mu.Unlock()
 	a.health.Store(nil)
 	a.renewed.Store(0)
+	a.leases.dropAll()
 	if a.instance == "" {
 		return false, nil
 	}

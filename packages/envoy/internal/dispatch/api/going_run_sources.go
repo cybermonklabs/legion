@@ -305,14 +305,14 @@ func (l *goingSourceList) take() (json.RawMessage, error) {
 	return body, err
 }
 
-func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, path string, answer agentwire.CallAnswer) error {
+func (a *AgentListener) recordRead(ctx context.Context, sources *goingSourceList, reader model.Actor, path string, answer agentwire.CallAnswer) error {
 	if answer.Status/100 != 2 {
 		return nil
 	}
-	read, pattern := make(goingSources), w.a.readPattern(ctx, path)
+	read, pattern := make(goingSources), a.readPattern(ctx, path)
 	everyProject, dropped := read.readFrom(pattern, path, answer.Body)
 	if everyProject {
-		viewer, err := w.a.s.viewerOf(ctx, reader)
+		viewer, err := a.s.viewerOf(ctx, reader)
 		if err != nil {
 			return err
 		}
@@ -321,20 +321,20 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, path st
 		}
 	}
 	if goingReadSources[pattern].kind == sourceSession {
-		projects, err := w.a.s.projectsOfSessions(ctx, read)
+		projects, err := a.s.projectsOfSessions(ctx, read)
 		if err != nil {
 			return err
 		}
 		maps.Copy(read, projects)
 	}
 	if goingReadSources[pattern].unheld {
-		hidden, err := w.a.s.hiddenSources(ctx, reader, read)
+		hidden, err := a.s.hiddenSources(ctx, reader, read)
 		if err != nil {
 			return err
 		}
 		maps.DeleteFunc(read, func(source goingSource, _ bool) bool { return hidden[source] })
 	}
-	w.sources.record(read, dropped)
+	sources.record(read, dropped)
 	return nil
 }
 
@@ -364,45 +364,21 @@ func (s *server) projectsOfSessions(ctx context.Context, read goingSources) (goi
 	return projects, nil
 }
 
-func (w *changeWork) saveSources(ctx context.Context) error {
-	if !w.sources.wantsSaving() {
-		return nil
-	}
-	return w.modelStep(ctx, "Noted what was read")
-}
-
-func (w *changeWork) modelStep(ctx context.Context, note string, frames ...agentwire.Frame) error {
-	body, err := w.sources.take()
-	if err != nil {
-		return err
-	}
-	w.step++
-	if _, refusal := w.a.step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
-		Kind: agentwire.StepModel, Body: body, Note: note, Frames: frames}); refusal != nil {
-		return refusal
-	}
-	return nil
-}
-
 type goingTurn struct {
 	goingrun.EarlierTurn
 	Withheld bool
 }
 
-func (w *changeWork) earlierTurns(ctx context.Context, login string) ([]goingTurn, error) {
-	found, err := goingrun.EarlierTurns(ctx, w.a.s.deps.Store.Pool, w.run.ID, login, goingEarlierTurns)
+func (a *AgentListener) earlierTurns(ctx context.Context, run, login string, reader model.Actor, sources *goingSourceList) ([]goingTurn, error) {
+	found, err := goingrun.EarlierTurns(ctx, a.s.deps.Store.Pool, run, login, goingEarlierTurns)
 	if err != nil || len(found) == 0 {
 		return nil, err
-	}
-	caller, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute))
-	if refusal != nil {
-		return nil, refusal
 	}
 	runs := make([]string, len(found))
 	for i, turn := range found {
 		runs[i] = turn.ID
 	}
-	sights, err := w.a.s.goingRunSights(ctx, goingVisibilityActor(caller.actor), runs)
+	sights, err := a.s.goingRunSights(ctx, reader, runs)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +388,7 @@ func (w *changeWork) earlierTurns(ctx context.Context, login string) ([]goingTur
 		switch {
 		case turn.Reply == "":
 		case sight.listed && !sight.hidden:
-			w.sources.record(sight.madeFrom, nil)
+			sources.record(sight.madeFrom, nil)
 		default:
 			turn.Reply = ""
 			turns[i].Withheld = true

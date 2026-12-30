@@ -21,7 +21,7 @@ import (
 )
 
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
-	return a.callWith(ctx, request, goingTry{})
+	return a.callWith(ctx, request, a.tryOf(ctx, request))
 }
 
 func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequest, try goingTry) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
@@ -61,6 +61,8 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 			return answer, goingAgentRefusal(agentwire.CodeCallRefused, "run the approved rows before making another decision")
 		}
 		return a.decisionCall(ctx, request, woken)
+	case agentwire.KindGrant:
+		return agentwire.CallAnswer{Status: http.StatusOK}, nil
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller, try)
 	case agentwire.KindBlock:
@@ -199,6 +201,9 @@ func goingAgentReadRoute(pattern string) bool {
 func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller, try goingTry) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Row != nil || goingWriteTool(request.Tool) {
 		return a.callApprovedRow(ctx, request, caller, try)
+	}
+	if request.Read != "" {
+		return a.plannerRead(ctx, request, caller)
 	}
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {
