@@ -487,17 +487,20 @@ func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 	const topologyAccount = "system:serviceaccount:example-ns:example-topology"
 	roleLogins, err := config.ParseNATSServices("role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
 	require.NoError(t, err)
-	services := slices.Concat(exampleServices, []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true}}, roleLogins, catchupLogins(t))
+	dispatchListener, err := config.ParseNATSServices("dispatch-listener/example-dispatch/*="+dispatchListenerAccount, boot.Settings{})
+	require.NoError(t, err)
+	services := slices.Concat(exampleServices, dispatchListener, []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true}}, roleLogins, catchupLogins(t))
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	tokens := map[string]platformToken{
-		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
-		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
-		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
-		"jsread-token":           {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
-		"topology-token":         {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
+		"dispatch-token":          {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
+		"listener-token":          {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"webhook-listener-token":  {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"dispatch-listener-token": {account: dispatchListenerAccount, issued: now, expiry: now.Add(time.Hour)},
+		"daemon-token":            {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
+		"measure-token":           {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
+		"jsread-token":            {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+		"topology-token":          {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
 	requests := map[string]Request{"session": a.request(t, "nonce")}
 	for raw := range tokens {
