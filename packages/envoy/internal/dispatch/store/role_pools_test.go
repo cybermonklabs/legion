@@ -27,11 +27,13 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		}
 	}
 	var listeners = map[string]string{
-		"dispatch-listener test": "listener: hub",
-		"dispatch-sender test":   "listener: room-sync sender",
-		"dispatch-event-relay":   "listener: event relay",
-		"dispatch-delivery-hub":  "listener: delivery hub",
-		"dispatch-outbox-listen": "listener: outbox LISTEN",
+		"dispatch-listener test":        "listener: hub",
+		"dispatch-sender test":          "listener: room-sync sender",
+		"dispatch-event-relay":          "listener: event relay",
+		"dispatch-delivery-hub":         "listener: delivery hub",
+		"dispatch-outbox-listen":        "listener: outbox LISTEN",
+		"dispatch-commit-stamps-listen": "listener: commit stamps",
+		"dispatch-commit-stamps":        "listener: commit stamps sender",
 	}
 	wantFields["listen"] = len(listeners)
 	for dialName, rowName := range listeners {
@@ -52,8 +54,8 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "document checks": DocumentChecksPoolSize, "background index builds": IndexBuildConnections}
 	rows := PoolTable()
-	if len(rows) != 22 {
-		t.Errorf("pool inventory has %d rows, want 22", len(rows))
+	if len(rows) != 24 {
+		t.Errorf("pool inventory has %d rows, want 24", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -95,13 +97,13 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		connections  int
 		leaseCallers int
 	}{
-		{roles.Of(roles.API), 78, 0},
-		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 140, 50},
-		{roles.Of(roles.API, roles.Rooms), 78, 0},
-		{roles.Of(roles.API, roles.Worker), 142, 50},
-		{roles.Of(roles.Rooms, roles.Worker), 140, 50},
-		{roles.All, 142, 50},
+		{roles.Of(roles.API), 80, 0},
+		{roles.Of(roles.Rooms), 72, 0},
+		{roles.Of(roles.Worker), 142, 50},
+		{roles.Of(roles.API, roles.Rooms), 80, 0},
+		{roles.Of(roles.API, roles.Worker), 144, 50},
+		{roles.Of(roles.Rooms, roles.Worker), 142, 50},
+		{roles.All, 144, 50},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -165,8 +167,8 @@ func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
 // DISPATCH_POOL_SIZE_SHARED counts the background index builds' pool where the roles include
 // worker, whether it is set or left at its default of sharedPoolSize in every role set: the shared
 // pool and that pool hold together the size the setting gives, so a worker process that sets 16
-// opens 108 connections. The control is a rule that keeps a set size as set, under which that
-// process opens the six beside it, 114.
+// opens 110 connections. The control is a rule that keeps a set size as set, under which that
+// process opens the six beside it, 116.
 func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *testing.T) {
 	t.Parallel()
 	for set := roles.Set(1); set <= roles.All; set++ {
@@ -193,8 +195,8 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 			})
 		}
 	}
-	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 108 {
-		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 108", got)
+	if got := ConnectionsFor(roles.Of(roles.Worker), PoolSizes{Shared: new(16)}); got != 110 {
+		t.Errorf("a worker process with DISPATCH_POOL_SIZE_SHARED=16 opens %d connections, want 110", got)
 	}
 }
 
@@ -537,6 +539,8 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
 				{DeliveryHubListenerApplicationName, prefixed("dispatch-delivery-hub")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
+				{CommitStampsListenerApplicationName, prefixed("dispatch-commit-stamps-listen")},
+				{CommitStampsSenderApplicationName, prefixed("dispatch-commit-stamps")},
 				{"dispatch-listener test", "dispatch-listener test"},
 				{"dispatch-sender test", "dispatch-sender test"},
 				{"custom test", "custom test"},
