@@ -643,6 +643,7 @@ type Machine struct {
 	stopUnconfirmed       bool
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
+	releaseCustodyRead    bool // a release restart read custody under the lock this event holds
 	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
@@ -1004,15 +1005,11 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		if !start.Holds(m.claim) {
 			return nil
 		}
-		if m.deps.TaskClaim != nil {
-			held, err := m.deps.TaskClaim(ctx, m.claim.Token)
-			if err != nil || held {
-				return err
-			}
+		if err := m.releaseRestartCustody(ctx); err != nil {
+			return m.yieldReleaseRestart(ctx, err, nil, nil)
 		}
-		if err := m.checkPendingTaskImport(ctx); err != nil {
-			return err
-		}
+		m.releaseCustodyRead = true
+		defer func() { m.releaseCustodyRead = false }()
 		if err := m.startedBy(ctx, start.Row, nil); err != nil {
 			return err
 		}
@@ -2363,7 +2360,7 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 }
 
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, retryingEnded bool) error {
-	if m.deps.TaskClaim != nil {
+	if m.deps.TaskClaim != nil && !m.releaseCustodyRead {
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
 		if err != nil {
 			return err
@@ -2371,7 +2368,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		if exact {
 			if m.claim.ProjectReleaseStopped && m.claim.treeRoot() {
 				if m.claim.State == StateQueued {
-					return m.requeueReleaseRestart(ctx, true)
+					return m.yieldReleaseRestart(ctx, errReleaseCustodyTaken, nil, nil)
 				}
 				if m.deps.TaskStartDue != nil {
 					m.deps.TaskStartDue(m.current())
@@ -2560,8 +2557,16 @@ func (m *Machine) checkPendingTaskImport(ctx context.Context) error {
 	}
 }
 
+// checkReleaseCustody is the custody check ordered with a released architect's process start.
 func (m *Machine) checkReleaseCustody(ctx context.Context, c Claim) error {
-	if !c.ProjectReleaseStopped || !c.treeRoot() || m.deps.TaskClaim == nil {
+	if !c.ProjectReleaseStopped || !c.treeRoot() {
+		return nil
+	}
+	return m.nativeCustody(ctx, c)
+}
+
+func (m *Machine) nativeCustody(ctx context.Context, c Claim) error {
+	if m.deps.TaskClaim == nil {
 		return nil
 	}
 	held, err := m.deps.TaskClaim(ctx, c.Token)
@@ -2572,6 +2577,35 @@ func (m *Machine) checkReleaseCustody(ctx context.Context, c Claim) error {
 		return errReleaseCustodyTaken
 	}
 	return nil
+}
+
+// releaseRestartCustody is the one custody check of a release restart's try: native task custody took the claim
+// (errReleaseCustodyTaken), a staged task import holds its kept process (errTaskImportPending), or a read failed
+// (ErrLaunchWaits). yieldReleaseRestart is the one reaction to it.
+func (m *Machine) releaseRestartCustody(ctx context.Context) error {
+	if err := m.nativeCustody(ctx, m.claim); err != nil {
+		return err
+	}
+	return m.checkPendingTaskImport(ctx)
+}
+
+// yieldReleaseRestart reacts to a release restart's custody check. Native custody's claim is queued for the task
+// roster; a pending task import keeps the claim queued on its kept process with its boot relaunch owed; a failed
+// read waits. A try under way (try != nil) frees its pod grant and relaunches at its probe after a failed read.
+func (m *Machine) yieldReleaseRestart(ctx context.Context, err error, try *launchTry, granted *podGrant) error {
+	if granted != nil {
+		m.podStartFailed(granted.hold)
+	}
+	switch {
+	case errors.Is(err, errReleaseCustodyTaken):
+		return m.requeueReleaseRestart(ctx, true)
+	case errors.Is(err, errTaskImportPending):
+		return m.awaitTaskImport(ctx, err)
+	case try != nil:
+		m.relaunchAtProbe(*try)
+		return errors.Join(err, m.persist(ctx))
+	}
+	return err
 }
 
 func (m *Machine) requeueReleaseRestart(ctx context.Context, native bool) error {
@@ -2654,28 +2688,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 	}()
 	stopAsked := false
 	for {
-		if l.releaseRestart {
-			if err := m.checkReleaseCustody(starting, m.claim); err != nil {
-				if granted != nil {
-					m.podStartFailed(granted.hold)
-				}
-				if errors.Is(err, errReleaseCustodyTaken) {
-					return m.requeueReleaseRestart(starting, true)
-				}
-				m.relaunchAtProbe(l)
-				return errors.Join(err, m.persist(starting))
-			}
-			if err := m.checkPendingTaskImport(starting); err != nil {
-				if granted != nil {
-					m.podStartFailed(granted.hold)
-				}
-				if errors.Is(err, errTaskImportPending) {
-					return m.awaitTaskImport(starting, err)
-				}
-				m.relaunchAtProbe(l)
-				return errors.Join(err, m.persist(starting))
+		if l.releaseRestart && !m.releaseCustodyRead {
+			if err := m.releaseRestartCustody(starting); err != nil {
+				return m.yieldReleaseRestart(starting, err, &l, granted)
 			}
 		}
+		m.releaseCustodyRead = false
 		var token string
 		var hold *podHold
 		if granted != nil {
