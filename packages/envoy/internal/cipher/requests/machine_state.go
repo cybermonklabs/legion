@@ -104,13 +104,14 @@ var (
 	// and repositories.
 	ErrTargetRefused = errors.New("the request's target is refused")
 	// ErrTargetRepositoriesRefused is the refusal of a target that names repositories of a profile
-	// served from a github-installations secret (policy.TypeGitHubInstallations): that profile's
-	// tokens were minted for each installation whole, ahead of any request, and a token cannot be
-	// cut to repositories once it is minted, so a target of such a profile names its account
-	// alone (gitHubScope). It is an ErrTargetRefused, so every reader of that refusal (the approval
+	// served from a github-installations secret (policy.TypeGitHubInstallations) other than exactly
+	// the profile's repositories of its account: that profile's tokens were minted ahead of any
+	// request, and a token cannot be cut to repositories once it is minted, so a target of such a
+	// profile names its account alone, or the very repositories its token was cut to
+	// (gitHubScope). It is an ErrTargetRefused, so every reader of that refusal (the approval
 	// page, the judge, the proxy, IsRefusal) reads it as one, and the API answers it a code of its
 	// own, TARGET_REPOSITORIES_REFUSED. Its returned error names the profile and the account to
-	// name instead.
+	// name instead, and the repositories, for a profile that names some.
 	ErrTargetRepositoriesRefused = fmt.Errorf("%w: a token minted ahead of the request cannot be cut to repositories", ErrTargetRefused)
 	// ErrSessionIDInvalid: the request's own session_id override (requests.session_id — an
 	// unsigned claim any enrolled process may send, never verified against a signature) is longer
@@ -2260,7 +2261,7 @@ func (m *Machine) ExpirePending(ctx context.Context, now time.Time) (int, error)
 	if err != nil {
 		return 0, err
 	}
-	return m.endPending(ctx, tx, requestsPastDeadline, now, now, requestEnd{
+	return m.endPending(ctx, tx, requestsPastDeadline, now, requestEnd{
 		State: "expired", Actor: "broker", DecidedAt: &now, Detail: "no answer before the request expired",
 	})
 }
@@ -2346,7 +2347,7 @@ func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) error {
 		return err
 	}
 	actor := SignInOffActor
-	_, err = m.endPending(ctx, tx.Tx, requestsByIDs, undecidable, now, requestEnd{
+	_, err = m.endPending(ctx, tx.Tx, requestsByIDs, undecidable, requestEnd{
 		State: "denied", Actor: actor, DecidedBy: &actor, DecidedAt: &now, Detail: policy.ReasonSignInOff,
 		PolicyRevision: set.Head.Revision,
 	})
@@ -2360,12 +2361,12 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 
 // endPending ends, as end says, every request scope and arg select that is still pending, in tx, a
 // READ COMMITTED transaction its caller has just begun for this alone and hands over: it records
-// in tx the wake that each ended request's session is owed (endedRequestWakes), commits tx, or
-// rolls it back where one of these failed, and logs one grant-log line per request once tx has
-// committed, since one audit row was written per request. It answers how many requests it ended.
-// Its callers are ExpirePending, whose transaction takes no fence, and denyUndecidable, whose
-// transaction beginFenced began.
-func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, now time.Time, end requestEnd) (int, error) {
+// in tx the wake that each ended request's session is owed (endedRequestWakes), as of
+// end.DecidedAt, which each caller sets, commits tx, or rolls it back where one of these failed,
+// and logs one grant-log line per request once tx has committed, since one audit row was written
+// per request. It answers how many requests it ended. Its callers are ExpirePending, whose
+// transaction takes no fence, and denyUndecidable, whose transaction beginFenced began.
+func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
 	if err != nil {
@@ -2377,7 +2378,7 @@ func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope,
 			return 0, err
 		}
 		for _, w := range owed {
-			if err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, now); err != nil {
+			if err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, *end.DecidedAt); err != nil {
 				return 0, err
 			}
 		}
