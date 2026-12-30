@@ -188,7 +188,8 @@ func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *se
 // kube-state-metrics serves of the read service's Deployment, whose labels no list holds. Each value a
 // label matcher of it selects or excludes is that label's value on a sample the program's list holds for
 // the series, from its scrape, where a sample without the label reads "", and each rule's thresholds are
-// its parameters, each compared at its production value. A matcher on a label the scrape adds, not
+// its parameters, each compared at its production value. The read service's list holds the samples with
+// an outcome label alone. A matcher on a label the scrape adds, not
 // the process (labelsTheScrapeAdds, Managed Prometheus's target labels), is not read against the
 // list, which holds the process's own labels only. A regular expression's values are the strings
 // labels.Matcher.SetMatches lists for it, and one whose values it cannot list is refused.
