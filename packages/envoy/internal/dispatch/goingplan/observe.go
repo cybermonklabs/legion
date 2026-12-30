@@ -82,7 +82,19 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 	switch tool.Class {
 	case goingtools.CreatePlain:
 		shown.Item = change.project
-		after = pickFields(change.body, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
+		made := pickFields(change.body, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
+		named, err := json.Marshal(made["assignee"])
+		if err != nil {
+			return Observation{}, err
+		}
+		if string(named) == "null" {
+			person, err := json.Marshal(lookups.Person.ID)
+			if err != nil {
+				return Observation{}, err
+			}
+			made["assignee"] = json.RawMessage(person)
+		}
+		after = made
 	case goingtools.Link:
 		shown.Item = change.ask.ID
 		if change.ask.IssueKey != nil {
@@ -258,7 +270,7 @@ func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args
 		}
 		shown.Item, shown.Issue, shown.Claim = issue.Key, issue.Key, issueHolder(&issue)
 		values := issueValues(&issue, observedFields(issueUpdate, goingtools.Field, args))
-		values.Key, values.Title, values.Status = &issue.Key, &issue.Title, &issue.Status
+		values.Key, values.Title, values.Status, values.Assignee = &issue.Key, &issue.Title, &issue.Status, &issue.Assignee
 		return observationAfter(shown, values)
 	}
 	if issue.Key != shown.Item || issue.Key != shown.Issue {
