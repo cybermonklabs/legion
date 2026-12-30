@@ -7,6 +7,7 @@ SELECTION holds one target label a line, or the one line //... for every target.
 DIRECTORY/<part>.txt for each part that has a target and prints those parts as a JSON list, which
 is the workflow's matrix. A target belongs to the part that names the deepest directory above its
 package. The Dispatch layout suite and its shards run together outside the other web tests.
+Expand the browser suite e2e_all before dividing targets: it includes those same layout shards.
 The agent-session tests share a job with their control inventory.
 A target below no named directory belongs to `rest`, so a new package needs no edit here.
 It fails, and prints no list, unless the files hold each selected target exactly once.
@@ -31,10 +32,10 @@ PARTS = {
     'sessions': ('packages/daemon/internal/agentsession',),
     'envoy': ('packages/envoy',),
     'libraries': ('packages/envoy/internal',),
-    'scenarios': ('packages/envoy/scripts',),
+    'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),
     'dispatch': ('packages/envoy/internal/dispatch',),
     'programs': ('packages/envoy/cmd',),
-    'server': ('packages/envoy/cmd/dispatch',),
+    'server': ('packages/envoy/cmd/dispatch', 'packages/envoy/internal/dispatch/telemetry'),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
     'layout': ('packages/design', 'packages/envoy-client', 'packages/proof-editor'),
@@ -100,6 +101,19 @@ def targets(selection):
         if prefix + 'all' in selected:
             selected.remove(prefix + 'all')
             selected.update(package_rules(prefix))
+    suite = WEB + 'e2e_all'
+    if suite in selected:
+        tests = subprocess.check_output([
+            os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
+            '--strict_test_suite', '--order_output=no', '--output=label', f'tests({suite})',
+        ], text=True).splitlines()
+        if not tests:
+            sys.exit(f'::error::Bazel returned no tests for {suite}')
+        selected.remove(suite)
+        for label in tests:
+            if not label.startswith(WEB) or not re.fullmatch(r'[^\s:*]+', label[len(WEB):]) or label in (suite, WEB + 'all'):
+                sys.exit(f'::error::Unexpected test for {suite}: {label!r}')
+            selected.add(label)
     return sorted(selected)
 
 
