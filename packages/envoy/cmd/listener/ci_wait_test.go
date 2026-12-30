@@ -49,17 +49,24 @@ func TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead(t *testing.T) {
 	publish(t, client, newEnvelope("github", subject, payload(head)))
 
 	for _, test := range []struct {
-		name    string
-		sha     string
-		timeout string
-		want    int
+		name     string
+		sha      string
+		timeout  string
+		deadline time.Time
+		want     int
 	}{
-		{"stored result", head, "3s", http.StatusOK},
-		{"unrelated stored result", other, "25ms", http.StatusRequestTimeout},
+		{"stored result", head, "3s", time.Time{}, http.StatusOK},
+		{"unrelated stored result", other, "25ms", time.Time{}, http.StatusRequestTimeout},
+		{"elapsed caller deadline with a stored result", head, "3s", time.Now().Add(-time.Minute), http.StatusRequestTimeout},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			request := httptest.NewRequest(http.MethodGet, "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha="+test.sha+"&timeout="+test.timeout, nil)
+			if !test.deadline.IsZero() {
+				query := request.URL.Query()
+				query.Set("deadline", test.deadline.Format(time.RFC3339Nano))
+				request.URL.RawQuery = query.Encode()
+			}
 			mux.ServeHTTP(recorder, request)
 			if recorder.Code != test.want {
 				t.Fatalf("HTTP %d %s, want %d", recorder.Code, recorder.Body, test.want)
@@ -228,6 +235,7 @@ func TestCIWaitOrdersSettlementsForOneSHA(t *testing.T) {
 		name         string
 		observations []string
 		want         int
+		wantRuns     string
 	}{
 		{
 			name: "generation orders equal check runs",
@@ -260,7 +268,7 @@ func TestCIWaitOrdersSettlementsForOneSHA(t *testing.T) {
 				`"generation":1,"check_runs":[{"name":"test","id":11,"conclusion":"success"}]`,
 				`"generation":9,"check_runs":[{"name":"build","id":19,"conclusion":"failure"},{"name":"test","id":11,"conclusion":"success"}]`,
 			},
-			want: 1,
+			wantRuns: `[{"name":"build","id":20,"conclusion":"success"},{"name":"test","id":11,"conclusion":"success"}]`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -277,8 +285,72 @@ func TestCIWaitOrdersSettlementsForOneSHA(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/v1/github/checks/wait?repo=example%%2Frepo&pr=%d&sha=%s&timeout=5s", pr, head), nil)
 			reply := httptest.NewRecorder()
 			mux.ServeHTTP(reply, request)
-			if reply.Code != http.StatusOK || strings.TrimSpace(reply.Body.String()) != want {
-				t.Errorf("HTTP %d %s, want %s", reply.Code, reply.Body, want)
+			if reply.Code != http.StatusOK {
+				t.Fatalf("HTTP %d %s, want a check settlement", reply.Code, reply.Body)
+			}
+			if tc.wantRuns != "" {
+				var result struct {
+					CheckRuns json.RawMessage `json:"check_runs"`
+				}
+				if err := json.Unmarshal(reply.Body.Bytes(), &result); err != nil || string(result.CheckRuns) != tc.wantRuns {
+					t.Errorf("settlement %s, want check runs %s", reply.Body, tc.wantRuns)
+				}
+			} else if strings.TrimSpace(reply.Body.String()) != want {
+				t.Errorf("got %s, want %s", reply.Body, want)
+			}
+		})
+	}
+}
+
+func TestCIWaitMergesRetainedCheckRuns(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
+	const head = "1234567890abcdef1234567890abcdef12345678"
+	const first = `"generation":8,"check_runs":[{"name":"build","id":20,"conclusion":"failure"},{"name":"test","id":10,"conclusion":"success"}],"failed":{"count":1,"checks":["build"]},"passed":{"count":1,"checks":["test"]},"failing_checks":[{"name":"build","url":"https://example.com/build/20"}]`
+	for i, tc := range []struct {
+		name    string
+		next    string
+		buildID int
+		failed  int
+	}{
+		{"omitted", `"generation":1,"check_runs":[{"name":"test","id":11,"conclusion":"success"}],"failed":{"count":0,"checks":[]},"passed":{"count":1,"checks":["test"]}`, 20, 1},
+		{"older", `"generation":9,"check_runs":[{"name":"build","id":19,"conclusion":"success"},{"name":"test","id":11,"conclusion":"success"}],"failed":{"count":0,"checks":[]},"passed":{"count":2,"checks":["build","test"]}`, 20, 1},
+		{"newer", `"generation":1,"check_runs":[{"name":"build","id":21,"conclusion":"success"},{"name":"test","id":11,"conclusion":"success"}],"failed":{"count":0,"checks":[]},"passed":{"count":2,"checks":["build","test"]}`, 21, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := 62 + i
+			subject := fmt.Sprintf("notifications.github.example.repo.pr.%d.checks", pr)
+			for _, observation := range []string{first, tc.next} {
+				payload := fmt.Sprintf(`{"kind":"checks","repo":"example/repo","number":"%d","sha":%q,%s}`, pr, head, observation)
+				publish(t, client, newEnvelope("github", subject, payload))
+			}
+			request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/v1/github/checks/wait?repo=example%%2Frepo&pr=%d&sha=%s&timeout=5s", pr, head), nil)
+			reply := httptest.NewRecorder()
+			mux.ServeHTTP(reply, request)
+			var result struct {
+				CheckRuns []struct {
+					Name string
+					ID   int
+				} `json:"check_runs"`
+				Failed struct {
+					Count  int
+					Checks []string
+				}
+				Passed        struct{ Count int }
+				FailingChecks []struct{ Name, URL string } `json:"failing_checks"`
+			}
+			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &result) != nil {
+				t.Fatalf("HTTP %d %s, want a check settlement", reply.Code, reply.Body)
+			}
+			if len(result.CheckRuns) != 2 || result.CheckRuns[0].Name != "build" || result.CheckRuns[0].ID != tc.buildID ||
+				result.CheckRuns[1].Name != "test" || result.CheckRuns[1].ID != 11 || result.Failed.Count != tc.failed ||
+				len(result.Failed.Checks) != tc.failed || len(result.FailingChecks) != tc.failed || result.Passed.Count != 2-tc.failed {
+				t.Fatalf("settlement %s, want build %d, test 11 and %d failures", reply.Body, tc.buildID, tc.failed)
+			}
+			if tc.failed != 0 && (result.Failed.Checks[0] != "build" || result.FailingChecks[0].Name != "build" || result.FailingChecks[0].URL != "https://example.com/build/20") {
+				t.Fatalf("settlement %s, want the failing build and its URL", reply.Body)
 			}
 		})
 	}

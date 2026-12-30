@@ -105,3 +105,38 @@ func TestGhWaitCIReceivesDeliveryLossAfterItsDeadline(t *testing.T) {
 		t.Fatalf("exit %d, stdout %q, stderr %q, want exit 1 and the listener's HTTP 503", code, &stdout, &stderr)
 	}
 }
+
+func TestGhWaitCIRejectsSettlementAfterDeadline(t *testing.T) {
+	// Not parallel: sets the command's Envoy URL and PATH.
+	const sha = "1234567890abcdef1234567890abcdef12345678"
+	var sent atomic.Bool
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timeout, err := time.ParseDuration(r.URL.Query().Get("timeout"))
+		if err != nil {
+			t.Errorf("parse the listener's wait timeout: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		timer := time.NewTimer(timeout + 125*time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			sent.Store(true)
+			fmt.Fprintf(w, `{"kind":"checks","repo":"example/repo","number":"42","sha":%q,"check_runs":[{"name":"build","id":20,"conclusion":"success"}]}`, sha)
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(listener.Close)
+
+	dir := t.TempDir()
+	if err := execfile.Write(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENVOY_URL", listener.URL)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stdout, stderr bytes.Buffer
+	code := runGh(t.Context(), []string{"wait-ci", "--repo", "example/repo", "--pr", "42", "--sha", sha, "--timeout", "500ms"}, &stdout, &stderr)
+	if code != 4 || !strings.Contains(stderr.String(), "timed out") || stdout.Len() != 0 || !sent.Load() {
+		t.Fatalf("exit %d, stdout %q, stderr %q, listener sent %v; want exit 4 and no settlement", code, &stdout, &stderr, sent.Load())
+	}
+}

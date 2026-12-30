@@ -50,21 +50,22 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 1
 	}
 	endpoint = endpoint.JoinPath(listenerwire.CheckWaitPath)
-	endpoint.RawQuery = wait.Query().Encode()
-	deadline, cancel := context.WithTimeout(ctx, wait.Timeout)
+	waitCtx, cancel := context.WithTimeout(ctx, wait.Timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(deadline, http.MethodGet, endpoint.String(), nil)
+	waitUntil, _ := waitCtx.Deadline()
+	wait.Deadline = waitUntil
+	endpoint.RawQuery = wait.Query().Encode()
+	req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		fmt.Fprintln(stderr, "legion gh wait-ci: invalid Envoy request")
 		return 1
 	}
 	if err := authorizeGhWait(req); err != nil {
-		return ghWaitEnd(deadline.Err(), wait, stderr, err.Error())
+		return ghWaitEnd(waitCtx.Err(), wait, stderr, err.Error())
 	}
-	if err := deadline.Err(); err != nil {
+	if err := waitCtx.Err(); err != nil {
 		return ghWaitEnd(err, wait, stderr, "Envoy subscription connection failed")
 	}
-	waitUntil, _ := deadline.Deadline()
 	wait.Timeout = time.Until(waitUntil)
 	if wait.Timeout <= 0 {
 		return ghWaitEnd(context.DeadlineExceeded, wait, stderr, "")
@@ -76,7 +77,7 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(req)
 	if err != nil {
-		return ghWaitEnd(replyCtx.Err(), wait, stderr, "Envoy subscription connection failed")
+		return ghWaitEnd(waitCtx.Err(), wait, stderr, "Envoy subscription connection failed")
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusRequestTimeout {
@@ -93,9 +94,14 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	if response.StatusCode != http.StatusOK {
 		return ghWaitEnd(ctx.Err(), wait, stderr, fmt.Sprintf("Envoy subscription unavailable (HTTP %d)", response.StatusCode))
 	}
+	stopRead := context.AfterFunc(waitCtx, func() { _ = response.Body.Close() })
+	defer stopRead()
 	body, err := io.ReadAll(io.LimitReader(response.Body, listenerwire.CheckWaitMaxPayload+1))
+	if !time.Now().Before(waitUntil) {
+		return ghWaitEnd(context.DeadlineExceeded, wait, stderr, "")
+	}
 	if err != nil {
-		return ghWaitEnd(replyCtx.Err(), wait, stderr, "Envoy subscription closed before sending the result")
+		return ghWaitEnd(waitCtx.Err(), wait, stderr, "Envoy subscription closed before sending the result")
 	}
 	settlement, ok := wait.Match(body)
 	if !ok {

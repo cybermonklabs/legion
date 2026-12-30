@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -41,7 +43,16 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 		}
 		owner, repo, _ := strings.Cut(wait.Repo, "/")
 		subject := contracts.GithubSubject(owner, repo, "pr."+wait.PR+".checks")
-		ctx, cancel := context.WithTimeout(r.Context(), wait.Timeout)
+		now := time.Now()
+		waitUntil := now.Add(wait.Timeout)
+		if !wait.Deadline.IsZero() && wait.Deadline.Before(waitUntil) {
+			waitUntil = wait.Deadline
+		}
+		if !waitUntil.After(now) {
+			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
+			return
+		}
+		ctx, cancel := context.WithDeadline(r.Context(), waitUntil)
 		defer cancel()
 		if d.checkWaitShutdown != nil {
 			var cancelShutdown context.CancelCauseFunc
@@ -111,7 +122,7 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 			writeJSONError(w, http.StatusUnauthorized, "Envoy credential no longer authorizes this wait")
 		case errors.Is(context.Cause(ctx), errCheckWaitLost):
 			writeJSONError(w, http.StatusServiceUnavailable, "check subscription unavailable")
-		case errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, errCheckWaitLost):
+		case (errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(waitUntil)) && !errors.Is(err, errCheckWaitLost):
 			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
 		case errors.Is(err, errCheckWaitRepository):
 			writeJSONError(w, http.StatusForbidden, err.Error())
@@ -200,6 +211,16 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 			return "", cleanup, err
 		}
 		if meta.NumPending == 0 && latest.payload != "" {
+			if latest.merged {
+				encoded, err := json.Marshal(latest.summary)
+				if err != nil {
+					return "", cleanup, err
+				}
+				if len(encoded) > listenerwire.CheckWaitMaxPayload {
+					return "", cleanup, errors.New("merged check settlement exceeds the response limit")
+				}
+				return string(encoded), cleanup, nil
+			}
 			return latest.payload, cleanup, nil
 		}
 	}
@@ -208,8 +229,10 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 
 type checkWaitResult struct {
 	payload    string
+	summary    cistore.Summary
 	generation uint64
 	attemptIDs map[string]int64
+	merged     bool
 }
 
 func (latest *checkWaitResult) observe(msg *nats.Msg, subject string, wait listenerwire.CheckWait) {
@@ -227,7 +250,13 @@ func (latest *checkWaitResult) observe(msg *nats.Msg, subject string, wait liste
 	if order == cievidence.AttemptSetOlder || (order == cievidence.AttemptSetEqual && settlement.Generation <= latest.generation) {
 		return
 	}
+	var summary cistore.Summary
+	if json.Unmarshal([]byte(envelope.Payload), &summary) != nil {
+		return
+	}
+	latest.merged = latest.payload != "" && mergeCheckWaitSummary(latest.summary, &summary)
 	latest.payload = envelope.Payload
+	latest.summary = summary
 	latest.generation = settlement.Generation
 	if latest.attemptIDs == nil {
 		latest.attemptIDs = make(map[string]int64, len(settlement.CheckRuns))
@@ -235,4 +264,97 @@ func (latest *checkWaitResult) observe(msg *nats.Msg, subject string, wait liste
 	for _, run := range settlement.CheckRuns {
 		latest.attemptIDs[run.Name] = max(latest.attemptIDs[run.Name], run.ID)
 	}
+}
+
+func mergeCheckWaitSummary(held cistore.Summary, incoming *cistore.Summary) bool {
+	reported := make(map[string]uint64, len(incoming.CheckRuns))
+	for _, group := range []cistore.StatusGroup{incoming.Failed, incoming.Passed, incoming.Cancelled, incoming.Skipped} {
+		for _, name := range group.Checks {
+			reported[name] = 0
+		}
+	}
+	for _, run := range incoming.CheckRuns {
+		reported[run.Name] = run.ID
+	}
+	retain := make(map[string]bool)
+	for _, group := range []cistore.StatusGroup{held.Failed, held.Passed, held.Cancelled, held.Skipped} {
+		for _, name := range group.Checks {
+			if _, exists := reported[name]; !exists {
+				retain[name] = true
+			}
+		}
+	}
+	for _, run := range held.CheckRuns {
+		if run.ID > reported[run.Name] {
+			retain[run.Name] = true
+		}
+	}
+	statusChanged := mergeCheckWaitStatuses(held.Statuses, &incoming.Statuses)
+	if len(retain) == 0 {
+		return statusChanged
+	}
+	mergeGroup := func(previous, next cistore.StatusGroup) cistore.StatusGroup {
+		checks := mergeCheckWaitEntries(previous.Checks, next.Checks, retain, func(name string) string { return name })
+		return cistore.StatusGroup{Count: len(checks), Checks: checks}
+	}
+	previousApps, nextApps := held.CheckRunsByApp, incoming.CheckRunsByApp
+	if len(previousApps) != 0 || len(nextApps) != 0 {
+		if len(previousApps) == 0 {
+			previousApps = held.CheckRuns
+		}
+		if len(nextApps) == 0 {
+			nextApps = incoming.CheckRuns
+		}
+		incoming.CheckRunsByApp = mergeCheckWaitEntries(previousApps, nextApps, retain, func(run cistore.CheckRunRef) string { return run.Name })
+	}
+	incoming.CheckRuns = mergeCheckWaitEntries(held.CheckRuns, incoming.CheckRuns, retain, func(run cistore.CheckRunRef) string { return run.Name })
+	incoming.ConcludedRuns = mergeCheckWaitEntries(held.ConcludedRuns, incoming.ConcludedRuns, retain, func(run cistore.ConcludedRunRef) string { return run.Name })
+	incoming.FailingChecks = mergeCheckWaitEntries(held.FailingChecks, incoming.FailingChecks, retain, func(check cistore.FailingCheck) string { return check.Name })
+	incoming.Failed = mergeGroup(held.Failed, incoming.Failed)
+	incoming.Passed = mergeGroup(held.Passed, incoming.Passed)
+	incoming.Cancelled = mergeGroup(held.Cancelled, incoming.Cancelled)
+	incoming.Skipped = mergeGroup(held.Skipped, incoming.Skipped)
+	return true
+}
+
+func mergeCheckWaitEntries[T any](held, incoming []T, retain map[string]bool, name func(T) string) []T {
+	merged := make([]T, 0, len(incoming))
+	for _, entry := range incoming {
+		if !retain[name(entry)] {
+			merged = append(merged, entry)
+		}
+	}
+	for _, entry := range held {
+		if retain[name(entry)] {
+			merged = append(merged, entry)
+		}
+	}
+	slices.SortStableFunc(merged, func(a, b T) int { return strings.Compare(name(a), name(b)) })
+	return merged
+}
+
+func mergeCheckWaitStatuses(held []cistore.StatusRef, incoming *[]cistore.StatusRef) bool {
+	current := make(map[string]cistore.StatusRef, len(*incoming))
+	for _, status := range *incoming {
+		current[status.Context] = status
+	}
+	changed := false
+	for _, status := range held {
+		next, found := current[status.Context]
+		heldAt, _ := time.Parse(time.RFC3339Nano, status.CreatedAt)
+		nextAt, _ := time.Parse(time.RFC3339Nano, next.CreatedAt)
+		if !found || heldAt.After(nextAt) {
+			current[status.Context] = status
+			changed = true
+		}
+	}
+	if changed {
+		merged := make([]cistore.StatusRef, 0, len(current))
+		for _, status := range current {
+			merged = append(merged, status)
+		}
+		slices.SortFunc(merged, func(a, b cistore.StatusRef) int { return strings.Compare(a.Context, b.Context) })
+		*incoming = merged
+	}
+	return changed
 }

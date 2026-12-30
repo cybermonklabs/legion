@@ -26,6 +26,7 @@ _CI_WAIT = [
     "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
     "TestCIWaitDrainsHTTPWhenAnAccountReadStalls",
     "TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead",
+    "TestCIWaitMergesRetainedCheckRuns",
     "TestCIWaitOrdersSettlementsForOneSHA",
     "TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement",
     "TestCIWaitRefusesARealBrokerTokenRevokedWhileWaiting",

@@ -20,10 +20,11 @@ const CheckWaitMaxPayload = 8 << 20
 
 // CheckWait identifies the pull request head and bounds the wait.
 type CheckWait struct {
-	Repo    string
-	PR      string
-	SHA     string
-	Timeout time.Duration
+	Repo     string
+	PR       string
+	SHA      string
+	Timeout  time.Duration
+	Deadline time.Time
 }
 
 var checkWaitRepo = regexp.MustCompile(`^[A-Za-z0-9-]{1,100}/[A-Za-z0-9_.-]{1,100}$`)
@@ -38,13 +39,25 @@ func (w CheckWait) Valid() bool {
 
 // Query renders the request parameters.
 func (w CheckWait) Query() url.Values {
-	return url.Values{"repo": {w.Repo}, "pr": {w.PR}, "sha": {w.SHA}, "timeout": {w.Timeout.String()}}
+	query := url.Values{"repo": {w.Repo}, "pr": {w.PR}, "sha": {w.SHA}, "timeout": {w.Timeout.String()}}
+	if !w.Deadline.IsZero() {
+		query.Set("deadline", w.Deadline.Format(time.RFC3339Nano))
+	}
+	return query
 }
 
 // CheckWaitQuery reads the query parameters of a wait request.
 func CheckWaitQuery(values url.Values) CheckWait {
 	timeout, _ := time.ParseDuration(values.Get("timeout"))
-	return CheckWait{Repo: values.Get("repo"), PR: values.Get("pr"), SHA: strings.ToLower(values.Get("sha")), Timeout: timeout}
+	w := CheckWait{Repo: values.Get("repo"), PR: values.Get("pr"), SHA: strings.ToLower(values.Get("sha")), Timeout: timeout}
+	if values.Has("deadline") {
+		deadline, err := time.Parse(time.RFC3339Nano, values.Get("deadline"))
+		if err != nil || deadline.IsZero() {
+			w.Timeout = 0
+		}
+		w.Deadline = deadline
+	}
+	return w
 }
 
 // CheckWaitSettlement holds the fields needed to identify and order settlements.
