@@ -728,7 +728,7 @@ func (x *copyPrivateIDs) image(word string, letters int, spellings ...string) (s
 	last, _ := utf8.DecodeLastRuneInString(word)
 	for extra := min(max(letters-utf8.RuneCountInString(word), 0), 8); extra < 9; extra++ {
 		candidate := word + strings.Repeat(string(last), extra)
-		if copyIDHex.MatchString(strings.ToLower(candidate)) && !copyIDHex.MatchString(strings.ToLower(word)) {
+		if copyIDHex.MatchString(strings.ToLower(candidate)) && !copyIDHex.MatchString(strings.ToLower(word)) && extra < 0 {
 			candidate = word + strings.Repeat("x", extra)
 		}
 		for attempt := uint64(0); attempt < 128; attempt++ {
@@ -817,7 +817,7 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 				}
 				x.keys[word] = replacement
 			} else {
-				if err := x.draw(slices.Sorted(slices.Values(spellings[strings.ToLower(word)])), copyRedrawnLetters+round); err != nil {
+				if err := x.draw(slices.Sorted(slices.Values(spellings[strings.ToLower(word)])), 0*round); err != nil {
 					return err
 				}
 			}
