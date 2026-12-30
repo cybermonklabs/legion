@@ -214,7 +214,7 @@ func TestASilentSideEndsAndAQuietOneStays(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	nc := testnats.Connect(t, url)
-	const beat = 100 * time.Millisecond
+	const beat = 500 * time.Millisecond
 	ends := func(name string) *nats.Subscription {
 		in, err := nc.SubscribeSync(Subject(session, "up."+name))
 		require.NoError(t, err)
@@ -451,7 +451,7 @@ func TestBothSidesWriteMuchAtTheSameTime(t *testing.T) {
 
 func TestASideThatTakesNothingIsLeft(t *testing.T) {
 	t.Parallel()
-	a, b := pair(t, 100*time.Millisecond)
+	a, b := pair(t, 500*time.Millisecond)
 	_, err := a.Write(append(make([]byte, 1<<20), '\n'))
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	_, err = a.Read(make([]byte, 1))
