@@ -117,9 +117,13 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		}
 		payload := make([]map[string]any, len(installations))
 		for i, inst := range installations {
+			var account string
+			if len(inst.repos) != 0 {
+				account, _, _ = strings.Cut(inst.repos[0], "/")
+			}
 			payload[i] = map[string]any{
 				"id": inst.id, "app_slug": "delivery-test",
-				"account":     map[string]any{"login": fmt.Sprintf("account-%d", inst.id)},
+				"account":     map[string]any{"login": account},
 				"permissions": f.permissions,
 			}
 			if inst.suspended {
