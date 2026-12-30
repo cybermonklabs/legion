@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -90,10 +90,19 @@ function client(): QueryClient {
   return queries;
 }
 
-function Pane({ busy = false, children }: { busy?: boolean; children: ReactNode }): ReactNode {
+function Pane({
+  busy = false,
+  children,
+  queries,
+}: {
+  busy?: boolean;
+  children: ReactNode;
+  queries?: QueryClient;
+}): ReactNode {
+  const [own] = useState(client);
   return (
     <MemoryRouter>
-      <QueryClientProvider client={client()}>
+      <QueryClientProvider client={queries ?? own}>
         <div data-test-column="">
           <section data-inbox-pane-scroller="">
             <div data-test-item="">{busy ? <div aria-busy="true" /> : null}</div>
@@ -120,7 +129,7 @@ const NEWEST = {
 function conversation(unread = false, busy = false) {
   return (
     <Pane busy={busy}>
-      <FootConversation count={14} newest={NEWEST} unread={unread}>
+      <FootConversation count={14} newest={NEWEST} threadId="thread-1" unread={unread}>
         <p>The newest replies</p>
       </FootConversation>
     </Pane>
@@ -215,6 +224,129 @@ test("a pane that changes size decides again, but not while the reader types in 
   expect(form(view), "the list's toggle or the window decide").toBe("line");
   view.unmount();
 });
+
+test("the reader's own fold or unfold stands against the item, the pane's size and a return to the item", async () => {
+  const user = userEvent.setup();
+  const queries = client();
+  const pane = (threadId: string) => (
+    <Pane queries={queries}>
+      <FootConversation count={14} newest={NEWEST} threadId={threadId} unread={false}>
+        <p>The newest replies</p>
+      </FootConversation>
+    </Pane>
+  );
+  const view = render(pane("thread-1"));
+  expect(form(view)).toBe("open");
+  await user.click(screen.getByRole("button", { expanded: true }));
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(form(view)).toBe("line");
+  sizes.width = 1400;
+  sizes.pane = 1000;
+  resized(column(view));
+  resized(item(view));
+  expect(form(view), "a wider pane keeps the reader's fold").toBe("line");
+  view.unmount();
+
+  const other = render(pane("thread-2"));
+  expect(form(other), "another item follows the rule").toBe("open");
+  other.unmount();
+
+  const back = render(pane("thread-1"));
+  expect(form(back), "back on the item, the reader's fold").toBe("line");
+  await user.click(screen.getByRole("button", { expanded: false }));
+  back.unmount();
+
+  sizes.item = 4000;
+  const tight = render(pane("thread-1"));
+  expect(form(tight), "the reader's unfold, in a pane with less room").toBe("open");
+  tight.unmount();
+});
+
+test("a foot that grows while its item opens counts in the decision", () => {
+  const view = render(conversation());
+  expect(form(view)).toBe("open");
+  sizes.foot = 260;
+  resized(view.container.querySelector("[data-held-foot]"));
+  expect(form(view)).toBe("line");
+  view.unmount();
+});
+
+const REPLY_HEIGHT = 100;
+const AREA_HEIGHT = 250;
+
+function drawnReplies(ids: readonly number[], unread: readonly number[], author = NEWEST.author) {
+  const newest = ids.at(-1) ?? 0;
+  return (
+    <FootConversation
+      count={ids.length}
+      newest={{ ...NEWEST, author, id: `reply-${newest}` }}
+      threadId="thread-1"
+      unread={unread.includes(newest)}
+    >
+      {ids.map((id) => (
+        <div
+          data-inbox-thread-turn={id}
+          data-inbox-thread-unread={unread.includes(id) ? "" : undefined}
+          key={id}
+        />
+      ))}
+    </FootConversation>
+  );
+}
+
+function layReplies(): () => void {
+  const rect = spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  rect.mockImplementation(function (this: HTMLElement) {
+    const box = (top: number, height: number) => new DOMRect(0, top, 300, height);
+    const area = this.closest<HTMLElement>("[data-foot-replies]");
+    if (area === null) return box(0, 0);
+    if (this === area) return box(0, AREA_HEIGHT);
+    const place = [...area.querySelectorAll("[data-inbox-thread-turn]")].indexOf(this);
+    return box(12 + place * REPLY_HEIGHT - area.scrollTop, REPLY_HEIGHT);
+  });
+  return () => rect.mockRestore();
+}
+
+function repliesArea(view: { container: HTMLElement }): HTMLElement {
+  const area = view.container.querySelector<HTMLElement>("[data-foot-replies]");
+  if (area === null) throw new Error("the conversation is not open");
+  return area;
+}
+
+test("the open conversation starts at the first unread reply", () => {
+  const restore = layReplies();
+  const view = render(<Pane>{drawnReplies([1, 2, 3, 4, 5, 6], [3, 4, 5, 6])}</Pane>);
+  try {
+    expect(repliesArea(view).scrollTop).toBe(2 * REPLY_HEIGHT);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+for (const [who, author, at, moves] of [
+  ["another person's reply leaves a reader who scrolled up in place", NEWEST.author, 100, false],
+  ["another person's reply comes into view for a reader at the end", NEWEST.author, 362, true],
+  ["the reader's own reply comes into view", { id: "alice", kind: "user" }, 100, true],
+] as const) {
+  test(`when a reply lands in the open conversation, ${who}`, () => {
+    const restore = layReplies();
+    const queries = client();
+    const pane = (ids: readonly number[], by: typeof NEWEST.author | typeof author) => (
+      <Pane queries={queries}>{drawnReplies(ids, [], by as typeof NEWEST.author)}</Pane>
+    );
+    const view = render(pane([1, 2, 3, 4, 5, 6], NEWEST.author));
+    try {
+      const area = repliesArea(view);
+      area.scrollTop = at;
+      view.rerender(pane([1, 2, 3, 4, 5, 6, 7], author));
+      expect(area.scrollTop).toBe(moves ? 6 * REPLY_HEIGHT : at);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
 
 test("closed, the line reads the newest reply's author, age and start, the unread mark and the count; open, the count; it and Escape close it", async () => {
   sizes.item = 2000;

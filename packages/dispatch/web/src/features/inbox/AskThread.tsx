@@ -58,7 +58,7 @@ import {
   useQuotePlacement,
 } from "../threads/quote-reply";
 import { RepliesHead } from "../threads/RepliesHead";
-import { threadLayout } from "../threads/thread-layout";
+import { useSteadyThreadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -127,6 +127,7 @@ const AskReply = memo(function AskReply({
         aria-current={current ? "true" : undefined}
         className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2 text-sm"
         data-reply=""
+        data-reply-unread={unread ? "" : undefined}
         ref={markRef}
       >
         <p
@@ -528,7 +529,7 @@ export function AskThread({
   const inFoot = useInHeldFoot();
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
-  const { composerFirst, folded, shown } = threadLayout({
+  const { composerFirst, folded, shown } = useSteadyThreadLayout(held, ask.id, {
     collapse: true,
     order: held ? "oldest" : order,
     replies,
@@ -608,6 +609,7 @@ export function AskThread({
               id: newestReply.id,
               tree: newestReply.body_tree,
             }}
+            threadId={ask.id}
             unread={unread?.has(newestReply.id) === true}
           >
             {fold}

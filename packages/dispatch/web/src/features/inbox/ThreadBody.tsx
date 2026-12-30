@@ -84,7 +84,7 @@ import { FootConversation } from "../threads/FootConversation";
 import { quoteInto } from "../threads/quote-reply";
 import { RepliesHead } from "../threads/RepliesHead";
 import { QuotableText } from "../threads/SelectedWordsBar";
-import { threadLayout, unreadWrites } from "../threads/thread-layout";
+import { unreadWrites, useSteadyThreadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard, type AskCardHead } from "./AskCard";
@@ -303,7 +303,7 @@ function ThreadTurns({
   const held = usePaneHoldsFoot() && (framed || columnThread);
   const [order, setOrder] = useThreadOrder();
   const firstUnread = useRef<HTMLDivElement>(null);
-  const { composerFirst, folded, shown } = threadLayout({
+  const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {
     collapse: true,
     order: held ? "oldest" : order,
     replies,
@@ -318,7 +318,7 @@ function ThreadTurns({
     const unreadFrom = firstUnread.current;
     if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
   }, [openAt]);
-  const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
+  const firstUnreadId = [...(held || root === undefined ? [] : [root]), ...shown].find((turn) =>
     unread.has(turn.id)
   )?.id;
   const newestId = (replies.at(-1) ?? root)?.id;
@@ -359,6 +359,7 @@ function ThreadTurns({
                 id: newest.id,
                 tree: newest.tree,
               }}
+              threadId={threadId}
               unread={unread.has(newest.id)}
             >
               {fold}
@@ -747,7 +748,7 @@ function AskThreadBody({
     <div
       className={pane === null ? "mt-2" : PANE_FILL}
       data-inbox-thread={thread.thread_id}
-      ref={markNewest}
+      ref={pane === null ? markNewest : undefined}
     >
       {}
       <AskCard
@@ -761,6 +762,7 @@ function AskThreadBody({
         head={head ?? replyAskIssueHead(thread)}
         initialThread={read.data}
         key={read.data.ask.id}
+        markRead={pane !== null}
         owner={document}
         thread="inline"
         threadOn={threadOwner(thread)}

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -37,6 +37,20 @@ export interface FootReply {
 const OPENING_MS = 2500;
 
 const DRAWING = '[aria-busy="true"]';
+const REPLY = "[data-inbox-thread-turn], [data-reply]";
+const UNREAD_REPLY = "[data-inbox-thread-unread], [data-reply-unread]";
+const REPLIES_TOP_ROOM = 12;
+
+const readersChoices = new WeakMap<QueryClient, Map<string, boolean>>();
+
+function choicesOf(client: QueryClient): Map<string, boolean> {
+  let choices = readersChoices.get(client);
+  if (choices === undefined) {
+    choices = new Map();
+    readersChoices.set(client, choices);
+  }
+  return choices;
+}
 
 interface FootState {
   readonly cap: number;
@@ -57,12 +71,12 @@ function engagedIn(foot: HTMLElement): boolean {
 
 function useFootOpen(
   root: HTMLElement | null,
-  area: RefObject<HTMLElement | null>
+  area: RefObject<HTMLElement | null>,
+  threadId: string
 ): [FootState, (open: boolean) => void] {
+  const choices = choicesOf(useQueryClient());
   const [state, setState] = useState<FootState>({ cap: 0, open: false });
-  const chosen = useRef(false);
   useLayoutEffect(() => {
-    chosen.current = false;
     const foot = root?.closest<HTMLElement>("[data-held-foot]");
     const column = root?.closest("[data-held-foot-slot]")?.parentElement;
     const scroller = column?.querySelector<HTMLElement>(":scope > [data-inbox-pane-scroller]");
@@ -70,18 +84,20 @@ function useFootOpen(
     if (foot == null || column == null || scroller == null || !(drawn instanceof HTMLElement)) {
       return;
     }
-    const read = () => {
+    const read = (): FootState => {
       const style = getComputedStyle(scroller);
       const padding =
         (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
       const pane = column.clientHeight;
       return {
         cap: openRepliesCap(pane),
-        open: conversationOpens({
-          foot: foot.offsetHeight - (area.current?.offsetHeight ?? 0),
-          item: drawn.offsetHeight + padding,
-          pane,
-        }),
+        open:
+          choices.get(threadId) ??
+          conversationOpens({
+            foot: foot.offsetHeight - (area.current?.offsetHeight ?? 0),
+            item: drawn.offsetHeight + padding,
+            pane,
+          }),
       };
     };
     let drawnAt: number | null = null;
@@ -96,10 +112,14 @@ function useFootOpen(
         parts?.disconnect();
         return;
       }
-      if (!itemDrew() || chosen.current || engagedIn(foot)) return;
+      if (!itemDrew() || engagedIn(foot)) return;
       setState(read());
     };
-    setState(itemDrew() ? read() : { cap: openRepliesCap(column.clientHeight), open: false });
+    setState(
+      itemDrew()
+        ? read()
+        : { cap: openRepliesCap(column.clientHeight), open: choices.get(threadId) ?? false }
+    );
     let width = column.clientWidth;
     let height = column.clientHeight;
     const paneSizes = new ResizeObserver(() => {
@@ -111,12 +131,12 @@ function useFootOpen(
         setState((was) => ({ ...was, cap: next.cap }));
         return;
       }
-      chosen.current = false;
       setState(next);
     });
     paneSizes.observe(column);
     const itemSizes = new ResizeObserver(decideForItem);
     itemSizes.observe(drawn);
+    itemSizes.observe(foot);
     if (drawnAt === null) {
       parts = new MutationObserver(decideForItem);
       parts.observe(drawn, { attributeFilter: ["aria-busy"], childList: true, subtree: true });
@@ -126,12 +146,49 @@ function useFootOpen(
       itemSizes.disconnect();
       parts?.disconnect();
     };
-  }, [area, root]);
+  }, [area, choices, root, threadId]);
   const choose = (open: boolean) => {
-    chosen.current = true;
+    choices.set(threadId, open);
     setState((was) => ({ ...was, open }));
   };
   return [state, choose];
+}
+
+function showFrom(replies: HTMLElement, reply: Element | undefined): void {
+  if (reply === undefined) return;
+  const top = reply.getBoundingClientRect().top - replies.getBoundingClientRect().top;
+  replies.scrollTop += top - replies.clientTop - REPLIES_TOP_ROOM;
+}
+
+function useRepliesPlace(
+  area: RefObject<HTMLElement | null>,
+  { count, mine, open }: { count: number; mine: boolean; open: boolean }
+): void {
+  const placed = useRef<{ readonly count: number; readonly open: boolean }>({ count, open: false });
+  useLayoutEffect(() => {
+    const was = placed.current;
+    placed.current = { count, open };
+    const replies = area.current;
+    if (!open || replies === null) return;
+    if (!was.open) {
+      const unread = replies.querySelector(UNREAD_REPLY);
+      if (unread === null) replies.scrollTop = replies.scrollHeight;
+      else showFrom(replies, unread);
+      return;
+    }
+    const landed = count - was.count;
+    if (landed <= 0) return;
+    const drawn = [...replies.querySelectorAll(REPLY)];
+    if (mine) {
+      showFrom(replies, drawn.at(-1));
+      return;
+    }
+    const lastSeen = drawn.at(-landed - 1);
+    const sawTheEnd =
+      lastSeen === undefined ||
+      lastSeen.getBoundingClientRect().bottom <= replies.getBoundingClientRect().bottom + 1;
+    if (sawTheEnd) showFrom(replies, drawn.at(-landed));
+  }, [area, count, mine, open]);
 }
 
 function UnreadDot(): ReactNode {
@@ -163,17 +220,19 @@ export function FootConversation({
   children,
   count,
   newest,
+  threadId,
   unread,
 }: {
   children: ReactNode;
   count: number;
   newest: FootReply;
+  threadId: string;
   unread: boolean;
 }): ReactNode {
   useRelativeTimeTick();
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const area = useRef<HTMLDivElement>(null);
-  const [{ cap, open }, choose] = useFootOpen(root, area);
+  const [{ cap, open }, choose] = useFootOpen(root, area, threadId);
   const areaId = useId();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const names = useAgentText(newest.author);
@@ -183,11 +242,7 @@ export function FootConversation({
     if (open || mine) setSeen(newest.id);
   }, [mine, newest.id, open]);
   const fresh = !open && !mine && (unread || newest.id !== seen);
-  useLayoutEffect(() => {
-    const replies = area.current;
-    if (!open || replies === null) return;
-    if (replies.scrollHeight > replies.clientHeight) replies.scrollTop = replies.scrollHeight;
-  }, [open]);
+  useRepliesPlace(area, { count, mine, open });
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape inside the conversation closes it; the keys belong to the line and the replies it holds.
     <div
