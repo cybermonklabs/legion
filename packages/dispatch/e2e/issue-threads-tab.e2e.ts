@@ -918,6 +918,97 @@ test("with the browser's scroll anchoring off, a jump to the end or the middle o
   }
 });
 
+async function endOfList(page: Page): Promise<{ readonly below: number; readonly top: number }> {
+  return page.locator("[data-issue-threads-scroller]").evaluate(async (element) => {
+    for (let frame = 0; frame < 30; frame += 1) {
+      const drawn = Promise.withResolvers<void>();
+      requestAnimationFrame(() => drawn.resolve());
+      await drawn.promise;
+    }
+    return {
+      below: Math.round(element.scrollHeight - element.clientHeight - element.scrollTop),
+      top: Math.round(element.scrollTop),
+    };
+  });
+}
+
+// SLOW(>=2s): it seeds fifteen threads and reads the list at four widths.
+test("End and End after Home reach the end of the Threads list at once at every width, Jump to latest stands hidden in a wide list and adds nothing to its height, and the reader's own scroll after End stays @webkit @firefox", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(15);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const jumpTo = page.getByRole("button", { name: /^Jump to latest/u });
+    const jumpBox = page.locator("[data-issue-threads-jump]");
+    for (const [width, height] of [
+      [390, 844],
+      [800, 600],
+      [1024, 600],
+      [1440, 600],
+    ] as const) {
+      const wide = width >= 1024;
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(15);
+      const tall = await scroller.evaluate((box) => box.scrollHeight);
+      if (wide) {
+        await expect
+          .soft(jumpBox, `${width} px: Jump to latest in the list at its top`)
+          .toHaveCount(1);
+        await expect(jumpTo, `${width} px: Jump to latest read out at the top`).toHaveCount(0);
+        expect(
+          await jumpBox.evaluateAll((buttons) =>
+            buttons.some((button) => {
+              button.focus();
+              return document.activeElement === button;
+            })
+          ),
+          `${width} px: the hidden Jump to latest takes the focus`
+        ).toBe(false);
+      }
+      await list(page).evaluate((element) => element.focus({ preventScroll: true }));
+      for (const press of ["the first End", "End after Home"]) {
+        await page.keyboard.press("End");
+        const landed = await scroller.evaluate((box) => Math.round(box.scrollTop));
+        await expect(jumpTo, `${width} px, ${press}`).toBeInViewport({ ratio: 1 });
+        const end = await endOfList(page);
+        expect.soft(end.below, `${width} px, ${press}: px left below`).toBe(0);
+        expect.soft(end.top, `${width} px, ${press}: the list's place after End`).toBe(landed);
+        if (wide) {
+          expect
+            .soft(await scroller.evaluate((box) => box.scrollHeight), `${width} px: the height`)
+            .toBe(tall);
+        }
+        await page.keyboard.press("Home");
+        await expect(jumpTo).toHaveCount(0);
+      }
+      if (wide) {
+        await scroller.evaluate((box) => {
+          box.scrollTop = box.scrollHeight;
+        });
+        expect
+          .soft((await endOfList(page)).below, `${width} px: px left below the scroll bar's end`)
+          .toBe(0);
+        await page.keyboard.press("Home");
+        await expect(jumpTo).toHaveCount(0);
+      }
+      await page.keyboard.press("End");
+      await expect(jumpTo).toBeInViewport({ ratio: 1 });
+      await scroller.hover();
+      const { top } = await endOfList(page);
+      await page.mouse.wheel(0, -60);
+      await expect.poll(async () => (await endOfList(page)).top).toBeLessThan(top);
+      const moved = await endOfList(page);
+      expect((await endOfList(page)).top, `${width} px: the reader's own place`).toBe(moved.top);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds 52 threads, more than one page of the list.
 test("on a phone Back returns to the list's place and to the row that was opened, or to the list when that row is not drawn, and a failed Show more says so beside the button", async ({
   browser,
@@ -2391,9 +2482,19 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const panel = page.locator("#issue-threads-panel");
+    const pinStored = () =>
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "PUT" &&
+          new URL(response.url()).pathname === `/api/v1/me/issues/${seeded.key}/state` &&
+          (response.request().postDataJSON() as { dismissed?: unknown } | null)?.dismissed !==
+            undefined
+      );
     const pinIn = async (path: string) => {
       await page.goto(path);
+      const stored = pinStored();
       await panel.getByRole("button", { exact: true, name: "Pin" }).click();
+      expect((await stored).ok(), "the page did not store the pin").toBe(true);
       await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toHaveAttribute(
         "aria-pressed",
         "true"
@@ -2422,7 +2523,9 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     await expect(cards.filter({ hasText: question })).toHaveCount(1);
 
     await page.goto(threadsAt(seeded.key, seeded.note));
+    const unpinned = pinStored();
     await panel.getByRole("button", { exact: true, name: "Unpin" }).click();
+    expect((await unpinned).ok(), "the page did not store the unpin").toBe(true);
     await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toHaveAttribute(
       "aria-pressed",
       "false"
