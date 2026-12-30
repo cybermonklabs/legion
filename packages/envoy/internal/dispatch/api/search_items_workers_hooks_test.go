@@ -4,16 +4,42 @@ package api
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+type commitDuringEachBatch struct {
+	t        *testing.T
+	database *store.Store
+	armed    bool
+	batches  int
+	ids      []string
+}
+
+func (c *commitDuringEachBatch) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !c.armed || !strings.Contains(data.SQL, "insert into search_items ") {
+		return ctx
+	}
+	c.batches++
+	if c.batches <= 5 {
+		id := uuid.NewString()
+		searchItemsCommit(c.t, c.database, "commit a comment while a batch runs", []searchItemsStatement{insertSearchComment(id, "A comment that came in during a batch.")})
+		c.ids = append(c.ids, id)
+	}
+	return ctx
+}
+
+func (c *commitDuringEachBatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // A write that commits while a worker batch runs is drained by the same pass, and a pass that keeps
 // finding such writes still ends: after its first batch that took rows and was not full it makes one

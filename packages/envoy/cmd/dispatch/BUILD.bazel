@@ -553,6 +553,7 @@ _DISPATCH_TEST_PARTS = [
     ),
     dict(
         cases = [
+            "TestTheProductionBinaryHoldsNoHookPath",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
             "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
             "TestTheProductionServerAnswersTheNewIssueSettingsOfItsDeployment",

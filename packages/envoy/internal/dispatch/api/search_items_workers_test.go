@@ -469,29 +469,6 @@ func TestASearchWorkerPassSendsNoBatchOverAnEmptyQueue(t *testing.T) {
 	}
 }
 
-type commitDuringEachBatch struct {
-	t        *testing.T
-	database *store.Store
-	armed    bool
-	batches  int
-	ids      []string
-}
-
-func (c *commitDuringEachBatch) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !c.armed || !strings.Contains(data.SQL, "insert into search_items ") {
-		return ctx
-	}
-	c.batches++
-	if c.batches <= 5 {
-		id := uuid.NewString()
-		searchItemsCommit(c.t, c.database, "commit a comment while a batch runs", []searchItemsStatement{insertSearchComment(id, "A comment that came in during a batch.")})
-		c.ids = append(c.ids, id)
-	}
-	return ctx
-}
-
-func (c *commitDuringEachBatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
 // A refused database statement and a refused commit both leave the queue intact, release the
 // worker lease and the caller's pool mark, and leave the session reusable. Closing the session
 // instead of rolling back would conceal a lease accidentally taken for the session.
