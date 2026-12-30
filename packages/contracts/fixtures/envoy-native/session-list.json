@@ -20,6 +20,42 @@
       }
     },
     {
+      "name": "a change on a base with each field at its highest number or its longest text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\",\"list_seq\":9007199254740991,\"write\":\"ffffffffffffffffffffffffffffffff\"},\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": false,
+        "base": {
+          "log_id": "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
+          "list_seq": 9007199254740991,
+          "write": "ffffffffffffffffffffffffffffffff"
+        },
+        "add": [],
+        "remove": [],
+        "whole": false,
+        "saved": [],
+        "new_session": false
+      }
+    },
+    {
+      "name": "a change on a base with each field at its lowest number or its shortest text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"l\",\"list_seq\":1,\"write\":\"00000000000000000000000000000000\"},\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": false,
+        "base": {
+          "log_id": "l",
+          "list_seq": 1,
+          "write": "00000000000000000000000000000000"
+        },
+        "add": [],
+        "remove": [],
+        "whole": false,
+        "saved": [],
+        "new_session": false
+      }
+    },
+    {
       "name": "the first list of a program",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "decoded": {
@@ -136,6 +172,35 @@
           }
         },
         "path_change": 0
+      }
+    },
+    {
+      "name": "a program whose session has moved up to the largest number, with 1 letter saved",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"path_change\":9007199254740991,\"path_change_saved\":\"m\"}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": true,
+        "base": null,
+        "add": [],
+        "remove": [],
+        "whole": false,
+        "saved": [],
+        "new_session": false,
+        "presence": {
+          "protocol": 1,
+          "session_id": "ses_a",
+          "client_instance_id": "i1",
+          "instance_missing": false,
+          "plugin": "p",
+          "plugin_version": "1",
+          "machine_id": "",
+          "host": "h",
+          "dir": "/",
+          "title": "",
+          "capabilities": []
+        },
+        "path_change": 9007199254740991,
+        "path_change_saved": "m"
       }
     },
     {
@@ -323,6 +388,27 @@
       }
     },
     {
+      "name": "a replaced session with the longest name",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"replaces\":[\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"]}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": false,
+        "base": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "list_seq": 90180,
+          "write": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+        },
+        "add": [],
+        "remove": [],
+        "whole": false,
+        "saved": [],
+        "new_session": false,
+        "replaces": [
+          "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+        ]
+      }
+    },
+    {
       "name": "no session that this one replaced",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"replaces\":[],\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "decoded": {
@@ -494,6 +580,96 @@
       }
     },
     {
+      "name": "a whole list of the stay 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"came_by\":1,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": true,
+        "base": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "list_seq": 90180,
+          "write": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+        },
+        "add": ["notifications.github.acme.api.pr.>"],
+        "remove": [],
+        "whole": true,
+        "last_write": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+        "came_by": 1,
+        "saved": [],
+        "new_session": false,
+        "presence": {
+          "protocol": 1,
+          "session_id": "ses_a",
+          "client_instance_id": "6f1c0d8a2b3e4f5061728394a5b6c7d8",
+          "instance_missing": false,
+          "plugin": "@sjawhar/pi-envoy",
+          "plugin_version": "0.42.0",
+          "machine_id": "",
+          "host": "devbox",
+          "dir": "/home/agent/legion",
+          "title": "INFRA-8631 implementer",
+          "capabilities": ["aside", "btw", "steer"],
+          "tmux_place": {
+            "socket": "/tmp/tmux-1000/default",
+            "server_pid": "4242",
+            "session_name": "legion",
+            "window_id": "@3",
+            "window_index": 2,
+            "window_name": "implementer",
+            "pane_id": "%7",
+            "pane_index": 1,
+            "layout": "b25d,80x24,0,0,7",
+            "zoomed": false
+          }
+        }
+      }
+    },
+    {
+      "name": "a whole list of the stay with the largest number",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"came_by\":9007199254740991,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": true,
+        "base": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "list_seq": 90180,
+          "write": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+        },
+        "add": ["notifications.github.acme.api.pr.>"],
+        "remove": [],
+        "whole": true,
+        "last_write": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+        "came_by": 9007199254740991,
+        "saved": [],
+        "new_session": false,
+        "presence": {
+          "protocol": 1,
+          "session_id": "ses_a",
+          "client_instance_id": "6f1c0d8a2b3e4f5061728394a5b6c7d8",
+          "instance_missing": false,
+          "plugin": "@sjawhar/pi-envoy",
+          "plugin_version": "0.42.0",
+          "machine_id": "",
+          "host": "devbox",
+          "dir": "/home/agent/legion",
+          "title": "INFRA-8631 implementer",
+          "capabilities": ["aside", "btw", "steer"],
+          "tmux_place": {
+            "socket": "/tmp/tmux-1000/default",
+            "server_pid": "4242",
+            "session_name": "legion",
+            "window_id": "@3",
+            "window_index": 2,
+            "window_name": "implementer",
+            "pane_id": "%7",
+            "pane_index": 1,
+            "layout": "b25d,80x24,0,0,7",
+            "zoomed": false
+          }
+        }
+      }
+    },
+    {
       "name": "a whole list without the last entry",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"came_by\":null,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "refused": true,
@@ -508,6 +684,12 @@
     {
       "name": "a whole list after an entry that is no id",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b\",\"came_by\":null,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "last_write is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a whole list after an entry whose id has 33 digits",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b\",\"came_by\":7,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "refused": true,
       "reason": "last_write is not 32 lowercase hexadecimal characters"
     },
@@ -532,6 +714,12 @@
     {
       "name": "a whole list of the stay 0",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"came_by\":0,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "came_by is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a whole list of a stay past 2^53 - 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[],\"whole\":true,\"last_write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\",\"came_by\":9007199254740992,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "refused": true,
       "reason": "came_by is not a whole number from 1 to 9007199254740991"
     },
@@ -587,6 +775,24 @@
       }
     },
     {
+      "name": "the end of a list with an id of 1 byte",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":true,\"list_id\":\"s\"}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "end": true,
+        "list_id": "s"
+      }
+    },
+    {
+      "name": "the end of a list with an id of 97 bytes",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":true,\"list_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "end": true,
+        "list_id": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+      }
+    },
+    {
       "name": "a field that a later release asks with",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false,\"want\":[\"x\"]}",
       "decoded": {
@@ -622,6 +828,18 @@
       "reason": "request_id is not 32 lowercase hexadecimal characters"
     },
     {
+      "name": "a request id of 31 characters",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcde\",\"end\":true,\"list_id\":\"s1.0a\"}",
+      "refused": true,
+      "reason": "request_id is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a request id of 33 characters",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef0\",\"end\":true,\"list_id\":\"s1.0a\"}",
+      "refused": true,
+      "reason": "request_id is not 32 lowercase hexadecimal characters"
+    },
+    {
       "name": "an end that is none",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":false,\"list_id\":\"s1\"}",
       "refused": true,
@@ -630,6 +848,18 @@
     {
       "name": "an end without the id of a list",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":true}",
+      "refused": true,
+      "reason": "list_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "the end of a list with an empty id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":true,\"list_id\":\"\"}",
+      "refused": true,
+      "reason": "list_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "the end of a list with an id of 98 bytes",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":true,\"list_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
       "refused": true,
       "reason": "list_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
     },
@@ -652,8 +882,26 @@
       "reason": "log_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
     },
     {
+      "name": "a base in a log with an empty id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "log_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a base in a log with an id of 98 bytes",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "log_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
       "name": "a base at 0",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":0,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "list_seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a base past 2^53 - 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":9007199254740992,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false}",
       "refused": true,
       "reason": "list_seq is not a whole number from 1 to 9007199254740991"
     },
@@ -666,6 +914,12 @@
     {
       "name": "a base whose write has 31 digits",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "write is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a base whose write has 33 digits",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false}",
       "refused": true,
       "reason": "write is not 32 lowercase hexadecimal characters"
     },
@@ -712,6 +966,18 @@
       "reason": "path_change is not a whole number from 0 to 9007199254740991"
     },
     {
+      "name": "a move below 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"path_change\":-1}",
+      "refused": true,
+      "reason": "path_change is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "a move past 2^53 - 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"path_change\":9007199254740992}",
+      "refused": true,
+      "reason": "path_change is not a whole number from 0 to 9007199254740991"
+    },
+    {
       "name": "what was saved of a move without a start",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false,\"path_change_saved\":\"7.m0f3\"}",
       "refused": true,
@@ -740,6 +1006,12 @@
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"replaces\":[\"ses_b\",\"a.b\"],\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
       "refused": true,
       "reason": "replaces 1 is not a session id of the native path"
+    },
+    {
+      "name": "a replaced session with a name one byte too long",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180,\"write\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"},\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"replaces\":[\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"]}",
+      "refused": true,
+      "reason": "replaces 0 is not a session id of the native path"
     },
     {
       "name": "a replaced session that is no text",
@@ -866,6 +1138,122 @@
       }
     },
     {
+      "name": "a change that stands with each field at its highest number or its longest text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\",\"list_seq\":9007199254740991,\"write\":\"ffffffffffffffffffffffffffffffff\",\"list_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"topics\":[],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"]}],\"taken_off\":{\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\":[\"a\"]},\"left_out\":9007199254740991,\"left_out_since\":9007199254740991,\"came_by\":9007199254740991},\"added\":[],\"refused\":[{\"topic\":\"a\",\"reason\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"}],\"later\":{\"topics\":[\"a\"],\"retry_after_ms\":9007199254740991},\"replaced\":{\"ses_b\":{\"status\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"},\"ses_c\":{\"status\":\"try_again\",\"retry_after_ms\":9007199254740991}},\"gap\":{\"gap_id\":\"ffffffffffffffffffffffffffffffff\",\"kind\":\"gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg\",\"session\":\"ses_a\",\"mailbox_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"last_lost\":9007199254740991,\"since\":9007199254740991},\"path_change_saved\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
+            "list_seq": 9007199254740991,
+            "write": "ffffffffffffffffffffffffffffffff",
+            "list_id": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+            "topics": [],
+            "leaves_out": [
+              {
+                "topic": "a",
+                "what": ["wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"]
+              }
+            ],
+            "taken_off": {
+              "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr": ["a"]
+            },
+            "left_out": 9007199254740991,
+            "left_out_since": 9007199254740991,
+            "came_by": 9007199254740991
+          },
+          "added": [],
+          "refused": [
+            {
+              "topic": "a",
+              "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+            }
+          ],
+          "later": {
+            "topics": ["a"],
+            "retry_after_ms": 9007199254740991
+          },
+          "replaced": {
+            "ses_b": {
+              "status": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+            },
+            "ses_c": {
+              "status": "try_again",
+              "retry_after_ms": 9007199254740991
+            }
+          },
+          "gap": {
+            "gap_id": "ffffffffffffffffffffffffffffffff",
+            "kind": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+            "session": "ses_a",
+            "mailbox_id": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+            "last_lost": 9007199254740991,
+            "since": 9007199254740991
+          },
+          "path_change_saved": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+        }
+      }
+    },
+    {
+      "name": "a change that stands with each field at its lowest number or its shortest text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"l\",\"list_seq\":1,\"write\":\"00000000000000000000000000000000\",\"list_id\":\"s\",\"topics\":[],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"w\"]}],\"taken_off\":{\"r\":[\"a\"]},\"left_out\":1,\"left_out_since\":1,\"came_by\":1},\"added\":[],\"refused\":[{\"topic\":\"a\",\"reason\":\"r\"}],\"later\":{\"topics\":[\"a\"],\"retry_after_ms\":1},\"replaced\":{\"ses_b\":{\"status\":\"w\"},\"ses_c\":{\"status\":\"try_again\",\"retry_after_ms\":1}},\"gap\":{\"gap_id\":\"00000000000000000000000000000000\",\"kind\":\"g\",\"session\":\"ses_a\",\"mailbox_id\":\"m\",\"last_lost\":1,\"since\":1},\"path_change_saved\":\"m\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "l",
+            "list_seq": 1,
+            "write": "00000000000000000000000000000000",
+            "list_id": "s",
+            "topics": [],
+            "leaves_out": [
+              {
+                "topic": "a",
+                "what": ["w"]
+              }
+            ],
+            "taken_off": {
+              "r": ["a"]
+            },
+            "left_out": 1,
+            "left_out_since": 1,
+            "came_by": 1
+          },
+          "added": [],
+          "refused": [
+            {
+              "topic": "a",
+              "reason": "r"
+            }
+          ],
+          "later": {
+            "topics": ["a"],
+            "retry_after_ms": 1
+          },
+          "replaced": {
+            "ses_b": {
+              "status": "w"
+            },
+            "ses_c": {
+              "status": "try_again",
+              "retry_after_ms": 1
+            }
+          },
+          "gap": {
+            "gap_id": "00000000000000000000000000000000",
+            "kind": "g",
+            "session": "ses_a",
+            "mailbox_id": "m",
+            "last_lost": 1,
+            "since": 1
+          },
+          "path_change_saved": "m"
+        }
+      }
+    },
+    {
       "name": "a change that stands after a move between the paths",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"came_by\":7},\"added\":[],\"refused\":[],\"path_change_saved\":\"7.m0f3_A-z\"}}",
       "decoded": {
@@ -887,6 +1275,37 @@
           },
           "added": [],
           "refused": [],
+          "path_change_saved": "7.m0f3_A-z"
+        }
+      }
+    },
+    {
+      "name": "a topic of the path before that this list did not take over",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"came_by\":7},\"added\":[],\"refused\":[{\"topic\":\"notifications.slack.>\",\"reason\":\"not_taken_over\"}],\"path_change_saved\":\"7.m0f3_A-z\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "write": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f",
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {},
+            "came_by": 7
+          },
+          "added": [],
+          "refused": [
+            {
+              "topic": "notifications.slack.>",
+              "reason": "not_taken_over"
+            }
+          ],
           "path_change_saved": "7.m0f3_A-z"
         }
       }
@@ -1001,6 +1420,33 @@
           "added": [],
           "refused": [],
           "replaced": {}
+        }
+      }
+    },
+    {
+      "name": "a replaced session and the one that has its mail with the longest names",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\":{\"status\":\"held\",\"by\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "write": "4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f",
+            "list_id": "s1.0a",
+            "topics": [],
+            "leaves_out": [],
+            "taken_off": {}
+          },
+          "added": [],
+          "refused": [],
+          "replaced": {
+            "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss": {
+              "status": "held",
+              "by": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+            }
+          }
         }
       }
     },
@@ -1153,6 +1599,18 @@
     {
       "name": "no list after an entry that is no id",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"C4C4C4C4C4C4C4C4C4C4C4C4C4C4C4C4\"}}",
+      "refused": true,
+      "reason": "last_write is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "no list after an entry whose id has 31 digits",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\"}}",
+      "refused": true,
+      "reason": "last_write is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "no list after an entry whose id has 33 digits",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c\"}}",
       "refused": true,
       "reason": "last_write is not 32 lowercase hexadecimal characters"
     },
@@ -1343,6 +1801,22 @@
             "others": false
           },
           "came_by": 9007199254740991
+        }
+      }
+    },
+    {
+      "name": "no list since the move 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"lacks\":{\"projects\":[\"ALPHA\"],\"others\":false},\"came_by\":1}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "no_list",
+          "last_write": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+          "lacks": {
+            "projects": ["ALPHA"],
+            "others": false
+          },
+          "came_by": 1
         }
       }
     },
@@ -1561,6 +2035,28 @@
       }
     },
     {
+      "name": "try again after 1 millisecond",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "unavailable",
+          "retry_after_ms": 1
+        }
+      }
+    },
+    {
+      "name": "try again after the longest wait",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":9007199254740991}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "unavailable",
+          "retry_after_ms": 9007199254740991
+        }
+      }
+    },
+    {
       "name": "try again, from a record with no room for a gap",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":3000,\"gaps_full\":true}}",
       "decoded": {
@@ -1579,6 +2075,28 @@
         "request_id": "0123456789abcdef0123456789abcdef",
         "refusal": {
           "code": "moved_2"
+        }
+      },
+      "read_only": true
+    },
+    {
+      "name": "a refusal of 1 letter that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"c\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "c"
+        }
+      },
+      "read_only": true
+    },
+    {
+      "name": "a refusal of 64 letters that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
         }
       },
       "read_only": true
@@ -1614,6 +2132,54 @@
       "reason": "path_change_saved is not 1 to 256 letters, digits, dots, hyphens and underscores"
     },
     {
+      "name": "a stored change with an empty move",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"path_change_saved\":\"\"}}",
+      "refused": true,
+      "reason": "path_change_saved is not 1 to 256 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a stored change with a move one letter too long",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"path_change_saved\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"}}",
+      "refused": true,
+      "reason": "path_change_saved is not 1 to 256 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcde\",\"refusal\":{\"code\":\"bad_request\"}}",
+      "refused": true,
+      "reason": "request_id is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a request id of 33 characters",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef0\",\"refusal\":{\"code\":\"bad_request\"}}",
+      "refused": true,
+      "reason": "request_id is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "try again after 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":0}}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "try again after a wait past 2^53 - 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":9007199254740992}}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "an empty code",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"\"}}",
+      "refused": true,
+      "reason": "code is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "a code of 65 letters",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}}",
+      "refused": true,
+      "reason": "code is not one lowercase word of at most 64 bytes"
+    },
+    {
       "name": "a status of no release",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"done\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
       "refused": true,
@@ -1638,8 +2204,38 @@
       "reason": "list_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
     },
     {
+      "name": "a list with an empty id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "list_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a list with an id of 98 bytes",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "list_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a list in a log with an empty id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "log_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a list in a log with an id of 98 bytes",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "log_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
       "name": "a list at 0",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":0,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "list_seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a list past 2^53 - 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":9007199254740992,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
       "refused": true,
       "reason": "list_seq is not a whole number from 1 to 9007199254740991"
     },
@@ -1650,8 +2246,26 @@
       "reason": "write is not 32 lowercase hexadecimal characters"
     },
     {
+      "name": "a list whose write has 31 digits",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "write is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a list whose write has 33 digits",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "write is not 32 lowercase hexadecimal characters"
+    },
+    {
       "name": "a list since the move 0",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"came_by\":0},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "came_by is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a list since a move past 2^53 - 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"came_by\":9007199254740992},\"added\":[],\"refused\":[],\"replaced\":{\"ses_b\":{\"status\":\"taken\"}},\"gap\":{\"gap_id\":\"01010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":true},\"path_change_saved\":\"7.m0f3_A-z\"}}",
       "refused": true,
       "reason": "came_by is not a whole number from 1 to 9007199254740991"
     },
@@ -1662,8 +2276,26 @@
       "reason": "came_by is not a whole number from 1 to 9007199254740991"
     },
     {
+      "name": "no list since a move past 2^53 - 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"last_write\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"lacks\":{\"projects\":[\"ALPHA\"],\"others\":false},\"came_by\":9007199254740992}}",
+      "refused": true,
+      "reason": "came_by is not a whole number from 1 to 9007199254740991"
+    },
+    {
       "name": "a stored change with a gap without its id",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"gap\":{\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":true}}}",
+      "refused": true,
+      "reason": "gap_id is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a stored change with a gap whose id has 31 digits",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"came_by\":7},\"added\":[],\"refused\":[],\"replaced\":{\"ses_b\":{\"status\":\"taken\"}},\"gap\":{\"gap_id\":\"1010101010101010101010101010101\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":true},\"path_change_saved\":\"7.m0f3_A-z\"}}",
+      "refused": true,
+      "reason": "gap_id is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a stored change with a gap whose id has 33 digits",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"came_by\":7},\"added\":[],\"refused\":[],\"replaced\":{\"ses_b\":{\"status\":\"taken\"}},\"gap\":{\"gap_id\":\"010101010101010101010101010101010\",\"kind\":\"lost\",\"session\":\"ses_a\",\"mailbox_id\":\"mENVOY_MAILBOXES.0a1b\",\"last_lost\":48200,\"since\":1798387100000,\"open_start\":true},\"path_change_saved\":\"7.m0f3_A-z\"}}",
       "refused": true,
       "reason": "gap_id is not 32 lowercase hexadecimal characters"
     },
@@ -1710,6 +2342,30 @@
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"left_out\":7},\"added\":[],\"refused\":[]}}",
       "refused": true,
       "reason": "left_out_since is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "replaced sessions left out at a time of 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{},\"left_out\":1,\"left_out_since\":0},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "left_out_since is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "replaced sessions left out at a time past 2^53 - 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{},\"left_out\":1,\"left_out_since\":9007199254740992},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "left_out_since is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "fewer than 0 replaced sessions left out",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{},\"left_out\":-1,\"left_out_since\":1},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "left_out is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "more replaced sessions left out than 2^53 - 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{},\"left_out\":9007199254740992,\"left_out_since\":1},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "left_out is not a whole number from 0 to 9007199254740991"
     },
     {
       "name": "replaced sessions left out as a list",
@@ -1760,6 +2416,12 @@
       "reason": "what 0 is not one lowercase word of at most 64 bytes"
     },
     {
+      "name": "a topic that leaves out a word of 65 letters",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[{\"topic\":\"a\",\"what\":[\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"]}],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "what 0 is not one lowercase word of at most 64 bytes"
+    },
+    {
       "name": "a topic that was taken off as one text",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{\"raw_ci\":\"notifications.github.acme.api.pr.>\"}},\"added\":[],\"refused\":[]}}",
       "refused": true,
@@ -1784,6 +2446,18 @@
       "reason": "reason is not one lowercase word of at most 64 bytes"
     },
     {
+      "name": "a refused topic with an empty reason",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"a\",\"reason\":\"\"}]}}",
+      "refused": true,
+      "reason": "reason is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "a refused topic with a reason of 65 letters",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"a\",\"reason\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"}]}}",
+      "refused": true,
+      "reason": "reason is not one lowercase word of at most 64 bytes"
+    },
+    {
       "name": "a refused topic with one to follow that is no text",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"notifications.github.acme.api.pr.>\",\"reason\":\"raw_ci\",\"instead\":1}]}}",
       "refused": true,
@@ -1802,6 +2476,18 @@
       "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
     },
     {
+      "name": "topics for later after 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"later\":{\"topics\":[\"a\"],\"retry_after_ms\":0}}}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "topics for later after a wait past 2^53 - 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"later\":{\"topics\":[\"a\"],\"retry_after_ms\":9007199254740992}}}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
       "name": "a held session without the one that has its mail",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"ses_b\":{\"status\":\"taken\"},\"ses_c\":{\"status\":\"held\"}}}}",
       "refused": true,
@@ -1810,6 +2496,12 @@
     {
       "name": "a session that is held by no session",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"ses_b\":{\"status\":\"taken\"},\"ses_c\":{\"status\":\"held\",\"by\":\"a.b\"}}}}",
+      "refused": true,
+      "reason": "by is not a session id of the native path"
+    },
+    {
+      "name": "a session that is held by one with a name one byte too long",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"ses_b\":{\"status\":\"held\",\"by\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}}}}",
       "refused": true,
       "reason": "by is not a session id of the native path"
     },
@@ -1826,8 +2518,20 @@
       "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
     },
     {
+      "name": "a replaced session to try again after a wait past 2^53 - 1",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"ses_b\":{\"status\":\"try_again\",\"retry_after_ms\":9007199254740992}}}}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
       "name": "a word on a replaced session that is no session",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"a.b\":{\"status\":\"taken\"}}}}",
+      "refused": true,
+      "reason": "names no session id of the native path"
+    },
+    {
+      "name": "a word on a replaced session with a name one byte too long",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\":{\"status\":\"taken\"}}}}",
       "refused": true,
       "reason": "names no session id of the native path"
     },
@@ -1840,6 +2544,18 @@
     {
       "name": "a replaced session without a word",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"ses_b\":{\"by\":\"ses_d\"}}}}",
+      "refused": true,
+      "reason": "status is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "a replaced session with an empty word",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"ses_b\":{\"status\":\"\"}}}}",
+      "refused": true,
+      "reason": "status is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "a replaced session with a word of 65 letters",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"replaced\":{\"ses_b\":{\"status\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"}}}}",
       "refused": true,
       "reason": "status is not one lowercase word of at most 64 bytes"
     },
@@ -1858,6 +2574,18 @@
     {
       "name": "another change under rights that are no hash",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E\"}}",
+      "refused": true,
+      "reason": "context_id is not a context id"
+    },
+    {
+      "name": "another change under rights of 63 characters",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5\"}}",
+      "refused": true,
+      "reason": "context_id is not a context id"
+    },
+    {
+      "name": "another change under rights of 65 characters",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[],\"leaves_out\":[],\"taken_off\":{}},\"context_id\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5\"}}",
       "refused": true,
       "reason": "context_id is not a context id"
     },

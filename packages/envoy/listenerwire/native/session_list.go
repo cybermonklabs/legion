@@ -94,15 +94,15 @@ type SessionListLacks struct {
 	Others   bool
 }
 
-// SessionTopicRefusal is a topic of the request that is not followed, and in Instead the one to follow in its
-// place, where there is one. A session gives its host a Reason of a later release as it stands.
+// SessionTopicRefusal is a topic of the request, or of the path before, that is not followed, and in Instead the
+// one to follow in its place, where there is one. A session gives its host a Reason of a later release as it stands.
 type SessionTopicRefusal struct {
 	Topic   string
 	Reason  string
 	Instead string
 }
 
-// SessionTopicsLater are topics of the request that cannot be judged now.
+// SessionTopicsLater are topics of the request, or of the path before, that cannot be judged now.
 type SessionTopicsLater struct {
 	Topics       []string
 	RetryAfterMs uint64
