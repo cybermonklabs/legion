@@ -814,7 +814,7 @@ func leaveOneUnconfirmed(t *testing.T, owner *Client, consumers *SessionConsumer
 
 const relayRequeueRepeats = 2
 
-func requirePutBack(t *testing.T, consumers *SessionConsumers, session string, filters []string, start SessionConsumerStart, held uint64) {
+func requirePutBack(t *testing.T, consumers *SessionConsumers, session string, filters []string, start SessionConsumerStart, held uint64) *SessionPull {
 	t.Helper()
 	ctx := testwait.Context(t)
 	for range relayRequeueRepeats {
@@ -825,104 +825,16 @@ func requirePutBack(t *testing.T, consumers *SessionConsumers, session string, f
 		}
 		if came > 0 {
 			requireNext(t, pull, held, "the unconfirmed message, which the server put back")
-			return
+			return pull
 		}
 		pull.Stop()
 		if start, err = consumers.RestartAtFloor(ctx, session, filters); err != nil {
 			t.Fatalf("restart again: %v", err)
 		}
 	}
-	requireNext(t, pullSession(t, consumers, session), held, "the unconfirmed message, once the restart was repeated as often as a relay repeats it")
-}
-
-func TestARestartWhoseTwoUpdatesWereAnsweredTooLateLeavesTheNextOneNothingToSend(t *testing.T) {
-	t.Parallel()
-	const session = "ses_answered_too_late"
-	ctx := testwait.Context(t)
-	uri := testnats.URL(t)
-	hold := testnats.StartReplyHold(t, uri)
-	fake := clocktest.New(time.Now())
-	owner, consumers := sessionConsumersThrough(t, uri, hold.URL(), WithClock(fake))
-	filters := []string{contracts.LegacyAgentSubject(session)}
-	held := leaveOneUnconfirmed(t, owner, consumers, session, filters)
-	update := consumerAPI("CREATE", fixedName(t, session))
-
-	call, cancel := clock.WithShownTimeout(fake, ctx, SessionConsumerCallTimeout)
-	defer cancel()
-	first := hold.Hold(update)
-	ended := make(chan error, 1)
-	go func() {
-		_, err := consumers.RestartAtFloor(call, session, filters)
-		ended <- err
-	}()
-	testwait.Receive(t, "the server's answer to the first update to be withheld", first.Withheld())
-	if err := clock.Real().Sleep(ctx, requeueWait); err != nil {
-		t.Fatalf("give the server the time to put the message back that a restart gives it: %v", err)
-	}
-	second := hold.Hold(update)
-	fake.Advance(SessionConsumerCallTimeout)
-	testwait.Receive(t, "the server's answer to the second update to be withheld", second.Withheld())
-	fake.AwaitArmedAt(t, "the second update's wait for its answer", fake.Now().Add(SessionConsumerCallTimeout))
-	fake.Advance(SessionConsumerCallTimeout)
-	if err := testwait.Receive(t, "the restart to end with its second call", ended); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the restart whose two updates went unanswered = %v, want the end of its calls", err)
-	}
-	hold.Release()
-	requireAckWait(t, consumers, session, consumers.ackWait)
-
-	calls := spyOnConsumerCalls(t, owner.Connection())
-	start, err := consumers.RestartAtFloor(ctx, session, filters)
-	if err != nil || start.Created || !start.Redeliver || start.Requeued != 1 {
-		t.Fatalf("the next restart = %+v, %v; want the consumer kept with its one message put back", start, err)
-	}
-	calls.settle(t, owner.Connection())
-	calls.mu.Lock()
-	written := slices.Clone(calls.creates)
-	calls.mu.Unlock()
-	if len(written) != 0 {
-		t.Fatalf("the next restart wrote the consumers %q, want no write: the server had made both updates, and a list whose update always outlasts its call would be written without end", written)
-	}
-	requirePutBack(t, consumers, session, filters, start, held)
-}
-
-func TestARestartAfterOneWhoseSecondUpdateWasLostSendsThatUpdateAlone(t *testing.T) {
-	t.Parallel()
-	const session = "ses_second_update_lost"
-	ctx := testwait.Context(t)
-	uri := testnats.URL(t)
-	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("CREATE", fixedName(t, session)))
-	fake := clocktest.New(time.Now())
-	owner, consumers := sessionConsumersThrough(t, uri, relay.URL(), WithClock(fake))
-	filters := []string{contracts.LegacyAgentSubject(session)}
-	held := leaveOneUnconfirmed(t, owner, consumers, session, filters)
-
-	relay.PassThenDrop(1, 1)
-	ended := make(chan error, 1)
-	go func() {
-		_, err := consumers.RestartAtFloor(ctx, session, filters)
-		ended <- err
-	}()
-	testwait.Until(t, "the second update to be lost", func() (string, bool) {
-		sent := relay.Sent()
-		return fmt.Sprintf("%d updates sent", sent), sent == 2
-	})
-	fake.AwaitArmedAt(t, "the second update's wait for its answer", fake.Now().Add(SessionConsumerCallTimeout))
-	fake.Advance(SessionConsumerCallTimeout)
-	if err := testwait.Receive(t, "the restart to end with its second call", ended); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the restart whose second update was lost = %v, want the end of that call", err)
-	}
-	requireAckWait(t, consumers, session, requeueAckWait)
-
-	relay.PassThenDrop(0, 0)
-	start, err := consumers.RestartAtFloor(ctx, session, filters)
-	if err != nil || start.Created || !start.Redeliver || start.Requeued != 1 {
-		t.Fatalf("the next restart = %+v, %v; want the consumer kept with its one message put back", start, err)
-	}
-	if sent := relay.Sent(); sent != 1 {
-		t.Fatalf("the next restart sent %d updates, want the lost one alone: the consumer still has the short ack wait, so the server has put the message back", sent)
-	}
-	requireAckWait(t, consumers, session, consumers.ackWait)
-	requirePutBack(t, consumers, session, filters, start, held)
+	pull := pullSession(t, consumers, session)
+	requireNext(t, pull, held, "the unconfirmed message, once the restart was repeated as often as a relay repeats it")
+	return pull
 }
 
 var twoFollows = []string{"notifications.team.late-left", "notifications.team.late-kept"}
@@ -938,6 +850,158 @@ func giveUpUpdate(t *testing.T, fake *clocktest.Fake, sent func(), update func(c
 	if err := testwait.Receive(t, "the update to end with its call", ended); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the update that got no answer = %v, want the end of its call", err)
 	}
+}
+
+func awaitSent(t *testing.T, relay *testnats.UnansweredRelay, what string) {
+	t.Helper()
+	testwait.Until(t, what+" to be sent", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent == 1
+	})
+}
+
+func TestARestartWaitsForASecondUpdateThatTakesTheServerThreeSeconds(t *testing.T) {
+	t.Parallel()
+	const session, took = "ses_slow_second_update", 3100 * time.Millisecond
+	ctx := testwait.Context(t)
+	uri := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("CREATE", fixedName(t, session)))
+	fake := clocktest.New(time.Now())
+	owner, consumers := sessionConsumersThrough(t, uri, relay.URL(), WithClock(fake))
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	held := leaveOneUnconfirmed(t, owner, consumers, session, filters)
+
+	holding, release := make(chan struct{}), make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unhold)
+	consumers.SetRequeueHold(func(ctx context.Context) error {
+		relay.HoldNext(release)
+		close(holding)
+		return clock.Real().Sleep(ctx, requeueWait)
+	})
+	var start SessionConsumerStart
+	ended := make(chan error, 1)
+	go func() {
+		var err error
+		start, err = consumers.RestartAtFloor(ctx, session, filters)
+		ended <- err
+	}()
+	testwait.Receive(t, "the server to answer the first update", holding)
+	awaitSent(t, relay, "the second update")
+	if end, armed := fake.Now().Add(SessionConsumerCallTimeout), fake.Armed(); !slices.ContainsFunc(armed, end.Equal) {
+		t.Fatalf("the second update's wait for its answer is not among the timers %v, want one at %v", armed, end)
+	}
+	fake.Advance(took)
+	unhold()
+	if err := testwait.Receive(t, "the restart to end once the server made its second update", ended); err != nil {
+		t.Fatalf("the restart whose second update took the server %s = %v, want it done: each restart sends that update again, so the session would receive nothing", took, err)
+	}
+	consumers.SetRequeueHold(nil)
+	if start.Created || !start.Redeliver || start.Requeued != 1 {
+		t.Fatalf("the restart = %+v, want the consumer kept with its one message put back", start)
+	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
+	requirePutBack(t, consumers, session, filters, start, held)
+}
+
+func TestARestartAfterOneWhoseFirstUpdateIsStillUnderWayPutsTheAckWaitBack(t *testing.T) {
+	t.Parallel()
+	const session = "ses_late_first_update"
+	ctx := testwait.Context(t)
+	uri := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("CREATE", fixedName(t, session)))
+	fake := clocktest.New(time.Now())
+	owner, consumers := sessionConsumersThrough(t, uri, relay.URL(), WithClock(fake))
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	held := leaveOneUnconfirmed(t, owner, consumers, session, filters)
+
+	release := make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unhold)
+	relay.HoldNext(release)
+	giveUpUpdate(t, fake, func() { awaitSent(t, relay, "the first update") }, func(call context.Context) error {
+		_, err := consumers.RestartAtFloor(call, session, filters)
+		return err
+	})
+	requireAckWait(t, consumers, session, consumers.ackWait)
+
+	land := sync.OnceFunc(func() {
+		unhold()
+		testwait.Until(t, "the held update to land", func() (time.Duration, bool) {
+			wait := consumerInfo(t, consumers, session).Config.AckWait
+			return wait, wait == requeueAckWait
+		})
+	})
+	consumers.SetRequeueFault(func() bool {
+		land()
+		return false
+	})
+	start, err := consumers.RestartAtFloor(ctx, session, filters)
+	if err != nil || start.Created || !start.Redeliver || start.Requeued != 1 {
+		t.Fatalf("the next restart = %+v, %v; want the consumer kept with its one message put back", start, err)
+	}
+	land()
+	requireAckWait(t, consumers, session, consumers.ackWait)
+	pull := requirePutBack(t, consumers, session, filters, start, held)
+	if err := clock.Real().Sleep(ctx, requeueWait); err != nil {
+		t.Fatalf("give the server the time in which a short ack wait delivers the message again: %v", err)
+	}
+	later := publishStored(t, owner, filters[0], "later")
+	requireNext(t, pull, later, "the new message, with no second copy of the unconfirmed one before it")
+}
+
+func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
+	t.Parallel()
+	const session = "ses_late_delete"
+	ctx := testwait.Context(t)
+	uri, name := testnats.URL(t), fixedName(t, session)
+	deletes := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("DELETE", name))
+	updates := testnats.StartUnansweredRelayOn(t, deletes.URL(), consumerAPI("CREATE", name))
+	fake := clocktest.New(time.Now())
+	owner, consumers := sessionConsumersThrough(t, uri, updates.URL(), WithClock(fake))
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	held := leaveOneUnconfirmed(t, owner, consumers, session, filters)
+	restart := func(call context.Context) error {
+		_, err := consumers.RestartAtFloor(call, session, filters)
+		return err
+	}
+	awaitRequests := func(what string, holds func(waiting int) bool) {
+		t.Helper()
+		waitUntil(t, what, func() (bool, string) {
+			waiting := consumerInfo(t, consumers, session).NumWaiting
+			return holds(waiting), fmt.Sprintf("NumWaiting %d", waiting)
+		})
+	}
+
+	release := make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unhold)
+	pull := pullSession(t, consumers, session)
+	awaitRequests("a pull request to wait on the consumer", func(waiting int) bool { return waiting > 0 })
+	deletes.HoldNext(release)
+	giveUpUpdate(t, fake, func() { awaitSent(t, deletes, "the delete of a consumer that a pull request waits on") }, restart)
+	pull.Stop()
+	awaitRequests("the stopped pull to leave no request", func(waiting int) bool { return waiting == 0 })
+	updates.PassThenDrop(0, 1)
+	giveUpUpdate(t, fake, func() { awaitSent(t, updates, "the first update") }, restart)
+
+	land := sync.OnceFunc(func() {
+		unhold()
+		testwait.Until(t, "the held delete to land", func() (string, bool) {
+			_, err := owner.JS().ConsumerInfo(Stream, name)
+			return fmt.Sprint(err), errors.Is(err, nats.ErrConsumerNotFound)
+		})
+	})
+	consumers.SetRequeueFault(func() bool {
+		land()
+		return false
+	})
+	start, err := consumers.RestartAtFloor(ctx, session, filters)
+	land()
+	if err != nil || !start.Created || start.StartSeq > held {
+		t.Fatalf("the restart under which the delete landed = %+v, %v; want the consumer made again at or before %d, the unconfirmed message", start, err, held)
+	}
+	requireNext(t, pullSession(t, consumers, session), held, "the message that awaited its ack when the delete was sent")
 }
 
 func TestAPlanTheConsumerStillShowsIsSentWhileAnEarlierUpdateIsUnanswered(t *testing.T) {
@@ -992,7 +1056,7 @@ func TestAPlanTheConsumerStillShowsIsSentWhileAnEarlierUpdateIsUnanswered(t *tes
 	}
 }
 
-func TestAReadThatFindsNoConsumerForgetsItsUnansweredUpdates(t *testing.T) {
+func TestAReadThatFindsNoConsumerForgetsItsUnansweredFilterUpdate(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := testwait.Context(t)
@@ -1016,7 +1080,6 @@ func TestAReadThatFindsNoConsumerForgetsItsUnansweredUpdates(t *testing.T) {
 			t.Fatalf("%s: ensure: %v", row.name, err)
 		}
 		consumers.setFilterUnanswered(created.Name, unansweredFilter{filters: twoFollows[1:]})
-		consumers.setUnansweredRequeue(created.Name, unansweredRequeue{created: created.CreatedAt})
 		if err := owner.JS().DeleteConsumer(Stream, created.Name); err != nil {
 			t.Fatalf("%s: delete the consumer as another listener does: %v", row.name, err)
 		}
@@ -1025,9 +1088,6 @@ func TestAReadThatFindsNoConsumerForgetsItsUnansweredUpdates(t *testing.T) {
 		}
 		if left := consumers.filterUnanswered(created.Name); left.filters != nil {
 			t.Errorf("%s found no consumer and left its unanswered filter update %v, want none", row.name, left.filters)
-		}
-		if left := consumers.takeUnansweredRequeue(created.Name); !left.created.IsZero() {
-			t.Errorf("%s found no consumer and left its unanswered requeue %+v, want none", row.name, left)
 		}
 	}
 }

@@ -322,7 +322,7 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	if result.Name == sel.Record.Current {
 		return result, nil
 	}
-	start := SessionConsumerStart{Created: true, Name: sel.Record.Current}
+	start := SessionConsumerStart{Created: true, Adopted: true, Name: sel.Record.Current}
 	if sel.Info == nil {
 		return start, nil
 	}

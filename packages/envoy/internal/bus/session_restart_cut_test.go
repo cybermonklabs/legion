@@ -536,8 +536,7 @@ func restartOnACluster(t *testing.T, consumers *SessionConsumers, sessionID stri
 		if !unanswered || ctx.Err() != nil {
 			t.Fatalf("restart at floor: %v", err)
 		}
-		consumers.takeUnansweredRequeue(fixedName(t, sessionID))
-		t.Logf("the cluster left a call of the restart unanswered for %s, so it is made again in full: %v", restartTimeLimit, err)
+		t.Logf("the cluster left a call of the restart unanswered for %s, so it is made again: %v", restartTimeLimit, err)
 	}
 }
 

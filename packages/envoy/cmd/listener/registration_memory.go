@@ -59,7 +59,7 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "requestPrincipal, registeringProjects, brokerCaller, session.Admission.Holds", reaches: reachDecision},
 	{cause: causeAdmissionMoved, what: "the admission does not hold, or the known record's leader no longer stands at the admission's revision: another principal's admission and its clear among them",
 		arises: "session.KnownSessions.AdmitRegistration and LeaderHoldsAdmission, read last", reaches: reachDecision},
-	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, the first registration that finds a consumer this process did not create, a mark, a 503 after registrationPlanAttempts, any answer but 200",
+	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, the first registration whose consumer this process does not know to be its own create, a mark, a 503 after registrationPlanAttempts, any answer but 200",
 		arises: "the listener's own memory of the session", reaches: reachLocal},
 	{cause: causeEntryWrittenByAnother, what: "the entry written by another writer: a role claim's PutClearingGap, an edge renewal, a gap mark set or cleared, a delete or a reap on any listener, a lapse",
 		arises: "session.SessionRegistry's other writes and deletes", reaches: reachRevision},
@@ -207,25 +207,18 @@ func (m *registrationMemory) mark(sessionID string) {
 	m.mu.Unlock()
 }
 
-func (m *registrationMemory) meet(sessionID string) {
-	m.mu.Lock()
-	m.meetLocked(sessionID)
-	m.mu.Unlock()
-}
-
-func (m *registrationMemory) meetAgain(sessionID string, generation uint64) bool {
+func (m *registrationMemory) meet(sessionID string, generation uint64, made bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.sessions[sessionID].generation == generation && m.meetLocked(sessionID)
-}
-
-func (m *registrationMemory) meetLocked(sessionID string) bool {
+	if m.sessions[sessionID].generation != generation {
+		return false
+	}
 	if m.met == nil {
 		m.met = make(map[string]struct{})
 	}
 	_, before := m.met[sessionID]
 	m.met[sessionID] = struct{}{}
-	return before
+	return before || made
 }
 
 func (m *registrationMemory) forget(sessionID string) {

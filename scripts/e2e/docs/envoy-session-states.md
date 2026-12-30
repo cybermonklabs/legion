@@ -17,20 +17,21 @@
 
 - `envoy-session-states.sh --checks unchanged-heartbeats`
 
-  one check of the script above, which a run without `--checks` makes too: a session that changes nothing keeps its heartbeats on the unchanged path, and takes the full path once when the listener's trust in its kept registration ends.
+  one check of the script above, which a run without `--checks` makes too: a session that changes nothing keeps its heartbeats on the unchanged path, and takes the full path only when the listener's trust in its kept registration ends.
   A session of each host is started, given no turn, and held through a 16-minute window in which the run starts, stops and changes nothing.
   A listener trusts a kept registration for 10 to 15 minutes from the session's last full registration, so that trust ends inside the window for both sessions.
-  A watcher of `$KV.<bucket>.<session id>` for `envoy_sessions`, `envoy_interests` and `envoy_known_sessions`, subscribed before the window's first read, sees each write of the two sessions' records.
-  Each session must take exactly one full registration.
+  A watcher of the session's key in the buckets `envoy_sessions`, `envoy_interests` and `envoy_known_sessions`, started before the window's first read, sees each write that a bucket stored, and none that it refused.
+  Each session must take a full registration in the window, and can take a second one, since its trust can already be some minutes old when the window starts.
   Listener A's counter `envoy_listener_registrations_total` has no session label, so the check tells a session's full registration by the write of its known record, which a full registration makes once the trust has ended.
-  That write must come once for each session, and at least 10 minutes after the one before it, sooner than which the trust cannot end.
-  The session's interest row may be written once.
-  Neither record may be written more often than the counter's `{path="full"}` rose, and `{path="full"}` may not rise by more than the number of sessions whose known record was written.
+  Each such write must come 10 to 15 minutes after the one before it, plus at most 15 seconds for the heartbeat that takes the full path.
+  A session's interest row may not be written more often than its known record.
+  Neither record may be written more often than the counter's `{path="full"}` rose, and `{path="full"}` may not rise by more than the number of writes of the two known records.
+  The known record's writes count until the watcher stops, a moment after the end read, since the counter rises before a full registration writes that record.
   The counter's `{path="unchanged"}` must rise by at least 290, which is 145 for each session.
   The two sessions' entry writes in `envoy_sessions` may together pass the rise of both paths by at most four, one heartbeat of each session at each of the window's two reads.
   An unchanged registration is one compare-and-swap of the session's entry, so each session must also have at least 145 entry writes after the writes that may be something else are taken off.
   Those are the two sessions' total less the rise of `{path="unchanged"}`, plus two, and never fewer than 0: the two are the other session's heartbeats that the rise can hold and the watcher not see inside the window, one at each read.
   Each session's `last_seen` at the end read must be at most 15 seconds old.
-  The check's last line says for each session how long its full registration came after the previous write of its known record.
+  The check's last line says for each full registration how long it came after the previous write of its session's known record.
   Both reads, the watcher's lines and their tally are kept as JSON under the evidence directory's `answers/`.
   Legion pod only

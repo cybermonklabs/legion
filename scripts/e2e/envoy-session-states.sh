@@ -193,6 +193,7 @@ quiet_window=960
 unchanged_per_session=145
 fresh_bound_ms=15000
 trust_least_ms=600000
+trust_most_ms=900000
 reg_full=
 reg_unchanged=
 settled_full=
@@ -1413,7 +1414,7 @@ unchanged_heartbeats_window() {
   local writes=$evidence/answers/$check.entry-writes.jsonl tally=$evidence/answers/$check.entry-writes.json
   local full_start full_end unchanged_start unchanged_end want host session record was now
   local seen seen_at age joined settle_note watching='' delta=null puts total excess straddle other_unseen
-  local full_delta=null went_full=0 written at=() saw='' failed=()
+  local full_delta=null went_full=0 written put at=() saw='' failed=()
   registrations "$port_a" ||
     refuse "listener A's /metrics answered $api_status before the sessions started: $(head -c 200 "$answer")" || return 1
   before=${reg_full:-0}
@@ -1476,28 +1477,35 @@ unchanged_heartbeats_window() {
       was=$(observed "$start" "$host" "${record}_revision")
       now=$(observed "$end" "$host" "${record}_revision")
       mapfile -t at < <(record_puts "$tally" "$host" "$record")
-      [ "${#at[@]}" -le 1 ] ||
-        failed+=("the $host session $session's $(record_name "$record") was written ${#at[@]} times from the window's start on, where the session's one full registration writes it once")
       if counted "$was" && counted "$now" && [ "$now" != "$was" ] && [ "${#at[@]}" -eq 0 ]; then
         failed+=("the $host session $session's $(record_name "$record") moved from revision $was to $now over the window by no write the watcher saw")
       fi
     done
     mapfile -t at < <(record_puts "$tally" "$host" known)
+    puts=$(jq -r --arg host "$host" \
+      '.window.asked_ms as $asked | [.sessions[] | select(.host == $host) | .interest_puts_at_ms[]? | select(. <= $asked)] | length' "$tally")
+    if counted "$puts" && [ "$puts" -gt "${#at[@]}" ]; then
+      failed+=("the $host session $session's $(record_name interest) was written $puts times before the end read and its $(record_name known) ${#at[@]} times, where a full registration that writes the first writes the second too")
+    fi
     if [ "${#at[@]}" -eq 0 ]; then
       failed+=("the $host session $session took no full registration in the ${quiet_window}s window, which lasts longer than the listener trusts a kept registration at the most")
       continue
     fi
-    went_full=$((went_full + 1))
+    went_full=$((went_full + ${#at[@]}))
     written=$(observed "$start" "$host" known_written_at_ms)
     counted "$written" || continue
-    age=$((at[0] - written))
-    [ "$age" -ge "$trust_least_ms" ] ||
-      failed+=("the $host session $session took the full path ${age}ms after the write of its known record before, sooner than the ${trust_least_ms}ms for which the listener trusts a kept registration at the least")
-    saw+="the $host session took one full registration, $((age / 1000))s after the write of its known record before; "
+    for put in "${at[@]}"; do
+      age=$((put - written))
+      if [ "$age" -lt "$trust_least_ms" ] || [ "$age" -gt "$((trust_most_ms + fresh_bound_ms))" ]; then
+        failed+=("the $host session $session took the full path ${age}ms after the write of its known record before, where the listener trusts a kept registration for ${trust_least_ms}ms to ${trust_most_ms}ms and the heartbeat after that, at most ${fresh_bound_ms}ms later, takes the full path")
+      fi
+      saw+="the $host session took a full registration $((age / 1000))s after the write of its known record before; "
+      written=$put
+    done
   done
   if counted "$full_start" && counted "$full_end" &&
     { [ "$full_delta" -lt 0 ] || [ "$full_delta" -gt "$went_full" ]; }; then
-    failed+=("envoy_listener_registrations_total{path=\"full\"} read $full_start at the window's start and $full_end at its end, and $went_full of the two sessions had its known record written, where a session takes the full path once in the ${quiet_window}s window, when the listener's trust in its kept registration ends, and has that record written then")
+    failed+=("envoy_listener_registrations_total{path=\"full\"} read $full_start at the window's start and $full_end at its end, and the two sessions' known records were written $went_full times, where a session takes the full path only when the listener's trust in its kept registration ends, and has that record written then")
   fi
   for record in interest known; do
     puts=$(jq -r --arg field "${record}_puts_at_ms" \
@@ -1619,32 +1627,31 @@ watch_entry_writes() {
   (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_PREFIX=$prefix ESS_SUBJECTS="${subjects[*]}" \
     ESS_OUT=$out exec bun -e '
     import { appendFileSync } from "node:fs";
+    import { Kvm, KvWatchInclude } from "@nats-io/kv";
     import { connect } from "@nats-io/transport-node";
     const prefix = process.env.ESS_PREFIX;
     const subjects = process.env.ESS_SUBJECTS.split(" ");
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
+    const kvm = new Kvm(nc);
+    const watches = [];
     for (const subject of subjects) {
-      nc.subscribe(subject, {
-        callback: (error, message) => {
-          const received = Date.now();
-          if (error) {
-            console.error(`${subject}: ${error.message}`);
-            return;
-          }
-          const [bucket, ...key] = message.subject.slice(prefix.length).split(".");
-          const line = {
-            received_at_ms: received,
-            bucket,
-            key: key.join("."),
-            operation: message.headers?.get("KV-Operation") || "PUT",
-          };
-          appendFileSync(process.env.ESS_OUT, `${JSON.stringify(line)}\n`);
-        },
-      });
+      const [bucket, ...key] = subject.slice(prefix.length).split(".");
+      const kv = await kvm.open(bucket);
+      watches.push({ bucket, entries: await kv.watch({ key: key.join("."), include: KvWatchInclude.UpdatesOnly }) });
     }
-    await nc.flush();
     console.log(`subscribed ${subjects.join(" ")}`);
-    await nc.closed();
+    await Promise.all(watches.map(async ({ bucket, entries }) => {
+      for await (const entry of entries) {
+        const line = {
+          received_at_ms: Date.now(),
+          bucket,
+          key: entry.key,
+          operation: entry.operation,
+          revision: entry.revision,
+        };
+        appendFileSync(process.env.ESS_OUT, `${JSON.stringify(line)}\n`);
+      }
+    }));
   ') </dev/null >>"$evidence/logs/entry-writes.log" 2>&1 &
   entry_writes_pid=$!
   set +m

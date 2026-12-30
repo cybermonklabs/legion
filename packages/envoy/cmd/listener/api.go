@@ -2926,7 +2926,7 @@ func (d *listenerDeps) registerSession(
 	move *registrationMove,
 	logger *logging.Logger,
 ) (registeredSession, *deliveryRefusal, error) {
-	gap, wasStopped := false, false
+	gap, wasStopped, made := false, false, false
 	var deliveryWarnings []string
 	filtered := false
 	answered := false
@@ -2997,12 +2997,13 @@ func (d *listenerDeps) registerSession(
 			gap = true
 		}
 		wasStopped = wasStopped || registered.delivery.wasStopped
+		made = made || registered.delivery.made
 		deliveryWarnings = append(deliveryWarnings, registered.delivery.warnings...)
 		if answeredPass {
 			if registered.delivery.answer != nil {
 				registered.delivery.answer.Gap = &gap
 			}
-			registered.delivery.warnings, registered.delivery.wasStopped = deliveryWarnings, wasStopped
+			registered.delivery.warnings, registered.delivery.wasStopped, registered.delivery.made = deliveryWarnings, wasStopped, made
 			registered.leftOut = leftOut
 			answered = true
 			return registered, nil, nil
@@ -3296,7 +3297,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			defer func() {
 				if !accepted {
 					d.consumers.registrations.forgetGeneration(body.SessionID, initialGeneration)
-					d.forgetDeparted(machineID, body.SessionID)
 				}
 			}()
 		}
@@ -3455,7 +3455,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				slog.String("session_id", body.SessionID), slog.String("reason", string(refusal.Reason)), slog.Int("status", refusal.status))
 			refusals.writeJSON(w, r, refusal.Reason, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)})
 		}
-		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice)
+		registered, refusal, err := d.registerUnchanged(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)

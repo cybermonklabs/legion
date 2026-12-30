@@ -126,7 +126,6 @@ type SessionConsumers struct {
 	pending                    map[string]uint64
 	restartRecords             map[string]restartRecord
 	pendingPastEnd             map[string]bool
-	unansweredRequeues         map[string]unansweredRequeue
 	unansweredFilters          map[string]unansweredFilter
 	createFault                func(consumer string) error
 	updateFault                func(consumer string) error
@@ -350,6 +349,7 @@ type SessionConsumerStart struct {
 	Name           string
 	CreatedAt      time.Time
 	Created        bool
+	Adopted        bool
 	Updated        bool
 	StartSeq       uint64
 	Gap            bool
@@ -533,37 +533,6 @@ const (
 	requeueWait    = 250 * time.Millisecond
 )
 
-type unansweredRequeue struct {
-	created time.Time
-	sent    uint64
-}
-
-func (r unansweredRequeue) of(info *jetstream.ConsumerInfo) bool {
-	return r.created.Equal(info.Created) && r.sent == info.Delivered.Consumer
-}
-
-func (s *SessionConsumers) setUnansweredRequeue(name string, requeue unansweredRequeue) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	if s.unansweredRequeues == nil {
-		s.unansweredRequeues = map[string]unansweredRequeue{}
-	}
-	s.unansweredRequeues[name] = requeue
-}
-
-func (s *SessionConsumers) takeUnansweredRequeue(name string) unansweredRequeue {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	requeue := s.unansweredRequeues[name]
-	delete(s.unansweredRequeues, name)
-	return requeue
-}
-
-func answeredOrTimedOut(err error) bool {
-	return err == nil || errors.Is(err, context.DeadlineExceeded) &&
-		!errors.Is(err, ErrReconnecting) && !errors.Is(err, ErrRequestLostWithConnection)
-}
-
 const filterUpdateMark = "filter update "
 
 type unansweredFilter struct {
@@ -641,19 +610,15 @@ func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, err
 	return SessionConsumerStart{}, "", nil, err
 }
 
-func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, found *jetstream.ConsumerInfo, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	s.pendingMu.Lock()
 	fault, hold := s.requeueFault, s.requeueHold
 	s.pendingMu.Unlock()
-	info := found
-	var err error
-	if found.Config.AckWait != requeueAckWait {
-		short := config
-		if fault == nil || !fault() {
-			short.AckWait = requeueAckWait
-		}
-		info, err = s.sendUpdate(ctx, name, short)
+	short := config
+	if fault == nil || !fault() {
+		short.AckWait = requeueAckWait
 	}
+	info, err := s.sendUpdate(ctx, name, short)
 	if err == nil && info.NumWaiting == 0 {
 		if hold == nil {
 			err = clock.Real().Sleep(ctx, requeueWait)
@@ -664,12 +629,8 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, foun
 	restore, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
 	defer cancel()
 	restored, restoreErr := s.sendUpdate(restore, name, config)
-	err = namedOn(ctx, s.client.Connection(), err)
-	if failed := errors.Join(err, restoreErr); failed != nil {
-		if answeredOrTimedOut(err) && answeredOrTimedOut(restoreErr) {
-			s.setUnansweredRequeue(name, unansweredRequeue{created: found.Created, sent: cmp.Or(info, found).Delivered.Consumer})
-		}
-		return nil, failed
+	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {
+		return nil, err
 	}
 	restored.NumWaiting = max(info.NumWaiting, restored.NumWaiting)
 	return restored, nil
@@ -768,17 +729,13 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		}
 		return SessionConsumerStart{}, recreatePastStreamEnd, &judgedEnd{seq: startSeq, read: state}, nil
 	}
+	if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
+		return keepFailed(err)
+	}
 	redeliver, position := info.NumAckPending > 0, sessionPositionOf(state.id, info)
-	earlier := s.takeUnansweredRequeue(name)
-	config, changed := s.updated(info.Config, filters)
-	unanswered := s.settleFilter(name, info.Config)
-	switch {
-	case !redeliver:
-		if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
-			return keepFailed(err)
-		}
-	case changed || unanswered || !earlier.of(info):
-		requeued, err := s.requeueUnacked(ctx, name, info, config)
+	if redeliver {
+		config, _ := s.updated(info.Config, filters)
+		requeued, err := s.requeueUnacked(ctx, name, config)
 		if err != nil {
 			return keepFailed(err)
 		}
@@ -1755,7 +1712,6 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 	}
 	if refused.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
 		s.setFilterUnanswered(name, unansweredFilter{})
-		s.takeUnansweredRequeue(name)
 		return nil, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, name)
 	}
 	return nil, fmt.Errorf("bus: read session consumer %s: %w", name, refused)
@@ -1853,7 +1809,6 @@ func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.Cons
 var errDeleteUnanswered = errors.New("bus: the delete of a session consumer brought no answer")
 
 func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error) {
-	s.takeUnansweredRequeue(name)
 	var response struct {
 		Error *jetstream.APIError `json:"error"`
 	}

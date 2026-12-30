@@ -220,6 +220,7 @@ func anotherTaskCleanStop(t *testing.T) {
 		_, state := r.a.harness.sessions.Lookup(r.s.id)
 		return state == session.Gone
 	})
+	awaitRegistrationMemory(t, r.a, 0, "the session's entry was deleted")
 	r.opened(t)
 	r.next(t, "a clean stop on the second listener", false, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
@@ -435,6 +436,58 @@ func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing
 	}
 }
 
+func TestARegistrationThatLostTheCreateToAnotherListenerIsNotKept(t *testing.T) {
+	t.Parallel()
+	c := newHeartbeatCase(t, causeRigConfig{})
+	s := newCauseSession(t, "lost_create", "notifications.team.lost-create")
+	consumers := c.a.deps.consumers.consumers
+	consumers.SetCreateFault(func(string) error {
+		if _, err := c.a.consumers.Ensure(testwait.Context(t), s.id, []string{contracts.LegacyAgentSubject(s.id)}, 0); err != nil {
+			t.Errorf("make the consumer of %s as another listener: %v", s.id, err)
+		}
+		return jetstream.ErrConsumerExists
+	})
+	c.register(t, s, "the registration that loses the consumer's create to another listener", wantFullPath)
+	consumers.SetCreateFault(nil)
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	c.register(t, s, "the second registration, which finds the other listener's consumer", wantFullPath)
+	c.register(t, s, "the third registration", wantUnchangedPath)
+}
+
+func TestAnEntryThatIsBackBeforeItsDepartureIsHeardIsNotKept(t *testing.T) {
+	t.Parallel()
+	c := newHeartbeatCase(t, causeRigConfig{})
+	b := c.second(t, causeRigConfig{})
+	s := newCauseSession(t, "back_before_heard", "notifications.team.back-before-heard")
+	c.keep(t, s)
+	c.holdRelayLoop(t)
+
+	hearing, release := make(chan struct{}), make(chan struct{})
+	heard, hear := sync.OnceFunc(func() { close(hearing) }), sync.OnceFunc(func() { close(release) })
+	t.Cleanup(hear)
+	t.Cleanup(c.a.harness.sessions.OnDelete(func(sessionID string) {
+		if sessionID == s.id {
+			heard()
+			<-release
+		}
+	}))
+	if err := b.harness.sessions.Delete(testwait.Context(t), s.id); err != nil {
+		t.Fatalf("delete the entry of %s on the second listener: %v", s.id, err)
+	}
+	testwait.Receive(t, "the first listener to begin to hear of the delete", hearing)
+	c.register(t, s, "the registration that writes the entry again before the listener has heard of the delete", wantFullPath)
+	hear()
+	after := newCauseSession(t, "written_after")
+	if err := b.harness.sessions.Put(after.id, session.SessionEntry{MachineID: "another-machine", SelfSubscribed: true}); err != nil {
+		t.Fatalf("write an entry after the delete: %v", err)
+	}
+	testwait.Eventually(t, "the first listener to hear of an entry written after the delete", func() bool {
+		_, err := c.a.harness.sessions.Get(after.id)
+		return err == nil
+	})
+	c.register(t, s, "the heartbeat after the listener heard of the delete", wantFullPath)
+}
+
 func TestAFilterThatALateUpdateMadeWrongIsRightAgainOnceTheRegistrationIsTrustedNoMore(t *testing.T) {
 	t.Parallel()
 	const left, kept = "notifications.team.trusted-left", "notifications.team.trusted-kept"
@@ -515,7 +568,7 @@ func TestTwoSessionsRegisteredAtOneMomentAreTrustedToDifferentHeartbeats(t *test
 func (c *causeCase) registerUnread(t *testing.T, s *causeSession, relay *testnats.UnansweredRelay, bounds *clocktest.Fake, what string) {
 	t.Helper()
 	relay.Arm(math.MaxInt)
-	wait := sendRequestBound(trustEndedReadWait)
+	const wait = time.Second
 	limit := bounds.Now().Add(wait)
 	var answered atomic.Bool
 	ended := make(chan struct{})
@@ -597,7 +650,7 @@ func TestTheReadsOfAHeartbeatPastTheTrustShareOneSecond(t *testing.T) {
 	answerStream := make(chan struct{})
 	stream.HoldNext(answerStream)
 	interest.Arm(math.MaxInt)
-	wait := sendRequestBound(trustEndedReadWait)
+	const wait = time.Second
 	most, limit := wait*9/10, bounds.Now().Add(wait)
 	var answered atomic.Bool
 	var secondOfItsOwn bool
@@ -630,6 +683,56 @@ func TestTheReadsOfAHeartbeatPastTheTrustShareOneSecond(t *testing.T) {
 	if secondOfItsOwn {
 		t.Errorf("the read of the interest row of %s could wait %s of its own after the stream's read took %s, want it to end %s after the first read began", s.id, wait, most, wait)
 	}
+}
+
+func TestAHeartbeatPastTheTrustKeepsTheTimeOfItsEntryWrite(t *testing.T) {
+	t.Parallel()
+	const left = 2*time.Second - time.Millisecond
+	s := newCauseSession(t, "little_time", "notifications.team.little-time")
+	url := testnats.URL(t)
+	stream := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
+	c := newCauseCaseOn(t, url, causeRigConfig{deliveryURL: stream.URL()}, heartbeatWireSubject)
+	route, ok := c.a.deps.clock.(*causeRouteClock)
+	if !ok {
+		t.Fatalf("the route clock is %T, want one the test moves", c.a.deps.clock)
+	}
+	moment := c.trustClock()
+	c.keep(t, s)
+	entries := openSessionStore(t, url)
+	before := entries.entry(t, s.id).revision
+
+	moment.Advance(registrationTrustedFor(s.id))
+	stream.Arm(math.MaxInt)
+	locks := &c.a.deps.consumers.locks
+	unlock := locks.lock(s.id)
+	var answered atomic.Bool
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		await := func(what string, holds func() bool) {
+			_ = testwait.InHelper("TestAHeartbeatPastTheTrustKeepsTheTimeOfItsEntryWrite", what, func() bool { return answered.Load() || holds() })
+		}
+		await("the heartbeat to wait for the session's lock", func() bool { return lockUsers(locks, s.id) >= 2 })
+		route.Advance(c.a.deps.registrationBudgetOr() - left)
+		unlock()
+		await("the heartbeat to be answered, or to read the stream", func() bool { return stream.Sent() > 0 })
+		if !answered.Load() {
+			route.Advance(left)
+		}
+	}()
+	func() {
+		defer answered.Store(true)
+		c.register(t, s, "the heartbeat past the trust that waited for most of its time", wantUnchangedPath)
+	}()
+	testwait.Receive(t, "the end of the heartbeat's wait", ended)
+	if sent := stream.Sent(); sent != 0 {
+		t.Errorf("the heartbeat with %s left sent %d reads of the stream, want none: a hub that does not answer them leaves no time for the entry", left, sent)
+	}
+	if after := entries.entry(t, s.id).revision; after <= before {
+		t.Errorf("the heartbeat left the entry of %s at revision %d, want it written again: an entry that no heartbeat writes makes the session read unresponsive", s.id, after)
+	}
+	stream.Arm(0)
+	c.fullThenUnchanged(t, s, "a heartbeat with too little time left")
 }
 
 func TestAHeartbeatPastTheTrustFollowsTheErrorThatTheHubAnswers(t *testing.T) {
