@@ -87,10 +87,14 @@ type RefusedBatch struct {
 }
 
 func (r RefusedBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, r.Err }
-func (r RefusedBatch) Query() (pgx.Rows, error)         { return nil, r.Err }
-func (r RefusedBatch) QueryRow() pgx.Row                { return RefusedRow(r) }
-func (r RefusedBatch) Close() error                     { return r.Err }
-func (RefusedBatch) Tx() pgx.Tx                         { return nil }
+
+func (r RefusedBatch) Query() (pgx.Rows, error) { return nil, r.Err }
+
+func (r RefusedBatch) QueryRow() pgx.Row { return RefusedRow(r) }
+
+func (r RefusedBatch) Close() error { return r.Err }
+
+func (RefusedBatch) Tx() pgx.Tx { return nil }
 
 type StepTargetRead uint8
 
