@@ -447,7 +447,9 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
 }
 
 for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
-  test(`Create issue ${label} keeps keyboard focus during creation`, async ({ page }) => {
+  for (let turn = 0; turn < 8; turn += 1) test(`Create issue ${label} keeps keyboard focus during creation, slowed ${turn}`, async ({ page }) => {
+    test.setTimeout(180_000);
+    await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: 4 });
     const subject = "Astrolabe drift spoils the mooring calibration of the quadrant bezel";
     if (label === "Create anyway")
       await seedIssue(subject, "The astrolabe drifts during calibration.\n");

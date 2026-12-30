@@ -280,12 +280,15 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
 
 for (const surface of INSTRUCTION_SURFACES) {
   // SLOW(>=2s): a seed, a page, three rewrites the stand-in holds for a moment each, and a refused
-  test(`Rewrite with instructions on the ${surface} opens its box above the question, sends what it holds, and offers back what the rules stopped @phone`, async ({
+  for (let turn = 0; turn < 10; turn += 1) test(`Rewrite with instructions on the ${surface} opens its box above the question, sends what it holds, and offers back what the rules stopped, slowed ${turn} @phone`, async ({
     browser,
   }) => {
+    test.setTimeout(180_000);
     const alice = await asUser(browser, "alice");
     try {
-      await instructionsOn(await alice.newPage(), surface);
+      const page = await alice.newPage();
+      await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: 4 });
+      await instructionsOn(page, surface);
     } finally {
       await alice.close();
     }

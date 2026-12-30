@@ -2121,6 +2121,9 @@ async function shutDisplay(root: Locator): Promise<void> {
 test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone", async ({
   page,
 }, testInfo) => {
+  test.setTimeout(400_000);
+  const began = Date.now();
+  await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: 4 });
   const phone = isPhoneProject(testInfo);
   if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
   const copied = await recordClipboard(page);
@@ -2465,6 +2468,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("o");
   await expect(page, "the o key").toHaveURL(new RegExp(`/issues/${mirror.issueKey}`));
   await expect(peek).toHaveCount(0);
+  process.stdout.write(`PROBE-DRAWER ${testInfo.project.name} slowed 4 times: ${((Date.now() - began) / 1000).toFixed(1)} s\n`);
 });
 
 // SLOW(>=2s): a seeded inbox of asks, threads and one credential request, read through the
