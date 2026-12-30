@@ -231,7 +231,7 @@ func (a *Admission) usesLegacyChildWaits(ctx context.Context, issue record.Issue
 		return true
 	}
 	read, known := knownTaskAdmission(ctx, issue)
-	return known && dispatch.NoRouteAtV2(read.err)
+	return known && read.fromOlderWire()
 }
 
 func (a *Admission) readTaskAfterCommit(ctx context.Context, issue string) {
