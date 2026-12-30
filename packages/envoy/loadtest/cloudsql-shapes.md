@@ -64,6 +64,7 @@ The shell refuses a missing record, another copy's record, a missing kind or une
 The target server then drains its count work before readiness succeeds.
 
 `start --reuse-copy` reads image mode from copy.json rather than a version number or an operator flag.
+It refuses a copy that other privacy rules, or other private projects than its `--private-projects`, scrubbed; `shape` and `failover` hold their copy to the same, and a campaign gives each shape run the list of its `-prepare-args`.
 Full image-mode seed-finish keeps the outbox, block and settlement waits but leaves residency to the bounded graph wait.
 `seed-finish -image-migrated -only meaning_vectors` and `-only server_work` include residency.
 Measured and restart graph waits read the reused copy.json with `-copy-meta`.
