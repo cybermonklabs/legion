@@ -101,7 +101,7 @@ func MakeDependencyNoticeProjectPrivate(t *testing.T, tour *RouteTour, project s
 func OnRequestPool(t *testing.T, tour *RouteTour) *RouteTour {
 	t.Helper()
 	deps := *api.ServerDepsForTest(tour.Served)
-	deps.Store = storetest.Request(t, tour.Database)
+	deps.Store, deps.System = storetest.Request(t, tour.Database), tour.Database
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, store.WithSystemWork(t.Context()), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
