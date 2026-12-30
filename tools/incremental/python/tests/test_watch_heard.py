@@ -1,0 +1,268 @@
+"""Which code runs: that of a library is heard once, and that of the project once in each stage."""
+
+from __future__ import annotations
+
+import gc
+import subprocess
+import sys
+import textwrap
+import types
+import weakref
+from collections.abc import Callable, Iterator
+
+import pytest
+
+from incremental_watch import _heard
+
+EVENTS = sys.monitoring.events
+
+
+class Told:
+    """Code whose file is called so is a library's."""
+
+    def __init__(self) -> None:
+        self.started = list[str]()
+        self.asked = list[str]()
+        self.lines = list[int]()
+
+    def is_of_library(self, code: types.CodeType) -> bool:
+        self.asked.append(code.co_name)
+        return code.co_filename != "own.py"
+
+    def starts(self, code: types.CodeType) -> None:
+        assert sys._getframe(2).f_code is code
+        self.started.append(code.co_name)
+
+    def comes_to(self, code: types.CodeType, line: int) -> bool:
+        self.lines.append(line)
+        return True
+
+
+def made(source: str, file: str = "own.py") -> dict[str, Callable[..., object]]:
+    space = dict[str, Callable[..., object]]()
+    exec(compile(textwrap.dedent(source), file, "exec"), space)
+    return space
+
+
+@pytest.fixture
+def heard(monkeypatch: pytest.MonkeyPatch) -> Iterator[_heard.Heard]:
+    """One with tools of its own: the package's own one keeps those that it took."""
+    monkeypatch.setattr(_heard, "_FREE", (0, 2))
+    one = _heard.Heard()
+    yield one
+    tools = sys.monitoring
+    for tool in {one._new, one._known} - {-1}:
+        tools.set_events(tool, 0)
+        for event in (EVENTS.PY_START, EVENTS.PY_RESUME, EVENTS.PY_THROW, EVENTS.LINE):
+            tools.register_callback(tool, event, None)
+        tools.free_tool_id(tool)
+
+
+def test_code_of_the_project_is_heard_once_in_each_stage(heard: _heard.Heard) -> None:
+    own, told = made("def one(): return 1\ndef two(): return 2"), Told()
+    for runs in ("one", "two", "one"), ("two",), (), ("one",):
+        told.started.clear()
+        assert heard.begin(told)
+        for name in runs:
+            own[name]()
+        heard.end()
+        assert list(dict.fromkeys(told.started)) == list(dict.fromkeys(runs))
+
+
+def test_code_of_a_library_is_heard_once_in_the_process(heard: _heard.Heard) -> None:
+    library, told = made("def reads(): return 1", "library.py"), Told()
+    for _ in range(3):
+        heard.begin(told)
+        library["reads"]()
+        heard.end()
+    assert told.asked.count("reads") == 1
+    assert told.started == []
+
+
+def test_nothing_is_prepared_anew_for_another_stage(
+    heard: _heard.Heard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Which would take longer than many a stage."""
+    told, asked = Told(), list[str]()
+    heard.begin(told)
+    heard.end()
+    for name in ("restart_events", "set_events", "register_callback"):
+        monkeypatch.setattr(sys.monitoring, name, lambda *_, name=name: asked.append(name))
+    heard.begin(told)
+    heard.end()
+    monkeypatch.undo()
+    assert asked == []
+
+
+def test_what_ran_between_two_stages_is_heard_in_the_next_one(heard: _heard.Heard) -> None:
+    own, told = made("def one(): return 1\ndef new(): return 2"), Told()
+    heard.begin(told)
+    own["one"]()
+    heard.end()
+    own["one"]()
+    own["new"]()
+    assert told.started == ["one"]
+    heard.begin(told)
+    own["one"]()
+    own["new"]()
+    assert told.started == ["one", "one", "new"]
+
+
+def test_a_copy_of_some_code_is_heard_too(heard: _heard.Heard) -> None:
+    """A host can send each stage its own. They are equal."""
+    first, other = (made("def one(): return 1") for _ in range(2))
+    assert first["one"].__code__ == other["one"].__code__
+    told = Told()
+    for _ in range(2):
+        told.started.clear()
+        heard.begin(told)
+        first["one"]()
+        other["one"]()
+        heard.end()
+        assert told.started == ["one", "one"]
+
+
+def test_code_that_is_gone_is_not_held(heard: _heard.Heard) -> None:
+    own, told = made("def one(): return 1"), Told()
+    heard.begin(told)
+    own["one"]()
+    heard.end()
+    code = weakref.ref(own["one"].__code__)
+    own.clear()
+    gc.collect()
+    assert code() is None
+    assert heard.begin(told)
+
+
+def test_another_listener_hears_all_from_the_start(heard: _heard.Heard) -> None:
+    library = made("def reads(): return 1", "library.py")
+    for told in (Told(), Told()):
+        heard.begin(told)
+        library["reads"]()
+        heard.end()
+        assert "reads" in told.asked
+
+
+def test_a_generator_is_heard_by_whatever_goes_on_with_it(heard: _heard.Heard) -> None:
+    own = made("""
+        def gives():
+            while True:
+                try:
+                    yield 1
+                except ValueError:
+                    pass
+        """)
+    for goes_on in (next, lambda one: one.throw(ValueError())):
+        waits, told = own["gives"](), Told()
+        next(waits)
+        for _ in range(2):
+            told.started.clear()
+            heard.begin(told)
+            goes_on(waits)
+            heard.end()
+            assert set(told.started) == {"gives"}
+
+
+def test_a_line_is_heard_in_each_stage(heard: _heard.Heard) -> None:
+    own, told = made("def one():\n    a = 1\n    return a"), Told()
+    heard.begin(told)
+    heard.hears_lines(own["one"].__code__)
+    for _ in range(2):
+        told.lines.clear()
+        heard.begin(told)
+        own["one"]()
+        own["one"]()
+        heard.end()
+        own["one"]()
+        assert told.lines == [2, 3]
+
+
+@pytest.mark.parametrize("taken", [0, 1, 2])
+def test_two_tools_of_three_are_enough(
+    taken: int, heard: _heard.Heard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_heard, "_FREE", (0, 1, 2))
+    sys.monitoring.use_tool_id(taken, "another")
+    own, told = made("def one(): return 1"), Told()
+    try:
+        for _ in range(2):
+            assert heard.begin(told)
+            own["one"]()
+            heard.end()
+    finally:
+        sys.monitoring.free_tool_id(taken)
+    assert told.started == ["one", "one"]
+
+
+def test_where_others_have_the_tools_nobody_is_told_until_they_give_one_back(
+    heard: _heard.Heard,
+) -> None:
+    sys.monitoring.use_tool_id(0, "another")
+    told = Told()
+    try:
+        assert not heard.begin(told)
+        heard.end()
+        assert sys.monitoring.get_tool(2) is None
+    finally:
+        sys.monitoring.free_tool_id(0)
+    assert heard.begin(told)
+
+
+REFUSED = """
+import collections, sys
+from incremental_watch import _heard
+
+left = int(sys.argv[1])
+
+def refuses(event, _):
+    global left
+    if event == "sys.monitoring.register_callback":
+        left -= 1
+        if left < 0:
+            raise PermissionError("nobody listens here")
+
+sys.addaudithook(refuses)
+assert not _heard.heard.begin(None)
+_heard.heard.end()
+assert [sys.monitoring.get_tool(one) for one in range(6)] == [None] * 6
+"""
+
+
+@pytest.mark.parametrize("left", [0, 1, 5])
+def test_who_lets_nobody_listen_stops_no_stage(left: int) -> None:
+    """An audit hook of the user."""
+    subprocess.run([sys.executable, "-c", REFUSED, str(left)], check=True)
+
+
+def test_a_process_that_listens_ends_as_any_other_one() -> None:
+    ends = """
+import atexit, sys, threading
+from incremental_watch import _heard
+
+class Told:
+    def is_of_library(self, code): return False
+    def starts(self, code): ran.append(code.co_name)
+    def comes_to(self, code, line): return True
+
+class Last:
+    def __del__(self): late()
+
+def late(): return 1
+
+ran, last = [], Last()
+atexit.register(late)
+_heard.heard.begin(Told())
+"""
+    done = subprocess.run([sys.executable, "-X", "dev", "-c", ends], capture_output=True, text=True)
+    assert (done.returncode, done.stderr) == (0, "")
+
+
+def test_what_runs_most_often_is_not_heard_most_often(heard: _heard.Heard) -> None:
+    own, told = made("def one(): return 1"), Told()
+    for most in (2, 1, 1):  # in its first stage it is new, and the project's
+        told.started.clear()
+        heard.begin(told)
+        for _ in range(1000):
+            own["one"]()
+        heard.end()
+        assert told.started == ["one"] * most

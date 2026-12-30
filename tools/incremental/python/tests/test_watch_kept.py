@@ -28,6 +28,7 @@ import pytest
 import incremental_watch as watch
 from incremental_watch import (
     _c_code,
+    _heard,
     _hooks,
     _kept,
     _library,
@@ -1664,19 +1665,6 @@ def test_a_state_of_too_much_is_like_no_other_one(monkeypatch: pytest.MonkeyPatc
     assert _things.state(space) != _things.state(space)
 
 
-@pytest.mark.parametrize("tool", [3, 4])
-def test_one_tool_of_two_is_enough_to_hear_what_code_runs(
-    tool: int, stage: Finish, load: Callable[..., types.ModuleType]
-) -> None:
-    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def ask(): return 1")
-    stage(tables.use)
-    sys.monitoring.use_tool_id(tool, "another")
-    try:
-        assert stage(tables.ask)["files"] == []
-    finally:
-        sys.monitoring.free_tool_id(tool)
-
-
 def test_a_stage_can_put_something_into_a_module_that_it_imports(
     root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
@@ -1817,17 +1805,14 @@ def test_what_an_import_put_into_its_own_things_is_not_left_by_the_stage(
 
 
 def test_where_nobody_can_say_what_code_runs_a_stage_gets_all(
-    stage: Finish, load: Callable[..., types.ModuleType]
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def ask(): return 1")
     stage(tables.use)
-    for tool in (3, 4):
-        sys.monitoring.use_tool_id(tool, "another")
-    try:
+    with monkeypatch.context() as others:  # they have all tools
+        others.setattr(_heard, "_FREE", ())
+        others.setattr(_reach, "heard", _heard.Heard())
         assert stage(tables.ask)["files"] == ["table.txt"]
-    finally:
-        for tool in (3, 4):
-            sys.monitoring.free_tool_id(tool)
     assert stage(tables.ask)["files"] == ["table.txt"]  # what that one left, nobody can say
 
 

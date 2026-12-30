@@ -12,11 +12,9 @@ such a copy leads to things that stay: modules, classes, functions that keep the
 from __future__ import annotations
 
 import collections
-import functools
 import importlib.machinery
 import inspect
 import itertools
-import operator
 import sys
 import threading
 import types
@@ -24,6 +22,7 @@ from collections.abc import Callable, Iterable, Mapping, Set
 from typing import Any, NamedTuple
 
 from incremental_watch._assigns import Target, targets
+from incremental_watch._heard import heard
 from incremental_watch._hooks import caller
 from incremental_watch._things import (
     CACHED,
@@ -46,13 +45,6 @@ _IN_ITS_OWN = frozenset("__dict__ __globals__ eval exec f_globals globals vars".
 _IN_ONE = _IN_ITS_OWN.union(
     "__getattribute__ attrgetter delattr getattr getmembers methodcaller setattr".split()
 )
-_TOOLS = (3, 4)  # those that Python names for nobody
-_EVENTS = (
-    sys.monitoring.events.PY_START,
-    sys.monitoring.events.PY_RESUME,
-    sys.monitoring.events.PY_THROW,
-)
-_LINE = sys.monitoring.events.LINE
 # An assignment to `self.x` can be to another object each time. So often a line is heard for that.
 _MOST_TIMES = 10
 _MOST_CODE = 20_000  # so much is read once for all stages
@@ -120,7 +112,6 @@ class Reach:
         self._of_project: set[object] = set()  # how they are called
         # A copy of some code is equal to it.
         self._codes: dict[tuple[types.CodeType, str], _Code] = {}
-        self._tool: int | None = None
         self.left: list[Left] = []
         self.forget()
 
@@ -138,7 +129,6 @@ class Reach:
         self._in_things: dict[int, Space] = {}  # the modules to which things lead
         self._stay: dict[int, tuple[Space, str]] = {}  # each value of a name there, by its address
         self._values: list[Any] = []
-        self._assigning: list[types.CodeType] = []  # code in which a line can assign something
         self._times = collections.Counter[tuple[int, int]]()
         self._assigned_names: set[tuple[int, str | None]] = set()  # None is each name there
         self._assigned_things: set[int] = set()
@@ -156,51 +146,42 @@ class Reach:
             self._codes.clear()
         self._find_modules(is_sure=True)
         self._at_begin, self._came = self._found, {*self._known}
-        tools = sys.monitoring
-        self._tool = next((one for one in _TOOLS if tools.get_tool(one) is None), None)
-        if self._tool is None:
-            return
-        tools.use_tool_id(self._tool, __name__)
         self._is_known = is_between
-        for event in _EVENTS:
-            tools.register_callback(self._tool, event, self._starts)
-        tools.register_callback(self._tool, _LINE, self._comes_to)
-        tools.set_events(self._tool, functools.reduce(operator.or_, _EVENTS))
-        tools.restart_events()
+        if not heard.begin(self):
+            self._is_known = False
+            return
         for thread, frame in sys._current_frames().items():
             while thread != threading.get_ident() and frame is not None:
                 self._runs(frame.f_code, frame)
                 frame = frame.f_back
 
     def end(self) -> None:
-        if self._tool is None:
-            return
-        tools = sys.monitoring
-        tools.set_events(self._tool, 0)
-        for event in (*_EVENTS, _LINE):
-            tools.register_callback(self._tool, event, None)
-        for code in self._assigning:
-            tools.set_local_events(self._tool, code, 0)
-        tools.free_tool_id(self._tool)
-        self._tool = None
+        heard.end()
 
-    def _starts(self, code: types.CodeType, _: int, thrown: BaseException | None = None) -> object:
+    def is_of_library(self, code: types.CodeType) -> bool:
+        """Whether it is so wherever it runs, which nobody can say of code that was made of a text."""
+        file = code.co_filename
+        if file.startswith("<"):
+            return file.startswith("<frozen ")
+        if (is_own := self._files.get(file)) is None:
+            try:
+                is_own = self._files[file] = self._is_of_project(file)
+            except Exception:
+                self._is_too_much = is_own = True
+        return not is_own
+
+    def starts(self, code: types.CodeType) -> None:
         try:
             if address(code) not in self._ran:
-                self._runs(code, None)
+                self._runs(code, caller(2))
         except Exception:  # it would be one of the project's own code
             self._is_too_much = True
-        return sys.monitoring.DISABLE if thrown is None else None
 
-    def _runs(self, code: types.CodeType, frame: types.FrameType | None) -> None:
-        file = code.co_filename
-        if (is_own := self._files.get(file)) is None and not file.startswith("<"):
-            is_own = self._files[file] = self._is_of_project(file)
-        if is_own is False or self._is_too_much or file.startswith("<frozen "):
+    def _runs(self, code: types.CodeType, frame: types.FrameType) -> None:
+        if self._is_too_much or self.is_of_library(code):
             return
-        frame = frame or caller(2)
         space = frame.f_globals
-        if is_own is None:  # code that somebody made of a text, in the module that it is for
+        if code.co_filename.startswith("<"):  # made of a text, in the module that it is for
             file = space.get("__file__")
             is_own = file is None or (isinstance(file, str) and self._is_of_project(file))
             if not is_own:
@@ -227,7 +208,7 @@ class Reach:
             kind = one if issubclass(type(one), type) else type(one)
             self._ask_at_home(module_of(kind), _qualified(kind))
         back = frame.f_back
-        if back is None or not self._files.get(back.f_code.co_filename):
+        if back is None or address(back.f_code) not in self._ran:
             # The host or a library calls it, which need not have it by the name in its code.
             if names := {name for name in all_in(space) if _code_of(space.get(name)) is code}:
                 read = read._replace(asked=read.asked | names)
@@ -239,21 +220,20 @@ class Reach:
         if read.is_all_of_all:
             others += self._known.values()
         self._look(space, others, read, is_all=is_strange or read.is_all)
-        if read.targets and self._tool is not None:
-            self._assigning.append(code)
-            sys.monitoring.set_local_events(self._tool, code, _LINE)
+        if read.targets:
+            heard.hears_lines(code)
 
-    def _comes_to(self, code: types.CodeType, line: int) -> object:
+    def comes_to(self, code: types.CodeType, line: int) -> bool:
         """It is heard before the line runs, and so also if that fails."""
         try:
+            if (ran := self._ran.get(address(code))) is None:  # code of a text, for a library here
+                return True
             self._times[address(code), line] += 1
-            _, read = self._ran[address(code)]
-            is_same = [self._assigns(one, caller(1)) for one in read.targets.get(line, ())]
-            is_enough = all(is_same) or self._times[address(code), line] >= _MOST_TIMES
+            is_same = [self._assigns(one, caller(2)) for one in ran[1].targets.get(line, ())]
+            return all(is_same) or self._times[address(code), line] >= _MOST_TIMES
         except Exception:
             self._is_too_much = True
-            return sys.monitoring.DISABLE
-        return sys.monitoring.DISABLE if is_enough else None
+            return True
 
     def _assigns(self, target: Target, frame: types.FrameType) -> bool:
         """Whether the same is assigned each time."""
