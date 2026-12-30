@@ -13,6 +13,21 @@ load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
+harness_test(
+    name = "scoped_daemon_proof_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "scoped_daemon_proof_test",
+    ],
+    data = [
+        "scoped-daemon-proof.py",
+        "scoped_daemon_proof_test.py",
+    ],
+    tags = ["block-network"],
+)
+
 tool_harness_test(
     name = "corpus_copy_test",
     size = "small",
@@ -44,8 +59,8 @@ tool_harness_test(
         "daemon_release_gate_test.py",
         "lib/daemon-release-gate-read-developer-box.sh",
         "lib/daemon-release-gate-read-image-clients.sh",
+        "lib/daemon-release-gate-read-running-daemon.sh",
         "lib/daemon-release-gate-read-vm-hub.sh",
-        "scoped-daemon-proof.py",
     ],
     tags = ["block-network"],
     tools = [
@@ -155,6 +170,7 @@ filegroup(
 filegroup(
     name = "reads_pi_legion",
     srcs = [
+        "fixtures/pg-url.json",
         "lib/nats-host.sh",
         "lib/pg-url.sh",
         "nats-server-stamp.sh",

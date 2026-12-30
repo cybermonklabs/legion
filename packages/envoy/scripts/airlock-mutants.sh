@@ -16,6 +16,7 @@ NATS_MUTANT_PACKAGES=(
 	natslayout/reviewed
 	natslayout/verify
 	natscensus
+	natsproof
 	internal/cipher/natscallout
 	internal/cipher/sessionlist
 	internal/cipher/sessionpath
