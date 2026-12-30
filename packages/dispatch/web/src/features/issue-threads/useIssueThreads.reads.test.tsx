@@ -878,6 +878,44 @@ test("a read with no press that fails, after a refetch pushed the last row onto 
   }
 });
 
+test("Show more pressed while a refresh of the list is in flight keeps the refresh: the thread it brings shows, and the next page loads after it", async () => {
+  const refreshed = Promise.withResolvers<CommentThreadPage>();
+  const reads = spyOn(api, "listCommentThreads").mockImplementation(async (_key, input) =>
+    input?.before === undefined
+      ? refreshed.promise
+      : { before: null, remaining: 0, threads: [commentThread("c-2", 2)] }
+  );
+  try {
+    const client = seededClient({
+      comments: [commentThread("c-4", 4), commentThread("c-3", 3)],
+      more: true,
+    });
+    readSeeds(client);
+    drawThreads(client);
+    await rowDrawn("reply:c-3");
+    act(() => {
+      void client.invalidateQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+    });
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+    act(() => screen.getByRole("button", { name: /^Show more \(/u }).click());
+    await act(async () => {
+      refreshed.resolve({
+        before: CURSOR,
+        remaining: 10,
+        threads: [commentThread("c-5", 5), commentThread("c-4", 4)],
+      });
+    });
+    expect(await rowDrawn("reply:c-5"), "the refresh's new thread shows").toBeTruthy();
+    await rowDrawn("reply:c-2");
+    expect(reads.mock.calls.map(([, input]) => input?.before ?? "first")).toEqual([
+      "first",
+      CURSOR,
+    ]);
+  } finally {
+    reads.mockRestore();
+  }
+});
+
 test("Show more after a failed read loads the next page of the read that answered", async () => {
   const lost = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
   const more = spyOn(api, "listMessageThreads").mockResolvedValue({

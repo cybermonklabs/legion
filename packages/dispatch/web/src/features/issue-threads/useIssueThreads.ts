@@ -427,7 +427,7 @@ export function useIssueThreads(
         (inbox.isError && inbox.data === undefined)
       : lost > 0 && lost === asked;
   const fetchNext = () => {
-    for (const index of next) void streamReads[index]?.fetchNextPage();
+    for (const index of next) void streamReads[index]?.fetchNextPage({ cancelRefetch: false });
   };
   const reach =
     merged === undefined || section === "waiting" || reads.some(lostRead)
