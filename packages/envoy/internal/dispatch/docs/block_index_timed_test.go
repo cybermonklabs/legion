@@ -1084,6 +1084,12 @@ func (h *lockHolds) windowsOfEmptyHeadings(t *testing.T, run int) {
 	})
 	h.catchUp(t, generic, document)
 	h.windows(t, generic, document, "standing", lockMeasurement{row: "4", run: run, what: "the windows of 21,845 empty headings, one block changed", limit: lockHoldLimit})
+	h.settledAsPage(t, generic, document, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children = tree.Children[:1]
+		return tree
+	})
+	h.catchUp(t, generic, document)
+	h.windows(t, generic, document, "standing", lockMeasurement{row: "4", run: run, what: "the windows of 21,845 empty headings, all but one deleted", limit: lockHoldLimit})
 	h.forget(t, document)
 }
 
