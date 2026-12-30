@@ -170,8 +170,6 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 		return sends, slices.ContainsFunc(sends, func(send listenerwire.SendRequest) bool { return send.TargetSession == fallback })
 	})
 	awaitExpired(fallbackRequest)
-	// Each wake stays queued until the listener's answer is read, so a queue with none left means
-	// every send has been answered, and no send can still arrive after the snapshot below.
 	testwait.UntilPolling(t, 100*time.Millisecond, "the broker to owe no wake", func() (int, bool) {
 		var owed int
 		if err := db.QueryRow(ctx, `select count(*) from session_wakes`).Scan(&owed); err != nil {

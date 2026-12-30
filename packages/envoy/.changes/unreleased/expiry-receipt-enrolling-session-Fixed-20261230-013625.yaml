@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The secrets broker sends the receipt for a request it expires, or denies with sign-in off, to the
+  session the requesting enrollment records. A request could name any session in its unsigned
+  `session_id` field, and that session got the receipt in place of the session that made the
+  request. A request from an enrollment that records no session, such as a person's sign-in on a
+  machine, still sends its receipt to the session it names; a revoked enrollment's request sends
+  none. A request that expires while an adoption moves it to a new enrollment sends its receipt to
+  the new enrollment's session.
+time: 2026-12-30T01:36:25Z

@@ -82,12 +82,6 @@ type endedRequest struct {
 	ID           string
 	EnrollmentID string
 	RecordID     *string
-	// SessionID is the session the request's receipt goes to: the session its enrollment records,
-	// whatever the request named in its unsigned session_id; for an enrollment that records none,
-	// as a person's sign-in on a machine records none, the session the request named, which Create
-	// checked and stored and which the broker holds as the request's session everywhere else
-	// (storedRequestSession). Empty for a revoked enrollment, and where neither names one.
-	SessionID string
 }
 
 // endPendingRequestsStatement is one statement: the request rows, their audit rows, and their
@@ -96,7 +90,7 @@ const endPendingRequestsStatement = `with ended as (
 	update requests set state=$2::text, decided_at=coalesce($3::timestamptz, now()), decided_by=$4::text, decision_detail=$5::text,
 		policy_revision=coalesce($8::bigint, policy_revision)
 	where state='pending' and %s
-	returning id, enrollment_id, record_id, session_id
+	returning id, enrollment_id, record_id
 ), audited as (
 	insert into audit (kind, enrollment_id, request_id, actor, detail)
 	select 'request.' || $2::text, enrollment_id, id, $6::text, $7::jsonb from ended
@@ -104,9 +98,48 @@ const endPendingRequestsStatement = `with ended as (
 	insert into credential_request_events (record_id, event, actor, detail)
 	select record_id, $2::text, $6::text, $5::text from ended where record_id is not null
 )
-select ended.id, ended.enrollment_id, ended.record_id,
-	case when e.id is null then '' else coalesce(nullif(e.session_id, ''), nullif(ended.session_id, ''), '') end
-from ended left join enrollments e on e.id = ended.enrollment_id and e.revoked_at is null`
+select id, enrollment_id, record_id from ended`
+
+// endedRequestSessionsQuery answers, for each request of $1 whose enrollment is not revoked, the
+// session its receipt goes to: its session as the broker holds it everywhere
+// (storedRequestSession), which is the session its enrollment records, whatever the request
+// named, and for an enrollment that records none, as a person's sign-in on a machine records
+// none, the session the request named when it was made, if any.
+//
+// It must be a statement of its own, after endPendingRequestsStatement in the same READ COMMITTED
+// transaction. An adoption moves a box's requests, overdue ones too, to the enrollment that
+// replaces it in one transaction, so that statement can wait on a request the adoption holds and
+// end it under the adopting enrollment; a join in that statement reads its first snapshot, which
+// does not hold that enrollment, and would find no session. This statement takes a snapshot of its
+// own, which does.
+var endedRequestSessionsQuery = `select r.id::text, coalesce(` + storedRequestSession + `, '')
+	from requests r join enrollments e on e.id = r.enrollment_id and e.revoked_at is null
+	where r.id = any($1::uuid[])`
+
+// endedRequestSessions reads, in tx, the session each of ended owes a receipt to
+// (endedRequestSessionsQuery), by request id; a request owing none is absent.
+func endedRequestSessions(ctx context.Context, tx pgx.Tx, ended []endedRequest) (map[string]string, error) {
+	sessions := map[string]string{}
+	if len(ended) == 0 {
+		return sessions, nil
+	}
+	ids := make([]string, len(ended))
+	for i, r := range ended {
+		ids[i] = r.ID
+	}
+	rows, err := tx.Query(ctx, endedRequestSessionsQuery, ids)
+	if err != nil {
+		return nil, err
+	}
+	var id, session string
+	_, err = pgx.ForEachRow(rows, []any{&id, &session}, func() error {
+		if session != "" {
+			sessions[id] = session
+		}
+		return nil
+	})
+	return sessions, err
+}
 
 // endPendingRequests moves the requests scope selects that are still pending to end.State inside
 // tx, writing in the same statement each one's audit row and, for a request with a
