@@ -388,7 +388,7 @@ func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.Cons
 	keys := append(slices.Clone(projects), spec.Project)
 	slices.Sort(keys)
 	private := "private." + spec.Project + "."
-	filters := []string{"notifications.dispatch.issue.>", private + "notifications.dispatch.issue.>"}
+	filters := []string{"notifications.dispatch.issue.>"}
 	for _, eventType := range projectRankEventTypes {
 		filters = append(filters, private+projectEventSubject(spec.Project, eventType))
 	}
