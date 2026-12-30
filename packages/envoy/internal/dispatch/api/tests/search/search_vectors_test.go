@@ -32,6 +32,46 @@ func fillSearchVectors(t testing.TB, database *store.Store) {
 	}
 }
 
+func TestASearchAtACutReadsPastTheCopiedTextsItComparesFirst(t *testing.T) {
+	t.Parallel()
+	const project, title, spec = "ASPF", "Rig the schooner", "The rigging plan."
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{CutStatementBound: apitest.PastTheRun}, project, title, spec)
+	hidden, past := w.Message(t, "The anchor chain is rusted."), w.Message(t, "The sails are mended.")
+	w.embedPost(t, "message", hidden, apitest.AngledVector(0.9, 2))
+	w.embedPost(t, "message", past, apitest.AngledVector(0.6, 3))
+	w.embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = apitest.AngledVector(0.6, 4)
+	apitest.ProcessAllPending(t, w.database, w.embedder)
+	w.Settle(t)
+	apitest.ReserveForItsAuthor(t, w.database, "message", hidden)
+	crowdOneItemsWindows(t, w.database, w.embedder, "message", "message/"+hidden, project, core.SearchNearestFirstPostsForTest, apitest.AngledVector(0.9, 2))
+	if _, err := w.database.Pool.Exec(t.Context(), `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, project_key)
+		select 'issue', $1 || '-' || n, 'text', 'hash', 'hash', $2, $3::vector, now(), $1 from generate_series(100001, 100000 + $4) n`,
+		project, w.embedder.Identity(), embed.Literal(apitest.AngledVector(0.9, 5)), core.SearchNearestFirstIssuesForTest); err != nil {
+		t.Fatal(err)
+	}
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	fillSearchVectors(t, w.database)
+	for _, scope := range []string{"", project} {
+		query := meaning(searchAtCutQuery)
+		if scope != "" {
+			query.Set("project", scope)
+		}
+		for _, reader := range []string{"alice", "bob"} {
+			at := w.searchAtAs(t, query, cut, reader)
+			if at.Degraded != "" || at.hit("issue", w.issue) == nil {
+				t.Errorf("the search of the project %q at the cut as %s is degraded %q and answers %+v, want the issue that %d texts of no issue stand before",
+					scope, reader, at.Degraded, at.Results, core.SearchNearestFirstIssuesForTest)
+			}
+			if found := at.hit("message", past) != nil; found != (reader == "bob") {
+				t.Errorf("the search of the project %q at the cut as %s finds the message past %d windows of one that alice alone may see: %t",
+					scope, reader, core.SearchNearestFirstPostsForTest, found)
+			}
+		}
+	}
+}
+
 func TestTheMaintenancePassFillsTheSearchVectorsInSteps(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
