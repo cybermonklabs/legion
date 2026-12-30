@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -2767,6 +2768,88 @@ func TestAFenceRefusalPastTheKeptSizeFreesItsKey(t *testing.T) {
 		if rows := rig.Rows(t); rows != 0 {
 			t.Fatalf("send %d left %d rows of its key, want none", run, rows)
 		}
+	}
+}
+
+// A route in the RFC 9457 problem form refuses STALE_EPOCH with a problem body, which the keyed
+// write reads for its code before it splits the problem to store it, and reads whole only once the
+// answer passed the kept size: neither may keep the refusal under the key.
+func TestAFenceRefusalInTheProblemFormFreesItsKey(t *testing.T) {
+	t.Parallel()
+	for _, size := range []struct{ name, message string }{
+		{"within the kept size", "the write names epoch 1 and the fence stands at 2"},
+		{"past the kept size", strings.Repeat("x", core.KeyedAnswerKeptForTest)},
+	} {
+		t.Run(size.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, r *http.Request) {
+				apirefusal.Write(w, r, apirefusal.V2Problem, apicode.StaleEpoch, size.message)
+			})
+			for run := int32(1); run <= 2; run++ {
+				answer := rig.Send(t, "a", nil, "alice", "problem-refusal")
+				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusConflict || code != contracts.StaleEpochCode ||
+					answer.Header().Get("Content-Type") != apirefusal.ProblemContentType || apitest.Replayed(answer) || rig.Runs.Load() != run {
+					t.Fatalf("send %d: status=%d %s code=%s replayed=%v after %d runs, want a 409 %s problem from a run of its own",
+						run, answer.Code, answer.Header().Get("Content-Type"), code, apitest.Replayed(answer), rig.Runs.Load(), contracts.StaleEpochCode)
+				}
+				if rows := rig.Rows(t); rows != 0 {
+					t.Fatalf("send %d left %d rows of its key, want none", run, rows)
+				}
+			}
+		})
+	}
+}
+
+// The fence passes a daemon write before its handler runs, so the STALE_EPOCH of a commit the fence
+// refuses is the handler's own answer: a route in the RFC 9457 problem form declares it for its
+// handler, and the refusal is a problem its document declares. Here a problem-form copy of PUT
+// /api/v2/issues/{key}/role-holder-set is held after the first check while the fence is raised
+// from 2 to 3.
+func TestAStaleEpochAtCommitIsDeclaredForTheHandlerOfAProblemFormRoute(t *testing.T) {
+	t.Parallel()
+	rig := newFenceRig(t)
+	routes := api.ServerRoutesForTest(rig.Served)
+	index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodPut && route.Pattern == "/api/v2/issues/{key}/role-holder-set"
+	})
+	if index < 0 {
+		t.Fatal("the route table holds no PUT /api/v2/issues/{key}/role-holder-set")
+	}
+	route := routes[index]
+	route.RefusalForm = core.RefusalProblem
+	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{route}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract, err := testserver.TourContractOf("https://dispatch.test/stale-epoch-at-commit.json", rendered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
+	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
+	checks := rig.checkCounts(t)
+	reached, release := rig.check.arm(t)
+	written := sentThrough(mux, rig.publishRequest(t, fenceTestProject, 2, "ses-problem-form-at-its-commit", "a-problem-form-write-refused-at-its-commit"))
+	testwait.Receive(t, "the problem-form write to pass the first check", reached)
+	requireFenceAnswer(t, "the raise to 3 while the problem-form write is held", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+	release()
+	answer := testwait.Receive(t, "the problem-form write", written)
+	requireFenceRefusal(t, "the problem-form write once the fence stands at 3", answer, http.StatusConflict, contracts.StaleEpochCode, "")
+	rig.requireChecksCounted(t, "the problem-form write refused at its commit", checks,
+		map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
+	if got := answer.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
+		t.Errorf("the problem-form write answered Content-Type %q, want %q", got, apirefusal.ProblemContentType)
+	}
+	if violations := apitest.TakeRoutePolicyViolations(route.Method + " " + route.Pattern); len(violations) > 0 {
+		t.Errorf("the refused commit wrote a code its route does not declare: %+v", violations)
+	}
+	held := testserver.TakeHeldV2RefusalsOf(route.Method, route.Pattern)
+	if len(held) == 0 {
+		t.Fatal("the guard held no body of the problem-form copy")
+	}
+	if report, failed := testserver.HeldV2Report(held, func() (*testserver.TourContract, error) { return contract, nil }); failed {
+		t.Errorf("the refusal of the problem-form copy holds to no schema its document declares:\n%s", report)
 	}
 }
 

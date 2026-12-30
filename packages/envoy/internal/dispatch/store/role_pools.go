@@ -49,6 +49,7 @@ const (
 	textTreesPool
 	githubGraphQLBulkPool
 	githubGraphQLTargetedPool
+	documentChecksPool
 	hnswFreezeConnection
 	hubListener
 	relayListener
@@ -72,6 +73,7 @@ var poolTable = [poolKindCount]PoolRow{
 	textTreesPool:             {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "text_trees", "dispatch-text-trees"},
 	githubGraphQLBulkPool:     {"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLBulk", "", "dispatch-github-graphql-bulk"},
 	githubGraphQLTargetedPool: {"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLTargeted", "", "dispatch-github-graphql-targeted"},
+	documentChecksPool:        {"document checks", roles.All, false, "", DocumentChecksPoolSize, 0, "documentChecks", "", documentChecksApplicationName},
 	hnswFreezeConnection:      {"HNSW freeze", roles.Set(roles.Worker), false, "", HNSWFreezeConnections, 0, "hnswFreeze", "", "dispatch-hnsw-freeze"},
 	hubListener:               {"listener: hub", roles.All, false, "", 1, 0, "listen", "", ListenerApplicationPrefix},
 	relayListener:             {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", "", RelayListenerApplicationName},

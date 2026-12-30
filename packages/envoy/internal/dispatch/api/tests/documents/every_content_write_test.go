@@ -55,22 +55,6 @@ var staleContentCallers = []staleContentCaller{
 	{name: "an earlier page", build: apitest.EarlierPageBuild, code: "EARLIER_PAGE_REFUSED", words: docs.EarlierPageRefusedMessage},
 }
 
-type pageWriteState struct {
-	head    int64
-	updates int
-}
-
-func readPageWriteState(t *testing.T, database *store.Store, artifactID string) pageWriteState {
-	t.Helper()
-	var state pageWriteState
-	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce(max(version), 0), count(*) from doc_updates where artifact_id = $1
-	`, artifactID).Scan(&state.head, &state.updates); err != nil {
-		t.Fatalf("read the stored document %s: %v", artifactID, err)
-	}
-	return state
-}
-
 func markDeletedAndRestored(t *testing.T, handler http.Handler, database *store.Store, artifactID string, want int64) {
 	t.Helper()
 	for _, action := range []string{"mark", "clear"} {
@@ -246,12 +230,12 @@ func (f *contentWriteFixture) newestVersion(document string) string {
 	return apitest.NewestVersionMarkdown(f.t, f.database, document)
 }
 
-func (f *contentWriteFixture) requireStored(what string, route contentWriteRoute, before pageWriteState, response *httptest.ResponseRecorder, words string) {
+func (f *contentWriteFixture) requireStored(what string, route contentWriteRoute, before apitest.PageWriteState, response *httptest.ResponseRecorder, words string) {
 	f.t.Helper()
 	if response.Code != route.stored {
 		f.t.Fatalf("%s: %s answered %d %s, want %d", what, route.name, response.Code, response.Body.String(), route.stored)
 	}
-	if after := readPageWriteState(f.t, f.database, route.document); after == before {
+	if after := apitest.ReadPageWriteState(f.t, f.database, route.document); after == before {
 		f.t.Fatalf("%s: %s left the document's history at %+v, want the write stored", what, route.name, after)
 	}
 	if text := f.text(route.document); !strings.Contains(text, words) {
@@ -259,9 +243,9 @@ func (f *contentWriteFixture) requireStored(what string, route contentWriteRoute
 	}
 }
 
-func (f *contentWriteFixture) requireRefused(what string, route contentWriteRoute, caller staleContentCaller, before pageWriteState, response *httptest.ResponseRecorder, words string) {
+func (f *contentWriteFixture) requireRefused(what string, route contentWriteRoute, caller staleContentCaller, before apitest.PageWriteState, response *httptest.ResponseRecorder, words string) {
 	f.t.Helper()
-	if after := readPageWriteState(f.t, f.database, route.document); after != before {
+	if after := apitest.ReadPageWriteState(f.t, f.database, route.document); after != before {
 		f.t.Fatalf("%s: %s from %s answered %d and left the document's history at %+v, want %+v as it stood: nothing of the write is in doc_updates",
 			what, route.name, caller.name, response.Code, after, before)
 	}
@@ -330,7 +314,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 				if made == nil {
 					what = "naming no count at count 0"
 				}
-				words, before := f.words(), readPageWriteState(t, f.database, route.document)
+				words, before := f.words(), apitest.ReadPageWriteState(t, f.database, route.document)
 				f.requireStored(what+" from "+caller.name, route, before, f.Send(route, caller, words, made), words)
 			}
 		}
@@ -344,10 +328,10 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 				if made == nil {
 					what = "naming no count at count 1"
 				}
-				words, before := f.words(), readPageWriteState(t, f.database, route.document)
+				words, before := f.words(), apitest.ReadPageWriteState(t, f.database, route.document)
 				f.requireRefused(what, route, caller, before, f.Send(route, caller, words, made), words)
 			}
-			words, before := f.words(), readPageWriteState(t, f.database, route.document)
+			words, before := f.words(), apitest.ReadPageWriteState(t, f.database, route.document)
 			f.requireStored("current, made at 1 from "+caller.name, route, before, f.Send(route, caller, words, count(f.counts[route.document])), words)
 		}
 		if route.operation != "" {
@@ -365,7 +349,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 		if armed := apitest.DispatchRequest(t, f.handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
 			t.Fatalf("arm the write pause of %s: %d %s", route.name, armed.Code, armed.Body.String())
 		}
-		words, before := f.words(), readPageWriteState(t, f.database, route.document)
+		words, before := f.words(), apitest.ReadPageWriteState(t, f.database, route.document)
 		request := f.Request(route, capable, words, count(f.counts[route.document]))
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
@@ -389,11 +373,11 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 		if caller.build == "" {
 			method, path, body = http.MethodPut, "/api/v2/comments/"+suggestions[index]+"/state", map[string]string{"state": "accepted"}
 		}
-		before := readPageWriteState(t, f.database, f.spec)
+		before := apitest.ReadPageWriteState(t, f.database, f.spec)
 		if accepted := pageRequest(t, f.handler, method, path, body, caller.build, caller.capable); accepted.Code != http.StatusOK {
 			t.Fatalf("the accept from %s of a suggestion made at count 0 answered %d %s, want 200", caller.name, accepted.Code, accepted.Body.String())
 		}
-		if after := readPageWriteState(t, f.database, f.spec); after == before {
+		if after := apitest.ReadPageWriteState(t, f.database, f.spec); after == before {
 			t.Fatalf("the accept from %s left the spec's history at %+v, want it stored", caller.name, after)
 		}
 		if text := f.text(f.spec); !strings.Contains(text, clauses[index]+" accepted") {
@@ -420,7 +404,7 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 				t.Fatalf("arm the write pause of %s: %d %s", route.name, armed.Code, armed.Body.String())
 			}
 			current := f.counts[route.document]
-			words, before := f.words(), readPageWriteState(t, f.database, route.document)
+			words, before := f.words(), apitest.ReadPageWriteState(t, f.database, route.document)
 			request := f.Request(route, caller, words, &current)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
@@ -436,7 +420,7 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 				t.Fatalf("release the write pause of %s: %d %s", route.name, released.Code, released.Body.String())
 			}
 			response := testwait.Receive(t, "the paused "+route.name, answered)
-			after := readPageWriteState(t, f.database, route.document)
+			after := apitest.ReadPageWriteState(t, f.database, route.document)
 			writeDeleteMark(t, f.handler, route.document, "clear")
 			f.counts[route.document]++
 			if after != before {
@@ -534,7 +518,7 @@ func TestTheCountRidesBesideThePreconditionAndChangesNoCheckOfIt(t *testing.T) {
 		t.Fatalf("a file's upload naming a count and no token answered %d %s, want 201: the count is no token of the file", replaced.Code, replaced.Body.String())
 	}
 
-	before := readPageWriteState(t, database, document.ID)
+	before := apitest.ReadPageWriteState(t, database, document.ID)
 	for _, body := range []map[string]any{
 		{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Unguarded, with the count."}}, "precondition": map[string]any{}, "delete_count": 1},
 		{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Unguarded, no count."}}, "precondition": map[string]any{}},
@@ -544,7 +528,7 @@ func TestTheCountRidesBesideThePreconditionAndChangesNoCheckOfIt(t *testing.T) {
 			t.Fatalf("an edit whose precondition names neither token, %v, answered %d %s, want 400 INVALID_PRECONDITION", body, edited.Code, edited.Body.String())
 		}
 	}
-	if after := readPageWriteState(t, database, document.ID); after != before {
+	if after := apitest.ReadPageWriteState(t, database, document.ID); after != before {
 		t.Fatalf("the refused edits left the document at %+v, want %+v as it stood", after, before)
 	}
 }
@@ -561,12 +545,12 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 	issue := apitest.CreateArtifactIssue(t, handler)
 	document := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 	markDeletedAndRestored(t, handler, database, document.ID, 1)
-	seeded := readPageWriteState(t, database, document.ID)
+	seeded := apitest.ReadPageWriteState(t, database, document.ID)
 	if broken := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/outside-schema", nil, "alice"); broken.Code != http.StatusNoContent {
 		t.Fatalf("put the document outside the schema: %d %s", broken.Code, broken.Body.String())
 	}
 	apitest.PollUntil(t, 20*time.Second, "the write that put the document outside the schema stored", func() bool {
-		return readPageWriteState(t, database, document.ID).updates > seeded.updates
+		return apitest.ReadPageWriteState(t, database, document.ID).Updates > seeded.Updates
 	})
 
 	read := pageRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, apitest.CurrentPageBuild, true)
@@ -582,11 +566,11 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 		code, _ := testserver.RefusalOf(t, answered)
 		return answered.Code, code
 	}
-	before := readPageWriteState(t, database, document.ID)
+	before := apitest.ReadPageWriteState(t, database, document.ID)
 	if status, code := upload(map[string]any{"name": "notes.md", "content": "Notes, repaired with no count.\n"}); status != http.StatusConflict || code != "DOCUMENT_DELETED_SINCE_READ" {
 		t.Fatalf("the repair naming no count answered %d %s, want 409 DOCUMENT_DELETED_SINCE_READ", status, code)
 	}
-	if after := readPageWriteState(t, database, document.ID); after != before {
+	if after := apitest.ReadPageWriteState(t, database, document.ID); after != before {
 		t.Fatalf("the refused repair left the document at %+v, want %+v as it stood", after, before)
 	}
 	if status, code := upload(map[string]any{"name": "notes.md", "content": "Notes, repaired.\n", "delete_count": *refused.DeleteCount}); status != http.StatusCreated {

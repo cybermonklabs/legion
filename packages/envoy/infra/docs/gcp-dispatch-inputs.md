@@ -127,7 +127,7 @@ instance's `deletionProtectionEnabled`, which refuses a delete from the API or t
 and the `dispatch` database's `deletionPolicy` `PREVENT` (otherwise `DELETE`), which keeps an
 instance replacement from deleting the database first.
 It guards only what the component makes: its own cluster, its own Cloud SQL instance and `dispatch` database, the Tailscale Service, and the Web Push key.
-A cluster that `existingCluster` names, an instance that `existingDatabaseInstance` names, its database, and a network that `existingNetwork` names keep only the protection that their own program gives them.
+A cluster that `existingCluster` names, an instance that `existingDatabaseInstance` names, its database, and a network that `existingNetwork` or `adoptedNetwork` names keep only the protection that their own program gives them.
 `existingNamespace`, `false` by default, makes the component use
 the namespace as it exists in the cluster rather than create it, for a deployment where another
 program owns the namespace. On a stack that has already applied, turning it on removes the
@@ -204,6 +204,39 @@ instance the component no longer makes. Without `existingCluster` it refuses
 `regionalNetwork: false`, since the component's own cluster takes its addresses from that
 subnetwork, and beside `existingNetwork` it refuses `regionalNetwork` set at all.
 
+Set `adoptedNetwork` to use a caller-owned VPC and subnet while this component manages the
+Autopilot cluster and Cloud SQL instance. Set `network` to
+`projects/<project>/global/networks/<name>` and `subnetwork` to
+`projects/<project>/regions/<region>/subnetworks/<name>`. Compute self links are also accepted.
+The subnet must be in the network's project and the cluster's region. This component registers
+no network, subnet, router, Cloud NAT, private services access range, or connection. Keep the
+subnet, network admission, and private services access connection ready for both resources.
+Use plain strings for both paths and leave `existingCluster`, `existingDatabaseInstance`,
+`existingNetwork` and `regionalNetwork` unset.
+
+To transfer an existing network, use the stack that runs this component as the source and the stack that will own the network as the destination.
+Keep `adoptedNetwork` unset until step 3, since enabling it drops the source declarations and can delete live network resources.
+
+1. Export the source stack to record the original physical IDs.
+   Use the component's `transforms` resource option to set `retainOnDelete` on every network resource it will stop registering.
+   Preview the change, apply only if the live network settings stay unchanged, and export the source stack again.
+   Verify that each affected registration has `retainOnDelete` set and keeps its original physical ID, even if the preview reports zero resource changes.
+
+2. Declare the imports in the destination stack and run a preview.
+   Apply only if the preview shows exactly those imports, with zero creates, updates, replacements, or deletions.
+   If it shows other operations, correct the destination settings to match the live resources and preview again.
+   After applying, confirm that a second preview shows zero resource changes.
+   Export the destination stack and verify that each physical ID matches the source checkpoint.
+
+3. After the retention and import checks pass, enable `adoptedNetwork` in the source stack and preview the release.
+   Apply only if the network registrations leave with retention set, the cluster and Cloud SQL instance stay registered without changes, and the preview shows no other resource changes.
+   Export both stacks after the apply.
+   Check that the source no longer holds the transferred registrations and that the destination still holds every original physical ID.
+
+Keep `adoptedNetwork` set after the transfer and use a component version that supports it.
+Unsetting it or downgrading to a version without it makes the component declare a new network and plan a cluster replacement.
+To return ownership, retain the network in the destination and import the same physical IDs back into the source before disabling the input.
+
 `rbacSecurityGroup`, unset by default, a plain string, is the security group of Google Groups for
 RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the component makes
 carries `authenticatorGroupsConfig.securityGroup` with that address, so a RoleBinding or a
@@ -239,8 +272,8 @@ both modes build, but this mode always makes its own cluster on the subnetwork. 
 nothing, and the component refuses `false` as `regionalNetwork false leaves the cluster clusterOnly
 builds no subnetwork: unset regionalNetwork`. It refuses every other input by name, as `<input>
 configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly`.
-`existingCluster`, `existingDatabaseInstance` and `existingNetwork` are among them, since this
-mode always makes its own cluster on its own network and uses no database. So are `databaseName`,
+`existingCluster`, `existingDatabaseInstance`, `existingNetwork` and `adoptedNetwork` are among
+them, since this mode always makes its own cluster on its own network and uses no database. So are `databaseName`,
 `databaseUser` and `databasePassword`. It also refuses `tailnetAuthKey` and `tailnetIdentity` by
 their own names. For example: `tailnetIdentity configures Dispatch, which clusterOnly does not
 build: unset it, or unset clusterOnly`. `clusterName`, `kubeconfig` and `serviceAccountIssuer` carry the
@@ -485,7 +518,7 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (143), among them a shared pool of 51 (`store.sharedPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (52), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (143), among them a shared pool of 48 (`store.sharedPoolSize`), the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (52), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
 The delivery hub and event stream relay open their listeners only while subscribed.
 The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
@@ -696,17 +729,17 @@ This account assumes `migrateStep` off.
 With it on, the two migrate Jobs are a sixth and a seventh process: budget seven times that larger bound, `roles.server: 1008` with the bridge, and raise `maxConnections` by twice that bound, from 900 to 1188 in the block below.
 The app pods and the migrate Job then render `DISPATCH_CONNECTION_PROCESSES=7`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
-Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 51 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 61, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
+Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 48 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 58, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
 The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
 Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
-Use one conservative bound for each command's modes: 73 connections, the sum of shared 51, the two GitHub GraphQL lanes' 8, rooms 4, room-appends 8 and compaction 2.
-The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 61, within the same 73 bound.
+Use one conservative bound for each command's modes: 73 connections, the sum of shared 48, the two GitHub GraphQL lanes' 8, rooms 4, document checks 3, room-appends 8 and compaction 2.
+The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 58, within the same 73 bound.
 The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
 For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 73 }`; keep the same bound when using `--dry-run`.
-`keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 61`.
+`keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 58`.
 Neither starts a document service or a permanent listener.
-`lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 59`, though each holds one connection for its one transaction.
+`lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 56`, though each holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
@@ -725,9 +758,9 @@ connectionBudget:
     - { kind: dispatch-read, count: 1, connections: 2 }
 ```
 
-With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 61 }` or `- { kind: backfill-graph-store, count: 1, connections: 61 }` adds 61 to the account, and with both 122; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
+With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 58 }` or `- { kind: backfill-graph-store, count: 1, connections: 58 }` adds 58 to the account, and with both 116; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
 The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at 800 leaves a budget of 604.
-So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 61 on top;
+So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 58 on top;
 or lowers the app's shared pool with `roles` and an entry's `poolSizes` (Dispatch role Deployments) to the `requests` pool's peak that a measurement under the deployment's own load reads, while the `leases` pool stays at its entry's lease callers, its floor;
 or does both.
 Keeping the daemons' pools within the 165 keeps the other databases' backends within what `otherDatabases` declares; it does not change the account.
