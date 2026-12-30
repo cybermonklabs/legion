@@ -14,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  s.DeclaredRead("GET /api/v1/credential-requests"),
 		Description: "The credential requests waiting on the caller, from the secrets broker: those still pending, newest " +
 			"first, then the expired ones nobody has dismissed, newest first. They are those naming the caller or a " +
-			"group whose last good read lists the caller and is at most two hours old, a shared secret's request that " +
+			"group whose members, as a sync last told the broker them at most 15 minutes before, list the caller, a shared secret's request that " +
 			"names the caller as the person responsible " +
 			"for the agent that made it, names no such person, or names one who may not see it, and a service's " +
 			"machine login, which anyone signed in decides (one an older broker opened naming a person is listed for " +
