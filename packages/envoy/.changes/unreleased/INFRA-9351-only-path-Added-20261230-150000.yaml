@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A listener that asks for a session's stored mail path (`envoy_path=stored`) is told `"envoy_only_path": "legacy"` where the auth service cannot read the path and the stack has never offered `native`, so the session need not wait for the paths' database. The member is missing where `BROKER_NATS_NATIVE_INSTALL` is set, for a token that was told `native`, for one that only reads, and for one that the hub would refuse. Set `BROKER_NATS_NATIVE_INSTALL` with the first offer of `native` and never remove it again.
+time: 2026-12-30T15:00:00Z
+custom:
+  Issue: INFRA-9351

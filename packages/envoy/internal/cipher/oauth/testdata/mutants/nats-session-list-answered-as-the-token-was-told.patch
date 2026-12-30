@@ -3,9 +3,9 @@
 # must fail: TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow/after_it
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -163,7 +163,8 @@
+@@ -211,7 +211,8 @@
  	if stored.Path != string(sessionpath.Native) || stored.Problem != "" || stored.Refused {
- 		return stored, nil
+ 		return stored, nil, stored.Path == sessionpath.StoredUnknown
  	}
 -	stored.Problem, differs, err = p.listProblem(read, answer.Session, sessionlist.Of(answer))
 +	_, differs, err = p.listProblem(read, answer.Session, sessionlist.Of(answer))

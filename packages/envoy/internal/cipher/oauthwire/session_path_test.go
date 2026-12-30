@@ -16,6 +16,8 @@ func TestTheAnswerOverHTTPShowsThePathFieldsAloneAndOnlyWhereTheyAreSet(t *testi
 	}
 	asked := inProcess
 	asked.StoredPath, asked.PathProblem, asked.PathInstall = "native", "program_too_old", "example-program 1.2.3 or later"
+	unread := inProcess
+	unread.StoredPath, unread.OnlyPath, unread.PathProblem = "unknown", "legacy", "try_again"
 	neverMoved := inProcess
 	neverMoved.StoredPath, neverMoved.StoredPathPlace = "legacy", new(int64(0))
 	for _, row := range []struct {
@@ -26,6 +28,7 @@ func TestTheAnswerOverHTTPShowsThePathFieldsAloneAndOnlyWhereTheyAreSet(t *testi
 		{"an answer that nobody asked the path of", inProcess, `{"active":true,"session":"ada-box-1"}`},
 		{"an answer that was asked it", asked, `{"active":true,"session":"ada-box-1","envoy_stored_path":"native",` +
 			`"envoy_path_problem":"program_too_old","envoy_path_install":"example-program 1.2.3 or later"}`},
+		{"a path that could not be read", unread, `{"active":true,"session":"ada-box-1","envoy_stored_path":"unknown","envoy_only_path":"legacy","envoy_path_problem":"try_again"}`},
 		{"a session that never moved", neverMoved, `{"active":true,"session":"ada-box-1","envoy_stored_path":"legacy","envoy_stored_path_place":0}`},
 	} {
 		raw, err := json.Marshal(row.answer)

@@ -592,7 +592,7 @@ func TestDuringARestoreACopyWithoutAHubAnswersAsACopyAtTheHub(t *testing.T) {
 	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
 	settings := []string{restores, config.NATSLoginDatabaseVariable + "=" + storetest.DatabaseURL(t)}
 	s.start(t, settings)
-	copies := []*brokerProcess{s.startWithoutAHub(t, settings...), s.brokers[0]}
+	copies := []*brokerProcess{s.startWithoutAHub(t, append(settings, namesPrograms)...), s.brokers[0]}
 	for _, row := range []struct {
 		name  string
 		asked pathAsked

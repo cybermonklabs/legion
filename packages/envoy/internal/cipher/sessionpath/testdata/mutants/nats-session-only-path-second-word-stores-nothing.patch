@@ -1,0 +1,14 @@
+# nats-session-only-path-second-word-stores-nothing: a listener's word stores no path for a session that has none, so a session that began in an outage goes to native once the stack offers it.
+# package: ./cmd/cipherd/
+# must fail: TestASessionThatBeganInAnOutageStaysOnLegacy
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -229,6 +229,8 @@
+ 		}
+ 		kept := true
+ 		switch {
++		case path == "":
++			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
+ 		case path == "" && (l.Refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
+ 			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
+ 		case path == "":

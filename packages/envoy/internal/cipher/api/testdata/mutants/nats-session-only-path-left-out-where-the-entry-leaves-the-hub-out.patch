@@ -1,0 +1,15 @@
+# nats-session-only-path-left-out-where-the-entry-leaves-the-hub-out: the field is missing for a token whose entry leaves the hub out, though the listener alone serves its session.
+# package: ./internal/cipher/api/
+# must fail: TestTheOnlyPathIsNamedWhereThePathsCannotBeRead/never_offered/away/that_leaves_the_hub_out
+--- a/packages/envoy/internal/cipher/oauth/introspect.go
++++ b/packages/envoy/internal/cipher/oauth/introspect.go
+@@ -43,6 +43,9 @@
+ 	}
+ 	if asks != noPath {
+ 		answer = p.withStoredPath(ctx, answer, asks, asked)
++		if hub, _, _ := p.introspect(ctx, token, p.paths.Hub, func(error) {}); !hub.Active {
++			answer.OnlyPath = ""
++		}
+ 	}
+ 	answers := []IntrospectionResult{{Answer: answer, authorizedAt: authorizedAt}}
+ 	p.mailProjects(ctx, answers)
