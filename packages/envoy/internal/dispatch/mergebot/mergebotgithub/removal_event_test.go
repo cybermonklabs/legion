@@ -3,7 +3,9 @@ package mergebotgithub_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 )
@@ -64,6 +66,38 @@ func TestRemovalEventUsesTheWholeExactGroupTimeline(t *testing.T) {
 				t.Fatalf("event lost authoritative fields: %+v", event)
 			}
 		})
+	}
+}
+
+func TestRemovalEventSendsEachPagesExactBody(t *testing.T) {
+	t.Parallel()
+	var bodies []string
+	reads := auditReads(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/graphql" {
+			return false
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the request: %v", err)
+		}
+		bodies = append(bodies, string(body))
+		if len(bodies) == 1 {
+			_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}}}}}`)
+			return true
+		}
+		_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}`)
+		return true
+	})
+	if event, found, err := reads.RemovalEvent(t.Context(), repo, 7, group); err != nil || found {
+		t.Fatalf("removal event = %+v, %t, %v; want none", event, found, err)
+	}
+	const query = `{"query":"query MergeBotRemoval($owner:String!,$repo:String!,$number:Int!,$after:String){\n repository(owner:$owner,name:$repo){pullRequest(number:$number){\n  timelineItems(first:100,after:$after,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){\n   nodes{__typename ... on RemovedFromMergeQueueEvent{id createdAt reason beforeCommit{oid}}}\n   pageInfo{hasNextPage endCursor}\n  }\n }}\n}","variables":`
+	want := []string{
+		query + `{"after":null,"number":7,"owner":"acme","repo":"widgets"}}`,
+		query + `{"after":"next","number":7,"owner":"acme","repo":"widgets"}}`,
+	}
+	if !slices.Equal(bodies, want) {
+		t.Errorf("the timeline read sent %q, want exactly %q", bodies, want)
 	}
 }
 
