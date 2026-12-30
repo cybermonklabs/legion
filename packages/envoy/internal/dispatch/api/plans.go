@@ -26,30 +26,38 @@ import (
 )
 
 // authorizeStoredPlanEdit is the AuthorizeStoredSuccess hook of the v2 plan row. It asks a
-// credential that replays a stored answer what the handler asks a writer: a positional plan (no
-// tasks, no text edit) only from a credential that proves the daemon session it names
-// (provenRecordWriter), and a plan of tasks that names previous_version only from a writer its plan
-// selection admits (core.RequireTaskPlanSelection).
+// credential that repeats a request under an Idempotency-Key what the handler asks a writer, as
+// the plan holds now: a positional plan (no tasks, no text edit) only from a credential that proves
+// the daemon session it names (provenRecordWriter), and a plan of tasks or an imported plan's text
+// edit only from a writer the issue's current plan selection admits (taskPlanWriter).
 func (s *server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, _ []byte) bool {
 	input := core.V2Body[core.PlanRecordInput](r)
 	if textEdit, taskForm := input.PlanForm(input.StoreTasks()); !textEdit && !taskForm {
 		_, ok := s.provenRecordWriter(w, r, input.Actor, planRecordProof)
 		return ok
 	}
-	if input.PreviousVersion == nil {
-		return true
+	_, _, ok := s.taskPlanWriter(w, r, r.PathValue("key"), input)
+	return ok
+}
+
+// taskPlanWriter is the writer of a plan of tasks or of an imported plan's text edit on issue key,
+// with the issue's project: a writer the issue's current plan selection admits
+// (core.RequireTaskPlanSelection). It answers the refusal it meets, and ok is false after one.
+func (s *server) taskPlanWriter(w http.ResponseWriter, r *http.Request, key string, input core.PlanRecordInput) (writer core.IssueWriter, project string, ok bool) {
+	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return core.IssueWriter{}, "", false
 	}
-	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
+	writer, err := s.RequestWriter(r, input.Actor)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
-		return false
+		return core.IssueWriter{}, "", false
 	}
-	key := r.PathValue("key")
-	if err := core.RequireTaskPlanSelection(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession); err != nil {
+	if err := core.RequireTaskPlanSelection(r.Context(), s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return core.IssueWriter{}, "", false
 	}
-	return true
+	return writer, project, true
 }
 
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
@@ -116,20 +124,12 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	}
 	graphWrite := false
 	if taskForm || textEdit {
-		if err := s.Deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
-			s.WriteHandlerError(w, r, err)
+		var ok bool
+		writer, project, ok = s.taskPlanWriter(w, r, key, input)
+		if !ok {
 			return
 		}
 		var err error
-		writer, err = s.RequestWriter(r, input.Actor)
-		if err != nil {
-			s.WriteAuthenticationError(w, r, err)
-			return
-		}
-		if err := core.RequireTaskPlanSelection(ctx, s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		holder, err = core.ReadTaskPlanHolder(ctx, s.Deps.Store.Pool, key)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)

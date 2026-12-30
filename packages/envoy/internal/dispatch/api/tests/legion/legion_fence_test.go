@@ -186,7 +186,7 @@ func newFenceRigOn(t *testing.T, serving testserver.TestServerOptions) *fenceRig
 		rig.issues[project] = apitest.CreatedIssue(t, "file an issue of "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": project, "title": "The work of " + project, "force": true,
 		})).Key
-		rig.Broker.Says(fenceDaemonTokenOf(project), testserver.FenceDaemonToken(rig.caller.Jkt, project))
+		rig.Broker.Says(fenceDaemonTokenOf(project), testserver.LiveDaemonTokenOf(rig.caller.Jkt, project))
 	}
 	return rig
 }
@@ -510,7 +510,7 @@ func TestOnlyTheProjectsDaemonRaisesItsFence(t *testing.T) {
 	requireSameFence(t, "the daemon's raise to 2", first, stood)
 
 	const unscopedToken, otherSessionToken, readOnly = "a-daemon-token-without-legion-status", "a-token-of-another-session", "a-read-only-token"
-	unscoped := testserver.FenceDaemonToken(rig.caller.Jkt, fenceTestProject)
+	unscoped := testserver.LiveDaemonTokenOf(rig.caller.Jkt, fenceTestProject)
 	unscoped.Scope = "dispatch.write"
 	rig.Broker.Says(unscopedToken, unscoped)
 	otherSession := apitest.LiveNamedToken(rig.caller.Jkt)

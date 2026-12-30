@@ -443,3 +443,110 @@ func TestAPersonsReplayOfItsDaemonsWriteToItsOwnRunIsRefused(t *testing.T) {
 	requireUnchangedKeyedWriteState(t, "her refused repeat", before, readKeyedWriteState(t, database, issue))
 	requireReplayOf(t, "the daemon's repeat", sendKeyed(daemon, daemon.DaemonRequest(t, path, body), key), first)
 }
+
+// TestAnotherDaemonsReplayOfAMakersKeyedAnswerIsRefused: a key's answer is kept per person, so the
+// broker tokens of two daemons of one person reach one stored answer. The run's maker, OTH's daemon,
+// sends a keyed body with no actor that proposes another pull request than the one its run holds;
+// the run keeps its own, and the maker's write is a 200. ACME's daemon proves its own session, and
+// it reaches that answer (control: its other body under the key is 422 KEY_REUSED). Its write of
+// that body is refused, since only the maker's proven daemon adds or changes a run's pull request
+// (workflowstore.requireStepPullRequestWriter); so its repeat is 403 STEP_WRITER in the handler's
+// words, replays nothing and writes nothing (writeIssueStep in check mode). The maker's repeat is
+// the stored 200.
+func TestAnotherDaemonsReplayOfAMakersKeyedAnswerIsRefused(t *testing.T) {
+	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateAdviceProject(t, handler, apitest.BrokerTestProject)
+	apitest.CreateAdviceProject(t, handler, "OTH")
+	issue := testserver.CreateAdviceIssue(t, handler, "OTH", "A replayed answer of the run's maker", nil).Key
+	daemonToken := func(project string) string {
+		token := "replay-daemon-" + project + "-" + handler.Caller.Jkt
+		handler.Broker.Says(token, testserver.LiveDaemonTokenOf(handler.Caller.Jkt, project))
+		return token
+	}
+	maker, other := daemonToken("OTH"), daemonToken(apitest.BrokerTestProject)
+	send := func(token, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+		return sendKeyed(handler, handler.Caller.Presenting(t, http.MethodPut, path, token, body), key)
+	}
+	identity := apitest.StepIdentity(apitest.DaemonSessionOf("OTH"))
+	for _, route := range []struct {
+		name, suffix string
+		facts        map[string]any
+	}{
+		{"step", "", map[string]any{"result": "passed", "ended_at": apitest.StepEnd}},
+		{"experiment", "/experiment", map[string]any{"experiment": "planning", "variant": "b"}},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			id := uuid.NewString()
+			path := "/api/v2/issues/" + issue + "/steps/" + id
+			testserver.RequireStepWrite(t, send(maker, path, apitest.WithFields(identity, map[string]any{"repo": "acme/widgets", "pull_request": 12}), "made-"+uuid.NewString()))
+			body := apitest.WithFields(apitest.WithFields(identity, route.facts), map[string]any{"pull_request": 13})
+			delete(body, "actor")
+			key := "maker-" + uuid.NewString()
+			first := send(maker, path+route.suffix, body, key)
+			if first.Code != http.StatusOK || apitest.Replayed(first) {
+				t.Fatalf("the maker's write: status=%d replayed=%t body=%s, want a first 200", first.Code, apitest.Replayed(first), first.Body.String())
+			}
+			run := testserver.StoredStep(t, database, issue, id)
+			testserver.AssertProofTestPullRequest(t, run)
+			if !run.MadeBy.Proven || run.MadeBy.ID != "legion-daemon:OTH" {
+				t.Fatalf("the run was made by %+v, want OTH's proven daemon", run.MadeBy)
+			}
+			requireStoredAnswerReached(t, "the other daemon's other body under the maker's key",
+				send(other, path+route.suffix, apitest.WithFields(body, map[string]any{"pull_request": 14}), key))
+			before := readKeyedWriteState(t, database, issue)
+			repeat := send(other, path+route.suffix, body, key)
+			requireRefusedReplay(t, "the other daemon's repeat", repeat, contracts.StepWriterCode)
+			requireUnchangedKeyedWriteState(t, "the other daemon's refused repeat", before, readKeyedWriteState(t, database, issue))
+			requireReplayOf(t, "the maker's repeat", send(maker, path+route.suffix, body, key), first)
+
+			fresh := send(other, path+route.suffix, body, "other-"+uuid.NewString())
+			requireRefusedReplay(t, "the other daemon's write under a new key", fresh, contracts.StepWriterCode)
+			if _, refused := testserver.RefusalOf(t, repeat); refused != "" {
+				if _, written := testserver.RefusalOf(t, fresh); refused != written {
+					t.Errorf("the refusal of the repeat is %q, and the handler refuses the write %q: want the handler's words", refused, written)
+				}
+			}
+		})
+	}
+}
+
+// TestAKeyedPlanOfTasksReplaysOnlyWhileItsWriterMayWriteIt: the issue's own daemon writes a plan
+// of tasks under a key while no task holds the plan, and its repeat is the stored 200. Once the plan
+// task is recorded with no current attempt, core.RequireTaskPlanSelection refuses that daemon's
+// write of the plan (409 RUN_REPORT_CONFLICT); so its repeat under the key is refused as its write
+// under a new key is, in the same words, and replays nothing and writes nothing
+// (authorizeStoredPlanEdit, taskPlanWriter).
+func TestAKeyedPlanOfTasksReplaysOnlyWhileItsWriterMayWriteIt(t *testing.T) {
+	daemon, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.CreateTestIssue(t, daemon, "LEG", "A replayed plan of tasks")
+	path := "/api/v2/issues/" + issue + "/plans/" + uuid.NewString()
+	body := map[string]any{
+		"actor": apitest.DaemonSessionOf("LEG"), "source": "default", "generation": 1,
+		"tasks": []map[string]any{{"id": "change", "role": "implementer", "merges": false}},
+	}
+	key := "plan-" + uuid.NewString()
+	first := sendKeyed(daemon, daemon.DaemonRequest(t, path, body), key)
+	if first.Code != http.StatusOK || apitest.Replayed(first) {
+		t.Fatalf("the daemon's plan of tasks: status=%d replayed=%t body=%s, want a first 200", first.Code, apitest.Replayed(first), first.Body.String())
+	}
+	requireReplayOf(t, "the daemon's repeat while no task holds the plan", sendKeyed(daemon, daemon.DaemonRequest(t, path, body), key), first)
+
+	if _, err := database.Pool.Exec(t.Context(), `insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`,
+		issue, workflowstore.PlanningTaskKey); err != nil {
+		t.Fatalf("record the plan task of %s with no current attempt: %v", issue, err)
+	}
+	before := readKeyedWriteState(t, database, issue)
+	repeat := sendKeyed(daemon, daemon.DaemonRequest(t, path, body), key)
+	requireUnchangedKeyedWriteState(t, "the refused repeat", before, readKeyedWriteState(t, database, issue))
+	fresh := sendKeyed(daemon, daemon.DaemonRequest(t, path, body), "plan-"+uuid.NewString())
+	freshCode, freshReason := testserver.RefusalOf(t, fresh)
+	if fresh.Code != http.StatusConflict || freshCode != "RUN_REPORT_CONFLICT" {
+		t.Fatalf("the daemon's plan under a new key once the plan task is held by no attempt: status=%d body=%s, want 409 RUN_REPORT_CONFLICT",
+			fresh.Code, fresh.Body.String())
+	}
+	code, reason := testserver.RefusalOf(t, repeat)
+	if repeat.Code != fresh.Code || code != freshCode || reason != freshReason || apitest.Replayed(repeat) {
+		t.Errorf("the daemon's repeat under the key: status=%d code=%q reason=%q replayed=%t, want the refusal of its write under a new key, %d %q %q, and no replay",
+			repeat.Code, code, reason, apitest.Replayed(repeat), fresh.Code, freshCode, freshReason)
+	}
+}

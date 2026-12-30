@@ -938,18 +938,24 @@ func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
+	s.putIssueStepV2As(w, r, false)
+}
+
+// putIssueStepV2As writes the v2 step route's body, or with check judges it alone
+// (writeIssueStep), and says whether the route takes it.
+func (s *server) putIssueStepV2As(w http.ResponseWriter, r *http.Request, check bool) bool {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
+		return false
 	}
 	body := core.V2Body[stepWriteInput](r)
-	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
+	return s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		held := body
 		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
 		if body.StartOrdinal != nil {
 			held.StartOrdinal = stored.StartOrdinal
 		}
 		return apiform.ChangesNothing(body, held, apiform.NoSetterRecorded, "")
-	})
+	}, check)
 }
 
 func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
@@ -1035,13 +1041,19 @@ func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingI
 }
 
 func (s *server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request) {
+	s.putIssueStepExperimentV2As(w, r, false)
+}
+
+// putIssueStepExperimentV2As writes the v2 experiment route's body, or with check judges it alone
+// (writeIssueStep), and says whether the route takes it.
+func (s *server) putIssueStepExperimentV2As(w http.ResponseWriter, r *http.Request, check bool) bool {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
+		return false
 	}
 	body := core.V2Body[stepExperimentInput](r)
-	s.putIssueStepExperimentFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
+	return s.putIssueStepExperimentFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		return apiform.ChangesNothing(body, experimentHeld(body, stored), apiform.NoSetterRecorded, "")
-	})
+	}, check)
 }
 
 func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) stepExperimentInput {

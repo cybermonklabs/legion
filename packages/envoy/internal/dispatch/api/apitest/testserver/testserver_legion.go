@@ -3,9 +3,7 @@
 package testserver
 
 import (
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type LegionTestOptions struct {
@@ -14,10 +12,4 @@ type LegionTestOptions struct {
 
 func legionTestServed(options LegionTestOptions, served *api.ServerForTest) {
 	served.AfterFenceCheck, served.AfterFenceGate, served.AfterRaiseGate = options.AfterFenceCheck, options.AfterFenceGate, options.AfterRaiseGate
-}
-
-func FenceDaemonToken(jkt, project string) ciphertoken.Introspection {
-	token := LiveDaemonToken(jkt)
-	token.Session, token.Projects = core.LegionDaemonSessionPrefixForTest+project, []string{project}
-	return token
 }
