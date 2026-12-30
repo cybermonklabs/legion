@@ -419,7 +419,9 @@ function createLink(): SessionLink {
     claudeVersion: () => claudeVersion,
     engine: () => host,
     send,
-    sleep,
+    sleep: async (ms) => {
+      await sleep(ms)
+    },
     sessionId: () => currentSessionId,
     attribute,
     isSessionOver: async (sessionId) => {
