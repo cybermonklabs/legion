@@ -465,6 +465,7 @@ const (
 //
 // The control stores each answer in a transaction of its own.
 func TestAPageOfAnswersTakesAFixedNumberOfTransactions(t *testing.T) {
+	const lookupAndToken = 2
 	t.Parallel()
 	t.Run("100 objects as 10", func(t *testing.T) {
 		t.Parallel()
@@ -561,35 +562,46 @@ func TestAPageOfAnswersTakesAFixedNumberOfTransactions(t *testing.T) {
 		}
 		return tx, lock
 	}
-	t.Run("the intake takes the locks of 50 objects and then of the others", func(t *testing.T) {
-		t.Parallel()
-		rig, list, newest := newPageRig(t, 100)
-		rig.set(list, listOf("check_runs", newest, 100), listOf("check_runs", newest, 100))
-		tx, lock := lockedBy(t, rig, newest[:50])
-		intake, once := make(chan error, 1), sync.Once{}
-		rig.during = func(string) {
-			once.Do(func() {
-				if err := lock(newest[50:]); err != nil {
-					intake <- err
-					return
-				}
-				go func() {
-					time.Sleep(200 * time.Millisecond)
-					intake <- tx.Commit(t.Context())
-				}()
-			})
-		}
-		got := rig.passAt(mins(29), time.Minute)
-		if err := <-intake; err != nil {
-			t.Fatalf("the intake's transaction: %v", err)
-		}
-		if !slices.Equal(got, []string{list, list}) {
-			t.Errorf("the pass asked for %q, want the list for the 50 free objects and again for the others", got)
-		}
-		if rig.applyWithReceipts(); rig.left() != 0 {
-			t.Errorf("%d receipts are not answered, want none", rig.left())
-		}
-	})
+	for _, c := range []struct {
+		name                string
+		places, lists, owed int
+	}{
+		{"the intake takes the locks of 50 objects and then of the others", CIRepairReadsPerPass, 2, 0},
+		{"the second list takes the last place of the pass", lookupAndToken + 2, 2, 0},
+		{"the first list took the last place of the pass", lookupAndToken + 1, 1, 50},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rig, list, newest := newPageRig(t, 100)
+			rig.step.ReadsPerPass = c.places
+			rig.set(list, listOf("check_runs", newest, 100), listOf("check_runs", newest, 100))
+			tx, lock := lockedBy(t, rig, newest[:50])
+			intake, once := make(chan error, 1), sync.Once{}
+			rig.during = func(string) {
+				once.Do(func() {
+					if err := lock(newest[50:]); err != nil {
+						intake <- err
+						return
+					}
+					go func() {
+						time.Sleep(200 * time.Millisecond)
+						intake <- tx.Commit(t.Context())
+					}()
+				})
+			}
+			got := rig.passAt(mins(29), time.Minute)
+			if err := <-intake; err != nil {
+				t.Fatalf("the intake's transaction: %v", err)
+			}
+			if want := slices.Repeat([]string{list}, c.lists); !slices.Equal(got, want) {
+				t.Errorf("a pass of %d requests asked for %q, want %q: the list for the 50 free objects, and again for the others where a place is left",
+					c.places, got, want)
+			}
+			if rig.applyWithReceipts(); rig.left() != c.owed {
+				t.Errorf("%d receipts are not answered, want %d", rig.left(), c.owed)
+			}
+		})
+	}
 	t.Run("the intake holds the locks of 50 objects for the whole pass", func(t *testing.T) {
 		t.Parallel()
 		rig, list, newest := newPageRig(t, 100)
