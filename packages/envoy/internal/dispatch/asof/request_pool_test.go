@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -238,10 +237,11 @@ func TestAOneTripBatchIsHeldToItsRequestsReaderAndRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch := &pgx.Batch{}
-		batch.Queue(pastIssues)
-		if err := request.SendTxBatchInOneTrip(ctx, savepoint, batch).Close(); err == nil || !strings.Contains(err.Error(), "sends no one-trip batch") {
-			t.Errorf("a batch in a savepoint %s: %v, want the refusal of a transaction that the pool did not open", when.name, err)
+		got, err := oneTripIssues(func(batch *pgx.Batch) pgx.BatchResults {
+			return request.SendTxBatchInOneTrip(ctx, savepoint, batch)
+		})
+		if err != nil || !slices.Equal(got, when.outsider) {
+			t.Errorf("a batch in a savepoint %s reads %v (%v), want %v", when.name, got, err, when.outsider)
 		}
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)

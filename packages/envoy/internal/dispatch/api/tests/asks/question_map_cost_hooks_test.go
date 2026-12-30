@@ -20,13 +20,13 @@ import (
 func questionMapReadShapeOf(kind string, copied, visible bool) questionMapReadShape {
 	switch {
 	case kind == "artifact" && copied && visible:
-		return questionMapReadShape{data: 5, control: 2, trips: 8, acquires: 3}
+		return questionMapReadShape{data: 5, control: 2, trips: 7, acquires: 3}
 	case kind == "artifact":
 		return questionMapReadShape{data: 2, control: 0, trips: 2, acquires: 2}
 	case !visible:
 		return questionMapReadShape{data: 3, control: 2, trips: 6, acquires: 2}
 	case copied:
-		return questionMapReadShape{data: 5, control: 2, trips: 8, acquires: 2}
+		return questionMapReadShape{data: 5, control: 2, trips: 7, acquires: 2}
 	default:
 		return questionMapReadShape{data: 4, control: 2, trips: 7, acquires: 2}
 	}

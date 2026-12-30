@@ -52,24 +52,32 @@ func (RouteViewerTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	if IsViewerResolve(data.SQL) {
 		census.recorder(conn).TraceQueryStart(ctx, conn, data)
 	}
-	begin, _, _ := strings.Cut(data.SQL, ";")
-	begin = strings.Join(strings.Fields(strings.ToLower(begin)), " ")
-	if strings.HasPrefix(begin, "begin ") &&
-		(strings.Contains(begin, string(pgx.RepeatableRead)) || strings.Contains(begin, string(pgx.Serializable))) &&
-		conn.Config().RuntimeParams["role"] == store.RequestRole {
+	if beginsRequestSnapshot(conn, data.SQL) {
 		return context.WithValue(ctx, routeViewerBeginKey{}, true)
 	}
 	return ctx
 }
 
+func beginsRequestSnapshot(conn *pgx.Conn, sql string) bool {
+	begin, _, _ := strings.Cut(sql, ";")
+	begin = strings.Join(strings.Fields(strings.ToLower(begin)), " ")
+	return strings.HasPrefix(begin, "begin ") &&
+		(strings.Contains(begin, string(pgx.RepeatableRead)) || strings.Contains(begin, string(pgx.Serializable))) &&
+		conn.Config().RuntimeParams["role"] == store.RequestRole
+}
+
 func (RouteViewerTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	followRequestSnapshot(ctx, conn, data.Err)
+}
+
+func followRequestSnapshot(ctx context.Context, conn *pgx.Conn, err error) {
 	census, counted := ctx.Value(RouteViewerCensusKey{}).(*RouteViewerCensus)
 	if !counted {
 		return
 	}
 	census.Mu.Lock()
 	defer census.Mu.Unlock()
-	if began, _ := ctx.Value(routeViewerBeginKey{}).(bool); began && data.Err == nil && conn.PgConn().TxStatus() == 'T' {
+	if began, _ := ctx.Value(routeViewerBeginKey{}).(bool); began && err == nil && conn.PgConn().TxStatus() == 'T' {
 		snapshot := &storetest.StatementRecorder{}
 		if census.Active == nil {
 			census.Active = make(map[*pgx.Conn]*storetest.StatementRecorder)
@@ -83,16 +91,25 @@ func (RouteViewerTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data
 }
 
 func (RouteViewerTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if census, counted := ctx.Value(RouteViewerCensusKey{}).(*RouteViewerCensus); counted {
-		for _, query := range data.Batch.QueuedQueries {
-			if IsViewerResolve(query.SQL) {
-				census.recorder(conn).TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL, Args: query.Arguments})
-			}
+	census, counted := ctx.Value(RouteViewerCensusKey{}).(*RouteViewerCensus)
+	if !counted {
+		return ctx
+	}
+	began := false
+	for _, query := range data.Batch.QueuedQueries {
+		if IsViewerResolve(query.SQL) {
+			census.recorder(conn).TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL, Args: query.Arguments})
 		}
+		began = began || beginsRequestSnapshot(conn, query.SQL)
+	}
+	if began {
+		return context.WithValue(ctx, routeViewerBeginKey{}, true)
 	}
 	return ctx
 }
 
 func (RouteViewerTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (RouteViewerTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (RouteViewerTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	followRequestSnapshot(ctx, conn, data.Err)
+}

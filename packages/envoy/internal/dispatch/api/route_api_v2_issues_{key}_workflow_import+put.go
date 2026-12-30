@@ -43,9 +43,10 @@ type taskImportWithWait struct {
 func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[workflowstore.TaskWorkflowImport](r)
 	graphWrite := slices.ContainsFunc(input.Plan.Tasks, func(task report.PlanTask) bool {
-		return len(task.QualifiedNeeds) != 0 || task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
+		return task.ChildIssue != "" || len(task.QualifiedNeeds) != 0 || len(task.DependencyInputs) != 0 ||
+			task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
 	})
-	s.mutateTaskGraph(w, r, "", false, graphWrite, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+	s.mutateTaskGraph(w, r, false, graphWrite, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.ProvesProjectDaemon(workflow.Project) {
 			return nil, false, errReportDaemon
 		}
@@ -108,7 +109,23 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 	if err := preparePlanDependencies(ctx, tx, caller, workflow.Plan, &candidate); err != nil {
 		return err
 	}
+	var issues []string
+	for _, task := range candidate.Tasks {
+		for _, input := range task.DependencyInputs {
+			issues = append(issues, input.Issue)
+		}
+	}
+	slices.Sort(issues)
+	visible, err := core.IssuesVisibleTo(ctx, tx, caller, slices.Compact(issues))
+	if err != nil {
+		return err
+	}
 	for i, task := range candidate.Tasks {
+		for _, input := range task.DependencyInputs {
+			if !visible[input.Issue] {
+				return core.Errorf(apicode.PlanInput, "task %s holds a dependency result of missing or inaccessible issue %s", task.ID, input.Issue)
+			}
+		}
 		if !slices.Equal(task.QualifiedNeeds, written.Tasks[i].QualifiedNeeds) {
 			return core.Errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
 		}
