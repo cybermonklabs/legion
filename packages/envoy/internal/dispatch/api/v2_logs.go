@@ -86,7 +86,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		after = *positions.After
 	}
 	page := eventLogPage{
-		within: `e.id > $1 and e.id <= $2`, order: core.SqlDirection(order), reaches: `$3::bigint + $4`,
+		within: `e.id > $1 and e.id <= $2`, order: core.SqlDirection(order), reaches: `$3::bigint + least($4::bigint, 9223372036854775807 - $3::bigint)`,
 		arguments: []any{after, through, query.Limit, query.Offset},
 	}
 	if positions.Before != nil {
