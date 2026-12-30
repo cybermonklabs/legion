@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The secrets broker deletes expired sign-in state quickly again after many programs signed in at the same time.
+  PostgreSQL could keep a plan from the time when a table was nearly empty, and with it one step of the clean-up, 1,000 rows out of 43,400, took 6 to 10 seconds; now it takes less than 0.1 seconds.
+  Brokers that share a database no longer wait for each other's rows during the clean-up: a row that is in use is deleted by a later one.
+time: 2026-12-30T20:00:00Z
+custom:
+    Issue: INFRA-9351
