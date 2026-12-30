@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -37,10 +38,7 @@ func (state *startupState) startLateBackgroundLoops() {
 			Workflow:     factsWorkflow,
 		})
 	})
-	maintenanceInterval := api.MaintenanceSweepInterval
-	if boot.MaintenanceSweepInterval > 0 {
-		maintenanceInterval = boot.MaintenanceSweepInterval
-	}
+	maintenanceInterval := cmp.Or(boot.MaintenanceSweepInterval, api.MaintenanceSweepInterval)
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
 	runner.startJob(jobMaintenanceSweep, func() {
 		api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])

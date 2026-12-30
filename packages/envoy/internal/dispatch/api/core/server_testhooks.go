@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -38,7 +40,22 @@ type TestHooks struct {
 	// end-to-end run can hold a write open at that point and kill the process there, or end it in
 	// a rollback. register wires it into the server's own seam (Server.BeforeDeliveryCommit),
 	// which takes the transaction too.
-	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
+	BeforeDeliveryCommit   func(ctx context.Context, postKind, postID string) error
+	ListenerRosterUncached bool
+}
+
+func (h TestHooks) queueRouteRoster(s *Server, b *pgx.Batch) *queuedRouteRoster {
+	if h.ListenerRosterUncached {
+		return &queuedRouteRoster{}
+	}
+	return s.queueStoredRouteRoster(b)
+}
+
+func (h TestHooks) finishRouteRoster(ctx context.Context, s *Server, read *queuedRouteRoster, awaitStorage bool) (RouteRoster, error) {
+	if h.ListenerRosterUncached {
+		return s.ListRouteRoster(ctx), nil
+	}
+	return s.finishStoredRouteRoster(ctx, read, awaitStorage)
 }
 
 type ServerHooks struct {

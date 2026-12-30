@@ -30,10 +30,6 @@ const MaxReleaseTimeout = holdRenew
 
 var holdOptions = duty.HoldOptions{TTL: 15 * time.Second, Renew: holdRenew, Margin: 2 * time.Second}
 
-// ShortTestHoldRenewal is the interval used by subprocess failover tests with ShortTestHold.
-// Those tests can observe several renewals without waiting for the deployment's schedule.
-const ShortTestHoldRenewal = 2 * time.Second
-
 const (
 	standbyRetry = 10 * time.Second
 	// failRetryMax bounds the wait after a pass that failed: 1 s after the first failure, doubling
@@ -94,9 +90,7 @@ type Config struct {
 	// StandbyRetry sets the interval between a standby's tries for the hold, the ticker standBy
 	// runs on the fill's clock. Zero keeps standbyRetry (10 s).
 	StandbyRetry time.Duration
-	// ShortTestHold shortens the test's renewal interval and expiry, not the loss margin or
-	// the SQL that takes, renews, and fences the hold. Deployment callers leave it false.
-	ShortTestHold bool
+	TestHooks    TestHooks
 	// Logger is where the fill logs; nil is slog.Default.
 	Logger *slog.Logger
 	// ReleaseTimeout bounds the holder's release of its hold as Run stops (runner.end): zero, as
@@ -133,14 +127,7 @@ type Config struct {
 	sweepWritten    func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
 
-func (c Config) holdOptions() duty.HoldOptions {
-	opts := holdOptions
-	if c.ShortTestHold {
-		opts.Renew = ShortTestHoldRenewal
-		opts.TTL = 3 * ShortTestHoldRenewal
-	}
-	return opts
-}
+func (c Config) holdOptions() duty.HoldOptions { return c.TestHooks.holdOptions(holdOptions) }
 
 // releaseBound is how long the holder's release of its hold may take (runner.end): one renewal
 // interval, or c.ReleaseTimeout where that is set and shorter.

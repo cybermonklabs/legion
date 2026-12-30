@@ -246,12 +246,6 @@ type Deps struct {
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.
 	PollClock clock.Clock
-	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
-	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
-	// the listener rather than reading the stored answer every process shares (the route_roster
-	// row), so a test that changes the listener's sessions sees the change at its next read. A
-	// deployment leaves it false.
-	ListenerRosterUncached bool
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry

@@ -72,6 +72,7 @@ go_library(
         "reconcile_backfill.go",
         "reconcile_ci_repair.go",
         "reconcile_ci_results.go",
+        "reconcile_testhooks.go",
         "repository_branches.go",
         "settings_cache.go",
         "store.go",

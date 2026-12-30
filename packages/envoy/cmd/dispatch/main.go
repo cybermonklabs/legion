@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 	"time"
@@ -10,61 +9,15 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-var (
-	eventMarkIntervalBuild string
-	holdLinesBuild         string
-	stopGraceBuild         string
-	serveFailureBuild      string
-	holdStopBuild          string
-)
-
 type buildOptions struct {
-	marks        []eventline.Option
-	holdLines    bool
-	grace        time.Duration
-	serveFailure bool
-	holdStop     bool
-}
-
-func buildSettings() (buildOptions, error) {
-	build := buildOptions{grace: stopGrace}
-	if eventMarkIntervalBuild != "" {
-		every, err := time.ParseDuration(eventMarkIntervalBuild)
-		if err != nil || every <= 0 {
-			return buildOptions{}, fmt.Errorf("main.eventMarkIntervalBuild=%q is no duration above zero", eventMarkIntervalBuild)
-		}
-		build.marks = append(build.marks, eventline.MarkEvery(every))
-	}
-	var err error
-	if build.holdLines, err = buildSwitch("holdLinesBuild", holdLinesBuild); err != nil {
-		return buildOptions{}, err
-	}
-	if stopGraceBuild != "" {
-		grace, err := time.ParseDuration(stopGraceBuild)
-		if err != nil || grace <= 0 || grace >= stopGrace {
-			return buildOptions{}, fmt.Errorf("main.stopGraceBuild=%q is no duration above zero and under stopGrace (%s)", stopGraceBuild, stopGrace)
-		}
-		build.grace = grace
-	}
-	if build.serveFailure, err = buildSwitch("serveFailureBuild", serveFailureBuild); err != nil {
-		return buildOptions{}, err
-	}
-	if build.holdStop, err = buildSwitch("holdStopBuild", holdStopBuild); err != nil {
-		return buildOptions{}, err
-	}
-	return build, nil
-}
-
-func buildSwitch(name, value string) (bool, error) {
-	if value != "" && value != "on" {
-		return false, fmt.Errorf("main.%s=%q is not on", name, value)
-	}
-	return value == "on", nil
+	marks []eventline.Option
+	grace time.Duration
+	holds testHolds
 }
 
 func mustBuildSettings() buildOptions {
-	build, err := buildSettings()
-	if err != nil {
+	build := buildOptions{grace: stopGrace}
+	if err := build.readTestSettings(); err != nil {
 		slog.Error("dispatch: read the build's settings", "error", err)
 		os.Exit(1)
 	}
@@ -85,7 +38,7 @@ func main() {
 
 func serveDispatch(build buildOptions) {
 	startup := prepareStartup(build)
-	startup.startEventLines()
+	startup.holds.startLines(startup.marks)
 	defer startup.lines.StopLog()
 	runDispatch(startup)
 }
@@ -126,7 +79,7 @@ func (state *startupState) killAfter(arrived time.Time) time.Time {
 
 func runDispatch(startup *startupState) {
 	defer startup.startLogLines()()
-	defer startup.reportStopEnded()
+	defer startup.holds.stopEnded()
 	defer startup.stopSignals()
 	defer startup.cancel()
 	defer startup.startAccessLines()()

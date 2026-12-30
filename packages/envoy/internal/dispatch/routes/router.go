@@ -136,7 +136,6 @@ type AppContextOptions struct {
 	DefineBound              time.Duration
 	HorizonStallAfter        time.Duration
 	HorizonWarnEvery         time.Duration
-	ListenerRosterUncached   bool
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
@@ -236,7 +235,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DefineBound:              opts.DefineBound,
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
-		ListenerRosterUncached:   opts.ListenerRosterUncached,
 		Metrics:                  opts.Metrics,
 		Shares:                   opts.Shares,
 		DashboardEntry:           opts.DashboardEntry,
@@ -424,14 +422,6 @@ func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Back
 		})
 	}
 	return r.resolveClientAddress(handler), background
-}
-
-// MountOn mounts every route New's router serves for the roles of set on mux, the API's by mount,
-// and answers the API server's background work, so a mux that keeps what is mounted on it reads
-// the server's routes from the mounting itself.
-func MountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) api.Background {
-	_, background := mountOn(ctx, mux, mount, set)
-	return background
 }
 
 func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (*router, api.Background) {

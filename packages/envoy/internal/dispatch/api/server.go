@@ -190,9 +190,6 @@ type DepsInput struct {
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
-	// ListenerRosterUncached is for end-to-end test processes only; see
-	// Deps.ListenerRosterUncached.
-	ListenerRosterUncached bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
@@ -254,7 +251,8 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
-		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm)}
+		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm),
+			envoy.WithCallDeadline(input.EnvoyCallDeadline)}
 		if input.EnvoyAccountTokenFile != "" {
 			options = append(options, envoy.WithAccountTokenFile(input.EnvoyAccountTokenFile))
 		}
@@ -263,9 +261,6 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		}
 		if input.EnvoyTimeout > 0 {
 			options = append(options, envoy.WithTimeout(input.EnvoyTimeout))
-		}
-		if !input.EnvoyCallDeadline.IsZero() {
-			options = append(options, envoy.WithCallDeadline(input.EnvoyCallDeadline))
 		}
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
@@ -326,7 +321,6 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		DefineBound:              input.DefineBound,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
-		ListenerRosterUncached:   input.ListenerRosterUncached,
 		Metrics:                  input.Metrics,
 		Shares:                   input.Shares,
 		DashboardEntry:           input.DashboardEntry,
