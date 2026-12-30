@@ -114,6 +114,24 @@ func (r *admissionIssuesLive) seedTrees() {
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.board.place(child, "backlog", r.root, false)
 	}
+	// Each native root carries the task-form plan its architect wrote: every task names a role, and the
+	// parent's plan binds its two children by child_issue (MUTE R42; plan/blocks.go taskOf).
+	r.board.mu.Lock()
+	r.board.plans["plan-"+r.root] = map[string]any{"id": "plan-" + r.root, "issue": r.root, "generation": 1, "source": "owner",
+		"plan_document": map[string]any{"artifact_id": "spec-" + r.root, "version": 1},
+		"tasks": []any{
+			map[string]any{"id": "plan", "role": "planner", "type": "planning", "needs": []string{}, "merges": false},
+			map[string]any{"id": "child-1", "block_id": "child-1-" + r.childOne, "child_issue": r.childOne,
+				"role": "implementer", "type": "implementation", "needs": []string{}, "merges": false},
+			map[string]any{"id": "child-2", "block_id": "child-2-" + r.childTwo, "child_issue": r.childTwo,
+				"role": "implementer", "type": "implementation", "needs": []string{}, "merges": false},
+		}}
+	r.board.plans["plan-"+r.accepting] = map[string]any{"id": "plan-" + r.accepting, "issue": r.accepting, "generation": 1,
+		"source": "owner", "plan_document": map[string]any{"artifact_id": "spec-" + r.accepting, "version": 1},
+		"tasks": []any{
+			map[string]any{"id": "implement", "role": "implementer", "type": "implementation", "needs": []string{}, "merges": true},
+		}}
+	r.board.mu.Unlock()
 	approved := 1
 	r.write("the two trees", func(tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
