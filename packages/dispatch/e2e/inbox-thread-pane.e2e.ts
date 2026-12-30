@@ -202,8 +202,9 @@ test("an anchored comment has one level-two heading with its subject while its d
 
     released.resolve();
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
-    await expect(anchored).toContainText("One hour, then it gives up.");
     await expect(anchored.getByText(root.body, { exact: true })).toBeVisible();
+    await openFootConversation(pane);
+    await expect(pane.locator("[data-foot-replies]")).toContainText("One hour, then it gives up.");
     await expect(pane.locator("[data-inbox-document-loading]")).toHaveCount(0);
     await expect(subject, "the document is drawn").toHaveCount(1);
   } finally {
