@@ -7,7 +7,7 @@ except the cases that BUILD.bazel reserves for other targets.
 The groups were dealt by measured run time. The parts subdivide each group by
 position, without maintaining another per-part list. The property walks take
 one part each so that their independent NATS servers can run in separate
-CI jobs. ARCHITECTURE_DOC_READERS, the cases that read docs/architecture.md, run
+CI jobs. ARCHITECTURE_DOC_READERS, the cases that read ARCHITECTURE.md, run
 apart in listener_docs_test, the one target with that document as data, so an
 edit of the document reruns only them. ORDER_TESTS, the exhaustive answer-order
 walks, each check their orders on every CPU, so each runs alone in a part of its

@@ -109,7 +109,7 @@ body: |-
   `other` counts a consumer that something else than this listener replaced. The cause and the
   record's ids follow the restart that began the replacement, whoever then made the consumer, but a
   consumer that this listener's repair made counts `repair`. A session's first consumer no longer counts
-  where a restart creates it. `docs/architecture.md` lists the cases in which the count is wrong.
+  where a restart creates it. `packages/envoy/ARCHITECTURE.md` lists the cases in which the count is wrong.
   `envoy_sessions_without_consumer` also counts a session whose consumer is gone and whose creates
   the server refuses, so the alert `envoy_session_without_consumer` fires for it. A session leaves
   that gauge once a restart finds its consumer, also where the restart then fails.

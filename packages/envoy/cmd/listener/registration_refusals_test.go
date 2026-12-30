@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var architectureDoc = filepath.Join("..", "..", "docs", "architecture.md")
+var architectureDoc = filepath.Join("..", "..", "ARCHITECTURE.md")
 
 const (
 	refusalCausesBegin = "<!-- registration-refusal-causes:begin -->"
@@ -54,7 +54,7 @@ func docsRefusalCauses(t *testing.T, doc string) map[string]bool {
 	return listed
 }
 
-// The list docs/architecture.md's "Registration refusals" holds between its markers is
+// The list ARCHITECTURE.md's "Refused registrations" holds between its markers is
 // refusal.Causes and other, the cause labels of envoy_registrations_refused_total. Each is marked
 // fault-only exactly where the code marks it (refusal.Cause.FaultOnly), so other is not. A cause on
 // one side alone, or one whose marks differ, fails, naming it. Control: the docs list with a cause

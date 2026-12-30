@@ -1983,7 +1983,7 @@ go_test_part(
         "-test.run",
         anchored(ARCHITECTURE_DOC_READERS),
     ],
-    data = ["//packages/envoy:docs/architecture.md"],
+    data = ["//packages/envoy:ARCHITECTURE.md"],
     deadline = 60,
     services = [],
     shared = True,

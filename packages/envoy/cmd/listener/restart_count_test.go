@@ -1257,8 +1257,8 @@ func TestABatchOfRepeatedDeletesForgetsNoSessionThatWaitsForItsTurn(t *testing.T
 	}
 }
 
-// The cases in which docs/architecture.md says the restart count is wrong are the ones a row
-// plays. Control: the docs list with one left out fails, naming it.
+// The cases in which ARCHITECTURE.md says the restart count is wrong are the ones a row plays.
+// Control: the docs list with one left out fails, naming it.
 func TestTheRestartCountsWrongCasesAreTheDocsList(t *testing.T) {
 	t.Parallel()
 	var played []string

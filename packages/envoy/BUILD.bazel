@@ -71,12 +71,6 @@ exports_files(
 
 # keep
 exports_files(
-    ["docs/architecture.md"],
-    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
-)
-
-# keep
-exports_files(
     ["deploy/envoy-watchdog.sh"],
     visibility = ["//packages/envoy/infra/host:__pkg__"],
 )
@@ -89,6 +83,12 @@ exports_files(
         "//packages/envoy:__subpackages__",
         "//tools/models/internal/manifest:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
 
 # keep

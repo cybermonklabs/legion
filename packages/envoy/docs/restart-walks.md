@@ -1,6 +1,6 @@
 # The walks of the restart count
 
-Two tests play every short order of the calls and faults that reach the count of consumer restarts ("Consumers and restarts" in [the architecture](architecture.md)).
+Two tests play every short order of the calls and faults that reach the count of consumer restarts ("Replaced session consumers" in [the architecture](../ARCHITECTURE.md)).
 They run in process, with no server, timer or wait.
 
 - **The listener's walk** (`cmd/listener/restart_walk_test.go` and the files beside it) plays the listener's calls on one session, its relays, the session's record, the machine's binding and one other process.
@@ -64,7 +64,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | Three choices in an order. A choice is a call, a fault, a move or an act of another process | An order that goes wrong only at four choices or more, unless it is a named order. `WALK_DEPTH=4` plays one more |
 | Two creates in one call | A call that sends three or more. The names do so at the consumer limit, where the first ones are refused and make nothing, and where the write that records an answered create conflicts, where each round begins as a call of its own does |
 | An order that goes wrong ends there | What comes after the first wrong count. A repair makes the walk go on from there, so run it again after each |
-| The 256 creates with no answer that the listener and each relay keep | An order that sends more: no order sends as many. "Consumers and restarts" says what goes wrong past them. `TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps` and `TestAnOlderCreatePastTheKeptOnesIsForgotten` send more |
+| The 256 creates with no answer that the listener and each relay keep | An order that sends more: no order sends as many. "Replaced session consumers" says what goes wrong past them. `TestAnAnsweredCreateOutlastsTheOpenCreatesThatTheListenerKeeps` and `TestAnOlderCreatePastTheKeptOnesIsForgotten` send more |
 | One session whose calls are played | A fault that needs calls on two sessions. A second session looks once and keeps a relay, and every event must leave it as it was |
 | Two states that differ only in what the walk's key leaves out are one | An order that goes wrong only by what the key leaves out. `TestTheWalksStatesWithFixedNamesGoOnAlike` and its fresh twin compare what can follow two orders that meet in one state |
 

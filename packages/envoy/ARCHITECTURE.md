@@ -990,7 +990,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It keeps at most 1,024 messages of a session that it acknowledged without a counted completion, and past that forgets the one with the lowest stream sequence and counts it in `envoy_session_delivery_history_evicted_total`.
   A late completion of a forgotten message counts nothing and sends no role receipt: the price of a window that no session can grow, where an admission limit would stall the session's mail.
   A forgotten message's done sequence stays under the ack floor's rule, so a later copy counts no second receipt; the limit bounds neither those sequences nor the record's bytes.
-  `docs/architecture.md`, "What the record holds", has the rules.
 
 - A role receipt a relay owes outlives its message's place in that memory: until the receipt is stored, refused or given up, any acknowledgement of the message reaches it, after the relay's end too, and the listener's shutdown waits for each acknowledgement and the receipt it starts.
   A read of the event stream that began before a relay started on a stream decides nothing about that stream's messages.
@@ -1728,6 +1727,212 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every trade binds the session it names before it commits, so a session that had a token in the last 90 days is among them, whichever kind of token or grant it got.
   It keeps every principal that a source named for the session: a binding goes 90 days after the session's last token, and it keeps only the last of two paired accounts that held the name.
   `envoy-broker old-sessions` counts them.
+
+## Session delivery counts
+
+- The listener counts what its session relays deliver and how often a session's consumer is replaced.
+  No listener records which process last relayed a session, since that would cost a NATS write on the delivery path.
+  So the moves and the replacements are estimates, and the lists here name the cases in which each is wrong.
+  Tests compare the lists between the markers with the code or with the cases that they play, so an entry comes and goes with its cause or its case.
+
+- With fresh consumer names, a copy that an earlier relay had framed can count as a first send and not as `redelivered`.
+  That happens while a replaced consumer still delivers to one relay and a later one to another, from the replacement's publication until the replaced consumer's delete, which can come late or fail.
+
+- The answer to a registration and the next frame can tell a session of one gap, and the listener pairs the two to count one notice.
+  Where the binding passes between processes of the machine in between, the pair can count as two notices, or the pairing can join notices that the session shows apart.
+
+- `envoy_session_delivery_owed_oldest_seconds` reads only messages that a running relay has sent and not seen completed.
+  It leaves out a backlog that no relay has pulled, and messages whose relay has ended while no process holds the machine's binding, or after the session's record lapsed.
+
+- `ENVOY_RELAY_LOG=1` makes the listener write one log record at each point of a relay's life and at each bind, so that a reader outside the process can check these counts.
+  Unset or `0`, it writes none.
+
+- `ENVOY_PROFILE_PORT` starts the profile server on a port of its own, `6060` in the cluster deployment; unset, none starts.
+  That server checks no credential, so a deployment fences the port to trusted callers before it sets it.
+
+### Moves
+
+`envoy_session_relay_moves_total` counts the relay starts that take a session over from another listener.
+Its `machine` count is wrong in two classes of cases: this process acts only on a session's newest value, so it can pass over a move that came before, and the evidence for a move names a machine or a holder that may never have relayed the session.
+Its `binding` count misses a move wherever a `machine` move wrongly counts in its place, and is wrong in these cases:
+
+<!-- binding-move-windows:begin -->
+
+- `live-unseen-relay`: it misses a move whose earlier relay still runs, and where both relays take a receipt for one message, `received` counts it twice.
+
+- `ended-recreated-undelivered`: it misses a move where the session's consumer was made after this process started and had delivered nothing when this process's relay started.
+
+- `registered-after-holder-seen`: it counts a false move for a session first registered here after this process saw another holder and before its next bind listed the sessions.
+
+- `second-unbound-process`: it counts a false move where a process that never relayed the session made its consumer before this process started, and this process's first bind finds no holder.
+
+- `holder-never-relayed`: it counts a false move where the holder that the bind found never relayed the session, or was an earlier subscription of this process.
+
+- `rebind-unseen-holder`: it misses a move at a rebind that found no holder, where another process had relayed the session unseen.
+
+- `started-after-gain`: it misses a move where this process's relay starts only after the gain's pass, since the bind judges only the relays that the gain starts.
+
+- `machine-move-unmarked`: it counts a `binding` move where a `machine` move was due, because this process holds no `machine` mark of the session that still counts.
+
+- `lease-without-binding`: it counts a false move where another process took the lease and never bound, and this process took the lease back.
+
+- `clustered-clock-skew`: on a clustered NATS server, two servers' clocks can put a consumer's creation on the wrong side of this process's start.
+
+<!-- binding-move-windows:end -->
+
+### Replaced session consumers
+
+`envoy_session_consumer_restarts_total` counts one each time a listener finds another consumer than the one it last found.
+The count or its reason is wrong in these cases:
+
+<!-- restart-count-windows:begin -->
+
+- `between-listeners`: a replacement counts nothing between the last look of one listener and the first look of the next, or where one listener forgot what it had found.
+
+- `session-end`: a replacement counts nothing between the last look and the end of the session's record, or across that end, unless the listener meets the new consumer at its own delete or repair.
+
+- `two-between-looks`: two replacements between two looks count as one.
+
+- `two-listeners`: a replacement counts twice where two listeners relay the session at once.
+
+- `same-binding`: a replacement counts twice where this process loses the binding, another counts the replacement, and this one binds again without having seen it.
+
+- `first-consumer`: a session's first consumer counts one where the relay looked before it was made.
+
+- `unknown-begin`: a replacement counts `other` instead of `redeliver` where the relay that began it never learned so and another call finished it.
+
+- `made-between-reads`: with fresh names, a loss counts `other` instead of `lost` where another process makes the consumer again between two reads of this listener.
+
+<!-- restart-count-windows:end -->
+
+After more than 256 creates with no answer and no look that finds a consumer, a start on an older one's consumer can also set the relay's boundary too low, tell no gap, and count under another reason.
+
+Some orders of three or more independent events can still send a message a second time; no message is lost in them:
+
+- A restart keeps a consumer that another process made again during that restart, the session stays silent over the receipt wait, and another listener's session works on a message when this relay restarts.
+  The check after the pause then finds the consumer unchanged, so this relay restarts later than it could, until the next change.
+
+- A restart's create meets a stream made again, and the new stream grows up to the restart's start before the next restart a second later.
+  What another listener's session took from it meanwhile can come again, until the next change.
+
+- A restart adopts a consumer without learning its stream, and another listener's session works on a message when this relay restarts a second later.
+  That message can come again, until the next change.
+
+- With fresh names, a look that found no consumer is followed by one that could not settle whether there is one, and another process makes a consumer in that second.
+  The next look can come earlier than after a find, so what another listener's session has taken and not confirmed can come again, until the next change.
+
+- With fresh names, a listener leaves a replacement open, and a relay reads its consumer's floor meanwhile.
+  The read leaves the replacement open, and the create that finishes it starts where the replacement was saved, so what the session confirmed since can come again, until the next change.
+
+- A NATS server that runs in no cluster starts again during a restart, and another process makes the consumer again or has just set its `AckWait` back.
+  The server answers from the time of its own start, so the relay takes the consumer that it keeps for another one: until its next start, a replacement can count under `other`, and unconfirmed messages can come again after a pause.
+
+With fresh names, a filter write or a read by the session can give up a replacement that another listener left open, and then a message that the consumer's old filter passed over is lost.
+
+### Refused registrations
+
+`envoy_registrations_refused_total` counts each refused `POST /v1/interests/subscribe` once, by its cause.
+A fault-only cause is one that no listener process reaches without a fault, so a test makes the store or the connection behind it fail.
+
+<!-- registration-refusal-causes:begin -->
+
+- `not_ready`: `/v1` is not open yet, because NATS is not connected or a cache is not warm.
+
+- `host_not_allowed`: a listener with no bearer got a `Host` that it does not serve.
+
+- `content_type_not_json`: the body's `Content-Type` is not `application/json`.
+
+- `caller_address_missing`: a forwarding proxy named no caller address.
+
+- `proxied_without_broker_token`: a request through a trusted proxy carried no broker token that the listener verifies.
+
+- `tokens_opening`: the listener's check of broker tokens was still opening; fault-only
+
+- `broker_unreachable`: the secrets broker gave no answer about the token.
+
+- `rate_limited`: the caller's address had no token check left.
+
+- `token_check_failed`: the store of spent proofs did not answer.
+
+- `token_not_active`: the broker says that the token is not live.
+
+- `token_refused`: the listener did not admit the broker token for another reason, such as a bad proof.
+
+- `membership_held`: the broker holds the token's person.
+
+- `membership_lapsed`: the broker's word that the person is not held has expired.
+
+- `delegation_only`: a delegated token, which may only send messages.
+
+- `token_not_admitted`: an edge listener got a token of no project that it serves.
+
+- `edge_credential_refused`: an edge listener got a credential that is no broker token.
+
+- `identity_issuer_unavailable`: the issuer's keys could not be read, so the identity token was not checked.
+
+- `identity_token_refused`: the identity token did not verify.
+
+- `broker_token_required`: the listener requires a broker token, and the request carried none.
+
+- `unauthorized`: the request carried no bearer or identity token that the listener admits.
+
+- `method`: the method is not `POST`.
+
+- `body_too_large`: the body is over the 4 MiB limit of `/v1`.
+
+- `invalid_json`: the body is not JSON.
+
+- `session_id_missing`: the body names no `session_id`.
+
+- `session_id_reserved`: the `session_id` is one kept for task subagents (`subagent~`).
+
+- `session_not_bound`: the broker token acts as another session.
+
+- `port`: the body names a `port` above 0.
+
+- `topic_not_in_project`: the caller's token does not name the project of a topic: any project at an edge listener, a private one at the others.
+
+- `repository_not_in_project`: an edge listener got a topic of a repository of no project that the token names.
+
+- `repositories_unknown`: an edge listener could not read which repositories the projects have.
+
+- `private_projects_unknown`: the request needs the list of private projects, and the listener holds none that it may act on; fault-only
+
+- `known_record_unreadable`: the session's known-session record could not be read or cleared.
+
+- `registration_continuity`: the session's record holds a key, and the caller proved neither that key nor a right to replace it.
+
+- `edge_bus_unavailable`: the bus gave no answer when the listener released a role claim that the caller may not hold; fault-only
+
+- `edge_release_failed`: the bus answered that release with a failure.
+
+- `registration_repair_failed`: the listener could not narrow what the session had stored to what the caller may have; fault-only
+
+- `not_requested`: the registration asks for no session consumer.
+
+- `invalid_session_id`: the session id cannot name a consumer.
+
+- `consumer_error`: the listener has no connection for session consumers, or the consumer call failed for a cause not listed here; fault-only
+
+- `no_grant`: the listener's NATS grant may not manage session consumers.
+
+- `too_large`: the consumer's filter is too large for the bus.
+
+- `consumer_limit`: the stream holds as many consumers as it may; fault-only
+
+- `registry_unavailable`: the session's entry could not be read or written; fault-only
+
+- `store_unavailable`: another store or consumer call of the registration failed; fault-only
+
+- `interest_plan_conflict`: another writer stored the session's interests under each of the registration's three tries; fault-only
+
+- `answer_unrecorded`: the known-session record changed while the registration ran, or names another principal; fault-only
+
+- `answer_store_error`: the known-session record could not be written for another reason; fault-only
+
+- `other`: an answer of status 400 or above that no cause above counted.
+
+<!-- registration-refusal-causes:end -->
 
 ## Decisions
 
