@@ -432,10 +432,7 @@ export function takePage(
     page.mailbox_id,
     page.copies
   );
-  const isAhead = reading.dropped.some(
-    ({ store, seq, since }) =>
-      store === page.mailbox_id && since >= after.moment && seq > number.seq
-  );
+  const isAhead = reading.dropped.some(({ since }) => since >= after.moment);
   const next: Mailbox = {
     ...reading,
     ...unanswered(otherStores, page.mailbox_id, after.moment),
