@@ -317,6 +317,32 @@ test("a Send held across a listener restart is claimed at the new listener's off
   expect(repliesTo(replies, oldReply)).toEqual(["done"]);
 });
 
+test("the new listener's repeated offer takes a held Send back from the stopped listener's late frame", async () => {
+  const { delivery, replies, state, settled } = setup();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const nextToken = "CDEFGHIJKLMNOPQRSTUVWXYZAB";
+  const nextClaim = `${CLAIM_PREFIX}.first.${nextToken}`;
+  const firstHandlingEpoch = delivery.epoch().id;
+  state.deliver = async (frame) => {
+    await promise;
+    frame.claimFirstHandling?.();
+    frame.done();
+  };
+  const offer = { firstHandlingEpoch, seq: 1 };
+  const reply = `${CLAIM_PREFIX}.${nextToken}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const live = { ...offer, reply, firstHandlingReply: nextClaim };
+  const late = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  delivery.receive(relay(live));
+  delivery.receive(relay({ ...offer, reply: late, firstHandlingReply: CLAIM_SUBJECT }));
+  delivery.receive(relay(live));
+  resolve();
+  await settled();
+  expect(repliesTo(replies, nextClaim)).toEqual([expect.stringMatching(/^first:v1:/)]);
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([]);
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
+  expect(repliesTo(replies, late)).toEqual(["done"]);
+});
+
 test("a live host can claim its unhandled Send after reconnecting", () => {
   const { delivery, replies, state } = setup();
   const firstHandlingEpoch = delivery.epoch().id;

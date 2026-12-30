@@ -586,10 +586,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         first.frame.subject === frame.subject &&
         first.frame.data === frame.data
       ) {
-        if (!first.replies.includes(frame.reply)) {
-          first.offer = offered;
-          first.replies.push(frame.reply);
-        }
+        const known = first.replies.includes(frame.reply);
+        if (!known) first.replies.push(frame.reply);
+        if (!known || first.offer.proof !== offered.proof) first.offer = offered;
         return;
       }
       if (offered !== undefined) send(frame.reply, "received");
