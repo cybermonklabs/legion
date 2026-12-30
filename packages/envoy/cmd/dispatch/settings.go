@@ -342,8 +342,8 @@ func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) 
 
 // mergeBotCILimitMinutes reads the limit of the deployment's own Bazel build step, in whole
 // minutes. The bot takes a stop of its own ci only where GitHub's annotation names this number,
-// so each deployment states the limit its workflow gives that step. Unset keeps the default,
-// mergebotgithub.OwnCIDefaultLimitMinutes.
+// so each deployment states the limit its workflow gives that step. Unset names no limit: the bot
+// then takes no stop of its own ci, and a run that ran out of time is an ordinary failure.
 func mergeBotCILimitMinutes(env settingValues) (int, error) {
 	value := strings.TrimSpace(env.get("DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES"))
 	if value == "" {

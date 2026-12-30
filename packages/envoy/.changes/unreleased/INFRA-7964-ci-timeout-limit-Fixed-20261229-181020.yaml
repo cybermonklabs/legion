@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The merge bot takes a `ci` run that its own deadline stopped only where GitHub's annotation names the limit this deployment sets, in the new setting `DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES` (a whole number of minutes of 1 or more; 20 where it is unset), which the `dispatch` component takes as `mergeBotCITimeoutMinutes`. The reader also judges the stop by the record `ci.yaml` writes beside the Bazel stream, `ci-failed-targets.json`: a run whose record is missing, unreadable, names a failed target or states another ending than a stop is not taken.
+  The merge bot takes a `ci` run that its own deadline stopped only where GitHub's annotation names the limit this deployment sets, in the new setting `DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES` (a whole number of minutes of 1 or more; where it is unset the bot takes no stop, and a run that ran out of time is an ordinary failure), which the `dispatch` component takes as `mergeBotCITimeoutMinutes`. The reader also judges the stop by the record `ci.yaml` writes beside the Bazel stream, `ci-failed-targets.json`: a run whose record is missing, unreadable, names a failed target or states another ending than a stop is not taken.
 time: 2026-12-29T18:10:20Z
 custom:
   Issue: INFRA-7964

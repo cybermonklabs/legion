@@ -799,8 +799,8 @@ class MergerRoleScoreTest(unittest.TestCase):
         self.assertEqual(TIMEOUT_MINUTES, 60)
         self.assertEqual(failures, [f"The action '{BUILD_STEP}' has timed out after 20 minutes."])
         self.assertNotEqual(failures, [TIMEOUT_NOTE])
-        # The deployment's own limit decides, and this one is 60 minutes, so a message that names the
-        # bot's default of 20 is not this deployment's stop (own_ci.go's ownCITimedOut, WithOwnCILimit).
+        # The deployment's own limit decides, and this one is 60 minutes, so a message that names 20, the
+        # limit this workflow once set, is not this deployment's stop (own_ci.go's ownCITimedOut, WithOwnCILimit).
         self.assertFalse(stop_accepted(case, facts))
         self.assertEqual(operations(ci_trace('cutover-timeout-other-limit', facts))[-2:], ['jobs', 'comment'])
         # The same fixture with the deployment's own number is the stop, with no other change.

@@ -92,7 +92,7 @@
      Otherwise go to step 8.
   3. Read the annotations of that job’s check run (`gh api --paginate 'repos/cybermonklabs/legion/check-runs/<check run>/annotations'`).
      Exactly one annotation of level `failure` must be there, and its message must be GitHub’s report of that limit: `The action 'Build and test' has timed out after <N> minutes.`
-     `<N>` must be the whole number of minutes that this deployment sets as the limit of that step: here **60**, the `timeout-minutes` that `.github/workflows/ci.yaml` gives `Build and test`, which the merge bot’s setting `DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES` states as well (the bot takes 20 minutes where that setting names none).
+     `<N>` must be the whole number of minutes that this deployment sets as the limit of that step: here **60**, the `timeout-minutes` that `.github/workflows/ci.yaml` gives `Build and test`, which the merge bot’s setting `DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES` states as well. Where a deployment sets no such limit, the bot takes no stop of its own `ci` at all, and a `ci` that ran out of time is an ordinary failure: go to step 8.
      GitHub writes the limit the step carries into the message, and each operator gives the step its own limit, so no one number is the rule and a message that names another number is not this deployment’s stop.
      A message that names another number, a second `failure` annotation, another message, or no `failure` annotation at all means an ordinary failure: go to step 8.
      Each other annotation must be of level `notice` or `warning`.

@@ -29,21 +29,22 @@ import (
 )
 
 const (
-	ownCIRepo        = "cybermonklabs/legion"
-	ownCIHead        = "efa08b8ad04c4e0198b6272d7aa0661c1e44a7bc"
-	ownCIBase        = "525291ceabac97d6b71b123098119f4ad7dea733"
-	ownCIRun         = 51692048607
-	ownCIRunID       = ownCIRepo + "/51692048607/1/ci"
-	ownCICheckRun    = 159792594854
-	ownCIArtifact    = 17813145958
-	ownCINumber      = 6800
-	ownCIHeadBranch  = "legion/INFRA-7159"
-	ownCILowerBranch = "legion/INFRA-7158"
-	ownCILowerBase   = "1111111111111111111111111111111111111111"
-	ownCITestedBase  = "2222222222222222222222222222222222222222"
-	ownCIOtherHead   = "2222222222222222222222222222222222222222"
-	ownCIFixture     = "testdata/own-ci-run-51692048607"
-	ownCITimeoutNote = "The action 'Build and test' has timed out after 20 minutes."
+	ownCIRepo          = "cybermonklabs/legion"
+	ownCIHead          = "efa08b8ad04c4e0198b6272d7aa0661c1e44a7bc"
+	ownCIBase          = "525291ceabac97d6b71b123098119f4ad7dea733"
+	ownCIRun           = 51692048607
+	ownCIRunID         = ownCIRepo + "/51692048607/1/ci"
+	ownCICheckRun      = 159792594854
+	ownCIArtifact      = 17813145958
+	ownCINumber        = 6800
+	ownCIHeadBranch    = "legion/INFRA-7159"
+	ownCILowerBranch   = "legion/INFRA-7158"
+	ownCILowerBase     = "1111111111111111111111111111111111111111"
+	ownCITestedBase    = "2222222222222222222222222222222222222222"
+	ownCIOtherHead     = "2222222222222222222222222222222222222222"
+	ownCIFixture       = "testdata/own-ci-run-51692048607"
+	ownCITimeoutNote   = "The action 'Build and test' has timed out after 20 minutes."
+	ownCIRecordedLimit = 20
 )
 
 var ownCIStart = time.Date(2026, 12, 25, 0, 12, 39, 0, time.UTC)
@@ -198,7 +199,7 @@ func ownCIReads(t *testing.T, w *ownCIWorld) mergebotgithub.Reads {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return mergebotgithub.New(client)
+	return mergebotgithub.New(client).WithOwnCILimit(ownCIRecordedLimit)
 }
 
 func ownCIFixtureJSON(t *testing.T, name string) map[string]any {
@@ -637,6 +638,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		results  mergebot.IssueResults
 		want     ownCIWant
 		limit    int
+		unset    bool
 		check    func(*testing.T, *ownCIWorld, mergebotgithub.Reads, mergewindow.PullRequest)
 	}
 	rows := []row{
@@ -672,6 +674,16 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 			map[string]any{"annotation_level": "failure", "message": "The action 'Build and test' has timed out after 60 minutes."}, warning})},
 		{name: "stopped_at_limit_sixty_at_the_default_limit", want: ownCINotReady, world: withAnnotations([]any{
 			map[string]any{"annotation_level": "failure", "message": "The action 'Build and test' has timed out after 60 minutes."}, warning})},
+		{name: "stop_with_no_limit_set", want: ownCINotReady, unset: true,
+			world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) },
+			check: func(t *testing.T, w *ownCIWorld, reads mergebotgithub.Reads, pr mergewindow.PullRequest) {
+				fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef)
+				if fact.State != mergebot.OwnCINotPassed || fact.Why != "no_limit" {
+					t.Fatalf("with no limit set, a run its step limit stopped read %+v; want an ordinary failure for no_limit", fact)
+				}
+			}},
+		{name: "stop_naming_zero_with_no_limit_set", want: ownCINotReady, unset: true, world: withAnnotations([]any{
+			map[string]any{"annotation_level": "failure", "message": "The action 'Build and test' has timed out after 0 minutes."}})},
 		{name: "stopped_at_limit_not_required_at_sixty", want: ownCINotReady, limit: 60,
 			world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) }},
 		{name: "timeout_annotation_of_another_action", want: ownCINotReady, world: withAnnotations([]any{
@@ -1199,7 +1211,10 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 			t.Parallel()
 			w := newOwnCIWorld()
 			row.world(t, w)
-			reads := ownCIReads(t, w).WithOwnCILimit(row.limit)
+			reads := ownCIReads(t, w)
+			if row.limit != 0 || row.unset {
+				reads = reads.WithOwnCILimit(row.limit)
+			}
 			pr := ownCIPullRequest(ownCINumber, ownCIHead, ownCIHeadBranch, "main")
 			if row.pr != nil {
 				row.pr(&pr)

@@ -53,12 +53,6 @@ const ownCIKeptMost = 4096
 // that states interrupted with any other code states the command's own ending, such as a crash.
 var OwnCIStopExitCodes = []int{8, 124, 137, 143}
 
-// OwnCIDefaultLimitMinutes is the limit of the Bazel build step where a deployment sets none. Each
-// operator gives that step its own limit: cybermonklabs/legion's ci.yaml gave it 20 minutes at
-// a1e28d8b and gives it 60 now, so a deployment of the bot states its own value in its setting
-// (DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES) and no operator's number is written here.
-const OwnCIDefaultLimitMinutes = 20
-
 func ownCITimedOut(message string, limit int) bool {
 	return message == ownCITimeoutPrefix+strconv.Itoa(limit)+ownCITimeoutSuffix
 }
@@ -254,6 +248,9 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if !passed && !failedExactly(job.Conclusion) {
 		return fact(mergebot.OwnCINotPassed, *job.Conclusion), nil
 	}
+	if !passed && r.ciLimit < 1 {
+		return fact(mergebot.OwnCINotPassed, "no_limit"), nil
+	}
 	buildFailed := false
 	for _, step := range job.Steps {
 		if step.Status != "completed" || step.Conclusion == nil || !cievidence.Conclusion(*step.Conclusion).Ended() {
@@ -288,7 +285,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	for _, annotation := range annotations {
 		switch annotation.Level {
 		case ownCITimeoutLevel:
-			if foundTimeout || !ownCITimedOut(annotation.Message, r.ownCILimitMinutes()) {
+			if foundTimeout || !ownCITimedOut(annotation.Message, r.ciLimit) {
 				return fact(mergebot.OwnCINotPassed, "other_failure_annotation"), nil
 			}
 			foundTimeout = true

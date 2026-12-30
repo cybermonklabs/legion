@@ -3,19 +3,13 @@ package main
 import (
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-// DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES as the boot reads it: unset or blank keeps the default
-// limit of the Bazel build step, and any other value must be a whole number of minutes of 1 or
-// more. The bot takes a stop of its own ci only where GitHub's annotation names this number, so a
-// deployment whose workflow gives that step another limit states it here.
+// DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES as the boot reads it: unset or blank names no limit, so the
+// bot takes no stop of its own ci, and any other value must be a whole number of minutes of 1 or
+// more. The bot takes a stop of its own ci only where GitHub's annotation names this number.
 func TestMergeBotCILimitMinutesSetting(t *testing.T) {
 	t.Parallel()
-	if mergebotgithub.OwnCIDefaultLimitMinutes != 20 {
-		t.Fatalf("the default limit is %d minutes; the setting's default is 20", mergebotgithub.OwnCIDefaultLimitMinutes)
-	}
 	for _, row := range []struct {
 		name, value string
 		want        int
@@ -23,7 +17,7 @@ func TestMergeBotCILimitMinutesSetting(t *testing.T) {
 	}{
 		{name: "unset"},
 		{name: "blank", value: "   "},
-		{name: "the default stated", value: "20", want: 20},
+		{name: "twenty minutes", value: "20", want: 20},
 		{name: "a longer limit", value: "60", want: 60},
 		{name: "spaces around the number", value: " 60 ", want: 60},
 		{name: "one minute", value: "1", want: 1},
