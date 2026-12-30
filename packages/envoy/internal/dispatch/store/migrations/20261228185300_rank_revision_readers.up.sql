@@ -19,7 +19,7 @@ as $$
   from public.issues i
   where i.key = subject
     and (not (select public.dispatch_request_role())
-      or i.project_key = any((select public.dispatch_viewer_projects())::text[]))
+      or i.project_key in (select unnest((select public.dispatch_viewer_projects()))))
 $$;
 revoke execute on function public.dispatch_read_issue_rank_revision(text) from public;
 grant execute on function public.dispatch_read_issue_rank_revision(text) to dispatch_app;
@@ -32,7 +32,7 @@ as $$
   from public.projects p
   where p.key = subject
     and (not (select public.dispatch_request_role())
-      or p.key = any((select public.dispatch_viewer_projects())::text[]))
+      or p.key in (select unnest((select public.dispatch_viewer_projects()))))
 $$;
 revoke execute on function public.dispatch_read_project_rank_revision(text) from public;
 grant execute on function public.dispatch_read_project_rank_revision(text) to dispatch_app;
@@ -49,7 +49,7 @@ as $$
   left join public.delivery_rank_issue_revisions r on r.issue_key = i.key
   where i.key = any(subjects)
     and (not (select public.dispatch_request_role())
-      or i.project_key = any((select public.dispatch_viewer_projects())::text[]))
+      or i.project_key in (select unnest((select public.dispatch_viewer_projects()))))
 $$;
 revoke execute on function public.dispatch_read_issue_rank_revisions(text[]) from public;
 grant execute on function public.dispatch_read_issue_rank_revisions(text[]) to dispatch_app;

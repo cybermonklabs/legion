@@ -980,9 +980,9 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	}
 	if len(b.textIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the block texts of version %d of %s", version, artifactID), `
-			insert into document_block_texts (artifact_id, block_id, version, text)
+			insert into document_block_text_store (artifact_id, block_id, version, kept_text)
 			select $1::uuid, t.id, t.version, t.text from unnest($2::text[], $3::text[], $4::int[]) as t (id, text, version)
-			on conflict (artifact_id, block_id, version) do update set text = excluded.text
+			on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
 		`, artifactID, b.textIDs, b.texts, b.textVersions)
 	}
 	b.queueBlockParents(batch)

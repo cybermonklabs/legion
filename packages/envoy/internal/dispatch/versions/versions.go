@@ -10,10 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 type Querier interface {
@@ -419,8 +421,7 @@ func wrapReadError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "XX001" {
+	if sqlstate.Read(err).Is(pgerrcode.DataCorrupted) {
 		return fmt.Errorf("%w: %w", ErrCorruptVersion, err)
 	}
 	return err
