@@ -932,6 +932,49 @@ pub fn main() {
                 }
             });
         }
+        // Reads a file so many times by a link that it made to its own directory, while another thread, or a process that has
+        // the same directory, goes back and forth between two. It says how often it read which one.
+        "beside" => unsafe {
+            let by = std::env::current_dir().unwrap();
+            let (one, two, file) = (c(s(2)), c(s(3)), by.join("l").join(s(4)));
+            let goes = |times: usize| {
+                for _ in 0..times {
+                    chdir(one.as_ptr());
+                    chdir(two.as_ptr());
+                }
+            };
+            let read = || {
+                let mut said = std::collections::BTreeMap::new();
+                for _ in 0..s(5).parse().unwrap() {
+                    *said.entry(std::fs::read_to_string(&file).unwrap_or_else(|e| e.to_string())).or_insert(0) += 1;
+                }
+                println!("{said:?}");
+            };
+            std::os::unix::fs::symlink("/proc/self/cwd", by.join("l")).unwrap();
+            goes(1);
+            if s(1) == "thread" {
+                let ends = std::sync::atomic::AtomicBool::new(false);
+                std::thread::scope(|t| {
+                    t.spawn(|| {
+                        while !ends.load(std::sync::atomic::Ordering::Relaxed) {
+                            goes(1);
+                        }
+                    });
+                    read();
+                    ends.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+            } else {
+                let child = must(syscall(SYS_clone, CLONE_FS | SIGCHLD, 0, 0, 0, 0), "clone");
+                if child == 0 {
+                    goes(200_000);
+                    _exit(0);
+                }
+                read();
+                kill(child, SIGKILL);
+                waitpid(child, std::ptr::null_mut(), 0);
+            }
+            std::fs::remove_file(by.join("l")).unwrap();
+        },
         "link" => println!("{:?}", std::fs::read_link(s(1))),
         "list" => {
             let mut v: Vec<_> = std::fs::read_dir(s(1)).unwrap().map(|e| e.unwrap().file_name()).collect();
