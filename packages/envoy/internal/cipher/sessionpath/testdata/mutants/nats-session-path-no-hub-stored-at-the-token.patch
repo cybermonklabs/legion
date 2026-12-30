@@ -3,9 +3,9 @@
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/new
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -447,6 +447,7 @@
- 		defer pathPool.Close()
- 	}
+@@ -458,6 +458,7 @@
+ 	introspectionNow, err := introspectionClock(cfg)
+ 	fatal(err)
  	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
 +	paths.storesAtTheToken = !cfg.NATS.Enabled()
  	paths.withDispatch(cfg, projectClient)

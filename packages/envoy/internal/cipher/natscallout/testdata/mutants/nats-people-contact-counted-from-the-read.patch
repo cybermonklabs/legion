@@ -1,7 +1,7 @@
 # nats-people-contact-counted-from-the-read: the whole seconds of a dependent login are counted from the moment after the read, so it outlasts the contact by up to a second.
 # package: ./internal/cipher/natscallout/
 # must fail: TestTheEndOfADependentLoginIsToldByTheHubsClock/2m0s/1m0s/after_300ms
-# must fail: TestTheEndOfADependentLoginIsToldByTheHubsClock/-2m0s/59.5s/after_300ms
+# must fail: TestTheEndOfADependentLoginIsToldByTheHubsClock/-2m0s/1m0s/after_300ms
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
 @@ -112,8 +112,8 @@

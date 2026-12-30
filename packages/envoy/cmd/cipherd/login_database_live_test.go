@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -450,6 +452,44 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 			now := count(t, watch)
 			return now, now.paths == 3 && now.holds == 4
 		})
+	})
+	t.Run("a-hub-before-its-first-sign-in", func(t *testing.T) {
+		t.Parallel()
+		const opening = 2 * time.Second
+		loginURL := storetest.DatabaseURL(t)
+		slowToOpen, _ := storetest.Relay(t, loginURL, "disable", func(ctx context.Context, client, server net.Conn) {
+			if clock.Real().Sleep(ctx, opening) == nil {
+				(&databaseReads{}).pass(ctx, 0, client, server)
+			}
+		})
+		holdKey, holdPublic := holdKeyText(t)
+		s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+		cutToken := writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n"))
+		settings := func(loginURL string) []string {
+			return []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + loginURL,
+				"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic,
+				"BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover + " connection-cut/-/*=" + cutBroker,
+				"BROKER_NATS_SERVER_NAMES=example-hub-0", natscred.ServiceTokenFileEnvVar + "=" + cutToken}
+		}
+		s.start(t, settings(loginURL))
+		s.holdWriters(t, holdKey)
+		p := s.session(t, "ses_first")
+
+		s.start(t, settings(slowToOpen))
+		var readEnds int
+		if err := connectTo(t, loginURL).QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database() and query ~ 'nats_(ended|cuts)'
+			and pid <> pg_backend_pid()`).Scan(&readEnds); err != nil {
+			t.Fatal(err)
+		}
+		if readEnds < endsPoolSize {
+			t.Errorf("a copy that serves has %d open connections for the read of the ended pods and accounts, want all %d, on a database that opens a connection in %s", readEnds, endsPoolSize, opening)
+		}
+		if !s.operatorMayWrite(t) {
+			t.Errorf("the operator who signs in first after a start has no right to write at the hub during a stop, on a database that opens a connection in %s", opening)
+		}
+		if _, told, problem := p.token(t, s.brokers[0]); told != "native" || problem != "" {
+			t.Errorf("the first token after a start names the path %q and the problem %q, want native and none, on a database that opens a connection in %s", told, problem, opening)
+		}
 	})
 	for name, settings := range map[string][]string{
 		"no-hub":                         nil,
