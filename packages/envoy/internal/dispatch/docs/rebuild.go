@@ -162,15 +162,14 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}
-	var closedStates *issueAskStateWrites
+	wroteClosedStates := false
 	if !open {
-		closedStates, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true, false)
+		// kept for one release: stored-ask-state
+		closedStates, err := readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true)
 		if err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		if !closedStates.apply(tree) {
-			closedStates = nil
-		}
+		wroteClosedStates = closedStates.repairLive(tree)
 	}
 	var canonical string
 	var offsets []pmdoc.BlockOffset
@@ -213,7 +212,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	switch {
 	case from != FromStoredUpdates:
 		seed, err = encodeDocumentTreeHolding(tree, stored, nil)
-	case closedStates != nil:
+	case wroteClosedStates:
 		seed, err = encodeDocumentTreeHolding(tree, tree, held.marks)
 	}
 	if err != nil {
@@ -230,7 +229,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err := storeRetiredClients(ctx, tx, artifactID, source.Clients); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	if from == FromStoredUpdates || closedStates != nil {
+	if from == FromStoredUpdates || wroteClosedStates {
 		owed, err := updateOwedStatement(artifactID, owedUpdates{})
 		if err != nil {
 			return RebuildReport{}, VersionResult{}, err

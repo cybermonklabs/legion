@@ -101,6 +101,9 @@ var subcommands = []subcommand{
 	{name: "keyword-versions-restore", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
+	{name: "refill-issue-list-times", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return refillIssueListTimes(ctx, args, env.get("DATABASE_URL"), stdout)
+	}},
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
@@ -112,6 +115,9 @@ var subcommands = []subcommand{
 	}},
 	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "recount-search-words", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return recountSearchWords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "config", run: configCommand},
 	{name: "migrate", run: migrateCommand},
@@ -129,6 +135,9 @@ var subcommands = []subcommand{
 	}},
 	{name: "routes", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeRouteIndex(args, stdout, stderr)
+	}},
+	{name: "route-declarations", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeRouteDeclarations(args, stdout, stderr)
 	}},
 	{name: "mounted-paths", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeMountedPaths(args, stdout, stderr)
@@ -782,7 +791,7 @@ func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
 }
 
 func writeAnchorBlockBackfillReport(out io.Writer, result docs.AnchorBlockBackfill) {
-	fmt.Fprintf(out, "backfill-anchor-blocks: asks=%d comments=%d skipped=%d\n", result.Asks, result.Comments, result.Skipped)
+	fmt.Fprintf(out, "backfill-anchor-blocks: comments=%d skipped=%d\n", result.Comments, result.Skipped)
 }
 
 func writeBlockIDBackfillReport(out io.Writer, report docs.BlockIDBackfill) bool {
