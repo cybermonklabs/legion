@@ -177,36 +177,6 @@ func (s *Server) appendRankRunEvents(
 	return appended, nil
 }
 
-func preflightIssueWriteTargets(ctx context.Context, q Queryer, call IssueWriteCall, waits IssueWaitsInput, parentKey string) error {
-	if parentKey != "" || len(waits.targets) > 0 {
-		if _, err := foreignDependencyTargets(ctx, q, "", call.Writer.CallerProject, waits, parentKey); err != nil {
-			return err
-		}
-	}
-	rank := call.Fields.Rank
-	if rank == nil {
-		return nil
-	}
-	for _, neighbour := range []*string{rank.After, rank.Before} {
-		if neighbour == nil {
-			continue
-		}
-		key := strings.TrimSpace(*neighbour)
-		if key == "" || key == call.Key {
-			return refuseBoardRank(boardrank.ErrSelfNeighbour)
-		}
-		rows, err := readDependencyKeys(ctx, q, []string{key})
-		if err != nil {
-			return err
-		}
-		row := rows[0]
-		if row.project == "" || !ReferenceSeen(ctx)(row.project) {
-			return refuseBoardRank(boardrank.ErrMissingNeighbour)
-		}
-	}
-	return nil
-}
-
 func namesLongBlockerList(call IssueWriteCall) bool {
 	longest := len(call.Fields.Waits.targets)
 	for _, list := range []*[]string{call.Fields.NeedsAdd, call.Fields.NeedsRemove} {

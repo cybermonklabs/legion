@@ -353,11 +353,7 @@ func readIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 		read.targets = needsAddWaits(read.blockerAdds)
 	}
 	callerProject := call.Writer.CallerProject
-	if ViewerHidesRows(ctx) {
-		if err := preflightIssueWriteTargets(ctx, q, call, read.targets, read.parentKey); err != nil {
-			return issueWriteRead{}, err
-		}
-	} else if callerProject != "" && (read.parentKey != "" || len(read.targets.targets) > 0) {
+	if (callerProject != "" || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
 		if _, err := foreignDependencyTargets(ctx, q, callerProject, callerProject, read.targets, read.parentKey); err != nil {
 			return issueWriteRead{}, err
 		}
