@@ -76,18 +76,24 @@ func (m *ownMail) watch(now time.Time) {
 	} else if !b.isMore() {
 		w.moves(native.SessionCallVerbMail)
 	}
-	if _, owes := b.confirms(); !owes {
-		w.moves(native.SessionCallVerbReceipt)
-	} else if b.receipt.number != 0 {
+	switch _, owes := b.confirms(); {
+	case owes && b.receipt.number != 0:
 		w.waits(native.SessionCallVerbReceipt, now)
+	case !owes && b.reading == readingStands:
+		w.moves(native.SessionCallVerbReceipt)
 	}
-	if len(b.refusals) == 0 {
-		w.moves(native.SessionCallVerbRefuse)
-	}
-	for _, r := range b.refusals {
+	isRefusing := false
+	for id, r := range b.refusals {
+		if b.numberOf(id) == 0 {
+			continue
+		}
+		isRefusing = true
 		if r.number != 0 {
 			w.waits(native.SessionCallVerbRefuse, now)
 		}
+	}
+	if len(b.refusals) == 0 || !isRefusing && b.reading == readingStands {
+		w.moves(native.SessionCallVerbRefuse)
 	}
 	if b.reading == readingStands && !b.isMore() {
 		maps.DeleteFunc(w.delayed, func(key string, _ time.Time) bool {
@@ -222,8 +228,8 @@ func (m *ownMail) publish() {
 		},
 		reads: b.readsGone, dropped: m.dropped,
 	}
-	for _, c := range b.copies {
-		if c.Seq > b.stands.Seq && b.isDone(c.id) {
+	for id, k := range b.known {
+		if k.state.hasEnded() && b.numberOf(id) > b.stands.Seq {
 			r.box.HandledAbove++
 		}
 	}

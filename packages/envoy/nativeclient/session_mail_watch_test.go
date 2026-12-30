@@ -2,6 +2,7 @@ package nativeclient_test
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +159,37 @@ func TestSessionMail_HB7_MailThatStandsStillIsToldOverConnections(t *testing.T) 
 		after(time.Minute)
 		r.hasMoved(from)
 	})
+	for name, changes := range map[string]func(r *mailRig){
+		"the connection breaks": func(r *mailRig) { r.breaks() },
+		"new rights come":       func(r *mailRig) { r.SetRights(rights("other")) },
+	} {
+		playsMail(t, "nothing is answered, and "+name, func(t *testing.T, r *mailRig) {
+			r.svc.stores("for other rights")
+			r.svc.with(func() { r.svc.parcels[0].hidden = true })
+			r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+				return &mailTreatment{loseAnswer: q.Verb == native.SessionCallVerbReceipt}
+			})
+			r.signedIn(topicOne)
+			r.svc.treats(func(mailRequest, int) *mailTreatment { return &mailTreatment{loseAnswer: true} })
+			first := r.svc.sent(native.SessionCallVerbReceipt)[0]
+			if first.receipt.Handled != nil || first.receipt.Places[mySession].Seq != 1 {
+				t.Fatalf("the receipt is %+v, want the place 1 alone", first.receipt)
+			}
+			since := first.At
+			after(160 * time.Second)
+			changes(r)
+			after(time.Minute)
+			r.isStill(since, since.Add(2*time.Minute+time.Second), "an answer to receipt")
+			if moves := r.host.hears(nativeclient.WordMailMoves); len(moves) != 0 {
+				t.Errorf("the host hears that the mail moves, %+v, and nothing has been answered", moves)
+			}
+			from := time.Now()
+			r.svc.treats(nil)
+			after(time.Minute)
+			r.hasMoved(from)
+			r.svc.placeIs(1)
+		})
+	}
 	playsMail(t, "the rights go and come back meanwhile", func(t *testing.T, r *mailRig) {
 		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
 			return &mailTreatment{loseAnswer: q.Verb == native.SessionCallVerbMail}
@@ -326,5 +358,49 @@ func TestSessionMail_HB11_TheTimesOfTheStatus(t *testing.T) {
 		if q := r.svc.last(native.HeartbeatVerb); q.beat.Mail == nil || q.beat.Mail.MailboxID != "m1" || q.beat.Mail.AtHost[mySession] != 1 {
 			t.Errorf("the heartbeat says %+v of the mail, want that the host has the copy 1", q.beat.Mail)
 		}
+	})
+}
+
+func TestSessionMail_HB7_ARefusalOfAMailboxThatIsGoneIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	loses := func(verbs ...string) func(mailRequest, int) *mailTreatment {
+		return func(q mailRequest, _ int) *mailTreatment {
+			return &mailTreatment{loseAnswer: slices.Contains(verbs, q.Verb)}
+		}
+	}
+	refusesOne := func(r *mailRig) (since time.Time) {
+		never := nativeclient.Never("no use for it")
+		r.host.answersWith(func(*mailItem) *nativeclient.Answer { return &never })
+		r.signedIn(topicOne)
+		r.svc.treats(loses(native.SessionCallVerbRefuse))
+		r.svc.stores("one")
+		after(time.Second)
+		return r.svc.last(native.SessionCallVerbRefuse).At
+	}
+	moves := func(r *mailRig) {
+		r.svc.with(func() { r.svc.store, r.svc.parcels, r.svc.seq, r.svc.place = "m2", nil, 0, native.SessionPlace{} })
+	}
+	playsMail(t, "the mailbox moves before two minutes are over", func(t *testing.T, r *mailRig) {
+		refusesOne(r)
+		moves(r)
+		after(15 * time.Minute)
+		if still := r.host.hears(nativeclient.WordMailStill); len(still) != 0 {
+			t.Errorf("the host hears %+v, and the mailbox of the refused message is gone", still)
+		}
+	})
+	playsMail(t, "the mailbox moves later, and no read is answered at first", func(t *testing.T, r *mailRig) {
+		since := refusesOne(r)
+		after(150 * time.Second)
+		r.svc.treats(loses(native.SessionCallVerbRefuse, native.SessionCallVerbMail))
+		moves(r)
+		after(90 * time.Second)
+		r.isStill(since, since.Add(2*time.Minute+time.Second), "an answer to refuse")
+		if n := len(r.host.hears(nativeclient.WordMailMoves)); n != 0 {
+			t.Errorf("the host hears %d times that the mail moves, and no page of the new mailbox has come", n)
+		}
+		from := time.Now()
+		r.svc.treats(loses(native.SessionCallVerbRefuse))
+		after(time.Minute)
+		r.hasMoved(from)
 	})
 }

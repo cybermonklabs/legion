@@ -801,35 +801,48 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list, its position and stay, its answer gap and its loss notices cross the host boundary in one durable save, so a restart cannot keep the replacement list while losing its warning.
   The host supplies the saved start of possible missing mail before mail opens; a later heartbeat cannot narrow a loss that is already open.
   The host marks a waiting follow whose topic it had before, and the library uses that mark up only in the save that tells the agent of the loss, so a topic lost with its list is told also where no saved list proves it.
-  All sessions share the numbers of a mailbox's stream, so a hole in them says nothing of a copy that can still come to light below the place.
-  The library keeps the last 256 places that it had finished itself and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
   Where a receipt's answer and a page from the start cross, the lower place counts, since a restore may have set the service back: a message that comes twice is known by its id, and one below a place that no longer stands would never come.
+
+- What a session of `nativeclient` knows of its messages stands in one part (`messages.go`), and the place of a receipt, the numbers of the refusals, the number at the host and the forgetting are asked there alone.
+  Each fact on a message stands once, on its record: a number that a second list repeats stays behind there when only one of the two hears of a change.
+  A message can have several numbers in one mailbox, and its lowest and its highest answer different questions: the lowest holds the place until the message has ended, the highest says when its id may go.
+  Each number carries its mailbox, so a change of the mailbox changes no record, and what was known holds again when that mailbox comes back.
+  What a page or a live copy that was dropped has said counts too, since nobody else says it: such a message holds the place until a page has gone over its number whose read went out after that word, and until then one read from the start is owed.
+  A copy that comes late with a number at or below the answered place says nothing, because a message is forgotten only once that place has passed all its numbers.
+  A message that was refused, and a gap that was saved, are known while the program runs, so neither reaches the host again when the service is set back.
+  All sessions share the numbers of a mailbox's stream, so a hole in them says nothing of a copy that can still come to light below the place.
+  Of the messages that it has forgotten the part keeps the last 256 numbers and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
 
 - Each call of a session of `nativeclient` about its topics changes one list that the service keeps for the session (`follows.go`, `follows_recovery.go`).
   The repeats of one list call are one call: the first answer that settles anything ends it, whichever of them it answers, and settles only what that one carried.
   So the loop hands on the answer to each of them until the call is over, and one that it gives up counts as answered with nothing.
   What the list is doing is asked in one place (`state` in `follows_recovery.go`), for a first try and for a repeat alike, so no try passes a question to the host or a save that holds the next list.
   Once the host is asked for its topics, a sign-in that is out is given up, since its answer can be from before the list that waits for the host; it still names the list that an end of the session has to name.
+  A list that others always overtake goes again at once after the first `changed` and then with growing pauses.
+  The count ends only when no such list is owed any more, not at a sign-in that is stored in between: else two programs with different rights would store against each other without a pause.
   The service alone counts the bytes of a call, so ends that are too long together go out again as half as many until it takes them, and a follow is dropped only if it was refused with nothing beside it.
   That a list was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.
   No other save ends it, since a crash after such a save would leave the agent without the topics that collected nothing.
   Where the host does not know what its agent follows either, the save that says so empties the saved list and keeps its number, so a list that the service has after all is told topic by topic.
   The word that the host gives for a lost list, its topics or that it knows none, counts for the stay that the service named with the loss: once the session has moved, the host is asked again.
-  All that belongs to one loss of the list stands in one value that the next loss replaces, so the answer to a later whole list settles no follow that only an earlier one carried.
+  The whole list that a loss asks for stands in one value that the next loss replaces, so the answer to a later whole list settles no follow that only an earlier one carried; the mark of the loss and its number live on until the session's mailbox has been read to its end.
   A new token counts only as long as the rights of the list stay those that it was fetched for.
   The host keeps no name of the list that an end could use, so the end of a session names the newest list that an answer has named in this program.
   It waits for a sign-in that is out, since the answer can bring another name, and never sends that sign-in again: a repeat would give the ended session a list.
+  Where that sign-in is still stored, a receipt that waits for a page gets one, since the session is signed in then; once the end is out, nothing else of the session goes or counts.
 
 - What a session of `nativeclient` tells its host about its topics comes from comparing the service's list with the one that the host has saved.
   The saved list counts as it will stand once the waiting saves are through (`willHave`): a save can fail and come again after the next answer, and what the host has by then would not show that a topic was lost.
-  An answer that waits for its save counts in the same way when the host gives its topics, since the host can still give a change that this save strikes.
-  Lists that wait behind one save are joined and the last one is compared, but a topic that one of them lacked is told as back all the same, since its messages were not copied for a while.
+  The host is asked for its topics only once no waiting save changes what it would give: a change that the save strikes would leave a topic that nobody asks for again, and a topic that the save brings would be missing in its answer.
+  Each list is judged when it comes, against the list before it and the wishes of that moment, and lists that wait behind one save join what was found of each topic: judged at the save, an old wish would explain a later change.
+  A topic that one of them lacked is told as back all the same, since its messages were not copied for a while.
   After a move the service names topics of the old path that no call carried, and it names them once, so the save of that answer already holds a follow for each one that has to wait and a notice for each refusal.
-  A list of another stay is not compared, so the library remembers what came with it without a word until the service says that the move brought it.
+  A list of another stay is not compared, so the saved list names the topics that came with it without a word (`untold`), until the service says that the move brought them; a record without that field has none.
   An older wish of the agent explains a difference only while a call that carried it may still have been taken: else the topic comes from another program, and the agent hears of it.
   The session's own names and those of its subagents are told neither as taken on nor as taken off, since the service leaves them out of each list without a word.
   Where the service takes a topic off the list, the host's save of that word ends the agent's earlier follow of the topic in the same write, so no restart sends it again; a follow that the agent makes afterwards is a new wish.
   The list in that save no longer has the topic either, and no list brings it back that is older than the newest one that named the removal, so a later start still hears it when another program follows the topic again.
+  A heartbeat goes out after the answer whose list still waits for the host, so a removal that it names is newer than that list, whatever their numbers say.
   Where no list is in force a heartbeat names no removal, so it does not show that the service has stopped telling of one.
   Only a list that the service has stored for a follow of the topic keeps it, whatever its log and its number, since leaving it out there would lose that follow without a word.
   Until that save is done the marked follow counts for nothing: it explains no difference of a list.
@@ -847,6 +860,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   New rights cut the connection off in the step that publishes them, and what arrived over it afterwards counts for nothing.
   An end has two parts: first the open items, their receipts and a sign-in that is out, then the ends of the presence and of the list side by side.
   The second part keeps a share of the time, so a host that never answers cannot cost the session its goodbye.
+  In that part no heartbeat with a presence goes any more, and a connection that comes gets both ends together, once the pause since their last tries is over.
+  Only a role that still has something to send holds the goodbye for one pause there, since its receipt goes first.
+  A heartbeat that is still open when the goodbye goes can write the presence after it, so the goodbye goes once more as soon as that heartbeat is answered.
   Where the host names the time of the end, the second part also has what the first one leaves, so a network that is away for a moment does not cost it either.
   What the operator reads (`MailStatus`, and the log's word that the mail stands still, in `mailwatch.go`) is worked out beside the rules, and no rule reads it.
 

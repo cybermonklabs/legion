@@ -64,6 +64,7 @@ func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 	saved := followRecord{followed: followed{path: mail.PathChangeSaved}, wasAsked: mail.ListWasAsked}
 	if l := mail.List; l != nil {
 		saved.topics, saved.leaves, saved.takenOff, saved.cameBy = slices.Clone(l.Topics), maps.Clone(l.LeavesOut), maps.Clone(l.TakenOff), l.At.CameBy
+		saved.untold = slices.Clone(l.Untold)
 		if l.At.Write != "" {
 			saved.at = &native.SessionListBase{LogID: l.At.LogID, ListSeq: l.At.ListSeq, Write: l.At.Write}
 		}

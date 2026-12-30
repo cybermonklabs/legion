@@ -3,6 +3,8 @@ package nativeclient
 import (
 	"maps"
 	"slices"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type followRemoval struct {
@@ -16,12 +18,12 @@ func (r *followRemoval) isOlderThan(list listNumber) bool {
 	return list.logID == r.list.logID && list.seq > r.list.seq
 }
 
-func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, stored []string) {
+func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, stored native.SessionListRequest) {
 	has := n.list
 	for t, r := range f.removals {
 		holds := slices.Contains(has.topics, t)
 		switch {
-		case slices.Contains(stored, t):
+		case slices.Contains(stored.Add, t), slices.Contains(stored.Remove, t) && r.isOlderThan(list):
 			delete(f.removals, t)
 		case has.takenOff[t] != "":
 			if list.logID != r.list.logID || r.isOlderThan(list) {
@@ -34,6 +36,7 @@ func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, st
 		}
 	}
 	has.topics = slices.DeleteFunc(slices.Clone(has.topics), func(t string) bool { return has.takenOff[t] != "" })
+	has.untold = slices.DeleteFunc(slices.Clone(has.untold), func(t string) bool { return has.takenOff[t] != "" })
 	has.leaves = maps.Clone(has.leaves)
 	maps.DeleteFunc(has.leaves, func(t string, _ []string) bool { return has.takenOff[t] != "" })
 	for _, t := range slices.Sorted(maps.Keys(has.takenOff)) {

@@ -465,3 +465,181 @@ func TestSessionMail_AnEndAfterAStopNeedsAnotherStart(t *testing.T) {
 		}
 	})
 }
+
+func (r *mailRig) endsWithoutAConnection(bound time.Duration, forGood bool) *mailEnd {
+	r.t.Helper()
+	r.config.Times.Redial, r.config.Times.HeartbeatMost = 50*time.Millisecond, 50*time.Millisecond
+	r.signedIn(topicOne)
+	after(13 * time.Second)
+	r.svc.roles.lose(errors.New("the network is away"))
+	after(200 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	r.t.Cleanup(cancel)
+	return r.ends(ctx, forGood)
+}
+
+func (r *mailRig) connectsAgain() {
+	r.svc.roles.with(func() { r.svc.roles.refuse = nil })
+	after(50 * time.Millisecond)
+}
+
+func (e *mailEnd) noPresenceGoes() {
+	e.r.t.Helper()
+	for _, q := range e.r.svc.sent(native.HeartbeatVerb) {
+		if q.At.After(e.began) && q.beat.Presence != nil {
+			e.r.t.Errorf("a heartbeat with a presence goes on connection %d, %s after the host's word, want the ends alone", q.Conn, q.At.Sub(e.began))
+		}
+	}
+}
+
+func TestSessionMail_TheEndsGoWithTheConnectionThatComes(t *testing.T) {
+	t.Parallel()
+	eachEnd(t, func(t *testing.T, r *mailRig, forGood bool, last []string) {
+		e := r.endsWithoutAConnection(time.Second, forGood)
+		after(580 * time.Millisecond)
+		r.connectsAgain()
+		after(time.Minute)
+		if d := e.lasts(); d > time.Second {
+			t.Errorf("the end lasts %s, want no more than the host's second", d)
+		}
+		came, ends := r.svc.state().conn.at, 0
+		for _, q := range r.svc.state().requests {
+			if q.beat.End == "" && q.list.End == "" {
+				continue
+			}
+			if ends++; !q.At.Equal(came) {
+				t.Errorf("an end goes with %s %s after the connection has come, want it at once", q.Verb, q.At.Sub(came))
+			}
+		}
+		if ends != len(last) {
+			t.Errorf("%d ends went out, want %q once", ends, last)
+		}
+		e.judge(last...)
+	})
+}
+
+func TestSessionMail_NoHeartbeatGoesOnceTheEndsAreDue(t *testing.T) {
+	t.Parallel()
+	for name, bound := range map[string]time.Duration{"alone": 20 * time.Second, "beside a role whose host has a message": 4 * time.Second} {
+		var roles []nativeclient.Role
+		if bound == 4*time.Second {
+			roles = append(roles, reviewer)
+		}
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			if len(roles) > 0 {
+				r.host.host.answers = nil
+				r.svc.roles.store(reviewer, "for the role")
+			}
+			e := r.endsWithoutAConnection(bound, true)
+			if len(roles) > 0 {
+				after(2 * time.Second)
+			}
+			after(630 * time.Millisecond)
+			r.connectsAgain()
+			after(20 * time.Millisecond)
+			r.SetRights(rights("other"))
+			after(time.Minute)
+			if n := r.svc.state().conn.number; n != 3 {
+				t.Fatalf("%d connections have stood, want one after the end's begin and one more with new rights", n)
+			}
+			e.lasts()
+			e.noPresenceGoes()
+			e.judge("end of sign-in-102", "goodbye")
+		}, roles...)
+	}
+}
+
+func TestSessionMail_ARolesReceiptGoesBeforeTheGoodbye(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "on a connection that comes in the share of the ends", func(t *testing.T, r *mailRig) {
+		r.host.host.answers = nil
+		r.svc.roles.store(reviewer, "for the role")
+		e := r.endsWithoutAConnection(4*time.Second, false)
+		r.host.host.answer(r.host.host.nth(reviewer, 1), nativeclient.Handled)
+		after(2630 * time.Millisecond)
+		r.connectsAgain()
+		after(time.Minute)
+		e.lasts()
+		if n := r.svc.roles.unread(reviewer); n != 0 {
+			t.Errorf("%d messages of the role are left, and the host has handled the one that there was", n)
+		}
+		if len(r.svc.state().presence) != 0 {
+			t.Errorf("the presences %v are left", r.svc.state().presence)
+		}
+	}, reviewer)
+}
+
+func (e *mailEnd) ends() (goodbyes, lists []time.Duration) {
+	for _, q := range e.r.svc.state().requests {
+		switch {
+		case q.beat.End != "":
+			goodbyes = append(goodbyes, q.At.Sub(e.began))
+		case q.list.End != "":
+			lists = append(lists, q.At.Sub(e.began))
+		}
+	}
+	return goodbyes, lists
+}
+
+func TestSessionMail_BothEndsGoAgainAtOneTimeOnTheNextConnection(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		bound, breaks, connects, again time.Duration
+	}{
+		{20 * time.Second, 100 * time.Millisecond, 300 * time.Millisecond, time.Second},
+		{20 * time.Second, 100 * time.Millisecond, 1500 * time.Millisecond, 1500 * time.Millisecond},
+		{time.Second, 50 * time.Millisecond, 100 * time.Millisecond, 250 * time.Millisecond},
+		{time.Second, 50 * time.Millisecond, 600 * time.Millisecond, 600 * time.Millisecond},
+	} {
+		playsMail(t, fmt.Sprintf("within %s, connected after %s", run.bound, run.connects), func(t *testing.T, r *mailRig) {
+			r.config.Times.Redial, r.config.Times.HeartbeatMost = 50*time.Millisecond, 50*time.Millisecond
+			r.signedIn(topicOne)
+			after(13 * time.Second)
+			r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+				return &mailTreatment{loseRequest: q.beat.End != "" || q.list.End != ""}
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), run.bound)
+			defer cancel()
+			e := r.ends(ctx, true)
+			after(run.breaks)
+			r.svc.roles.lose(errors.New("the network is away"))
+			r.svc.treats(nil)
+			after(run.connects - run.breaks - 10*time.Millisecond)
+			r.connectsAgain()
+			after(time.Minute)
+			if came := r.svc.state().conn.at.Sub(e.began); came != run.connects {
+				t.Fatalf("the next connection has come after %s, want %s", came, run.connects)
+			}
+			e.lasts()
+			goodbyes, lists := e.ends()
+			if want := []time.Duration{0, run.again}; !slices.Equal(goodbyes, want) || !slices.Equal(lists, want) {
+				t.Errorf("the goodbye goes after %v and the end of the list after %v, want both after %v", goodbyes, lists, want)
+			}
+			e.judge("end of sign-in-102", "goodbye")
+		})
+	}
+}
+
+func TestSessionMail_TheGoodbyeBesideAnOpenHeartbeatGoesOnceMoreAtItsAnswer(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []time.Duration{time.Second, time.Minute} {
+		eachEnd(t, func(t *testing.T, r *mailRig, forGood bool, last []string) {
+			r.signedIn(topicOne)
+			after(88*time.Second + 20*time.Millisecond)
+			if n := len(r.svc.sent(native.HeartbeatVerb)); n != 2 {
+				t.Fatalf("%d heartbeats have gone, want the second one on its way", n)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), bound)
+			defer cancel()
+			e := r.ends(ctx, forGood)
+			after(2 * time.Minute)
+			if d := e.lasts(); d != 4*lag {
+				t.Errorf("the end lasts %s, want it over with the second goodbye, after %s", d, 4*lag)
+			}
+			if goodbyes, _ := e.ends(); !slices.Equal(goodbyes, []time.Duration{0, 2 * lag}) {
+				t.Errorf("the goodbye goes after %v, want it once more when the first one and the heartbeat are answered", goodbyes)
+			}
+			e.judge(last...)
+		})
+	}
+}

@@ -169,7 +169,7 @@ func (m *ownMail) newsOf(n *mailSave) SessionNews {
 		news.PathChangeSaved = l.path
 		news.List = &SavedList{
 			At:     ListAt{LogID: l.at.LogID, ListSeq: l.at.ListSeq, Write: l.at.Write, CameBy: l.cameBy},
-			Topics: slices.Clone(l.topics), LeavesOut: maps.Clone(l.leaves), TakenOff: maps.Clone(l.takenOff),
+			Topics: slices.Clone(l.topics), LeavesOut: maps.Clone(l.leaves), TakenOff: maps.Clone(l.takenOff), Untold: slices.Clone(l.untold),
 		}
 	}
 	if n.gap != nil {

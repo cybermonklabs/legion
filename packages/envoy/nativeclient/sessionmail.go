@@ -89,6 +89,8 @@ type SavedList struct {
 	LeavesOut map[string][]string
 	// TakenOff names every topic that the service still reports as ended, with its reason.
 	TakenOff map[string]string
+	// Untold names the topics of this list that the agent has not heard of.
+	Untold []string
 }
 
 // SessionNews is what the host stores in one write. A zero field is no news and changes nothing.
@@ -112,7 +114,7 @@ type SessionNews struct {
 	// TakenOn are topics that the session follows without a new word of this host's agent.
 	TakenOn []TopicNotice
 	// FollowsGone says that nobody has a list of this session any more, so it follows nothing. The same write
-	// takes every topic out of the saved list, with what each leaves out, and keeps the list's At. Without a
+	// takes every topic out of the saved list, with all that stands there of it, and keeps the list's At. Without a
 	// saved list it writes none. Waiting changes stay.
 	FollowsGone bool
 	// Gap is a gap that came with the answer to a list. The host tells of it for each Save that has one, also

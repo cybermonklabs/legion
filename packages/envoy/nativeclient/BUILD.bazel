@@ -23,6 +23,7 @@ go_library(
         "mailjudge.go",
         "mailloop.go",
         "mailwatch.go",
+        "messages.go",
         "nats.go",
         "reactions.go",
         "session.go",

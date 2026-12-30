@@ -170,10 +170,7 @@ func (l *link) heartbeat(id string, body []byte, end bool) (Pending, error) {
 	l.s.sending.Lock()
 	defer l.s.sending.Unlock()
 	l.s.mu.Lock()
-	over := !end && (l.s.saidEnd || l.change != l.s.changes)
-	if !over {
-		l.s.saidEnd = end
-	}
+	over := !end && (l.s.leaving || l.change != l.s.changes)
 	if end {
 		l.s.openAtEnd = l.s.openBeat
 	}
@@ -185,7 +182,9 @@ func (l *link) heartbeat(id string, body []byte, end bool) (Pending, error) {
 	if err == nil {
 		l.s.mu.Lock()
 		l.s.shown = true
-		if !end {
+		if end {
+			l.s.saidEnd = true
+		} else {
 			l.s.openBeat = make(chan struct{})
 		}
 		l.s.mu.Unlock()
@@ -371,21 +370,19 @@ func (s *Session) farewell(ctx context.Context, d, pause time.Duration) {
 	defer context.AfterFunc(s.ctx, cancel)()
 	answers := make(chan goodbye)
 	for {
-		s.sending.Lock()
 		s.mu.Lock()
-		l, shown := s.link, s.shown
+		l, shown, saidEnd := s.link, s.shown, s.saidEnd
 		s.openAtEnd = nil
-		s.saidEnd = s.saidEnd || !shown
 		s.mu.Unlock()
-		s.sending.Unlock()
 		if !shown {
 			return
 		}
-		if l != nil {
-			l.sayGoodbye(bound, &tries, answers)
+		var linked <-chan struct{}
+		if isOut := l != nil && l.sayGoodbye(bound, &tries, answers); !isOut && saidEnd {
+			linked = s.linked
 		}
 		next := s.clock.NewTimer(pause)
-		over := hearsGoodbye(bound, answers, next.C())
+		over := hearsGoodbye(bound, answers, next.C(), linked)
 		next.Stop()
 		if over {
 			return
@@ -393,18 +390,17 @@ func (s *Session) farewell(ctx context.Context, d, pause time.Duration) {
 	}
 }
 
-func hearsGoodbye(bound context.Context, answers <-chan goodbye, again <-chan time.Time) (over bool) {
-	var written <-chan struct{}
+func hearsGoodbye(bound context.Context, answers <-chan goodbye, again <-chan time.Time, free <-chan struct{}) (over bool) {
 	for {
 		select {
 		case a := <-answers:
 			if a.refused || a.open == nil {
 				return true
 			}
-			again, written = nil, a.open
+			again, free = nil, a.open
 		case <-again:
 			return false
-		case <-written:
+		case <-free:
 			return false
 		case <-bound.Done():
 			return true
@@ -412,14 +408,14 @@ func hearsGoodbye(bound context.Context, answers <-chan goodbye, again <-chan ti
 	}
 }
 
-func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers chan<- goodbye) {
+func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers chan<- goodbye) (isOut bool) {
 	id, body, _, err := l.s.heartbeat(true)
 	if err != nil {
-		return
+		return false
 	}
 	pending, err := l.heartbeat(id, body, true)
 	if err != nil {
-		return
+		return false
 	}
 	l.s.mu.Lock()
 	said := goodbye{open: l.s.openAtEnd}
@@ -438,4 +434,5 @@ func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers ch
 		case <-ctx.Done():
 		}
 	})
+	return true
 }
