@@ -599,7 +599,9 @@ You give these inputs:
 The run takes no `--probe`: the writes of the access probe are not in its journal.
 So the copy must hold no private project, as for every replay without `--probe`; `cluster.sh probe-visibility` makes its probe projects public.
 
-With `--schedule` the load follows the hour's minutes, and without it the load runs at the hour's mean.
+With `--schedule` the load follows the hour's minutes and runs to the end of `--duration`.
+Without it the load runs at the hour's mean and ends once the servers have served again and `--failover-tail` is over.
+To hold a whole hour with the failover in its middle, give `--schedule "$schedule_file" --duration 1h --failover-lead 30m`.
 The run refuses a schedule without 60 factors whose mean is 1, before it starts anything.
 
 1. Let every other run in the namespace end.
@@ -663,7 +665,11 @@ The load must offer requests until every server has served again and the time af
 A run whose load stopped offering them before that is not judged, though its last requests may have been answered later.
 
 A schedule can make the load as low as nothing, so the servers' return is read from the run's own probes: one write a second to each web server, whatever the load does.
-With a schedule the run is also not judged where the schedule offered less than one write in a minute between the one in which the failover began and the one in which the load after the servers' return ended.
+With a schedule the run is not judged in these cases too, and each reason names what it found:
+
+- The load ended before its planned duration.
+- The schedule offered less than one write in a minute between the one in which the failover began and the one in which the load after the servers' return ended.
+- A web server or the database failed a probe after that, before the load ended. One failed probe is enough. *failover.json* holds each of them under `later_failures`, with the number of failed probes and the first and the last.
 
 The run looks for each acknowledged write by what only that write left: the event that its answer names, with the request's marker or the server's own time in it, and its row.
 The server commits that event with the row.
