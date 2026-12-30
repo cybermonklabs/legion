@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "asks",
@@ -55,9 +55,19 @@ go_library(
     ],
 )
 
+_ANSWER = [
+    "TestARestoredAndRewordedQuestionIsIndexedWithItsNewWords",
+    "TestAnAnswerLeavesNoMark",
+    "TestAnswerActIsReadFromTheNodeAndShownFromTheRow",
+    "TestAnswerActIsThatOfTheNewestAnswer",
+    "TestTheEventNamesWhoAnswered",
+]
+
 go_test(
     name = "asks_test",
     srcs = [
+        "answer_act_test.go",
+        "answer_event_test.go",
         "follow_caused_test.go",
         "follower_row_mark_test.go",
         "followers_lock_steps_test.go",
@@ -70,9 +80,14 @@ go_test(
         "unsent_test.go",
         "writes_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_ANSWER),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/asks/asks_test.tsv",
     embed = [":asks"],
     services = ["postgres_dispatch"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks/rows",
@@ -90,4 +105,18 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# keep
+go_test_part(
+    name = "asks_answer_test",
+    size = "small",
+    timeout = "short",
+    of = "asks_test",
+    args = [
+        "-test.run",
+        anchored(_ANSWER),
+    ],
+    deadline = 60,
+    shared = True,
 )

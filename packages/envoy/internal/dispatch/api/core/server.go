@@ -910,7 +910,11 @@ func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, 
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
+	resolve := SessionActorOf
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		resolve = sessionActorOfAnyLength
+	}
+	actor, err := resolve(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -922,6 +926,16 @@ func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := sessionActorOfAnyLength(ctx, q, authenticated, supplied)
+	if err == nil && !graphstore.AddressFits(actor.ID) {
+		return model.Actor{}, Errorf(apicode.ActorKind,
+			"actor.id is %d bytes, past the %d bytes the id of a session that writes may hold",
+			len(actor.ID), graphstore.MaxAddressBytes)
+	}
+	return actor, err
+}
+
+func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	supplied = actorWithOriginLineFeeds(supplied)
 	if CredentialProvesSession(authenticated) {
 		named := ActorNamesWriter(supplied)

@@ -399,10 +399,10 @@ func storeKinds() []StoreKind {
 		Driver: "ask.edited events in the window: at most the ask's question and options values",
 		count:  `(select count(*) from sized_ask_events where type = 'ask.edited')`,
 	}, {
-		Name: "answer", MovedBy: movedWithAsks, Tuples: 6,
+		Name: "answer", MovedBy: movedWithAsks, Tuples: 7,
 		Driver: "ask.answered events in the window: the answer text, the options it selects, its author, as answered_by" +
-			" and as the decided_by that makes the answered ask a person's decision, and its time, and the ask's" +
-			" answer_state",
+			" and as the decided_by that makes the answered ask a person's decision, and its time, the ask's" +
+			" answer_state, and at most the answer_act that says who acted for the author or the retraction that ends one",
 		count: `(select count(*) from sized_ask_events where type = 'ask.answered')`,
 	}, {
 		Name: "ask_resolved", MovedBy: movedWithAsks, Tuples: 3,

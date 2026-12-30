@@ -25,7 +25,7 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 		`insert into projects (key, name, default_assignee) values ('CB', 'CB project', 'alice')`); err != nil {
 		t.Fatalf("create the project: %v", err)
 	}
-	slug := randText(core.MaxNewArtifactKeyBytesForTest - len("CB/"))
+	slug := randText(graphstore.MaxAddressBytes)
 	var artifactID, refKey string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (project_key, slug, name, kind, created_by)
@@ -33,9 +33,6 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 		returning id::text, ref_key
 	`, slug).Scan(&artifactID, &refKey); err != nil {
 		t.Fatalf("create the long-keyed document: %v", err)
-	}
-	if len(refKey) != core.MaxNewArtifactKeyBytesForTest {
-		t.Fatalf("the document's ref_key is %d bytes, want the key bound %d", len(refKey), core.MaxNewArtifactKeyBytesForTest)
 	}
 	if graphstore.AddressFits(refKey) {
 		t.Fatalf("the document's ref_key fits the store bound, so this proves nothing")
