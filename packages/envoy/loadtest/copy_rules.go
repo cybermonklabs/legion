@@ -1083,6 +1083,12 @@ var copyRules = map[string]copyTableRule{
 		PKCols:        []string{"project"},
 		Why:           "Legion intake cursors per project, read by the Legion board route (api/legion_board.go); a private project's state URLs are replaced, as legion_settings' is",
 	},
+	"legion_fences": {
+		Table: copyRuleOmit,
+		Why: "each project's Legion fence, the oldest epoch at which the server takes a write of the project's daemon. Once a project has a fence, " +
+			"the server refuses a daemon's write that names no epoch (409 STALE_EPOCH), and the load's daemon writes name none, so the copy keeps no " +
+			"fence; without one the server reads and locks as it does with one",
+	},
 	"legion_reads": {
 		Table:         copyRuleGlobal,
 		ProjectKeyCol: "project",
@@ -1463,6 +1469,15 @@ var copyRules = map[string]copyTableRule{
 		KeyCols:       []string{"issue_key", "project_key"},
 		IDCols:        []string{"component_id"},
 		PKCols:        []string{"issue_key", "component_id"},
+	},
+	"issue_role_holder_revisions": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		PKCols:      []string{"issue_key"},
+		Why: "the revision of each issue's set of role holders, which a read of the set answers and which a write of the set can name; " +
+			"where a source issue has one, each replica starts at it",
+		NoEventIDCols: map[string]string{"revision": "the revision of the issue's set of role holders, a counter of its own"},
 	},
 	"issue_role_holders": {
 		Table:       copyRuleReplicate,
@@ -2580,6 +2595,10 @@ var copyRules = map[string]copyTableRule{
 	"server_process_excerpts_owed_by_document": {
 		Table: copyRuleOmit,
 		Why:   "process rows: which live server processes owe excerpts by document",
+	},
+	"server_process_fence_protocols": {
+		Table: copyRuleOmit,
+		Why:   "process rows: which live server processes check the Legion fence; each process writes its own before its server_processes row",
 	},
 	"server_process_keyword_spec_vectors": {
 		Table: copyRuleOmit,
