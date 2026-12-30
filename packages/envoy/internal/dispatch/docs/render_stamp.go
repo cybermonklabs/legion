@@ -2,8 +2,11 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -54,6 +57,17 @@ var storedVersionSQL = `
 			from artifact_versions latest where latest.artifact_id = $1 order by latest.number desc limit 1
 		) v on true`
 
+// The row of a version does not say which schema its text was made under, so the room's own
+// rendering, which its load made, proves it. A room that this build cannot read has none to compare,
+// so its stored text stands.
+func (r *roomRendering) standsBeside(ctx context.Context, live *crdt.Doc, markdown, token string) bool {
+	read, _, err := r.residentRead(ctx, live, false)
+	if unread := documentSchemaError(err); unread != nil {
+		return errors.Is(unread, ErrDocOutsideSchema) || errors.Is(unread, ErrDocNewerContent)
+	}
+	return read == nil || read.markdown == markdown && read.token == token
+}
+
 func (s *Service) storedText(ctx context.Context, artifactID string) (versions.Stored, string, bool, error) {
 	if _, joined := txFromContext(ctx); joined {
 		return versions.Stored{}, "", false, nil
@@ -92,10 +106,7 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	if cursor := s.cursorOf(live); cursor == nil || cursor.heldThrough() != *head {
 		return versions.Stored{}, "", false, nil
 	}
-	// The row does not say which schema its text was made under, so the room's own rendering, which
-	// its load made, proves it.
-	read, _, err := rendering.residentRead(ctx, live, false)
-	if err != nil || read == nil || read.markdown != *markdown || read.token != *token {
+	if declared <= pmdoc.SchemaVersion() && !rendering.standsBeside(ctx, live, *markdown, *token) {
 		return versions.Stored{}, "", false, nil
 	}
 	return versions.Stored{Text: *markdown, RendererVersion: renderer, SchemaVersion: declared}, *token, true, nil

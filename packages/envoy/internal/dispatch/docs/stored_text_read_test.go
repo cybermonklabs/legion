@@ -229,6 +229,54 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 	}
 }
 
+// A version of a newer schema, and a room that holds an element this build cannot read, have no
+// rendering of this build to be compared with.
+func TestStoredTextReadKeepsAVersionThisBuildCannotRender(t *testing.T) {
+	t.Parallel()
+	const written, newer = "The quick brown fox.\n", "The quick brown fox jumps.\n"
+	for _, row := range []struct {
+		name     string
+		declares int
+		unread   bool
+		served   bool
+	}{
+		{name: "a version of this build's schema that the room disproves", declares: pmdoc.SchemaVersion()},
+		{name: "a version that declares a newer schema", declares: pmdoc.SchemaVersion() + 1, served: true},
+		{name: "a room that holds a newer build's element", declares: pmdoc.SchemaVersion(), unread: true, served: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedSettledDocument(t, service, artifactID, written)
+			if row.unread {
+				if err := service.InjectUnknownElementForTest(t.Context(), artifactID); err != nil {
+					t.Fatalf("write a newer build's element: %v", err)
+				}
+				testwait.Eventually(t, "the element to be stored", func() bool { return !service.hasPendingUpdates(artifactID) })
+			}
+			respellLatestVersion(t, service.store, artifactID, newer, pmdoc.RendererVersion)
+			if _, err := service.store.Pool.Exec(t.Context(), `
+				with latest as (
+					select id, artifact_id from artifact_versions where artifact_id = $1 order by number desc limit 1
+				), head as (
+					update artifact_versions stored set head_version = head.version, doc_update_row = head.xmin::text
+					from latest, (select version, xmin from doc_updates where artifact_id = $1 order by version desc limit 1) head
+					where stored.id = latest.id
+				)
+				insert into artifact_version_forms (version_id, schema_version) select id, $2 from latest
+				on conflict (version_id) do update set schema_version = excluded.schema_version`,
+				artifactID, row.declares); err != nil {
+				t.Fatalf("store the version's declaration: %v", err)
+			}
+			stored, _, served, err := service.storedText(t.Context(), artifactID)
+			if err != nil || served != row.served || served && stored.Text != newer {
+				t.Fatalf("the stored text is served %t as %q (%v), want %t", served, stored.Text, err, row.served)
+			}
+		})
+	}
+}
+
 const rendererOfTheSizeStoredForm = 10
 
 // If this test fails because it is brittle, delete it.
