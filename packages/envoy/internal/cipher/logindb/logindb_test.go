@@ -158,9 +158,9 @@ func TestAMigrationThatIsCutIsMadeWholeByTheNext(t *testing.T) {
 	address, silent, endRelay := silentFrom(t, databaseURL, "create table session_paths")
 	defer endRelay()
 	login, watch := open(t, address), open(t, databaseURL)
-	made := func() (tables int) {
+	made := func(like string) (tables int) {
 		t.Helper()
-		require.NoError(t, watch.Pool.QueryRow(t.Context(), `select count(*) from pg_tables where schemaname = 'public'`).Scan(&tables))
+		require.NoError(t, watch.Pool.QueryRow(t.Context(), `select count(*) from pg_tables where schemaname = 'public' and tablename like $1`, like).Scan(&tables))
 		return tables
 	}
 
@@ -171,19 +171,23 @@ func TestAMigrationThatIsCutIsMadeWholeByTheNext(t *testing.T) {
 	testwait.Receive(t, "the migration's connection to go silent", silent)
 	cut()
 	require.ErrorIs(t, testwait.Receive(t, "the migration to end with its time", ended), context.Canceled)
-	require.Zero(t, made(), "tables that the cut migration left")
+	require.Zero(t, made(`session\_path%`), "tables that the cut migration left")
 
 	require.NoError(t, login.Migrate(testwait.Context(t)))
-	require.Equal(t, 10, made())
+	require.Equal(t, 11, made("%"))
 	requireDue(t, login, false, "after the migration that was made whole")
 	_, err := login.LabelKey(t.Context())
 	require.NoError(t, err)
 }
 
+// betweenTrips is a statement of the runner in a transaction that holds the lock of the migrations and that
+// waits for one more.
+const betweenTrips = "create table if not exists \"nats_login_schema_migrations\""
+
 func TestEveryCopyWaitsBehindASilentMigrationUntilItsConnectionIsEndedOnTheServer(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
-	address, silent, endRelay := silentFrom(t, databaseURL, "create table session_paths")
+	address, silent, endRelay := silentFrom(t, databaseURL, betweenTrips)
 	defer endRelay()
 	first, next, operator := open(t, address), open(t, databaseURL), open(t, databaseURL)
 	migrating, cut := context.WithCancel(t.Context())
@@ -234,7 +238,7 @@ func TestTheServerEndsASilentMigrationByItself(t *testing.T) {
 			spelled(login.Pool.Config().ConnConfig.RuntimeParams, "idle_in_transaction_session_timeout"), "the setting goes out once")
 	}
 
-	address, silent, endRelay := silentFrom(t, databaseURL+"&idle_in_transaction_session_timeout=2000", "create table session_paths")
+	address, silent, endRelay := silentFrom(t, databaseURL+"&idle_in_transaction_session_timeout=2000", betweenTrips)
 	defer endRelay()
 	first, next := open(t, address), open(t, databaseURL)
 	migrating, cut := context.WithCancel(t.Context())
