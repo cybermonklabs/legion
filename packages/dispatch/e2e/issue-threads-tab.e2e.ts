@@ -11,6 +11,7 @@ import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { type FirstLoadRecord, TIMING_MARK } from "../web/src/lib/timing-contract";
 import { setLiveSessions } from "./agents";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createHandoff,
@@ -626,6 +627,49 @@ test("the address of a thread past the first 20 rows opens that thread at once, 
     ).toBeVisible();
     await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
     await expect(list(page).getByRole("button", { name: "Show more (25 left)" })).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 23 threads and loads two addresses.
+test("the address of a thread the daemon started, which the list never draws, and of a done ask past the first 20 rows opens that thread at once", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const question = "Keep the old checkpoint until the restart test ends?";
+  const done = await createAsk(issue.key, { question }, asSession());
+  await answerAsk(done.id, { expected_edited_at: null, selected: [], text: "Yes, keep it." });
+  const sweep = "The nightly sweep reopened the mirror's checkpoint.";
+  const daemon = await createComment(
+    issue.key,
+    { body: sweep },
+    { actor: { id: "legion-daemon:CORE", kind: "session" }, as: "agent" }
+  );
+  for (let index = 1; index <= 21; index += 1) {
+    await createComment(issue.key, { body: `Mirror ${index} caught up after the restart.` });
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const addresses = [
+      { id: daemon.id, row: replyRowId(daemon.id), what: "the daemon's thread", words: sweep },
+      { id: done.id, row: done.id, what: "the done ask", words: question },
+    ];
+    for (const { id, row: drawn, what, words } of addresses) {
+      await page.goto(threadsAt(issue.key, id));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+      await expect(
+        list(page).locator(`[data-inbox-row="${drawn}"]`),
+        `${what}: no row`
+      ).toHaveCount(0);
+      await expect
+        .soft(pane(page).getByText(words).first(), `the address of ${what} opens it`)
+        .toBeVisible();
+    }
   } finally {
     await alice.close();
   }
