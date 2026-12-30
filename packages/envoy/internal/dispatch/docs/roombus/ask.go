@@ -42,7 +42,7 @@ func (b *Bus) Ask(ctx context.Context, owner string, q Query, each func(Answer))
 			hear(answer)
 			return false
 		})
-		if ctx.Err() == nil && !errors.Is(err, envoybus.ErrNoResponders) {
+		if ctx.Err() == nil || !errors.Is(err, envoybus.ErrNoResponders) {
 			b.logger.Warn("dispatch: ask the other processes about a document's rooms; its owner alone answers",
 				"room", q.Room, "kind", q.Kind, "error", err)
 		}
