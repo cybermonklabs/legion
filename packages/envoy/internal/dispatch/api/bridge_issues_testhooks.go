@@ -55,8 +55,6 @@ var RunParentStatusRepairAtBootForTest = func(arg0 apiMoveContext.Context, arg1 
 	}(result0), result1
 }
 
-var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
-
 var ServerAskUsesForTest = (*server).AskUses
 
 func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueSettings, error) {
