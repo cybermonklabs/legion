@@ -157,13 +157,9 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		}
 		var info *nats.StreamInfo
 		var from int
-		// The keeper holds the bucket's probe for one send of its read at a time, so a listener's
-		// probe of the bucket reads while the keeper waits for a reconnect between two sends. Each
-		// send runs on a goroutine of the read's own (sentAgain), so the deadline it read is kept
-		// atomically.
 		var readBefore atomic.Pointer[time.Time]
 		err := c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			info, err = readBucketStreamEach(ctx, c.log(), js, bucket, func(send func() (*nats.StreamInfo, error)) (*nats.StreamInfo, error) {
+			info, err = readBucketStream(ctx, c.log(), js, bucket, func(send func() (*nats.StreamInfo, error)) (*nats.StreamInfo, error) {
 				return probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
 					before := c.bucketRefusalDeadline(read)
 					readBefore.Store(&before)

@@ -27,8 +27,6 @@ func Reconnecting(err error) error {
 	return reconnectingOn(nil, err)
 }
 
-// reconnectingOn is Reconnecting that names conn, the connection whose nats.go refused the send,
-// so that a step that sends again waits for that connection's reconnect (awaitReconnect).
 func reconnectingOn(conn *nats.Conn, err error) error {
 	if err == nil {
 		return nil
@@ -351,6 +349,11 @@ func (j namedRequests) DeleteConsumer(stream, consumer string, opts ...nats.JSOp
 
 func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
 	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
+		if j.conn != nil {
+			if _, err := ServerVersion(j.conn); err != nil {
+				return nil, err
+			}
+		}
 		return j.JetStreamContext.KeyValue(bucket)
 	})
 }

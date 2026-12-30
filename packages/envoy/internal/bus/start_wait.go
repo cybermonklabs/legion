@@ -228,14 +228,11 @@ func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
 	_ = awaitConnected(waitCtx, refused.conn)
 }
 
-// refusedUnsent reports whether err is nats.go's refusal of a send while it reconnects, which it
-// makes before it writes a byte, so the request never left. namedOn also names ErrReconnecting an
-// answer that came while the connection was down, the server's reply to a send that left among
-// them: that answer is the step's, never a send to make again.
 func refusedUnsent(err error) bool {
 	var refused reconnectingSend
 	return errors.As(err, &refused) &&
-		(errors.Is(refused.refusal, nats.ErrReconnectBufExceeded) || errors.Is(refused.refusal, nats.ErrConnectionReconnecting))
+		(errors.Is(refused.refusal, nats.ErrReconnectBufExceeded) || errors.Is(refused.refusal, nats.ErrConnectionReconnecting) ||
+			errors.Is(refused.refusal, ErrNoServerVersion))
 }
 
 func unansweredUntil(sends int, last, ended error) error {
@@ -301,11 +298,13 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 }
 
 func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, read func() (T, error)) (T, error) {
-	return readAgainEach(ctx, logger, request, limit, func(send func() (T, error)) (T, error) { return send() }, read)
+	return readAgainEach(ctx, logger, request, limit, sendUnwrapped, read)
 }
 
-// readAgainEach is readAgain with each send run through each: the keeper holds a bucket's probe
-// through it (probeCopiedBucket), for one send at a time and not across the waits between them.
+func sendUnwrapped[T any](send func() (T, error)) (T, error) {
+	return send()
+}
+
 func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, each func(send func() (T, error)) (T, error), read func() (T, error)) (T, error) {
 	return sentAgain(ctx, logger, request, func() (T, error) {
 		return each(func() (T, error) {
