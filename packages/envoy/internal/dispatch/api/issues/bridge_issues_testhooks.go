@@ -118,6 +118,8 @@ type IssuePullRequestV2ForTest = issuePullRequestV2
 
 var IssueRowsQueryForTest = issueRowsQuery
 
+var IssueRunFillForTest = (*issueRun).fill
+
 func IssueRunPartsForTest(v *issueRun) [][issueFactCount]core.IssueFactRows { return v.parts }
 
 var IssueRunQueueForTest = (*issueRun).queue
@@ -281,6 +283,8 @@ var RankProjectListingsV1ForTest = rankProjectListingsV1
 var ReadIssueKeysForTest = readIssueKeys
 
 const RecoveryPointReadForTest = RecoveryPointRead
+
+var ServerPublishPendingRankOrderForTest = (*Server).publishPendingRankOrder
 
 type StatusChangeRunFieldsForTest struct {
 	CallerName string

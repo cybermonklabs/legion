@@ -11,6 +11,8 @@ import (
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var CiPassesWithinForTest = ciPassesWithin
+
 type CoveredRepositoryForTest = coveredRepository
 
 type DeployResponseForTest = deployResponse
@@ -85,6 +87,8 @@ func MergeGroupReadsFirstForTest(v *mergeGroupReads) map[string]mergeGroupRead {
 func NewMergeBotShadowRunV2ForTest(f MergeBotShadowRunV2FieldsForTest) *mergeBotShadowRunV2 {
 	return &mergeBotShadowRunV2{BotVerdict: f.BotVerdict, Cause: f.Cause, Members: f.Members, mergeBotRunV2: f.MergeBotRunV2}
 }
+
+var RecentCIPassesForTest = recentCIPasses
 
 const ShadowBotRanCIForTest = shadowBotRanCI
 
