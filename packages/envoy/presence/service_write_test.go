@@ -102,10 +102,13 @@ func TestTheServicesRecordUnderItsStorageGrant(t *testing.T) {
 func TestTheStorageLoginLearnsWhatTheBucketLacks(t *testing.T) {
 	t.Parallel()
 	s := startStorageLogin(t)
+	const readLimit = 3 * time.Second
 	until := func(t *testing.T, lacks error) {
 		t.Helper()
 		testwait.Until(t, "the storage login to learn: "+lacks.Error(), func() (error, bool) {
-			_, err := presence.LastServiceRecord(testnats.Context(t), s.conn)
+			ctx, cancel := context.WithTimeout(testnats.Context(t), readLimit)
+			defer cancel()
+			_, err := presence.LastServiceRecord(ctx, s.conn)
 			return err, errors.Is(err, lacks)
 		})
 	}

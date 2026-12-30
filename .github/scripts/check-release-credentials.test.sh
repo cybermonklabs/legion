@@ -57,7 +57,6 @@ line_of() {
 
 SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
 RELEASE=.github/workflows/release.yaml
-PLAN_RESERVE=.github/workflows/release-plan-reserve.yaml
 WORKER=.github/workflows/worker-image.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
@@ -76,6 +75,10 @@ on:
       source_commit:
         required: true
         type: string
+concurrency:
+  group: >-
+    release-packages-${{ github.event_name == 'push' && ((endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\n"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r\n"'))) && 'main-urgent' || 'main') || github.run_id }}
+  cancel-in-progress: false
 permissions: {}
 jobs:
   pi_envoy_build:
@@ -252,8 +255,8 @@ jobs:
       id-token: write
       attestations: write
   infra_publish:
-    needs: [plan_and_reserve, infra_build, nats_hub_build, postgres_fixture_build]
-    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned == 'true'
+    needs: [plan_and_reserve, infra_check, infra_build, nats_hub_build, postgres_fixture_build]
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success'
     uses: ./.github/workflows/release-envoy-infra.yaml
     with:
       postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}
@@ -278,35 +281,15 @@ jobs:
         with:
           outputs: type=oci,dest=worker.oci.tar
       - run: .github/scripts/release-push.sh no-credential
-  admission:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    cache-mode: none
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      admitted: ${{ steps.admission.outputs.admitted }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          path: release-admission
-          persist-credentials: false
-          sparse-checkout: .github/scripts/release-admission.sh
-          sparse-checkout-cone-mode: false
-      - name: Admit this source
-        id: admission
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: '"$GITHUB_WORKSPACE/release-admission/.github/scripts/release-admission.sh"'
   plan_and_reserve:
-    needs: admission
-    if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.admission.result == 'success' && needs.admission.outputs.admitted == 'true'
-    uses: ./.github/workflows/release-plan-reserve.yaml
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/dispatch-grant-backfill.yaml
+    concurrency:
+      group: release-production
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
-      actions: read
     cache-mode: write
   legion_build:
     needs: plan_and_reserve
@@ -368,6 +351,12 @@ jobs:
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
+  infra_check:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
   infra_build:
     needs: plan_and_reserve
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved'
@@ -382,7 +371,7 @@ jobs:
     steps: *plain_build
   postgres_fixture_build:
     needs: [plan_and_reserve, image_source]
-    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned == 'true' && needs.image_source.result == 'success'
+    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.image_source.result == 'success'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
@@ -417,42 +406,6 @@ jobs:
         env:
           SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: printf 'commit=%s\n' "$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
-YAML
-  cat > "$dir/release-plan-reserve.yaml" <<'YAML'
-on:
-  workflow_call:
-    outputs:
-      plan:
-        value: ${{ jobs.reserve_releases.outputs.plan }}
-permissions: {}
-concurrency:
-  group: release-production
-  cancel-in-progress: false
-  queue: max
-jobs:
-  plan_releases:
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: .github/scripts/release-plan.sh pi-envoy-v packages/pi-envoy "$RUNNER_TEMP/notes"
-      - run: .github/scripts/release-push.sh no-credential
-  reserve_releases:
-    needs: plan_releases
-    permissions:
-      contents: write
-    cache-mode: none
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Reserve the tag
-        run: |
-          reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "$TAG")
-          [ "$reservation" = state=reserved ]
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener
@@ -717,6 +670,7 @@ jobs:
   publish_worker:
     needs: publish
     if: ${{ !cancelled() && needs.publish.outputs.worker == 'true' }}
+    concurrency: {group: release-publish-legion, cancel-in-progress: false, queue: max}
     runs-on: ubuntu-24.04
     environment: {name: release, deployment: false}
     permissions:
@@ -747,14 +701,36 @@ YAML
   cat > "$dir/dispatch-grant-backfill.yaml" <<'YAML'
 name: Backfill the Dispatch grant
 on:
+  workflow_call:
+    outputs:
+      plan:
+        value: ${{ jobs.reserve_releases.outputs.plan }}
   workflow_dispatch:
     inputs:
       first:
         type: string
         required: true
+      request_id:
+        type: string
+        required: false
+        default: ""
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'dispatch-grant-backfill' || format('dispatch-grant-backfill-release-{0}', github.run_id) }}
+  cancel-in-progress: false
 permissions: {}
 jobs:
+  ref:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      main: ${{ steps.ref.outputs.main }}
+    steps:
+      - id: ref
+        run: echo "main=true" >> "$GITHUB_OUTPUT"
   render:
+    needs: ref
+    if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.ref.result == 'success' && needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -777,8 +753,8 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
   upload:
-    needs: render
-    if: always() && needs.render.result == 'success' && needs.render.outputs.count != '0'
+    needs: [ref, render]
+    if: always() && github.event_name == 'workflow_dispatch' && needs.ref.result == 'success' && needs.ref.outputs.main == 'true' && needs.render.result == 'success' && needs.render.outputs.count != '0'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -798,6 +774,32 @@ jobs:
         run: |
           gh release download legion-envoy-v1.0.0 --pattern dispatch-grant.json --dir "$RUNNER_TEMP/carried"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" add-asset legion-envoy-v1.0.0 "$RUNNER_TEMP/grants/legion-envoy-v1.0.0/dispatch-grant.json"
+  plan_releases:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    cache-mode: read
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/release-plan.sh pi-envoy-v packages/pi-envoy "$RUNNER_TEMP/notes"
+      - run: .github/scripts/release-push.sh no-credential
+  reserve_releases:
+    needs: plan_releases
+    if: always() && !cancelled() && needs.plan_releases.result == 'success'
+    permissions:
+      contents: write
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Reserve the tag
+        run: |
+          reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "$TAG")
+          [ "$reservation" = state=reserved ]
 YAML
   cat >> "$dir/release-envoy-listener.yaml" <<'YAML'
   publish_test_images:
@@ -924,7 +926,7 @@ refuses() {
   check "$2 in $1: names the problem" "$(contains "$out" "^::error::$1:[0-9]*: $5")"
 }
 reserve_line=$'          reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "$TAG")\n'
-for row in "$PLAN_RESERVE reserve_releases" "$PROVIDER reserve"; do
+for row in "$BACKFILL reserve_releases" "$PROVIDER reserve"; do
   read -r workflow job <<< "$row"
   refuses "$workflow" reservation-go "$reserve_line" "$reserve_line"$'          go version\n' \
     "job '$job' holds a credential, but step 'Reserve the tag' runs 'go'; dependency code"
@@ -967,7 +969,7 @@ check "an upload job that runs go: exits 1" "$(is "$status" 1)"
 check "names the job, the step and the command at the step's line" \
   "$(contains "$out" "^::error::$BACKFILL:$(line_of "$root/$BACKFILL" '^      - name: Render again$'): job 'upload' holds a credential, but step 'Render again' runs 'go'")"
 root=$(fixture backfill-render-write)
-mutate "$root/$BACKFILL" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: write\n'
+mutate "$root/$BACKFILL" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: write\n' 1
 run_check "$root"
 check "a render job holding contents: write: exits 1" "$(is "$status" 1)"
 check "names the job and the scope at its permissions" \
@@ -1356,18 +1358,43 @@ check "forbids CI completion as a production trigger" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^on:$'): producer may only declare these triggers: push, workflow_dispatch$")"
 check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
-echo "case: production planning retains every pending release without cancellation"
-for mutation in cancel queue group; do
-  root=$(fixture "planning-lock-$mutation")
-  case "$mutation" in
-    cancel) mutate "$root/$PLAN_RESERVE" 'cancel-in-progress: false' 'cancel-in-progress: true' ;;
-    queue) mutate "$root/$PLAN_RESERVE" $'  queue: max\n' '' ;;
-    group) mutate "$root/$PLAN_RESERVE" 'group: release-production' 'group: release-other' ;;
-  esac
-  run_check "$root"
-  check "$mutation: exits 1" "$(is "$status" 1)"
-  check "names atomic reservation's lock" "$(contains "$out" "^::error::$PLAN_RESERVE:[0-9]*: job 'reserve_releases'.*release-production")"
-done
+echo "case: the release call and AWS provider contend in the same max queue"
+planning_lock=$'    concurrency:\n      group: release-production\n      cancel-in-progress: false\n      queue: max\n'
+planning_lock_rule="job 'plan_and_reserve' must hold release-production"
+backfill_lock=$'concurrency:\n  group: ${{ github.event_name == \'workflow_dispatch\' && \'dispatch-grant-backfill\' || format(\'dispatch-grant-backfill-release-{0}\', github.run_id) }}\n  cancel-in-progress: false\n'
+provider_lock=$'    concurrency: {group: release-production, cancel-in-progress: false, queue: max}\n'
+provider_lock_rule="job 'reserve' must reserve under release-production"
+refuses "$RELEASE" planning-lock-missing "$planning_lock" '' "$planning_lock_rule"
+refuses "$RELEASE" planning-lock-cancel "$planning_lock" "${planning_lock/false/true}" "$planning_lock_rule"
+refuses "$RELEASE" planning-lock-single "$planning_lock" "${planning_lock/max/single}" "$planning_lock_rule"
+refuses "$RELEASE" planning-lock-other "$planning_lock" "${planning_lock/release-production/release-other}" "$planning_lock_rule"
+refuses "$PROVIDER" provider-lock-missing "$provider_lock" '' "$provider_lock_rule"
+refuses "$PROVIDER" provider-lock-other "$provider_lock" "${provider_lock/release-production/release-other}" "$provider_lock_rule"
+
+root=$(fixture production-lock-later)
+mutate "$root/$RELEASE" "$planning_lock" ''
+mutate "$root/$BACKFILL" $'  reserve_releases:\n' $'  reserve_releases:\n'"$planning_lock"
+run_check "$root"
+check "a lock acquired only after planning exits 1" "$(is "$status" 1)"
+check "names the missing caller lock" "$(contains "$out" "^::error::$RELEASE:[0-9]*: $planning_lock_rule")"
+check "rejects the misplaced lock in the reserver" "$(contains "$out" "^::error::$BACKFILL:[0-9]*: job 'reserve_releases' must run outside the shared production lock")"
+
+root=$(fixture provider-lock-later)
+mutate "$root/$PROVIDER" "$provider_lock" ''
+mutate "$root/$PROVIDER" $'  prepare:\n' $'  prepare:\n'"$provider_lock"
+run_check "$root"
+check "a provider lock moved past reservation exits 1" "$(is "$status" 1)"
+check "names the missing provider lock" "$(contains "$out" "^::error::$PROVIDER:[0-9]*: $provider_lock_rule")"
+check "rejects the lock in provider preparation" "$(contains "$out" "^::error::$PROVIDER:[0-9]*: job 'prepare' must run outside the shared production lock")"
+
+refuses "$BACKFILL" recursive-workflow-lock "$backfill_lock" \
+  $'concurrency:\n  group: release-production\n  cancel-in-progress: false\n  queue: max\n' \
+  "release-production may only be held by the release call and AWS provider reservation jobs"
+refuses "$BACKFILL" backfill-release-shares-manual-lock "$backfill_lock" \
+  $'concurrency:\n  group: dispatch-grant-backfill\n  cancel-in-progress: false\n' \
+  "backfill must keep a single pending dispatch and a distinct group per release run"
+refuses "$BACKFILL" recursive-job-lock $'  reserve_releases:\n' $'  reserve_releases:\n'"$planning_lock" \
+  "job 'reserve_releases' must run outside the shared production lock"
 
 echo "case: start the infrastructure publisher on its own"
 root=$(fixture infra-push)
@@ -1463,7 +1490,7 @@ mutate "$root/$RELEASE" "$envoy_if" $'    if: needs.pi_envoy_build.outputs.skip 
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job, the missing always() and the skippable ancestor at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.pi_envoy_build.outputs.skip'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'admission', 'plan_and_reserve' upstream of it through needs carry an if: of their own; GitHub's implicit success() is then false whenever any job upstream was skipped, whatever this if: says, so the if: must call always() and test needs.<job>.result for each job it reads")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.pi_envoy_build.outputs.skip'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'plan_and_reserve' upstream of it through needs carry an if: of their own; GitHub's implicit success() is then false whenever any job upstream was skipped, whatever this if: says, so the if: must call always() and test needs.<job>.result for each job it reads")"
 check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: a publish job's if: calls success() explicitly"
@@ -1472,7 +1499,7 @@ mutate "$root/$RELEASE" "$envoy_if" $'    if: success() && needs.pi_envoy_build.
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "the explicit success() is the implicit one: names the job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: success()'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'admission', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: success()'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
 
 echo "case: a publish job's if: tests the build's result, without always()"
 root=$(fixture if-result-no-always)
@@ -1480,7 +1507,7 @@ mutate "$root/$RELEASE" "$envoy_if" $'    if: needs.pi_envoy_build.result == \'s
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "the result test decides nothing behind the implicit success(): names the job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.pi_envoy_build.result'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'admission', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.pi_envoy_build.result'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
 
 echo "case: a publish job's if: tests the build's result only, reading no outputs"
 root=$(fixture if-result-only)
@@ -1488,7 +1515,7 @@ mutate "$root/$RELEASE" "$envoy_if" $'    if: needs.pi_envoy_build.result == \'s
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.pi_envoy_build.result'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'admission', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.pi_envoy_build.result'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
 
 echo "case: a publish job's if: calls always() and reads the build's outputs without testing its result"
 root=$(fixture if-always-no-result)
@@ -1534,7 +1561,7 @@ mutate "$root/$RELEASE" "$envoy_if" $'    if: true\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "a boolean calls no always(): names the job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: true$'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'admission', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: true$'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
 
 echo "case: a folded if: >- carrying the bug (the production shape)"
 root=$(fixture if-folded)
@@ -1542,7 +1569,7 @@ mutate "$root/$RELEASE" "$envoy_if" $'    if: >-\n      needs.pi_envoy_build.res
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job at the if: >- line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: >-$'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'admission', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: >-$'): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
 
 echo "case: Always() and the needs context in another casing"
 root=$(fixture if-casing)
@@ -1556,7 +1583,7 @@ mutate "$root/$RELEASE" "$envoy_if" $'    if: "\'always()\' == needs.pi_envoy_bu
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "the quoted always() calls nothing: names the job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^    if: \"'always()' == "): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'admission', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^    if: \"'always()' == "): job 'pi_envoy_publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'plan_and_reserve' upstream of it through needs carry an if: of their own")"
 
 echo "case: the build's outputs read inside fromJSON(…), behind always()"
 root=$(fixture if-fromjson)
@@ -2316,130 +2343,111 @@ echo "case: only one local release caller can plan and reserve"
 for mutation in other duplicate qualified secrets needs inputs trigger; do
   root=$(fixture "planning-caller-$mutation")
   case "$mutation" in
-    other) printf 'on: workflow_dispatch\njobs:\n  reserve:\n    uses: ./.github/workflows/release-plan-reserve.yaml\n' > "$root/.github/workflows/other.yml" ;;
-    duplicate) printf '  duplicate:\n    uses: ./.github/workflows/release-plan-reserve.yaml\n' >> "$root/$RELEASE" ;;
-    qualified) mutate "$root/$RELEASE" "uses: ./$PLAN_RESERVE" "uses: example/project/$PLAN_RESERVE@main" ;;
+    other) printf 'on: workflow_dispatch\njobs:\n  reserve:\n    uses: ./%s\n' "$BACKFILL" > "$root/.github/workflows/other.yml" ;;
+    duplicate) printf '  duplicate:\n    uses: ./%s\n' "$BACKFILL" >> "$root/$RELEASE" ;;
+    qualified) mutate "$root/$RELEASE" "uses: ./$BACKFILL" "uses: example/project/$BACKFILL@main" ;;
     secrets) mutate "$root/$RELEASE" $'  plan_and_reserve:\n' $'  plan_and_reserve:\n    secrets: inherit\n' ;;
-    needs) mutate "$root/$RELEASE" $'    needs: admission\n' $'    needs: [admission, pi_envoy_build]\n' ;;
+    needs) mutate "$root/$RELEASE" $'  plan_and_reserve:\n' $'  plan_and_reserve:\n    needs: pi_envoy_build\n' ;;
     inputs) mutate "$root/$RELEASE" $'  plan_and_reserve:\n' $'  plan_and_reserve:\n    with:\n      plan: untrusted\n' ;;
-    trigger) mutate "$root/$RELEASE" "github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.admission" "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.admission" ;;
+    trigger) mutate "$root/$RELEASE" "github.event_name == 'push' && github.ref == 'refs/heads/main'" "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'" ;;
   esac
   run_check "$root"
   check "$mutation planning caller refuses" "$(is "$status" 1)"
   check "names the offending planning caller" "$(contains "$out" "workflows/.*:[0-9]*: job 'plan_and_reserve'\\|workflows/.*:[0-9]*: job '.*'.*planning")"
 done
 
-echo "case: planning caller grants artifact read but no Actions write"
-root=$(fixture planning-caller-actions-write)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/release-plan-reserve.yaml\n    permissions:\n      contents: write\n      actions: read\n' \
-  $'    uses: ./.github/workflows/release-plan-reserve.yaml\n    permissions:\n      contents: write\n      actions: write\n'
-run_check "$root"
-check "refuses Actions write on the planning ceiling" "$(is "$status" 1)"
-check "names the planning caller permission boundary" "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'plan_and_reserve'.*actions: read only")"
+echo "case: planning caller grants contents: write alone"
+refuses "$RELEASE" planning-caller-actions-read $'    uses: ./'"$BACKFILL"$'\n'"$planning_lock"$'    permissions:\n      contents: write\n' \
+  $'    uses: ./'"$BACKFILL"$'\n'"$planning_lock"$'    permissions:\n      contents: write\n      actions: read\n' \
+  "job 'plan_and_reserve' must call planning with contents: write only"
 
-echo "case: a run admits its source outside release-production before planning queues for it"
-refuses "$RELEASE" admission-queue $'  admission:\n' $'  admission:\n    concurrency: {group: release-production, cancel-in-progress: false, queue: max}\n' \
-  "job 'admission' must run outside the shared production lock"
-refuses "$RELEASE" admission-other-queue $'  admission:\n' $'  admission:\n    concurrency: release-admission\n' \
-  "job 'admission' must hold no queue and need no job; it may not set concurrency"
-refuses "$RELEASE" admission-actions-write $'    permissions:\n      actions: read\n      contents: read\n' $'    permissions:\n      actions: write\n      contents: read\n' \
-  "job 'admission' must hold actions: read and contents: read only"
-refuses "$RELEASE" admission-contents-write $'    permissions:\n      actions: read\n      contents: read\n' $'    permissions:\n      actions: read\n      contents: write\n' \
-  "job 'admission' must hold actions: read and contents: read only"
-refuses "$RELEASE" admission-extra-scope $'    permissions:\n      actions: read\n      contents: read\n' $'    permissions:\n      actions: read\n      contents: read\n      id-token: write\n' \
-  "job 'admission' must hold actions: read and contents: read only"
-refuses "$RELEASE" admission-job-tolerance $'  admission:\n' $'  admission:\n    continue-on-error: true\n' \
-  "job 'admission' must hold no queue and need no job; it may not set continue-on-error"
-refuses "$RELEASE" admission-no-token $'        env:\n          GH_TOKEN: ${{ github.token }}\n        run: \'"$GITHUB_WORKSPACE/release-admission/' $'        run: \'"$GITHUB_WORKSPACE/release-admission/' \
-  "job 'admission' must run only the sparse checkout"
-refuses "$RELEASE" admission-secret $'          GH_TOKEN: ${{ github.token }}\n' $'          GH_TOKEN: ${{ github.token }}\n          TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n' \
-  "job 'admission' must hold actions: read and contents: read only, with no secret"
-refuses "$RELEASE" admission-needs $'  admission:\n' $'  admission:\n    needs: image_source\n' \
-  "job 'admission' must hold no queue and need no job; it may not set needs"
-refuses "$RELEASE" admission-cache $'    cache-mode: none\n    permissions:\n      actions: read\n' $'    cache-mode: read\n    permissions:\n      actions: read\n' \
-  "job 'admission' must restore no cache"
-refuses "$RELEASE" admission-event $'  admission:\n    if: github.event_name == \'push\' && github.ref == \'refs/heads/main\'\n' $'  admission:\n    if: github.ref == \'refs/heads/main\'\n' \
-  "job 'admission' top-level condition lacks github.event_name == 'push'"
-refuses "$RELEASE" admission-output $'      admitted: ${{ steps.admission.outputs.admitted }}\n' $'      admitted: \'true\'\n' \
-  "job 'admission' must output only admitted"
-refuses "$RELEASE" admission-cone 'sparse-checkout-cone-mode: false' 'sparse-checkout-cone-mode: true' \
-  "job 'admission' must run only the sparse checkout of .github/scripts/release-admission.sh"
-refuses "$RELEASE" admission-full-checkout $'          sparse-checkout: .github/scripts/release-admission.sh\n          sparse-checkout-cone-mode: false\n' '' \
-  "job 'admission' must run only the sparse checkout of .github/scripts/release-admission.sh"
-refuses "$RELEASE" admission-root-checkout $'          path: release-admission\n' '' \
-  "job 'admission' must run only the sparse checkout of .github/scripts/release-admission.sh"
-refuses "$RELEASE" admission-checkout-condition $'        with:\n          ref: ${{ github.sha }}\n          path: release-admission\n' \
-  $'        if: github.run_attempt == \'1\'\n        with:\n          ref: ${{ github.sha }}\n          path: release-admission\n' \
-  "job 'admission' must run only the sparse checkout of .github/scripts/release-admission.sh"
-refuses "$RELEASE" admission-two-sparse-paths $'          sparse-checkout: .github/scripts/release-admission.sh\n' \
-  $'          sparse-checkout: |\n            .github/scripts/release-admission.sh\n            .github/scripts/release-push.sh\n' \
-  "job 'admission' must run only the sparse checkout of .github/scripts/release-admission.sh"
-refuses "$RELEASE" admission-other-commit $'          ref: ${{ github.sha }}\n          path: release-admission\n' $'          ref: main\n          path: release-admission\n' \
-  "job 'admission' must run only the sparse checkout of .github/scripts/release-admission.sh"
-refuses "$RELEASE" admission-extra-command '.github/scripts/release-admission.sh"' '.github/scripts/release-admission.sh" || true' \
-  "job 'admission' must run only the sparse checkout"
-refuses "$RELEASE" admission-background-command '.github/scripts/release-admission.sh"' '.github/scripts/release-admission.sh" &' \
-  "job 'admission' must run only the sparse checkout"
-refuses "$RELEASE" admission-redirect-output $'run: \'"$GITHUB_WORKSPACE/release-admission/' \
-  $'run: \'GITHUB_OUTPUT=/dev/null "$GITHUB_WORKSPACE/release-admission/' \
-  "job 'admission' must run only the sparse checkout"
-refuses "$RELEASE" admission-syntax-only-shell $'      - name: Admit this source\n' \
-  $'      - name: Admit this source\n        shell: bash -n {0}\n' \
-  "job 'admission' must run only the sparse checkout"
-refuses "$RELEASE" admission-numeric-cone-mode 'sparse-checkout-cone-mode: false' 'sparse-checkout-cone-mode: 0' \
-  "job 'admission' must run only the sparse checkout"
-refuses "$RELEASE" admission-step-condition $'      - name: Admit this source\n' $'      - name: Admit this source\n        if: github.run_attempt == \'1\'\n' \
-  "job 'admission' must run only the sparse checkout"
-refuses "$RELEASE" admission-tolerance $'      - name: Admit this source\n' $'      - name: Admit this source\n        continue-on-error: true\n' \
-  "job 'admission' must run only the sparse checkout"
-refuses "$RELEASE" admission-extra-step $'        run: \'"$GITHUB_WORKSPACE/release-admission/.github/scripts/release-admission.sh"\'\n' $'        run: \'"$GITHUB_WORKSPACE/release-admission/.github/scripts/release-admission.sh"\'\n      - run: echo admitted\n' \
-  "job 'admission' must run only the sparse checkout"
-refuses "$RELEASE" admission-missing $'  admission:\n    if:' $'  admit:\n    if:' \
-  "no job 'admission', which admits a source before it queues for release-production"
-refuses "$RELEASE" planning-without-admission $'    needs: admission\n' '' \
-  "job 'plan_and_reserve' must need job 'admission' only"
-refuses "$RELEASE" planning-ignores-admitted " && needs.admission.outputs.admitted == 'true'" '' \
-  "job 'plan_and_reserve' top-level condition lacks needs.admission.outputs.admitted == 'true'"
-refuses "$RELEASE" planning-ignores-admission-result "needs.admission.result == 'success' && " '' \
-  "job 'plan_and_reserve' top-level condition lacks needs.admission.result == 'success'"
-refuses "$RELEASE" planning-implicit-success "    if: always() && !cancelled() && github.event_name == 'push' && github.ref" "    if: github.event_name == 'push' && github.ref" \
-  "job 'plan_and_reserve' has an if: that calls no always(), but job 'admission' upstream"
-refuses "$RELEASE" planning-while-cancelled "    if: always() && !cancelled() && github.event_name == 'push' && github.ref" "    if: always() && github.event_name == 'push' && github.ref" \
-  "job 'plan_and_reserve' top-level condition lacks !cancelled()"
-refuses "$RELEASE" planning-any-ref "github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.admission" "github.event_name == 'push' && needs.admission" \
+echo "case: push runs share one group, urgent push runs a second, neither cancels its running run, and each manual run has a group of its own"
+release_group=$'concurrency:\n  group: >-\n    release-packages-${{ github.event_name == \'push\' && ((endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\n"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r\\n"\'))) && \'main-urgent\' || \'main\') || github.run_id }}\n  cancel-in-progress: false\n'
+release_rule="release.yaml must hold one fixed group for push runs, a second fixed group for push runs whose commit message ends with the line Release-Lane: urgent"
+refuses "$RELEASE" group-missing "$release_group" '' "$release_rule"
+refuses "$RELEASE" group-cancels "$release_group" "${release_group/false/true}" "$release_rule"
+refuses "$RELEASE" group-cancels-pushes "$release_group" \
+  "${release_group%  cancel-in-progress:*}"$'  cancel-in-progress: ${{ github.event_name == \'push\' }}\n' "$release_rule"
+refuses "$RELEASE" group-keeps-every-push "$release_group" "$release_group"$'  queue: max\n' "$release_rule"
+refuses "$RELEASE" group-push-by-commit "|| 'main') ||" '|| github.sha) ||' "$release_rule"
+refuses "$RELEASE" group-urgent-by-commit "&& 'main-urgent' ||" '&& github.sha ||' "$release_rule"
+refuses "$RELEASE" group-urgent-shares-main "&& 'main-urgent' ||" "&& 'main' ||" "$release_rule"
+refuses "$RELEASE" group-urgent-anywhere-in-message $'endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\'))' \
+  $'contains(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\'))' "$release_rule"
+refuses "$RELEASE" group-urgent-line-start-missed $'fromJSON(\'"\\nRelease-Lane: urgent"\')' "'Release-Lane: urgent'" "$release_rule"
+refuses "$RELEASE" group-urgent-final-lf-missed $' || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\n"\'))' '' "$release_rule"
+refuses "$RELEASE" group-urgent-crlf-missed $' || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r\\n"\'))' '' "$release_rule"
+refuses "$RELEASE" group-manual-with-pushes "|| 'main') || github.run_id" "|| 'main') || 'main'" "$release_rule"
+refuses "$RELEASE" group-manual-by-ref '|| github.run_id' '|| github.ref' "$release_rule"
+refuses "$RELEASE" group-held-by-job $'  image_source:\n' $'  image_source:\n    concurrency: release-packages-main\n' \
+  "job 'image_source' must not hold the group of release.yaml's runs"
+refuses "$PROVIDER" group-held-by-provider 'group: aws-provider-release' 'group: release-packages-main' \
+  "only release.yaml may hold the group of its runs"
+
+echo "case: a group's name is the same in any capitals, as GitHub compares it"
+refuses "$PROVIDER" capitals-release-group 'group: aws-provider-release' 'group: Release-Packages-Main' \
+  "only release.yaml may hold the group of its runs"
+refuses "$RELEASE" capitals-signer-queue $'  image_source:\n' $'  image_source:\n    concurrency: Release-Publish-Worker\n' \
+  "job 'image_source' must not hold a signer's queue"
+refuses "$RELEASE" capitals-planning-queue $'  image_source:\n' $'  image_source:\n    concurrency: Release-Production\n' \
+  "job 'image_source' must run outside the shared production lock"
+
+echo "case: planning runs only for a push to main"
+refuses "$RELEASE" planning-any-ref " && github.ref == 'refs/heads/main'" '' \
   "job 'plan_and_reserve' top-level condition lacks github.ref == 'refs/heads/main'"
-refuses "$RELEASE" planning-bypass " && needs.admission.outputs.admitted == 'true'" " && needs.admission.outputs.admitted == 'true' || true" \
+refuses "$RELEASE" planning-bypass " && github.ref == 'refs/heads/main'" " && github.ref == 'refs/heads/main' || true" \
   "job 'plan_and_reserve' must use a conjunction for its event condition"
 
+echo "case: the release call cannot activate the manual backfill"
+dispatch_guard="github.event_name == 'workflow_dispatch'"
+refuses "$BACKFILL" call-runs-ref "    if: $dispatch_guard"$'\n' '' \
+  "job 'ref' top-level condition lacks $dispatch_guard"
+refuses "$BACKFILL" call-runs-render " && $dispatch_guard && needs.ref.result" " && needs.ref.result" \
+  "job 'render' top-level condition lacks $dispatch_guard" 1
+refuses "$BACKFILL" call-runs-upload " && $dispatch_guard && needs.ref.result" " && needs.ref.result" \
+  "job 'upload' top-level condition lacks $dispatch_guard" 2
+
+echo "case: reservation needs the successful planner"
+root=$(fixture missing-reserve)
+sed -i '/^  reserve_releases:$/,$d' "$root/$BACKFILL"
+run_check "$root"
+check "missing reservation exits 1" "$(is "$status" 1)"
+check "names the missing reservation" "$(contains "$out" "^::error::$BACKFILL:[0-9]*: no job 'reserve_releases'")"
+refuses "$BACKFILL" missing-plan-dependency $'    needs: plan_releases\n' '' \
+  "job 'reserve_releases' must need plan_releases only"
+
 echo "case: planning is read-only and reservation runs no dependency code"
-for mutation in plan-write plan-actions-write plan-secret reserve-secret reserve-dependency dependency extra-job; do
+for mutation in plan-write plan-actions-read plan-secret reserve-secret reserve-dependency dependency extra-job; do
   root=$(fixture "atomic-$mutation")
   job=reserve_releases
   case "$mutation" in
     plan-write)
       job=plan_releases
-      mutate "$root/$PLAN_RESERVE" 'contents: read' 'contents: write'
+      mutate "$root/$BACKFILL" 'contents: read' 'contents: write' 2
       ;;
-    plan-actions-write)
+    plan-actions-read)
       job=plan_releases
-      mutate "$root/$PLAN_RESERVE" 'actions: read' 'actions: write'
+      mutate "$root/$BACKFILL" $'      contents: read\n' $'      contents: read\n      actions: read\n' 2
       ;;
     plan-secret)
       job=plan_releases
-      mutate "$root/$PLAN_RESERVE" $'  plan_releases:\n' $'  plan_releases:\n    env:\n      TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
+      mutate "$root/$BACKFILL" $'  plan_releases:\n' $'  plan_releases:\n    env:\n      TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
       ;;
-    reserve-secret) mutate "$root/$PLAN_RESERVE" $'  reserve_releases:\n' $'  reserve_releases:\n    env:\n      TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n' ;;
-    reserve-dependency) mutate "$root/$PLAN_RESERVE" 'needs: plan_releases' 'needs: pi_envoy_build' ;;
-    dependency) mutate "$root/$PLAN_RESERVE" "$reserve_line" "$reserve_line"$'          bun install\n' ;;
+    reserve-secret) mutate "$root/$BACKFILL" $'  reserve_releases:\n' $'  reserve_releases:\n    env:\n      TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n' ;;
+    reserve-dependency) mutate "$root/$BACKFILL" 'needs: plan_releases' 'needs: pi_envoy_build' ;;
+    dependency) mutate "$root/$BACKFILL" "$reserve_line" "$reserve_line"$'          bun install\n' ;;
     extra-job)
       job=extra
-      printf '  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo unexpected\n' >> "$root/$PLAN_RESERVE"
+      printf '  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo unexpected\n' >> "$root/$BACKFILL"
       ;;
   esac
   run_check "$root"
   check "$mutation refuses atomic planning" "$(is "$status" 1)"
-  check "names the affected atomic job" "$(contains "$out" "^::error::$PLAN_RESERVE:[0-9]*: job '$job'")"
+  check "names the affected atomic job" "$(contains "$out" "^::error::$BACKFILL:[0-9]*: job '$job'")"
 done
+refuses "$BACKFILL" plan-tripwire-if $'      - run: .github/scripts/release-push.sh no-credential\n' \
+  $'      - if: github.run_attempt == \'1\'\n        run: .github/scripts/release-push.sh no-credential\n' \
+  "job 'plan_releases' runs dependency code (.*), so its tripwire step must carry no 'if:'"
 
 echo "case: builds stay outside the production lock even when command patterns do not identify a build"
 for mutation in lock permission secret tripwire; do
@@ -2529,11 +2537,11 @@ check "refuses a versioned write disguised as an early NATS step" "$(is "$status
 check "names the early public write" "$(contains "$out" "^::error::$INFRA:[0-9]*: job 'publish' step 'Push the NATS image'")"
 
 echo "case: only a planned push can publish and attest the PostgreSQL fixture at its commit tag"
-refuses "$RELEASE" postgres-no-plan " && needs.plan_and_reserve.outputs.planned == 'true'" '' \
-  "job 'infra_publish' top-level condition lacks needs.plan_and_reserve.outputs.planned" 1
-refuses "$RELEASE" postgres-manual "github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned" \
-  "github.event_name == 'workflow_dispatch' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned" \
-  "job 'infra_publish' top-level condition lacks github.event_name" 1
+infra_call=$' && needs.plan_and_reserve.result == \'success\'\n    uses: ./.github/workflows/release-envoy-infra.yaml\n'
+refuses "$RELEASE" postgres-no-plan "$infra_call" $'\n    uses: ./.github/workflows/release-envoy-infra.yaml\n' \
+  "job 'infra_publish' top-level condition lacks needs.plan_and_reserve.result == 'success'"
+refuses "$RELEASE" postgres-manual "github.event_name == 'push'$infra_call" "github.event_name == 'workflow_dispatch'$infra_call" \
+  "job 'infra_publish' top-level condition lacks github.event_name"
 refuses "$RELEASE" postgres-wrong-build 'needs.postgres_fixture_build.outputs.digest' 'needs.nats_hub_build.outputs.digest' \
   "job 'infra_publish' must forward"
 refuses "$INFRA" postgres-queued $'  publish_postgres:\n' \
@@ -2562,14 +2570,24 @@ refuses "$INFRA" postgres-wrong-subject "subject-name: \${{ env.POSTGRES_IMAGE }
 refuses "$INFRA" postgres-wrong-attestation "subject-digest: \${{ inputs.postgres_digest }}" "subject-digest: \${{ inputs.nats_digest }}" \
   "job 'publish_postgres' step 'Attest the PostgreSQL fixture'"
 
-echo "case: a signer's queue belongs to its job 'publish' alone"
+echo "case: a signer's queue belongs to its job 'publish' alone, and release-publish-legion to the worker's publish_worker"
 refuses "$PROVIDER" provider-signer-queue 'group: release-production' 'group: release-publish-infra' \
   "job 'reserve' must not hold a signer's queue"
-refuses "$WORKER" worker-unqueued-queue $'  publish_worker:\n' \
-  $'  publish_worker:\n    concurrency: {group: release-publish-worker, cancel-in-progress: false, queue: max}\n' \
-  "job 'publish_worker' must hold no queue"
+legion_queue='concurrency: {group: release-publish-legion, cancel-in-progress: false, queue: max}'
+legion_rule="job 'publish_worker' must hold release-publish-legion with cancel-in-progress: false and queue: max"
+refuses "$WORKER" legion-queue-missing $'    '"$legion_queue"$'\n' '' "$legion_rule"
+refuses "$WORKER" legion-queue-worker-signer "$legion_queue" "${legion_queue/legion,/worker,}" "$legion_rule"
+per_run=$'\'release-publish-legion-${{ github.run_id }}\','
+refuses "$WORKER" legion-queue-per-run "$legion_queue" "${legion_queue/release-publish-legion,/$per_run}" "$legion_rule"
+refuses "$WORKER" legion-queue-single "$legion_queue" "${legion_queue/, queue: max/}" "$legion_rule"
+refuses "$WORKER" legion-queue-cancels "$legion_queue" "${legion_queue/false/true}" "$legion_rule"
+refuses "$WORKER" legion-queue-in-publish $'    concurrency: {group: release-publish-worker, cancel-in-progress: false, queue: max}\n' \
+  $'    concurrency: {group: release-publish-legion, cancel-in-progress: false, queue: max}\n' \
+  "job 'publish' must hold release-publish-worker"
+refuses "$LISTENER" legion-queue-elsewhere $'  publish_indexes:\n' $'  publish_indexes:\n    '"$legion_queue"$'\n' \
+  "job 'publish_indexes' must not hold a signer's queue"
 
-echo "case: the unqueued signer jobs write only what their commit or version fixes, behind their own guard"
+echo "case: the signer jobs outside the signer's queue write only what their commit or version fixes, behind their own guard"
 refuses "$WORKER" worker-unqueued-npm 'run: skopeo copy --all --preserve-digests oci:worker "docker://$WORKER_IMAGE:sha-${GITHUB_SHA::12}"' \
   $'run: \'"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy 1.0.0 package.tgz\'' \
   "job 'publish_worker' step 'Push the worker commit tag' moves a shared name"
@@ -2598,50 +2616,5 @@ refuses "$LISTENER" listener-unqueued-latest-input \
   $'        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE" amd64.oci.tar arm64.oci.tar >> "$GITHUB_OUTPUT"\'' \
   $'        uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          push: true\n          tags: ghcr.io/example/listener:latest' \
   "job 'publish_indexes' step 'Publish the commit index' moves a shared name"
-
-echo "case: only atomic planning may gate its checkout, dependency steps and tripwire on admission"
-admitted_fixture() {
-  local dir
-  dir=$(fixture "$1")
-  mutate "$dir/$PLAN_RESERVE" $'    steps:\n      - uses: actions/checkout@' \
-    $'    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          ref: ${{ github.sha }}\n          path: release-admission\n          persist-credentials: false\n          sparse-checkout: .github/scripts/release-admission.sh\n          sparse-checkout-cone-mode: false\n      - id: admission\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: \'"$GITHUB_WORKSPACE/release-admission/.github/scripts/release-admission.sh"\'\n      - uses: actions/checkout@' 1
-  mutate "$dir/$PLAN_RESERVE" $'        with:\n          persist-credentials: false\n' \
-    $'        if: steps.admission.outputs.admitted == \'true\'\n        with:\n          persist-credentials: false\n' 1
-  mutate "$dir/$PLAN_RESERVE" $'      - run: .github/scripts/release-plan.sh pi-envoy-v packages/pi-envoy "$RUNNER_TEMP/notes"\n' \
-    $'      - name: Plan the release\n        if: steps.admission.outputs.admitted == \'true\'\n        run: .github/scripts/release-plan.sh pi-envoy-v packages/pi-envoy "$RUNNER_TEMP/notes"\n'
-  mutate "$dir/$PLAN_RESERVE" $'      - run: .github/scripts/release-push.sh no-credential\n' \
-    $'      - name: Check this job holds no credential\n        if: steps.admission.outputs.admitted == \'true\'\n        run: .github/scripts/release-push.sh no-credential\n'
-  echo "$dir"
-}
-root=$(admitted_fixture planning-admission-green)
-run_check "$root"
-check "accepts one admission gate shared by checkout, planning and credential tripwire" "$(is "$status" 0)"
-for mutation in checkout dependency tripwire admission admission-cone admission-root-checkout admission-condition admission-missing \
-  admission-background-command admission-redirect-output admission-syntax-only-shell admission-numeric-cone-mode tripwire-unguarded; do
-  root=$(admitted_fixture "planning-admission-$mutation")
-  occurrence=0
-  case "$mutation" in
-    checkout) occurrence=1 ;;
-    dependency) occurrence=2 ;;
-    tripwire) occurrence=3 ;;
-    admission) mutate "$root/$PLAN_RESERVE" '.github/scripts/release-admission.sh"' '.github/scripts/release-admission.sh" && bun install' ;;
-    admission-cone) mutate "$root/$PLAN_RESERVE" 'sparse-checkout-cone-mode: false' 'sparse-checkout-cone-mode: true' ;;
-    admission-root-checkout) mutate "$root/$PLAN_RESERVE" $'          path: release-admission\n' '' ;;
-    admission-condition) mutate "$root/$PLAN_RESERVE" $'      - id: admission\n' $'      - id: admission\n        if: github.run_attempt == \'1\'\n' ;;
-    admission-missing) mutate "$root/$PLAN_RESERVE" $'      - id: admission\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: \'"$GITHUB_WORKSPACE/release-admission/.github/scripts/release-admission.sh"\'\n' '' ;;
-    admission-background-command) mutate "$root/$PLAN_RESERVE" '.github/scripts/release-admission.sh"' '.github/scripts/release-admission.sh" &' ;;
-    admission-redirect-output) mutate "$root/$PLAN_RESERVE" $'run: \'"$GITHUB_WORKSPACE/release-admission/' $'run: \'GITHUB_OUTPUT=/dev/null "$GITHUB_WORKSPACE/release-admission/' ;;
-    admission-syntax-only-shell) mutate "$root/$PLAN_RESERVE" $'      - id: admission\n' $'      - id: admission\n        shell: bash -n {0}\n' ;;
-    admission-numeric-cone-mode) mutate "$root/$PLAN_RESERVE" 'sparse-checkout-cone-mode: false' 'sparse-checkout-cone-mode: 0' ;;
-    tripwire-unguarded) mutate "$root/$PLAN_RESERVE" $'        if: steps.admission.outputs.admitted == \'true\'\n        run: .github/scripts/release-push.sh no-credential\n' \
-      $'        run: .github/scripts/release-push.sh no-credential\n' ;;
-  esac
-  if [ "$occurrence" -gt 0 ]; then
-    mutate "$root/$PLAN_RESERVE" "steps.admission.outputs.admitted == 'true'" "steps.admission.outputs.admitted != 'false'" "$occurrence"
-  fi
-  run_check "$root"
-  check "refuses mismatched $mutation admission boundary" "$(is "$status" 1)"
-  check "names the atomic planning boundary" "$(contains "$out" "^::error::$PLAN_RESERVE:[0-9]*: job 'plan_releases'")"
-done
 
 summary "check-release-credentials.sh"

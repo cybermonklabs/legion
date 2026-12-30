@@ -15,6 +15,7 @@ import { brokerNatsCredential, keepNatsCredential } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 import {
   askedOf,
+  endsBeforeConnect,
   fakeConnection,
   standIn,
   tokenFunctionsOf,
@@ -504,11 +505,11 @@ describe("a broker credential on a token client of the host's own", () => {
       session: "ses_path",
     });
     const functions = tokenFunctionsOf(client, "ses_path");
-    const admitted: string[] = [];
+    const stood: string[] = [];
     const credential = brokerNatsCredential({}, "ses_path", undefined, undefined, {
       ...functions,
       tradeBeforeRedial: true,
-      admitted: (traded) => admitted.push(traded.token.accessToken),
+      stood: (traded) => stood.push(traded.token.accessToken),
     });
     try {
       await credential.ready();
@@ -516,7 +517,7 @@ describe("a broker credential on a token client of the host's own", () => {
       expect(first).toBeDefined();
       expect(credential.authenticator("first")).toMatchObject({ auth_token: first?.accessToken });
       credential.admitted();
-      expect(credential.authenticator("redial")).toBeUndefined();
+      expect(endsBeforeConnect(() => credential.authenticator("redial"))).toBe(true);
       expect(client.inHand()).toBeUndefined();
       await turnsUntil("the redial's new token", () => broker.state.minted.length === 2);
       await credential.ready();
@@ -531,7 +532,7 @@ describe("a broker credential on a token client of the host's own", () => {
       const renewed = client.inHand();
       expect(renewed?.accessToken).not.toBe(second?.accessToken);
       credential.admitted();
-      expect(admitted).toEqual([
+      expect(stood).toEqual([
         first?.accessToken ?? "",
         second?.accessToken ?? "",
         second?.accessToken ?? "",
@@ -558,5 +559,30 @@ describe("a broker credential on a token client of the host's own", () => {
       auth_token: first.auth_token,
     });
     expect(broker.state.trades).toBe(1);
+  });
+
+  test("a path-selected token presented but not admitted survives the next dial", async () => {
+    const broker = stubBroker(600);
+    const { AGENT_SECRETS_MACHINE_TOKEN_FILE: identityFile = "" } = podEnvironment(broker.url);
+    const client = new BrokerTokenClient({
+      brokerUrl: broker.url,
+      key: await newDpopKey(),
+      subject: projectedToken(identityFile, "identityFile"),
+      session: "ses_unadmitted",
+    });
+    const credential = brokerNatsCredential({}, "ses_unadmitted", undefined, undefined, {
+      ...tokenFunctionsOf(client, "ses_unadmitted"),
+      tradeBeforeRedial: true,
+    });
+    try {
+      await credential.ready();
+      const first = client.inHand()?.accessToken;
+      expect(first).toBeDefined();
+      expect(credential.authenticator("first")).toMatchObject({ auth_token: first });
+      expect(credential.authenticator("second")).toMatchObject({ auth_token: first });
+      expect(broker.state.minted).toHaveLength(1);
+    } finally {
+      client.close();
+    }
   });
 });

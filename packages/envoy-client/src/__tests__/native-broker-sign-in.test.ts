@@ -41,7 +41,9 @@ function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boo
         scope: "read",
         approveRequest: null,
         path: "",
+        pathPlace: null,
         pathProblem: "",
+        listDiffers: "",
         authority,
       },
       key,
@@ -457,11 +459,34 @@ test("a redial trades before it presents an admitted token again, where the host
   await signed.connection.close();
 });
 
+test("a sign-in whose rights change before its first CONNECT starts again at once, where the host's tokens ask for a trade", async () => {
+  const r = rig();
+  const shown: string[] = [];
+  let dials = 0;
+  const signingIn = brokerSignIn({
+    ...r.options,
+    tokens: { ...r.options.tokens, tradeBeforeRedial: true },
+    dial: async (options) => {
+      dials += 1;
+      if (dials === 1) r.change();
+      shown.push(await authenticate(options));
+      return r.hub.connect();
+    },
+  })();
+  await nextTurn();
+  expect(shown).toEqual(["token-2"]);
+  const signed = await signingIn;
+  expect(signed.rights?.projects).toEqual(["ACME", "OPS"]);
+  await signed.connection.close();
+});
+
 async function pathHost() {
   const r = rig();
   let rights = rightsTo("ACME");
   let held: NatsToken | undefined;
   let refuses = false;
+  let path = "native";
+  let gate: Promise<void> | undefined;
   let reports = (_up: boolean) => {};
   let signIn: () => Promise<SignedIn> = () => Promise.reject(new Error("no native start"));
   const shown: string[] = [];
@@ -485,7 +510,7 @@ async function pathHost() {
         if (held !== undefined) return held;
         r.change(rights);
         const next = await r.options.tokens.trade();
-        held = { ...next, token: { ...next.token, path: "native" } };
+        held = { ...next, token: { ...next.token, path } };
         return held;
       },
       held: () => held,
@@ -496,8 +521,10 @@ async function pathHost() {
       },
       admitted: () => {},
     },
-    startRelay: async () => {
-      throw new Error("no answer selects relay");
+    startRelay: async ({ connection }) => {
+      starts.push("relay");
+      connection(true);
+      return { close: async () => {}, sendFrame: () => true, onOrder: () => {} };
     },
     startNative: async ({ tokens, connection }) => {
       if (tokens === undefined) throw new Error("no token functions");
@@ -509,7 +536,11 @@ async function pathHost() {
         dial: async (options) => {
           shown.push(await authenticate(options));
           if (refuses) throw new errors.AuthorizationError(REFUSED);
-          return r.hub.connect();
+          const opened = r.hub.connect();
+          const release = gate;
+          gate = undefined;
+          await release;
+          return opened;
         },
       });
       const signed = await signIn();
@@ -537,6 +568,14 @@ async function pathHost() {
     renewsWith: (projects: readonly string[]) => {
       rights = rightsTo(...projects);
       held = undefined;
+    },
+    movesTo: (next: string) => {
+      path = next;
+    },
+    holdsNextDial: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      gate = promise;
+      return resolve;
     },
     refuse: () => {
       refuses = true;
@@ -571,5 +610,30 @@ test("a refused sign-in with other rights leaves the session's standing connecti
   expect(host.dropped).toEqual(["token-3"]);
   expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
   expect(host.controller.sendFrame(Uint8Array.of(1))).toBe(true);
+  await host.controller.close();
+});
+
+test("two sign-ins that stand in the other order leave neither token to be shown again", async () => {
+  const host = await pathHost();
+  const release = host.holdsNextDial();
+  host.renewsWith(["ACME"]);
+  const first = host.signIn();
+  await until("the first sign-in's open dial", () => host.shown.length === 2);
+  host.renewsWith(["ACME"]);
+  const second = await host.signIn();
+  release();
+  await (await first).connection.close();
+  await second.connection.close();
+  host.reports(false);
+  host.movesTo("legacy");
+  const third = await host.signIn().then(
+    () => "signed in",
+    () => "refused"
+  );
+  await nextTurn();
+  expect(host.shown).toEqual(["token-2", "token-3", "token-4"]);
+  expect(third).toBe("refused");
+  expect(host.starts).toEqual(["native", "relay"]);
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
   await host.controller.close();
 });

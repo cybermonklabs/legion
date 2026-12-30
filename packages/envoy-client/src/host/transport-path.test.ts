@@ -4,10 +4,8 @@ import type { BrokerToken } from "@legion/cipher-client/token-client";
 import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
-import type { SessionInfo } from "../transport";
 import {
   createTransportPath,
-  listTransportSessions,
   type NativePathCapabilities,
   type PathNotice,
   type TransportConnection,
@@ -57,7 +55,9 @@ function token(
       scope: "",
       approveRequest: null,
       path,
+      pathPlace: null,
       pathProblem,
+      listDiffers: "",
       authority: rights,
     },
   };
@@ -86,6 +86,7 @@ function rig(
   let held: NatsToken | undefined;
   let isRenewalDue = false;
   let mints = 0;
+  let requests = 0;
   let tradeGate: Promise<void> | undefined;
   let closeGate: Promise<void> | undefined;
   let closeError: Error | undefined;
@@ -138,6 +139,7 @@ function rig(
   };
   const broker = {
     trade: async () => {
+      requests++;
       if (held !== undefined && !isRenewalDue) return held;
       isRenewalDue = false;
       mints++;
@@ -201,6 +203,12 @@ function rig(
     },
     get held() {
       return held;
+    },
+    set held(answer: NatsToken | undefined) {
+      held = answer;
+    },
+    get requests() {
+      return requests;
     },
     get mints() {
       return mints;
@@ -846,30 +854,6 @@ test("closing during an unfinished start closes that connection and starts nothi
   expect(host.admissions).toBe(0);
 });
 
-test("a native-free listener list warns that missing sessions can still be live", async () => {
-  let sessions: readonly SessionInfo[] = [];
-  const listener = { listSessions: async () => sessions };
-  const nativeSession = (session: SessionInfo) => session.delivery === "native";
-  const empty = await listTransportSessions(listener, nativeSession);
-  expect(empty.sessions).toEqual([]);
-  expect(empty.notice).toContain("missing");
-  const native: SessionInfo = {
-    session_id: "ses_elsewhere",
-    machine_id: "example",
-    dir: "/work",
-    port: 0,
-    title: "example",
-    topics: [],
-    roles: [],
-    capabilities: [],
-    self_subscribed: false,
-    state: "live",
-    delivery: "native",
-  };
-  sessions = [native];
-  expect(await listTransportSessions(listener, nativeSession)).toEqual({ sessions });
-});
-
 test("a recovered connection allows the same reason to be told for a later outage", async () => {
   jest.useFakeTimers();
   const host = rig();
@@ -941,5 +925,116 @@ test("a new path answer can choose relay while initial native delivery modes rem
   await turn();
   expect(host.connections.map(({ path }) => path)).toEqual(["relay"]);
   expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+  await host.close();
+});
+
+test("a held relay answer supersedes pending native and ends its retry before modes arrive", async () => {
+  jest.useFakeTimers();
+  const host = rig({ pending: true });
+  host.answers.push(token("legacy"));
+  await host.controller.start();
+  const waiting = host.trade(0, token("native"));
+  await turn();
+  host.connections[0]?.input.connection(false);
+  const latest = token("legacy");
+  host.held = latest;
+  expect(host.tokens.held("ses_current")).toBe(latest);
+  host.connections[0]?.input.connection(true);
+  const requests = host.requests;
+  await pass(30_000);
+  expect(host.requests).toBe(requests);
+  await host.controller.setDeliveryModes({ kind: "known", takes: ["aside"] });
+  expect(host.events).toEqual(["start relay"]);
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+  waiting.end();
+  await expect(waiting.work).rejects.toThrow();
+  await host.close();
+});
+
+test("a second sign-in while up keeps the broker-held token that already stood", async () => {
+  const host = rig();
+  const first = token("native");
+  host.answers.push(first, token("native"));
+  await host.controller.start();
+  host.tokens.stood?.(first);
+  expect(await host.tokens.trade()).toBe(first);
+  expect(host.held).toBe(first);
+  expect(host.controller.sendFrame(Uint8Array.of(1))).toBe(true);
+  await host.close();
+});
+
+test("closing before a pending silence cancels its notice", async () => {
+  jest.useFakeTimers();
+  const host = rig({ pending: true });
+  host.answers.push(token("native"));
+  await host.controller.start();
+  await host.close();
+  await pass(180_000);
+  expect(host.notices).toEqual([]);
+  expect(host.controller.status()).toEqual({ kind: "closed" });
+});
+
+test("closing an active transport starts no new silence", async () => {
+  jest.useFakeTimers();
+  const host = rig();
+  host.answers.push(token("native"));
+  await host.controller.start();
+  await host.close();
+  await pass(180_000);
+  expect(host.notices).toEqual([]);
+  expect(host.events).toEqual(["start native", "close native", "closed native"]);
+});
+
+test("failure waits grow and reset after a connection stands", async () => {
+  jest.useFakeTimers();
+  const host = rig();
+  host.answers.push(token("legacy"));
+  host.startError = new Error("dial failed");
+  await host.controller.start();
+  let starts = 1;
+  for (const wait of [2_000, 4_000, 8_000, 10_000]) {
+    jest.advanceTimersByTime(wait - 1);
+    await turn();
+    expect(host.events).toHaveLength(starts);
+    jest.advanceTimersByTime(1);
+    await turn();
+    starts++;
+    expect(host.events).toHaveLength(starts);
+  }
+  host.startError = undefined;
+  jest.advanceTimersByTime(10_000);
+  await turn();
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+  host.startError = new Error("native dial failed");
+  const changed = host.trade(0, token("native"));
+  await turn();
+  const beforeRetry = host.events.length;
+  host.startError = undefined;
+  jest.advanceTimersByTime(1_999);
+  await turn();
+  expect(host.events).toHaveLength(beforeRetry);
+  jest.advanceTimersByTime(1);
+  await turn();
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  await expect(changed.work).rejects.toThrow();
+  await host.close();
+});
+
+test.each([
+  ["try_again", true],
+  ["future_reason", true],
+  ["try_again).\nInjected test line (outside", false],
+  ["try_again\n", false],
+  ["try_again\r", false],
+  ["two words", false],
+  ["a".repeat(33), false],
+] as const)("a broker reason %j is included only as a short word", async (reason, included) => {
+  const host = rig();
+  host.answers.push(token("", reason));
+  await host.controller.start();
+  const text = host.notices[0]?.text ?? "";
+  expect(text.split(/[\r\n]/)).toHaveLength(1);
+  expect(text.includes(`(${reason})`)).toBe(included);
+  if (!included) expect(text).not.toContain(reason);
   await host.close();
 });

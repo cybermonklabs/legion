@@ -85,7 +85,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		if err := state.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 			t.Fatalf("register %s: %v", target, err)
 		}
-		relay.cut()
+		relay.sever()
 		testwait.Until(t, "the listener's connection to wait for a reconnect after the link is cut", func() (natsgo.Status, bool) {
 			status := state.client.Connection().Status()
 			return status, status == natsgo.RECONNECTING
@@ -156,7 +156,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			sends := 0
-			_, err = publishHeld(ctx, nil, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+			_, err = publishHeld(ctx, nil, item.Topic, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
 				sends++
 				if sends == 2 {
 					cancel()
@@ -170,7 +170,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}
-		_, err := publishHeld(context.Background(), reader, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+		_, err := publishHeld(context.Background(), reader, item.Topic, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
 			return bus.StoredAck{Sequence: 7, Duplicate: true, Resent: resent}, nil
 		}, &requestRecord{}, requestSender{}, &item)
 		return err

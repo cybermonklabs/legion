@@ -1,0 +1,10 @@
+name = "fixture"
+
+[[lean_lib]]
+name = "Witness"
+
+[[lean_lib]]
+name = "Helpers"
+
+[[lean_lib]]
+name = "Bridge"
