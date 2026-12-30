@@ -1068,10 +1068,11 @@ test("work, states and tool time keep each nanosecond a window bound cuts, in th
     workTimeClassification.classifierVersion,
     hour,
   ]);
-  db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, 'first', 1000, 1)", [
-    ...measured,
-    day.from,
-  ]);
+  db.run(
+    `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls)
+     VALUES (?, ?, ?, 'first', 1000, 1)`,
+    [...measured, day.from]
+  );
   db.run(
     "INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'first', '[[0,1000,1]]'), (?, ?, ?, 'last', '[[0,1,1]]')",
     [...measured, day.from, ...measured, day.from + hour]
@@ -1109,12 +1110,11 @@ test("a tool time past 2^33 ms goes out as the exact decimal of its nanoseconds,
   // 2387 calls open through the first hour, each cut by 1 ns at the window's start: 2387 hours
   // less 2387 ns. The double nearest that decimal prints as 8593199999.997614.
   const calls = 2_387;
-  db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, 'wide', ?, ?)", [
-    ...measured,
-    day.from,
-    calls * hour,
-    calls,
-  ]);
+  db.run(
+    `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls)
+     VALUES (?, ?, ?, 'wide', ?, ?)`,
+    [...measured, day.from, calls * hour, calls]
+  );
   db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'wide', ?)", [
     ...measured,
     day.from,
@@ -1451,10 +1451,11 @@ test("the comparison gives a share for each of the 20 parts of the split", async
 test("tool use that only one selection has leaves the work share equal, and every tool share unknown", async () => {
   using model = provedComparisonModel({ baseline: 20, compared: 20 });
   for (let index = 4; index < 8; index += 1)
-    model.db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, 'editor', 2000, 2)", [
-      ...measured,
-      day.from + index * hour,
-    ]);
+    model.db.run(
+      `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls)
+       VALUES (?, ?, ?, 'editor', 2000, 2)`,
+      [...measured, day.from + index * hour]
+    );
   const served = await compareOver(model, { change_at: changeAt });
   const work = measureOf(served.body, "part_share:work");
   expect([served.status, work.difference]).toEqual([200, 0]);

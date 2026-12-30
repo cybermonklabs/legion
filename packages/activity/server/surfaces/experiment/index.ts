@@ -37,6 +37,6 @@ export function refresh(store: StoreReader) {
   ];
 }
 
-export function routes({ model }: SurfaceDependencies) {
+export function routes({ model }: Pick<SurfaceDependencies, "model" | "store">) {
   return [...v2Routes({ model })] as const;
 }

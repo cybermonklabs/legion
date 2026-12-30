@@ -10,6 +10,7 @@ import {
   type Params,
   type StoreReader,
 } from "../../sources/store";
+import { readyReplicaProjection } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations as pullsMigrations } from "../pulls/schema";
@@ -117,6 +118,20 @@ test.each(["before", "after", "core"] as const)(
         return;
       }
       if (sql === hostLoadsSql) return;
+      if (sql.includes("FROM events.activity_replica_status_v1")) {
+        yield decode(readyReplicaProjection);
+        return;
+      }
+      if (sql.startsWith("/* experiment:tool-cut */")) {
+        if (
+          phase === "open" &&
+          hosts.includes("host-b") &&
+          (fence === "before" || fence === "core" || toolReads > 1)
+        )
+          throw new Error("The selected host has an open load.");
+        yield decode({ rows: 0 });
+        return;
+      }
       if (sql.startsWith("/* experiment:tools */")) {
         toolReads += 1;
         for (const { host, sessionId } of members) {
@@ -304,6 +319,14 @@ test.each([false, true])(
         return;
       }
       if (sql === hostLoadsSql || sql.startsWith("/* experiment:changes */")) return;
+      if (sql.includes("FROM events.activity_replica_status_v1")) {
+        yield decode(readyReplicaProjection);
+        return;
+      }
+      if (sql.startsWith("/* experiment:tool-cut */")) {
+        yield decode({ rows: 0 });
+        return;
+      }
       const tools = sql.startsWith("/* experiment:tools */");
       if (!tools && !sql.startsWith("/* experiment:cost */"))
         throw new Error(`Unexpected read: ${sql.slice(0, 60)}`);

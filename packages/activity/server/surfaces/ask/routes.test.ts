@@ -83,7 +83,7 @@ async function service(
     const exited = Promise.withResolvers<number>();
     let handler: (message: unknown) => void = () => undefined;
     const child: Child = {
-      pid: children.length + 1,
+      started: Promise.resolve(children.length + 1),
       exited: exited.promise,
       killed: false,
       rss: 100_000_000,
@@ -2072,7 +2072,7 @@ test("a cancelled question discards an answer that arrives after the cancel", as
       }
     );
     return {
-      pid: 1,
+      started: Promise.resolve(1),
       exited: Promise.withResolvers<number>().promise,
       residentBytes: () => 100_000_000,
       send: (message) => queueMicrotask(() => handler(message)),
@@ -2099,6 +2099,37 @@ test("a cancelled question discards an answer that arrives after the cancel", as
   const view = await status(handle, job.id);
   expect(view.status).toBe("cancelled");
   expect(view).not.toHaveProperty("answer");
+});
+
+test("a child that becomes ready after cancel cannot start the question", async () => {
+  const launching = Promise.withResolvers<number>();
+  const exited = Promise.withResolvers<number>();
+  const updates = Promise.withResolvers<(message: unknown) => void>();
+  const runs: unknown[] = [];
+  const handle = createHandler(
+    mainRoutes({
+      issueTimelineVisibility() {
+        throw new Error("Cancelling a pending launch does not read saved answer visibility.");
+      },
+      spawnSurface(_name, receive) {
+        updates.resolve(receive);
+        return {
+          started: launching.promise,
+          exited: exited.promise,
+          residentBytes: () => undefined,
+          send: (message) => runs.push(message),
+          kill: () => exited.resolve(137),
+        };
+      },
+    })
+  );
+  const response = await handle(request(`?${selection}`, alice, { question: "What happened?" }));
+  const { id } = askJobSchema.parse(await response.json());
+  await handle(request(`/cancel?id=${id}`, alice, {}));
+  launching.resolve(1);
+  (await updates.promise)({ type: "ready" });
+  expect(runs).toEqual([]);
+  expect(await status(handle, id)).toMatchObject({ id, status: "cancelled" });
 });
 
 // Fails if nothing stops a question whose process grows without bound, for example model SQL that

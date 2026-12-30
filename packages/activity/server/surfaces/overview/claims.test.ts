@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Coverage } from "../../../shared/contract";
+import { pullsCoverageSources } from "../pulls/contract";
 import { type Checkin, checkinSchema } from "./checkin/contract";
 import { type ClaimContext, claimsFor, type OverviewSources, type SourceState } from "./claims";
 import { fixtureCut, fixtureQuery, fixtureSince, overviewFixture } from "./claims-fixture";
@@ -17,7 +18,15 @@ type States = Record<Figure, Coverage["state"]>;
 
 const every = (state: Coverage["state"]) =>
   Object.fromEntries(figures.map((figure) => [figure, state])) as States;
-const complete = every("complete");
+const readyStates: States = {
+  ...every("complete"),
+  merged: "partial",
+  production: "unknown",
+  openPulls: "partial",
+  doneThrough: "partial",
+  notMergedThrough: "partial",
+};
+const creditReason = /every pull request credit/i;
 
 function claimsOf(overview: Overview, checkin: Checkin): Record<Figure, Coverage> {
   return { ...overview.claims, ...overview.work.claims, ...checkin.claims };
@@ -90,6 +99,16 @@ const baseline: Values = {
 
 type Fixture = Awaited<ReturnType<typeof overviewFixture>>;
 
+async function readCheckin(f: Fixture, query: Record<string, string | null> = {}) {
+  const response = await f.get(
+    "/api/overview/checkin",
+    { since: fixtureSince, ...query },
+    { "Activity-Build-Observation": "1" }
+  );
+  expect(response.status).toBe(200);
+  return checkinSchema.parse(response.body);
+}
+
 async function read(
   f: Fixture,
   query: Record<string, string | null> = {},
@@ -97,10 +116,8 @@ async function read(
 ) {
   const overview = await f.get("/api/overview", query);
   expect(overview).toMatchObject({ status: 200 });
-  const checkin = await f.get("/api/overview/checkin", { ...query, since });
-  expect(checkin).toMatchObject({ status: 200 });
   const o = overviewSchema.parse(overview.body);
-  const c = checkinSchema.parse(checkin.body);
+  const c = await readCheckin(f, { ...query, since });
   const claims = claimsOf(o, c);
   return {
     overview: o,
@@ -112,16 +129,32 @@ async function read(
   };
 }
 
-const allThrough = (at: string | null) => Object.fromEntries(figures.map((figure) => [figure, at]));
+const allThrough = (at: string | null) => ({
+  ...Object.fromEntries(figures.map((figure) => [figure, at])),
+  production: null,
+});
 
 async function withFixture(use: (f: Fixture) => Promise<void>) {
   const f = await overviewFixture();
   try {
     const ready = await read(f);
-    expect(ready.states).toEqual(complete);
+    expect(ready.states).toEqual(readyStates);
     expect(ready.values).toEqual(baseline);
     expect(ready.throughs).toEqual(allThrough(iso(to)));
-    for (const figure of figures) expect(ready.claims[figure]?.detail).toBeNull();
+    for (const figure of figures) {
+      if (figure === "production")
+        expect(ready.claims[figure].detail).toContain("could not verify the current deployments");
+      else if (readyStates[figure] === "partial")
+        expect(ready.claims[figure].detail).toMatch(creditReason);
+      else expect(ready.claims[figure]?.detail).toBeNull();
+    }
+    expect(ready.checkin.production).toBeNull();
+    expect(ready.checkin.doneByIssue?.rows.flatMap(({ pulls }) => pulls)).toContainEqual(
+      expect.objectContaining({
+        number: 11,
+        production: { deployed: 2, affected: 2, reason: null, observedAt: iso(observedAt) },
+      })
+    );
     await use(f);
   } finally {
     f.close();
@@ -130,7 +163,7 @@ async function withFixture(use: (f: Fixture) => Promise<void>) {
 
 async function recovers(f: Fixture) {
   const after = await read(f);
-  expect(after.states).toEqual(complete);
+  expect(after.states).toEqual(readyStates);
   expect(after.values).toEqual(baseline);
   return after;
 }
@@ -173,11 +206,11 @@ for (const [name, flip] of [
   ["stamped to another generation", "staleSessions"],
   ["with no periods at all", "noSessions"],
 ] as const)
-  test(`S2 session periods ${name}: the session count and host receipts are unknown, and the rest stays complete`, () =>
+  test(`S2 session periods ${name}: only the session count and host receipts become unknown`, () =>
     withFixture(async (f) => {
       const restore = f.flip[flip]();
       const stale = await read(f);
-      expect(stale.states).toEqual({ ...complete, sessions: "unknown", hosts: "unknown" });
+      expect(stale.states).toEqual({ ...readyStates, sessions: "unknown", hosts: "unknown" });
       expect(stale.values).toEqual({
         ...baseline,
         sessions: null,
@@ -192,7 +225,7 @@ for (const [name, flip] of [
       await recovers(f);
     }));
 
-test("S3+S4 behind: every check-in and work figure is partial with the older data's time, the Pulls figures stay complete without the credit at merge or the prerequisite fallback", () =>
+test("S3+S4 behind: check-in and work figures have the older time, while Pulls keeps positive counts without credit at merge or the prerequisite fallback", () =>
   withFixture(async (f) => {
     const older = to - 30 * minute;
     const restore = f.flip.overviewBehind(older);
@@ -201,8 +234,7 @@ test("S3+S4 behind: every check-in and work figure is partial with the older dat
       ...every("partial"),
       sessions: "complete",
       hosts: "complete",
-      merged: "complete",
-      production: "complete",
+      production: "unknown",
       agentHours: "complete",
     });
     expect(behind.values).toEqual({
@@ -221,7 +253,6 @@ test("S3+S4 behind: every check-in and work figure is partial with the older dat
       hosts: iso(to),
       agentHours: iso(to),
       merged: iso(to),
-      production: iso(to),
       openPulls: iso(to),
       doneThrough: iso(to),
       notMergedThrough: iso(to),
@@ -249,7 +280,9 @@ test("S3+S4 behind after a real failed refresh: the core keeps the earlier prepa
       "openPulls",
     ] as const)
       expect([figure, failed.states[figure]]).toEqual([figure, "partial"]);
-    expect(failed.states.merged).toBe("complete");
+    expect(failed.claims.merged.state).toBe("partial");
+    expect(failed.claims.merged.detail).toMatch(creditReason);
+    expect(failed.claims.merged.detail).not.toContain("its refresh failed");
     expect(failed.overview.receipt.surfaceData?.reason).toBeTruthy();
     await f.republish();
     await recovers(f);
@@ -264,8 +297,7 @@ test("S3+S4 never prepared, with its earlier rows left in its tables: no check-i
       issues: "partial",
       sessions: "complete",
       hosts: "complete",
-      merged: "complete",
-      production: "complete",
+      merged: "partial",
       agentHours: "complete",
       openPulls: "partial",
       doneThrough: "partial",
@@ -350,8 +382,7 @@ test("S3+S4 still loading earlier days: every check-in and work figure is partia
       ...every("partial"),
       sessions: "complete",
       hosts: "complete",
-      merged: "complete",
-      production: "complete",
+      production: "unknown",
       agentHours: "complete",
     });
     expect(loading.values).toEqual({ ...baseline, merged: [[11, null]], open: [[12, null]] });
@@ -364,12 +395,9 @@ test("S5 missing while S3 is current: the Pulls figures are unknown with no numb
     const restore = f.flip.pullsMissing();
     const missing = await read(f);
     expect(missing.states).toEqual({
-      ...complete,
+      ...readyStates,
       merged: "unknown",
-      production: "unknown",
       openPulls: "unknown",
-      doneThrough: "partial",
-      notMergedThrough: "partial",
     });
     expect(missing.values).toEqual({ ...baseline, pulls: null, merged: [], open: [] });
     expect(missing.throughs).toMatchObject({
@@ -379,6 +407,8 @@ test("S5 missing while S3 is current: the Pulls figures are unknown with no numb
       notMergedThrough: iso(to),
     });
     const pullsGap = missing.claims.merged.detail ?? expect.unreachable();
+    expect(pullsGap).toMatch(/not ready/i);
+    expect(pullsGap).not.toMatch(creditReason);
     expect(missing.claims.doneThrough.detail).toContain(pullsGap);
     expect(missing.claims.notMergedThrough.detail).toContain(pullsGap);
     restore();
@@ -433,6 +463,117 @@ test("S5 behind on the same generation's tables: partial with the older data's t
     await recovers(f);
   }));
 
+test("omitting a finished issue's only saved credit leaves its Pulls counts unknown", async () => {
+  const f = await overviewFixture();
+  try {
+    const query = { root: "DEMO-3" };
+    const control = await readCheckin(f, query);
+    expect(control.pullCounts?.merged).toBe(1);
+    const [finished] = control.doneByIssue?.rows ?? [];
+    expect(finished?.key).toBe("DEMO-3");
+    expect(finished?.pulls.map(({ number }) => number)).toEqual([11]);
+
+    f.flip.omitPullCredit(11);
+    expect(
+      f.db
+        .query("SELECT state FROM pulls_snapshot WHERE number = 11 ORDER BY received DESC LIMIT 1")
+        .get()
+    ).toEqual({ state: "merged" });
+    const checkin = await readCheckin(f, query);
+    const receipt = checkin.coverage.find(({ source }) => source === pullsCoverageSources.credit);
+    expect(receipt).toMatchObject({
+      state: "unknown",
+      detail: expect.stringMatching(creditReason),
+    });
+    expect(checkin.claims).toMatchObject({
+      merged: { state: "unknown", through: null, detail: expect.stringMatching(creditReason) },
+      openPulls: { state: "unknown", through: null, detail: expect.stringMatching(creditReason) },
+      doneThrough: { state: "partial", detail: expect.stringMatching(creditReason) },
+      notMergedThrough: { state: "partial", detail: expect.stringMatching(creditReason) },
+      finished: { state: "complete" },
+      records: { state: "complete" },
+      agentHours: { state: "complete" },
+    });
+    expect(checkin.pullCounts).toBeNull();
+    expect(checkin.notMerged).toBeNull();
+    expect(checkin.counts).toEqual(control.counts);
+    expect(checkin.counts?.finished).toBe(1);
+    expect(checkin.doneByIssue).toMatchObject({
+      total: 1,
+      rows: [{ key: "DEMO-3", done: true, merges: null, pulls: [], agentMs: finished?.agentMs }],
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("an omitted open credit leaves no supported Done or Not merged list in its issue scope", async () => {
+  const f = await overviewFixture();
+  try {
+    const query = { root: "DEMO-2" };
+    const control = await readCheckin(f, query);
+    expect(
+      control.notMerged?.groups.flatMap(({ rows }) => rows.map(({ number }) => number))
+    ).toEqual([12]);
+
+    f.flip.omitPullCredit(12);
+    const checkin = await readCheckin(f, query);
+    expect(checkin.pullCounts).toBeNull();
+    expect(checkin.doneByIssue).toBeNull();
+    expect(checkin.notMerged).toBeNull();
+    expect(checkin.claims.finished.state).toBe("complete");
+    expect(checkin.counts?.finished).toBe(0);
+  } finally {
+    f.close();
+  }
+});
+
+test("an omitted credit keeps the other observed count and rows partial", async () => {
+  const f = await overviewFixture();
+  try {
+    const withoutMerge = f.flip.omitPullCredit(11);
+    const open = await readCheckin(f);
+    expect(open.pullCounts).toEqual({ open: 1, merged: 0, unknown: 0 });
+    expect(open.claims.openPulls).toMatchObject({
+      state: "partial",
+      detail: expect.stringMatching(creditReason),
+    });
+    expect(open.claims.merged).toMatchObject({
+      state: "unknown",
+      detail: expect.stringMatching(creditReason),
+    });
+    expect(open.notMerged?.groups.flatMap(({ rows }) => rows.map(({ number }) => number))).toEqual([
+      12,
+    ]);
+    expect(open.doneByIssue?.rows).toMatchObject([{ key: "DEMO-3", done: true, merges: null }]);
+    withoutMerge();
+
+    const withoutOpen = f.flip.omitPullCredit(12);
+    const merged = await readCheckin(f);
+    expect(merged.pullCounts).toEqual({ open: 0, merged: 1, unknown: 0 });
+    expect(merged.claims.merged).toMatchObject({
+      state: "partial",
+      detail: expect.stringMatching(creditReason),
+    });
+    expect(merged.claims.openPulls).toMatchObject({
+      state: "unknown",
+      detail: expect.stringMatching(creditReason),
+    });
+    expect(
+      merged.doneByIssue?.rows.flatMap(({ pulls }) => pulls.map(({ number }) => number))
+    ).toEqual([11]);
+    expect(merged.notMerged).toBeNull();
+    withoutOpen();
+
+    const control = await readCheckin(f);
+    expect(control.pullCounts).toEqual(baseline.pulls);
+    expect(control.doneByIssue?.rows[0]?.pulls[0]?.number).toBe(11);
+    expect(control.notMerged?.groups[0]?.rows[0]?.number).toBe(12);
+  } finally {
+    f.close();
+  }
+});
+
 test("S5 with rows the last read left behind: the Pulls figures and the Done and Not merged lines are partial and count them, the credit receipt says so, and the numbers stay", () =>
   withFixture(async (f) => {
     const changedAt = to - 45 * minute;
@@ -443,21 +584,8 @@ test("S5 with rows the last read left behind: the Pulls figures and the Done and
     expect(clean?.detail).not.toContain("Changed since");
     const restore = f.flip.pullsRowsBehind(12, changedAt);
     const behind = await read(f);
-    expect(behind.states).toEqual({
-      ...complete,
-      merged: "partial",
-      production: "partial",
-      openPulls: "partial",
-      doneThrough: "partial",
-      notMergedThrough: "partial",
-    });
-    for (const figure of [
-      "merged",
-      "production",
-      "openPulls",
-      "doneThrough",
-      "notMergedThrough",
-    ] as const) {
+    expect(behind.states).toEqual(readyStates);
+    for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const) {
       const detail = behind.claims[figure].detail ?? "";
       expect([figure, detail.includes("1 pull request")]).toEqual([figure, true]);
       expect([figure, detail.includes("20:15")]).toEqual([figure, true]);
@@ -477,64 +605,62 @@ test("S5 still loading earlier days: the Pulls figures are partial and keep thei
   withFixture(async (f) => {
     const restore = f.flip.pullsLoading(Date.parse("2026-12-23T00:00:00.000Z"));
     const loading = await read(f);
-    expect(loading.states).toEqual({
-      ...complete,
-      merged: "partial",
-      production: "partial",
-      openPulls: "partial",
-      doneThrough: "partial",
-      notMergedThrough: "partial",
-    });
+    expect(loading.states).toEqual(readyStates);
+    for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const) {
+      expect(loading.claims[figure].detail).toContain("23 Dec");
+      expect(loading.claims[figure].detail).toMatch(creditReason);
+    }
     expect(loading.values).toEqual(baseline);
     restore();
     await recovers(f);
   }));
 
-test("S5 complete only from a day before the window (probe F): the open list and its line are partial with that day, the lists after the window start and the checkpoint stay complete, and without the day everything is complete", () =>
+test("S5 complete only from before the window (probe F): only the open list and its line add the date unless the checkpoint reaches earlier", () =>
   withFixture(async (f) => {
     const completeFrom = Date.parse("2026-12-22T00:00:00.000Z");
     expect(fixtureQuery.from).toBe("2026-12-22T21:00:00.000Z");
     const restore = f.flip.pullsLoading(completeFrom);
     const loading = await read(f);
-    expect(loading.states).toEqual({
-      ...complete,
-      openPulls: "partial",
-      notMergedThrough: "partial",
-    });
+    expect(loading.states).toEqual(readyStates);
     for (const figure of ["openPulls", "notMergedThrough"] as const)
       expect([figure, loading.claims[figure].detail?.includes("22 Dec")]).toEqual([figure, true]);
+    for (const figure of ["merged", "doneThrough"] as const)
+      expect(loading.claims[figure].detail).not.toContain("22 Dec");
     expect(loading.values).toEqual(baseline);
     const earlyCheckpoint = await read(f, {}, "2026-12-21T12:00:00.000Z");
     expect(earlyCheckpoint.states).toMatchObject({ merged: "partial", doneThrough: "partial" });
     expect(earlyCheckpoint.claims.merged.detail).toContain("22 Dec");
+    expect(earlyCheckpoint.claims.doneThrough.detail).toContain("22 Dec");
     restore();
-    const control = await read(f);
-    expect(control.states).toEqual(complete);
-    expect((await read(f, {}, "2026-12-21T12:00:00.000Z")).states).toEqual(complete);
+    const control = await recovers(f);
+    for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const)
+      expect(control.claims[figure].detail).not.toContain("22 Dec");
+    const earlyControl = await read(f, {}, "2026-12-21T12:00:00.000Z");
+    expect(earlyControl.states).toEqual(readyStates);
+    expect(earlyControl.claims.merged.detail).not.toContain("22 Dec");
   }));
 
-test("S5 complete from just before the window start with no merge since the checkpoint: production is a true zero, not unknown", () =>
+test("S5 with no recorded merge since the checkpoint leaves production unknown", () =>
   withFixture(async (f) => {
-    // The tester's case: the pull request data is complete from a moment before the window
-    // starts, every linked state is known, and the selection merged nothing since the
-    // checkpoint. The merge set covers the window, so the figure is a zero, never unknown.
     const completeFrom = Date.parse(fixtureQuery.from) - 60_000;
     const afterTheMerge = iso(to - 30 * minute);
     const restore = f.flip.pullsLoading(completeFrom);
     const covered = await read(f, {}, afterTheMerge);
-    expect(covered.claims.merged.state).toBe("complete");
-    expect(covered.claims.production.state).toBe("complete");
-    expect(covered.checkin.production).not.toBeNull();
-    expect(covered.checkin.production).toMatchObject({
-      inProduction: 0,
-      partly: 0,
-      waiting: 0,
-      notKnown: 0,
+    expect(covered.claims.merged).toMatchObject({
+      state: "unknown",
+      through: null,
+      detail: expect.stringMatching(creditReason),
     });
+    expect(covered.claims.openPulls.state).toBe("partial");
+    expect(covered.checkin.pullCounts).toEqual({ open: 1, merged: 0, unknown: 0 });
+    expect(covered.claims.production.state).toBe("unknown");
+    expect(covered.claims.production.detail).toMatch(/verify.*every pull request credit/);
+    expect(covered.checkin.production).toBeNull();
     restore();
-    // A window whose earlier days are still loading has no zero to show: unknown with its reason.
+    // A window still loading also lacks a complete credit census.
     const inside = f.flip.pullsLoading(Date.parse("2026-12-23T12:00:00.000Z"));
     const loading = await read(f, {}, afterTheMerge);
+    expect(loading.claims.merged.detail).toContain("23 Dec");
     expect(loading.claims.production.state).toBe("unknown");
     expect(loading.checkin.production).toBeNull();
     inside();
@@ -545,14 +671,7 @@ test("S5 complete only from a day after the cut: every Pulls figure is partial a
   withFixture(async (f) => {
     const restore = f.flip.pullsLoading(Date.parse("2026-12-24T00:00:00.000Z"));
     const loading = await read(f);
-    expect(loading.states).toEqual({
-      ...complete,
-      merged: "partial",
-      production: "partial",
-      openPulls: "partial",
-      doneThrough: "partial",
-      notMergedThrough: "partial",
-    });
+    expect(loading.states).toEqual(readyStates);
     for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const) {
       const detail = loading.claims[figure].detail ?? "";
       expect([figure, detail.includes("23 Dec 21:00")]).toEqual([figure, true]);
@@ -585,7 +704,7 @@ test("S7 a participating host with no transcript receipt: the session count and 
   withFixture(async (f) => {
     const restore = f.flip.hostMissing("beta");
     const missing = await read(f);
-    expect(missing.states).toEqual({ ...complete, sessions: "partial", hosts: "partial" });
+    expect(missing.states).toEqual({ ...readyStates, sessions: "partial", hosts: "partial" });
     expect(missing.values).toEqual({
       ...baseline,
       receiptHosts: [
@@ -604,11 +723,11 @@ test("S7 a participating host with no transcript receipt: the session count and 
 test("S7 a host read through the cutoff is complete, and one read a millisecond short of it is partial", () =>
   withFixture(async (f) => {
     const atCutoff = f.flip.hostThrough("beta", to);
-    expect((await read(f)).states).toEqual(complete);
+    expect((await read(f)).states).toEqual(readyStates);
     atCutoff();
     const restore = f.flip.hostThrough("beta", to - 1);
     const short = await read(f);
-    expect(short.states).toEqual({ ...complete, sessions: "partial", hosts: "partial" });
+    expect(short.states).toEqual({ ...readyStates, sessions: "partial", hosts: "partial" });
     expect(short.values.checkinHosts).toEqual([
       ["alpha", iso(to)],
       ["beta", iso(to - 1)],
@@ -622,7 +741,7 @@ test("S7 a host receipt read through the cutoff but not complete there: the sess
     const detail = "Example transcript gap on farm-1.";
     const restore = f.flip.hostPartial("beta", to - hour, detail);
     const partial = await read(f);
-    expect(partial.states).toEqual({ ...complete, sessions: "partial", hosts: "partial" });
+    expect(partial.states).toEqual({ ...readyStates, sessions: "partial", hosts: "partial" });
     expect(partial.values.checkinHosts).toEqual([
       ["alpha", iso(to)],
       ["beta", iso(to)],
@@ -634,23 +753,21 @@ test("S7 a host receipt read through the cutoff but not complete there: the sess
     await recovers(f);
   }));
 
-test("S8 a failed latest refresh: the last good data is still served, every read-through line says the refresh failed, and no figure changes", () =>
+test("S8 a failed latest refresh keeps the last good values and adds the failure to each read-through line", () =>
   withFixture(async (f) => {
     const restore = f.flip.refreshFailed();
     const failed = await read(f);
     expect(failed.states).toEqual({
-      ...complete,
-      doneThrough: "partial",
-      notMergedThrough: "partial",
+      ...readyStates,
       recordsThrough: "partial",
       workThrough: "partial",
     });
     expect(failed.values).toEqual(baseline);
     expect(failed.throughs).toEqual(allThrough(iso(to)));
     const lines = ["doneThrough", "notMergedThrough", "recordsThrough", "workThrough"] as const;
-    const said = new Set(lines.map((line) => failed.claims[line].detail));
-    expect(said.size).toBe(1);
-    expect([...said][0]).toBeTruthy();
+    const notice = failed.claims.recordsThrough.detail ?? expect.unreachable();
+    expect(notice).toMatch(/latest data refresh failed/i);
+    for (const line of lines) expect(failed.claims[line].detail).toContain(notice);
     restore();
     await recovers(f);
   }));
@@ -670,21 +787,22 @@ test("S8 with every source of a block missing: the unknown block's reason keeps 
     await recovers(f);
   }));
 
-test("a checkpoint before the retained start makes Issues done, the records, the checkpoint and the Done line partial, and nothing else", () =>
+test("a checkpoint before the retained start adds a gap to the finished count, records, checkpoint and Done line", () =>
   withFixture(async (f) => {
     const early = await read(f, {}, iso(from - hour));
     expect(early.states).toEqual({
-      ...complete,
+      ...readyStates,
       finished: "partial",
-      doneThrough: "partial",
       records: "partial",
       checkpoint: "partial",
     });
     expect(early.claims.checkpoint.detail).toBe(early.claims.records.detail);
     expect(early.claims.finished.detail).toBe(early.claims.records.detail);
-    expect(early.claims.doneThrough.detail).toBe(early.claims.records.detail);
+    const gap = early.claims.records.detail ?? expect.unreachable();
+    expect(early.claims.doneThrough.detail).toContain(gap);
     const atStart = await read(f, {}, iso(from));
-    expect(atStart.states).toEqual(complete);
+    expect(atStart.states).toEqual(readyStates);
+    expect(atStart.claims.doneThrough.detail).not.toContain(gap);
   }));
 
 test("an experiment selection: every issue-record figure is unknown with one reason, never a zero", () =>
@@ -712,19 +830,20 @@ test("an experiment selection: every issue-record figure is unknown with one rea
     });
   }));
 
-test("a ready cohort with no sessions, pull requests or changes reads complete zeros", () =>
+test("a ready cohort with no sessions, pull requests or changes keeps the independently supported zeros", () =>
   withFixture(async (f) => {
     const empty = await read(f, { root: "DEMO-6" });
-    expect(empty.states).toEqual(complete);
+    const emptyStates: States = { ...readyStates, merged: "unknown", openPulls: "unknown" };
+    expect(empty.states).toEqual(emptyStates);
     expect(empty.values).toMatchObject({
       issues: 1,
       sessions: 0,
       work: { total: 1, open: 1, done: 0, unknown: 0 },
-      pulls: { open: 0, merged: 0 },
+      pulls: null,
       checkin: { changes: 0, finished: 0, decisions: 0, summaries: 0 },
     });
     const none = await read(f, { root: "DEMO-99" });
-    expect(none.states).toEqual(complete);
+    expect(none.states).toEqual(emptyStates);
     expect(none.values).toMatchObject({ issues: 0, work: { total: 0 }, workRows: [] });
     expect(none.overview.work.history).toEqual({ basis: "scope-at-end", points: [] });
   }));

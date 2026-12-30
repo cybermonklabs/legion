@@ -7,7 +7,6 @@ import { createHandler } from "./http";
 import { openModel } from "./model";
 import { processRow } from "./process-row";
 import { startReadPool } from "./read-pool";
-import { childEnvironment } from "./service.fixture";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
@@ -97,7 +96,6 @@ processRow(
     const writer = Bun.spawn({
       cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
       env: {
-        ...childEnvironment,
         ACTIVITY_DB_PATH: join(temp(), "model.sqlite"),
         ACTIVITY_TRANSCRIPT_STORE_URL: store.server.url.href,
         ACTIVITY_REFRESH_SECONDS: "3600",
@@ -152,11 +150,10 @@ const storeProbe = {
     }),
   ],
 };
-await runService({ path: import.meta.path, surfaces: [storeProbe] });
+await runService(() => ({ path: import.meta.path, surfaces: [storeProbe] }));
 `
     );
     const env = {
-      ...childEnvironment,
       ACTIVITY_DB_PATH: database,
       ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
     };

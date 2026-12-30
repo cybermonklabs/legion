@@ -17,14 +17,17 @@ const directory = temporaryDirectories("activity-surfaces", { root: bunModuleRoo
 test("a conventional surface appears in the built app without editing a list", async () => {
   const root = await directory();
   const entries = resolve(root, "surfaces");
+  const loads = resolve(root, "surface-loads");
   await Bun.write(
     resolve(root, "app.ts"),
-    `import { loadSurfaceModules } from ${JSON.stringify(resolve(import.meta.dir, "surface-modules.ts"))}; export const surfaces = await loadSurfaceModules();`
+    `export { loadSurfaceModules } from ${JSON.stringify(resolve(import.meta.dir, "surface-modules.ts"))};`
   );
   await Bun.write(resolve(entries, "ignored.ts"), 'throw Error("Not a surface");');
   await Bun.write(
     resolve(entries, "probe/index.ts"),
-    `import { z } from ${JSON.stringify(await Bun.resolve("zod", import.meta.dir))};
+    `import { appendFileSync } from "node:fs";
+      import { z } from ${JSON.stringify(await Bun.resolve("zod", import.meta.dir))};
+      appendFileSync(${JSON.stringify(loads)}, "surface loaded\\n");
       export const migrations = [{ id: "probe.001", sql: "CREATE TABLE probe (id TEXT NOT NULL, value INTEGER NOT NULL)" }];
       export const refresh = (store) => [{ surface: "probe", async prepare(cut, signal) {
         let value;
@@ -67,7 +70,10 @@ test("a conventional surface appears in the built app without editing a list", a
   if (!output) throw new Error("No built test app");
   const bundled = resolve(root, "bundle.js");
   await Bun.write(bundled, output);
-  const { surfaces } = await import(bundled);
+  const { loadSurfaceModules: loadBundledSurfaces } = await import(bundled);
+  expect(await Bun.file(loads).text()).toBe("surface loaded\n");
+  const surfaces = await loadBundledSurfaces();
+  expect(await Bun.file(loads).text()).toBe("surface loaded\nsurface loaded\n");
   let queryInvalid = false;
   const parameters: string[] = [];
   const upstream = Bun.serve({

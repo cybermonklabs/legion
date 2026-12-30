@@ -122,14 +122,11 @@ function hoursOf(model: Model, [host, session]: Key, { intervals, calls }: Recor
     }
   for (const [key, { ms, starts, slices }] of rows) {
     const [start, name] = JSON.parse(key) as [number, string];
-    model.db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, ?, ?, ?)", [
-      host,
-      session,
-      start,
-      name,
-      ms,
-      starts,
-    ]);
+    model.db.run(
+      `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [host, session, start, name, ms, starts]
+    );
     model.db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, ?, ?)", [
       host,
       session,

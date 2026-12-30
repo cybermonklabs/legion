@@ -190,7 +190,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       answers.push({ experiment, ...(await answer(model, window, experiment, project)) });
     const unread = await (async () => {
       using fresh = provedRouteModel();
-      return answer(fresh, window, "exp-a", project);
+      return await answer(fresh, window, "exp-a", project);
     })();
     expect(
       answers.map(({ experiment, status, sessions, grades, shown }) => ({

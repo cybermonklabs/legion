@@ -72,6 +72,38 @@ function exact({ from, to }: { from: string; to: string }): Window {
   return { from: formatExperimentTime(lower), to: formatExperimentTime(upper) };
 }
 
+function saveCalls(model: Model, through = day.to) {
+  prepared(model, experimentSurface, "g", day.to);
+  model.db.run(
+    "INSERT OR REPLACE INTO experiment_read_window (id, read_from, read_to, tool_cut) VALUES (1, ?, ?, ?)",
+    [day.from, through, day.to]
+  );
+  model.db.run("INSERT OR REPLACE INTO experiment_call_snapshot VALUES ('g', ?)", [through]);
+}
+
+function saveTool(
+  model: Model,
+  session: readonly [string, string],
+  start: number,
+  name = "bash",
+  from = 0,
+  to = 1000
+) {
+  model.db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, ?, ?, 1, ?)", [
+    ...session,
+    start,
+    name,
+    to - from,
+    day.to,
+  ]);
+  model.db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, ?, ?)", [
+    ...session,
+    start,
+    name,
+    JSON.stringify([[from, to, 1]]),
+  ]);
+}
+
 type ListAnswer = ExperimentList;
 const item = async (
   model: Model,
@@ -126,8 +158,7 @@ describe("the Experiment readers' windows", () => {
   test("the fractional upper bound includes the stored millisecond just inside it", async () => {
     using model = experimentModel();
     model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
-    prepared(model, experimentSurface, "g", day.to);
-    model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+    saveCalls(model);
     mergesRead(model);
     const points = [
       [999, 3],
@@ -139,10 +170,7 @@ describe("the Experiment readers' windows", () => {
       day.from,
       JSON.stringify(points),
     ]);
-    model.db.run(
-      "INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'shell', '[[1000,1002,1]]')",
-      [...measured, day.from]
-    );
+    saveTool(model, measured, day.from, "shell", 1000, 1002);
     for (const [millisecond] of points) proofMerged(model, millisecond, day.from + millisecond);
     const fromNs = 999_750_000n;
     const toNs = 1_000_250_000n;
@@ -174,19 +202,12 @@ describe("the Experiment readers' windows", () => {
     using model = experimentModel();
     const { db } = model;
     db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
-    prepared(model, experimentSurface, "g", day.to);
-    db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+    saveCalls(model);
     db.run("INSERT INTO experiment_cost_hours VALUES (?, ?, ?, 7, 1)", [...measured, day.from]);
-    db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, 'first', 1000, 1)", [
-      ...measured,
-      day.from,
-    ]);
+    saveTool(model, measured, day.from, "first");
+    saveTool(model, measured, day.from + hour, "last", 0, 1);
     db.run(
       "INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[0,null],[1,7]]'), (?, ?, ?, '[[0,5]]')",
-      [...measured, day.from, ...measured, day.from + hour]
-    );
-    db.run(
-      "INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'first', '[[0,1000,1]]'), (?, ?, ?, 'last', '[[0,1,1]]')",
       [...measured, day.from, ...measured, day.from + hour]
     );
     const result = await item(model, {
@@ -217,10 +238,8 @@ describe("the Experiment readers' windows", () => {
       db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
       db.run("DELETE FROM uncounted_work");
       db.run("DELETE FROM work_hours");
-      prepared(model, experimentSurface, "g", day.to);
-      db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+      saveCalls(model);
       costHour(model, measured, day.from, 100);
-      toolHour(model, measured, day.from);
       db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, ?)", [
         ...measured,
         day.from,
@@ -229,11 +248,7 @@ describe("the Experiment readers' windows", () => {
           [hour - 1, 5],
         ]),
       ]);
-      db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'shell', ?)", [
-        ...measured,
-        day.from,
-        JSON.stringify([[0, hour, 1]]),
-      ]);
+      saveTool(model, measured, day.from, "shell", 0, hour);
       for (const row of workHours([day.from], [day.from + hour], day.from)) {
         db.run("INSERT INTO work_hours VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
           ...measured,
@@ -295,8 +310,7 @@ describe("the Experiment readers' windows", () => {
 
   test("partial call coverage names the exact requested bound where it is covered", async () => {
     using model = experimentModel();
-    prepared(model, experimentSurface, "g", day.to);
-    model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.from + 1_000]);
+    saveCalls(model, day.from + 1_000);
     const from = "2026-12-26T00:00:00.99975Z";
     const result = await item(model, { from, to: "2026-12-26T00:00:01.00025Z" });
     expect(result.status).toBe(200);
@@ -308,7 +322,7 @@ describe("the Experiment readers' windows", () => {
     });
   });
 
-  test("an hourly-only cache cannot answer a window trimmed by a nanosecond", async () => {
+  test("an hourly cache without an observation is unknown for whole and trimmed windows", async () => {
     using model = experimentModel();
     prepared(model, experimentSurface, "g", day.to);
     costHour(model, measured, day.from, 7);
@@ -321,7 +335,7 @@ describe("the Experiment readers' windows", () => {
       whole.body.tools.state,
       trimmed.status,
       trimmed.body.tools.state,
-    ]).toEqual([200, "costed", 200, "notRead"]);
+    ]).toEqual([200, "notRead", 200, "notRead"]);
   });
 
   test("narrowing the window preserves the original work states and tool classes", async () => {
@@ -330,8 +344,7 @@ describe("the Experiment readers' windows", () => {
     db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
     db.run("DELETE FROM uncounted_work");
     db.run("DELETE FROM work_hours");
-    prepared(model, experimentSurface, "g", day.to);
-    db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+    saveCalls(model);
     db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[800,3]]')", [
       ...measured,
       day.from,
@@ -351,12 +364,7 @@ describe("the Experiment readers' windows", () => {
           row.edges,
         ]);
       }
-      db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, ?, ?)", [
-        ...measured,
-        day.from,
-        tool,
-        JSON.stringify([[from, to, 1]]),
-      ]);
+      saveTool(model, measured, day.from, tool, from, to);
     }
     const values = async (from: string, to: string) => {
       const result = await item(model, { from, to });
@@ -532,7 +540,7 @@ test("the Experiment item reports incomplete work when a host has no committed t
   using model = experimentModel();
   mergesRead(model);
   proofMerged(model, 1, day.from + 3 * hour);
-  prepared(model, experimentSurface, "g", day.to);
+  saveCalls(model);
   model.db.run("DELETE FROM uncounted_work");
   model.db.run(
     "DELETE FROM experiment_memberships WHERE session_id IN ('no-coverage', 'unmeasured')"
@@ -696,7 +704,7 @@ function measuredPair() {
     "INSERT INTO coverage VALUES ('intervals','box-1',?1,'complete',NULL,?1), ('intervals','box-2',?1,'complete',NULL,?1)",
     [day.to]
   );
-  prepared(model, experimentSurface, "g", day.to);
+  saveCalls(model);
   for (const [member, price] of [
     [measured, 11],
     [uncounted, 7],
@@ -704,7 +712,7 @@ function measuredPair() {
     workHour(model, member, day.from + hour);
     costHour(model, member, day.from + hour, price);
   }
-  toolHour(model, measured, day.from + hour);
+  saveTool(model, measured, day.from + hour);
   mergesRead(model);
   proofMerged(model, 1, day.from + 3 * hour);
   return model;
@@ -864,7 +872,7 @@ test("a negative source cost cannot hide in a positive sum or appear on the wire
 
 test("an unread host does not hide tool time for sessions on a host whose calls were read", async () => {
   using model = measuredPair();
-  toolHour(model, uncounted, day.from + hour);
+  saveTool(model, uncounted, day.from + hour);
   const covered = await item(model, fullWindow);
   expect(covered.status).toBe(200);
   expect(sessionOf(covered.body, "measured")?.tools).toEqual([{ class: "bash", ms: 1000 }]);
@@ -1025,7 +1033,7 @@ test.each([
     "tools without a model call",
     (model: Model) => {
       noModelCall(model);
-      toolHour(model, uncounted, day.from + hour);
+      saveTool(model, uncounted, day.from + hour);
     },
     knownWork,
     unknownCost,
@@ -1067,7 +1075,7 @@ test.each([
   ],
   [
     "partial calls",
-    (model: Model) => prepared(model, experimentSurface, "g", day.to - hour),
+    (model: Model) => saveCalls(model, day.to - hour),
     knownWork,
     [null, null, null, null],
     "partial",

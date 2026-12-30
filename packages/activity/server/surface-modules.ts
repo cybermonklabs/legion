@@ -10,8 +10,12 @@ import { surfaceDirectory, surfacePaths } from "./surface-paths";
 
 /** The parent side of a surface child process: messages use structured clone serialization. */
 export interface SurfaceChild {
-  readonly pid: number;
+  /** The process ID, or a rejection if the process could not start. */
+  readonly started: Promise<number>;
+  /** The exit code reported once the launcher has closed. */
   readonly exited: Promise<number>;
+  /** A synchronous handoff refusal reported while the launcher still needs to exit. */
+  readonly handoffFailure?: { cause: unknown };
   send(message: unknown): void;
   kill(signal?: NodeJS.Signals): void;
   /** Resident memory in bytes; undefined once the process is gone. */
@@ -37,8 +41,8 @@ export type MainRouteDependencies = {
     projects: readonly string[],
     saved?: IssueTimelineReplayProof
   ): IssueTimelineReplayVisibility;
-  /** Starts the named surface process from the service's entry file. The service kills the child
-   * when it stops. */
+  /** Requests a surface process from the service's entry file. The service stops it on shutdown,
+   * including launches still in progress. */
   spawnSurface(name: string, receive: (message: unknown) => void): SurfaceChild;
 };
 export type SurfaceProcess = {
@@ -60,7 +64,6 @@ export async function loadSurfaceModules(
 ): Promise<SurfaceModule[]> {
   return Promise.all(
     surfacePaths(directory).map(async (path): Promise<SurfaceModule> => {
-      // The source runner loads new surfaces from disk. The build replaces this module with static imports.
       const module = await import(path);
       if (typeof module.routes !== "function")
         throw new Error(`Activity surface must export routes(): ${path}`);

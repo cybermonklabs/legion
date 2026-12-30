@@ -11,6 +11,11 @@ import {
 } from "../sources/store";
 import type { ReadCut } from "../sources/types";
 import { recordExperimentRefusal } from "./experiment-refusals";
+import {
+  historyReplicaSources,
+  publishReplicaRead,
+  replicaSourcesToRetry,
+} from "./replica-recovery";
 
 export type WriteGeneration = (db: Database, generation: string) => undefined;
 
@@ -32,6 +37,14 @@ export interface PartialWrite {
   completeFrom: number;
   /** An opted-in foreground write sets this to retract coverage from its previous checkpoint. */
   invalidates?: true;
+  replacesHistory?: true;
+  provedHistorySources?: readonly string[];
+}
+
+interface ReceiptOnlyWrite {
+  write: WriteGeneration;
+  completeFrom: null;
+  receiptOnly: true;
 }
 
 /** An earlier part and any replica sources whose status the history read could not verify. */
@@ -40,7 +53,7 @@ export interface HistoryPart {
   completeFrom: number | null;
   /** A part writes more rows while other pending rows still require the same frontier. */
   keepsFrontier?: true;
-  unavailableReplicaSources?: readonly string[];
+  proof?: { unavailable: readonly string[] } | "committed";
 }
 
 /** A surface's last good preparation and its last failure. */
@@ -75,8 +88,9 @@ export interface SurfaceStepContext {
   };
   /** The surface's last good preparation, or null if it has none. */
   last: SurfacePreparation | null;
-  /** A stored read without the current replica checks cannot serve as an incremental base. */
+  /** A stored read that still needs replica verification cannot serve as an incremental base. */
   resetCheckpoint?: boolean;
+  blockedHistorySources?: readonly string[];
   /** The merged credits the Pulls step is preparing for this publication. */
   pullCredits?: Promise<readonly MergedPullCredit[]>;
   /** Supplies the prepared merged credits from the Pulls step. */
@@ -130,7 +144,7 @@ export interface RefreshStep {
     cut: ReadCut,
     signal: AbortSignal,
     context: SurfaceStepContext
-  ): Promise<WriteGeneration | PartialWrite>;
+  ): Promise<WriteGeneration | PartialWrite | ReceiptOnlyWrite>;
   /** Encodes a shared preparation or write deadline in the surface's failure receipt. */
   timeoutReceipt?(reason: string): SurfacePreparationError;
   /**
@@ -230,6 +244,10 @@ type Prepared =
       writes: WriteGeneration[];
       completeFrom: number | null;
       historyAdvanced: boolean;
+      receiptOnly: boolean;
+      replacesHistory: boolean;
+      provedHistorySources: readonly string[];
+      replacesCheckpoint: boolean;
       preparedMs: number;
       needsPullCredits: boolean;
     }
@@ -246,7 +264,8 @@ export async function prepareSurfaces(
   cut: ReadCut,
   signal: AbortSignal,
   budgetMs: number,
-  replicaChecked = false
+  unavailableAtStart: ReadonlySet<string> | null = null,
+  inheritedReplicaReads = false
 ): Promise<Prepared[]> {
   if (steps.length === 0) return [];
   const bySurface = new Map<string, RefreshStep[]>();
@@ -266,16 +285,26 @@ export async function prepareSurfaces(
   });
   stopped.catch(() => undefined);
   const reads = db.query<{ generation: string }, [string]>(
-    "SELECT generation_id AS generation FROM surface_replica_reads WHERE surface = ?"
+    `SELECT generation_id AS generation FROM surface_replica_reads
+     WHERE surface = ?1 AND NOT EXISTS (SELECT 1 FROM surface_history_unverified WHERE surface = ?1)`
   );
   const lasts = new Map(
     [...bySurface.keys()].map((name) => {
       const last = surfacePreparation(db, name);
       const resetCheckpoint =
-        replicaChecked &&
+        unavailableAtStart !== null &&
         last?.generation != null &&
-        reads.get(name)?.generation !== last.generation;
-      return [name, { last: resetCheckpoint ? null : last, resetCheckpoint }];
+        (inheritedReplicaReads ||
+          reads.get(name)?.generation !== last.generation ||
+          replicaSourcesToRetry(db, name).some((source) => !unavailableAtStart.has(source)));
+      const blockedHistorySources =
+        unavailableAtStart?.size && last?.generation != null && name === pullsSurface
+          ? historyReplicaSources(db, name).filter((source) => unavailableAtStart.has(source))
+          : [];
+      return [
+        name,
+        { last: resetCheckpoint ? null : last, resetCheckpoint, blockedHistorySources },
+      ];
     })
   );
   const pullCredits =
@@ -319,8 +348,18 @@ export async function prepareSurfaces(
           const fillsHistory = list.some((step) => step.prepareHistory);
           const previousCompleteFrom = fillsHistory ? (context.last?.completeFrom ?? null) : null;
           let completeFrom: number | null = null;
+          let receiptOnly = false;
+          let replacesHistory = false;
+          const provedHistorySources: string[] = [];
           const writes = results.map((result) => {
             if (typeof result === "function") return result;
+            if ("receiptOnly" in result) {
+              receiptOnly = true;
+              return result.write;
+            }
+            replacesHistory ||= result.replacesHistory === true;
+            if (result.replacesHistory && result.provedHistorySources)
+              provedHistorySources.push(...result.provedHistorySources);
             if (!Number.isSafeInteger(result.completeFrom))
               throw new StepResultError("its step returned a checkpoint that is not a time");
             const from =
@@ -339,6 +378,10 @@ export async function prepareSurfaces(
             writes,
             completeFrom,
             needsPullCredits,
+            receiptOnly,
+            replacesHistory,
+            provedHistorySources,
+            replacesCheckpoint: context.last?.generation == null || replacesHistory,
             historyAdvanced:
               previousCompleteFrom !== null &&
               completeFrom !== null &&
@@ -387,7 +430,7 @@ export function writeSurfaces(
   generation: string,
   observedAt: number,
   budgetMs: number,
-  replicaChecked = false
+  unavailable: ReadonlySet<string> | null = null
 ) {
   const keep = db.query(`INSERT INTO surface_preparations VALUES (?1, ?2, ?3, ?4, NULL, NULL)
     ON CONFLICT (surface) DO UPDATE SET generation_id = ?2, observed_at = ?3, complete_from = ?4,
@@ -428,13 +471,29 @@ export function writeSurfaces(
       if (item.preparedMs + (performance.now() - started) > budgetMs)
         reason = timedOut(item.steps, budgetMs).receipt;
       // The state is written in the savepoint too, so a failure here also rolls the write back.
-      else {
+      else if (!item.receiptOnly) {
         keep.run(item.surface, generation, observedAt, item.completeFrom);
-        if (replicaChecked)
-          db.run(`INSERT OR REPLACE INTO surface_replica_reads VALUES (?, ?)`, [
-            item.surface,
-            generation,
-          ]);
+        if (item.replacesHistory)
+          db.run("DELETE FROM surface_history_unverified WHERE surface = ?", [item.surface]);
+        if (unavailable !== null) {
+          db.run(
+            `INSERT OR REPLACE INTO surface_replica_reads
+             SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM surface_history_unverified WHERE surface = ?1)`,
+            [item.surface, generation]
+          );
+          publishReplicaRead(db, item.surface, unavailable, item.replacesCheckpoint);
+          if (item.replacesHistory)
+            db.run(
+              `DELETE FROM replica_coverage_notices WHERE surface = ?
+               AND (source NOT IN (SELECT value FROM json_each(?)) OR
+                    source IN (SELECT value FROM json_each(?)))`,
+              [
+                item.surface,
+                JSON.stringify([...unavailable]),
+                JSON.stringify(item.provedHistorySources),
+              ]
+            );
+        }
         if (item.completeFrom === null && item.steps.some((step) => step.prepareHistory))
           db.run("DELETE FROM surface_history_status WHERE surface = ?", [item.surface]);
         else if (item.historyAdvanced)
@@ -454,6 +513,7 @@ export function writeSurfaces(
     }
     if (reason === null) {
       db.run("RELEASE surface_step");
+      if (item.receiptOnly) continue;
       kept.push(...item.steps);
       if (item.surface === pullsSurface) publishedPulls = true;
     } else {
