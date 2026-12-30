@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A stopped root now resumes when a person moves it back to todo, also when the issue reconcile's
+  read of Dispatch recorded that todo before the move's own event reached the issue worker. Before,
+  the worker cleared the stop but took the event as older than the record, so the root stayed out of
+  the workflow with no stop to show for it. The worker now applies the move at the facts the record
+  holds: their sequence, title, rank and resolution stay, and the root is admitted again on the
+  person's move.
+time: 2026-12-30T22:40:58Z
+custom:
+  Issue: INFRA-9179
