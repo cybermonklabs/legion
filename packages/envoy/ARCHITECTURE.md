@@ -904,7 +904,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The read of that entry after the create takes in a note that arrives in between.
   Where that read or its write fails, the record stays without those attempts, an ERROR names the entry's key, and the delivery is not retried for it.
   A later read of the re-run's jobs from GitHub can place them, but not for a job that the verdict rule leaves out.
-  A webhook for several pull requests at one commit continues past an unread record and writes the healthy records, then returns the unread error for retry rather than a size refusal.
+
+- A webhook for several pull requests at one commit continues past an unread record and writes the healthy records, then returns the unread error for retry rather than a size refusal.
   An overflow-marked record's bound (`contracts.ErrCIRecordBound`) permits the delivery to continue, but never masks an unread record or pending entry.
   A bare size refusal remains 422; a storage-size refusal remains retryable 503.
   A webhook that names no pull request takes its records from the listener's copy and continues only while that copy can be served.
