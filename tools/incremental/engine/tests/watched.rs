@@ -687,7 +687,7 @@ fn a_program_that_uses_its_own_file_after_its_code_began_runs_when_that_changes_
 }
 
 /// Runs units whose program is a copy of `prog` that lies in this directory only for this run. Gives those that ran.
-fn ran_in(project: &mut Project, dir: &str) -> Vec<String> {
+fn ran_in(project: &mut Project, dir: &str) -> BTreeMap<String, String> {
     let at = format!("{dir}/prog");
     fs::create_dir(project.scratch.path(dir)).unwrap();
     fs::copy(project.scratch.path("prog"), project.scratch.path(&at)).unwrap();
@@ -703,7 +703,7 @@ fn ran_in(project: &mut Project, dir: &str) -> Vec<String> {
     ];
     let unit = |(name, what): (&str, &str)| format!("{name}=after:{at}:{}", what.replace("{at}", &at));
     project.units = does.iter().map(|one| &*unit(*one).leak()).collect();
-    let ran = project.ran();
+    let ran = project.run().into_iter().filter(|(_, how)| how.starts_with("ran")).collect();
     fs::remove_dir_all(project.scratch.path(dir)).unwrap();
     ran
 }
@@ -714,16 +714,17 @@ fn ran_in(project: &mut Project, dir: &str) -> Vec<String> {
 fn what_stands_for_the_bytes_of_a_program_counts_for_a_unit_that_used_them_after_its_start() {
     let mut project = Project::new(&[], &["--watch", "--accept", "plug-in"]);
     fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), project.scratch.path("prog")).unwrap();
-    assert_eq!(ran_in(&mut project, "one").len(), 8);
+    let after_edit = ["again", "cat", "child", "exe", "never", "read", "swaps"];
+    // One never said that its start was over, and one put another file there.
     let whole = ["never", "swaps"];
-    assert_eq!(
-        ran_in(&mut project, "two"),
-        whole,
-        "one never said that its start was over, one put another file there"
-    );
+    assert_eq!(ran_in(&mut project, "one").len(), 8);
+    let ran = ran_in(&mut project, "two");
+    assert!(ran.keys().eq(&whole), "{ran:#?}");
     edit_program(&project);
-    assert_eq!(ran_in(&mut project, "three"), ["again", "cat", "child", "exe", "never", "read", "swaps"]);
-    assert_eq!(ran_in(&mut project, "four"), whole);
+    let ran = ran_in(&mut project, "three");
+    assert!(ran.keys().eq(&after_edit), "{ran:#?}");
+    let ran = ran_in(&mut project, "four");
+    assert!(ran.keys().eq(&whole), "{ran:#?}");
     let has = |unit: &str| {
         let record = project.records(unit)[0].to_string();
         (record.contains(r#"{"own":["bytes","prog"]}"#), record.contains(r#"/prog""#))

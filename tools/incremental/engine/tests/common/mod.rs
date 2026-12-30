@@ -7,12 +7,13 @@ use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::foreseen::Entry;
 use incremental::message::{
-    Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, Question, Ran, Two,
-    Unit, Use, Why,
+    Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer,
+    Question, Ran, ToPut, Two, Unit, Use, Why,
 };
-use incremental::plugin::{Event, Plugin, WithoutRun};
+use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -98,10 +99,14 @@ type AnswerWith<'a> = Box<dyn FnMut(Option<&str>, &Question) -> Given + 'a>;
 type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
 type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
 type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
+type PutWith<'a> = Box<dyn FnMut(&str, &[ToPut]) -> Vec<PutAnswer> + 'a>;
 
 /// A unit, its output, what lies there once it is put back, what the file has in it where it is one, and how many questions
 /// came before.
 pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize);
+
+/// What a plug-in does with the units that the next run starts.
+pub type HearsLater<'a> = Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>;
 
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
@@ -143,10 +148,16 @@ pub struct Closures<'a> {
     pub claim: Option<ClaimWith<'a>>,
     /// Each unit that the engine claimed or let go, in turn.
     pub claims: RefCell<Vec<String>>,
+    /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
+    pub hears_later: Option<HearsLater<'a>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
     pub foreseen: Vec<PutBack>,
+    /// What it says of the outputs that would be put back ([`Plugin::before_put`]). Without it, it has no word for them.
+    pub before_put: Option<PutWith<'a>>,
+    /// Each time that [`Plugin::before_put`] was asked: the unit, and the names of its outputs.
+    pub puts_asked: RefCell<Vec<(String, Vec<String>)>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     /// How many requests it takes at a time.
@@ -187,8 +198,11 @@ impl<'a> Closures<'a> {
             loaded: None,
             claim: None,
             claims: RefCell::default(),
+            hears_later: None,
             without_run: RefCell::default(),
             foreseen: Vec::new(),
+            before_put: None,
+            puts_asked: RefCell::default(),
             clock: None,
             takes: 1,
             slowest: None,
@@ -360,6 +374,16 @@ impl Plugin for Closures<'_> {
         Ok(())
     }
 
+    fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
+        self.hears_later.as_mut().map_or(Ok(false), |hears| hears(units))
+    }
+
+    fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
+        let names = puts.iter().map(|put| put.name.clone()).collect();
+        self.puts_asked.borrow_mut().push((unit.to_owned(), names));
+        Ok(self.before_put.as_mut().map(|answer| answer(unit, puts)))
+    }
+
     fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {
         let before = self.asked.borrow().len();
         let text = file.map(|file| fs::read_to_string(file).unwrap());
@@ -401,6 +425,7 @@ pub fn needs(name: &str, needs: &[&str]) -> Unit {
         asker: None,
         standpoint: None,
         needs,
+        after: Vec::new(),
         makes: false,
         needed_alone: false,
         beside: None,
@@ -469,6 +494,7 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         parts: Vec::new(),
         used: None,
         touched: Vec::new(),
+        own: None,
         sets: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Yes,
@@ -495,9 +521,16 @@ pub fn ran_for(end: &End, question: &Question) -> bool {
     matches!(end, End::Ran(Why::Changed { question: changed, .. }, _) if changed == question)
 }
 
-/// Whether a unit ran because its record may not be used, for a reason that has these words.
-pub fn ran_without(end: &End, words: &str) -> bool {
-    matches!(end, End::Ran(Why::Excluded(why), _) if why.contains(words))
+/// Whether a unit ran because its record may not be used, for a reason of this kind ([`kind_of`]) that has these words.
+pub fn ran_without(end: &End, kind: &str, words: &str) -> bool {
+    matches!(end, End::Ran(Why::Excluded(why), _) if kind_of(why) == kind && why.why.contains(words))
+}
+
+/// The kind of a reason as a message has it, with its gap behind a slash where it has one. What a record misses has only a gap.
+pub fn kind_of(reason: &impl Serialize) -> String {
+    let said = serde_json::to_value(reason).unwrap();
+    let words: Vec<&str> = ["kind", "gap"].into_iter().filter_map(|name| said[name].as_str()).collect();
+    words.join("/")
 }
 
 pub fn names(dir: &Path) -> Vec<String> {
@@ -508,6 +541,26 @@ pub fn names(dir: &Path) -> Vec<String> {
 }
 
 /// Runs all units, and then keeps them all.
+/// Runs all, and says how each unit ended, and why the next run starts each of which this one says so.
+pub fn drive_and_later(scratch: &Scratch, plugin: &mut Closures) -> (BTreeMap<String, End>, BTreeMap<String, Why>) {
+    let mut engine = scratch.engine(plugin);
+    let ends = drive(&mut engine, &[], 4).unwrap();
+    let starts = engine.later().iter().filter(|(_, later)| later.starts);
+    (ends, starts.map(|(unit, later)| (unit.clone(), later.why.clone())).collect())
+}
+
+/// After a run that said why the next one starts `one`: that one starts it once, for this reason, says it of no unit, and the
+/// one after it keeps all.
+pub fn the_next_run_starts(scratch: &Scratch, plugin: &mut Closures, one: &str, why: &Why) {
+    plugin.started.borrow_mut().clear();
+    let (ends, later) = drive_and_later(scratch, plugin);
+    let started = plugin.started.borrow().iter().flatten().filter(|unit| unit.unit == one).count();
+    assert_eq!((started, &later), (1, &BTreeMap::new()), "{ends:?}");
+    assert!(matches!(&ends[one], End::Ran(because, _) if because == why), "{why:?}: {ends:?}");
+    let ends = scratch.drive(plugin);
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
 pub fn runs_then_keeps(scratch: &Scratch, plugin: &mut Closures) {
     let first = scratch.drive(plugin);
     assert!(first.values().all(|end| *end == End::Ran(Why::NoRecord, None)), "{first:?}");

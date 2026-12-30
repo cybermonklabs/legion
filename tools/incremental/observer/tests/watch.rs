@@ -88,6 +88,56 @@ fn a_look_at_a_directory_says_which_one_it_is() {
     assert_eq!(links("test -f deep/now/in/f"), BTreeMap::new());
 }
 
+/// `/proc/self` leads to a number, and that is another one in each process. So where a link of `/proc` leads is no question: it would
+/// have another answer each time. A link of the project is one, and what a descriptor leads to has a question by its own name.
+#[test]
+fn where_a_process_finds_itself_is_no_question() {
+    let scratch = Scratch::new("itself");
+    let _ = scratch.write("one/f", "text\n");
+    let _ = scratch.write("two/f", "text\n");
+    for (to, at) in [("one", "now"), ("/proc/self/fd", "open"), ("/proc/self/cgroup", "group"), ("/dev/fd", "dev")] {
+        std::os::unix::fs::symlink(to, scratch.at.join(at)).expect("the link");
+    }
+    let settings = settings(&scratch.at);
+    // Once a work has changed something, the links on the way of its looks are questions.
+    let asks = |command: &str| {
+        let _ = std::fs::remove_file(scratch.at.join("made"));
+        let (_, seen) = run(&scratch.at, &settings, &format!("echo mine > made; {command}"));
+        let mut facts = all(&seen);
+        facts.sort_by_key(|fact| format!("{fact:?}"));
+        (facts, seen.gaps)
+    };
+    let link = |path: &str, to: &str| (Ask::Link(path.to_owned()), Got::Found(format!("link {to}")));
+    let files = ["one/f", "now/f"].map(|path| Ask::File(path.to_owned()));
+    for (command, file) in [
+        ("read x < /proc/self/cgroup", None),
+        ("read x < /proc/thread-self/cgroup", None),
+        ("read x < /proc/$$/cgroup", None),
+        ("read x < /proc/$$/task/$$/cgroup", None),
+        ("read x < /proc/mounts", None),
+        ("read x < group", None),
+        ("test -e /proc/self/cwd/now/f", Some("now/f")),
+        ("exec 7< one/f; read x < /proc/self/fd/7", Some("one/f")),
+        ("exec 7< one/f; read x < /proc/$$/fd/7", Some("one/f")),
+        ("exec 7< one/f; read x < /dev/fd/7", Some("one/f")),
+        ("exec 7< one/f; read x < open/7", Some("one/f")),
+        ("exec 7< one/f; read x < dev/7", Some("one/f")),
+        ("exec < one/f; read x < /dev/stdin", Some("one/f")),
+    ] {
+        let (first, gaps) = asks(command);
+        let of_proc = |(ask, _): &&(Ask, Got)| matches!(ask, Ask::Link(path) if path.starts_with("/proc/"));
+        assert_eq!(first.iter().filter(of_proc).collect::<Vec<_>>(), Vec::<&(Ask, Got)>::new(), "{command}");
+        assert_eq!(asks(command), (first.clone(), gaps), "another process has other answers: {command}");
+        let of_it: Vec<&Ask> = first.iter().map(|(ask, _)| ask).filter(|ask| files.contains(ask)).collect();
+        assert_eq!(of_it, file.map(|path| Ask::File(path.to_owned())).iter().collect::<Vec<_>>(), "{command}");
+    }
+    let now = || asks("test -e now/f").0.into_iter().find(|(ask, _)| *ask == Ask::Link("now".to_owned()));
+    assert_eq!(now(), Some(link("now", "one")));
+    std::fs::remove_file(scratch.at.join("now")).expect("it goes");
+    std::os::unix::fs::symlink("two", scratch.at.join("now")).expect("the link is turned");
+    assert_eq!(now(), Some(link("now", "two")));
+}
+
 #[test]
 fn the_names_of_a_directory_are_one_question() {
     let scratch = Scratch::new("names");

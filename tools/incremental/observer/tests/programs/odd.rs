@@ -496,6 +496,43 @@ unsafe fn setitimer_real(every: i64) {
     unsafe { must(syscall(SYS_setitimer, ITIMER_REAL, [0i64, every, 0, every].as_ptr(), 0), "setitimer") };
 }
 
+/// Ends the first thread, and does this by another one after that.
+unsafe fn by_another_thread(does: impl FnOnce() + Send + 'static) {
+    static FIRST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+    std::thread::spawn(move || {
+        // The kernel writes 0 there when the first thread has ended.
+        while FIRST.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        does();
+    });
+    unsafe {
+        syscall(SYS_set_tid_address, FIRST.as_ptr());
+        syscall(SYS_exit, 0);
+    }
+}
+
+/// Answers each line with what is in the file that the first one names, by another thread than its first one. It ends with its
+/// input.
+fn answers() {
+    let mut kept = None;
+    for line in std::io::stdin().lines() {
+        let path = line.expect("a line");
+        let kept: &mut String = kept.get_or_insert_with(|| std::fs::read_to_string(path).unwrap_or_default());
+        println!("{}", kept.trim_end());
+    }
+    unsafe { _exit(0) };
+}
+
+/// Writes its number to each file that a line names, by another thread than its first one. It ends with its input.
+fn writes() {
+    for line in std::io::stdin().lines() {
+        std::fs::write(line.expect("a line"), std::process::id().to_string()).expect("a file");
+        println!("ok");
+    }
+    unsafe { _exit(0) };
+}
+
 /// Answers the first line, and with the second one it makes one look, which signals try to end, and ends. No call of it
 /// stops but that look. It writes to `said` whether the look was ended. A signal comes with each byte of its input.
 ///
@@ -544,18 +581,7 @@ unsafe fn loses(shape: &str, said: &str) {
                 wait(std::ptr::null_mut());
                 does();
             }
-            "thread" => {
-                static FIRST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
-                std::thread::spawn(move || {
-                    // The kernel writes 0 there when the first thread has ended.
-                    while FIRST.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(1));
-                    }
-                    does();
-                });
-                syscall(SYS_set_tid_address, FIRST.as_ptr());
-                syscall(SYS_exit, 0);
-            }
+            "thread" => by_another_thread(does),
             _ if fork() == 0 => does(),
             "below" => {
                 wait(std::ptr::null_mut());
@@ -1120,6 +1146,8 @@ pub fn main() {
             println!("{}", Command::new(s(1)).args(&a[2..]).status().unwrap());
         },
         "loses" => unsafe { loses(s(1), s(2)) },
+        "answers" => unsafe { by_another_thread(answers) },
+        "writes" => unsafe { by_another_thread(writes) },
         "waits-for" => unsafe { waits(s(1), s(2)) },
         "moves" => unsafe { moves(s(1) == "restart") },
         "hears" => unsafe { hears(s(1)) },
@@ -1275,13 +1303,15 @@ pub fn main() {
             if child == 0 {
                 write(ready[1], c"r".as_ptr().cast(), 1);
                 read(go[0], ready.as_mut_ptr().cast(), 1);
-                println!("{:?}", std::net::TcpListener::bind(s(1)).map(drop));
-                _exit(0);
+                // It ends at once, before anybody could look what became of it.
+                _exit(i32::from(std::net::UdpSocket::bind(s(1)).is_err()));
             }
             read(ready[0], ready.as_mut_ptr().cast(), 1);
             println!("traced: {}", ptrace(PTRACE_SEIZE, child, 0, 0) == 0);
             write(go[1], c"g".as_ptr().cast(), 1);
-            waitpid(child, std::ptr::null_mut(), 0);
+            let mut ended = 0;
+            waitpid(child, &raw mut ended, 0);
+            println!("{}", if ended == 0 { "Ok" } else { "refused" });
         },
         // It has the first address itself, and asks for the second one.
         "bind-twice" => {
@@ -1302,6 +1332,57 @@ pub fn main() {
                 println!("Ok {}", must(bind(one, (&raw const at).cast(), size_of::<sockaddr_in>() as _) as _, "bind"));
             }
         },
+        // Word by word: a server of its own, over TCP or UDP, or a socket that listens without an address; a call to an
+        // address; the interfaces; and time for somebody else to change them. It says which error it gets each time.
+        "net" => {
+            let mut held: Vec<std::os::fd::OwnedFd> = Vec::new();
+            for word in &a[1..] {
+                let (what, to) = word.split_once('=').unwrap_or((word.as_str(), ""));
+                let got = match what {
+                    "tcp" => std::net::TcpListener::bind(to).map(|one| held.push(one.into())),
+                    "udp" => std::net::UdpSocket::bind(to).map(|one| held.push(one.into())),
+                    "listen" => unsafe {
+                        held.push(std::os::fd::OwnedFd::from_raw_fd(socket(AF_INET, SOCK_STREAM, 0)));
+                        if listen(held[held.len() - 1].as_raw_fd(), 1) == 0 {
+                            Ok(())
+                        } else {
+                            Err(std::io::Error::last_os_error())
+                        }
+                    },
+                    // A server for IPv6 alone.
+                    "six" => unsafe {
+                        let one = std::os::fd::OwnedFd::from_raw_fd(socket(AF_INET6, SOCK_STREAM, 0));
+                        let (on, mut at): (i32, sockaddr_in6) = (1, std::mem::zeroed());
+                        must(
+                            setsockopt(one.as_raw_fd(), IPPROTO_IPV6, IPV6_V6ONLY, (&raw const on).cast(), 4) as _,
+                            "six",
+                        );
+                        (at.sin6_family, at.sin6_port) = (AF_INET6 as _, to.parse::<u16>().unwrap().to_be());
+                        must(bind(one.as_raw_fd(), (&raw const at).cast(), size_of_val(&at) as _) as _, "bind");
+                        must(listen(one.as_raw_fd(), 1) as _, "listen");
+                        held.push(one);
+                        Ok(())
+                    },
+                    "to" => std::net::TcpStream::connect(to).map(drop),
+                    "close" => {
+                        held.clear();
+                        Ok(())
+                    }
+                    "asks" => unsafe {
+                        let mut first: *mut ifaddrs = std::ptr::null_mut();
+                        must(getifaddrs(&raw mut first) as _, "getifaddrs");
+                        Ok(())
+                    },
+                    "waits" => {
+                        std::fs::write("waits", "").unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                        Ok(())
+                    }
+                    word => panic!("{word}?"),
+                };
+                print!("{} ", got.map_or_else(|error| error.raw_os_error().unwrap(), |()| 0));
+            }
+        }
         "bind-udp" => println!("{:?}", std::net::UdpSocket::bind(s(1)).map(drop)),
         // `-again`: its own server there has closed before, and whoever has the address now is a stranger.
         "again" => {

@@ -17,9 +17,11 @@ is ever there, and the look is the message:
 
 - `$INCREMENTAL_MARK/begin/<name>` just before a unit's work, `$INCREMENTAL_MARK/end/<name>` just after it.
 - `$INCREMENTAL_MARK/ready/<name>`, if it wants to, just before the unit's own code. What was used until then was used only to
-  start, and the client can ask which files these are (`Watched::at_start`). It can ask as well which files only some
-  programs used, such as a compiler's cache (`Watched::used_by`), and whether the unit looked at a path, whoever did it
-  (`Watched::looked_at`).
+  start, and the client can ask which files these are (`Watched::at_start`). A file that a process of the unit or of its
+  family still holds then is none of these, since a read of it can come later and does not stop. It can ask as well which
+  files only some programs used, such as a compiler's cache (`Watched::used_by`), which were not there at any look
+  (`Watched::missed`), which of its start were one and the same file at each use after that too (`Watched::unchanged`), and
+  whether the unit looked at a path, whoever did it (`Watched::looked_at`).
 - Any look that does not make the file: `access`, `stat`, `os.path.exists`, `os.Stat`.
 - `<name>` is the unit's name with every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex, so that
   `//pkg:target` is `%2F%2Fpkg%3Atarget`.
@@ -40,7 +42,8 @@ family: where the stack of a program begins says of which program a process is, 
 program and a fork keeps it. Where the kernel picks no places (`setarch -R`), what such a process does counts for all.
 
 A process that did something for one unit and lives on, such as a helper that answers over a pipe, can hand that to a later
-unit. So all that the first unit used counts for the later ones as well.
+unit. So all that the first unit used counts for the later ones as well. The same goes for a unit whose process ended without
+the end mark and left another one running.
 
 These make a record that is never used:
 
@@ -60,23 +63,41 @@ A place has many names: through a link, over `..`, from an open directory, by a 
 path that the unit used. Who changed what goes by the place itself: the device and the inode of its directory, and the last
 name (`src/name.rs`). So what one unit does under one name closes the answers that another one got under any other.
 
-**A look at a place that the unit itself made or changed is its own only while no other unit has touched that place since.**
-Else the record has the gap `moved`. No question can say it: what one unit made and another one took away is "nothing", and that
-is true at the next start as well. A unit that finds what it had left is kept, so two units can use one lock file in turn.
+**A unit raced with another one if that one changed anything that the unit looked at, and had not ended before the look.** Then
+nothing in its record says what it saw, so `Seen::raced` names the place and the other unit, and `Seen::missing` says that the
+record is not whole (`src/races.rs`). These count as a change of a place:
 
-The gap `moved` also stands for these, since nobody can tell what the unit saw:
+- a write to the file, also by another name of it, and other rights;
+- a name that comes or goes: the place itself, a link on the way there, or an entry of a directory that the unit listed;
+- a directory above it that got another name;
+- a link that the write itself went through, for the unit that took that link away: the write landed elsewhere because of it.
 
-- Another unit changed a place while the call that asked for it was under way, or was about to change it when it was asked. The
-  recorder answers before the kernel makes the call. `/proc/<thread>/syscall` says where a thread waits, and for one that runs
-  only that it runs, so one that computes for more than 2 ms after its look counts as still in it.
-- Another unit moved the directory in which the unit works or that it has open, or took it away.
-- A file has its old content again, with another time, after another unit wrote to it.
+A call that finds nothing to do, such as a `mkdir` of what is there, changes nothing. It counts only if another unit changed
+that name and had not ended before the call, since then nobody knows which of the two did it.
+
+The places that the unit made itself count too: what one unit made and another one took away is "nothing", and that is true at
+the next start as well, so no question says it.
+
+**Nobody asks which of the two came first.** The recorder hears of a call before the kernel makes it, so of two calls at the
+same time it knows no order. And a unit that holds a file open reads there later what others write, in a call that names no
+file. Only the end of a unit is an order that holds: it did all that it did before that.
+
+What belongs to no unit counts for each unit that it reaches, if it was done before the unit began. If a process outside the
+units changes a place while a unit that looks there is at work, the unit has the gap `moved`. So does a unit that works in a
+directory, or has one open, that another one took away or replaced.
 
 So these units are not kept, or not each time:
 
 - **A unit that waits in a loop for a file that another one makes**, such as a socket or a "ready" file of a server. It saw
   "nothing" and then the file. Let it wait for something of its own (a pipe, an answer), or make both one unit.
-- **Two units that write to one file or list one directory in which both make files.** Give each a directory of its own.
+- **Two units that write to one file, or that list one directory in which both make files.** Give each a directory of its own.
+- **Two units that take one lock file in turn while both are at work.** Neither disturbs the other, but no question says so.
+
+What this rule does not see:
+
+- Units that are open together in one process have what they do in common, so none of them races with another one of these.
+- A process or a thread that a unit leaves can have a call under way when the unit ends. The recorder heard of it before the
+  end, and the kernel makes it after that.
 
 ## What the client has to say
 
@@ -138,6 +159,18 @@ question only where the work asks for its own or sets it, since `renice` changes
 priority of its maker, so to ask for that of another process of the same unit is the same question: a program that ends what
 it started reads `/proc/<pid>/stat` of each. The priority of a process outside the unit, also of one of the work's, and of a
 group of processes is a gap: another unit, or somebody else, can have changed it.
+
+Whether the machine has an address is the question `{"host":"address 10.0.0.5"}`, `here` or `not here`. A unit has it that
+gives a socket that address (`bind`), whether it got it or not, or that calls a server of its own through it. For `127.0.0.1`
+and `0.0.0.0` it is asked only where the machine does not even have those. For a port below 1024, and where the kernel says
+`EACCES`, the file `/proc/sys/net/ipv4/ip_unprivileged_port_start` is a question. Each other reason for which the kernel
+refuses an address is the gap `network`: somebody else has it, no port is left, or an error that nothing here explains. Only
+what the kernel says of the call itself, as `EINVAL` for a socket that has an address already, is nothing.
+
+A call to a server of the unit's own is no gap, but the kernel has to pick a port for the unit's end of it. Where the network
+has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
+
+A fact of the machine that changed after the work asked for it and before the record was made is the gap `host`.
 
 ## How it watches
 
@@ -212,7 +245,10 @@ from the recorder (`--blind`). For each, at least one case has to fail. `tests/m
 worker.
 
 `tests/pairs.rs` lets two units work at once in one small tree, by written cases and by chance. What it knows is simple: a unit
-whose record is whole and still holds has to see the same when it runs alone. `PAIRS=20000 PAIRS_FROM=1 cargo test --test
+whose record is whole and still holds has to see the same when it runs alone. The record is asked for at the unit's end, as the
+engine does it. In a case a line `early <order>` is done before both units, and `a end` ends one of them before the other one
+goes on. Six looks (a stat, a read, a listing, a link on the way, a directory above, a right) are each held between the
+recorder's yes and the kernel's answer until the other unit has made its change. `PAIRS=20000 PAIRS_FROM=1 cargo test --test
 pairs by_chance` takes other pairs than the 400 of each run, and says for each one that fails how to run it again.
 
 ## What it does not do

@@ -58,7 +58,7 @@ fn next_end(held: Option<Duration>) -> End {
         drop(program.stdin.take());
         program.wait().unwrap();
     }
-    assert!(end == KEPT || ran_without(&end, "open for writing"), "{end:?}");
+    assert!(end == KEPT || ran_without(&end, "incomplete/output_open", "open for writing"), "{end:?}");
     end
 }
 

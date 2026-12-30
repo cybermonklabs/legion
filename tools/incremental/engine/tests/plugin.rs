@@ -14,6 +14,7 @@ use incremental::store::{LOOKED_AT, Maker, Store, Withdrawal};
 use incremental::world::{Moment, NO_DIRECTORY, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufReader, Write};
@@ -270,7 +271,7 @@ fn a_record_that_was_stated_anew_goes_with_the_record_of_its_run() {
     let again = scratch.store().records("u")[0].clone();
     assert_eq!((again.first(), again.id == first, again.took_ms), (first.as_str(), false, 1));
     scratch.store().withdraw(&Withdrawal::Record { id: first, why: "a doubt".to_owned() }).unwrap();
-    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "a doubt"));
+    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "withdrawn", "a doubt"));
 }
 
 #[test]
@@ -634,6 +635,107 @@ fn a_file_is_read_again_only_when_its_stamp_changed() {
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the older record holds");
 }
 
+/// Settles all units with a new engine whose store keeps its stamps in this file of the host's ([`Store::keep_stamps_in`]).
+fn drive_with_stamps_in(scratch: &Scratch, plugin: &mut Closures, stamps: &std::path::Path) -> BTreeMap<String, End> {
+    plugin.root = Some(scratch.path(""));
+    let mut store = scratch.store();
+    store.keep_stamps_in(stamps.to_path_buf());
+    let mut engine = Engine::new(World::new(scratch.path("")), store, Some(plugin), Maker::default()).unwrap();
+    drive(&mut engine, &[], 4).unwrap()
+}
+
+/// The store of `scratch`, keeping its stamps in this file of the host's.
+fn store_with_stamps_in(scratch: &Scratch, stamps: &std::path::Path) -> Store {
+    let mut store = scratch.store();
+    store.keep_stamps_in(stamps.to_path_buf());
+    store
+}
+
+/// A project whose unit `u` reads the file `in`, its plug-in, and the file of the host's for its stamps, in a directory
+/// beside the project and the store, as a host's state directory is.
+fn reads_in<'a>(scratch: &'a Scratch) -> (Closures<'a>, std::path::PathBuf) {
+    let state = scratch.store_dir().with_file_name("state");
+    fs::create_dir_all(&state).unwrap();
+    scratch.write("in", "1");
+    // So the file's stamp is old enough to be kept
+    std::thread::sleep(Duration::from_millis(60));
+    let run = |name: &str| done(name, vec![Asked::Alone(file("in"))]);
+    (Closures::new(vec![unit("u")], |_, asked| yes(asked), run), state.join("stamps"))
+}
+
+#[test]
+fn the_stamps_go_to_the_file_that_the_host_names_and_are_read_from_there() {
+    let scratch = Scratch::new();
+    let (mut plugin, host) = reads_in(&scratch);
+    assert_eq!(drive_with_stamps_in(&scratch, &mut plugin, &host)["u"], End::Ran(Why::NoRecord, None));
+    assert_eq!(drive_with_stamps_in(&scratch, &mut plugin, &host)["u"], KEPT);
+    assert!(!scratch.store_dir().join("stamps").exists(), "the store holds no stamps");
+    let beside: Vec<_> =
+        fs::read_dir(host.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(beside, [OsString::from("stamps")], "nothing is left beside the file");
+    // A stamp that the host's file holds is believed while the file's own stamp holds: it is read from there.
+    let mut stamps = store_with_stamps_in(&scratch, &host).stamps().unwrap();
+    let known = stamps.files.get_mut(&scratch.path("in")).expect("the file is among the stamps");
+    known.content = Some("planted".to_owned());
+    store_with_stamps_in(&scratch, &host).keep_stamps(&stamps).unwrap();
+    let ends = drive_with_stamps_in(&scratch, &mut plugin, &host);
+    let planted = Answer::Found("planted".to_owned());
+    assert!(matches!(&ends["u"], End::Ran(Why::Changed { now, .. }, _) if *now == planted), "it was read: {ends:?}");
+    // The store's own stamps are not read where the host names a file.
+    scratch.write("in", "1");
+    std::thread::sleep(Duration::from_millis(60));
+    drive_with_stamps_in(&scratch, &mut plugin, &host);
+    let mut planted_in_store = scratch.store().stamps().unwrap();
+    planted_in_store.files = store_with_stamps_in(&scratch, &host).stamps().unwrap().files;
+    for known in planted_in_store.files.values_mut() {
+        known.content = Some("planted".to_owned());
+    }
+    scratch.store().keep_stamps(&planted_in_store).unwrap();
+    assert_eq!(drive_with_stamps_in(&scratch, &mut plugin, &host)["u"], KEPT, "the store's stamps are not read");
+}
+
+#[test]
+fn a_file_of_stamps_that_is_gone_damaged_or_of_another_checkout_is_as_none() {
+    let other = Scratch::new();
+    let (mut plugin, foreign) = reads_in(&other);
+    runs_then_keeps(&other, &mut plugin);
+    drive_with_stamps_in(&other, &mut plugin, &foreign);
+    assert!(foreign.exists());
+    for case in ["gone", "damaged", "foreign"] {
+        let scratch = Scratch::new();
+        let (mut plugin, host) = reads_in(&scratch);
+        assert_eq!(drive_with_stamps_in(&scratch, &mut plugin, &host)["u"], End::Ran(Why::NoRecord, None), "{case}");
+        match case {
+            "gone" => fs::remove_file(&host).unwrap(),
+            "damaged" => fs::write(&host, b"no stamps").unwrap(),
+            // Another checkout's file of stamps, its stamp of `in` even under this checkout's path, with a content that
+            // would make `u` run where it were believed: another file never has the whole stamp of this one.
+            _ => {
+                let mut stamps = store_with_stamps_in(&other, &foreign).stamps().unwrap();
+                let mut known = stamps.files.remove(&other.path("in")).expect("the other's file is among its stamps");
+                known.content = Some("planted".to_owned());
+                stamps.files.insert(scratch.path("in"), known);
+                store_with_stamps_in(&scratch, &host).keep_stamps(&stamps).unwrap();
+            }
+        }
+        assert_eq!(drive_with_stamps_in(&scratch, &mut plugin, &host)["u"], KEPT, "{case}: no error, and kept");
+        let stamps = store_with_stamps_in(&scratch, &host).stamps().unwrap();
+        let read = stamps.files.get(&scratch.path("in")).and_then(|known| known.content.clone());
+        assert_eq!(read, Some(incremental::world::digest(b"1")), "{case}: the file was read again and stamped");
+    }
+}
+
+#[test]
+fn a_file_of_stamps_that_can_not_be_written_is_no_error() {
+    let scratch = Scratch::new();
+    let (mut plugin, _) = reads_in(&scratch);
+    let host = scratch.store_dir().with_file_name("no such directory").join("stamps");
+    assert_eq!(drive_with_stamps_in(&scratch, &mut plugin, &host)["u"], End::Ran(Why::NoRecord, None));
+    assert_eq!(drive_with_stamps_in(&scratch, &mut plugin, &host)["u"], KEPT);
+    assert!(!host.exists());
+    assert!(!scratch.store_dir().join("stamps").exists(), "nor do they go into the store");
+}
+
 #[test]
 fn collecting_removes_what_nothing_names_and_no_more() {
     let scratch = Scratch::new();
@@ -712,7 +814,7 @@ fn only_complete_records_count_towards_the_newest_the_caller_asks_for() {
         scratch.write("out/text", &format!("made of {}", scratch.read("in")));
         let mut ran = with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out");
         if !whole.get() {
-            ran.complete = Complete::No("it read something nobody can see".to_owned());
+            ran.complete = Complete::No("it read something nobody can see".into());
         }
         ran
     };
@@ -998,7 +1100,7 @@ fn a_run_that_nobody_observed_is_never_kept_even_where_the_known_questions_are_a
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["u"], "nobody saw"), "{ends:?}");
+    assert!(ran_without(&ends["u"], "unseen", "nobody saw"), "{ends:?}");
     let says = |name: &str| {
         let mut ran = done(name, Vec::new());
         ran.observed_by = Some(Observer::Engine);
@@ -1320,7 +1422,10 @@ fn askers_are_asked_side_by_side_and_no_further_than_an_answer_that_differs() {
     assert!(ran_for(&ends["B"], &own("q", "100")), "{ends:?}");
     assert_eq!(ends["C"], KEPT);
     let round = |askers: &[&str], size| askers.iter().map(|asker| ((*asker).to_owned(), size)).collect::<Vec<_>>();
-    assert_eq!(*plugin.many.borrow(), [round(&["A", "B", "C"], 64), round(&["B", "C"], 136)]);
+    // At the end of a run each unit that ran beside others is asked for what its run said, up to what that did not know.
+    let first = round(&["A", "B", "C"], 200);
+    let last = vec![("A".to_owned(), 3), ("B".to_owned(), 200)];
+    assert_eq!(*plugin.many.borrow(), [first, round(&["A", "B", "C"], 64), round(&["B", "C"], 136), last]);
 }
 
 #[test]
@@ -1634,7 +1739,7 @@ fn units_whose_records_no_one_can_use_do_not_run_once_for_each_level() {
             if makes_a_name && name == "s7" {
                 scratch.write("new", "");
             }
-            ran.complete = Complete::No("a reason".to_owned());
+            ran.complete = Complete::No("a reason".into());
             ran
         };
         let mut plugin = Closures::new(units.collect(), |_, asked| yes(asked), run);
@@ -1691,7 +1796,8 @@ fn two_units_that_never_settle_end_the_run() {
     }
 }
 
-/// `reads` was kept, and then ran at the same time as a unit that nobody knew when the run began.
+/// `reads` was kept, and then ran at the same time as a unit that nobody knew when the run began. It goes back after each of
+/// the two. After the first it starts, and after the second it stays, since it ran: the next run starts it.
 #[test]
 fn a_unit_goes_back_after_it_was_kept_and_again_after_it_ran() {
     let scratch = Scratch::new();
@@ -1719,10 +1825,13 @@ fn a_unit_goes_back_after_it_was_kept_and_again_after_it_ran() {
     let mut plugin = Closures::new(Vec::new(), answer, run);
     runs_then_keeps(&scratch, &mut plugin);
     scratch.write("list", "reads early");
-    let ends = scratch.drive(&mut plugin);
-    assert_eq!(scratch.read("seen"), "early first late", "{ends:?}");
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!(scratch.read("seen"), "early first", "{ends:?}");
     let started: Vec<String> = plugin.started.borrow().iter().flatten().map(|one| one.unit.clone()).collect();
-    assert_eq!(started, ["reads", "early", "reads", "late", "reads"]);
+    assert_eq!(started, ["reads", "early", "reads", "late"]);
+    assert_eq!(later.keys().collect::<Vec<_>>(), ["reads"], "{ends:?}");
+    the_next_run_starts(&scratch, &mut plugin, "reads", &later["reads"]);
+    assert_eq!(scratch.read("seen"), "early first late");
 }
 
 /// Units that another one makes: `maker` makes one for each word in `list`.

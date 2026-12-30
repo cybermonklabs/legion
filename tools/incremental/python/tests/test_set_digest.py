@@ -16,7 +16,7 @@ import cloudpickle
 import pytest
 
 import set_values
-from set_values import Color, Pairs, Point
+from set_values import Color, Knot, Pairs, Point
 
 HERE = pathlib.Path(__file__).resolve().parent
 SEEDS = ["0", "1", "2", "3", "42", "1234"]
@@ -67,6 +67,25 @@ def _in_two_orders(firsts: list[Any], seconds: list[Any]) -> tuple[Any, Any]:
     raise AssertionError("no two values that a set holds in either order")
 
 
+def _holding_each_other(kind: type, count: int) -> dict[str, tuple[Any, Any]]:
+    """`count` sets of two members of `kind` that hold each other, each beside an equal one that came in the other
+    order. The pickle writes the member that comes first whole, with the other inside it, and the other as a
+    reference: which one holds the other is the order of the set."""
+    sets = {}
+    for number in range(count):
+        first, second = _in_two_orders(
+            [kind(f"k{number}a{one}") for one in range(60)],
+            [kind(f"k{number}b{one}") for one in range(60)],
+        )
+        object.__setattr__(first, "other", second)
+        object.__setattr__(second, "other", first)
+        sets[f"{kind.__name__}s that hold each other, {number}"] = (
+            set([first, second]),
+            set([second, first]),
+        )
+    return sets
+
+
 def test_equal_sets_built_in_other_orders(module: Any) -> None:
     shared = tuple(["s", 1])
     numbers = range(60)
@@ -97,6 +116,10 @@ def test_equal_sets_built_in_other_orders(module: Any) -> None:
         ),
         "a member seen before": ([shared, set([g, h])], [shared, set([h, g])]),
         "a member that holds another": (set([shared, holder]), set([holder, shared])),
+        # Each set's digest stood on which of the two came first, and so one of each two sets had another one. Those of a
+        # class sent with its value are in `set_values.values()`: a pickle here would leave the class with cloudpickle for
+        # the tests after these.
+        **_holding_each_other(Knot, 8),
     }
     for name, (one, other) in pairs.items():
         assert one == other, name
@@ -109,6 +132,19 @@ def test_equal_sets_built_in_other_orders(module: Any) -> None:
         if set_values.both(module, one) != set_values.both(module, other)
     ]
     assert not differ, f"equal sets that came in another order have other digests: {differ}"
+
+
+def _ring(order: str) -> set[Knot]:
+    """A member for each letter of `order`, which holds the member of the next letter."""
+    made = {tag: Knot(tag) for tag in sorted(order)}
+    for one, other in zip(order, order[1:] + order[0], strict=True):
+        object.__setattr__(made[one], "other", made[other])
+    return set(made.values())
+
+
+def _paired(*pairs: str) -> set[Knot]:
+    """A member for each letter, and the two of each pair hold each other."""
+    return set().union(*(_ring(pair) for pair in pairs))
 
 
 def test_values_that_differ_have_other_digests(module: Any) -> None:
@@ -154,6 +190,12 @@ def test_values_that_differ_have_other_digests(module: Any) -> None:
         "the order of a dictionary with frozenset keys": (
             {frozenset({"a"}): 1, frozenset({"b"}): 2},
             {frozenset({"b"}): 2, frozenset({"a"}): 1},
+        ),
+        # Equal sets whose members hold each other in other ways
+        "three in a ring, one way and the other": (_ring("xyz"), _ring("xzy")),
+        "two pairs that hold each other, paired another way": (
+            _paired("ab", "cd"),
+            _paired("ac", "bd"),
         ),
     }
     same = [

@@ -439,7 +439,7 @@ fn an_output_that_someone_changes_while_units_run() {
     });
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["u"], "changed while it ran"), "{ends:?}");
+    assert!(ran_without(&ends["u"], "incomplete/changed", "changed while it ran"), "{ends:?}");
 }
 
 /// As when many units write beside each other for the first time.
@@ -506,7 +506,7 @@ fn a_repaired_plug_in_does_not_find_what_the_old_one_said() {
     let mut repaired = language.plugin(&scratch);
     repaired.version = "2";
     scratch.write("a.in", "x 1\ny 1\n");
-    assert!(ran_without(&scratch.drive(&mut repaired)["u"], "closures 1 made it"));
+    assert!(ran_without(&scratch.drive(&mut repaired)["u"], "version", "closures 1 made it"));
     // The old one said of these two answers that they do not differ.
     scratch.write("a.in", "y 1\n");
     let ends = scratch.drive(&mut repaired);
@@ -576,7 +576,7 @@ fn a_file_that_it_sees_in_part_and_that_changes_while_it_runs() {
     });
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["u"], "may have changed while it ran"), "{ends:?}");
+    assert!(ran_without(&ends["u"], "incomplete/unsure", "may have changed while it ran"), "{ends:?}");
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn a_list_that_nobody_gives_or_that_names_itself() {
         let mut plugin = Closures::new(units, |_, asked| yes(asked), |name| done(name, Vec::new()));
         scratch.drive(&mut plugin);
         let ends = scratch.drive(&mut plugin);
-        assert!(ran_without(&ends["u"], "nobody knows what it"), "{ends:?}");
+        assert!(ran_without(&ends["u"], "incomplete/view", "nobody knows what it"), "{ends:?}");
     }
 }
 
@@ -842,6 +842,22 @@ fn a_damaged_file_of_lists_keys_or_notes_lets_nothing_be_kept_wrongly() {
         }
     }
     assert!(kept > 0 && ran > 0, "{kept} kept and {ran} ran: a damage has to be seen, and must not end all reuse");
+}
+
+/// Without the lists nobody can say what is another one now, so whoever sees anything else than its run did runs.
+#[test]
+fn a_unit_whose_lists_the_store_lost_runs_once_what_it_sees_changes() {
+    let (scratch, language) = (three(), Language::default());
+    let mut plugin = language.plugin(&scratch);
+    runs_then_keeps(&scratch, &mut plugin);
+    let views = scratch.store_dir().join("views");
+    let lists = names(&views);
+    assert!(!lists.is_empty());
+    lists.iter().for_each(|name| fs::remove_file(views.join(name)).unwrap());
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    scratch.write("a.in", "x 1\ny 2\n");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_without(&ends["u"], "view", "the store does not have the list of what it saw"), "{ends:?}");
 }
 
 #[test]

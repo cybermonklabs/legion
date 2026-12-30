@@ -484,6 +484,14 @@ impl Today {
         false
     }
 
+    /// Every question on which an answer of the plug-in rests, for whoever asks: each to which
+    /// [`Today::rests_on_or_layered`] can come from another question, and more.
+    pub fn rested<'s>(&'s self, facts: &'s crate::facts::Facts) -> impl Iterator<Item = QuestionNo> + 's {
+        let under = self.found.values().filter_map(|found| found.under.as_deref()).flatten().copied();
+        let notes = self.layers.values().flat_map(|layer| layer.notes.iter());
+        under.chain(notes.map(|note| facts.notes.get(*note).question))
+    }
+
     /// [`Today::rests_on`], also through the layers that the store kept, for an answer that a layer gave in this attempt
     /// and that nobody found anew: what that layer rests on. And through each answer of this run that is no layer.
     pub fn rests_on_or_layered(
@@ -518,6 +526,12 @@ impl Today {
     /// or had one for a while, nobody knows whether the plug-in still says the same.
     pub fn unlayered(&self, asker: Option<AskerNo>, question: QuestionNo) -> impl Iterator<Item = &Set<QuestionNo>> {
         [(asker, question), (None, question)].into_iter().filter_map(|key| self.unlayered.get(&key))
+    }
+
+    /// Whether it is known on what the answer rests that this asker gets. That it depends on who asks says nothing of that.
+    pub fn is_grounded(&self, asker: Option<AskerNo>, question: QuestionNo) -> bool {
+        self.layers_of(asker, question).any(|layer| !layer.found.by_asker)
+            || self.unlayered.contains_key(&(asker, question))
     }
 
     /// The answer for this asker. What nobody found is not known.

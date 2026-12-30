@@ -1,7 +1,7 @@
 """Values whose pickles hold sets, and their digests by `pickle_digests`, as a stage's process is sent them.
 
 `main(library)` prints the digests of each of `values()` as JSON. The module has to be imported by its name, so that
-cloudpickle sends `Color`, `Point` and `Pairs` by name, and `Shade` and `Spot` with their classes.
+cloudpickle sends `Color`, `Point`, `Pairs` and `Knot` by name, and `Shade`, `Spot` and `Loop` with their classes.
 """
 
 from __future__ import annotations
@@ -40,8 +40,16 @@ class Pairs(pydantic.BaseModel):
     tags: frozenset[str] = frozenset()
 
 
-def _by_value() -> tuple[type, type]:
-    """An enum and a dataclass that cloudpickle sends with their classes, since no module holds them."""
+@dataclasses.dataclass(frozen=True)
+class Knot:
+    """A member of a set that can hold another member: `other` counts in neither its equality nor its hash."""
+
+    tag: str
+    other: Any = dataclasses.field(default=None, compare=False, hash=False)
+
+
+def _by_value() -> tuple[type, type, type]:
+    """An enum and two dataclasses that cloudpickle sends with their classes, since no module holds them."""
 
     class Shade(enum.Enum):
         DARK = 1
@@ -53,10 +61,23 @@ def _by_value() -> tuple[type, type]:
         x: int
         name: str
 
-    return Shade, Spot
+    @dataclasses.dataclass(frozen=True)
+    class Loop:
+        tag: str
+        other: Any = dataclasses.field(default=None, compare=False, hash=False)
+
+    return Shade, Spot, Loop
 
 
-Shade, Spot = _by_value()
+Shade, Spot, Loop = _by_value()
+
+
+def _held_by_value() -> set[Any]:
+    """Two pairs of members of a class sent with its value; the two of each pair hold each other."""
+    made = {tag: Loop(tag) for tag in ("la", "lb", "lc", "ld")}
+    for one, other in (("la", "lb"), ("lb", "la"), ("lc", "ld"), ("ld", "lc")):
+        object.__setattr__(made[one], "other", made[other])
+    return set(made.values())
 
 
 def values() -> dict[str, Any]:
@@ -100,6 +121,7 @@ def values() -> dict[str, Any]:
             shared,
         ),
         "a member that holds another": {shared, (shared, "u"), ((shared, "u"), "v"), ("w", "x")},
+        "dataclasses sent by value that hold each other": _held_by_value(),
         "members in batches": {f"m{i}" for i in range(2500)},
         "tuples in batches": {(f"m{i}", i) for i in range(2500)},
         "dictionary with tuple and frozenset keys": {

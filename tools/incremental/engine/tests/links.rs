@@ -485,6 +485,18 @@ impl<'s> Up<'s> {
 
     /// Settles these units, and says how `r` ended and how often it ran. In the end `r` has to have what [`UP`] leads to.
     fn drive(&self, with_w: bool) -> (BTreeMap<String, End>, usize) {
+        let (ends, runs, later) = self.drive_and_later(with_w);
+        let (has, leads_to) = (self.scratch.read(self.r_out), at(self.scratch, UP));
+        assert_eq!(has, leads_to, "after {runs} runs of r: {ends:?}");
+        assert!(later.is_empty(), "{later:?}");
+        (ends, runs)
+    }
+
+    /// Settles these units, and says also why the next run starts those of which this one says so.
+    fn drive_and_later(
+        &self,
+        with_w: bool,
+    ) -> (BTreeMap<String, End>, usize, BTreeMap<String, incremental::message::Why>) {
         let mut units: Vec<Unit> = vec![unit("m"), needs("r", &["m"])];
         units[1].sees = self.in_part.then(|| vec![Seen::Asked(file(UP))]);
         if with_w {
@@ -493,12 +505,10 @@ impl<'s> Up<'s> {
         self.runs_of_r.set(0);
         sleep(Duration::from_millis(60));
         let mut plugin = Closures::new(units, |_, asked| yes(asked), |name| self.run(name));
-        let ends = self.scratch.drive(&mut plugin);
+        let (ends, later) = drive_and_later(self.scratch, &mut plugin);
         let runs = self.runs_of_r.get();
-        let (has, leads_to) = (self.scratch.read(self.r_out), at(self.scratch, UP));
-        assert_eq!(has, leads_to, "after {runs} runs of r: {ends:?}");
         assert!(runs <= 2, "{runs} runs of r: {ends:?}");
-        (ends, runs)
+        (ends, runs, later)
     }
 
     /// The next drive keeps all.
@@ -517,17 +527,27 @@ fn a_unit_has_what_up_out_of_a_directory_leads_to_that_a_later_unit_made() {
     up.keeps(true);
 }
 
-/// `r` puts its own output into `out/d1`, so it makes the directory that its path goes up out of.
+/// `r` puts its own output into `out/d1`, so it makes the directory that its path goes up out of. Nobody can tell what it saw
+/// there, so its record is not used. It ran, so it stays in that run, which says so, and the next run starts it. Once the
+/// store has the result of a run that saw the directory, the next run puts that back and starts nothing.
 #[test]
 fn a_unit_has_what_up_out_of_a_directory_leads_to_that_it_made_itself() {
     let scratch = Scratch::new();
     let up = Up::new(&scratch, "out/d1/r");
-    up.drive(false);
-    up.keeps(false);
-    // And again after the directory is gone: the record says what was there.
-    fs::remove_dir_all(scratch.path("out/d1")).unwrap();
-    up.drive(false);
-    up.keeps(false);
+    for turn in 0..2 {
+        // The second time the directory is gone: the record says what was there.
+        let (ends, runs, later) = up.drive_and_later(false);
+        assert_eq!((runs, scratch.read("out/d1/r")), (1, "nothing".to_owned()), "turn {turn}: {ends:?}");
+        assert_eq!(later.keys().collect::<Vec<_>>(), if turn == 0 { vec!["r"] } else { vec![] }, "{later:?}: {ends:?}");
+        let (ends, runs) = up.drive(false);
+        let is_so = match later.get("r") {
+            Some(said) => runs == 1 && matches!(&ends["r"], End::Ran(why, _) if why == said),
+            None => runs == 0 && ends["r"] == RESTORED,
+        };
+        assert!(is_so, "turn {turn}, {runs} runs, {later:?}: {ends:?}");
+        up.keeps(false);
+        fs::remove_dir_all(scratch.path("out/d1")).unwrap();
+    }
 }
 
 /// `r` is kept on "nothing", which was right, and then `w` comes and makes `out/d1`.

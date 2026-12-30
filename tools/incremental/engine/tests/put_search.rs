@@ -121,9 +121,9 @@ struct Project {
 
 /// How often each thing happened, so that a search that finds nothing shows what it tried.
 #[derive(Default)]
-struct Counts([AtomicU64; 9]);
+struct Counts([AtomicU64; 10]);
 
-const COUNTED: [&str; 9] = [
+const COUNTED: [&str; 10] = [
     "runs that end well",
     "runs begun again after the load",
     "units that ran",
@@ -133,6 +133,7 @@ const COUNTED: [&str; 9] = [
     "units that turned out to read what was made or put back in their run",
     "runs in which all was kept",
     "sequences",
+    "runs that said of a unit that the next one starts it",
 ];
 
 impl Counts {
@@ -289,14 +290,14 @@ impl Project {
         }
     }
 
-    /// Runs the engine until it ends well.
+    /// Runs the engine until it ends well. Gives how each unit ended, and which the run says that the next one starts.
     fn run(
         &self,
         scratch: &Scratch,
         jobs: usize,
         waits: bool,
         counts: &Counts,
-    ) -> Result<BTreeMap<String, End>, String> {
+    ) -> Result<(BTreeMap<String, End>, BTreeSet<String>), String> {
         let mut last = String::new();
         for turn in 0..self.units.len() + 3 {
             // A load that comes within the tick of the clock in which something was written can have read it before that. The
@@ -367,9 +368,9 @@ impl Project {
             });
             let mut plugin = Closures::new(units.collect(), answer, run);
             plugin.loaded = Some((since.0, since.1, asked_by_load));
-            let ends = drive(&mut scratch.engine(&mut plugin), &[], jobs);
-            match ends {
-                Ok(ends) => return Ok(ends),
+            let mut engine = scratch.engine(&mut plugin);
+            match drive(&mut engine, &[], jobs) {
+                Ok(ends) => return Ok((ends, engine.later().keys().cloned().collect())),
                 Err(error) if error.early().is_some() => {
                     counts.add(1, 1);
                     last = error.to_string();
@@ -380,13 +381,15 @@ impl Project {
         Err(format!("no run ends well: {last}"))
     }
 
-    /// The units that do not have what they make of what is there.
-    fn wrong(&self, scratch: &Scratch, ends: &BTreeMap<String, End>) -> Vec<String> {
+    /// The units that do not have what they make of what is there, each with what it has.
+    fn wrong(&self, scratch: &Scratch, ends: &BTreeMap<String, End>) -> Vec<(String, String)> {
         let is_wrong = |(no, unit): (usize, &Spec)| {
             let has = see(scratch, &file(&self.output(no)));
             let texts: Vec<String> = unit.reads.iter().map(|read| see(scratch, &read.question)).collect();
             let makes = made_of(no, &texts);
-            (has != makes).then(|| format!("u{no} has {has:?} and makes {makes:?}, {:?}", ends[&format!("u{no}")]))
+            let unit = format!("u{no}");
+            let how = || format!("{unit} has {has:?} and makes {makes:?}, {:?}", ends[&unit]);
+            (has != makes).then(|| (unit.clone(), how()))
         };
         self.units.iter().enumerate().filter_map(is_wrong).collect()
     }
@@ -433,18 +436,35 @@ impl Project {
                 edits.join(", "),
                 if waits { ", after a while" } else { "" }
             ));
-            let fault = match self.run(scratch, jobs, waits, counts) {
-                Err(why) => why,
-                Ok(ends) => {
-                    self.count(&ends, counts);
-                    let wrong = self.wrong(scratch, &ends);
-                    if wrong.is_empty() {
-                        log.push(format!("   {ends:?}"));
-                        continue;
-                    }
-                    format!("the run ended well: {}; {ends:?}", wrong.join("; "))
+            // A unit starts once in a run, but for an output that it read. What it read otherwise and is another one by the end,
+            // the next run finds. So a run says of each unit that has not what it makes of what is there that the next one
+            // starts it, and once nothing is edited, a run comes that says it of none, and then each has it.
+            let mut later = 0;
+            let fault = loop {
+                let (ends, next) = match self.run(scratch, jobs, waits, counts) {
+                    Err(why) => break why,
+                    Ok(ended) => ended,
+                };
+                self.count(&ends, counts);
+                let wrong = self.wrong(scratch, &ends);
+                let silent: Vec<&str> =
+                    wrong.iter().filter(|(unit, _)| !next.contains(unit)).map(|(_, how)| how.as_str()).collect();
+                if !silent.is_empty() {
+                    break format!("the run ended well and in silence: {}; {ends:?}", silent.join("; "));
+                }
+                log.push(format!("   {ends:?}, and the next run starts {next:?}"));
+                if next.is_empty() {
+                    break String::new();
+                }
+                later += 1;
+                counts.add(9, 1);
+                if later > self.units.len() {
+                    break format!("{later} runs with no edit, and the next one still starts {next:?}");
                 }
             };
+            if fault.is_empty() {
+                continue;
+            }
             log.push(format!("   FAULT: {fault}"));
             return Some(log.join("\n"));
         }

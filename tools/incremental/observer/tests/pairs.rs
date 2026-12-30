@@ -214,6 +214,15 @@ impl Drop for Free {
     }
 }
 
+/// A look of one unit, by which call it is made, what it says if nobody is there, and what the other unit does and takes back.
+struct Flight {
+    look: &'static str,
+    call: libc::c_long,
+    alone: &'static str,
+    does: &'static str,
+    back: &'static str,
+}
+
 /// One recorder for many cases, each in a directory of its own.
 struct Cases {
     scratch: Scratch,
@@ -230,7 +239,8 @@ impl Cases {
         Self { scratch, worker: None, free, lists: Lists::default(), many: 0 }
     }
 
-    /// Does a case: each line is `a <order>`, `b <order>` or `both <order>|<order>`. Gives the end of both units.
+    /// Does a case: each line is `a <order>`, `b <order>` or `both <order>|<order>`. Gives the end of both units. After the line
+    /// `a end` or `b end` that process goes on, but no more for its unit. A line `early <order>` is done before a unit begins.
     fn case(&mut self, orders: &[String], always: bool) -> [End; 2] {
         self.begun(orders, always, &mut |_, _| {})
     }
@@ -265,58 +275,84 @@ impl Cases {
         });
         let name = format!("case{}", self.many);
         let root = &top.join(&name);
-        let first = before();
-        put_back(root, &first);
+        put_back(root, &before());
         assert_eq!(worker.ask(&format!("in {}", root.to_str().expect("a text"))), "ok");
+        let early = orders.iter().filter_map(|line| line.strip_prefix("early "));
+        early.for_each(|order| assert_eq!(worker.ask(&format!("a {order}")), "ok", "{order}"));
+        let first = files(root);
         let mut saw = [Saw::new(), Saw::new()];
         let units = ["a", "b"].map(|unit| format!("{unit}{}", self.many));
         for (who, (unit, saw)) in ["a", "b"].iter().zip(units.iter().zip(&mut saw)) {
             saw.push((format!("begin {unit}"), worker.ask(&format!("{who} begin {unit}"))));
         }
         first_of_all(worker, &mut saw[0]);
-        let mut ask = |line: &str| {
+        let mut has_ended = [false; 2];
+        // The engine asks for the record of a unit when that ends, and then another one can still be at work.
+        let mut seen = [None, None];
+        let orders = orders.iter().map(String::as_str).filter(|line| !line.starts_with("early "));
+        for line in orders.chain(["a end", "b end"]) {
+            let (who, order) = line.split_once(' ').expect("whose order it is");
+            if let ("a" | "b", "end") = (who, order) {
+                let at = usize::from(who == "b");
+                if !std::mem::replace(&mut has_ended[at], true) {
+                    let order = format!("end {}", units[at]);
+                    let said = worker.ask(&format!("{who} {order}"));
+                    saw[at].push((order, said));
+                    let of_it = worker.watched.seen(&units[at], &[], &[]);
+                    let raced = of_it.raced.iter().map(|one| format!("raced: {}: {}", one.path, one.unit));
+                    seen[at] = Some((of_it.gaps.iter().cloned().chain(raced).collect(), self.lists.all(&of_it)));
+                }
+                continue;
+            }
+            // The same unit once more, in the process that has what the first time left there.
+            if let ("a" | "b", "begin") = (who, order) {
+                let at = usize::from(who == "b");
+                let order = format!("begin {}", units[at]);
+                let said = worker.ask(&format!("{who} {order}"));
+                saw[at].push((order, said));
+                continue;
+            }
             let said = worker.ask(line);
-            match line.split_once(' ').expect("whose order it is") {
-                ("a", order) => saw[0].push((order.to_owned(), said)),
-                ("b", order) => saw[1].push((order.to_owned(), said)),
-                (_, orders) => {
+            let mut sees = |at: usize, order: &str, said: &str| {
+                if !has_ended[at] {
+                    saw[at].push((order.to_owned(), said.to_owned()));
+                }
+            };
+            match who {
+                "a" => sees(0, order, &said),
+                "b" => sees(1, order, &said),
+                _ => {
                     let (orders, said) =
-                        (orders.split_once('|').expect("two"), said.split_once('|').expect("two answers"));
-                    saw[0].push((orders.0.to_owned(), said.0.to_owned()));
-                    saw[1].push((orders.1.to_owned(), said.1.to_owned()));
+                        (order.split_once('|').expect("two"), said.split_once('|').expect("two answers"));
+                    sees(0, orders.0, said.0);
+                    sees(1, orders.1, said.1);
                 }
             }
-        };
-        orders.iter().for_each(|line| ask(line));
-        ask(&format!("a end {}", units[0]));
-        ask(&format!("b end {}", units[1]));
-        let seen = units.map(|unit| {
-            let seen = worker.watched.seen(&unit, &[], &[]);
-            (seen.gaps.clone(), self.lists.all(&seen))
-        });
+        }
         let states = [first, files(root)];
-        let mut both = seen.into_iter().zip(saw).map(|(seen, saw)| self.end_of(&name, &states, seen, saw, always));
+        let mut both =
+            seen.into_iter().flatten().zip(saw).map(|(seen, saw)| self.end_of(&name, &states, seen, saw, always));
         [both.next().expect("a"), both.next().expect("b")]
     }
 
-    /// The first unit looks for a file, and the second one makes it once the recorder has let the first one go and before the
-    /// kernel has made its call, if that comes late enough. Then it takes the file away.
-    fn flight(&mut self, slow: &dyn Fn(i32)) -> End {
+    /// The first unit looks, and the second one does something there once the recorder has let the first one go and before the
+    /// kernel has made its call, if that comes late enough. Then it takes that back.
+    fn flight(&mut self, slow: &dyn Fn(i32), Flight { look, call, does, back, .. }: &Flight) -> End {
         let [mut end, _] = self.begun(&[], false, &mut |worker, saw| {
             let pid = worker.ask("a pid").parse::<i32>().expect("its number");
             slow(pid);
             let idle: libc::sched_param = unsafe { std::mem::zeroed() };
             assert_eq!(unsafe { libc::sched_setscheduler(pid, libc::SCHED_IDLE, &raw const idle) }, 0);
-            let call = || std::fs::read_to_string(format!("/proc/{pid}/syscall")).unwrap_or_default();
-            let look = format!("{} ", libc::SYS_newfstatat);
-            assert_eq!(worker.ask("go stat r/d1/z"), "ok");
+            let now = || std::fs::read_to_string(format!("/proc/{pid}/syscall")).unwrap_or_default();
+            let waits = format!("{call} ");
+            assert_eq!(worker.ask(&format!("go {look}")), "ok");
             let since = std::time::Instant::now();
             let is_late = || since.elapsed().as_millis() > 200;
-            while !call().starts_with(&look) && !is_late() {}
-            while call().starts_with(&look) && !is_late() {}
-            assert_eq!(worker.ask("b write r/d1/z new"), "ok");
-            saw.push(("stat r/d1/z".to_owned(), worker.ask("hear a")));
-            assert_eq!(worker.ask("b remove r/d1/z"), "ok");
+            while !now().starts_with(&waits) && !is_late() {}
+            while now().starts_with(&waits) && !is_late() {}
+            does.split("; ").for_each(|order| assert_eq!(worker.ask(&format!("b {order}")), "ok", "{order}"));
+            saw.push(((*look).to_owned(), worker.ask("hear a")));
+            back.split("; ").for_each(|order| assert_eq!(worker.ask(&format!("b {order}")), "ok", "{order}"));
         });
         end.alone = [None, None];
         end
@@ -448,12 +484,19 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
         "b remove r/l; a write r/d1/z n; a list r/ll; a remove r/d1/z; b symlink d1 r/l",
         "a write r/d1/x f; b remove r/d1/x; b write r/d1/y 0; a read r/l/y; b link r/d1/y r/d1/x",
         "a symlink x r/d1/t/n; b write r/d1/t 1; a lstat r/d1/t/n; b remove r/d1/t",
+        // The kernel refuses to take the link away like that, and it still leads there.
+        "a symlink d2 r/d1/z; b write r/d1/z n; a rmdir r/d1/z; a stat r/d1/z; b remove r/d1/d2; a remove r/d1/z",
+        // It has the file open and reads it once another one wrote there.
+        "a open r/d1/y; b write r/d1/y 1; a get; b write r/d1/y 0",
+        "a write r/d2/../d1/y 1; b remove r/d1/x; b write r/d1/x 0; a read r/d1/x; b remove r/d1/x; b link r/d1/y r/d1/x",
         "a stat r/d1/t/n; b mkdir r/d1/t; b new r/d1/t/n; a lstat r/d1/t/n; b remove r/d1/t/n; b rmdir r/d1/t",
         // It lists a name that is another one's, and makes that name itself once it is gone.
         "b write r/d1/z n; a list r/l; b remove r/d1/z; a new r/l/z",
         "a remove r/d1/f; b write r/d1/f f; a list r/d1; a remove r/l/f",
         // It wrote to the file by its other name, and that one was gone by then.
         "a read r/d1/y; b remove r/d1/y; a write r/d1/x n; a stat r/d1/y; b link r/d1/x r/d1/y",
+        // The kernel refuses to take it away: it is a link and no directory, or a directory that is not empty.
+        "b cd r/d1/s; a symlink d2 r/l/../d1/z; b write ../../d1/z n; a rmdir r/l/../d1/z; a stat r//d1/./z",
         // The directory in which it works gets another name, or goes.
         "a cd r/d1/s; b rename r/d1/s r/d1/z; a list ../../d1/s; b rename r/d1/z r/d1/s",
         "a cd r/d1/s; a stat ../z; b rename r/d1/s r/d1/z; a list ../../d1/s; b rename r/d1/z r/d1/s",
@@ -466,6 +509,17 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
         "a mkdir r/d2/m; b new r/d2/m/p; a rename r/d2/m r/d2/n; a stat r/d2/n/p; a remove r/d2/n/p; a rmdir r/d2/n",
     ];
     let mut wrong = kept_wrongly(&mut cases, all.into_iter().map(str::to_owned));
+    // One writes through the link that the other one takes away, and which of the two is first is another one each time.
+    let through = "b symlink d2 r/d1/s/z; both write r/l/s/z n|remove r/d1/s/z; b lstat r/d1/s/z";
+    let mut saw = 0;
+    for _ in 0..60 {
+        let [_, end] = cases.case(&lines(through), false);
+        saw += usize::from(end.saw.iter().any(|(order, said)| order.starts_with("lstat") && said != "nothing"));
+        if end.is_wrong() {
+            wrong.push(end.text());
+        }
+    }
+    assert!(saw > 0, "the write never came after the link was gone, so this shows nothing");
     // Who may do what binds nobody who is root.
     if unsafe { libc::geteuid() } != 0 {
         let of_rights = "a chmod 400 r/d1/f; b chmod 644 r/l/f; a may r/d1/f";
@@ -474,13 +528,44 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Each of them makes sure that a directory is there, and it was there before. So nobody raced. That the process which made it
+/// found nothing there is a question of its own.
+#[test]
+fn units_that_find_what_was_made_before_them_did_not_race() {
+    let mut cases = Cases::new("pairs-early");
+    for orders in [
+        "early mkdir r/t; a mkdir r/t; b mkdir r/t; a stat r/t; b stat r/t",
+        "early mkdir r/t; a mkdir r/t; b mkdir r/t; a new r/t/a; b new r/t/b; a stat r/t; b stat r/t; a remove r/t/a; b remove r/t/b",
+        "early remove r/d1/x; a remove r/d1/x; b remove r/d1/x; a stat r/d1/x; b stat r/d1/x",
+        // Whoever made it makes sure of it again and again, for no unit.
+        "early mkdir r/t; b end; b mkdir r/t; a stat r/t; b mkdir r/t",
+        "early mkdir r/t; b end; b mkdir r/t; a mkdir r/t; a new r/t/a; b mkdir r/t; a remove r/t/a; a stat r/t",
+    ] {
+        for (unit, end) in ["a", "b"].iter().zip(cases.case(&lines(orders), true)) {
+            assert_eq!(end.alone[0].as_ref(), Some(&end.saw), "{unit} saw the other one: {orders:?}");
+            assert_eq!(end.gaps, Vec::<String>::new(), "{unit}: {orders:?}");
+        }
+    }
+}
+
+/// What the kernel refuses changes nothing for anybody.
+#[test]
+fn units_beside_one_whose_removals_were_refused_did_not_race() {
+    let mut cases = Cases::new("pairs-refused");
+    let orders =
+        "a stat r/d1; b rmdir r/d1; b remove r/d1/s; b rmdir r/d1/f; a stat r/d1; a stat r/d1/s; a read r/d1/f";
+    for (unit, end) in ["a", "b"].iter().zip(cases.case(&lines(orders), true)) {
+        assert_eq!(end.alone[0].as_ref(), Some(&end.saw), "{unit} saw the other one");
+        assert!(end.is_kept(0), "{unit}: {:?} {:?}", end.gaps, end.broken[0]);
+    }
+}
+
 /// Two units that share a place and do not disturb each other are both kept.
 #[test]
 fn units_that_find_what_they_left_are_kept() {
     let mut cases = Cases::new("pairs-kept");
     for orders in [
         "a stat r/d1/z; b stat r/l/z; a read r/ll/x; b read r/d1/x",
-        "a new r/lock; a remove r/lock; b new r/lock; b remove r/lock; a new r/lock; a remove r/lock",
         "a write r/a mine; b write r/b mine; a read r/a; b read r/b; a remove r/a; b remove r/b",
         "a new r/l/a; b new r/d1/b; a stat r/d1/a; b stat r/ll/b; a remove r/d1/a; b remove r/d1/b",
         "a mkdir r/a; a new r/a/z; b mkdir r/b; b new r/b/z; a list r/a; a remove r/a/z; a rmdir r/a; b remove r/b/z; b rmdir r/b",
@@ -491,6 +576,80 @@ fn units_that_find_what_they_left_are_kept() {
             assert!(end.is_kept(0), "{unit} is not kept: {orders:?}: {:?} {:?}", end.gaps, end.broken[0]);
         }
     }
+}
+
+/// Two units that take one lock file in turn while both are at work saw nothing of each other, but nothing in their records says
+/// so. This is what the rule gives up: it asks for no order. One after the other they are kept.
+#[test]
+fn units_that_take_one_lock_file_in_turn_raced() {
+    let mut cases = Cases::new("pairs-lock");
+    let mut raced = |orders: &str| {
+        cases.case(&lines(orders), true).map(|end| {
+            assert_eq!(end.alone[0].as_ref(), Some(&end.saw), "{orders:?}");
+            end.gaps.iter().filter(|gap| gap.starts_with("raced: ")).count()
+        })
+    };
+    assert_eq!(
+        raced("a new r/lock; a remove r/lock; b new r/lock; b remove r/lock; a new r/lock; a remove r/lock"),
+        [1, 1]
+    );
+    assert_eq!(raced("a new r/lock; a remove r/lock; a end; b new r/lock; b remove r/lock"), [0, 0]);
+}
+
+/// A unit that had ended before the other one looked at a place did all that it did before that look.
+#[test]
+fn a_unit_that_looks_after_the_other_one_ended_is_kept() {
+    let mut cases = Cases::new("pairs-ended");
+    for (orders, saw) in [
+        ("b write r/d1/x 1; b end; a read r/d1/x", "\"1\""),
+        ("b write r/d1/z n; b remove r/d1/z; b end; a stat r/d1/z", "nothing"),
+        ("a new r/lock; a remove r/lock; a end; b new r/lock; b remove r/lock; b stat r/lock", "nothing"),
+    ] {
+        let looks = usize::from(orders.starts_with("a new"));
+        let end = &cases.case(&lines(orders), true)[looks];
+        assert!(end.saw.iter().any(|(_, said)| said == saw), "it did not see {saw}: {:?}", end.saw);
+        assert_eq!(end.alone[1].as_ref(), Some(&end.saw), "{orders:?}");
+        assert!(end.is_kept(1), "it is not kept: {orders:?}: {:?} {:?}", end.gaps, end.broken[1]);
+    }
+}
+
+/// Its end says nothing of a look before it.
+#[test]
+fn a_unit_is_not_kept_over_what_the_other_one_did_after_a_look() {
+    let mut cases = Cases::new("pairs-end");
+    let all = [
+        "a open r/d1/y; b write r/d1/y 1; b end; a get",
+        "a open r/d1/y; b write r/d1/y 1; b end; a begin; a get",
+        "a cd r/d1/s; a write ../z mine; a stat ../z; b remove r/d1/z; b end; a stat ../z",
+        "a open r/d1/y; b write r/d1/y 1; a get; b write r/d1/y 0; b end; a stat r/d1/y",
+        "a stat r/d1/z; b write r/d1/z n; a list r/d1; b remove r/d1/z; b end; a stat r/d1/z",
+    ];
+    let wrong = kept_wrongly(&mut cases, all.into_iter().map(str::to_owned));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a process does after the end of its unit belongs to no unit, and so does what a process does that the unit left running.
+#[test]
+fn a_unit_is_not_kept_over_what_no_unit_did_beside_it() {
+    let mut cases = Cases::new("pairs-nobody");
+    let all = [
+        "b end; a open r/d1/y; b write r/d1/y 1; a get; b write r/d1/y 0",
+        "b end; b write r/d1/z n; a stat r/d1/z; b remove r/d1/z",
+        "b end; b link r/k r/d1/t; a write r/l/../d1/t 0",
+        "a cd r/l; b end; b link r/l/../d1/x r/d2/../d1/z; a readlink ..//d1/./z",
+        "b end; b remove r/ll; a stat r/ll/x",
+        "b cd r/d2; b end; b write ../d1/t f; a lstat r/d1/t/n",
+    ];
+    let wrong = kept_wrongly(&mut cases, all.into_iter().map(str::to_owned));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let mut saw = 0;
+    for _ in 0..5 {
+        let orders = "b later r/d1/y 0; b end; a open r/d1/y; a sleep 90; a get; a sleep 90";
+        let [end, _] = cases.case(&lines(orders), false);
+        assert!(!end.is_wrong(), "{}", end.text());
+        saw += usize::from(end.saw.iter().any(|(order, said)| order == "get" && said == "\"1\""));
+    }
+    assert!(saw > 0, "it never saw what the process that was left wrote, so this shows nothing");
 }
 
 /// A look at a directory tells its number, and the C compiler drops the second of two include directories that have the same one.
@@ -504,6 +663,8 @@ fn a_unit_is_not_kept_where_two_directories_are_one_now_or_one_is_two() {
         ("a same r/d1 r/d2", "rmdir r/d2; symlink d1 r/d2"),
         ("a mkdir r/d2/s; a same r/d1/s r/d2/s; a rmdir r/d2/s", "rmdir r/d2; symlink l r/d2; rename r/d1/s r/d1/t"),
         ("a stat r/d1; a lstat r/d2; a same r/d1 r/d2", "rmdir r/d2; symlink d1 r/d2"),
+        // No name that the unit used is another thing now, but the one to which its link leads.
+        ("a same r/l r/d2", "rename r/d1 r/old; symlink d2 r/d1"),
     ] {
         let (is_kept, saw, now) = cases.after(orders, change);
         assert_ne!(saw, now, "it shows nothing: {orders}, {change}");
@@ -511,6 +672,18 @@ fn a_unit_is_not_kept_where_two_directories_are_one_now_or_one_is_two() {
     }
     let (is_kept, saw, now) = cases.after("a same r/d1 r/l; a same r/d1 r/d2", "write r/d2/z new");
     assert_eq!((is_kept, &saw), (true, &now));
+}
+
+/// Where a link leads counts for a unit that looks through it, also for a look before anybody changed anything: each of these is
+/// the first thing that its recorder hears.
+#[test]
+fn a_unit_is_not_kept_where_a_link_leads_now_to_what_it_makes_after_its_look() {
+    for orders in ["a stat r/l/m; a mkdir r/d2/m; a stat r/l/m", "a read r/ll/m; a write r/d2/m 1; a read r/ll/m"] {
+        let mut cases = Cases::new("pairs-first");
+        let (is_kept, saw, now) = cases.after(orders, "remove r/l; symlink d2 r/l");
+        assert_ne!(saw, now, "it shows nothing: {orders}");
+        assert!(!is_kept, "kept wrongly: {orders}: {saw:?}");
+    }
 }
 
 /// What one unit alone does, where a path says less than it seems to.
@@ -525,6 +698,14 @@ fn a_unit_is_not_kept_over_a_change_that_its_paths_do_not_show() {
         // From a directory that is gone, the kernel still gets to the one above.
         ("a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read ../../d1/f", "write r/d1/f 1"),
         ("a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read /proc/self/cwd/../../d1/f", "write r/d1/f 1"),
+        // Where it had a file of its own, a link leads now to a file of somebody else.
+        (
+            "a mkdir r/d2/m; a write r/d2/m/f 1; a remove r/d2/m/f; a rmdir r/d2/m; a symlink ../d1 r/d2/m; a read r/d2/m/f",
+            "write r/d1/f 1",
+        ),
+        // Nothing was there, neither where the link led nor where it leads now, but there the unit makes something itself.
+        ("a mkdir r/d2/m; a stat r/l/m", "remove r/l; symlink d2 r/l"),
+        ("a write r/d2/m 1; a read r/ll/m", "remove r/l; symlink d2 r/l"),
     ] {
         let (is_kept, saw, now) = cases.after(orders, change);
         assert_ne!(saw, now, "it shows nothing: {orders}, {change}");
@@ -561,8 +742,20 @@ fn a_look_that_was_let_go_and_is_not_made_yet_is_uncertain() {
         libc::CPU_SET(last, &mut one);
         assert_eq!(libc::sched_setaffinity(pid, size_of_val(&one), &raw const one), 0);
     };
+    let look = |look, call, alone, does, back| Flight { look, call, alone, does, back };
+    let mut all = vec![
+        look("stat r/d1/z", libc::SYS_newfstatat, "nothing", "write r/d1/z new", "remove r/d1/z"),
+        look("read r/d1/y", libc::SYS_openat, "\"0\"", "write r/d1/y 1", "write r/d1/y 0"),
+        look("names r/d1/s", libc::SYS_getdents64, "n", "new r/d1/s/z", "remove r/d1/s/z"),
+        look("read r/l/x", libc::SYS_openat, "\"0\"", "remove r/l; symlink d2 r/l", "remove r/l; symlink d1 r/l"),
+        look("read r/d1/s/n", libc::SYS_openat, "\"n\"", "rename r/d1/s r/d1/t", "rename r/d1/t r/d1/s"),
+    ];
+    // Who may do what binds nobody who is root.
+    if unsafe { libc::geteuid() } != 0 {
+        all.push(look("may r/d1/f", libc::SYS_access, "ok", "chmod 444 r/d1/f", "chmod 644 r/d1/f"));
+    }
     let is_over = std::sync::atomic::AtomicBool::new(false);
-    let (mut met, mut wrong, mut tries) = (0, Vec::new(), 0);
+    let mut wrong = Vec::new();
     std::thread::scope(|scope| {
         scope.spawn(|| {
             pin(0);
@@ -570,21 +763,27 @@ fn a_look_that_was_let_go_and_is_not_made_yet_is_uncertain() {
                 std::hint::spin_loop();
             }
         });
-        while met < 2 && tries < 200 {
-            tries += 1;
-            let end = cases.flight(&pin);
-            if end.saw[1].1 != "nothing" {
-                met += 1;
-                if end.is_kept(0) {
-                    wrong.push(format!("{:?}: {:?}", end.saw, end.facts));
+        for flight in &all {
+            let (mut met, mut tries, mut said) = (0, 0, BTreeSet::new());
+            while met < 2 && tries < 200 {
+                tries += 1;
+                let end = cases.flight(&pin, flight);
+                said.insert(end.saw[1].1.clone());
+                if end.saw[1].1 != flight.alone {
+                    met += 1;
+                    if end.is_kept(0) {
+                        wrong.push(format!("kept wrongly: {:?}: {:?}", end.saw, end.facts));
+                    }
                 }
+            }
+            println!("{}: {met} of {tries} looks saw what came after their answer: {said:?}", flight.look);
+            if met == 0 || (tries > 2 && !said.contains(flight.alone)) {
+                wrong.push(format!("shows nothing: {}: {said:?} in {tries} tries", flight.look));
             }
         }
         is_over.store(true, std::sync::atomic::Ordering::Relaxed);
     });
-    println!("{met} of {tries} looks saw what came after their answer");
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert!(met > 0, "in {tries} tries no look came late, so this shows nothing");
 }
 
 /// Numbers that look like chance and are the same each time.
@@ -696,6 +895,11 @@ fn by_chance(number: u64) -> Vec<String> {
             13 => "a sleep 25".to_owned(),
             _ => format!("both {}|{}", units[0].order(&mut chance), units[1].order(&mut chance)),
         });
+    }
+    // One of them can end before the other looks. This is drawn last, so a number gives the orders that it always gave.
+    if chance.of(2) == 0 {
+        let who = chance.one(&["a", "b", "b"]);
+        orders.insert(1 + chance.of(orders.len()), format!("{who} end"));
     }
     orders
 }

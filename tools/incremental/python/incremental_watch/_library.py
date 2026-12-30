@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import fcntl
 import hashlib
 import itertools
 import os
 import pathlib
+import signal
 import struct
 import tempfile
+import time
 from collections.abc import Generator, Iterator, Mapping
 
 
@@ -27,7 +30,7 @@ OWN_CALLS = "{} can use files that nobody hears: it calls the kernel itself"
 MODULES = "{} looked for modules, and nobody heard which: one that appears does not run this stage"
 _FIRST = "LD_PRELOAD"
 _MAGIC = b"WATCH\0\0\1"
-_USED, _LOST = 8, 24
+_USED, _LOST, _FIRST_NOTE, _TURN = 8, 24, 32, 32816
 _TAKEN = 1 << 31
 
 _LINKS = "/proc/self"  # a directory with a link in it
@@ -133,30 +136,102 @@ def loaded(path: str) -> Library:
 
 def read(notes: str) -> tuple[list[tuple[str, str]], int]:
     """The notes in the order in which they came, as kind and text, and how many were lost."""
+    found, torn, lost = _read(notes, 0)
+    return found, lost + len(torn)
+
+
+class Notes:
+    """The notes of a stage. A process that it started and that goes on after its end writes into
+    them, and a program that this one starts finds the file by its name."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.goes_on = False
+        """Whether somebody could still write as they were read."""
+        self.asked = 0
+        """When they were read, by the system's clock in nanoseconds."""
+        self._at = self._lost = 0
+        self._torn = list[int]()
+        self._has_others = False
+
+    def read(self) -> tuple[list[tuple[str, str]], int]:
+        """As the function `read`, what came since the last call. From now on each process notes
+        anew what it noted before. The file goes once nobody can write into it."""
+        self.asked = time.time_ns()
+        is_shared = _is_shared(self.path)
+        end = 0 if is_shared is False else _next_turn(self.path)
+        found, torn, lost = _read(self.path, self._at)
+        self._has_others |= any(kind in "PXSC" for kind, _ in found)
+        self.goes_on = self._has_others if is_shared is None else is_shared
+        said = lost - self._lost + len(torn)
+        # One that is not whole yet comes with the next ones, unless its writer was killed.
+        self._at = min([end, *(at for at in torn if at not in self._torn)])
+        self._torn = torn
+        self._lost = lost
+        if not self.goes_on:
+            os.unlink(self.path)
+        return found, said
+
+
+def _is_shared(notes: str) -> bool | None:
+    """Whether another process has them mapped, one that was only forked too. None: not known."""
+    file = os.open(notes, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        # The kernel gives this lease only where nobody has the file open or mapped to write. Who
+        # opens it before the lease is given back makes a signal, and the usual one ends a process.
+        fcntl.fcntl(file, fcntl.F_SETSIG, signal.SIGURG)
+        fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return None
+    finally:
+        os.close(file)
+    return False
+
+
+def _next_turn(notes: str) -> int:
+    """Gives where the notes ended just before it."""
+    file = os.open(notes, os.O_RDWR | os.O_CLOEXEC)
+    try:
+        (used,), (turn,) = (struct.unpack("<Q", os.pread(file, 8, at)) for at in (_USED, _TURN))
+        os.pwrite(file, struct.pack("<Q", turn + 1), _TURN)
+    finally:
+        os.close(file)
+    return used
+
+
+def _read(notes: str, since: int) -> tuple[list[tuple[str, str]], list[int], int]:
+    """The notes from this place on, where those are that are not whole, and how many the file says
+    were lost in all."""
     with open(notes, "rb") as file:
-        data = file.read()
-    if data[:8] != _MAGIC:
-        raise ValueError(f"{notes} has no notes")
-    (used,), (lost,) = struct.unpack_from("<Q", data, _USED), struct.unpack_from("<Q", data, _LOST)
-    found = list(_records(data, _start(data), min(used, len(data))))
-    torn = sum(1 for kind, _ in found if not kind)
+        head = file.read(_FIRST_NOTE + 8)
+        if head[:8] != _MAGIC:
+            raise ValueError(f"{notes} has no notes")
+        used, lost, first = (struct.unpack_from("<Q", head, at)[0] for at in (_USED, _LOST, _FIRST_NOTE))
+        begin = since or first
+        file.seek(begin)
+        data = file.read(max(used - begin, 0) + 4)
+    found, torn = list[tuple[str, str]](), list[int]()
+    for at, kind, text in _records(data, min(used - begin, len(data))):
+        if kind:
+            found.append((kind, text))
+        else:
+            torn.append(begin + at)
     # A writer that was killed can have taken the next place and not said so yet.
-    torn += used + 4 <= len(data) and struct.unpack_from("<I", data, used)[0] != 0
-    return [one for one in found if one[0]], lost + torn
+    if used - begin + 4 <= len(data) and struct.unpack_from("<I", data, used - begin)[0] != 0:
+        torn.append(used)
+    return found, torn, lost
 
 
-def _start(data: bytes) -> int:
-    return struct.unpack_from("<Q", data, 32)[0]
-
-
-def _records(data: bytes, at: int, end: int) -> Iterator[tuple[str, str]]:
-    size_of = struct.Struct("<I").unpack_from
+def _records(data: bytes, end: int) -> Iterator[tuple[int, str, str]]:
+    size_of, at = struct.Struct("<I").unpack_from, 0
     while at + 4 <= end:
         (size,) = size_of(data, at)
         if not size:  # its writer was killed before it could say how long it is
-            yield "", ""
+            yield at, "", ""
             return
         length = size & ~_TAKEN
         text = data[at + 4 : at + 4 + length]
-        yield ("", "") if size & _TAKEN else (chr(text[0]), os.fsdecode(text[1:]))
+        yield (at, "", "") if size & _TAKEN else (at, chr(text[0]), os.fsdecode(text[1:]))
         at += (4 + length + 7) & ~7

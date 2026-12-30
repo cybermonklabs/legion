@@ -628,6 +628,24 @@ def test_what_it_logs_or_a_library_counts_is_nothing_that_it_leaves(
     assert stage(lambda: None)["earlier"] == []
 
 
+def test_a_function_that_a_module_has_leads_to_nothing_of_the_module_where_it_is_from(
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    library: Callable[[str], types.ModuleType],
+) -> None:
+    one = library("one")
+    tables = load("reads = None")
+    tables.reads = one.reads
+
+    def work() -> None:
+        read_own()
+        one.kept.append("not of a file")
+
+    stage(lambda: None)
+    stage(work)
+    assert stage(lambda: None)["earlier"] == []
+
+
 def test_a_module_that_is_gone_holds_nothing(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
