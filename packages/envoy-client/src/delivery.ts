@@ -1175,7 +1175,7 @@ export function renderInbound(
   const dispatchRendered = envelope.source === "dispatch" && envelope.payload !== undefined;
   if (envelope.source === "dispatch") {
     const arrived = subject ?? envelope.topic;
-    const topic = arrived === undefined ? undefined : publicForm(arrived);
+    const topic = arrived === undefined ? undefined : arrived;
     if (envelope.payload === undefined) {
       dispatchIssue = "payload";
     } else {
