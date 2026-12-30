@@ -80,6 +80,11 @@ export const deploysMigrations: readonly Migration[] = [
       repo TEXT PRIMARY KEY, observed INTEGER NOT NULL, generation TEXT NOT NULL
     ) STRICT;`,
   },
+  {
+    id: "overview.deploys.006",
+    sql: `ALTER TABLE overview_deploy_discovery
+      ADD COLUMN retry INTEGER NOT NULL DEFAULT 0 CHECK (retry IN (0, 1));`,
+  },
 ];
 
 /**
@@ -319,10 +324,10 @@ export const pathReadMarginMs = 20_000;
  * The cache holds observed deliveries. The stock views cannot verify that the credit census or
  * the set of current builds is complete, so the step does not advance `overview_deploy_read`.
  * Recent discovery fills the cache, and credited numbers still missing get a direct read.
- * Only a repository with a known missing delivery and a reusable cache needs a whole retry.
+ * A whole retry requires a known gap and a reusable cache from the same saved publication.
  * A retry can return an incomplete set, so observed deliveries stay cached while the repository
- * is followed and visible. Each repository resumes recent discovery from its own saved position
- * while it can reuse that cache. A cold or returning repository starts at the current observation.
+ * is followed and visible. The retry flag and recent discovery position belong to that cache.
+ * A cold or returning repository starts at the current observation.
  */
 export function deploysStep({
   store,
@@ -353,33 +358,28 @@ export function deploysStep({
         })
       );
       const creditedRepositories = new Set([...keys.values()].map(({ repository }) => repository));
-      const previousGaps = new Set(
-        db
-          .query<{ repo: string }, []>("SELECT repo FROM overview_deploy_retry")
-          .all()
-          .map(({ repo }) => repo)
-      );
       const keptRepositories =
         last === null ? [] : repositories.filter((repo) => visible.has(repo));
       const merged = keptMerges(db, keptRepositories);
       const cached = new Set(Array.from(merged.values(), ({ repo }) => repo));
-      const whole = repositories.filter(
-        (repo) => cached.has(repo) && previousGaps.has(repo) && creditedRepositories.has(repo)
-      );
-      const wholeSet = new Set(whole);
       const previousReads = new Map(
         db
-          .query<{ repo: string; observed: number }, []>(
-            `SELECT d.repo, d.observed FROM overview_deploy_discovery d
+          .query<{ repo: string; observed: number; retry: number }, []>(
+            `SELECT d.repo, d.observed, d.retry FROM overview_deploy_discovery d
              JOIN overview_deploy_publication p ON p.generation = d.generation`
           )
           .all()
-          .map(({ repo, observed }) => [repo, observed])
+          .map(({ repo, observed, retry }) => [repo, { observed, retry }])
       );
+      const whole = repositories.filter(
+        (repo) =>
+          cached.has(repo) && previousReads.get(repo)?.retry === 1 && creditedRepositories.has(repo)
+      );
+      const wholeSet = new Set(whole);
       const recent = new Map<number, string[]>();
       for (const repo of repositories) {
         if (wholeSet.has(repo)) continue;
-        const position = cached.has(repo) ? previousReads.get(repo) : undefined;
+        const position = cached.has(repo) ? previousReads.get(repo)?.observed : undefined;
         const lower = visibleSince(Math.min(position ?? observedAt, observedAt));
         const group = recent.get(lower) ?? [];
         group.push(repo);
@@ -574,13 +574,13 @@ export function deploysStep({
             writeMerged.run(merge.repo, merge.number, merge.commit, merge.receivedAt);
         db.run("DELETE FROM overview_deploy_discovery");
         db.run(
-          `INSERT INTO overview_deploy_discovery (repo, observed, generation)
-           SELECT DISTINCT repo, ?, ? FROM overview_deploy_merged`,
-          [observedAt, generation]
+          `INSERT INTO overview_deploy_discovery (repo, observed, generation, retry)
+           SELECT DISTINCT repo, ?, ?, repo IN (SELECT value FROM json_each(?))
+           FROM overview_deploy_merged`,
+          [observedAt, generation, JSON.stringify([...deliveryGaps])]
         );
+        // Clear the old retry list for writers that still read it after a downgrade.
         db.run("DELETE FROM overview_deploy_retry");
-        const retry = db.query("INSERT INTO overview_deploy_retry VALUES (?)");
-        for (const repo of deliveryGaps) retry.run(repo);
         return undefined;
       };
     },

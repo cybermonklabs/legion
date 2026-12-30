@@ -1209,6 +1209,77 @@ test("an aged checkpoint cannot replay unrelated deliveries on three consecutive
   }
 });
 
+test("a retry does not replay a repository recovered by an older writer", async () => {
+  const db = model();
+  try {
+    const { mirrors, commits } = widgetsMirror;
+    const first = merge(widgets, 1, commits.alphaOnly ?? "");
+    const recovered = merge(widgets, 2, commits.betaOnly ?? "");
+    const history = Array.from({ length: 10 }, (_, index) =>
+      merge(widgets, 100 + index, first.commit)
+    );
+    const options = {
+      mirrors,
+      deploys: [
+        { repo: widgets, program: "app", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+      ],
+      merges: [first, recovered, ...history],
+      uncredited: history.map(({ number }) => number),
+      repository: reader([], {}),
+    };
+    await refresh(db, { ...options, omittedDelivery: recovered });
+    const selection = [{ repository: widgets, number: recovered.number }];
+    expect(readProduction(db, selection)?.rows.get(`${widgets}#2`)?.reason).toMatch(
+      /merge delivery/i
+    );
+
+    // The prototype replaces the publication and updates its cache and checkpoint, leaving
+    // the newer writer's discovery and retry state alone.
+    db.transaction(() => {
+      const insert = db.query("INSERT INTO overview_deploy_merged VALUES (?, ?, ?, ?)");
+      for (const row of options.merges.slice(1))
+        insert.run(row.repo, row.number, row.commit, row.receivedAt);
+      db.run("INSERT INTO overview_deploy_merge VALUES (?, ?, ?, ?, 1, 1, NULL)", [
+        recovered.repo,
+        recovered.number,
+        recovered.commit,
+        recovered.receivedAt,
+      ]);
+      for (const [generation, cut] of [
+        ["prototype-recovery", afterKept(20)],
+        ["prototype-next", afterKept(40)],
+      ] as const) {
+        db.run("UPDATE overview_deploy_publication SET generation = ?, observed = ?", [
+          generation,
+          cut.observedAt,
+        ]);
+        db.run("DELETE FROM overview_deploy_read");
+        db.run("INSERT INTO overview_deploy_read VALUES (?, ?)", [
+          cut.observedAt,
+          JSON.stringify([widgets]),
+        ]);
+      }
+    }).immediate();
+    expect(readProduction(db, selection)?.rows.get(`${widgets}#2`)?.deployed).toBe(1);
+
+    const reads: Read[] = [];
+    const resumed = afterKept(60);
+    await refresh(db, { ...options, at: resumed, last: afterKept(40).observedAt, reads });
+    expect(mergesRead(reads)).toEqual([[[widgets], []]]);
+    expect(reads.find(({ sql }) => sql === mergeCommitsSql)?.params.lower).toBe(
+      afterKept(45).observedAt
+    );
+    expect(mergeLookups(reads)).toEqual([]);
+    expect(readProduction(db, selection)?.rows.get(`${widgets}#2`)).toEqual({
+      deployed: 1,
+      affected: 1,
+      reason: null,
+    });
+  } finally {
+    db.close();
+  }
+});
+
 test("a repository returning during another repository's retry starts with recent discovery and exact keys", async () => {
   const db = model();
   try {
