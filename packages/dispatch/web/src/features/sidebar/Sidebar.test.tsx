@@ -66,7 +66,7 @@ function Rail(): ReactNode {
   const workspace = useAgentWorkspace("alice", false);
   return (
     <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
-      <Sidebar user={{ event_head: "0", kind: "user", login: "alice" }} />
+      <Sidebar user={{ kind: "user", login: "alice" }} />
       <Probe />
     </AgentWorkspaceNavigation.Provider>
   );

@@ -8,7 +8,7 @@ load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWS
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
-load(":e2e/import-closure.bzl", "e2e_import_closure")
+load(":e2e/import-closure.bzl", "e2e_closure_index", "e2e_group_closure", "e2e_import_closure")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
@@ -274,6 +274,18 @@ bun_test(
     bun_args = ["e2e/cross-build-driver.test.ts"],
     script = "test:harness",
     tools = ["node"],
+)
+
+bun_test(
+    name = "browser_imports_test",
+    size = "small",
+    srcs = [
+        "e2e/browser-imports.test.ts",
+        "e2e/browser-imports.ts",
+        "e2e/web-unit-reads.ts",
+    ],
+    bun_args = ["e2e/browser-imports.test.ts"],
+    script = "test:harness",
 )
 
 bun_test(
@@ -989,6 +1001,23 @@ _BROWSER_GROUPS = [
 
 _BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]]
 
+_CLOSURE_OF = {
+    group["id"]: "e2e_split_%s_closure" % group["specs"][0].removeprefix("e2e/").removesuffix(".e2e.ts").replace("-", "_").replace(".", "_").replace("/", "_") if group["split"] else "e2e_%s_closure" % group["id"]
+    for group in _BROWSER_GROUPS_RUN
+}
+
+_CLOSURE_SPECS = {_CLOSURE_OF[group["id"]]: group["specs"] for group in _BROWSER_GROUPS_RUN}
+
+[
+    fail("%s: one closure name for the specs %s and %s" % (
+        _CLOSURE_OF[group["id"]],
+        group["specs"],
+        _CLOSURE_SPECS[_CLOSURE_OF[group["id"]]],
+    ))
+    for group in _BROWSER_GROUPS_RUN
+    if group["specs"] != _CLOSURE_SPECS[_CLOSURE_OF[group["id"]]]
+]
+
 _E2E_READ_INPUTS = {
     module: [
         path
@@ -1002,18 +1031,6 @@ _E2E_READERS = {
     path: " ".join([module for module, paths in _E2E_READ_INPUTS.items() if path in paths])
     for path in {read: None for reads in _E2E_READ_INPUTS.values() for read in reads}
 }
-
-[
-    e2e_import_closure(
-        name = "e2e_%s_closure" % group["id"],
-        testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = group["specs"],
-        stack = group["mode"],
-    )
-    for group in _BROWSER_GROUPS_RUN
-]
 
 _NIGHTLY_LEGS = 6
 
@@ -1153,7 +1170,7 @@ bun_test(
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
         ],
-        overlay = ":e2e_%s_closure" % group["id"],
+        overlay = ":" + _CLOSURE_OF[group["id"]],
         tags = [
             "browser",
             "cpu:%d" % group.get("workers", _FULL_SHARD_WORKERS),
@@ -1206,18 +1223,6 @@ _STUB_ENGINE_CPUS = {
     "stub-webkit": 2,
     "stub-webkit-iphone": 3,
 }
-
-[
-    e2e_import_closure(
-        name = project.replace("-", "_") + "_closure",
-        testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = specs,
-        stack = "stub",
-    )
-    for project, specs in _STUB_ENGINE_SPECS.items()
-]
 
 filegroup(
     name = "e2e_stub_command",
@@ -1428,14 +1433,7 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-e2e_import_closure(
-    name = "e2e_embedder_closure",
-    testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = _E2E_READERS,
-    specs = ["e2e/search-tiers.e2e.ts"],
-    stack = "real",
-)
+_EMBEDDER_SPECS = ["e2e/search-tiers.e2e.ts"]
 
 bun_script_test(
     name = "e2e_embedder",
@@ -1489,17 +1487,10 @@ _RELEASE_BROWSER_ENV = {
     "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
 }
 
-e2e_import_closure(
-    name = "e2e_release_web_closure",
-    testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
-    specs = [
-        "e2e/tools/retention-pair.ts",
-        "e2e/two-builds.multiprocess.e2e.ts",
-    ],
-    stack = "real",
-)
+_RELEASE_WEB_SPECS = [
+    "e2e/tools/retention-pair.ts",
+    "e2e/two-builds.multiprocess.e2e.ts",
+]
 
 _MULTIPROCESS_DASHBOARD_SHARDS = 28
 
@@ -1693,18 +1684,6 @@ _VERIFIED_GITHUB_LANES = {
     },
 }
 
-[
-    e2e_import_closure(
-        name = "e2e_verified_github_%s_closure" % lane,
-        testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = run["specs"],
-        stack = "real",
-    )
-    for lane, run in _VERIFIED_GITHUB_LANES.items()
-]
-
 _VERIFIED_GITHUB_SHARDS = [
     (lane, shard, run)
     for lane, run in _VERIFIED_GITHUB_LANES.items()
@@ -1817,18 +1796,55 @@ cc_binary(
     linkshared = True,
 )
 
-e2e_import_closure(
-    name = "e2e_cross_build_closure",
+_CROSS_BUILD_SPECS = ["e2e/cross-build.multiprocess.e2e.ts"]
+
+_E2E_CLOSURE_GROUPS = [
+    (
+        closure,
+        group["mode"],
+        group["specs"],
+    )
+    for closure, group in {_CLOSURE_OF[group["id"]]: group for group in _BROWSER_GROUPS_RUN}.items()
+] + [
+    (
+        project.replace("-", "_") + "_closure",
+        "stub",
+        specs,
+    )
+    for project, specs in _STUB_ENGINE_SPECS.items()
+] + [
+    ("e2e_release_web_closure", "real", _RELEASE_WEB_SPECS),
+] + [
+    (
+        "e2e_verified_github_%s_closure" % lane,
+        "real",
+        run["specs"],
+    )
+    for lane, run in _VERIFIED_GITHUB_LANES.items()
+] + [
+    ("e2e_cross_build_closure", "real", _CROSS_BUILD_SPECS),
+] + [
+    ("e2e_embedder_closure", "real", _EMBEDDER_SPECS),
+    ("e2e_layout_closure", "real", E2E_LAYOUT_SPECS),
+]
+
+e2e_closure_index(
+    name = "e2e_closure_index",
     testonly = True,
     srcs = [":e2e_closure_srcs"],
-    reads = {
-        path: modules
-        for path, modules in _E2E_READERS.items()
-        if path != "e2e/shard-weights.json"
-    },
-    specs = ["e2e/cross-build.multiprocess.e2e.ts"],
-    stack = "real",
+    reads = _E2E_READERS,
 )
+
+[
+    e2e_group_closure(
+        name = name,
+        testonly = True,
+        index = ":e2e_closure_index",
+        specs = specs,
+        stack = stack,
+    )
+    for name, stack, specs in _E2E_CLOSURE_GROUPS
+]
 
 _CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: unknown event type\\b"
 
@@ -2035,15 +2051,6 @@ genrule(
         "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
     ],
-)
-
-e2e_import_closure(
-    name = "e2e_layout_closure",
-    testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = _E2E_READERS,
-    specs = E2E_LAYOUT_SPECS,
-    stack = "real",
 )
 
 _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [

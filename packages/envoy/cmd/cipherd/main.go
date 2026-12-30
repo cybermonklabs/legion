@@ -579,7 +579,6 @@ func main() {
 			GitHubAPIHost:    cfg.AirlockTestGitHubAPIHost,
 		})
 		airlockProxy.Store(proxyServer)
-		reqMachine.AirlockPod = proxyServer
 	}
 	var edgeServer *http.Server
 	if started.EdgeListener != nil {
