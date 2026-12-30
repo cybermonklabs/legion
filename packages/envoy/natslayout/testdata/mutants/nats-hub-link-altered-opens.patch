@@ -4,7 +4,7 @@
 # must fail: TestAHalfClosedHubPassesAsNeitherOpenNorClosed/another_port
 --- a/packages/envoy/natslayout/hub_link.go
 +++ b/packages/envoy/natslayout/hub_link.go
-@@ -382,7 +382,7 @@
+@@ -422,7 +422,7 @@
  	var b strings.Builder
  	from := 0
  	for _, piece := range pieces {

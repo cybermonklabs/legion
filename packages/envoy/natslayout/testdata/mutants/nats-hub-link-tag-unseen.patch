@@ -3,7 +3,7 @@
 # must fail: TestAHalfClosedHubPassesAsNeitherOpenNorClosed/with_the_tag_closed_alone
 --- a/packages/envoy/natslayout/hub_link.go
 +++ b/packages/envoy/natslayout/hub_link.go
-@@ -259,7 +259,6 @@
+@@ -299,7 +299,6 @@
  		crossings = crossings || slices.ContainsFunc(rows, importsFromHubLink)
  	}
  	return sortParts(

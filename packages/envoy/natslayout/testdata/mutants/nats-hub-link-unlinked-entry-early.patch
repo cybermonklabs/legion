@@ -1,0 +1,21 @@
+# nats-hub-link-unlinked-entry-early: UnlinkOldHub writes the file's entry before it takes the link out, so the unlinked file holds the linked one's hash.
+# package: ./natslayout/
+# must fail: TestAChangedHubFileNamesItselfAnew/old_hub,_authorization-callout.golden
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -194,11 +194,14 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
++	if hub.text, err = hub.renewed(hub.text); err != nil {
++		return "", err
++	}
+ 	unlinked, whole := hub.without(pieces)
+ 	if !whole || !hubAddress.MatchString(address) {
+ 		return "", errors.New("natslayout: this auth.conf holds the link between the hubs in another form than LinkOldHub writes")
+ 	}
+-	return hub.renewed(unlinked)
++	return unlinked, nil
+ }
+ 
+ type hubFile struct {

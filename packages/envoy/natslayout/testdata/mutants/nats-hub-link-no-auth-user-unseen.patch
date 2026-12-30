@@ -4,7 +4,7 @@
 # must fail: TestAHubThatLetsAClientInHoldsNoLink/a_websocket_client_without_a_credential
 --- a/packages/envoy/natslayout/hub_link.go
 +++ b/packages/envoy/natslayout/hub_link.go
-@@ -320,8 +320,6 @@
+@@ -360,8 +360,6 @@
  	for _, key := range slices.Sorted(maps.Keys(fields)) {
  		at := strings.TrimPrefix(path+"."+key, ".")
  		switch strings.ToLower(key) {

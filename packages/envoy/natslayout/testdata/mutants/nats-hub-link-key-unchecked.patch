@@ -3,9 +3,9 @@
 # must fail: TestOnlyAPublicUserKeyLinksTheHubs
 --- a/packages/envoy/natslayout/hub_link.go
 +++ b/packages/envoy/natslayout/hub_link.go
-@@ -57,9 +57,6 @@
- // OpenHub gives conf back, byte for byte. nats-server opens and closes a listener for leaf connections only
- // as it starts, so it takes both changes by a restart and refuses them by a reload.
+@@ -61,9 +61,6 @@
+ // adds none. The way back could not restore an entry that is another file's hash, so CloseHub and
+ // LinkOldHub refuse one.
  func CloseHub(conf, linkKey string) (string, error) {
 -	if !nkeys.IsValidPublicUserKey(linkKey) {
 -		return "", errHubLinkKey

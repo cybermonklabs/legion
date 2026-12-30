@@ -56,6 +56,10 @@ var (
 //
 // OpenHub gives conf back, byte for byte. nats-server opens and closes a listener for leaf connections only
 // as it starts, so it takes both changes by a restart and refuses them by a reload.
+//
+// Each of the four functions that change a file writes its entry FileEntryKey anew, where it has one, and
+// adds none. The way back could not restore an entry that is another file's hash, so CloseHub and
+// LinkOldHub refuse one.
 func CloseHub(conf, linkKey string) (string, error) {
 	if !nkeys.IsValidPublicUserKey(linkKey) {
 		return "", errHubLinkKey
@@ -70,11 +74,17 @@ func CloseHub(conf, linkKey string) (string, error) {
 	if err := hub.admitsNoClient(); err != nil {
 		return "", err
 	}
+	if err := hub.holdsNoOtherHash(); err != nil {
+		return "", err
+	}
 	pieces, err := hub.closingPieces(linkKey)
 	if err != nil {
 		return "", err
 	}
-	closed := hub.with(pieces)
+	closed, err := hub.renewed(hub.with(pieces))
+	if err != nil {
+		return "", err
+	}
 	if opened, err := OpenHub(closed); err != nil || opened != conf {
 		return "", errors.New("natslayout: this auth.conf has no closed form that opens back to its text; each account's fields stand on lines of their own")
 	}
@@ -122,6 +132,9 @@ func openHub(conf string) (opened, linkKey string, err error) {
 	if !whole {
 		return "", "", errors.New("natslayout: this auth.conf holds the link between the hubs in another form than CloseHub writes")
 	}
+	if opened, err = hub.renewed(opened); err != nil {
+		return "", "", err
+	}
 	rest, err := readHubFile(opened)
 	if err != nil {
 		return "", "", err
@@ -150,11 +163,14 @@ func LinkOldHub(conf, address string) (string, error) {
 	if held, _ := hub.linkedParts(); len(held) > 0 {
 		return "", fmt.Errorf("natslayout: this auth.conf already holds %s", strings.Join(held, ", "))
 	}
+	if err := hub.holdsNoOtherHash(); err != nil {
+		return "", err
+	}
 	pieces, err := hub.linkingPieces(address)
 	if err != nil {
 		return "", err
 	}
-	return hub.with(pieces), nil
+	return hub.renewed(hub.with(pieces))
 }
 
 // UnlinkOldHub takes out of the old hub's auth.conf both entries that LinkOldHub added. It refuses a file
@@ -182,7 +198,7 @@ func UnlinkOldHub(conf string) (string, error) {
 	if !whole || !hubAddress.MatchString(address) {
 		return "", errors.New("natslayout: this auth.conf holds the link between the hubs in another form than LinkOldHub writes")
 	}
-	return unlinked, nil
+	return hub.renewed(unlinked)
 }
 
 type hubFile struct {
@@ -220,6 +236,30 @@ func readOldHubFile(text string) (*hubFile, error) {
 		return nil, errors.New("natslayout: this auth.conf declares accounts, so it is not the old hub's")
 	}
 	return hub, nil
+}
+
+func (h *hubFile) namesItself() bool {
+	metadata, _ := h.root["server_metadata"].(map[string]any)
+	_, named := metadata[FileEntryKey]
+	return named
+}
+
+func (h *hubFile) holdsNoOtherHash() error {
+	if !h.namesItself() {
+		return nil
+	}
+	if _, err := FileEntryOf([]byte(h.text)); err != nil {
+		return fmt.Errorf("%w; render the file again, then repeat the command", err)
+	}
+	return nil
+}
+
+func (h *hubFile) renewed(text string) (string, error) {
+	if !h.namesItself() {
+		return text, nil
+	}
+	file, err := RenewFileEntry([]byte(text))
+	return string(file), err
 }
 
 func lowerFields(value any) map[string]any {
