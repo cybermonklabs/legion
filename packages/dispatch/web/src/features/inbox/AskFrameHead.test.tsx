@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
@@ -9,13 +9,16 @@ import { details, pickIn, signedInHolding } from "../../__tests__/issue-picks";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, issueQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
+import type { Ask, AskAnswer } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { AskCard } from "./AskCard";
+import type { AskCardHead } from "./AskFrameHead";
+import { AskAssignWritesProvider } from "./AssignToMe";
 import {
   agentWording,
+  answeredAsk,
   installAskCardApiMocks,
   openAsk,
   renderCard,
@@ -27,18 +30,24 @@ import { AskSnoozeWritesProvider } from "./useAskSnooze";
 installAskCardApiMocks();
 beforeAll(warmMarkdownRenderer);
 
-function headCard(ask: Ask, status = "todo"): ReactNode {
+function headCard(
+  ask: Ask,
+  status = "todo",
+  actions: AskCardHead["actions"] = { snoozes: true }
+): ReactNode {
   return (
     <AskSnoozeWritesProvider>
-      <AskCard
-        ask={ask}
-        head={{
-          actions: { snoozes: true },
-          issue: { status, title: "Flag rollout" },
-          priority: { priority: 1, priority_from: null, resolved_priority: null },
-        }}
-        initialThread={thread(ask)}
-      />
+      <AskAssignWritesProvider>
+        <AskCard
+          ask={ask}
+          head={{
+            actions,
+            issue: { status, title: "Flag rollout" },
+            priority: { priority: 1, priority_from: null, resolved_priority: null },
+          }}
+          initialThread={thread(ask)}
+        />
+      </AskAssignWritesProvider>
     </AskSnoozeWritesProvider>
   );
 }
@@ -60,10 +69,10 @@ function expectNoteOverHead(head: HTMLElement, alert: HTMLElement): void {
   expect(note.querySelector("[title]")).toBeNull();
 }
 
-function openHead() {
+function openHead(actions?: AskCardHead["actions"]) {
   const open = openAsk();
   const client = signedInHolding([inboxQuery().queryKey, []]);
-  const drawn = renderCard(headCard(open), client);
+  const drawn = renderCard(headCard(open, "todo", actions), client);
   const head = drawn.view.container.querySelector<HTMLElement>("[data-ask-card-head]");
   if (head === null) throw new Error("the card drew no head band");
   return { ...drawn, head, open };
@@ -173,6 +182,93 @@ test("a priority pick Dispatch refuses says Dispatch's reason with Retry and add
     patchIssue.mockRestore();
   }
 });
+
+test("Discard on a refused priority pick takes the note away, keeps the priority the issue holds and sends nothing more", async () => {
+  const user = userEvent.setup();
+  const patchIssue = answerIssuePatches().mockRejectedValue(
+    new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" })
+  );
+  const { head, view } = openHead();
+  try {
+    const priority = () => within(head).getByRole("button", { name: /^Priority of CORE-1/u });
+    expect(priority()).toHaveTextContent("P1");
+    await pickIn(user, priority, "P0");
+    const alert = await within(view.container).findByRole("alert");
+    expect(alert).toHaveTextContent("CORE-1 is closed");
+    await user.click(within(alert).getByRole("button", { name: DISCARD_LABEL }));
+    await waitFor(() => expect(within(view.container).queryByRole("alert")).toBeNull());
+    expect(head.querySelector("[data-ask-head-refusal]")?.childElementCount ?? 0).toBe(0);
+    expect(priority()).toHaveTextContent("P1");
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("Discard on a refused Assign to me takes the note away, keeps Assign to me and sends nothing more", async () => {
+  const user = userEvent.setup();
+  const patchIssue = answerIssuePatches().mockRejectedValue(
+    new ApiError(409, { code: "CONFLICT", error: "CORE-1 holds another assignee already" })
+  );
+  const { head, view } = openHead({ assigns: true, unassigned: true, viewer: "alice" });
+  try {
+    await user.click(within(head).getByRole("button", { name: "Assign CORE-1 to me" }));
+    const alert = await within(view.container).findByRole("alert");
+    expect(alert).toHaveTextContent("CORE-1 holds another assignee already");
+    expectNoteOverHead(head, alert);
+    await user.click(within(alert).getByRole("button", { name: DISCARD_LABEL }));
+    await waitFor(() => expect(within(view.container).queryByRole("alert")).toBeNull());
+    expect(head.querySelector("[data-ask-head-refusal]")?.childElementCount ?? 0).toBe(0);
+    expect(within(head).getByRole("button", { name: "Assign CORE-1 to me" })).toBeTruthy();
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+function settledApproval(selected: string, text: string): Ask {
+  const answer: AskAnswer = {
+    at: "2026-10-08T01:00:00Z",
+    selected: [selected],
+    text,
+    user: "alice",
+  };
+  return answeredAsk({
+    answer,
+    approval: {
+      artifact_id: "artifact-1",
+      documents: null,
+      name: "spec.md",
+      requested_version: 7,
+      version: 7,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec-md" },
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    question: "Approve spec.md (version 7)?",
+  });
+}
+
+for (const [selected, text, words] of [
+  ["Approve", "", "Approved v7"],
+  ["Request changes", "Name the rollback path.", "Changes requested"],
+] as const) {
+  test(`the head of an approval request answered with ${selected} says ${words}`, () => {
+    const client = signedInHolding([inboxQuery().queryKey, []]);
+    const { view } = renderCard(headCard(settledApproval(selected, text)), client);
+    try {
+      const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
+      if (head === null) throw new Error("the card drew no head band");
+      const state = head.querySelector<HTMLElement>("[data-ask-head-status] [data-ask-state]");
+      expect(state?.textContent).toBe(words);
+      expect(state).toHaveAttribute("data-ask-state", "answered");
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("the card head's open More menu hangs over the card and takes no room in the head", async () => {
   const user = userEvent.setup();

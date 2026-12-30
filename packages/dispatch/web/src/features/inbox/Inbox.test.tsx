@@ -11910,7 +11910,7 @@ async function sendChangeRequest(user: UserEvent, requestChanges: HTMLElement): 
   await user.click(pane.getByRole("button", { name: "Send request for changes" }));
 }
 
-test("Request changes from the column's chip marks its row as leaving until removal without scrolling the list", async () => {
+test("Request changes from the card's foot marks its row as leaving until removal without scrolling the list", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   let served: readonly InboxRow[] = REVIEWED_ROWS;
@@ -11980,7 +11980,7 @@ test("Request changes from the column's chip marks its row as leaving until remo
   }
 });
 
-test("when Dispatch refuses Request changes from the column's chip, the row and selection stay in place", async () => {
+test("when Dispatch refuses Request changes from the card's foot, the row and selection stay in place", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([...REVIEWED_ROWS]);

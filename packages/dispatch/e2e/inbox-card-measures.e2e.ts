@@ -4,13 +4,11 @@
  *  1180x820 the opened card starts within 128 px of the window's top and the list's first row within 176 px, under
  *  the first band's heading; the question keeps at least half the card's width at each width the two layouts draw;
  *  and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the settled one, after a
- *  load and a reload, also when the decision block's own wording answers after the card has drawn.
+ *  load and a reload, also when the decision block's own wording answers after the document's own text has landed.
  *  `main`'s column header (`ReadingPaneHead` in the pane's `header`) at 1440x900, read once at origin/main 807a53ea179
  *  on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an approval
  *  request and 62 px over a thread. On `main` from 768 to 1279 px no column header is drawn: the item opens over the
  *  list under a 44 px strip. */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import {
   createAsk,
   createComment,
@@ -112,12 +110,12 @@ function itemView(page: Page): Locator {
   return (page.viewportSize()?.width ?? 0) >= SPLIT_WIDTH ? inboxPane(page) : readingView(page);
 }
 
-async function openItem(page: Page, item: Item, path = "/"): Promise<Locator> {
+async function openItem(page: Page, item: Item, path = "/", settle = true): Promise<Locator> {
   const join = path.includes("?") ? "&" : "?";
   await page.goto(`${path}${join}${new URLSearchParams({ item: item.row })}`);
   const card = itemView(page).locator(item.card).filter({ visible: true }).first();
   await expect(card, `the opened card ${item.card}`).toBeVisible();
-  await page.waitForLoadState("networkidle");
+  if (settle) await page.waitForLoadState("networkidle");
   return card;
 }
 
@@ -401,22 +399,57 @@ const DRAWN_PARTS: Record<Kind, readonly string[]> = {
   thread: ["card", "head", "kind", "foot", "reply"],
 };
 
+interface WordingHold {
+  readonly held: () => number;
+  readonly hold: () => void;
+  readonly release: () => void;
+  readonly textLanded: () => number;
+}
+
+async function frames(page: Page, count: number): Promise<void> {
+  for (let index = 0; index < count; index += 1) {
+    await page.evaluate(() => {
+      const painted = Promise.withResolvers<void>();
+      requestAnimationFrame(() => painted.resolve());
+      return painted.promise;
+    });
+  }
+}
+
 async function expectStill(
   page: Page,
   item: Item,
   kind: Kind,
-  numbers: Record<string, number>
+  numbers: Record<string, number>,
+  wording?: WordingHold
 ): Promise<void> {
   for (const { height, width } of STILL_WIDTHS) {
     await page.setViewportSize({ height, width });
     for (const load of ["load", "reload"] as const) {
       const at = `${width} px, a ${kind} after a ${load}`;
-      if (load === "load") await openItem(page, item);
+      const heldBefore = wording?.held() ?? 0;
+      const textBefore = wording?.textLanded() ?? 0;
+      wording?.hold();
+      if (load === "load") await openItem(page, item, "/", wording === undefined);
       else {
         await page.reload();
         await expect(
           itemView(page).locator(item.card).filter({ visible: true }).first()
         ).toBeVisible();
+      }
+      if (wording !== undefined) {
+        await expect
+          .poll(() => wording.held(), {
+            message: `${at}: the block's own wording is held while the card is drawn`,
+          })
+          .toBeGreaterThan(heldBefore);
+        await expect
+          .poll(() => wording.textLanded(), {
+            message: `${at}: the document's own text lands while the block's wording is held`,
+          })
+          .toBeGreaterThan(textBefore);
+        await frames(page, 3);
+        wording.release();
       }
       const drawn = await settledParts(page, at);
       for (const part of DRAWN_PARTS[kind]) {
@@ -441,18 +474,35 @@ async function expectStill(
   }
 }
 
-const WORDING_HELD_MS = 1500;
+const DOCUMENT_TEXT = /^\/api\/v1\/artifacts\/[^/]+\/text$/u;
 
-async function holdBlockWording(page: Page): Promise<void> {
+async function holdBlockWording(page: Page): Promise<WordingHold> {
+  let gate = Promise.withResolvers<void>();
+  gate.resolve();
+  let held = 0;
+  let textLanded = 0;
+  page.on("requestfinished", (request) => {
+    const url = new URL(request.url());
+    if (DOCUMENT_TEXT.test(url.pathname) && url.searchParams.get("blocks") !== "true") {
+      textLanded += 1;
+    }
+  });
   await page.route(
-    (url) =>
-      /^\/api\/v1\/artifacts\/[^/]+\/text$/u.test(url.pathname) &&
-      url.searchParams.get("blocks") === "true",
+    (url) => DOCUMENT_TEXT.test(url.pathname) && url.searchParams.get("blocks") === "true",
     async (route) => {
-      await sleep(WORDING_HELD_MS);
+      held += 1;
+      await gate.promise;
       await route.continue().catch(() => undefined);
     }
   );
+  return {
+    held: () => held,
+    hold: () => {
+      gate = Promise.withResolvers<void>();
+    },
+    release: () => gate.resolve(),
+    textLanded: () => textLanded,
+  };
 }
 
 for (const kind of KINDS) {
@@ -462,10 +512,10 @@ for (const kind of KINDS) {
   }, testInfo: TestInfo) => {
     const items = await seedItems();
     await watchParts(page);
-    if (kind === "decision") await holdBlockWording(page);
+    const wording = kind === "decision" ? await holdBlockWording(page) : undefined;
     const numbers: Record<string, number> = {};
     try {
-      await expectStill(page, items[kind], kind, numbers);
+      await expectStill(page, items[kind], kind, numbers, wording);
     } finally {
       await recordNumbers(testInfo, numbers, "moves");
     }

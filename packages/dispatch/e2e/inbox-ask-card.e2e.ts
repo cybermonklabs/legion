@@ -7,9 +7,12 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  editArtifact,
   getInbox,
+  latestVersion,
   patchIssue,
   requestApproval,
+  reviewArtifact,
   rewriteAsk,
   withOpenedAsk,
 } from "./api";
@@ -355,25 +358,45 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
   });
 }
 
-// SLOW(>=2s): one question seeded, its card read at first sight and once the page is idle.
-test("the question and its first option stay where they are first drawn once the page's reads land", async ({
+// SLOW(>=2s): one question seeded, its card read while its own reads are held, then once they land.
+test("the question and its first option stay where they are first drawn while the ask's and the issue's reads are held and once they land", async ({
   page,
 }) => {
-  const { id } = await seedQuestion();
+  const { id, key } = await seedQuestion();
+  const gate = Promise.withResolvers<void>();
+  const held: string[] = [];
+  const ownReads = new RegExp(`^/api/v1/(asks/${id}|issues/${key})(/|$)`, "u");
+  await page.route(
+    (url) => ownReads.test(url.pathname),
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      held.push(new URL(route.request().url()).pathname);
+      await gate.promise;
+      return route.fallback();
+    }
+  );
   const card = await openCard(page, 1440, id);
   const question = card.locator("[data-ask-question]");
   const firstOption = card.locator("[data-ask-option]").first();
+  await expect
+    .poll(() => held.length, { message: "a read of the ask or its issue is held" })
+    .toBeGreaterThan(0);
   const drawn = [
     await boxOf(question, "the question"),
     await boxOf(firstOption, "the first option"),
   ];
+  const heldThen = [...held];
+  gate.resolve();
   await page.waitForLoadState("networkidle");
-  await page.waitForTimeout(1000);
+  await twoFrames(page);
   const landed = [
     await boxOf(question, "the question"),
     await boxOf(firstOption, "the first option"),
   ];
-  expect(landed.map((box) => box.top)).toEqual(drawn.map((box) => box.top));
+  expect(
+    landed.map((box) => box.top),
+    `the question and its first option once ${heldThen.join(", ")} landed`
+  ).toEqual(drawn.map((box) => box.top));
 });
 
 // SLOW(>=2s): one approval request seeded, its document reads held while the card is drawn, then let go.
@@ -490,8 +513,253 @@ test("an approval card with a short document holds its answer area at the readin
     card.locator("[data-ask-documents]").getByRole("heading", { name: SPEC_HEADING })
   ).toBeVisible();
   await expect
-    .poll(async () => footGap(page, card), { message: "the foot stands at the column's bottom" })
+    .poll(async () => footGap(page, card), {
+      message: "the foot stands at the bottom of the reading column and of the pane",
+    })
     .toBeLessThanOrEqual(2);
+});
+
+const ROLLOUT_NOTES = Array.from(
+  { length: 30 },
+  (_, index) => `Rollout note ${index + 1}: the mirror holds the lease while the ledger moves.`
+);
+
+function rolloutNote(number: number, words: string): { find: string; op: "replace"; with: string } {
+  return {
+    find: ROLLOUT_NOTES[number - 1] ?? "",
+    op: "replace",
+    with: `Rollout note ${number}: ${words}`,
+  };
+}
+
+async function reword(
+  id: string,
+  summary: string,
+  number: number,
+  ops: Parameters<typeof editArtifact>[1]["ops"]
+): Promise<void> {
+  await editArtifact(id, { ops, summary }, agent);
+  expect(await latestVersion(id), `${summary} is version ${number}`).toBe(number);
+}
+
+interface TwoDocuments {
+  readonly askId: string;
+}
+
+async function seedTwoDocuments(): Promise<TwoDocuments> {
+  await createProject({ key: "PAIR", name: "Pair" });
+  const issue = await createIssue({
+    project: "PAIR",
+    spec: `# ${SPEC_HEADING}\n\n${ROLLOUT_NOTES.join("\n\n")}\n`,
+    title: "Ledger cluster move",
+  });
+  const spec = issue.primary_artifact_id;
+  const verification = (
+    await createIssueArtifact(issue.key, {
+      content: "# Verification\n\nOne check.\n\nTwo checks.\n",
+      name: "verification.md",
+    })
+  ).artifact.id;
+  for (const id of [spec, verification]) {
+    await reviewArtifact(id, { state: "approved" }, { login: "alice" });
+  }
+  await reword(spec, "Two notes reworded", 2, [
+    rolloutNote(3, "the ledger hands the lease to the mirror."),
+    rolloutNote(20, "the ledger waits a day after the mirror."),
+  ]);
+  await reword(spec, "One note reworded, one added", 3, [
+    rolloutNote(25, "the mirror reads the clock before the ledger writes it."),
+    {
+      find: ROLLOUT_NOTES[9] ?? "",
+      op: "replace",
+      with: `${ROLLOUT_NOTES[9]}\n\nAdded note: the lease moves with the ledger, never the mirror.`,
+    },
+  ]);
+  await reword(verification, "The first check runs twice", 2, [
+    { find: "One check.", op: "replace", with: "One check, run twice." },
+  ]);
+  await reword(verification, "The second check runs once", 3, [
+    { find: "Two checks.", op: "replace", with: "Two checks, run once." },
+  ]);
+  const { ask } = withOpenedAsk(
+    await requestApproval(spec, { include_verification: true, summary: "The pair." }, agent)
+  );
+  return { askId: ask.id };
+}
+
+async function expectFreeAndWhole(part: Locator, what: string): Promise<void> {
+  await part.scrollIntoViewIfNeeded();
+  const seen = await part.evaluate((element) => {
+    const name = (one: Element) =>
+      `${one.tagName.toLowerCase()}${[...one.attributes]
+        .filter((attribute) => attribute.name.startsWith("data-"))
+        .map((attribute) => `[${attribute.name}]`)
+        .join("")}`;
+    const box = element.getBoundingClientRect();
+    const clippedBy: string[] = [];
+    for (let around = element.parentElement; around !== null; around = around.parentElement) {
+      const style = getComputedStyle(around);
+      if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+      const edge = around.getBoundingClientRect();
+      if (
+        box.left < edge.left - 0.5 ||
+        box.right > edge.right + 0.5 ||
+        box.top < edge.top - 0.5 ||
+        box.bottom > edge.bottom + 0.5
+      ) {
+        clippedBy.push(name(around));
+      }
+    }
+    if (box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight) {
+      clippedBy.push("the window");
+    }
+    const coveredBy = [0.1, 0.5, 0.9].flatMap((across) => {
+      const hit = document.elementFromPoint(
+        box.left + box.width * across,
+        box.top + box.height / 2
+      );
+      return hit === null || element.contains(hit) ? [] : [name(hit)];
+    });
+    return { clippedBy, coveredBy, height: box.height, width: box.width };
+  });
+  expect(seen.width * seen.height, `${what} draws a box`).toBeGreaterThan(0);
+  expect(seen.clippedBy, `${what} is cut by`).toEqual([]);
+  expect(seen.coveredBy, `${what} lies under`).toEqual([]);
+}
+
+async function expectCountOfMarks(card: Locator, line: string, count: number): Promise<void> {
+  const marking = card.locator("[data-approval-marking]");
+  await expect(marking, `the marking line of ${line}`).toContainText(
+    `${line}: ${count} ${count === 1 ? "change" : "changes"} since v1`
+  );
+  await expect(
+    card
+      .locator("[data-inbox-approval-content]")
+      .locator(".dispatch-change-block, .dispatch-change-removed"),
+    `the marks the editor draws in ${line}`
+  ).toHaveCount(count);
+}
+
+async function markTops(page: Page, card: Locator): Promise<number[]> {
+  const room = await card.evaluate(
+    (frame) => frame.querySelector("[data-pane-head-line]")?.getBoundingClientRect().height ?? 0
+  );
+  return scroller(page).evaluate(
+    (column, headRoom) =>
+      [...column.querySelectorAll(".dispatch-change-block, .dispatch-change-removed")].map((mark) =>
+        Math.round(mark.getBoundingClientRect().top - column.getBoundingClientRect().top - headRoom)
+      ),
+    room
+  );
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): one request of two documents seeded, each with three versions, then read at one width.
+  test(`at ${width} px a request of two documents changes its tab and its version, counts the changes the editor marks, steps through them with Next change, and keeps the tabs and the picker whole and uncovered`, async ({
+    page,
+  }) => {
+    const { askId } = await seedTwoDocuments();
+    const card = await openCard(page, width, askId);
+    const tabs = card.getByRole("tablist", { name: "Document shown" }).getByRole("tab");
+    const picker = card.locator("[data-approval-version]");
+    const shown = (version: number) =>
+      card.getByRole("region", { exact: true, name: `Document version ${version}` });
+    await expect(tabs).toHaveText(["spec.md v3", "verification.md v3"]);
+    await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
+    await expect(shown(3)).toContainText("Added note: the lease moves with the ledger");
+    await expect(picker).toHaveValue("3");
+    for (const [part, what] of [
+      [tabs.first(), "the spec's tab"],
+      [tabs.last(), "the verification's tab"],
+      [picker, "the version picker"],
+    ] as const) {
+      await expectFreeAndWhole(part, `${width} px: ${what}`);
+    }
+    await expectCountOfMarks(card, "spec.md v3", 4);
+
+    const next = card
+      .locator("[data-approval-marking]")
+      .getByRole("button", { exact: true, name: "Next change" });
+    for (const step of [0, 1]) {
+      await next.click();
+      await expect
+        .poll(async () => (await markTops(page, card))[step], {
+          message: `${width} px: Next change ${step + 1} brings change ${step + 1} to the column's top`,
+        })
+        .toBeLessThanOrEqual(8);
+      expect((await markTops(page, card))[step]).toBeGreaterThan(-8);
+    }
+
+    await tabs.last().click();
+    await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
+    await expect(shown(3)).toContainText("Two checks, run once.");
+    await expect(picker).toHaveValue("3");
+    await expectCountOfMarks(card, "verification.md v3", 2);
+
+    await picker.selectOption("2");
+    await expect(shown(2)).toContainText("One check, run twice.");
+    await expect(shown(2)).toContainText("Two checks.");
+    await expectCountOfMarks(card, "verification.md v2", 1);
+    for (const [part, what] of [
+      [tabs.first(), "the spec's tab"],
+      [tabs.last(), "the verification's tab"],
+      [picker, "the version picker"],
+    ] as const) {
+      await expectFreeAndWhole(part, `${width} px, once another version is picked: ${what}`);
+    }
+  });
+}
+
+const LEASE_MAP = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900"><rect width="1200" height="900" fill="#4a7a6a"/></svg>`;
+
+// SLOW(>=2s): one question with a picture seeded, the picture's read held while the card is measured, then let go.
+test("at 1440 px nothing under a picture in the question moves when the picture loads", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const issue = await createIssue({
+    project: "CARD",
+    title: "Lease mirror: hand a refused lease back",
+  });
+  const ask = await createAsk(
+    issue.key,
+    {
+      options: OPTIONS,
+      question: `${QUESTION}\n\n![Lease map](/api/v1/issues/${issue.key}/artifacts/lease-map/versions/1)`,
+    },
+    agent
+  );
+  const gate = Promise.withResolvers<void>();
+  let asked = 0;
+  await page.route(/\/artifacts\/lease-map\/versions\/1/u, async (route) => {
+    asked += 1;
+    await gate.promise;
+    await route.fulfill({ body: LEASE_MAP, contentType: "image/svg+xml" });
+  });
+  const card = await openCard(page, 1440, ask.id);
+  const picture = card.locator("[data-ask-question]").getByRole("img", { name: "Lease map" });
+  await expect(picture, "the picture in the question").toHaveCount(1);
+  await expect
+    .poll(() => asked, { message: "the picture's read is held while the card is measured" })
+    .toBeGreaterThan(0);
+  const loaded = () =>
+    picture.evaluate((drawn) =>
+      drawn instanceof HTMLImageElement && drawn.complete ? drawn.naturalWidth : 0
+    );
+  expect(await loaded(), "the picture before its read lands").toBe(0);
+  const under = [
+    ["the first option", card.locator("[data-ask-option]").first()],
+    ["the last option", card.locator("[data-ask-option]").last()],
+    ["the box", heldFoot(card).getByRole("textbox").first()],
+  ] as const;
+  const before: Record<string, number> = {};
+  for (const [what, part] of under) before[what] = (await boxOf(part, what)).top;
+  gate.resolve();
+  await expect.poll(loaded, { message: "the picture loads" }).toBe(1200);
+  await twoFrames(page);
+  const after: Record<string, number> = {};
+  for (const [what, part] of under) after[what] = (await boxOf(part, what)).top;
+  expect(after, "what stands under the picture once it loads").toEqual(before);
 });
 
 // SLOW(>=2s): one approval request seeded, then read at 1280, 1024 and 1023.
@@ -987,10 +1255,15 @@ function heldFoot(card: Locator): Locator {
 async function footGap(page: Page, card: Locator): Promise<number> {
   const frame = await boxOf(card, "the card");
   const column = await boxOf(scroller(page), "the reading column");
+  const pane = await boxOf(
+    card.locator("xpath=ancestor::*[@data-testid='inbox-pane'][1]"),
+    "the reading pane"
+  );
   const foot = await boxOf(heldFoot(card), "the held foot");
   return Math.max(
     Math.abs(Math.round(frame.bottom - foot.bottom)),
-    Math.round(column.bottom - foot.top)
+    Math.round(column.bottom - foot.top),
+    Math.abs(Math.round(pane.bottom - foot.bottom))
   );
 }
 
