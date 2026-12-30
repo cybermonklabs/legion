@@ -175,3 +175,31 @@ func TestAReleaseCountsThroughTheLauncherThePodOfAnAgentRunItCouldNotAskWhileIts
 		})
 	}
 }
+
+func TestAReleaseReadsAfterTheStopWhenTheLauncherRefusedALaterReadThanAShimsCount(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-211"
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, issue, claim.RoleImplementer)
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer, Generation: 1, Session: "ses_agent",
+		State: supervise.StateReady, Locator: workingPane(token), ActivityAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refused := launcherAnswer{err: errors.New("the workspace is locked")}
+	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-211", Kind: runtime.ProjectSandboxIssue,
+		Issue: issue, Tree: issue, PodUID: "uid-211", ConfiguredImage: true}},
+		launcherAnswers: []launcherAnswer{refused, refused, {work: runtime.WorkspaceWork{Count: 2}}}}
+	pods.onRead = func(read int) error {
+		if read == 1 {
+			return nil
+		}
+		return fmt.Errorf("%w: %w", runtime.ErrShimCannotReadWorkspace, taskway.ErrLauncherReadsWorkspace)
+	}
+	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+	line := releaseLine(t, api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods, answerAtOnce(sup))}, "legion-legion-legion-211")
+	if len(line.Asked) != 1 || line.Outcome != api.ReleaseDeletedLost || line.Commits == nil || *line.Commits != 2 {
+		t.Errorf("the line of the pod is %s, want its agent asked and deleted_lost with the 2 commits its launcher counted after the stop", lineJSON(line))
+	}
+}

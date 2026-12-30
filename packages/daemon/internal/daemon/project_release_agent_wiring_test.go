@@ -105,6 +105,24 @@ func TestADryReleaseNamesTheLauncherRunAgentItWouldAsk(t *testing.T) {
 	}
 }
 
+func TestADryReleaseNamesTheLauncherRunAgentWhoseLauncherRefusesTheRead(t *testing.T) {
+	t.Parallel()
+	r := newAgentPodRig(t)
+	r.launcher.refuseReadsUntilTheStop("the workspace is locked")
+
+	view, _, err := r.releaser.Start(t.Context(), time.Minute, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := onlyLine(t, view)
+	if line.Outcome != api.ReleaseDeletedUnread || !strings.Contains(line.Reason, "the workspace is locked") {
+		t.Fatalf("the dry run's pod = %s, want %s with its launcher's refusal", saidOf(line), api.ReleaseDeletedUnread)
+	}
+	if len(line.Asked) != 1 || line.Asked[0].Token != r.token {
+		t.Fatalf("the dry run would ask %+v, want %s: nobody knows what its workspace holds", line.Asked, r.token)
+	}
+}
+
 func TestAReleaseDoesNotAskAnIdleLauncherRunAgentWithNothingUnpushed(t *testing.T) {
 	t.Parallel()
 	r := newAgentPodRig(t)
