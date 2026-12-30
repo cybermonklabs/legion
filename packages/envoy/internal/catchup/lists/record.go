@@ -17,6 +17,25 @@ func (k *Keeper) Note(ctx context.Context, store *stores.Store, at State, edit f
 	return k.note(ctx, store, at, nil, edit)
 }
 
+// NoteAnew is Note that always writes, also where edit changes nothing: whoever has decided on an older version of the
+// record is refused then, and the record's 72 hours begin again.
+func (k *Keeper) NoteAnew(ctx context.Context, store *stores.Store, at State, edit func(*stores.Session) error) (State, error) {
+	r := &reading{State: at}
+	next := r.begun()
+	if err := edit(&next); err != nil {
+		return State{}, k.failed(r.Session, "the session's record was not changed", err)
+	}
+	body, err := stores.EncodeSession(next)
+	if err != nil {
+		return State{}, k.failed(r.Session, "the session's record was not written", err)
+	}
+	if r.RecordAt, err = k.put(ctx, &call{store: store}, r.Session, r.RecordAt, body); err != nil {
+		return State{}, err
+	}
+	r.Record = next
+	return r.State, nil
+}
+
 // NoteGap is Note with a gap in the same write. It joins a loss with an open one of the same mailbox, and draws the
 // gap's id.
 func (k *Keeper) NoteGap(ctx context.Context, store *stores.Store, at State, gap mailrules.Gap, edit func(*stores.Session) error) (State, error) {

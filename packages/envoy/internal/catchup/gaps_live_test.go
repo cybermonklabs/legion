@@ -311,8 +311,6 @@ func TestTheLogLacksTheNewestList(t *testing.T) {
 		r = h.run(runsAs{duties: true})
 		got := a.insists(native.SessionListStatusChanged, startOn(nil), r)
 		require.Equal(t, []string{ownTopic, otherTopic}, got.List.Topics)
-		delete(were, replaced)
-		delete(bases, replaced)
 		for session, was := range were {
 			testwait.Until(t, "the entry of "+session+" to stand in the log again", func() (string, bool) {
 				last, copied := h.lastEntry(session), h.copyOf(session)
@@ -331,7 +329,8 @@ func TestTheLogLacksTheNewestList(t *testing.T) {
 			}
 			require.Len(t, h.gaps(session), 1, session)
 		}
-		require.LessOrEqual(t, h.lastEntry(replaced).seq, below, "nothing but the handover itself may stand there")
+		require.Equal(t, were[replaced].List.Handover, h.lastEntry(replaced).List.Handover)
+		require.Equal(t, []string{replaced}, h.recordOf(handed.Handover.To).Unfinished)
 		from := h.lastNumber()
 		h.says("notifications.dispatch.issue.ALPHA.7")
 		for session := range bases {

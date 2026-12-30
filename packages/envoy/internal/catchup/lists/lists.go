@@ -27,16 +27,18 @@ const (
 	NumberWentBack    Case = "number_went_back"
 	StoreSettings     Case = "store_settings"
 	ValueTooLarge     Case = "value_too_large"
+	HandoverOld       Case = "handover_old"
 )
 
 // Did is a write that the service made by itself.
 type Did string
 
 const (
-	Renewed   Did = "renewed"
-	Repaired  Did = "repaired"
-	TakenOver Did = "taken_over"
-	Compared  Did = "compared"
+	Renewed    Did = "renewed"
+	Repaired   Did = "repaired"
+	TakenOver  Did = "taken_over"
+	Compared   Did = "compared"
+	HandedOver Did = "handed_over"
 )
 
 type Settings struct {
@@ -142,6 +144,8 @@ type Next struct {
 	Kind string
 	Why  Why
 	Base *mailrules.LogPosition
+	// TopicsGone leaves the topics out of a handover that is renewed.
+	TopicsGone bool
 }
 
 func (k *Keeper) failed(session, why string, err error) error {

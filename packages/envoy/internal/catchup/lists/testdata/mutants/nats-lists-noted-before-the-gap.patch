@@ -3,11 +3,11 @@
 # must fail: TestAStopBeforeTheGapIsTold
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
-@@ -371,6 +371,7 @@
+@@ -375,6 +375,7 @@
  	if lost && begun.Entry.WriteID == entry.WriteID && begun.LogID == d.Writing.LogID {
  		next.Noted, next.TakenUp, next.Since = r.Copy.Writing.Noted, r.Copy.Writing.TakenUp, r.Copy.Writing.Since
  	}
 +	next.Noted = true
  	stored := r.Copy
  	stored.Writing, stored.WholeWanted = next, storedMark(r.Copy, r.Copy.LogID, mark)
- 	k.settings.Done(Repaired)
+ 	r.numbered = d.LogBehind == 0

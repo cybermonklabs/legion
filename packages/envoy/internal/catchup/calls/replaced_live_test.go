@@ -325,3 +325,59 @@ func TestMailReceiptAndRefuseWaitForAListThatNobodyHasLookedFor(t *testing.T) {
 	require.ErrorAs(t, err, &refused)
 	require.Equal(t, native.SessionCallRefusalNoList, refused.Code)
 }
+
+func TestACopyThatLandsWhileAHandoverIsLostComes(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, replaced, behind = "ses_c", "ses_b", "ses_a"
+	s.signIn(session, ownTopic)
+	s.replaces(replaced, behind)
+	s.replaces(session, replaced, behind)
+	s.plant(behind, s.handover(behind, replaced, 0))
+	names := func(session string, replaced ...string) {
+		value := stores.Replaced{Sessions: []stores.ReplacedName{}}
+		for _, name := range replaced {
+			value.Sessions = append(value.Sessions, stores.ReplacedName{Session: name, Since: 1})
+		}
+		body, err := stores.EncodeReplaced(value)
+		require.NoError(t, err)
+		s.put(recordsBucket+"replaced."+session, body)
+	}
+	names(replaced, behind)
+	names(session, replaced, behind)
+	lost := s.plant(replaced, s.handover(replaced, session, 0))
+	s.fanoutReads(replaced, s.rowOf(replaced))
+	s.fanoutPasses(s.lastNumber())
+	s.stands(session)
+	require.Empty(t, s.record(session).Unfinished)
+
+	s.fill(1)
+	require.NoError(t, s.js.DeleteMsg(bus.Stream, lost))
+	arrived := s.holds(replaced, nil).Seq
+	s.fanoutPasses(s.lastNumber())
+	settle := func() (lists.State, error) {
+		return s.calls.settings.Keeper.Settle(s.context(), s.store, replaced, lists.Ask{})
+	}
+	_, err := settle()
+	require.Error(t, err)
+	s.advance(10 * time.Minute)
+	at, err := settle()
+	require.NoError(t, err)
+	require.Equal(t, lost, at.Newest.FirstNumber)
+	require.Greater(t, at.Newest.Number, lost)
+	require.ElementsMatch(t, []string{replaced, behind}, s.record(session).Unfinished)
+	comes := func() {
+		t.Helper()
+		require.Equal(t, map[string][]uint64{replaced: {arrived}}, seqsOf(s.mail(session, nil)))
+		require.Equal(t, arrived, s.stands(session).Newest[replaced])
+		require.Contains(t, s.record(session).Unfinished, replaced)
+	}
+	comes()
+	s.fanoutPasses(s.lastNumber())
+	comes()
+	s.changeRecord(replaced, func(record *stores.Session) {
+		record.OthersPlace, record.Gaps = json.RawMessage(fmt.Sprintf(`{"seq":%d,"log_seq":1}`, arrived)), nil
+	})
+	s.stands(session)
+	require.Empty(t, s.record(session).Unfinished)
+}

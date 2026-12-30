@@ -3,13 +3,13 @@
 # must fail: TestALeftSessionsListIsWrittenOnceMore
 --- a/packages/envoy/internal/catchup/duties/renewal.go
 +++ b/packages/envoy/internal/catchup/duties/renewal.go
-@@ -99,6 +99,9 @@
- 	if err != nil {
- 		here = lists.Attendance{Present: true}
- 	}
-+	if !here.Present {
+@@ -93,6 +93,9 @@
+ func renewOne(ctx context.Context, c clock.Clock, k renewer, seen lists.Seen, store *stores.Store, session string) error {
+ 	ctx, cancel := clock.WithShownTimeout(c, ctx, stepLimit)
+ 	defer cancel()
++	if here, err := seen(ctx, session); err == nil && !here.Present {
 +		return nil
 +	}
- 	_, err = k.Renew(ctx, store, session, here)
+ 	_, err := k.Renew(ctx, store, session, seen)
  	return err
  }

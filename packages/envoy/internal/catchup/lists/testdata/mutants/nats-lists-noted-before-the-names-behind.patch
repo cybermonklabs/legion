@@ -1,0 +1,26 @@
+# nats-lists-noted-before-the-names-behind: the copy says that a lost handover is told before the reader's record names the mailboxes behind it
+# package: ./internal/catchup/lists/
+# must fail: TestALostHandoverOpensTheMailboxesBehindIt
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -204,16 +204,14 @@
+ 	}); err != nil {
+ 		return err
+ 	}
+-	if back != nil {
+-		if err := k.noteBehind(ctx, c, r); err != nil {
+-			return err
+-		}
+-	}
+ 	r.owes = nil
+ 	next, writing := r.Copy, *r.Copy.Writing
+ 	writing.Noted = true
+ 	next.Writing = &writing
+-	return k.copy(ctx, c, r, next)
++	if err := k.copy(ctx, c, r, next); err != nil || back == nil {
++		return err
++	}
++	return k.noteBehind(ctx, c, r)
+ }
+ 
+ func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSendDecision, error) {

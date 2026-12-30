@@ -448,9 +448,11 @@ func (p *replica) stands(session string) native.HeartbeatMail {
 func (p *replica) renews(session string) uint64 {
 	p.rig.t.Helper()
 	ctx := p.rig.context()
-	renewed, err := p.calls.settings.Keeper.Renew(ctx, p.store, session, lists.Attendance{Present: true, Last: p.rig.clock.Now()})
+	renewed, err := p.calls.settings.Keeper.Renew(ctx, p.store, session, func(context.Context, string) (lists.Attendance, error) {
+		return lists.Attendance{Present: true, Last: p.rig.clock.Now()}, nil
+	})
 	require.NoError(p.rig.t, err)
-	require.True(p.rig.t, renewed)
+	require.NotEmpty(p.rig.t, renewed)
 	seq, _ := p.rig.entry(session)
 	return seq
 }

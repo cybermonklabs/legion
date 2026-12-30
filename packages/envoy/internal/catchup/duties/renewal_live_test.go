@@ -25,11 +25,11 @@ type counted struct {
 	times map[string]int
 }
 
-func (k *counted) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Attendance) (bool, error) {
+func (k *counted) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Seen) (lists.Did, error) {
 	renewed, err := k.renewer.Renew(ctx, store, session, seen)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if renewed {
+	if renewed != "" {
 		k.times[session]++
 	}
 	return renewed, err
@@ -158,17 +158,17 @@ type stuck struct {
 	holding chan string
 }
 
-func (k *stuck) Renew(ctx context.Context, _ *stores.Store, session string, _ lists.Attendance) (bool, error) {
+func (k *stuck) Renew(ctx context.Context, _ *stores.Store, session string, _ lists.Seen) (lists.Did, error) {
 	k.mu.Lock()
 	if k.free || len(k.renewed) < 5 {
 		defer k.mu.Unlock()
 		k.renewed[session]++
-		return true, nil
+		return lists.Renewed, nil
 	}
 	k.mu.Unlock()
 	k.holding <- session
 	<-ctx.Done()
-	return false, ctx.Err()
+	return "", ctx.Err()
 }
 
 func TestAPassGoesOnWithTheNextLogin(t *testing.T) {
