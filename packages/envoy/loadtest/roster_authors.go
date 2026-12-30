@@ -143,7 +143,7 @@ func loadRosterAuthors(ctx context.Context, conn *pgx.Conn, s *mixSetup) (roster
 		if e.authoredPerSecond() <= 0 || pools[mount] != nil {
 			continue
 		}
-		pool, err := loadMixTargetPool(ctx, conn, s, e, mixTargetSpecs[mount], s.targetSources())
+		pool, err := loadMixTargetPool(ctx, conn, &s.pools, s, e, mixTargetSpecs[mount], s.targetSources())
 		if err != nil {
 			return rosterAuthorPlan{}, fmt.Errorf("read the authors of the items that %s changes: %w", mount, err)
 		}
