@@ -726,12 +726,9 @@ with the operator's login as its access token file in a throwaway `CLOUDSDK_CONF
 these are the check's own steps. `k7` fetches `shims/gh`, the two scripts it runs and
 `gws/accounts.json`, whose read tier it reports, from `sjawhar/dotfiles` at main with
 `gh api`. `k15` needs no stack: it builds the Lean model with `lake`, prints its
-theorem statements and their axioms, runs the comparison fuzz test for ten minutes
+theorem statements and their axioms, and runs the comparison fuzz test for ten minutes
 with a worker for each CPU the process may use (`go -C tools run ./models/cmd/models cpus`,
-the count the models runner gives its own fuzz stage),
-and runs exactly ten mutants through `airlock-mutants.sh`: verification k15's five Go
-mutants and two model mutants, and the kinds slice's `lean-no-widen`, `go-no-widen` and
-`go-override-kind-allow-only`. Each must be caught and no other may run.
+the count the models runner gives its own fuzz stage). It has no negative control.
 
 Before starting `k7`, set these operator inputs. An absent or empty input is a usage
 error (exit 2), reported before setup starts, and so is a broker name that is not
@@ -1371,11 +1368,12 @@ makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMa
 the deadline of every later named test, and `go test` kills the binary in the h2 run before that
 run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
 
-A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
-script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
-`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/cipher/sessionpath`,
-`internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`, `natscred`, `internal/bus`,
-`infra/core`, `infra/gcp` and `infra/barrierread`. Its header names each package whose tests must fail, each followed by its tests:
+A `nats-*.patch` is a NATS mutant.
+It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
+`natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `internal/cipher/natscallout`,
+`internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`,
+`natscred`, `internal/bus`, `infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
+Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
 # nats-<defect>: what the patch breaks, and why each named test sees it.
@@ -1415,17 +1413,17 @@ with a `nats-*` mutant holds `$TMPDIR/airlock-mutants.lock` from before its firs
 exit; while another process holds it, the run exits 2 naming the lock, having built and removed
 nothing.
 
-A package under `./infra/` is built from the copy's `packages/envoy/infra` module with
-`GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`. Before
-`./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd`
-from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline, and runs each of
-the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at
-the tree. So no test builds a command inside its deadline, and a patched tree's tests never start
-an unpatched `calloutd`.
+A package under `./infra/` is built from the copy's `packages/envoy/infra` module with `GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`.
+Before `./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd` from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline.
+It runs each of the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at the tree.
+No test builds a command inside its deadline, and a patched tree's tests never start an unpatched `calloutd`.
+The `./infra/gcp/` test binary is built with the tag `natslive`, whose tests render the hub with Helm.
+They need the pinned Helm: the script takes the program that `CLUSTERED_HUB_HELM` names, and else fetches it with this checkout's `scripts/fetch-ci-tool.sh`.
+Where that fetch fails, a mutant that names such a test is `UNKNOWN:`, and the package's other mutants still run.
 
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \
-  packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
+  packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [--apply-only] [<name>...]
 ```
 
 The `go-*` mutants compare against the model this checkout built, at
@@ -1439,9 +1437,38 @@ tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for th
 `policy-*`, `requests-*` and `nats-*` mutants, `diff` and `flock` for the `nats-*` mutants, and
 `lake` for the model mutants), when `AIRLOCK_MUTANT_RUN_TIMEOUT` or
 `AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a deadline it takes, when it refuses a `nats-*.patch`
-header, or when another process holds the lock of the `nats-*` mutants. `airlock-check.sh k15`
-runs it on its ten `go-*` and `lean-*` mutants, which need no database. No patch ever touches
+header, or when another process holds the lock of the `nats-*` mutants. No patch ever touches
 this repository.
+
+`--apply-only` runs no test, build or model. It checks each mutant against the unpatched tree with
+the GNU `patch` of a full run and `--dry-run`, which reads the tree, writes nothing and names each
+file it checks. It prints `APPLIES: <name>`, or, for a patch that does not apply, `FAIL: <name>`
+with the dry run's own words for the file and hunk that failed. One shared copy, patched
+and reversed for each mutant, would not do: `patch` can reverse a hunk at another place than it
+applied it, both with exit 0, and the next mutant would then meet a changed tree. A dry run reads
+each section of a patch against the unpatched file, where a full run reads the file an earlier
+section changed, so a patch that names one file twice fails here whatever a full run would do (a
+name is read without `./` segments or doubled slashes); so does a patch that names, also as the
+source of a rename or copy, a file a full run's copy does not hold: one outside `packages/envoy`,
+or, for a mutant not named `lean-*`, one in the Lean build directory. No mutant does either. The
+header checks still run, a `requests-*` or `nats-session-path-*` mutant needs no database, and the
+run needs no `go`, `lake`, `timeout`, `diff` or `flock`, but needs GNU `patch`. It exits 1 when a
+mutant fails, 2 without `patch`, for a `--part` it does not take, or when sorting the names for
+`--part` fails or gives another number of names, 3 when it found no mutant, else 0. With no
+name given, two patches of one name in the directories it reads stop any run with exit 2 before
+`--part` divides the list, naming both files, since a run reads only one patch of a name; names
+given on the command line are not checked this way.
+`--part=<i>/<n>` checks only every `n`-th mutant from the `i`-th, counted in byte order of the
+names whatever the locale, and prints `part <i> of <n>: <k> of the <all> mutants`; a part left
+with no mutant exits 3. CI runs it as the test suite
+`//packages/envoy/scripts:airlock_mutants_apply_test`: four small tests,
+`airlock_mutants_apply_part_1_test` to `_4_test`, each with `--part=<i>/4`, so that each stays
+well within the 60 s small-test limit. Their inputs are every file of `packages/envoy`. A pull
+request's own `ci` check runs them when the pull request changes a file of
+`packages/envoy/scripts`. The merge bot's `ci` run of a group selects the tests its change
+affects, so it runs them when the group changes any file of `packages/envoy`, and a group that
+leaves a mutant that no longer applies fails there, naming the mutant. They do not show that a
+mutant is still caught: only a full run shows that.
 
 ## listener-deploy-probe.sh
 
@@ -1501,8 +1528,10 @@ message that tick had already posted.
 ### Verdict and exit codes
 
 A target **fails** when `/v1/sessions` answers anything but 200 at any tick
-where its `/healthz` answered 200 (whatever its `status`, `starting` included),
-or when it never answers `/v1/sessions` 200 at all. A `/v1` request that times
+where its `/healthz` answered 200 (whatever its `status`: `healthy` or `degraded`,
+as the active pod or a standby, and `starting` from a listener build without the delivery
+lease, which answered 200 while it bound its durable), or when it never answers
+`/v1/sessions` 200 at all. A `/v1` request that times
 out (the probe allows 3 s by default, less than Dispatch's 5 s client timeout), or whose
 connection closes or resets without an answer (what Go's `net/http` does after
 a handler panics), is a non-200 answer: `000:timeout`, `000:empty reply`,
@@ -1526,7 +1555,13 @@ bearer), and the verdict names each such outcome with its count.
 A listener from before LEGION-456 keeps `/v1` closed until its durable binds,
 so during a rolling deploy the replacement answers `/healthz` 200 `starting`
 and `/v1` 503 `service starting` for most of a minute and the run exits 1. A
-listener that opens `/v1` once its caches are warm passes.
+listener that opens `/v1` once its caches are warm passes. A listener with the delivery lease
+answers `/healthz` 503 `starting` until it can serve, its interest
+copy's first complete read of its bucket included, even after a warm-up that
+ran out has opened `/v1` before that read, so the probe judges none of its
+starting ticks, and a replacement that waits for the old task's deliveries
+answers 200 while it serves `/v1`, so it is judged like the task it
+replaces.
 
 The refilling answer is another cause. A listener answers `GET /v1/sessions`
 `503` with `Retry-After: 5` and code `refilling` (`503:envoy: the agent list is
@@ -1535,9 +1570,13 @@ its copy of the session or interest bucket: before its first complete read of
 the bucket (its closed `/v1` start gate gives this route the same answer, and a
 cache warm-up that timed out opens `/v1` on a copy still being read), or once a
 re-read has not completed for longer than its bound (2 minutes, or half the
-bucket's `MaxAge` when that is shorter). Its `/healthz` answers 200 all the
-while, so the target fails: a client that reached it then was refused the list
-(INFRA-261).
+bucket's `MaxAge` when that is shorter). Until the interest and session copies
+have each completed a first read, and the listener has proved the other facts of
+its first readiness (`cmd/listener/README.md`, "Readiness"), its `/healthz`
+answers 503 `starting`, so the probe judges none of those ticks and a refilling
+answer then fails nothing. From then on its `/healthz` answers 200, a later
+re-read included, so a refilling answer fails the target: a client that reached
+it then was refused the list.
 
 ## daemon-release-gate.sh
 
@@ -1851,7 +1890,7 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   is terminating where the cluster counts those), is one too when
   `lib/legacy-subjects-gate-callout-publishers.json` marks its kind as publishing, by the name the
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
-  and a session's token (`dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
+  and a session's token (`broker-wake`, `dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
   publishes the stream barriers, and `webhook-listener` publish today); an entry whose kind the list
   lacks makes the reading `UNKNOWN`. Nothing the gate reads links a user to the stack that runs it,
   so the operator maps each
@@ -2157,9 +2196,8 @@ It refuses, before loading rows, a night whose recorded migrations lack any crea
 It rebuilds `issue_resolved` and `priority_members` from the restored rows before offering the copy.
 The shipped table list does not restore `priority_tuples`, so the rebuilt `priority_members` is empty rather than a copy of production's priority membership.
 It refuses a night with a vector whose `project_key` is null while `embeddings_owner_project_key(kind, id)` resolves a project; a vector whose owner is gone stays unchanged.
-A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
-`artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
-This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
+A night that lacks the file of a listed table is partial: the restore names the missing table and takes the newest whole night, and it fails where `--night` names a partial night or no night is whole.
+So no night without `artifact_version_forms` is restored: a delta row restored without its form row would read as a file and lose its text.
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
@@ -2209,8 +2247,7 @@ checkouts' blocks for each statement and query, and exits 1 when this checkout r
 base for any of them or the two did not read the same queries. It prints numbers, query classes and
 salted query hashes only, never a query's words or an item's text. It is check `ce-placement-reads`
 of dispatch://INFRA-5540.
-`TestSearchReadsOnCorpus` stays selected in ordinary tests and reports its corpus-dependent skip when `DISPATCH_BENCH_DATABASE_URL` is unset.
-The exact package and test pair is classified in `database-skips.sh`; that skip is not an executed measurement or a passing comparison.
+No CI target selects `TestSearchReadsOnCorpus`; a run by hand skips it when `DISPATCH_BENCH_DATABASE_URL` is unset, and that skip is not an executed measurement or a passing comparison.
 
 ```bash
 DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
@@ -2229,7 +2266,7 @@ investigation of the card published, and no item's text.
 ```bash
 packages/envoy/scripts/card-questions.sh read --questions <card-questions.tsv> --out <corpus> \
   --meaning-query <words> --meaning-project <key> --meaning-hit <href> [--reads 3]
-DATABASE_URL=<empty local database> packages/envoy/scripts/card-questions.sh load --corpus <corpus>
+DATABASE_URL=<empty local database> packages/envoy/scripts/card-questions.sh load --corpus <corpus> [--binary <envoy-dispatch>]
 DATABASE_URL=<that database> DISPATCH_ANSWERER=endpoint DISPATCH_CHAT_...=... packages/envoy/scripts/card-questions.sh ask \
   --questions <card-questions.tsv> --frozen-hits <corpus>/frozen-search.jsonl [--binary <envoy-dispatch>] \
   [--tries 3] [--bar 5000] [--delay-first-text 6000] [--need-thinking] [--out <dir>]
@@ -2273,10 +2310,13 @@ where no model can be called, and production's embedder does not answer a develo
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
-  then starts the server with `DISPATCH_TEST_HOOKS=1`, no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
-  and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's frozen answers. A run's first search
-  with the question's words takes production's answer, held for that read's `took_ms`, and the
-  server logs which read it served the run; the n-th such search of a question takes read
+  then starts the server, this checkout's build with `-tags testhooks` or the `--binary` given,
+  with no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`) and `DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE`
+  naming the corpus's frozen answers. It passes the same path as
+  `DISPATCH_TEST_GOING_FROZEN_SEARCH` too, the only name that older builds read, and
+  `DISPATCH_TEST_HOOKS=1`, since a build that lists that setting refuses the others without it. A run's first
+  search with the question's words takes production's answer, held for that read's `took_ms`, and
+  the server logs which read it served the run; the n-th such search of a question takes read
   ((n - 1) mod the question's reads) + 1. Every other search of a run, a later one with the same words included, is
   the local keyword search on a server that the harness started. The server's environment is `PATH`, `TMPDIR` where it is set, the
   harness's own settings and the caller's chat-model settings (`DISPATCH_ANSWERER*`,
@@ -2302,6 +2342,14 @@ where no model can be called, and production's embedder does not answer a develo
   run whose input or output tokens are 0, since the run record writes a count its provider never
   reported as 0; so does a line with no thinking tokens under `--need-thinking`, or a set with no
   question. `--server <url>` and `--server-log <file>` use a server already running instead.
+
+Before `load` or `ask` starts a `--binary`, it runs that binary's `settings` command, with no
+database address in its environment. The settings must list `DISPATCH_TEST_EMBEDDER_OFF` and, for
+`ask`, one of the two frozen-search names. A binary that lacks one, such as a production build that
+lists no test setting, is UNKNOWN before any server starts or any database is read, and so is a
+binary whose `settings` command fails. `go build -tags testhooks -o <envoy-dispatch> ./cmd/dispatch`
+in `packages/envoy` builds one that passes. A build from before the `settings` command answers that
+the subcommand is unknown, and starts unchecked. `ask --server` checks no binary.
 
 Any subcommand that cannot measure is UNKNOWN (exit 2): a server that does not build, start or
 answer, a missing tool or `DATABASE_URL`, a corpus that does not load, or any other failure. Exit 1
@@ -3095,8 +3143,8 @@ copies of the files it changes, under the work directory.
 ## Measuring the related-item check on a project's duplicates
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other
-issue of the project they compete with, from a Dispatch server into a JSONL file, for
-`TestRelatedRecallOnDuplicates` (`internal/dispatch/api`). A pair is a done issue whose close
+issue of the project they compete with, from a Dispatch server into a JSONL file.
+A pair is a done issue whose close
 reason names one other issue that covers it: `Duplicate of`, `Duplicate:`, `Folded into`,
 `Covered by` or `Superseded by`, in any case, followed by a Dispatch issue reference
 (a Dispatch link to `<KEY>`, a bare `<KEY>` of one of the server's projects, or an `/issues/<KEY>` link).
@@ -3122,23 +3170,7 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
   packages/envoy/scripts/related-recall.sh <project> "$TMPDIR/recall.jsonl"
 ```
 
-The file is production data: it is written with mode 600 and never committed. The test loads it
-into a fresh test database, every issue open, under its own key, with its latest title and spec.
-For each pair it sets the target's title and spec to their text at the query's filing, takes the
-query out of the search, refreshes the term statistics, runs the check's old 40-word OR query and
-its keyword search over the query's text, then puts both issues back. It prints each pair's
-wording, direction, the target's rank in each search and whether each lists it among its three
-related items, then the counts per wording and over every pair. An idf-weighted coordination rank
-of the same terms is printed beside them as an experiment. `DISPATCH_RECALL_REQUIRE_NO_LOSS=1`
-fails it if the keyword search lists fewer targets than the old query.
-`TestRelatedCheckLatencyOnRecallCorpus` loads the same corpus and prints the keyword search's p50,
-p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSUE` names and for a
-10,000-word spec, and the refresh's duration.
-
-```bash
-cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
-  go test -tags testhooks ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
-```
+The file is production data: it is written with mode 600 and never committed.
 
 Both exports, this one and `near-copy-replay.sh`, read each spec version through
 `lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:

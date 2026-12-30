@@ -1769,11 +1769,11 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		}
 	}
 	routing := item.routing
-	// Add one destination per pending attempt-1 delivery intent of this event that is not
-	// waiting under D2's newest rule, BEFORE any other copy of the event so that on any shared
-	// session chain the intent goes first and other copies follow behind it (D4).
+	// Add one destination per pending attempt-1 delivery intent of this event that this build
+	// relays and whose place no later attempt has, BEFORE any other copy of the event so
+	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
 	for _, ei := range eventIntents {
-		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.waitingOnNewer {
+		if ei.laterRelease || ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
 			continue
 		}
 		intentCopy := ei.intent
