@@ -310,20 +310,26 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 	run("the merge states", func(t *testing.T) {
 		want := map[string]string{strconv.Itoa(paged): "OPEN", strconv.Itoa(reviewed): "OPEN", "20001": "MERGED"}
 		numbers := slices.Sorted(maps.Keys(want))
-		if err := mergestate.CheckNumbers(numbers); err != nil {
+		pulls := make([]mergestate.PullRequest, len(numbers))
+		for i, n := range numbers {
+			pulls[i] = mergestate.PullRequest{Owner: owner, Repo: name, Number: n}
+		}
+		if err := mergestate.CheckPulls(pulls); err != nil {
 			t.Fatal(err)
 		}
-		body, status, _, err := client.GraphQL(t.Context(), token, mergestate.Query(numbers), map[string]any{"owner": owner, "name": name})
+		query, variables := mergestate.Query(pulls)
+		body, status, _, err := client.GraphQL(t.Context(), token, query, variables)
 		if err != nil || status != http.StatusOK {
 			t.Fatalf("the merge-state query over the fake answered %d %s, %v; want 200", status, body, err)
 		}
-		answers, err := mergestate.ParseAnswer(owner, name, numbers, body)
+		answers, err := mergestate.ParseAnswer(pulls, body)
 		if err != nil {
 			t.Fatalf("the merge-state decoder read the fake's answer: %v", err)
 		}
-		for n, state := range want {
+		for _, pull := range pulls {
+			n, state := pull.Number, want[pull.Number]
 			number, _ := strconv.Atoi(n)
-			got, ok := answers[n]
+			got, ok := answers[pull]
 			if !ok || got.State != state || got.Head != githubfake.HeadSHA(repository, number) || got.Base != "main" || got.Mergeable != "MERGEABLE" {
 				t.Errorf("pull request %s read as %+v (found %t); want %s at its seeded head on main, mergeable", n, got, ok, state)
 			}
@@ -704,7 +710,13 @@ func branchSHA(t *testing.T, base, token, repository, branch string) string {
 
 type noRecords struct{}
 
-func (noRecords) RecordRuns(context.Context, []contracts.CIObservation) (bool, error) {
+func (noRecords) RecordWorkflowRuns(context.Context, contracts.CIHead, []contracts.SuiteEventObservation, []string) (bool, error) {
+	return true, nil
+}
+func (noRecords) RecordHeadRuns(context.Context, contracts.CIHead, []contracts.CIObservation) (bool, error) {
+	return true, nil
+}
+func (noRecords) RecordHeadEvidence(context.Context, contracts.CIHead, []contracts.CIObservation, []contracts.StatusObservation) (bool, error) {
 	return true, nil
 }
 func (noRecords) RecordSuite(context.Context, contracts.CIObservation) (bool, error) {
@@ -732,13 +744,19 @@ func (noRecords) ReadMarks(context.Context, time.Time, time.Time, cistore.MarksC
 func (noRecords) VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error) {
 	return nil, nil
 }
+func (noRecords) VerifyRequest(contracts.CIHead) (contracts.CIVerifyRequest, time.Time, bool, error) {
+	return contracts.CIVerifyRequest{}, time.Time{}, false, nil
+}
+func (noRecords) VerifyPlaces(context.Context, []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error) {
+	return nil, nil
+}
 func (noRecords) MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error) {
 	return false, nil
 }
 func (noRecords) MarkHeld(context.Context, contracts.CIHead, uint64, int64) (bool, error) {
 	return false, nil
 }
-func (noRecords) DoneVerifying(context.Context, contracts.CIHead, uint64) error { return nil }
+func (noRecords) DoneVerifying(context.Context, contracts.CIVerifyRequest) error { return nil }
 func (noRecords) RetireVerify(context.Context, contracts.CIVerifyRequest) (cistore.Retirement, uint64, error) {
 	return 0, 0, nil
 }
@@ -746,7 +764,7 @@ func (noRecords) ClearVerifyStop(context.Context, contracts.CIHead, cistore.Veri
 	return false, nil
 }
 func (noRecords) ReadRequests(context.Context) ([]contracts.CIReadRequest, error) { return nil, nil }
-func (noRecords) DoneReading(context.Context, contracts.CIHead, uint64) error     { return nil }
+func (noRecords) DoneReading(context.Context, contracts.CIReadRequest) error      { return nil }
 
 type lockedBuffer struct {
 	mu  sync.Mutex
