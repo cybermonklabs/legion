@@ -174,7 +174,7 @@ func TestARequestThatCannotBeRead(t *testing.T) {
 
 // startLink registers at a stand-in for the listener, where a test needs an answer that the real one
 // gives only to a login with projects, or after another agent took a role.
-func startLink(t *testing.T, state string, answer func(path string, body map[string]any) (int, any)) (*link, *testwait.Stream[Message]) {
+func startLink(t *testing.T, state string, answer func(path string, body map[string]any) (int, any)) (*link, *[]Message) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -184,12 +184,12 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 		_ = json.NewEncoder(w).Encode(said)
 	}))
 	t.Cleanup(server.Close)
-	told := new(testwait.Stream[Message])
+	told := new([]Message)
 	_, hub := testnats.Start(t)
 	l := &link{
 		Settings: Settings{ListenerURL: server.URL, StateDir: state, Log: slog.New(slog.DiscardHandler)}, session: ownSession, instance: "instance-1",
 		http: server.Client(), hub: testnats.Connect(t, hub), changed: make(chan struct{}, 1), sources: func() json.RawMessage { return nil },
-		put: func(m Message, _ func(string)) { told.Add(m) }, mail: NewMail(MailConfig{}),
+		put: func(m Message, _ func(string)) { *told = append(*told, m) }, mail: NewMail(MailConfig{}),
 	}
 	var err error
 	l.asked, err = readAsked(l.askedFile())
@@ -214,11 +214,12 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 	raw, err := json.Marshal(answer)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"added":["`+team+`"],"already":[],"refused":[{"topic":"`+private+`","reason":"repository_not_in_project"}],"warnings":[]}`, string(raw))
-	require.Zero(t, told.Len(), "the answer said it already")
+	require.Empty(t, *told, "the answer said it already")
 
 	require.NoError(t, l.change(func(a *asked) { a.Topics, a.Refused = append(a.Topics, private), nil }))
 	require.NoError(t, l.register(t.Context()))
-	notice := testwait.Next(t, "the agent to hear of the later refusal", told, func(Message) bool { return true })
+	require.Len(t, *told, 1)
+	notice := (*told)[0]
 	require.True(t, notice.Waits)
 	require.Contains(t, text(notice), private)
 	require.Contains(t, text(notice), "repository_not_in_project")
@@ -241,8 +242,8 @@ func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
 	for range 2 {
 		require.NoError(t, l.register(t.Context()))
 	}
-	require.Equal(t, 1, told.Len())
-	notice := testwait.Next(t, "the agent to hear of its lost role", told, func(Message) bool { return true })
+	require.Len(t, *told, 1)
+	notice := (*told)[0]
 	require.Contains(t, text(notice), "lead is held by session session-2")
 	require.Empty(t, l.wants().Role)
 
