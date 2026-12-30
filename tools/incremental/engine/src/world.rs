@@ -1337,7 +1337,12 @@ impl World {
     /// Takes what an earlier engine saw, as the store has it.
     pub fn remember(&self, stamps: Stamps) {
         let mut seen = self.seen.borrow_mut();
-        seen.files.extend(stamps.files);
+        // A store knows many files, and to put each into another map takes longer than to read them.
+        if seen.files.is_empty() {
+            seen.files = stamps.files;
+        } else {
+            seen.files.extend(stamps.files);
+        }
         if !stamps.whose.is_empty() {
             seen.whose = stamps.whose;
         }
@@ -3173,6 +3178,24 @@ mod tests {
         }
         fs::remove_dir_all(&root).unwrap();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// What an engine learns while it runs comes to what the store knew, and goes before it where both know a file.
+    #[test]
+    fn what_is_learned_is_beside_what_the_store_knew() {
+        let world = World::new("nowhere");
+        let stamp = Stamp::of(&fs::metadata("/").unwrap());
+        let files = |all: &[(&str, u8)]| {
+            let known = |(path, may): &(&str, u8)| (path.into(), Known { stamp, content: None, may: *may });
+            all.iter().map(known).collect()
+        };
+        world.remember(Stamps { files: files(&[("old", 1), ("both", 1)]), whose: "mine".to_owned() });
+        world.learn(Stamps { files: files(&[("both", 2), ("new", 2)]), whose: String::new() });
+        let seen = world.seen();
+        let mut all: Vec<(&Path, u8)> = seen.files.iter().map(|(path, known)| (path.as_path(), known.may)).collect();
+        all.sort_unstable();
+        assert_eq!(all, [("both", 2), ("new", 2), ("old", 1)].map(|(path, may)| (Path::new(path), may)));
+        assert_eq!(seen.whose, "mine");
     }
 
     /// To follow a path, it is looked at as itself, and where that finds no link the same look serves the answer about it. It
