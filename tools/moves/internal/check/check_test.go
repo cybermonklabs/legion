@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,10 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
+
+func TestMain(m *testing.M) {
+	os.Exit(testrepo.Run(m))
+}
 
 const (
 	moveID = "20261201120000-asks"
