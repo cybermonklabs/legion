@@ -35,13 +35,10 @@ type Store struct {
 	storeSettings
 	ranking              atomic.Pointer[SearchRanking]
 	searchItemsQueueRows atomic.Int64
-	searchIndexesMissing struct {
-		sync.Mutex
-		since map[string]time.Time
-	}
-	recipientsCatchUp recipientsCatchUp
-	system            *Store
-	owable            struct {
+	searchIndexesMissing atomic.Pointer[searchIndexesMissingSince]
+	recipientsCatchUp    recipientsCatchUp
+	system               *Store
+	owable               struct {
 		once    sync.Once
 		indexes []OwableIndex
 		err     error
@@ -368,6 +365,7 @@ func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lock
 func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
 	on := &Store{Pool: s.Pool, storeSettings: s.storeSettings, system: s.system}
 	on.ranking.Store(s.ranking.Load())
+	on.searchIndexesMissing.Store(s.missingSince())
 	on.locking.Clock = c
 	on.locking.Timeout = lockTimeout
 	on.locking.IndexBuildTimeout = lockTimeout

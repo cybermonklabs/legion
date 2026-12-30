@@ -22,8 +22,9 @@ import (
 // build, however long the builds run: a transaction older than the builds holds each in its wait
 // before its index turns valid. The step has nodes to write, whose table the test holds, so it holds
 // its lock's connection and its statement's at once, and the caller gets a connection once the step's
-// statement ends. A second build in flight would take the connection of the step's statement:
-// with one CPU it could start once the first build only waits, and with two at once.
+// statement ends. The graph pass's own session is one of the index builds' pool, so only its builds
+// count here. A second build in flight would take the connection of the step's statement: with one
+// CPU it could start once the first build only waits, and with two at once.
 func TestTheStepAndACallerAreServedWhileMeaningGraphsBuild(t *testing.T) {
 	t.Parallel()
 	const phaseRead = 10 * time.Second
@@ -101,8 +102,8 @@ func TestTheStepAndACallerAreServedWhileMeaningGraphsBuild(t *testing.T) {
 				locked := read(`select count(*) from pg_locks where locktype = 'advisory' and granted and objsubid = 1
 					and database = (select oid from pg_database where datname = current_database())
 					and (classid::bigint << 32) + objid::bigint = $1`, decisionStepLock)
-				if builds := read(building); waiting == 0 && locked > 0 && builds+2 >= shared {
-					t.Fatalf("the step holds its lock's connection and its statement can get none of the pool's %d: the graph pass and its builds in flight (%d) hold the others until they end", shared, builds)
+				if builds := read(building); waiting == 0 && locked > 0 && builds+1 >= shared {
+					t.Fatalf("the step holds its lock's connection and its statement can get none of the pool's %d: the graph builds in flight (%d) hold the others until they end", shared, builds)
 				}
 				return waiting, waiting > 0
 			})

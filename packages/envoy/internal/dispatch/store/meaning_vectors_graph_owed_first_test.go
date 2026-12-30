@@ -36,9 +36,10 @@ func oweIndexFor(t *testing.T, ctx context.Context, s *Store, ago time.Duration)
 
 func missSearchIndexFor(t *testing.T, _ context.Context, s *Store, ago time.Duration) {
 	t.Helper()
-	s.searchIndexesMissing.Lock()
-	defer s.searchIndexesMissing.Unlock()
-	s.searchIndexesMissing.since = map[string]time.Time{"search_items_kind_written_at": s.clk().Now().Add(-ago)}
+	missing := s.missingSince()
+	missing.mu.Lock()
+	defer missing.mu.Unlock()
+	missing.first = map[string]time.Time{"search_items_kind_written_at": s.clk().Now().Add(-ago)}
 }
 
 func indexesThatGoFirst() []indexGoesFirst {
@@ -298,7 +299,8 @@ func TestAnIndexOwedPastTheLimitHoldsNoGraphBack(t *testing.T) {
 // TestEachMissingSearchIndexHasItsOwnLimit: two search indexes go missing six hours apart. When the
 // first has reached the limit, a pass still stops for the second and names it alone. The second is
 // there for one pass and then goes missing again, so it has the whole limit again. Once both are
-// past the limit, a pass builds one graph and then stops for both.
+// past the limit, a pass builds one graph and then stops for both. A copy of the store on other
+// bounds knows the same times: it stops for the same index, and what it sees counts for the store.
 func TestEachMissingSearchIndexHasItsOwnLimit(t *testing.T) {
 	t.Parallel()
 	const limit, first, second = 6 * time.Hour, "search_items_kind_written_at", "search_items_project_kind_written_at"
@@ -313,20 +315,23 @@ func TestEachMissingSearchIndexHasItsOwnLimit(t *testing.T) {
 		t.Helper()
 		execFixture(t, ctx, s, "take a search index away", `alter index `+index+` rename to `+index+`_away`)
 	}
-	pass := func(graphs ...MeaningGraphBuild) ([]string, error) {
-		return s.runMeaningGraphBuilds(ctx, GraphBuildBudget{OwedFirst: limit}, awaiting(graphs...))
+	pass := func(on *Store, graphs ...MeaningGraphBuild) ([]string, error) {
+		return on.runMeaningGraphBuilds(ctx, GraphBuildBudget{OwedFirst: limit}, awaiting(graphs...))
 	}
+	other := s.onBounds(fake, time.Minute, time.Minute)
 	defersToTheSecondAlone := func() {
 		t.Helper()
-		built, err := pass(waiting...)
-		requireThePassDefersTo(t, second, built, err)
-		if strings.Contains(err.Error(), first) {
-			t.Fatalf("the pass answered %v, want it to name %s alone, because %s is past the limit", err, second, first)
+		for _, on := range []*Store{s, other} {
+			built, err := pass(on, waiting...)
+			requireThePassDefersTo(t, second, built, err)
+			if strings.Contains(err.Error(), first) {
+				t.Fatalf("the pass answered %v, want it to name %s alone, because %s is past the limit", err, second, first)
+			}
 		}
 	}
 
 	takeAway(first)
-	built, err := pass(waiting...)
+	built, err := pass(s, waiting...)
 	requireThePassDefersTo(t, first, built, err)
 	at(limit)
 	takeAway(second)
@@ -334,14 +339,14 @@ func TestEachMissingSearchIndexHasItsOwnLimit(t *testing.T) {
 	at(2*limit - time.Minute)
 	defersToTheSecondAlone()
 	execFixture(t, ctx, s, "bring the second search index back", `alter index `+second+`_away rename to `+second)
-	if built, err := pass(); err != nil || len(built) != 0 {
+	if built, err := pass(other); err != nil || len(built) != 0 {
 		t.Fatalf("with %s alone missing and past the limit a pass with no graph built %q and answered %v, want nothing", first, built, err)
 	}
 	at(2 * limit)
 	takeAway(second)
 	defersToTheSecondAlone()
 	at(3 * limit)
-	built, err = pass(waiting...)
+	built, err = pass(s, waiting...)
 	for _, index := range []string{first, second} {
 		requireThePassDefersTo(t, index, built, err, waiting[0].Index.Index)
 	}

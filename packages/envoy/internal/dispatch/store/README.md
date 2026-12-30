@@ -1113,8 +1113,9 @@ With a second such login the tables' owner needs `pg_read_all_stats`: without it
 A transaction that is just beginning shows its lock before its start, so a claim that meets a hidden start looks again after 20 ms.
 It compares the transactions (`virtualxid`) and not the sessions, because one session can begin several short transactions in that time.
 It keeps the bound of the first look, because a transaction that only the second look finds hidden took its snapshot after the first.
-The claim leaves out of its wait for older transactions a `VACUUM`, a concurrent index build and its parallel workers, and each session with no assigned transaction id whose application name begins with `store.MaintenanceApplicationPrefix`, because these maintenance operations write no vectors and can run for hours.
-Give that prefix to no session that writes vectors.
+The claim leaves out of its wait for older transactions a `VACUUM`, a concurrent index build and its parallel workers, and each session of the claim's own login with no assigned transaction id whose application name begins with `store.MaintenanceApplicationPrefix` or is `store.IndexBuildApplication`, because these maintenance operations write no vectors and can run for hours.
+A claim waits for a session of the other login under such a name as for any other session of that login.
+Give such a name to no session that writes vectors.
 
 To run the first fill:
 

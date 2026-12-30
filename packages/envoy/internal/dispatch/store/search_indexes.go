@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -658,6 +659,31 @@ type missingSearchIndex struct {
 	age  time.Duration
 }
 
+type searchIndexesMissingSince struct {
+	mu    sync.Mutex
+	first map[string]time.Time
+}
+
+func (m *searchIndexesMissingSince) ages(names []string, now time.Time) []missingSearchIndex {
+	missing, first := make([]missingSearchIndex, len(names)), make(map[string]time.Time, len(names))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, name := range names {
+		seen, known := m.first[name]
+		if !known {
+			seen = now
+		}
+		first[name], missing[i] = seen, missingSearchIndex{name: name, age: now.Sub(seen)}
+	}
+	m.first = first
+	return missing
+}
+
+func (s *Store) missingSince() *searchIndexesMissingSince {
+	s.searchIndexesMissing.CompareAndSwap(nil, &searchIndexesMissingSince{})
+	return s.searchIndexesMissing.Load()
+}
+
 func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) ([]missingSearchIndex, error) {
 	ranking, err := s.SearchRanking(ctx, q)
 	if err != nil {
@@ -670,19 +696,7 @@ func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) ([]missi
 	if err := q.QueryRow(ctx, missingIndexesOfSearchItemsSQL, names).Scan(&names); err != nil {
 		return nil, fmt.Errorf("read which search indexes are missing: %w", err)
 	}
-	now := s.clk().Now()
-	missing, since := make([]missingSearchIndex, len(names)), make(map[string]time.Time, len(names))
-	s.searchIndexesMissing.Lock()
-	defer s.searchIndexesMissing.Unlock()
-	for i, name := range names {
-		first, known := s.searchIndexesMissing.since[name]
-		if !known {
-			first = now
-		}
-		since[name], missing[i] = first, missingSearchIndex{name: name, age: now.Sub(first)}
-	}
-	s.searchIndexesMissing.since = since
-	return missing, nil
+	return s.missingSince().ages(names, s.clk().Now()), nil
 }
 
 // SearchIndexesReady is whether BuildSearchIndexes has nothing to do: each of searchIndexes is on
