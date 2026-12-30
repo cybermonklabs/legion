@@ -504,8 +504,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if bound == 0 {
 				bound = admissionReconcileBound
 			}
-			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-				readinessAttempt(workflow.reconcileTaskAdmissionAtBoot, bound, dispatch.Unreachable))
+			err = workflow.admitAtBoot(probing, log, bound)
 		}
 		if writesMarks && err == nil {
 			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
@@ -546,6 +545,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
 					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
+		}
+		if o.workflowRecords != nil {
+			o.workflowRecords(workflow.records)
 		}
 	}
 
