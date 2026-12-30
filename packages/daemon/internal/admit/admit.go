@@ -1120,7 +1120,10 @@ func NeedsRetainedListing(stored *record.Issue, summary intake.DispatchIssue) bo
 }
 
 func listingMovesTodoChild(stored record.Issue, summary intake.DispatchIssue) bool {
-	if summary.Status != "todo" || summary.TodoMove() == 0 || stored.StoppedBy != "" || claim.IsTreeRoot(stored.Key, stored.Tree) {
+	if summary.Status != "todo" || stored.StoppedBy != "" || claim.IsTreeRoot(stored.Key, stored.Tree) {
+		return false
+	}
+	if _, proven := workflow.ReadmissionOf(stored, summary); !proven {
 		return false
 	}
 	return stored.StrandedTodo() && stored.TodoMoveSeq == 0 || summary.HandedOver && !(stored.Status == "todo" && stored.HandedOver)

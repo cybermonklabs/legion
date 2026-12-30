@@ -52,37 +52,49 @@ func liveProofRoot() record.Issue {
 // it as an orphan of its lingering tree once newly handed over, its record holding the move at 2 of
 // an earlier todo period, changes the child's tree or generation, so the listing queues it for the
 // retained pass under the exclusive tree barrier and leaves the child as it stood; that pass makes
-// the one transition at 5. A title-only listing changes neither and applies on the admission path at once.
+// the one transition at 5. A child whose log shows no move past its record, newly handed over in its
+// lingering tree, waits for that pass too: the move at 2 that its record holds makes it an orphan. A
+// title-only listing changes neither and applies on the admission path at once.
 func TestASameStatusListingThatMovesAChildWaitsForTheExclusiveTreePass(t *testing.T) {
 	t.Parallel()
 	parent := writeRoot
+	movedAgain := func(handed bool) []json.RawMessage {
+		return []json.RawMessage{
+			listedProofMove(2, listedProofPerson, "todo", false),
+			listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+			listedProofMove(5, listedProofPerson, "todo", false),
+			listedProofMove(7, listedProofPerson, "todo", handed, "labels"),
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		root   record.Issue
 		child  record.Issue
 		handed bool
 		tree   string
+		log    []json.RawMessage
+		move   int64
 	}{
 		{name: "a stranded child of a live tree re-enters it on the move at 5", root: liveProofRoot(),
 			child: record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
 				Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 6,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
-			tree: writeRoot},
+			tree: writeRoot, log: movedAgain(false), move: 5},
 		{name: "a newly handed child of a lingering tree is re-admitted as an orphan on the move at 5", root: lingeringProofRoot(),
 			child: record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
 				Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "B", TodoMoveSeq: 2, LastDispatchSeq: 2,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
-			handed: true, tree: writeChild},
+			handed: true, tree: writeChild, log: movedAgain(true), move: 5},
+		{name: "a newly handed child of a lingering tree is re-admitted as an orphan on the move its record holds", root: lingeringProofRoot(),
+			child: record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
+				Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "B", TodoMoveSeq: 2, LastDispatchSeq: 2,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
+			handed: true, tree: writeChild, move: 2,
+			log: []json.RawMessage{listedProofMove(2, listedProofPerson, "todo", false), listedProofMove(7, listedProofPerson, "todo", true, "labels")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			log := []json.RawMessage{
-				listedProofMove(2, listedProofPerson, "todo", false),
-				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
-				listedProofMove(5, listedProofPerson, "todo", false),
-				listedProofMove(7, listedProofPerson, "todo", tc.handed, "labels"),
-			}
-			r := newListedProofRig(t, log, tc.child, tc.root)
+			r := newListedProofRig(t, tc.log, tc.child, tc.root)
 			r.listOnly(7, tc.handed, writeChild)
 			got := r.child()
 			if !r.retainedWork().Settle || got.Tree != writeRoot || got.Generation != tc.child.Generation || got.ReadmittedSeq != 0 ||
@@ -93,9 +105,9 @@ func TestASameStatusListingThatMovesAChildWaitsForTheExclusiveTreePass(t *testin
 			}
 			r.settle()
 			got = r.child()
-			if got.Tree != tc.tree || got.Generation != tc.child.Generation+1 || got.ReadmittedSeq != 5 || got.TodoMoveSeq != 5 {
-				t.Fatalf("%s after the retained pass = tree %s, generation %d, re-admitted at %d, move %d; want one transition into tree %s at generation %d on the move at 5",
-					writeChild, got.Tree, got.Generation, got.ReadmittedSeq, got.TodoMoveSeq, tc.tree, tc.child.Generation+1)
+			if got.Tree != tc.tree || got.Generation != tc.child.Generation+1 || got.ReadmittedSeq != tc.move || got.TodoMoveSeq != tc.move {
+				t.Fatalf("%s after the retained pass = tree %s, generation %d, re-admitted at %d, move %d; want one transition into tree %s at generation %d on the move at %d",
+					writeChild, got.Tree, got.Generation, got.ReadmittedSeq, got.TodoMoveSeq, tc.tree, tc.child.Generation+1, tc.move)
 			}
 		})
 	}

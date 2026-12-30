@@ -18,10 +18,8 @@ import (
 // for that row. The first handler also takes the lock for a fact that writes the whole row of an issue that a pass can admit,
 // start or resume, or of a queued root for which a pass records what a listing shows. Without it, that write could put back
 // the row that the fact read before the pass. An event of a document takes the lock only where a gate names the document as
-// its own or as its basis. The event of a gate's own document can write such an issue, and an event of either document
-// changes the gates that it listed, which would leave out a gate that a pass copies to a re-admitted root meanwhile. No gate
-// can come to name the document after the handler's read: other facts wait for the project barrier, and a pass makes a gate
-// only as a copy of one that names the same documents.
+// its own, since only such an event can write such an issue. No gate can come to name the document after the handler's read:
+// other facts wait for the project barrier, and so does the settlement that copies a gate to a re-admitted root.
 func Handlers(records record.Store, project string, engine *workflow.Engine, admission *Admission) []intake.Handler {
 	return []intake.Handler{admissionFirst{records}, blockers.NewMirror(records, project), engine, admission,
 		workflow.WaitReconciler{Engine: engine}, workflow.GoalReconciler{Engine: engine}}
@@ -42,19 +40,16 @@ func (a admissionFirst) asks(ctx context.Context, tx pgx.Tx, fact intake.Fact) (
 	if !ok {
 		return asksAdmission(fact), nil
 	}
-	own, err := a.records.GatesForArtifact(ctx, tx, document.ArtifactID)
-	if err != nil || len(own) > 0 {
-		return true, err
-	}
-	resting, err := a.records.GatesForBasisArtifact(ctx, tx, document.ArtifactID)
-	return len(resting) > 0, err
+	gates, err := a.records.GatesForArtifact(ctx, tx, document.ArtifactID)
+	return len(gates) > 0, err
 }
 
 func asksAdmission(fact intake.Fact) bool {
 	switch fact.(type) {
 	case intake.DispatchIssue, intake.ForeignIssue, intake.Handover, intake.ChildAdoption, intake.DispatchConsumerPosition,
 		intake.OwedPass, intake.ControllerTick, intake.SignalDeadline, intake.P0BoundChanged,
-		intake.StopReached, intake.GateRegistered, intake.TaskStopped, intake.BackwardMove, intake.SignOff, intake.RestartPhase:
+		intake.StopReached, intake.GateRegistered, intake.TaskStopped, intake.BackwardMove, intake.SignOff, intake.RestartPhase,
+		intake.DispatchAskClosed, intake.DispatchAskReply, intake.DispatchAskRestored, intake.PendingBasisRead, intake.GateAboveDispatch:
 		return true
 	}
 	return passFact(fact)
