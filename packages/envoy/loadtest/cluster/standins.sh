@@ -644,7 +644,8 @@ session_list_start() {
   runner_start "session-list-$name" /work/loadgen roster-front -listen 0.0.0.0:8783 \
     -upstream "http://${P}dispatch-listener.$NS.svc:9020" -sessions "$dir/roster-sessions.json"
   stand_in_wait roster-front http 40 "session-list-$name" "replay-mix $name: the session-list stand-in"
-  state_set '.session_list = {answer_time: "listener", sessions: $s} | .session_list_job = $j' --argjson s "$rec" --arg j "session-list-$name"
+  state_set "$ONE_DOCUMENT_JQ"'.session_list = {answer_time: "listener", sessions: ($s | one("the shared session population"))} | .session_list_job = $j' \
+    --slurpfile s <(printf '%s' "$rec") --arg j "session-list-$name"
   REPLAY_SESSION_FLAGS=(-roster-sessions "$dir/roster-sessions.json")
   REPLAY_PHASE_SESSION_FLAGS=(-session-multiple "$multiple" -registered-session-multiple "$registered" "${REPLAY_SESSION_FLAGS[@]}")
   note "replay-mix $name: Dispatch sees $(jq '.registered + .added' <<<"$rec") sessions, $(jq .registered <<<"$rec") registered; neither the bus nor the listener registers the added sessions"
@@ -658,7 +659,7 @@ session_list_registry_live() {
   if [ -n "$id" ] && [ -n "$pod" ]; then
     answer=$(kube_read exec "$pod" -c envoy-dispatch -- sh -c \
       'printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" | curl -fsS --max-time 5 -H @- "$ENVOY_URL/v1/registry/$1"' sh "$id" 2>/dev/null) || answer=""
-    live=$(jq -n --arg id "$id" --arg answer "$answer" '$answer | try (fromjson | .session_id == $id and .state == "live") catch false') || live=false
+    live=$(jq -Rs --arg id "$id" 'try (fromjson | .session_id == $id and .state == "live") catch false' <<<"$answer") || live=false
   fi
   state_set '.session_list.sessions.added_registry_live = $live' --argjson live "$live"
   note "replay-mix $name: added session read live through Dispatch's session-list registry: $live"

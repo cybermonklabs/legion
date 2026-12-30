@@ -353,8 +353,8 @@ cmd_recall_prepared() {
     valid goarch "$goarch" || die "recall: --check-goarch must be amd64 or arm64"
     data=$(jq -n '{}')
     for name in "${!sources[@]}"; do data=$(jq --arg n "$name" --rawfile b "${sources[$name]}" '. + {($n): $b}' <<<"$data") || die "recall: cannot read an original source file"; done
-    jq -n --arg n "$source_cm" --arg ns "$NS" --arg run "$run" --argjson d "$data" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns,
-      labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/role": "recall", "dispatch-loadtest/run": $run}}, data: $d}' |
+    jq --arg n "$source_cm" --arg ns "$NS" --arg run "$run" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns,
+      labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/role": "recall", "dispatch-loadtest/run": $run}}, data: .}' <<<"$data" |
       kube create -f - >/dev/null || die "recall: cannot create the contract's source ConfigMap"
     manifest=$(render_manifest "$MANIFESTS/recall-contract.yaml" "NAMESPACE=$NS" "RECALL_JOB=$job" "RECALL_RUN=$run" "RECALL_IMAGE=$image" "RECALL_DEADLINE=$seconds" \
       "RECALL_STAGE=$stage" "RECALL_SOURCE=$source_dir" "RECALL_SOURCE_CONFIGMAP=$source_cm" "RECALL_COPY_WAIT=$RECALL_COPY_WAIT_SECONDS" "RECALL_GOARCH=$goarch" \
@@ -424,15 +424,15 @@ cmd_recall_prepared() {
       "RECALL_CONTENT_VERSION=$version" "RECALL_FILE_VERSION=$file_version" "RECALL_BINARY_SHA=$binary_sha" "RECALL_HEAD=$head" "RECALL_MAIN=$main") ||
       die "recall: rendering the evidence claim failed"
     kube create -f - <<<"$manifest" >/dev/null || die "recall: the evidence claim exists or could not be created; it is retained and the check was not run"
-    data=$(jq -n --arg e "$env_text" --arg r "$ready_text" --arg l "$limit_text" --arg s "$sessions_text" --arg p "$RECALL_PREPARED_SH" '{"recall.env": $e, "recall.ready": $r, "recall.sessions": $s, "recall.prepared": $p}
+    data=$(jq -n --rawfile e <(printf '%s' "$env_text") --arg r "$ready_text" --arg l "$limit_text" --arg s "$sessions_text" --arg p "$RECALL_PREPARED_SH" '{"recall.env": $e, "recall.ready": $r, "recall.sessions": $s, "recall.prepared": $p}
       + (if $l == "" then {} else {"recall.limit": $l} end)') || die "recall: cannot encode the prepared inputs"
-    jq -n --arg n "$cm" --arg ns "$NS" --arg run "$run" --argjson d "$data" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns,
-      labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/role": "recall", "dispatch-loadtest/run": $run}}, data: $d}' |
+    jq --arg n "$cm" --arg ns "$NS" --arg run "$run" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns,
+      labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/role": "recall", "dispatch-loadtest/run": $run}}, data: .}' <<<"$data" |
       kube create -f - >/dev/null || die "recall: cannot create the prepared ConfigMap; the evidence claim is retained"
     data=$(jq -n '{}')
     for name in "${!sources[@]}"; do data=$(jq --arg n "$name" --rawfile b "${sources[$name]}" '. + {($n): $b}' <<<"$data") || die "recall: cannot read an original source file"; done
-    jq -n --arg n "$source_cm" --arg ns "$NS" --arg run "$run" --argjson d "$data" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns,
-      labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/role": "recall", "dispatch-loadtest/run": $run}}, data: $d}' |
+    jq --arg n "$source_cm" --arg ns "$NS" --arg run "$run" '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns,
+      labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/role": "recall", "dispatch-loadtest/run": $run}}, data: .}' <<<"$data" |
       kube create -f - >/dev/null || die "recall: cannot create the source ConfigMap; the evidence claim is retained"
     manifest=$(render_manifest "$MANIFESTS/recall-prepared.yaml" "NAMESPACE=$NS" "RECALL_JOB=$job" "RECALL_RUN=$run" "RECALL_IMAGE=$image" "RECALL_DEADLINE=$((seconds + ready_s))" \
       "RECALL_CONFIGMAP=$cm" "RECALL_SOURCE_CONFIGMAP=$source_cm" "RECALL_CLAIM=$claim" "RECALL_STAGE=$stage" "RECALL_SOURCE=$source_dir" "RECALL_COPY_WAIT=$RECALL_COPY_WAIT_SECONDS" \
@@ -457,8 +457,8 @@ cmd_recall_prepared() {
       die "recall: the writer has ambiguous container outcomes; no writer was deleted"
     kube_read logs "job/$job" -c recall >/dev/null 2>&1 || logs=failed
     retained=$(jq -cn --arg run "$run" --arg claim "$claim" --arg job "$job" --arg condition "$RECALL_JOB_CONDITION" --arg logs "$logs" \
-      --argjson end "$end" --argjson writer "${RECALL_JOB_JSON:-null}" '
-      {schema: "recall-terminal-v1", attempt: $run, claim: $claim, job: $job, container: "recall",
+      --argjson end "$end" --slurpfile writer <(printf '%s' "${RECALL_JOB_JSON:-null}") "$ONE_DOCUMENT_JQ"'($writer | one("the writer'"'"'s Job")) as $writer
+      | {schema: "recall-terminal-v1", attempt: $run, claim: $claim, job: $job, container: "recall",
         job_uid: ($writer.metadata.uid // ""), pod: ($end.pod // ""), pod_uid: ($end.pod_uid // ""),
         condition: $condition, job_reason: ([$writer.status.conditions[]? | select(.status == "True" and .type == $condition) | .reason] | first // ""),
         container_reason: ($end.terminated.reason // ""), exit_status: ($end.terminated.exitCode // null),
@@ -719,7 +719,7 @@ cmd_recall_observe() {
   if [ "$operation" = contract ]; then source_cm=$run-observe-contract-source; fi
   data=$(jq -n '{}')
   for name in "${!sources[@]}"; do data=$(jq --arg n "$name" --rawfile b "${sources[$name]}" '. + {($n): $b}' <<<"$data") || die "recall-observe: source encoding failed"; done
-  jq -n --arg n "$source_cm" --arg ns "$NS" --arg run "$run" --argjson d "$data" '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:$n,namespace:$ns,labels:{"app.kubernetes.io/part-of":"dispatch-loadtest","dispatch-loadtest/role":"recall","dispatch-loadtest/run":$run}},data:$d}' |
+  jq --arg n "$source_cm" --arg ns "$NS" --arg run "$run" '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:$n,namespace:$ns,labels:{"app.kubernetes.io/part-of":"dispatch-loadtest","dispatch-loadtest/role":"recall","dispatch-loadtest/run":$run}},data:.}' <<<"$data" |
     kube create -f - >/dev/null || die "recall-observe: source ConfigMap already exists or failed"
   if [ "$operation" = contract ]; then
     seconds=$((transfer_s + 120))
@@ -753,8 +753,8 @@ cmd_recall_observe() {
     ] + [(.values | to_entries[]) | "CB_RECALL_"+(.key|ascii_upcase)+"="+.value] | .[]' "$request") ||
     die "recall-observe: environment encoding failed"
   ready_text="max=$readiness_s"$'\n'"$RECALL_READY_SH"$'\n'
-  data=$(jq -n --arg env "$env_text" --arg writer "$RECALL_OBSERVE_SH" --arg ready "$ready_text" --arg public "$RECALL_OBSERVE_AWK" --rawfile request "$request" '{"observe.env":$env,"observe.writer":$writer,"observe.ready":$ready,"observe.public":$public,"observe.request":$request}')
-  jq -n --arg n "$cm" --arg ns "$NS" --arg run "$run" --argjson d "$data" '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:$n,namespace:$ns,labels:{"app.kubernetes.io/part-of":"dispatch-loadtest","dispatch-loadtest/role":"recall","dispatch-loadtest/run":$run}},data:$d}' |
+  data=$(jq -n --rawfile env <(printf '%s' "$env_text") --arg writer "$RECALL_OBSERVE_SH" --arg ready "$ready_text" --arg public "$RECALL_OBSERVE_AWK" --rawfile request "$request" '{"observe.env":$env,"observe.writer":$writer,"observe.ready":$ready,"observe.public":$public,"observe.request":$request}')
+  jq --arg n "$cm" --arg ns "$NS" --arg run "$run" '{apiVersion:"v1",kind:"ConfigMap",metadata:{name:$n,namespace:$ns,labels:{"app.kubernetes.io/part-of":"dispatch-loadtest","dispatch-loadtest/role":"recall","dispatch-loadtest/run":$run}},data:.}' <<<"$data" |
     kube create -f - >/dev/null || die "recall-observe: control encoding or creation failed; claim retained"
   seconds=$((transfer_s + readiness_s + work_s + stop_s + escalation_s + backend_s + persistence_s))
   deadline_left=$((approved_epoch - $(now)))

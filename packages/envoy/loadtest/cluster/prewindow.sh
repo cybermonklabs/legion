@@ -241,7 +241,7 @@ prewindow_probe_loop() (
     after=$(prewindow_clock_ns) || after=""
     if [ -z "$before" ] || [ -z "$after" ]; then err="${err:+$err; }coordinator clock unavailable"; fi
     # shellcheck disable=SC2016 # jq expands these variables
-    json=$(jq -nc --arg b "$before" --arg a "$after" --arg e "$err" '{before_ns: $b, after_ns: $a} + (if $e == "" then {} else {error: $e} end)')
+    json=$(jq -nc --arg b "$before" --arg a "$after" --rawfile e <(printf '%s' "$err") '{before_ns: $b, after_ns: $a} + (if $e == "" then {} else {error: $e} end)')
     printf '%s,"events":%s}\n' "${json%\}}" "$events" >>"$dir/$domain.samples"
     if [ -n "$final" ] || [ -n "$broken" ]; then break; fi
     IFS= read -r -t "$PREWINDOW_PROBE_SECONDS" -u "$control_fd" answer || true
@@ -506,9 +506,10 @@ replay_prewindow() {
   prewindow_probe_finish webhooks
   probes=$(prewindow_probe_records)
   # shellcheck disable=SC2016 # jq expands these variables
-  phase=$(jq -c --argjson m "$m" --arg t "$t" --argjson n "${OPT[embed-pending]}" --argjson p "$stopped" \
-    --arg source "$PREWINDOW_CLOCK_SOURCE" --argjson q "$PREWINDOW_CLOCK_QUANTUM_NS" \
-    '{multiple: $m, duration: $t, embed_pending: $n, stub_embed: (.stub_embed // null), cutoff: $p.cutoff, rooms_stopped_at: $p.rooms_stopped_at, pods: $p.pods, clock: {source: $source, quantum_ns: $q}}' "$STATE") ||
+  phase=$(jq -c --argjson m "$m" --arg t "$t" --argjson n "${OPT[embed-pending]}" --slurpfile p <(printf '%s' "$stopped") \
+    --arg source "$PREWINDOW_CLOCK_SOURCE" --argjson q "$PREWINDOW_CLOCK_QUANTUM_NS" "$ONE_DOCUMENT_JQ"'
+    ($p | one("the pods that step 4 stopped")) as $p
+    | {multiple: $m, duration: $t, embed_pending: $n, stub_embed: (.stub_embed // null), cutoff: $p.cutoff, rooms_stopped_at: $p.rooms_stopped_at, pods: $p.pods, clock: {source: $source, quantum_ns: $q}}' "$STATE") ||
     die "replay-mix $name: could not assemble $dir/$PREWINDOW_FILE"
   printf '%s,"receipt_probes":%s}\n' "${phase%\}}" "$probes" >"$dir/$PREWINDOW_FILE" ||
     die "replay-mix $name: could not write $dir/$PREWINDOW_FILE"

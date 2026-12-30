@@ -180,7 +180,10 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 			return err
 		}
 		if err := fetchJobFiles(ctx, *loggingAPI, tokens, pacing, *project, *namespace, *job, *run, from, to, *step); err != nil {
-			return err
+			if !onlyHandedOverLacks(err) {
+				return err
+			}
+			newLogger("judge").Print(err)
 		}
 	}
 	in, run2, err := readJudgeInput(*step)

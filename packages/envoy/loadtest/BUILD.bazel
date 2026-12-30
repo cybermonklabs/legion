@@ -126,6 +126,7 @@ go_library(
         "campaign_records_flow.go",
         "campaign_records_kube.go",
         "campaign_room.go",
+        "campaign_run_files.go",
         "campaign_sql_proxy.go",
         "campaign_swap.go",
         "campaign_table.go",
@@ -177,6 +178,7 @@ go_library(
         "hnsw.go",
         "hold_check.go",
         "job_files.go",
+        "job_tree.go",
         "judge.go",
         "judge_changes.go",
         "judge_command.go",
@@ -353,6 +355,7 @@ go_library(
         "sql_proxy.go",
         "sse.go",
         "standins.go",
+        "step_files.go",
         "step_log.go",
         "stepcheck.go",
         "stub_request_lines.go",
@@ -551,6 +554,7 @@ go_test(
         "go_source_test.go",
         "help_test.go",
         "hold_check_test.go",
+        "job_files_fixture_test.go",
         "job_files_test.go",
         "judge_changes_test.go",
         "judge_delivery_paths_test.go",
@@ -618,6 +622,7 @@ go_test(
         "shapes_report_fixture_test.go",
         "shown_fixture_test.go",
         "sizing_test.go",
+        "step_files_test.go",
         "stubembed_test.go",
         "stubfilestore_cancel_test.go",
         "testmain_test.go",
@@ -1899,14 +1904,23 @@ filegroup(
 )
 
 # keep
+_CLUSTER_PARTS_WITH_LOADGEN = [
+    "shape-long-prewarm",
+    "shape-long-upkeep",
+    "shape-failed-files",
+    "shape-failed-handover",
+]
+
+# keep
 [
     tool_harness_test(
         name = "cluster_%s_test" % part.replace("-", "_"),
         size = "small",
         src = "cluster/cluster.test.sh",
-        data = [":cluster_harness_data"],
+        data = [":cluster_harness_data"] + ([":loadtest"] if part in _CLUSTER_PARTS_WITH_LOADGEN else []),
         deadline = 60,
         deadline_variable = "LEGION_PROOF_DEADLINE_MS",
+        env = {"CLUSTER_TEST_LOADGEN": "$(rootpath :loadtest)"} if part in _CLUSTER_PARTS_WITH_LOADGEN else {},
         parts = "--parts=" + part,
         tags = ["x86_64"],
         tools = [
@@ -1980,6 +1994,7 @@ go_test(
         "campaign_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
+        "job_files_fixture_test.go",
         "judge_fixture_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
