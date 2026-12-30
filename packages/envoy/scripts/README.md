@@ -1091,8 +1091,8 @@ The tests `EXPECTED_SKIPS` names skip by their own design in each target that do
 Each of its lines is a JSON array of an import path, a test name and the reason the test skips, so a name is read exactly, whatever spaces and quotes it holds; a line of any other form is refused by name.
 The table is one single-quoted shell word, so a line writes an apostrophe `\u0027`.
 Where another target runs the test, the reason names that target by its label: `tools/inventory` takes the skip for no gap only where the target a line names ended the test in the same run.
-A test that skips in every CI run of a target can instead leave that target by name: in `internal/dispatch/api/tests`, the `<subject>_test` of `asks`, `documents`, `issues`, `plain` and `search` leaves out the tests of its package's `test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` measurement, the `EDIT_TIME_SHAPES` measurement, `TestSearchReadsOnCorpus`, the `DISPATCH_RECORD_GOLDENS` recorder, the two `DISPATCH_PRIORITIES_HEAVY` measurements and the two tests of the priorities seed, `DISPATCH_PRIORITIES_CORPUS_URL` and `DISPATCH_PRIORITIES_ANSWER_FILE`), so no CI shard of it reports their skips.
-`go test -tags testhooks -run` with a test's variable set still runs it as before. Each of those five packages has an `on_request_test`, tagged `manual`, which runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows, in `issues`, `plain` and `search`, can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api/tests/issues:on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, so run it with `go test -tags testhooks` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap, so run it with `go test -tags testhooks` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the edit timing gets its variables from `scripts/edit-time.sh`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; the recorder records only in a checkout of its base commit; the two `DISPATCH_PRIORITIES_HEAVY` measurements each build a database of ten times the issues or the members, past the target's 60 s deadline, so run them with `go test -tags testhooks` and `DISPATCH_PRIORITIES_HEAVY=1`; and the two tests of the priorities seed need a database to fill and a file of answers from outside the test, so run each with `go test -tags testhooks` and its variable.
+A test that skips in every CI run of a target can instead leave that target by name: in `internal/dispatch/api/tests`, the `<subject>_test` of `asks`, `documents`, `issues`, `plain` and `search` leaves out the tests of its package's `test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` and `DISPATCH_SEARCH_BACKLOG_MEASURE` measurements, the `EDIT_TIME_SHAPES` measurement, `TestSearchReadsOnCorpus`, the `DISPATCH_RECORD_GOLDENS` recorder, the two `DISPATCH_PRIORITIES_HEAVY` measurements and the two tests of the priorities seed, `DISPATCH_PRIORITIES_CORPUS_URL` and `DISPATCH_PRIORITIES_ANSWER_FILE`), so no CI shard of it reports their skips.
+`go test -tags testhooks -run` with a test's variable set still runs it as before. Each of those five packages has an `on_request_test`, tagged `manual`, which runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows, in `issues`, `plain` and `search`, can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api/tests/issues:on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, so run it with `go test -tags testhooks` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap, so run it with `go test -tags testhooks` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the time of each write beside a backlog of files takes two minutes, so run it with `go test -tags testhooks` and `DISPATCH_SEARCH_BACKLOG_MEASURE=1`; the edit timing gets its variables from `scripts/edit-time.sh`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; the recorder records only in a checkout of its base commit; the two `DISPATCH_PRIORITIES_HEAVY` measurements each build a database of ten times the issues or the members, past the target's 60 s deadline, so run them with `go test -tags testhooks` and `DISPATCH_PRIORITIES_HEAVY=1`; and the two tests of the priorities seed need a database to fill and a file of answers from outside the test, so run each with `go test -tags testhooks` and its variable.
 `api-no-database-skips.sh`, the `check` of the API's no-database targets, `scripts/e2e/lib/daemon-go-job-envoy.py` and `tools/inventory/evidence.py` read the same table off this script's text.
 A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.
 A failed test fails the count.
@@ -1378,8 +1378,8 @@ A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
 `internal/cipher/natscallout`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
-`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/cipherclient`, `natscred`, `internal/bus`, `infra/core`, `infra/gcp`,
-`infra/barrierread` and `infra/census`.
+`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`,
+`scripts/testdata/revocation-probe`, `infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census` and `infra/hubfile`.
 Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
@@ -1867,11 +1867,11 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   from a Job of its own (`lib/legacy-subjects-gate-census.sh`) as the `legacy-cutover` user, under
   a connection name the reading draws and leaves out. Each server answers for the account that
   user sits in, the clients' own (`$G` on a hub with no private project). Every server
-  `--hub-statefulset` names (its pods, `<name>-<ordinal>`, as each server names itself) and every
-  `--hub-server` must answer every page, and no other server may. Each connection must end its
-  name with its build, or with its build and then `privacy-required`, which a listener in required
-  privacy mode keeps last: `legion@<commit>`, judged by GitHub's compare of `--new-form-commit`
-  with that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
+  `--hub-statefulset` names (its pods, `<name>-<ordinal>`, as each server names itself, once it has
+  settled on its spec) and every `--hub-server` must answer every page, and no other server may. Each
+  connection must end its name with its build, or with its build and then `privacy-required`, which a
+  listener in required privacy mode keeps last: `legion@<commit>`, judged by GitHub's compare of
+  `--new-form-commit` with that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
   (`pi-envoy-v<version>`; `claude-envoy-v<version>` for claude-envoy and codex-envoy). A build
   behind or beside the commit makes it false; a connection that names no build, a server that does
   not answer, a census that moved between its pages (a count that changed, or a page that does not
@@ -1883,9 +1883,12 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   (b) judges; a census of no connection but its own and the reader's is unknown. It never reads port
   8222.
 - **(a3) The publishers**: every user of the hub that may publish a notification subject runs a
-  listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`, the
-  key of the one ConfigMap the `--hub-statefulset`'s pods mount that holds it, in the shape
-  `infra/core`'s `Authorization.Render` writes, each line read whole
+  listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`,
+  which the volume `config` of the `--hub-statefulset`'s pod template takes from one ConfigMap. Where
+  that is not `<name>-config`, its name must be that and the hash of the file. The gate reads the
+  StatefulSet again after the ConfigMap, and one that changed makes the reading `UNKNOWN`. The file is
+  in the shape `infra/core`'s `Authorization.Render` writes, with the entry `envoy-file` that
+  `natslayout.WithFileEntry` may have added to its `server_metadata`, each line read whole
   (`lib/legacy-subjects-gate-publishers.jq`): each user, by its `# <name>` line, whose publish allow
   list can match a notification subject (`notifications.>`, `notifications.<x>.>`, `*.>`, `>`) or
   that has none, which allows every subject, unless one deny entry matches every notification
@@ -2191,7 +2194,7 @@ needs `kubectl` signed in to the cluster as an account that may list pods in eve
 the logs of the listener pods in each namespace that runs one, read the listener Deployment, and
 create, read, read the logs of and delete Jobs and pods in `envoy` (a developer box's account: list
 through its `container.viewer` role, the rest through its `edit` role in `envoy` and its `pods/log`
-read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (read access to
+read in `dispatch`), plus `jq`, `curl`, `base64` and `sha256sum`; at a second reading, `gh` (read access to
 cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
 with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
 
@@ -2712,7 +2715,7 @@ ENVOY_TEST_GO_OVERLAY="$m/overlay.json" scalar_api; echo "exit $?"
 rm -rf -- "$m"
 
 # Counted before the hold: an answer that names a person is counted before the hold gate's
-# verdict is mapped onto it. The earlier-deadline row holds eight seconds, and the passed-deadline
+# verdict is mapped onto it. The earlier-deadline row holds six seconds, and the passed-deadline
 # row holds more than zero.
 m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
 mutate "$m" "$introspect" $'\treturn HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))\n' \
@@ -2761,7 +2764,8 @@ Runs token, airlock and tenfold scenarios against isolated `cmd/cipherd` process
 Postgres. The `production` mode is client-only; `production-proof` proves that command against
 the isolated airlock stack.
 Run it from `packages/envoy` on CI or an authorized build machine or Job, never in a shared issue
-pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes.
+pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes, or
+about 3,616.7 with `REVOCATION_CHECK_SCALAR_SECONDS=6`.
 In every mode, before it builds the probe, it runs the probe's own unit tests from `packages/envoy`:
 `go test -tags testhooks -count=1 ./scripts/testdata/revocation-probe`, which starts no broker and opens no database.
 A failure ends the run with exit 1 and a line that names each failed test.
@@ -2792,6 +2796,7 @@ creates anything.
 | `BROKER_TEST_DATABASE_URL` | A dedicated test Postgres server, `postgres://<user>[:<password>]@<host>:<port>/<database>`, whose login may create and drop databases. It is never passed as an argument (`lib/pg-url.sh`). |
 | `REVOCATION_CHECK_SUMMARY` | Where the JSON-lines summary is written: a path that does not exist yet, or an empty file. |
 | `REVOCATION_CHECK_CONTROL` | Optional: the negative control to run instead of the check (below). |
+| `REVOCATION_CHECK_SCALAR_SECONDS` | Optional, tenfold mode alone: the seconds from one single validation of a token to its next, 8 or 6. The default is 8. Six is how often programs ask, since they use an answer for at most six seconds. |
 | `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold, 900 for production and 1200 for production-proof. |
 | `TMPDIR` | Where the work directory is made. |
 
@@ -3065,7 +3070,8 @@ answers an error that says nothing of the grant, and then lets the lock go.
 Two candidate processes share one database.
 The probe registers 21,700 distinct unaffected tokens and validates each once every 8 s, staggered
 across the two processes, which is 2,712.5 validations a second.
-After one 8 s warm-up cycle, the normal phase runs for 64 s, with two renewers of 10,850 tokens each
+With `REVOCATION_CHECK_SCALAR_SECONDS=6` it validates each once every 6 s, about 3,616.7 a second.
+After one warm-up cycle of that length, the normal phase runs for 64 s, with two renewers of 10,850 tokens each
 calling every 4 s.
 The failover phase then runs for 64 s, with one renewer holding all 21,700 tokens, the other
 stopped, and the broker's clock 1 s ahead. It includes one 50,000-position call.
@@ -3076,7 +3082,14 @@ pass `ciphertoken` no HTTP client, so it introspects on a client with a 5 s time
 `http.DefaultTransport`. The probe uses a clone of that transport with `Proxy` nil and nothing
 else changed. The batch renewers keep a transport with up to 1,024 idle connections per host,
 because no production consumer of the batch route exists in this tree to model.
-Every fourth renewal's answer is held, once the broker has answered it, until 2 s below the
+The batch encoder supplies the same ordered token slice to the transport's observation metadata.
+The transport does not read or decode the batch request again.
+Each call reports `send_to_transport_seconds` and `body_read_to_decoded_seconds`, with exact
+nanosecond values beside them.
+The first includes client work before the underlying transport starts.
+The second includes transport bookkeeping, any intentional hold and the real response decoding.
+Continuity is checked after that decoding, using validity from the caller's pre-Do send.
+Every fourth renewal's answer is held, once the broker has answered it, until 1 s below the
 earliest deadline its positions' previous answers installed, and never past that point.
 A call whose round trip alone has passed that point is held 0 and counted as such.
 A renewer that calls every 4 s cannot promise continuity for an answer held past the deadline its
@@ -3093,15 +3106,15 @@ by no live answer at the run's end.
 | Row | Passes when |
 | --- | --- |
 | `tenfold.population` | The 21,700 tokens and the samples are registered, all distinct, before the schedule starts. |
-| `tenfold.warmup` | One complete cycle of 21,700 validations runs before the steady phases. |
-| `tenfold.<phase>.scalar.offered` | The phase offers exactly 173,600 validations, each issued within 1 s of its moment. |
+| `tenfold.warmup` | One complete cycle of 21,700 validations runs before the steady phases, and every one is admitted. |
+| `tenfold.<phase>.scalar.offered` | The phase offers exactly 173,600 validations, or 231,467 at one every 6 s, each issued within 1 s of its moment. |
 | `tenfold.<phase>.scalar.completed` | Every scheduled validation is admitted within its 5 s deadline. The observation and the detail name the three most frequent causes of broker-unreachable outcomes, with their counts; each cause is the error after `ciphertoken.ErrBrokerUnreachable`, with every address written `<addr>`. Each validation that ran out (`errRanOut`) is classed from its token's latest flights on its verifier's transport: "cached answer at its deadline" (no introspection during the validation, and the last one before it within 1 s of its `valid_for` old at the start), "flight slower than its validity" (one during it took at least its `valid_for`), or "other", each with min/median/p99/max of the age or round trip. Each verifier process's introspection round trips in the phase are named the same way. |
-| `tenfold.<phase>.batch.renewals` | The renewers make every scheduled call (32, then 16), with 347,200 positions in each phase, every one live. No position of a renewal call sent in the phase arrives at or after the deadline that its token's previous answer installed; a call, held or not, that does so fails the row of the phase that holds its send, and no other. At the phase's end, every one of the 21,700 tokens is held by a live answer; a run that does not reach that end fails the row. Every fourth call's answer is held until 2 s below the earliest deadline its positions' previous answers installed, and never past that point, or 0 where its round trip alone passed it. The observation names the calls' round trips, how many were held and how many held 0, each kind's arrival before the earliest deadline, the calls sent in the phase that arrived late, at how many positions (the phase's lapses) and how far past its deadline each one's latest position arrived, and the tokens held by no live answer at the phase's end. The detail lists each call's round trip, deadline, hold point, hold applied, arrival before the deadline, late positions and lateness. |
+| `tenfold.<phase>.batch.renewals` | The renewers make every scheduled call (32, then 16), with 347,200 positions in each phase, every one live. No position of a renewal call sent in the phase arrives at or after the deadline that its token's previous answer installed; a call, held or not, that does so fails the row of the phase that holds its send, and no other. At the phase's end, every one of the 21,700 tokens is held by a live answer; a run that does not reach that end fails the row. Every fourth call's answer is held until 1 s below the earliest deadline its positions' previous answers installed, and never past that point, or 0 where its round trip alone passed it. A held call that waited 0 proves no delay, so the row also fails where every one of them did. The observation names the calls' round trips, how many were held and how many held 0, each kind's arrival before the earliest deadline, the calls sent in the phase that arrived late, at how many positions (the phase's lapses) and how far past its deadline each one's latest position arrived, and the tokens held by no live answer at the phase's end. The detail lists each call's round trip, deadline, hold point, hold applied, arrival before the deadline, late positions and lateness. |
 | `tenfold.<phase>.no-capacity-429` | No caller is answered with a capacity 429 or a 5xx. |
 | `tenfold.<phase>.revocation.scalar`, `.revocation.batch` | The sample, probed every 100 ms beside the load, is last admitted at most 10 s after its revocation was sent. An answer written before the commit is kept on its way 3 s past it, and no admission comes at or after its answer's send plus `valid_for`. In the failover phase the broker's clock must have been set 1 s ahead. |
 | `tenfold.bulk-50000` | The 50,000-position call answers every position live, for its own session. |
 | `tenfold.capacity` | Each verifier's `LivePeak` is at least the probe's own floor for that verifier, and that floor is above 0. `ciphertoken.CacheCapacity` is at least twice the sum of the two peaks. The floor is the most distinct unaffected tokens whose live answers the verifier held at one moment, from the probe's records of the verifier's latest four introspections of each token. Each live answer counts from 250 ms (`windowSlack`) after the transport read the whole answer to 250 ms before the transport's send plus `valid_for`. The verifier reads its own send just before the transport does, and keeps the answer just after the transport has read it, so its cache counted every token that the floor counts at a moment, and its peak is never below the floor. A peak of 0, or a gauge that counts fewer tokens than the verifier held live at once, fails the row. The observation names both peaks, both floors and the capacity. |
-| `tenfold.report` | Every fact the row reads holds, and its observation names each one that is missing or wrong. The head is a full 40-hex commit. The probe's stamped commit and each broker process's commit, read from its executable (`/proc/<pid>/exe`) by the rule of the script's identity check, are the head. 21,700 distinct unaffected tokens are registered. Each steady phase's schedule places 2,712.5 validations a second. Each steady phase holds at least 64 s, from its start to the probe's reading of the clock once its end has passed, and its error counts and renewal lapses are read at that end. Both brokers' pids are read, and the CPU seconds of the probe and of each broker are numbers at each phase's start and end. Each scalar verifier made introspections and recorded a `valid_for`. The clock offset file was set 1 s ahead for the failover phase and back to 0 s after the run, each without error. The probe holds these facts to figures it keeps apart from the schedule's own constants, so a build whose schedule differs from the check fails the row. The detail gives the head, the probe's and the brokers' commits, the pids, replicas, population, schedule, intervals and caller classes. For each steady phase it gives the scheduled, offered and successful counts and rates, the late, timeout, broker-unreachable, not-active and other counts, and the renewal calls, failures and lapses. It also gives each verifier process's round trips, `valid_for` values and new against reused connections over the whole run, the CPU seconds of the probe and of each broker (from `/proc/<pid>/stat`) at each phase's start and end, and whether each write of the clock offset file was made and succeeded. It also gives each phase's tokens held by no live answer at its end, and under `renewal_lapses` the run-wide lapse total, read once every renewal call has ended, how many of them were counted in a steady phase and how many outside every one, and the tokens held by no live answer at the run's end. |
+| `tenfold.report` | Every fact the row reads holds, and its observation names each one that is missing or wrong. The head is a full 40-hex commit. The probe's stamped commit and each broker process's commit, read from its executable (`/proc/<pid>/exe`) by the rule of the script's identity check, are the head. 21,700 distinct unaffected tokens are registered. Each steady phase's schedule places 2,712.5 validations a second, or 231,467 validations in its 64 s at one every 6 s. Each steady phase holds at least 64 s, from its start to the probe's reading of the clock once its end has passed, and its error counts and renewal lapses are read at that end. Both brokers' pids are read, and the CPU seconds of the probe and of each broker are numbers at each phase's start and end. Each scalar verifier made introspections and recorded a `valid_for`. The clock offset file was set 1 s ahead for the failover phase and back to 0 s after the run, each without error. The probe holds these facts to figures it keeps apart from the schedule's own constants, so a build whose schedule differs from the check fails the row. The detail gives the head, the probe's and the brokers' commits, the pids, replicas, population, schedule, intervals and caller classes. For each steady phase it gives the scheduled, offered and successful counts and rates, the late, timeout, broker-unreachable, not-active and other counts, and the renewal calls, failures and lapses. It also gives each verifier process's round trips, `valid_for` values and new against reused connections over the whole run, the CPU seconds of the probe and of each broker (from `/proc/<pid>/stat`) at each phase's start and end, and whether each write of the clock offset file was made and succeeded. It also gives each phase's tokens held by no live answer at its end, and under `renewal_lapses` the run-wide lapse total, read once every renewal call has ended, how many of them were counted in a steady phase and how many outside every one, and the tokens held by no live answer at the run's end. |
 
 ### Negative controls
 
@@ -3324,7 +3337,7 @@ Proves, on a booted server, that the real `envoy-dispatch` binary answers a ques
 streams it. It builds `./cmd/dispatch`, starts the fake Anthropic Messages model it serves itself,
 boots the binary against `DATABASE_URL` with the command bar's model group
 (`DISPATCH_COMMAND_BAR_MODEL_*`) pointed at that model, reads `GET /api/v1/going/capability` and
-refuses anything but `{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"}}`,
+refuses anything but `{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"},"can_change":false}`,
 seeds a project and an issue whose own text is worth citing through the API as the identity
 header's person, asks a question of that issue over `POST /api/v2/going-requests` and prints the
 run's id and `ends_at`, then prints every frame of `GET /api/v2/going-requests/{id}/stream` as

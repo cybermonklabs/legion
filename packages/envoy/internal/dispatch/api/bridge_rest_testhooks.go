@@ -40,8 +40,6 @@ var BoundedTransactionForTest = boundedTransaction
 
 type CallerWriterForTest = callerWriter
 
-type CheckResultRecordedForTest = checkResultRecorded
-
 var CliBindingStepsForTest = cliBindingSteps
 
 var CommandCallOfForTest = commandCallOf
@@ -65,6 +63,8 @@ var DecodeDelegatedBodyForTest = decodeDelegatedBody
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
 const DefinitionClaimWaitForTest = definitionClaimWait
+
+const DefaultCredentialCheckForTest = defaultCredentialCheck
 
 var DeniedStepForTest = deniedStep
 
@@ -96,6 +96,14 @@ type GraphExcerptTextsForTest = graphExcerptTexts
 func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.timedOut }
 
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
+
+const GoingRunCallerCheckForTest = goingRunCallerCheck
+
+const GoingRunStreamIdleForTest = goingRunStreamIdle
+
+const GoingStoppedByPersonForTest = goingStoppedByPerson
+
+const IndexBuildOverdueLineForTest = indexBuildOverdueLine
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
 
@@ -130,6 +138,8 @@ var LiveSocketPathForTest = liveSocketPath
 var LockCommentAttemptTxForTest = lockCommentAttemptTx
 
 var LockDeliveredMessageForTest = lockDeliveredMessage
+
+var LockRemovedDocumentForTest = lockRemovedDocument
 
 var LockInboxAgentRootsForTest = lockInboxAgentRoots
 
@@ -181,6 +191,10 @@ func NewSettlementTxForTest(f SettlementTxFieldsForTest) *settlementTx {
 
 func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter {
 	return &successorWriter{ResponseWriter: f.ResponseWriter, linked: f.Linked}
+}
+
+func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
+	return &core.TestHookFanout{Server: f.Server.Server, Waiting: f.Waiting}
 }
 
 var OpenAPIDocumentForForTest = openAPIDocumentFor
@@ -278,6 +292,8 @@ var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
 
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 
+func ServerGoingRunEventsForTest(v *server) *core.GoingRunEventSignal { return v.GoingRunEvents }
+
 var ServerHoldToSightClassForTest = (*server).holdToSightClass
 
 var ServerHoldToSightForTest = (*server).holdToSight
@@ -321,6 +337,8 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 }
 
 var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
+
+func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
 
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 
@@ -376,6 +394,11 @@ var SweepPassErrorForTest = sweepPassError
 
 type TaggingWriterForTest = taggingWriter
 
+type TestHookFanoutFieldsForTest struct {
+	Server  *server
+	Waiting map[string]*core.TestHookWait
+}
+
 var TestHookRoutesForTest = testHookRoutes
 
 type TypedWriterForTest = typedWriter
@@ -395,5 +418,19 @@ const VerdictAtCallForTest = verdictAtCall
 const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
+
+const OwedIndexBuildRetryLineForTest = owedIndexBuildRetryLine
+
+const OwedIndexBuildWaitsLineForTest = owedIndexBuildWaitsLine
+
+const OwedIndexReadFailedLineForTest = owedIndexReadFailedLine
+
+var OwedIndexBuildReadsForTest = owedIndexBuildReads
+
+var RunIndexBuildOverdueCheckOnForTest = runIndexBuildOverdueCheckOn
+
+var RunOwedIndexBuildOnForTest = runOwedIndexBuildOn
+
+var WriteOverdueLinesForTest = writeOverdueLines
 
 var CollectMyReviewsForTest = collectMyReviews

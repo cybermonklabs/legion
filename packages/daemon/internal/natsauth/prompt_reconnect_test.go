@@ -17,7 +17,7 @@ func TestTheDaemonIsBackAtOnceAfterItsServiceLoginEnds(t *testing.T) {
 	t.Parallel()
 	hub := testnatscallout.StartEndingLogins(t, "daemon/-/*")
 	conn := connectService(t, hub.Hub, hub.TokenFile, nil, nats.ReconnectWait(time.Hour))
-	hub.RequireBackAfterTwoCuts(t, conn.IsConnected)
+	hub.RequireBackAfterTwoCuts(t, t.Name(), conn.IsConnected)
 }
 
 func TestASeedLoginKeepsThePlainReconnectWait(t *testing.T) {

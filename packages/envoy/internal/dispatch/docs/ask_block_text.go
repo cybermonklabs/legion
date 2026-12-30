@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -158,9 +159,12 @@ func (s *Service) SetAskBlockText(
 	if stored == nil {
 		return AskBlockText{}, fmt.Errorf("ask block %q was never read", blockID)
 	}
-	if edit.QuestionMarkdown && edit.Question != nil && errors.Is(err, websocket.ErrNoChanges) {
+	if errors.Is(err, websocket.ErrNoChanges) {
 		ledger := ledgerFrom(ctx)
 		write := ledger.liveWriteFor(artifactID)
+		if write == nil {
+			return AskBlockText{}, fmt.Errorf("unchanged ask block %q has no live document write", blockID)
+		}
 		if err := ledger.flushThrough(ctx, ledger.tx, artifactID, write.point); err != nil {
 			return AskBlockText{}, fmt.Errorf("store pending edits to the unchanged decision: %w", err)
 		}
@@ -434,19 +438,19 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	return compareAskBlockText(reparsed, want)
 }
 
-func decidedWording(ask model.Ask) func(*pmdoc.Node) bool {
+func decidedWording(ask asks.Ask) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
 		changed, err := writeDecidedWording(node, ask)
 		return err == nil && changed
 	}
 }
 
-func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
+func writeDecidedWording(node *pmdoc.Node, ask asks.Ask) (bool, error) {
 	current, err := parseAskBlock(node)
 	if err != nil {
 		return false, err
 	}
-	decided := model.NewAskEditPrevious(ask)
+	decided := ask.Previous()
 	if current.asks(decided) {
 		return false, nil
 	}
