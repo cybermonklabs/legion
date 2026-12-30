@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -110,7 +111,7 @@ func TestShutdownPassesAHeldAgentInterruptAtTheExitDeadlineThenClosesThePool(t *
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), shutdownPlan{
+		shutdown(clocktest.New(exitDeadline), shutdownPlan{
 			server: server.Config, documents: router.documents, pool: database.Pool,
 			background: []shutdownStep{{"api", func() {
 				router.background.Wait()
@@ -145,6 +146,9 @@ func TestShutdownPassesAHeldAgentInterruptAtTheExitDeadlineThenClosesThePool(t *
 	}
 
 	testwait.Receive(t, "shutdown to return once it closed the pool", done)
+	if line := logged.Lines(joinsPastDeadlineWarning); line != "" {
+		t.Fatalf("shutdown also warned of the interrupt that the API's join passed: %s", line)
+	}
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
 		t.Fatal("shutdown left the pool open after it passed the held interrupt")
 	}

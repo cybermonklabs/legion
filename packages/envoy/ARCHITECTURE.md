@@ -513,8 +513,8 @@ The three share one module, which pins their dependency versions, and one image;
   A download's budget is for each write and each flush, with no total duration bound.
   A download is copied through a buffer, so each write's budget, and the read deadline its commitment sets, start after its source read, and only a write or flush to the client counts as a cut.
   Every `text/event-stream` answer, the going-request, going-run and model-draft streams, is an event stream: each frame has one budget, which its writes and its flush share, with no total stream duration bound.
-  A download arms a fresh write deadline before each write and each flush, and an event stream arms one where its header is committed and where each frame begins, once its caller still resolves, so neither a pause between frames nor that read cuts anything.
-  Each flush after the handler returns, the access log's and then the boundary's own, arms both kinds again, so that flush and what net/http sends after it go out under a deadline that has not passed.
+  A pause between two writes of a download, or between two frames of an event stream, cuts nothing, and neither does the read that asks whether an event stream's caller still resolves.
+  What net/http sends after the handler returns goes out under a deadline that has not passed.
   Each streamed listing, the unpaged issues and a project's artifacts, ends every write at one absolute end, counted from the listing's start.
   It declares that end at its first write, so an error it answers before then is a whole answer.
   An upgrade is a whole answer until its hijack; each socket then bounds its own writes, its 101 among them (below).
@@ -546,7 +546,7 @@ The three share one module, which pins their dependency versions, and one image;
   The exit deadline cancels each shared snippet fetch from its start, also one a request still waits on while HTTP drains, and the join waits for it as for the others; a cancelled fetch releases its cross-process claim on a short bound of its own, and no later read takes its error as an answer.
   Shutdown runs its joins beside its database-silence probe: if the database stops answering first, one WARN names each join that started and has not returned, a held boot repair, fill or intake by its own name, and each kind of the API's work still running with its count.
   The process then exits without closing the pool, and without waiting again for the intakes that shutdown took over.
-  At the exit deadline shutdown passes every join that has not returned: one WARN names each of them, each kind of the API's work still running with its count, and the connections in use.
+  One poll after the exit deadline, so that the API's join can pass its agent work first, shutdown passes every join that has not returned: one WARN names the step it waits at, each kind of the API's work still running with its count, and the connections in use.
   A request still in flight then keeps the rest of the stop grace, so a write that waits on a lock commits and answers, and the process exits once the last such request has ended.
   The process then deregisters, unless the database's last probe got no answer, and exits without closing the pool, since that work can still hold a connection.
   Shutdown joins the merge bot before closing the pools.

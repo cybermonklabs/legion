@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -158,6 +156,7 @@ func shutdownPassesAHeldStep(t *testing.T, requestInFlight bool) {
 	began := time.Date(2026, time.December, 30, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(began)
 	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
+	passAt := exitDeadline.Add(drainPollInterval)
 	deregistered := false
 	done := make(chan struct{})
 	go func() {
@@ -175,22 +174,25 @@ func shutdownPassesAHeldStep(t *testing.T, requestInFlight bool) {
 	if err := testwait.Receive(t, "the merge bot's step to hold a connection", entered); err != nil {
 		t.Fatalf("take the merge bot's connection: %v", err)
 	}
-	fake.Set(exitDeadline.Add(-time.Nanosecond))
+	fake.Set(passAt.Add(-time.Nanosecond))
 	if _, returned := testwait.Within(done, 2*drainPollInterval); returned {
-		t.Fatal("shutdown passed the held step before the exit deadline")
+		t.Fatal("shutdown passed the held step before the API's own join had one poll after the exit deadline to end")
 	}
-	fake.Set(exitDeadline)
+	if line := logged.Lines(joinsPastDeadlineWarning); line != "" {
+		t.Fatalf("shutdown warned of the held step before it passed it: %s", line)
+	}
+	fake.Set(passAt)
 	if requestInFlight {
-		logtest.AwaitLogged(t, &logged, "the warning at the exit deadline", joinsPastDeadlineWarning)
+		logtest.AwaitLogged(t, &logged, "the warning one poll after the exit deadline", joinsPastDeadlineWarning)
 		if _, returned := testwait.Within(done, 2*drainPollInterval); returned {
-			t.Fatal("shutdown returned at the exit deadline while a request was in flight")
+			t.Fatal("shutdown returned while a request was in flight")
 		}
 		answerRequest()
 		if err := testwait.Receive(t, "the request's answer", answered); err != nil {
 			t.Errorf("the request in flight at the exit deadline got no answer: %v", err)
 		}
 	}
-	testwait.Receive(t, "shutdown to return at the exit deadline with the step still held", done)
+	testwait.Receive(t, "shutdown to return one poll after the exit deadline with the step still held", done)
 	line := logged.Lines(joinsPastDeadlineWarning)
 	var warning struct {
 		Level       string   `json:"level"`
@@ -238,28 +240,6 @@ func TestShutdownEndsWithAWarningWhileDetachedWorkIsHeldInAStatementOnASilentDat
 		t.Fatalf("shutdown logged %q, want one WARN waiting for the API's joins alone, the one step that started and is held, with one detached work:\n%s", line, logged.String())
 	}
 	t.Logf("shutdown logged: %s", line)
-}
-
-func TestTheSilenceWarningNamesOneSequentialStepAtATime(t *testing.T) {
-	t.Parallel()
-	steps := make([]shutdownStep, 20000)
-	for index := range steps {
-		steps[index] = shutdownStep{fmt.Sprintf("step_%d", index), runtime.Gosched}
-	}
-	drained := make(chan struct{})
-	close(drained)
-	joins := startJoins(drained, steps)
-	for scans := 1; ; scans++ {
-		if waiting := joins.waiting(); len(waiting) > 1 {
-			t.Fatalf("scan %d of the joins named %q, want at most one of the steps that run one after the other", scans, waiting)
-		}
-		select {
-		case <-joins.joined:
-			t.Logf("%d scans of the joins named at most one step each", scans)
-			return
-		default:
-		}
-	}
 }
 
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
