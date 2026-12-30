@@ -4,7 +4,7 @@
 # must fail: TestARestoredBackupGivesNoRight/the_key_of_an_ended_sign-in_is_refused
 --- a/packages/envoy/internal/cipher/enroll/restored_rights.go
 +++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
-@@ -75,7 +75,7 @@
+@@ -92,7 +92,7 @@
  		return RestoredRights{}, fmt.Errorf("enroll: lock the rights: %w", err)
  	}
  	var ended RestoredRights

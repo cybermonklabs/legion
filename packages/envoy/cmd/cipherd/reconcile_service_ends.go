@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -88,11 +89,11 @@ type reconciled struct{ login, broker, logins, enrollments int }
 func (r reconciler) run(ctx context.Context) (changed reconciled, failed []error, err error) {
 	atLogin, err := r.login.Ends(ctx)
 	if err != nil {
-		return reconciled{}, nil, fmt.Errorf("the login's database: %w", err)
+		return reconciled{}, nil, endsUnread("the login's database", err)
 	}
 	atBroker, err := r.broker.Ends(ctx)
 	if err != nil {
-		return reconciled{}, nil, fmt.Errorf("the broker's database: %w", err)
+		return reconciled{}, nil, endsUnread("the broker's database", err)
 	}
 	for _, end := range mergeEnds(atLogin, atBroker) {
 		met, err := r.endAtBroker(ctx, end)
@@ -113,6 +114,15 @@ func (r reconciler) run(ctx context.Context) (changed reconciled, failed []error
 		}
 	}
 	return changed, failed, nil
+}
+
+// endsUnread names the step that comes first where database came back from a backup of an older release: no
+// command applies a migration.
+func endsUnread(database string, err error) error {
+	if store.IsUndefinedTable(err) {
+		return fmt.Errorf("%s has no table of the ends yet: start one copy of this release that gets no calls, which makes the table, and run this again: %w", database, err)
+	}
+	return fmt.Errorf("%s: %w", database, err)
 }
 
 func (r reconciler) endAtBroker(ctx context.Context, end serviceends.End) (met enroll.Inspection, err error) {

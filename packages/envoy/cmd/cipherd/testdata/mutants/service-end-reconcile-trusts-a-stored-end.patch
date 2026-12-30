@@ -3,8 +3,8 @@
 # must fail: TestStoredEndsAcrossCopiesAndRestores/ends-of-the-login-alone-and-a-restored-broker
 --- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
 +++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -95,6 +95,9 @@
- 		return reconciled{}, nil, fmt.Errorf("the broker's database: %w", err)
+@@ -96,6 +96,9 @@
+ 		return reconciled{}, nil, endsUnread("the broker's database", err)
  	}
  	for _, end := range mergeEnds(atLogin, atBroker) {
 +		if slices.ContainsFunc(atBroker, func(stored serviceends.End) bool { return sameRecord(stored, end) && stored.At.Equal(end.At) }) {
