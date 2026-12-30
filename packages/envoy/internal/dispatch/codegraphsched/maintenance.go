@@ -157,10 +157,17 @@ func (s *Scheduler) observeRetirementEvidence(ctx context.Context, chain Chain, 
 	if err != nil || len(pending) == 0 {
 		return nil, err
 	}
-	if err := s.requireInitializerIndexReadback(ctx, chain); err != nil {
+	if len(pending) > 1 {
+		chain.AdditionalInitializerReadbacks = pending[1:]
+	}
+	if err := s.requireInitializerIndexReadback(ctx, chain, pending[0]); err != nil {
 		return nil, err
 	}
-	return pending, nil
+	verified := make([]string, 0, len(pending))
+	for _, request := range pending {
+		verified = append(verified, request.Name)
+	}
+	return verified, nil
 }
 
 func (s *Scheduler) confirmClosedMaintenance(ctx context.Context, chain Chain, ownsLease func() error) error {
@@ -239,8 +246,8 @@ func retirementReady(ctx context.Context, tx pgx.Tx, chain Chain, readbacks []st
 	if err != nil {
 		return false, err
 	}
-	for _, name := range pending {
-		if !slices.Contains(readbacks, name) {
+	for _, request := range pending {
+		if !slices.Contains(readbacks, request.Name) {
 			return false, fmt.Errorf("chain %s: UNKNOWN: retirement requires current initializer index readback", chain.ID)
 		}
 	}
@@ -321,8 +328,12 @@ func (s *Scheduler) scheduleWithdrawal(ctx context.Context, request withdrawal, 
 	}
 	var errs []error
 	for _, chain := range chains {
-		state, err := s.ports.ReadState(ctx, chain.Chain)
-		errs = append(errs, err)
+		state, readErr := s.ports.ReadState(ctx, chain.Chain)
+		historyErr := s.checkIndexState(ctx, chain.Chain, &state, &readErr)
+		errs = append(errs, readErr, historyErr)
+		if historyErr != nil && !errors.Is(historyErr, errIndexHistoryMismatch) {
+			continue
+		}
 		if chainID == "" && !generationKnown(state, request.generation) {
 			continue
 		}

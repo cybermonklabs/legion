@@ -4,6 +4,8 @@ go_library(
     name = "builder",
     srcs = [
         "backend.go",
+        "disk_allocation_linux.go",
+        "disk_allocation_other.go",
         "disk_measurement.go",
         "engine.go",
         "engine_phases.go",
@@ -34,7 +36,15 @@ go_library(
         "@com_google_cloud_go_storage//:storage",
         "@org_golang_google_api//googleapi",
         "@org_golang_google_api//iterator",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(
@@ -53,6 +63,7 @@ go_test(
         "phase_test.go",
         "publish_storage_test.go",
         "publish_test.go",
+        "regional_scheduler_test.go",
         "result_test.go",
         "retention_test.go",
         "run_test.go",
@@ -65,10 +76,13 @@ go_test(
         "//packages/envoy/internal/codegraphbases:run_result_schema",  # keep
     ],
     embed = [":builder"],
+    services = ["postgres_dispatch"],  # keep
     tools = ["zstd"],  # keep
     deps = [
         "//packages/envoy/internal/codegraphbases",
         "//packages/envoy/internal/codegraphbases/jobspec",
+        "//packages/envoy/internal/dispatch/codegraphsched",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
