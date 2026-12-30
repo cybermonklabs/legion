@@ -1989,12 +1989,20 @@ describe("renderInbound dispatch events", () => {
     ] as const) {
       // If this test fails because it is brittle, delete it.
       test(`${name} is answered at the ${direct ? "direct-reply route, which finds the attempt without a target" : "comment reply route, with its target"}`, async () => {
-        const replies: { readonly path: string; readonly body: unknown }[] = [];
+        const replies: {
+          readonly key: string | null;
+          readonly path: string;
+          readonly body: unknown;
+        }[] = [];
         const server = Bun.serve({
           port: 0,
           fetch: keyedLayer(async (request: Request) => {
             const url = new URL(request.url);
-            replies.push({ path: `${url.pathname}${url.search}`, body: await request.json() });
+            replies.push({
+              key: request.headers.get("Idempotency-Key"),
+              path: `${url.pathname}${url.search}`,
+              body: await request.json(),
+            });
             return Response.json({});
           }),
         });
@@ -2007,7 +2015,7 @@ describe("renderInbound dispatch events", () => {
             { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential(REPLY_TOKEN) },
             reader,
             delivery,
-            { body: "Green since noon.", followUp: true }
+            { body: "Green since noon.", followUp: true, key: "one-key" }
           );
         } finally {
           server.stop(true);
@@ -2015,6 +2023,7 @@ describe("renderInbound dispatch events", () => {
 
         expect(replies).toEqual([
           {
+            key: "one-key",
             path: `/api/v1/comments/${targetedCommentDeliveryID}/${direct ? "direct-replies" : "reply"}?follow_up=true`,
             body: {
               actor: { kind: "session", id: reader },

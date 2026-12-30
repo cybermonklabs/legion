@@ -1,11 +1,19 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { join } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { type HostRecord, projectRecords } from "@legion/envoy-client/host/records"
+import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import { ProtocolHandler } from "@nats-io/nats-core/internal"
-import { startChannelSession } from "../src/envoy-channel-server"
+import type { DeliveryRecords } from "../src/claude-record-delivery"
+import {
+  type ChannelSession,
+  type OpenHostRecords,
+  startChannelSession,
+} from "../src/envoy-channel-server"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
@@ -13,6 +21,7 @@ import {
   FakeNats,
   FakeNotifier,
   noInterest,
+  optionsWithRecords,
   recordingClient,
   sessionOptions,
   useScratchState,
@@ -529,4 +538,210 @@ test("a registration queued behind a held listener call as the session shuts dow
     held.resolve()
     await session.shutdown()
   }
+}, 30_000)
+
+const LEFT = "ses_store_left"
+const NEXT = "ses_store_next"
+const FOLLOWED = "notifications.dispatch.issue.DSP-1"
+const FOLLOWED_LATER = "notifications.dispatch.issue.DSP-2"
+
+class SavingStore {
+  readonly saved: HostRecord[] = []
+  refusals = 0
+
+  constructor(
+    readonly sessionId: string,
+    public answers: boolean,
+  ) {}
+
+  follows(): readonly string[] | undefined {
+    const view = projectRecords(
+      { sessionId: this.sessionId, journalId: this.sessionId },
+      this.saved,
+    )
+    return view.kind === "found" ? savedFollows(view.value).state?.topics : undefined
+  }
+
+  readonly open: OpenHostRecords = async ({ binding }) => {
+    const view = projectRecords(binding, [])
+    if (view.kind !== "found") return view
+    const absent = async () => ({ kind: "absent" }) as const
+    const records: DeliveryRecords = {
+      capability: "confirmed",
+      read: absent,
+      findRow: absent,
+      findRepeat: absent,
+      confirmRow: absent,
+      prepareCard: async (_identity, content) => ({ kind: "found", value: content }),
+      append: async (_binding, batch) => {
+        if (!this.answers) {
+          this.refusals += 1
+          return { kind: "unavailable", reason: `the store of ${binding.sessionId} is full` }
+        }
+        this.saved.push(...batch)
+        return {
+          kind: "committed",
+          receipt: {
+            binding,
+            journal: { journalId: binding.journalId, incarnation: "memory" },
+            frontier: { kind: "entry", entryId: "entry", ordinal: this.saved.length },
+            fence: { kind: "local" },
+          },
+        }
+      },
+    }
+    return { kind: "found", value: { records, view: view.value } }
+  }
+}
+
+function pass(): void {
+  jest.advanceTimersByTime(1_000)
+}
+
+async function passes(most: number, until = () => false): Promise<void> {
+  for (let passed = 0; passed < most && !until(); passed += 1) {
+    pass()
+    await turn()
+  }
+}
+
+async function afterLeavingRefusingStore(
+  { isFork, nextAnswers }: { readonly isFork: boolean; readonly nextAnswers: boolean },
+  run: (rig: {
+    readonly session: ChannelSession
+    readonly nats: FakeNats
+    readonly notifier: FakeNotifier
+    readonly left: SavingStore
+    readonly next: SavingStore
+    readonly messageWaits: () => Promise<void>
+  }) => Promise<void>,
+): Promise<void> {
+  jest.useFakeTimers()
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, process.pid)
+  await writeSessionHandoff(handoff, LEFT)
+  const left = new SavingStore(LEFT, false)
+  const next = new SavingStore(NEXT, nextAnswers)
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const session = await startChannelSession(
+    optionsWithRecords(new SessionIdentity(LEFT, "/tmp"), directory, {
+      connection: nats,
+      notifier,
+      heartbeatMs: 1_000,
+      handoffPid: process.pid,
+      hostRecords: {
+        file: (sessionId) => join(directory, `${sessionId}.records`),
+        open: (request) => (request.binding.sessionId === LEFT ? left : next).open(request),
+      },
+    }),
+  )
+  const messageWaits = async (): Promise<void> => {
+    await turnsUntil(
+      "the next session's relay",
+      () => nats.subscriptions.has(deliverSubject(NEXT)),
+      { each: pass },
+    )
+    nats.emitRelay(NEXT, {
+      subject: `notifications.agent.${NEXT}`,
+      seq: 4,
+      raw: JSON.stringify({
+        event_id: "evt-after-leaving",
+        source: "agent",
+        source_session: "ses_peer",
+        topic: `notifications.agent.${NEXT}`,
+        dedupe_key: "delivery-after-leaving",
+        issued_at: 1_760_000_000_000,
+        payload_summary: "peer message to the next session",
+      }),
+      reply: "_INBOX.after-leaving",
+    })
+    await turnsUntil(
+      "the message shown to the next session",
+      () => notifier.notifications.some(({ eventId }) => eventId === "evt-after-leaving"),
+      { each: pass },
+    )
+  }
+  try {
+    void session.follow([FOLLOWED])
+    await turnsUntil("a refused save of the session to leave", () => left.refusals > 0, {
+      each: pass,
+    })
+    await writeSessionHandoff(handoff, NEXT, isFork)
+    await run({ session, nats, notifier, left, next, messageWaits })
+  } finally {
+    let isOver = false
+    const ending = session.shutdown().finally(() => {
+      isOver = true
+    })
+    await turnsUntil("the session's end", () => isOver, { each: pass })
+    await ending
+  }
+}
+
+test("a save that the store of a left session still refuses is no outage of the next session", async () => {
+  useRowGuard(30_000)
+  await afterLeavingRefusingStore(
+    { isFork: false, nextAnswers: true },
+    async ({ nats, notifier, left, messageWaits }) => {
+      await messageWaits()
+      const refusedBefore = left.refusals
+      await passes(62)
+      expect(left.refusals).toBeGreaterThan(refusedBefore)
+      expect(nats.repliesOn("_INBOX.after-leaving")).not.toContain("done")
+      expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
+    },
+  )
+}, 30_000)
+
+test("a save that the store of a left session takes at last ends no outage of the next session", async () => {
+  useRowGuard(30_000)
+  await afterLeavingRefusingStore(
+    { isFork: false, nextAnswers: false },
+    async ({ session, notifier, left, next, messageWaits }) => {
+      const unavailable = () => notices(notifier, "Envoy inbound unavailable")
+      const restored = () => notices(notifier, "Envoy inbound restored")
+      await messageWaits()
+      void session.follow([FOLLOWED_LATER])
+      await turnsUntil("the next session's outage told", () => unavailable().length > 0, {
+        each: pass,
+      })
+      expect(unavailable()[0]).toContain(`the store of ${NEXT} is full`)
+
+      left.answers = true
+      await turnsUntil("the left session's follow saved", () => left.saved.length > 0, {
+        each: pass,
+      })
+      await passes(62)
+      expect(restored()).toEqual([])
+      expect(unavailable()).toHaveLength(1)
+
+      next.answers = true
+      await turnsUntil("the next session's follow saved", () => next.saved.length > 0, {
+        each: pass,
+      })
+      expect(next.follows()).toEqual([FOLLOWED_LATER])
+      expect(restored()).toHaveLength(1)
+    },
+  )
+}, 30_000)
+
+test("a fork saves its follows and opens its relay while the store of the session that it left refuses", async () => {
+  useRowGuard(30_000)
+  await afterLeavingRefusingStore(
+    { isFork: true, nextAnswers: true },
+    async ({ nats, left, next }) => {
+      const hasRelay = () => nats.subscriptions.has(deliverSubject(NEXT))
+      await passes(500, hasRelay)
+      expect(hasRelay()).toBe(true)
+      expect(next.follows()).toEqual([FOLLOWED])
+      expect(left.saved).toEqual([])
+
+      left.answers = true
+      await turnsUntil("the left session's follow saved", () => left.saved.length > 0, {
+        each: pass,
+      })
+      expect(left.follows()).toEqual([FOLLOWED])
+    },
+  )
 }, 30_000)
