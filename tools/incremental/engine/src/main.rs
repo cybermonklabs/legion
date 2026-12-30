@@ -12,7 +12,7 @@ use incremental::plugin::{Plugin, Program};
 use incremental::say::{because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{self, Maker, Store, Withdrawal};
-use incremental::world::World;
+use incremental::world::{Lock, World};
 use incremental::{Error, Result, host, profile};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -20,6 +20,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
@@ -53,7 +54,7 @@ version   prints the commit from which this program was built, with +dirty where
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
 
-<watch> is [--watch] [--give <variable>]... [--key <file>] [--plain <variable>]... [--accept <what>]...
+<watch> is [--watch] [--give <variable>]... [--key <file>] [--plain <variable>]... [--accept <what>]... [--terminal]
 --watch   the engine sees what each unit uses. Without it, a unit has a record only if the plug-in vouches for it
 --give    a variable that the plug-in gets, beside PATH. It then gets no other. A watched plug-in never gets one that is not
           named so. Each counts for each unit of a watched run
@@ -62,6 +63,8 @@ version   prints the commit from which this program was built, with +dirty where
 --plain   a variable that holds no secret, beside the usual ones such as TZ: its digest needs no key. NAME* names many
 --accept  something that the engine may miss or not compare: a kind, such as \"moved\", or the very text, such as
           \"host: cpus\", or a beginning of the text that ends with *, such as \"moved: /proc/meminfo: *\"
+--terminal  the plug-in has the terminal of the engine, to ask somebody there or to draw. Then a unit is kept only where there is
+          one again, or again none. Without it no plug-in finds one, and what it writes to its errors comes through the engine
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
 2: the engine could not do its work, or not all of it, which it says.";
@@ -118,6 +121,7 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--plain") => options.plain.push(text(value()?)?),
             Some("--give") => options.watch.given.push(text(value()?)?),
             Some("--accept") => options.watch.accepted.push(text(value()?)?),
+            Some("--terminal") => options.watch.terminal = true,
             Some("--rerun") => {
                 options.rerun = text(value()?)?.parse().map_err(|_| Error::new("--rerun needs a number"))?;
             }
@@ -158,11 +162,12 @@ fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, St
         options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
     let key = options.key.as_deref().map(key_of).transpose()?;
     let world = World::new(root).accepting(options.watch.accepted.clone()).hiding(key, options.plain.clone());
-    Ok((world.starting(options.given(), options.plugin.clone()), store))
+    let world = world.starting(options.given(), options.plugin.clone()).with_terminal(options.watch.terminal);
+    Ok((world, store))
 }
 
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
-fn enter(options: &Options) -> Result<(World, Store, File)> {
+fn enter(options: &Options) -> Result<(World, Store, Lock)> {
     let _span = profile::Span::new(profile::Class::Open);
     let (world, store) = open(options, Store::open_to_run)?;
     let lock = world.lock()?;
@@ -192,34 +197,34 @@ impl Options {
 }
 
 /// Starts the plug-in, under the recorder if this run is watched.
-fn start(options: &Options, world: &World, store: &mut Store) -> Result<Program> {
+fn start(options: &Options, world: &World, store: &mut Store, lock: &Arc<File>) -> Result<Program> {
     let _span = profile::Span::new(profile::Class::Start);
     let starter: Box<dyn Start> = if options.is_watched {
-        recorder(Watch { stamps: store.stamps()?, ..options.watch.clone() })?
+        recorder(Watch { stamps: store.stamps()?, lock: Some(lock.clone()), ..options.watch.clone() })?
     } else {
-        Box::new(Plain { given: options.given() })
+        Box::new(Plain { given: options.given(), terminal: options.watch.terminal, lock: Some(lock.clone()) })
     };
     Program::start_with(starter, options.plugin.clone(), world.place(""))
 }
 
 /// How the load program that the plug-in names starts: under the recorder, with the variables and in the directory of the
 /// plug-in, and marking nothing. The digests that the engine knows go in only where it starts.
-fn load_watch(options: &Options) -> Watch {
+fn load_watch(options: &Options, lock: &Arc<File>) -> Watch {
     let given = options
         .given()
         .unwrap_or_else(|| std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).collect());
     let accepted = options.watch.accepted.iter().filter(|one| *one != PLUG_IN).cloned().collect();
-    Watch { given, accepted, unmarked: true, ..Watch::default() }
+    let (terminal, lock) = (options.watch.terminal, Some(lock.clone()));
+    Watch { given, accepted, unmarked: true, terminal, lock, ..Watch::default() }
 }
 
 /// Starts the load program that the plug-in names ([`load_watch`]), beside the plug-in, in each run, and gives it to the
 /// engine, which confirms the load once the units ended ([`incremental::load`]).
-fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf) -> Result<()> {
+fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf, lock: &Arc<File>) -> Result<()> {
     let command: Vec<OsString> = load.command.iter().map(OsString::from).collect();
-    let Watch { given, accepted, .. } = load_watch(options);
+    let watch = load_watch(options, lock);
     let starts = move |stamps| {
-        let (given, accepted) = (given.clone(), accepted.clone());
-        let watch = Watch { given, accepted, stamps, unmarked: true, ..Watch::default() };
+        let watch = Watch { stamps, ..watch.clone() };
         let program = recorder(watch).and_then(|starter| Program::launch(starter, command.clone(), root.clone()));
         program.map_err(|error| error.to_string())
     };
@@ -227,8 +232,8 @@ fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf
 }
 
 fn run(options: &Options) -> Result<bool> {
-    let (world, mut store, _lock) = enter(options)?;
-    let mut plugin = start(options, &world, &mut store)?;
+    let (world, mut store, lock) = enter(options)?;
+    let mut plugin = start(options, &world, &mut store, lock.held())?;
     let named = &options.maker;
     if !named.plugin.is_empty() && (named.plugin.as_str(), named.version.as_str()) != (plugin.name(), plugin.version())
     {
@@ -241,7 +246,7 @@ fn run(options: &Options) -> Result<bool> {
         engine.force_all();
     }
     if let Some(load) = &load {
-        start_load(options, &mut engine, load, root)?;
+        start_load(options, &mut engine, load, root, lock.held())?;
     }
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     tell_clocks(&engine);
@@ -291,8 +296,8 @@ fn note_counts(engine: &Engine) {
 }
 
 fn say_status(options: &Options) -> Result<()> {
-    let (world, mut store, _lock) = enter(options)?;
-    let mut plugin = start(options, &world, &mut store)?;
+    let (world, mut store, lock) = enter(options)?;
+    let mut plugin = start(options, &world, &mut store, lock.held())?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     if options.is_forced {
         engine.force_all();
@@ -328,9 +333,11 @@ fn check_beside(options: &Options) -> Result<bool> {
     if !options.is_watched || !options.watch.accepted.iter().any(|one| one == PLUG_IN) {
         return Err(Error::new("--beside needs --watch and --accept plug-in: without them all that is seen counts"));
     }
-    let (_, _, _lock) = enter(options)?;
-    let (mut open, mut start) =
-        (|| open(options, Store::open_to_run), |world: &World, store: &mut Store| start(options, world, store));
+    let (_, _, lock) = enter(options)?;
+    let (mut open, mut start) = (
+        || open(options, Store::open_to_run),
+        |world: &World, store: &mut Store| start(options, world, store, lock.held()),
+    );
     let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
     for one in &report.unsaid {
         let (file, changed, one) = (&one.file, one.change.text(), &one.answer);
@@ -375,10 +382,10 @@ fn check_elsewhere(options: &Options, root: &Path) -> Result<bool> {
     }
     let there = Options { root: root.to_owned(), ..options.clone() };
     let anew = Options { store: Some(store.clone()), ..there.clone() };
-    let (world, mut moved_store, _lock) = enter(&there)?;
+    let (world, mut moved_store, lock) = enter(&there)?;
     let (new_world, mut new_store) = open(&anew, Store::open_to_run)?;
-    let mut plugin = start(&there, &world, &mut moved_store)?;
-    let mut new_plugin = start(&anew, &new_world, &mut new_store)?;
+    let mut plugin = start(&there, &world, &mut moved_store, lock.held())?;
+    let mut new_plugin = start(&anew, &new_world, &mut new_store, lock.held())?;
     let mut moved = Engine::new(world, moved_store, Some(&mut plugin), options.maker.clone())?;
     let mut fresh = Engine::new(new_world, new_store, Some(&mut new_plugin), options.maker.clone())?;
     let done = in_another_place(&mut moved, &mut fresh, options.jobs);
@@ -405,8 +412,8 @@ fn check(options: &Options) -> Result<bool> {
     if let Some(root) = &options.elsewhere {
         return check_elsewhere(options, root);
     }
-    let (world, mut store, _lock) = enter(options)?;
-    let mut plugin = start(options, &world, &mut store)?;
+    let (world, mut store, lock) = enter(options)?;
+    let mut plugin = start(options, &world, &mut store, lock.held())?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let (answers, differences) = engine.check()?;
     for one in &differences {
@@ -496,7 +503,7 @@ fn report(
 }
 
 fn serve(options: &Options) -> Result<()> {
-    let (world, mut store, _lock) = enter(options)?;
+    let (world, mut store, lock) = enter(options)?;
     let (from, to) = (std::io::stdin(), std::io::stdout().lock());
     if options.plugin.is_empty() {
         let mut engine = Engine::new(world, store, None, options.maker.clone())?;
@@ -504,7 +511,7 @@ fn serve(options: &Options) -> Result<()> {
         tell_clocks(&engine);
         return served;
     }
-    let mut plugin = start(options, &world, &mut store)?;
+    let mut plugin = start(options, &world, &mut store, lock.held())?;
     let plugged: &mut dyn Plugin = &mut plugin;
     let mut engine = Engine::new(world, store, Some(plugged), options.maker.clone())?;
     let served = host::serve(&mut engine, from, to);

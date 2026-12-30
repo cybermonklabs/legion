@@ -464,6 +464,7 @@ impl Program {
             Some(until) => self.from.recv_timeout(until.saturating_duration_since(Instant::now())),
         };
         drop(span);
+        self.process.hand_on_errors();
         match said {
             Ok(Ok(Reply::Failed(why))) => Err(self.wrong(&why)),
             Ok(Ok(reply)) => Ok(Some(reply)),

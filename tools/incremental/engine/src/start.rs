@@ -7,9 +7,10 @@ use crate::message::{Answer, Observer, Question};
 use crate::world::{Stamps, digest};
 use crate::{Error, On, Result};
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 
 /// The path at which a watched plug-in marks where a unit begins and ends. It is told in `INCREMENTAL_MARK`, and nothing is
 /// ever there. It is the same in each run, so that it makes no difference to what the work does.
@@ -39,6 +40,13 @@ pub struct Watch {
     /// What the work writes to its standard error comes out of its output pipe too ([`Started::pipes`]), for a client that
     /// keeps the two as one log. Else it goes where this process writes its errors.
     pub errors_into_output: bool,
+    /// The program has the session of this process, with its terminal, for one that asks somebody or draws. Else it has none: it is in a
+    /// session of its own, and what it writes to its errors goes through this process ([`Errors`](crate::errors::Errors)). So what it
+    /// makes is the same at a prompt and where no terminal is, and a record of it says of the terminal that there is none.
+    pub terminal: bool,
+    /// The lock of the project ([`World::lock`](crate::world::World::lock)). It is held as long as anything of the program is there, so
+    /// that the next engine does not begin beside what a killed one left, which has two seconds to tidy up.
+    pub lock: Option<Arc<File>>,
 }
 
 /// What the engine hands a program that it starts under the recorder, beside the requests on its input, as it is sent. None
@@ -163,8 +171,15 @@ pub trait Started {
     fn whole(&mut self, _parts: &[PathBuf]) -> Option<Seen> {
         None
     }
-    /// Ends it and all that it started: where it is watched also what left it, else what is still below it.
+    /// Hands on what it wrote to its errors until now, where that goes through this process. It is to be said before the next word of
+    /// the program is taken, so that the two stay in the order in which they came.
+    fn hand_on_errors(&mut self) {}
+    /// Ends it and all that it started, also what left it. Where there is no recorder at all it is what is still below it.
     fn kill(&mut self);
+    /// Asks it and all that it started to end, as Ctrl-C at a terminal does, and ends what is still there two seconds later.
+    fn interrupt(&mut self) {
+        self.kill();
+    }
     /// Waits until it ends. Gives how it failed, or `None` where it did not.
     fn wait(&mut self) -> Result<Option<String>>;
 }
@@ -190,114 +205,142 @@ pub fn read_link(path: &Path) -> std::io::Result<std::path::PathBuf> {
     watched::read_link(path)
 }
 
-/// Starts a program and does not watch it.
+/// Starts a program and does not watch it. It starts and ends as one that is watched.
 #[derive(Default)]
 pub struct Plain {
     /// The variables that it is given beside `PATH`, or `None` where it gets all that this process has.
     pub given: Option<Vec<String>>,
+    /// Whether it has the terminal of this process ([`Watch::terminal`]).
+    pub terminal: bool,
+    /// The lock of the project ([`Watch::lock`]).
+    pub lock: Option<Arc<File>>,
 }
 
 impl Start for Plain {
     fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
-        let [program, arguments @ ..] = command else { return Err(Error::new("there is no program to start")) };
+        let program = command.first().ok_or_else(|| Error::new("there is no program to start"))?.display();
         let root = root.canonicalize().on(root.display())?;
-        let process = Command::new(program)
-            .args(arguments)
-            .env_clear()
-            .envs(environment(self.given.as_deref(), &root))
-            .current_dir(&root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .on(program.display())?;
-        Ok(Box::new(process))
-    }
-}
-
-impl Started for Child {
-    fn pipes(&mut self) -> Option<Pipes> {
-        let (to, from) = self.stdin.take().zip(self.stdout.take())?;
-        Some((Box::new(to), Box::new(from)))
-    }
-
-    fn is_marked(&mut self, _: &str) -> bool {
-        false
-    }
-
-    fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
-        None
-    }
-
-    fn beside(&mut self) -> Vec<(Question, Answer)> {
-        Vec::new()
-    }
-
-    fn kill(&mut self) {
-        // First all that it started, while each is still below it: a worker that it kept would hold on to what the program
-        // had, as a lock, and a new start of the program would wait for that.
-        kill_below(self.id());
-        let _ = Child::kill(self);
-        let _ = Child::wait(self);
-    }
-
-    fn wait(&mut self) -> Result<Option<String>> {
-        let status = Child::wait(self).on("its end")?;
-        Ok((!status.success()).then(|| status.to_string()))
-    }
-}
-
-/// Kills each process below this one. Each is first stopped, so that none starts another one while this looks for them.
-/// What escapes it: a process that left the tree before, as its parent ended and init took it in (a daemon that forked
-/// twice), and all of them where the program `kill` is not on `PATH`, which leaves them alive and says nothing.
-fn kill_below(pid: u32) {
-    let mut all: Vec<u32> = Vec::new();
-    for _ in 0..100 {
-        let new: Vec<u32> = below(pid).into_iter().filter(|one| !all.contains(one)).collect();
-        if new.is_empty() {
-            break;
-        }
-        signal("STOP", &new);
-        all.extend(new);
-    }
-    signal("KILL", &all);
-}
-
-/// The processes below this one now, as `/proc` has them.
-fn below(pid: u32) -> Vec<u32> {
-    let parent_of = |entry: std::fs::DirEntry| -> Option<(u32, u32)> {
-        let child = entry.file_name().to_str()?.parse().ok()?;
-        // The name of the program stands in brackets and may hold anything, also what is no text: the kernel cuts it at 15 bytes, in
-        // the middle of a letter too. The parent is the second field after it.
-        let stat = String::from_utf8_lossy(&std::fs::read(entry.path().join("stat")).ok()?).into_owned();
-        let parent = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
-        Some((child, parent))
-    };
-    let all: Vec<(u32, u32)> =
-        std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(parent_of).collect();
-    let mut found = vec![pid];
-    let mut at = 0;
-    while let Some(&parent) = found.get(at) {
-        found.extend(all.iter().filter(|(_, of)| *of == parent).map(|(child, _)| *child));
-        at += 1;
-    }
-    found.split_off(1)
-}
-
-/// Sends this signal to these processes, by the program `kill`, as the engine has no unsafe code.
-fn signal(name: &str, pids: &[u32]) {
-    if !pids.is_empty() {
-        let mut kill = Command::new("kill");
-        kill.arg(format!("-{name}")).args(pids.iter().map(u32::to_string));
-        let _ = kill.stdout(Stdio::null()).stderr(Stdio::null()).status();
+        watched::plain(command, &root, &environment(self.given.as_deref(), &root), self).on(program)
     }
 }
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod watched {
     use super::*;
+    use crate::errors::Errors;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
 
     pub fn recorder(_: Watch) -> Result<Box<dyn Start>> {
         Err(Error::new("a run can only be watched on Linux with an x86-64 processor"))
+    }
+
+    struct Unwatched {
+        process: Child,
+        errors: Option<Errors>,
+        /// Whether it is the first of a session of its own, and so of a group.
+        leads: bool,
+    }
+
+    /// Starts a program that nobody watches. Nothing sees to its end where this process is killed.
+    pub fn plain(
+        command: &[OsString],
+        root: &Path,
+        environment: &[(OsString, OsString)],
+        how: &Plain,
+    ) -> std::io::Result<Box<dyn Started>> {
+        let mut start = Command::new(&command[0]);
+        start.args(&command[1..]).env_clear().envs(environment.iter().map(|(name, value)| (name, value)));
+        start.current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped());
+        if !how.terminal {
+            let own = || if unsafe { libc::setsid() } < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) };
+            // SAFETY: that is one call of the kernel.
+            unsafe { start.stderr(Stdio::piped()).pre_exec(own) };
+        }
+        let mut process = start.spawn()?;
+        let errors = process.stderr.take().map(|from| Errors::hand_on(std::os::fd::OwnedFd::from(from).into()));
+        Ok(Box::new(Unwatched { process, errors: errors.transpose()?, leads: !how.terminal }))
+    }
+
+    impl Started for Unwatched {
+        fn pipes(&mut self) -> Option<Pipes> {
+            let (to, from) = self.process.stdin.take().zip(self.process.stdout.take())?;
+            Some((Box::new(to), Box::new(from)))
+        }
+
+        fn is_marked(&mut self, _: &str) -> bool {
+            false
+        }
+
+        fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
+            None
+        }
+
+        fn beside(&mut self) -> Vec<(Question, Answer)> {
+            Vec::new()
+        }
+
+        fn hand_on_errors(&mut self) {
+            self.errors.as_ref().map(Errors::now);
+        }
+
+        fn kill(&mut self) {
+            // First all that it started, while each is still below it: a worker that it kept would hold on to what the program
+            // had, as a lock, and a new start of the program would wait for that.
+            kill_below(self.process.id());
+            if self.leads {
+                unsafe { libc::kill(-self.process.id().cast_signed(), libc::SIGKILL) };
+            }
+            let _ = self.process.kill();
+            let _ = self.process.wait();
+            self.hand_on_errors();
+        }
+
+        fn wait(&mut self) -> Result<Option<String>> {
+            let status = self.process.wait().on("its end")?;
+            self.hand_on_errors();
+            Ok((!status.success()).then(|| status.to_string()))
+        }
+    }
+
+    /// Kills each process below this one. Each is first stopped, so that none starts another one while this looks for them.
+    /// What escapes it: a process that left the tree before, as its parent ended and init took it in (a daemon that forked
+    /// twice), and all of them where there is no `/proc`.
+    fn kill_below(pid: u32) {
+        let send = |signal, pids: &[u32]| {
+            pids.iter().for_each(|pid| _ = unsafe { libc::kill(pid.cast_signed(), signal) });
+        };
+        let mut all: Vec<u32> = Vec::new();
+        for _ in 0..100 {
+            let new: Vec<u32> = below(pid).into_iter().filter(|one| !all.contains(one)).collect();
+            if new.is_empty() {
+                break;
+            }
+            send(libc::SIGSTOP, &new);
+            all.extend(new);
+        }
+        send(libc::SIGKILL, &all);
+    }
+
+    /// The processes below this one now, as `/proc` has them.
+    fn below(pid: u32) -> Vec<u32> {
+        let parent_of = |entry: std::fs::DirEntry| -> Option<(u32, u32)> {
+            let child = entry.file_name().to_str()?.parse().ok()?;
+            // The name of the program stands in brackets and may hold anything, also what is no text: the kernel cuts it at 15 bytes,
+            // in the middle of a letter too. The parent is the second field after it.
+            let stat = String::from_utf8_lossy(&std::fs::read(entry.path().join("stat")).ok()?).into_owned();
+            let parent = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+            Some((child, parent))
+        };
+        let all: Vec<(u32, u32)> =
+            std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(parent_of).collect();
+        let mut found = vec![pid];
+        let mut at = 0;
+        while let Some(&parent) = found.get(at) {
+            found.extend(all.iter().filter(|(_, of)| *of == parent).map(|(child, _)| *child));
+            at += 1;
+        }
+        found.split_off(1)
     }
 
     pub fn may(_: &std::path::Path, _: &str) -> Answer {
@@ -321,14 +364,35 @@ mod watched {
     }
 
     pub const NEVER_SEEN: &[&str] = &[];
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The kernel cuts the name of a program at 15 bytes, here in the middle of the last letter. The process has to be found all the
+        /// same, or it goes on once its plug-in was stopped.
+        #[test]
+        fn a_process_whose_name_ends_in_half_a_letter_is_below_its_parent() {
+            let dir = std::env::temp_dir().join(format!("incremental-half-a-letter-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let name = dir.join("aaaaaaaaaaaaaaü");
+            std::os::unix::fs::symlink("/bin/sh", &name).unwrap();
+            let mut child = Command::new(&name).args(["-c", "read x"]).stdin(Stdio::piped()).spawn().unwrap();
+            let found = below(std::process::id());
+            drop(child.stdin.take());
+            child.wait().unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(found.contains(&child.id()), "{} is not among {found:?}", child.id());
+        }
+    }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod watched {
     use super::*;
+    use crate::errors::Errors;
     use crate::world::{Known, Stamp};
     use observer::{Ask, Got, Settings};
-    use std::sync::Arc;
 
     pub use observer::NEVER_SEEN;
     pub use observer::answer::is_open_for_writing;
@@ -345,6 +409,62 @@ mod watched {
 
     pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {
         Ok(Box::new(Recorder(watch)))
+    }
+
+    struct Unwatched {
+        process: observer::Unwatched,
+        errors: Option<Errors>,
+    }
+
+    /// Starts a program that nobody watches.
+    pub fn plain(
+        command: &[OsString],
+        root: &Path,
+        environment: &[(OsString, OsString)],
+        how: &Plain,
+    ) -> std::io::Result<Box<dyn Started>> {
+        let mut process = observer::start_unwatched(command, root, environment, how.terminal, how.lock.as_deref())?;
+        let errors = process.errors().map(Errors::hand_on).transpose()?;
+        Ok(Box::new(Unwatched { process, errors }))
+    }
+
+    impl Started for Unwatched {
+        fn pipes(&mut self) -> Option<Pipes> {
+            let (to, from) = self.process.pipes()?;
+            Some((Box::new(to), Box::new(from)))
+        }
+
+        fn is_marked(&mut self, _: &str) -> bool {
+            false
+        }
+
+        fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
+            None
+        }
+
+        fn beside(&mut self) -> Vec<(Question, Answer)> {
+            Vec::new()
+        }
+
+        fn hand_on_errors(&mut self) {
+            self.errors.as_ref().map(Errors::now);
+        }
+
+        fn kill(&mut self) {
+            self.process.kill();
+            self.hand_on_errors();
+        }
+
+        fn interrupt(&mut self) {
+            self.process.interrupt();
+            self.hand_on_errors();
+        }
+
+        fn wait(&mut self) -> Result<Option<String>> {
+            let code = self.process.wait();
+            self.hand_on_errors();
+            Ok((code != 0).then(|| format!("exit status: {code}")))
+        }
     }
 
     /// What a program that is started under the recorder in this way gets.
@@ -381,7 +501,17 @@ mod watched {
         fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
             let program = command.first().ok_or_else(|| Error::new("there is no program to start"))?.display();
             let handed = handover(&self.0, command, root)?;
-            let Watch { given, environment: of_work, accepted, stamps, results, errors_into_output, .. } = &self.0;
+            let Watch {
+                given,
+                environment: of_work,
+                accepted,
+                stamps,
+                results,
+                errors_into_output,
+                terminal,
+                lock,
+                ..
+            } = &self.0;
             let environment = match of_work {
                 Some(of_work) => {
                     let mut all: Vec<(OsString, OsString)> =
@@ -407,11 +537,14 @@ mod watched {
                 mark: handed.mark.clone().map(PathBuf::from),
                 known: Arc::new(stamps.files.values().filter_map(known).collect()),
                 errors_into_output: *errors_into_output,
+                terminal: *terminal,
+                lock: lock.clone(),
                 ..Settings::default()
             };
-            let process =
-                observer::start(&handed.command, &settings.root, &handed.environment, &settings, true).on(program)?;
-            Ok(Box::new(Watched { process, born, hears: Vec::new() }))
+            let mut process =
+                observer::start(&handed.command, &settings.root, &handed.environment, &settings, true).on(&program)?;
+            let errors = process.errors().map(Errors::hand_on).transpose().on(program)?;
+            Ok(Box::new(Watched { process, errors, born, hears: Vec::new() }))
         }
     }
 
@@ -425,6 +558,7 @@ mod watched {
 
     struct Watched {
         process: observer::Watched,
+        errors: Option<Errors>,
         /// What the first process got from the engine and what no recorder can see it use. It counts for every unit.
         born: Vec<(Question, Answer)>,
         /// The variables of which the program hears itself who reads them.
@@ -504,12 +638,23 @@ mod watched {
             facts(self.process.beside(), &self.hears)
         }
 
+        fn hand_on_errors(&mut self) {
+            self.errors.as_ref().map(Errors::now);
+        }
+
         fn kill(&mut self) {
             self.process.kill();
+            self.hand_on_errors();
+        }
+
+        fn interrupt(&mut self) {
+            self.process.interrupt();
+            self.hand_on_errors();
         }
 
         fn wait(&mut self) -> Result<Option<String>> {
             let code = self.process.wait().on("its end")?;
+            self.hand_on_errors();
             Ok((code != 0).then(|| format!("exit status: {code}")))
         }
     }
@@ -585,28 +730,9 @@ pub const OUTPUT_EDITED: &str = "an edit of an output while its own unit runs, w
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::below;
-    use std::process::{Command, Stdio};
-
     thread_local! {
         /// Whether the system tells this thread nothing about who writes to a file, as of a file of another user.
         pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-
-    /// The kernel cuts the name of a program at 15 bytes, here in the middle of the last letter. The process has to be found all the
-    /// same, or it goes on once its plug-in was stopped.
-    #[test]
-    fn a_process_whose_name_ends_in_half_a_letter_is_below_its_parent() {
-        let dir = std::env::temp_dir().join(format!("incremental-half-a-letter-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let name = dir.join("aaaaaaaaaaaaaaü");
-        std::os::unix::fs::symlink("/bin/sh", &name).unwrap();
-        let mut child = Command::new(&name).args(["-c", "read x"]).stdin(Stdio::piped()).spawn().unwrap();
-        let found = below(std::process::id());
-        drop(child.stdin.take());
-        child.wait().unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(found.contains(&child.id()), "{} is not among {found:?}", child.id());
     }
 
     /// A client that starts one piece of work by itself, and no plug-in that marks units, says where the results are

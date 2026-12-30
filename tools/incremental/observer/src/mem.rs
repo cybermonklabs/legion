@@ -608,8 +608,9 @@ fn up(all: &HashMap<i32, (i32, u64)>, pid: i32, mut ask: impl FnMut(i32, i32, u6
 
 /// Which processes are orphans of one unit or family.
 pub struct Orphans<'a> {
-    /// The first process of the work.
+    /// The first process of the work, and the keeper above it ([`crate::keeper`]).
     pub first: i32,
+    pub keeper: i32,
     /// Says of a parent and of the time at which its child began, whether it only took it in.
     pub is_adopted: &'a dyn Fn(i32, u64) -> bool,
     /// Says of an orphan that somebody else made it.
@@ -619,9 +620,14 @@ pub struct Orphans<'a> {
 impl Orphans<'_> {
     /// Whether this process is one of them. `None` where it is no orphan.
     fn has(&self, pid: i32, parent: i32, began: u64) -> Option<bool> {
-        if parent == std::process::id().cast_signed() {
-            // Another recorder in this program has a first process of its own.
-            Some(pid != self.first && !is_owned(pid) && !is_beside(pid) && !(self.is_others)(pid))
+        if parent == self.keeper {
+            Some(pid != self.first && !(self.is_others)(pid))
+        } else if is_keeper(parent) {
+            // Another recorder in this program has a keeper of its own.
+            Some(false)
+        } else if parent == std::process::id().cast_signed() {
+            // Somebody ended the keeper of a work, and the kernel gave what was below it to this process.
+            Some(!is_keeper(pid) && !is_beside(pid) && !(self.is_others)(pid))
         } else {
             (self.is_adopted)(parent, began).then(|| !(self.is_others)(pid))
         }
@@ -741,13 +747,12 @@ pub fn is_of(tid: i32, pid: i32) -> bool {
     unsafe { syscall(SYS_tgkill, pid, tid, 0) == 0 }
 }
 
-/// The thread's process and every process above it, up to and without the recorder, each with what [`program`] says of it.
-/// [`crate::ends`] keeps the same.
+/// The thread's process and every process above it, up to and without the keeper of the work or the recorder, each with what
+/// [`program`] says of it. [`crate::ends`] keeps the same.
 pub fn parents(tid: i32) -> Vec<(i32, Option<(u64, u64)>)> {
-    let me = std::process::id() as i32;
     let mut chain = Vec::new();
     let mut at = group(tid);
-    while at > 1 && at != me && chain.len() < 64 {
+    while at > 1 && !is_client(at) && chain.len() < 64 {
         let now = look(at);
         chain.push((at, now.map(|(_, now)| now)));
         match now {
@@ -831,37 +836,27 @@ pub fn is_gone(tid: i32) -> bool {
 #[cfg(test)]
 pub static STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The processes that a [`crate::Watched`] waits for itself. Nothing else may bury one of them: two recorders can run in
-/// one process, and each has to hear how its own work ended.
-static OWNED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+/// The keepers of all works of this program ([`crate::keeper`]). The work has one of them as its parent in place of this process, so
+/// for all that is asked here a keeper is this process.
+static KEEPERS: std::sync::RwLock<Vec<i32>> = std::sync::RwLock::new(Vec::new());
 
-/// Makes a process that its own recorder waits for. Nobody can take it for an orphan before it is known as that.
-pub fn own(make: impl FnOnce() -> std::io::Result<i32>) -> std::io::Result<i32> {
-    let mut owned = OWNED.lock().unwrap_or_else(|held| held.into_inner());
-    let pid = make()?;
-    owned.push(pid);
-    Ok(pid)
+/// Makes this process a keeper. Before anybody says so it has no filter, and is taken for nothing of a work.
+pub fn keeps(pid: i32) {
+    KEEPERS.write().unwrap_or_else(|held| held.into_inner()).push(pid);
 }
 
-/// How a process ended that somebody waits for, where the guard heard of it first.
-static ENDED: std::sync::Mutex<Vec<(i32, i32)>> = std::sync::Mutex::new(Vec::new());
-
-/// The guard heard how a process ended, and nobody else can hear it any more.
-pub fn heard(pid: i32, status: i32) {
-    if is_owned(pid) {
-        ENDED.lock().unwrap_or_else(|held| held.into_inner()).push((pid, status));
-    }
+/// Says that this process waited for a keeper, whose number can be another process's from then on.
+pub fn keeps_no_more(pid: i32) {
+    KEEPERS.write().unwrap_or_else(|held| held.into_inner()).retain(|other| *other != pid);
 }
 
-/// What the guard heard of the end of a process. It is told once.
-pub fn ended(pid: i32) -> Option<i32> {
-    let mut all = ENDED.lock().unwrap_or_else(|held| held.into_inner());
-    all.iter().position(|(one, _)| *one == pid).map(|at| all.swap_remove(at).1)
+fn is_keeper(pid: i32) -> bool {
+    KEEPERS.read().unwrap_or_else(|held| held.into_inner()).contains(&pid)
 }
 
-/// Says that nobody waits for it any more.
-pub fn disown(pid: i32) {
-    OWNED.lock().unwrap_or_else(|held| held.into_inner()).retain(|other| *other != pid);
+/// Whether this is the recorder itself or a keeper, which is there for it.
+pub fn is_client(pid: i32) -> bool {
+    pid == std::process::id().cast_signed() || is_keeper(pid)
 }
 
 /// The processes that made a call, by their number and when they began, with the recorder that heard it. The kernel gives the
@@ -971,16 +966,12 @@ impl Drop for Heard {
     }
 }
 
-pub fn is_owned(pid: i32) -> bool {
-    OWNED.lock().unwrap_or_else(|held| held.into_inner()).contains(&pid)
-}
-
-/// Buries the orphans of the work, which this process is given (`PR_SET_CHILD_SUBREAPER`). Without this the chain of
-/// parents breaks, and a process that nobody buried still holds the filter. The end of any other child is left for the program
-/// that started it.
+/// Buries what was below a keeper that somebody ended, which this process is given then (`PR_SET_CHILD_SUBREAPER`). Without this the
+/// chain of parents breaks, and a process that nobody buried still holds the filter. The end of any other child is left for the
+/// program that started it.
 pub fn bury() {
     let me = std::process::id().cast_signed();
-    let is_ours = |pid: i32| !is_owned(pid) && filters(pid) > filters(me) && has_ended(pid);
+    let is_ours = |pid: i32| filters(pid) > filters(me) && has_ended(pid);
     loop {
         // Looks without taking anything. Mostly nobody has ended.
         let mut about: siginfo_t = unsafe { std::mem::zeroed() };
@@ -1007,7 +998,7 @@ pub fn bury() {
 pub enum Whose {
     /// Of the work: it is below the recorder.
     Work,
-    /// The recorder itself, which is the parent of the work.
+    /// The recorder itself, or the keeper that is the parent of the work.
     Client,
     Stranger,
     /// No process has this number, or `/proc` hides the one that has it.
@@ -1016,27 +1007,26 @@ pub enum Whose {
 
 /// Whose the process with this number is.
 pub fn whose(pid: i32) -> Whose {
-    let me = std::process::id().cast_signed();
-    if pid == me {
+    if is_client(pid) {
         return Whose::Client;
     }
     let mut at = pid;
     for step in 0..256 {
         match seen(at) {
-            Ok(Some((parent, _))) if parent == me => return Whose::Work,
+            Ok(Some((parent, _))) if is_client(parent) => return Whose::Work,
             Ok(Some((parent, _))) if parent > 0 => at = parent,
             // The recorder could not look, so nobody knows that it is of the work.
             Ok(Some(_)) | Err(_) => return Whose::Stranger,
             // One above it has just ended. Its children are given to somebody, and that is told at the next look.
             Ok(None) if step == 0 => return Whose::Nobody,
-            Ok(None) => return if process(pid).is_some() { whose_again(pid, me) } else { Whose::Nobody },
+            Ok(None) => return if process(pid).is_some() { whose_again(pid) } else { Whose::Nobody },
         }
     }
     Whose::Stranger
 }
 
-fn whose_again(pid: i32, me: i32) -> Whose {
-    if parents(pid).last().and_then(|(top, _)| process(*top)).is_some_and(|(parent, _)| parent == me) {
+fn whose_again(pid: i32) -> Whose {
+    if parents(pid).last().and_then(|(top, _)| process(*top)).is_some_and(|(parent, _)| is_client(parent)) {
         Whose::Work
     } else {
         Whose::Stranger
@@ -1452,7 +1442,7 @@ mod tests {
         }
         let is_there = (has_ended(pid), is_over(pid));
         let me = std::process::id().cast_signed();
-        let orphans = Orphans { first: -1, is_adopted: &|_, _| false, is_others: &|_| false };
+        let orphans = Orphans { first: -1, keeper: -1, is_adopted: &|_, _| false, is_others: &|_| false };
         let left = started_below(me, before, &orphans).unwrap();
         let open = held(&Holders { own: vec![pid], around: Vec::new(), others: Vec::new() });
         end(pid);
@@ -1503,7 +1493,7 @@ mod tests {
                 }
                 one == made && is_anothers
             };
-            let orphans = Orphans { first: -1, is_adopted: &|_, _| false, is_others: &is_others };
+            let orphans = Orphans { first: -1, keeper: -1, is_adopted: &|_, _| false, is_others: &is_others };
             let left = started_below(-1, before, &orphans).unwrap();
             let has_ended = is_dead(top);
             end(made);
