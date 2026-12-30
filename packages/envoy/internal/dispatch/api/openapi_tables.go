@@ -1,12 +1,15 @@
 // The per-type data the OpenAPI emitter reads: the schema names that differ from their Go type's,
-// what each json.RawMessage field's bytes carry, the schema fragments written out where no Go
-// type names them, and the multipart body the upload routes take. They stand apart from
-// openapi.go so that file is the reflection and the operation building alone, and so a reader
-// looking for "what does this field hold" finds the tables without reading the walk.
+// the values of each set that a field's closedset tag names (the /api/v1 document lists them only
+// where the tag ends in ",v1"), what each json.RawMessage field's bytes carry, the schema
+// fragments written out where no Go type names them, and the multipart body the upload routes
+// take. They stand apart from openapi.go so that file is the reflection and the operation building
+// alone, and so a reader looking for "what does this field hold" finds the tables without reading
+// the walk.
 package api
 
 import (
 	"reflect"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -132,6 +135,13 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(telemetry.IssueStage{}):   "IssueStageFigure",
 	reflect.TypeOf(telemetry.StageStat{}):    "StageStat",
 	reflect.TypeOf(telemetry.TypeSummary{}):  "IssueTypeSummary",
+}
+
+var closedSets = map[string][]string{
+	"issue_status":   model.IssueStatuses,
+	"ask_state":      pmdoc.AskStateChoices,
+	"urgency":        pmdoc.AskUrgencyChoices,
+	"urgency_filter": slices.Concat(pmdoc.AskUrgencyChoices, []string{inboxReadNone}),
 }
 
 type rawFieldKeyOf struct {

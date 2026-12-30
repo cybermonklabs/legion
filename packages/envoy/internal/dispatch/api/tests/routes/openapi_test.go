@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"maps"
 	"reflect"
 	"slices"
@@ -17,7 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // The documents are committed artifacts and a generator's input, so two runs on one tree must
@@ -266,6 +270,152 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 			t.Fatal("the document declares no enum at all, so this test proves nothing")
 		}
 	})
+}
+
+var openAPIMembersOfOtherSets = map[string]string{
+	"AcceptDeliveryStateInput.state":  "the state that a write asks for a message's delivery",
+	"AcceptedMessageDelivery.state":   "a delivery attempt's state",
+	"Agent.state":                     "an agent session's state",
+	"AnswerAskStateInput.state":       "the change that a write asks for, which its operation's oneOf lists",
+	"ArtifactApproval.state":          "a document's approval state",
+	"ArtifactApprovalWithTrees.state": "a document's approval state",
+	"ArtifactReview.state":            "a review's verdict",
+	"ArtifactReviewRead.state":        "a review's verdict",
+	"ArtifactReviewV2Input.state":     "a review's verdict",
+	"AskThread.route_status":          "how far a route reaches",
+	"BlockPin.state":                  "how a pinned block stands now",
+	"BlockPinRead.state":              "how a pinned block stands now",
+	"CommentDelivery.state":           "a delivery attempt's state",
+	"CommentStateInput.state":         "the change that a write asks for, which its operation's oneOf lists",
+	"DeclineAskStateInput.state":      "the change that a write asks for, which its operation's oneOf lists",
+	"DefinitionAgent.state":           "how a definition's agent stands",
+	"IssueClaimLiveness.holder_state": "a claim holder's liveness",
+	"IssueListItemV2.route_status":    "how far a route reaches",
+	"IssuePullRequestV2.state":        "a pull request's state",
+	"IssueReachV2.holder_state":       "a claim holder's liveness",
+	"IssueReachV2.route_status":       "how far a route reaches",
+	"KeepDecisionStateInput.state":    "the state that a write asks for a decision",
+	"LegionRoleClaim.state":           "a role claim's state",
+	"MergeBotRunV2.status":            "a workflow run's status",
+	"MergeBotShadowRunV2.status":      "a workflow run's status",
+	"MergeBotTreeCheckV2.state":       "a tree check's state",
+	"MessageDelivery.state":           "a delivery attempt's state",
+	"PassRecord.state":                "a reconcile pass's state",
+	"Priority.state":                  "a priority's state",
+	"PriorityRow.state":               "a priority's state",
+	"RecordResponse.state":            "a credential request's state",
+	"ResolveAskStateInput.state":      "the change that a write asks for, which its operation's oneOf lists",
+	"ResolveCommentStateInput.state":  "the change that a write asks for, which its operation's oneOf lists",
+	"RetractResultStateInput.state":   "the state that a write asks for a result",
+	"SearchRecordRead.status":         "how a search ended",
+	"StopGoingRunStateInput.state":    "the state that a write asks for a Going run",
+	"Subscriber.state":                "an agent session's state",
+	"TaskCheck.state":                 "a check's state",
+	"TaskPull.state":                  "a pull request's state",
+	"TextRewrite.state":               "a rewrite's state",
+	"TextRewriteWithTrees.state":      "a rewrite's state",
+	"WriteRecipient.state":            "how a write reached a recipient",
+	"WriteRecipientAttempt.state":     "a delivery attempt's state",
+}
+
+// An issue's status, an ask's state and an urgency are closed sets that Go holds as plain strings,
+// so a field of one that has no closedset tag reaches a client as any string. A member named for
+// one of them lists that set, lists values of its own, or has a row in openAPIMembersOfOtherSets
+// saying what it holds. The sets are also read against the server's checks of a value, since a
+// check with a list of its own would refuse a value that the document offers.
+func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
+	t.Parallel()
+	type closedSet struct {
+		values []string
+		takes  []func(string) bool
+	}
+	sets := map[string]closedSet{
+		"status": {values: model.IssueStatuses, takes: []func(string) bool{model.IsIssueStatus}},
+		"state": {values: pmdoc.AskStateChoices, takes: []func(string) bool{func(value string) bool {
+			return new(asks.NodeAnswer).Read(graphstore.TupleAnswerState, value) == nil
+		}}},
+		"urgency": {values: pmdoc.AskUrgencyChoices, takes: []func(string) bool{core.ValidUrgency, core.ValidMessageUrgencyForTest}},
+	}
+	otherNames := map[string]string{"WorkflowStatus.value": "status"}
+	withNone := map[string]bool{"InboxThreadFilters.urgency": true}
+
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	seen, offered, listing := map[string]bool{}, map[string]bool{"": true}, map[string]int{}
+	apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
+		for _, value := range openAPIStringEnum(node) {
+			offered[value] = true
+		}
+		properties, _ := node["properties"].(map[string]any)
+		for name, declared := range properties {
+			member, _ := declared.(map[string]any)
+			if items, isList := member["items"].(map[string]any); isList {
+				member = items
+			}
+			if !openAPITypeHolds(member["type"], "string") {
+				continue
+			}
+			key := strings.TrimPrefix(path, "/components/schemas/") + "." + name
+			word := name[strings.LastIndex(name, "_")+1:]
+			if other, renamed := otherNames[key]; renamed {
+				word = other
+			}
+			set, named := sets[word]
+			if !named {
+				continue
+			}
+			seen[key] = true
+			listed, want := openAPIStringEnum(member), set.values
+			if withNone[key] {
+				want = slices.Concat(want, []string{"none"})
+			}
+			shared := 0
+			for _, value := range listed {
+				if slices.Contains(set.values, value) {
+					shared++
+				}
+			}
+			holds, elsewhere := openAPIMembersOfOtherSets[key]
+			switch {
+			case elsewhere && len(listed) > 0:
+				t.Errorf("%s lists %v, and openAPIMembersOfOtherSets says that it holds %s and lists nothing", key, listed, holds)
+			case elsewhere:
+			case slices.Equal(listed, want):
+				listing[word]++
+			case len(listed) == 0 || 2*shared > len(listed):
+				t.Errorf("%s lists %v, want %v: give its Go field the closedset tag, or say in openAPIMembersOfOtherSets what it holds", key, listed, want)
+			}
+		}
+	})
+	for _, keys := range []iter.Seq[string]{maps.Keys(openAPIMembersOfOtherSets), maps.Keys(otherNames), maps.Keys(withNone)} {
+		for key := range keys {
+			if !seen[key] {
+				t.Errorf("the document has no string member %s, which this test names", key)
+			}
+		}
+	}
+	for word, set := range sets {
+		if listing[word] == 0 {
+			t.Errorf("no member of the document lists the values of a %s, so this test proves nothing for it", word)
+		}
+		for value := range offered {
+			for index, takes := range set.takes {
+				if took, lists := takes(value), slices.Contains(set.values, value); took != lists {
+					t.Errorf("check %d of a %s takes %q: %v, and the document lists it: %v", index, word, value, took, lists)
+				}
+			}
+		}
+	}
+}
+
+func openAPIStringEnum(schema map[string]any) []string {
+	enum, _ := schema["enum"].([]any)
+	var values []string
+	for _, entry := range enum {
+		if value, isString := entry.(string); isString {
+			values = append(values, value)
+		}
+	}
+	return values
 }
 
 // JSON Schema 2020-12 §6.5.3 says the entries of an object's `required` are unique, so a

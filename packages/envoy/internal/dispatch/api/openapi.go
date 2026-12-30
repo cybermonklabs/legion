@@ -356,6 +356,9 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		return openAPIApplyFragment(p.PropertySchema, fragment)
 	}
+	if err := e.listClosedSet(p.PropertySchema, p.Field); err != nil {
+		return err
+	}
 	if err := openAPIEnumOntoItems(p.PropertySchema, p.Field); err != nil {
 		return err
 	}
@@ -435,6 +438,26 @@ func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (b
 func openAPIMarshalsItself(goType reflect.Type) bool {
 	marshaler := reflect.TypeFor[json.Marshaler]()
 	return goType.Implements(marshaler) || reflect.PointerTo(goType).Implements(marshaler)
+}
+
+func (e *openAPIEmitter) listClosedSet(schema *jsonschema.Schema, field reflect.StructField) error {
+	tag, tagged := field.Tag.Lookup("closedset")
+	if !tagged {
+		return nil
+	}
+	name, option, _ := strings.Cut(tag, ",")
+	values, known := closedSets[name]
+	if !known || schema == nil || option != "" && option != "v1" {
+		return fmt.Errorf("the closedset tag %q of the field %s does not name a set of closedSets for a member with a schema", tag, field.Name)
+	}
+	if e.version == core.ApiV1 && option != "v1" {
+		return nil
+	}
+	schema.Enum = make([]any, len(values))
+	for index, value := range values {
+		schema.Enum[index] = value
+	}
+	return nil
 }
 
 func openAPIEnumOntoItems(schema *jsonschema.Schema, field reflect.StructField) error {

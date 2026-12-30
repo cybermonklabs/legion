@@ -14,7 +14,7 @@ const inboxReadNone = "none"
 
 type inboxScopeFilters struct {
 	Priority []string `json:"priority"`
-	Urgency  []string `json:"urgency"`
+	Urgency  []string `json:"urgency" closedset:"urgency_filter"`
 	Project  []string `json:"project"`
 	Issue    string   `json:"issue"`
 	Artifact string   `json:"artifact"`

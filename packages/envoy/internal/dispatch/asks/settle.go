@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,8 +24,6 @@ const (
 	StateAnswered = "answered"
 	StateResolved = "resolved"
 )
-
-var States = []string{StateOpen, StateAnswered, StateResolved}
 
 var ErrStateMoved = errors.New("the ask is no longer in the state this write answers from")
 
@@ -441,7 +440,7 @@ type NodeAnswer struct {
 func (n *NodeAnswer) Read(kind, value string) error {
 	switch kind {
 	case graphstore.TupleAnswerState:
-		if !slices.Contains(States, value) {
+		if !slices.Contains(pmdoc.AskStateChoices, value) {
 			return fmt.Errorf("%w: answer_state holds %q, which is none of open, answered and resolved", ErrNodeAnswerUnreadable, value)
 		}
 		n.State = value

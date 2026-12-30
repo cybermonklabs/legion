@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"sort"
 	"strings"
@@ -145,7 +146,7 @@ type CreateAskInput struct {
 	Kind     string             `json:"kind"`
 	Options  []model.AskOption  `json:"options"`
 	Multiple *bool              `json:"multiple"`
-	Urgency  string             `json:"urgency"`
+	Urgency  string             `json:"urgency" closedset:"urgency"`
 	Anchor   *model.AnchorInput `json:"anchor"`
 	AskedOf  *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
 	Actor    *model.Actor       `json:"actor"`
@@ -787,10 +788,5 @@ func MissingAskOpenedEvent(id string) error {
 }
 
 func ValidUrgency(value string) bool {
-	switch value {
-	case "low", "med", "high", "blocking":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(pmdoc.AskUrgencyChoices, value)
 }
