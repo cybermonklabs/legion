@@ -142,6 +142,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper copies the Zig seed, links dereferenced and with `--reflink=auto`, into `$TEST_TMPDIR/zig-cache/global`, the global cache `zig-cc.sh` names, and makes the copy writable: Zig creates and rewrites manifests there, and a sandboxed test sees each file of a tree output as its own link to Bazel's read-only output.
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
+  Bazel shares the SDK's `packages.txt` across Go settings that do not affect the list (`patches/rules_go-sdk-package-list.patch`).
+  The list comes from the SDK's source directories.
   Use `bazel test --config=ci --build_tests_only --test_tag_filters=envoy-gofmt //packages/envoy/...` to run Envoy's formatting checks, including its infrastructure module.
   Use `daemon-gofmt` with `//packages/daemon/...`, or `tools-gofmt` with `//tools/...`, for the other Go modules.
 
@@ -159,6 +161,11 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper sets `PLAYWRIGHT_BROWSERS_PATH` to the repository's root, so Playwright launches the declared browser and downloads nothing.
   Bazel also fetches the Debian libraries and fonts in `bazel/chromium-runtime.lock.json` by SHA-256.
   The Chromium launchers use those runfiles without changing what other test processes load.
+  Every browser launcher that `bazel/chromium.bzl` writes, Firefox's and WebKit's included, unsets `FONTCONFIG_PATH` and `FONTCONFIG_SYSROOT` and sets `FONTCONFIG_FILE` to its repository's own `fonts.conf`, so a caller's fontconfig variables reach no browser and the build machine's fonts draw no page.
+  Its one exception is `LEGION_BROWSER_FONTCONFIG_FILE`: a test that draws without the declared fonts, such as the Inbox test that draws each thread type's mark in a browser with no font installed (`packages/dispatch/e2e/inbox-thread-type.e2e.ts`), names its own fontconfig file in that variable in the environment it launches the browser with, and the launcher gives the browser that file.
+  The name must be an absolute path to a readable file that is not empty; any other name is printed and stops the launcher with exit 2, because fontconfig given a missing, empty or relative name reads the machine's own configuration and fonts.
+  The launcher does not parse the file, and fontconfig falls back the same way on one it cannot parse, so a test that names a file also checks what its browser draws, as the Inbox test does with its probe word.
+  `bazel/chromium_launcher_test.py` (`//bazel:chromium_launcher_test`) runs the launcher of that template with a stub binary and holds both readings.
   Fetching the repository needs no libraries or fonts from the build machine.
   To run Chromium, the machine still supplies Linux and its glibc loader and runtime.
   It has an x86_64 build alone, so a test that names it carries the `x86_64` tag; the Dispatch browser targets that run Playwright on the host through `bazel/bun/runner.sh` name it (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`).
@@ -214,6 +221,12 @@ A Go target tagged `no-test-services` takes none.
 Neither `.bazelrc` nor a configuration's flags pass them to a test.
 Bazel's action keys, not a test's duration or comparison of results, decide reuse.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
+
+## Gazelle import order
+
+The patch in `bazel/patches/gazelle-order-importpaths.patch` sorts Gazelle's resolved import map by repository name.
+Gazelle already writes the generated files in that order, but `bazel-diff` also compares the repository attributes.
+Without the patch, a change in insertion order alone would select unrelated Go targets.
 
 ## Compiled types for the workflow source walk
 

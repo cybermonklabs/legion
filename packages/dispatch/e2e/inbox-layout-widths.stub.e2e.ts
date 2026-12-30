@@ -150,7 +150,7 @@ function columnWidths(page: Page, what: string): Promise<{ list: number; pane: n
 // docked at 1280 px. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px
 // wide at its default place and at both ends of a drag.
 // SLOW(>=2s): the layout read at 337 widths, five loads read for the sidebar, and six divider
-// places. A step of the merged row below.
+// places.
 async function twoLayouts(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -235,7 +235,6 @@ async function twoLayouts(page: Page, testInfo: TestInfo): Promise<void> {
 // below the split width, then the window widened past it. The divider's largest value is the
 // widest list that leaves the pane its minimum, and its value is the list's drawn width, also
 // after ArrowRight asks for a wider list than the grid can draw.
-// A step of the merged row below.
 async function dividerLimitsAfterWidening(page: Page, scene: LayoutItems): Promise<void> {
   const ask = scene.asks[0];
   await openInbox(page, PHONE_LAYOUT_WIDTH, LAYOUT_ITEMS);
@@ -443,7 +442,6 @@ function widestEmptyBand(
 
 // R7: from the split width to 2560 px, with a short ask, a reply and a long document open in
 // turn, no vertical band of the Inbox wider than 64 px holds no text, control or picture.
-// A step of the merged row below: three items opened at each of four sizes.
 async function noEmptyBand(page: Page, scene: LayoutItems, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   const opened: [string, string, string][] = [
@@ -778,7 +776,6 @@ async function sideBySideInEachWindow(
 // a mouse and with touch; at 1023x768 and 820x1000 with touch the item opens in the phone reading
 // view, its card within 128 px of the window's top, its strip's Previous and Next drawn. Rows 5
 // and 6 keep the swipe and `j` and `k`.
-// A step of the merged row below.
 async function row8WithMouse(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -854,7 +851,6 @@ async function headingsInEachWindow(
 // Inbox's bands and a grouped table's lines alike, is one line at most 36 px tall at 1024x768,
 // 1180x820 and 1440x900, with a mouse and with touch, and under a finger its fold toggle takes a
 // press of at least 44 by 44 px that reaches past the line.
-// A step of the merged row below.
 async function row9HeadingWithMouse(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
