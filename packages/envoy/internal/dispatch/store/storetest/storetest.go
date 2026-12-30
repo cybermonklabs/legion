@@ -115,6 +115,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -320,13 +321,17 @@ func migrateThen(databaseURL string, migrate func(ctx context.Context, database 
 }
 
 // migrateTemplate runs this tree's migrations on c, lockTimeout and statementTimeout
-// (store.Store.MigrateOn), and then each of templateSteps, in order (runTemplateSteps).
+// (store.Store.MigrateOn), then each of templateSteps, in order (runTemplateSteps), and loads
+// facts.HandWrittenRows, which the templates of an older schema cannot hold.
 func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
 	if err := database.MigrateOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 		return err
 	}
 	if err := runTemplateSteps(ctx, database); err != nil {
 		return err
+	}
+	if _, err := database.Pool.Exec(ctx, facts.HandWrittenRows); err != nil {
+		return fmt.Errorf("load the facts of the rows that a test writes by hand: %w", err)
 	}
 	if _, err := database.Pool.Exec(ctx, guardPrototype); err != nil {
 		return fmt.Errorf("load the guard prototype: %w", err)

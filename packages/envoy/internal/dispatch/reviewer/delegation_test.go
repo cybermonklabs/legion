@@ -1,12 +1,12 @@
 package reviewer
 
 import (
-	"encoding/json"
 	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestDelegatedSessionRemainsTheReviewerWriter(t *testing.T) {
@@ -14,13 +14,7 @@ func TestDelegatedSessionRemainsTheReviewerWriter(t *testing.T) {
 	seeded := seedRecords(t, database)
 	actor := model.Actor{Kind: "session", ID: "s-writer", Proven: true,
 		Act: &model.ActorAct{Session: "legion-daemon:PRJ", SessionProven: true}}
-	encoded, err := json.Marshal(actor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `update asks set author = $1 where id = $2`, encoded, seeded.ask); err != nil {
-		t.Fatal(err)
-	}
+	facts.SetAuthor(t, database.Pool, "ask", seeded.ask, actor)
 	subject, err := AskSubject(t.Context(), database, seeded.ask)
 	if err != nil {
 		t.Fatal(err)

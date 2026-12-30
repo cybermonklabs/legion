@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -60,6 +62,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	write := func(what, query string, args ...any) {
@@ -98,7 +101,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	write("edit the ask's options alone", `update asks set options = '[{"label":"dispatch://CORE-1/plan"}]' where id = $1`, fixture.ask)
 	assertOwedIn(t, store, queue, ask)
 	drain()
-	write("answer the ask as a transition does", `
+	facts.ExecItems(t, store.Pool, `
 		update asks set state = 'answered', answer = '{"user":"bob","selected":["dispatch://CORE-1/plan"],"at":"2026-01-01T00:00:00Z"}'
 		where id = $1`, fixture.ask)
 	assertOwedIn(t, store, queue, ask)
@@ -116,7 +119,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		owed  owedSource
 	}{{"comments", fixture.comment, comment}, {"asks", fixture.ask, ask}} {
 		drain()
-		write("anchor the "+item.owed.kind, `update `+item.table+`
+		facts.ExecItems(t, store.Pool, `update `+item.table+`
 			set anchor = jsonb_build_object('artifact_id', $2::text, 'quote', 'Blocked')
 			where id = $1`, item.id, fixture.document)
 		assertOwedIn(t, store, queue, item.owed)
@@ -130,7 +133,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 			where id = $1`, item.id)
 		assertOwedIn(t, store, queue)
 
-		write("anchor the "+item.owed.kind+" to another document", `update `+item.table+`
+		facts.ExecItems(t, store.Pool, `update `+item.table+`
 			set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))
 			where id = $1`, item.id, notes)
 		assertOwedIn(t, store, queue, item.owed)
@@ -156,7 +159,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	assertOwedIn(t, store, queue, document)
 
 	drain()
-	write("settle the question block", `update asks set block_id = 'q1', block_artifact_id = $2 where id = $1`, fixture.ask, fixture.document)
+	facts.ExecItems(t, store.Pool, `update asks set block_id = 'q1', block_artifact_id = $2 where id = $1`, fixture.ask, fixture.document)
 	assertOwedIn(t, store, queue, ask)
 	drain()
 	write("rename the question block", `update asks set block_id = 'q2' where id = $1`, fixture.ask)
@@ -167,6 +170,7 @@ func TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	write := func(what, query string, args ...any) {

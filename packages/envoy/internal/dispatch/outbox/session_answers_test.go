@@ -36,7 +36,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode answer: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, askID, encoded); err != nil {
+	if _, err := database.Pool.Exec(ctx, `select by_hand.settle($1, 'answered', $2)`, askID, encoded); err != nil {
 		t.Fatalf("answer ask: %v", err)
 	}
 	answered := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice, Payload: model.Ask{
