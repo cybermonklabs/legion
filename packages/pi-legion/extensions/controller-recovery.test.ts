@@ -199,7 +199,7 @@ test.skipIf(skip)(
     cleanup.push(() => dispatch.stop(true));
     const ready = newHold();
     const session = await startDaemonController(
-      { ready, config: ["compaction:", "  keepRecentTokens: 1"] },
+      { ready, config: ["compaction:", "  keepRecentTokens: 1", "  methodOrder: [soft]"] },
       {
         environment: async () => ({
           DISPATCH_URL: dispatch.url.href,

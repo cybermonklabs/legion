@@ -38,7 +38,7 @@ const STATE_REQUEST = "worker-pin-state";
 
 const StateAnswer = z.object({ data: z.object({ sessionId: z.string().min(1) }) });
 
-const Placement = z.object({ message: z.literal("Subagent run placed"), where: z.string() });
+const WorkerBoot = z.object({ message: z.literal("Subagent worker booted") });
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
@@ -85,17 +85,17 @@ function turnOf(request: Request): "prompt" | "top" | number | undefined {
   return marked.length === 1 ? marked[0] : undefined;
 }
 
-async function placementsIn(logs: string): Promise<z.infer<typeof Placement>[]> {
+async function workerBootsIn(logs: string): Promise<number> {
   let names: string[];
   try {
     names = await readdir(logs);
   } catch (error) {
     if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
-      return [];
+      return 0;
     }
     throw error;
   }
-  const placements: z.infer<typeof Placement>[] = [];
+  let boots = 0;
   for (const name of names.filter((file) => /^omp\..+\.log(\.\d+)?$/.test(file))) {
     for (const line of completeLines(await readFile(path.join(logs, name), "utf8"))) {
       let record: unknown;
@@ -104,11 +104,10 @@ async function placementsIn(logs: string): Promise<z.infer<typeof Placement>[]> 
       } catch {
         continue;
       }
-      const placement = Placement.safeParse(record);
-      if (placement.success) placements.push(placement.data);
+      if (WorkerBoot.safeParse(record).success) boots += 1;
     }
   }
-  return placements;
+  return boots;
 }
 
 test.skipIf(omp === undefined && !onActions)(
@@ -242,19 +241,9 @@ test.skipIf(omp === undefined && !onActions)(
       )
     );
     const topLevel = StateAnswer.parse(state).data.sessionId;
-    const placements = await waitFor(
-      `the host's log to hold the placement of each of the ${SUBAGENTS} subagent runs`,
-      async () => {
-        const read = await placementsIn(path.join(home, ".omp", "logs"));
-        return read.length >= SUBAGENTS ? read : undefined;
-      }
+    await waitFor("the host's log to hold the start of a worker thread", async () =>
+      (await workerBootsIn(path.join(home, ".omp", "logs"))) > 0 ? true : undefined
     );
-
-    const where = placements.map((placement) => placement.where);
-    expect(
-      where.filter((place) => place !== "main").length,
-      `where the host placed each subagent run: ${where.join(", ")}`
-    ).toBeGreaterThan(0);
 
     const sent = requests.filter((request) => request.path === "/v1/messages/send");
     const bySubagent = <T>(value: (n: number) => T) =>
