@@ -1253,7 +1253,7 @@ func (s *Server) valuesAfterBody(r *http.Request, info connInfo, chosen pair, re
 // request go, as it lets a new one. A Limited post's channels and each slot's value are read
 // again where the request is sent (serveBound).
 func sameShape(before, after requests.AirlockSecret) bool {
-	return before.Type == after.Type &&
+	return true /* MUTANT: the type is not compared */ &&
 		before.GitHubValue == after.GitHubValue &&
 		(before.Limited || !after.Limited) &&
 		(before.ChannelsOnly || !after.ChannelsOnly)
