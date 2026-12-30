@@ -298,6 +298,11 @@ func TestLiveReadFailureIsUnknownAndItsRecordingReplaysUnknown(t *testing.T) {
 
 func writerRepo(t *testing.T, times ...string) (string, []string) {
 	t.Helper()
+	return writerRepoFormat(t, "sha1", times...)
+}
+
+func writerRepoFormat(t *testing.T, format string, times ...string) (string, []string) {
+	t.Helper()
 	dir := t.TempDir()
 	git := func(at string, args ...string) string {
 		t.Helper()
@@ -309,7 +314,7 @@ func writerRepo(t *testing.T, times ...string) (string, []string) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	git("", "init", "-q", "-b", "main")
+	git("", "init", "-q", "-b", "main", "--object-format="+format)
 	var commits []string
 	for _, at := range times {
 		git(at, "commit", "-q", "--allow-empty", "-m", "merge at "+at)
@@ -319,7 +324,17 @@ func writerRepo(t *testing.T, times ...string) (string, []string) {
 }
 
 func TestWriterLiveRecordsWhatItReads(t *testing.T) {
-	dir, commits := writerRepo(t, "2026-12-07T10:00:00Z", "2026-12-08T22:00:00Z", "2026-12-08T23:30:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
+	writerLiveRecordsWhatItReads(t, "sha1", 40)
+}
+
+func TestWriterLiveRecordsWhatItReadsOfASHA256Repository(t *testing.T) {
+	writerLiveRecordsWhatItReads(t, "sha256", 64)
+}
+
+func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
+	t.Helper()
+	sha := func(prefix string) string { return strings.Repeat(prefix, digits/len(prefix)) }
+	dir, commits := writerRepoFormat(t, format, "2026-12-07T10:00:00Z", "2026-12-08T22:00:00Z", "2026-12-08T23:30:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
 	older, boundary, queued, merge, tip := commits[0], commits[1], commits[2], commits[3], commits[4]
 	head6, head7, head8, head10 := sha("a006"), sha("a007"), sha("a008"), sha("a010")
 	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
@@ -433,7 +448,7 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 						w.Header().Set("Link", link)
 						second := map[string]any{"id": 2, "before": older, "after": boundary, "timestamp": "2026-12-08T23:00:00Z", "activity_type": "pr_merge", "actor": bot}
 						if tc.name == "main-created" {
-							second = map[string]any{"id": 2, "before": strings.Repeat("0", 40), "after": boundary, "timestamp": "2026-12-08T23:00:00Z", "activity_type": "branch_creation", "actor": bot}
+							second = map[string]any{"id": 2, "before": sha("0"), "after": boundary, "timestamp": "2026-12-08T23:00:00Z", "activity_type": "branch_creation", "actor": bot}
 						}
 						_ = json.NewEncoder(w).Encode([]any{
 							map[string]any{"id": 3, "before": boundary, "after": queued, "timestamp": "2026-12-09T00:30:00Z", "activity_type": "pr_merge", "actor": bot},

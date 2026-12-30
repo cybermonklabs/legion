@@ -1,0 +1,295 @@
+/** @stack real
+ *  The rows seed an issue, its comments and two live agents through the API, and read the
+ *  outline, Threads and New thread that the server's answers draw. */
+
+import type { Locator } from "@playwright/test";
+
+import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { listedSession, setLiveSessions } from "./agents";
+import { answerAsk, createAsk, createComment, createIssue, createProject } from "./api";
+import { setDefaultFont } from "./default-font";
+import { pressFaults } from "./design-audits";
+import { contentsPane, gotoIssue, issuePage, outlineControl, outlineSheet } from "./issue-page";
+import {
+  expectIssuePageDrawn,
+  expectOpeningLanded,
+  focusRow,
+  rowAct,
+  rowBody,
+} from "./issue-page-g";
+import { focusBranchControl } from "./issue-page-j";
+import { withIssuePage } from "./issue-page-option";
+import {
+  backToList,
+  CHOOSER_FILTER,
+  loadThreads,
+  NEW_THREAD,
+  newThreadPanel,
+  openRow,
+  recordEntry,
+  threadsList,
+} from "./issue-page-threads";
+import { expect, test } from "./test";
+import { assertPageFits } from "./unclipped";
+import { asUser } from "./users";
+
+interface Talk {
+  readonly key: string;
+  readonly reply: string;
+  readonly thread: string;
+}
+
+async function seedTalk(): Promise<Talk> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Small controls on the page" });
+  const thread = await createComment(issue.key, { body: "k" });
+  const reply = await createComment(issue.key, {
+    body: "The one that the project names.",
+    reply_to: thread.id,
+  });
+  await createComment(issue.key, { body: "A second thread, under the first." });
+  await setLiveSessions([
+    listedSession("planner-session", "Planner"),
+    listedSession("reviewer-session", "Reviewer"),
+  ]);
+  return { key: issue.key, reply: reply.id, thread: thread.id };
+}
+
+function brokenWords(control: Locator): Promise<string[]> {
+  return control.evaluate((element) => {
+    const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const broken: string[] = [];
+    let read = 0;
+    while (text.nextNode()) {
+      const node = text.currentNode;
+      for (const word of (node.textContent ?? "").matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        read += 1;
+        const lines = range.getClientRects().length;
+        if (lines !== 1) broken.push(`${word[0]} stands on ${lines} lines`);
+      }
+    }
+    return read === 0 ? ["nothing read: the control has no words"] : broken;
+  });
+}
+
+async function expectSharedSquare(
+  control: Locator,
+  what: string,
+  neighbours: string,
+  target = control
+): Promise<void> {
+  await expect(control, `${what} is not one control`).toHaveCount(1);
+  await expect(control, `${what} is not a shared control`).toHaveAttribute("data-design-focus", "");
+  await expect(control, `${what} leaves the page's palette`).toHaveAttribute(
+    "data-palette",
+    "page"
+  );
+  expect(await pressFaults(target, neighbours), what).toEqual([]);
+}
+
+function cutOutline(option: Locator): Promise<string[]> {
+  return option.evaluate((element) => {
+    const list = element.closest('[role="listbox"]');
+    if (list === null) throw new Error("the option stands in no list");
+    const style = getComputedStyle(element);
+    if (style.outlineStyle === "none") return ["nothing read: the option draws no outline"];
+    const reach = Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset);
+    const box = element.getBoundingClientRect();
+    const edge = list.getBoundingClientRect();
+    const left = edge.left + list.clientLeft;
+    const top = edge.top + list.clientTop;
+    const cuts = {
+      bottom: box.bottom + reach - (top + list.clientHeight),
+      left: left - (box.left - reach),
+      right: box.right + reach - (left + list.clientWidth),
+      top: top - (box.top - reach),
+    };
+    return Object.entries(cuts).flatMap(([side, cut]) =>
+      cut > 0.5 ? [`${element.textContent}: ${cut.toFixed(1)} px cut off at the ${side}`] : []
+    );
+  });
+}
+
+// SLOW(>=2s): a sign-in on a touch screen, and at each of two widths a load of the outline and one
+// of Threads, on which the press square of each control is read.
+test("on a touch screen the issue page's small controls hold a 44 px press square that covers no neighbour, also in a large browser font", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const { key, reply, thread } = await seedTalk();
+  const ask = await createAsk(key, { question: "Does the list keep its pages?" });
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Yes, every page." });
+  await createComment(key, { ask_id: ask.id, body: "Noted." });
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    const outline = "[data-node-row], a, button";
+    const expectRowSquares = async (at: string) => {
+      const row = await focusRow(page, thread);
+      await expectSharedSquare(rowAct(row, "reply"), `a row's Reply ${at}`, outline);
+      await expectSharedSquare(row.locator("[data-row-copy]"), `Copy reference ${at}`, outline);
+      await expectSharedSquare(
+        rowBody(row).getByRole("button", { exact: true, name: CONTROL_LABELS.keep_open }),
+        `Keep open ${at}`,
+        outline
+      );
+    };
+    for (const size of [
+      { height: 900, width: 1280 },
+      { height: 800, width: 360 },
+    ]) {
+      const at = `at ${size.width} px`;
+      const phone = size.width < 1280;
+      await page.setViewportSize({ height: size.height, width: size.width });
+      await gotoIssue(page, presetPath(key, "conversation"));
+      expect(
+        await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+        "UNKNOWN: the window has no coarse pointer, so no press square stands"
+      ).toBe(true);
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+
+      await expectRowSquares(at);
+
+      if (phone) await outlineControl(page).tap();
+      const branch = focusBranchControl(phone ? outlineSheet(page) : contentsPane(page));
+      await expectSharedSquare(
+        branch,
+        `Focus branch ${at}`,
+        "[data-contents-entry], a, button",
+        branch.locator("xpath=ancestor::label")
+      );
+      if (phone) {
+        const large = `${at} in a browser font of 32 px`;
+        await setDefaultFont(page, 32);
+        expect(
+          await brokenWords(branch.locator("xpath=ancestor::label")),
+          `Focus branch ${large}`
+        ).toEqual([]);
+        await assertPageFits(page);
+        await page.keyboard.press("Escape");
+        await expectRowSquares(large);
+        await setDefaultFont(page, 16);
+      }
+
+      await focusRow(page, thread);
+      await page.keyboard.press("ArrowRight");
+      await focusRow(page, reply);
+      await page.keyboard.press(".");
+      const crumbs = issuePage(page).locator("[data-crumb]");
+      await expect(crumbs, `. on the reply ${at} drew other crumbs`).toHaveCount(2);
+      for (const [index, name] of ["the issue's crumb", "the thread's crumb"].entries()) {
+        await expectSharedSquare(crumbs.nth(index), `${name} ${at}`, outline);
+      }
+      await assertPageFits(page);
+      await crumbs.last().tap();
+      await expect(crumbs, `a press on the thread's crumb ${at} zoomed nowhere`).toHaveCount(1);
+
+      await loadThreads(page, key);
+      const around = "[data-thread-entry], [data-thread-box], a, button";
+      await openRow(page, key, thread);
+      const entry = recordEntry(page, thread);
+      await expectSharedSquare(
+        entry.locator("[data-entry-reply]"),
+        `an entry's Reply ${at}`,
+        around
+      );
+      await expectSharedSquare(entry.locator("[data-entry-edit]"), `an entry's Edit ${at}`, around);
+      if (phone) await backToList(page).tap();
+
+      await openRow(page, key, ask.id);
+      await expectSharedSquare(
+        recordEntry(page, ask.id).locator("[data-entry-reply]"),
+        `an answered ask's Reply ${at}`,
+        around
+      );
+      await assertPageFits(page);
+      if (phone) await backToList(page).tap();
+
+      await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).tap();
+      const options = newThreadPanel(page).getByRole("option");
+      await expect(options.nth(1), `New thread ${at} lists fewer than two agents`).toBeVisible();
+      for (const index of [0, 1]) {
+        await expectSharedSquare(
+          options.nth(index),
+          `agent ${index + 1} of New thread ${at}`,
+          '[role="option"], input'
+        );
+      }
+      await assertPageFits(page);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a sign-in and a load of Threads, on which the keyboard goes through each of twelve
+// agents' rows.
+test("New thread's list of agents scrolls, presses none of its two-line rows together, and shows the whole outline of the agent that has the keyboard", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "Twelve agents to choose from" });
+  const sessions = Array.from({ length: 12 }, (_, at) => ({
+    ...listedSession(`session-${at}`, `Agent ${at}`),
+    roles: [],
+  }));
+  await setLiveSessions(sessions);
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await loadThreads(page, key);
+    await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
+    const list = newThreadPanel(page).getByRole("listbox");
+    await expect
+      .poll(() => list.getByRole("option").count(), { message: "New thread's agents" })
+      .toBeGreaterThanOrEqual(sessions.length);
+    const { scrolls, squeezed } = await list.evaluate((element) => {
+      const squeezed: string[] = [];
+      for (const option of element.querySelectorAll('[role="option"]')) {
+        const row = option.getBoundingClientRect();
+        for (const line of option.querySelectorAll("[data-author-text]")) {
+          const words = line.getBoundingClientRect();
+          if (words.top < row.top || words.bottom > row.bottom) {
+            squeezed.push(
+              `${line.textContent}: ${words.top - row.top} to ${words.bottom - row.top} px of a row of ${row.height} px`
+            );
+          }
+        }
+      }
+      return { scrolls: element.scrollHeight > element.clientHeight, squeezed };
+    });
+    expect(squeezed).toEqual([]);
+    expect(scrolls, "UNKNOWN: the list has room for every agent").toBe(true);
+
+    const options = list.getByRole("option");
+    const filter = newThreadPanel(page).getByRole("combobox", {
+      exact: true,
+      name: CHOOSER_FILTER,
+    });
+    const cuts: string[] = [];
+    await filter.focus();
+    for (const option of await options.all()) {
+      await page.keyboard.press("Tab");
+      await expect(option, "Tab left the order of the agents").toBeFocused();
+      cuts.push(...(await cutOutline(option)));
+    }
+    await filter.fill("Agent 7");
+    await expect(options, "the filter leaves other agents than Agent 7").toHaveCount(1);
+    await filter.press("Tab");
+    await expect(options, "Tab from the filter missed the one agent left").toBeFocused();
+    cuts.push(...(await cutOutline(options)).map((cut) => `alone, ${cut}`));
+    expect(cuts).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});

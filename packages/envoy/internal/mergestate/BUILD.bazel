@@ -25,6 +25,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -180,7 +181,7 @@ with_tools_test(
         "stall-notice-envoy/quint",
     ],
     data = [
-        "//tests/models:model_reads",
+        "//tests/models:model_leg_catalog_reads",
         "//tools/models/cmd/models",
     ],
     deadline = 300,
@@ -219,7 +220,7 @@ with_tools_test(
     data = _GO_REPLAY.data + [
         ":mergestate_test_inner",
         "//bazel/go:test2json",
-        "//tests/models:model_reads",
+        "//tests/models:model_leg_catalog_reads",
         "//tests/models:stall_notice_envoy",
         "//tools/models/cmd/models",
     ],
