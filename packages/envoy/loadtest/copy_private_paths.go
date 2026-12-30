@@ -634,7 +634,7 @@ func scrubPrivatePaths(ctx context.Context, pool *store.Pool, types map[string]m
 	if err := rows.write(ctx, tx, plan, in, privateProjects); err != nil {
 		return fmt.Errorf("replace the private file paths: %w", err)
 	}
-	return checkpoint.commitStage(ctx, tx, stage, nil)
+	return tx.Commit(ctx)
 }
 
 func (r *copyPathRows) read(ctx context.Context, tx pgx.Tx, types map[string]map[string]colTypeInfo, privateProjects []string, privateRepos map[string]bool) (copyPathInput, error) {
