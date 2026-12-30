@@ -25,7 +25,8 @@ func TestWhichListIsTheFirstAfterAMove(t *testing.T) {
 		{"earlier host move", func(f *MoveFacts) { f.Saved = &MoveSaved{5, "l"} }, true, true, false, true, 100},
 		{"expired start", func(f *MoveFacts) { f.LogFirst = 102 }, true, true, true, true, 100},
 		{"other log", func(f *MoveFacts) { f.Start.LogID = "old" }, true, true, true, true, 100},
-		{"unknown start", func(f *MoveFacts) { f.StartKnown = false; f.Start.LogSeq = 0 }, true, true, true, true, 0},
+		{"unknown start", func(f *MoveFacts) { f.StartKnown = false }, true, true, true, true, 100},
+		{"start before the first number of the log", func(f *MoveFacts) { f.Start.LogSeq = 0; f.LogFirst = 1 }, true, true, false, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := base
@@ -36,10 +37,11 @@ func TestWhichListIsTheFirstAfterAMove(t *testing.T) {
 			if got.First != tc.first || got.SetPlace != tc.set || got.Gap != tc.gap || got.GetsOldTopics != tc.old {
 				t.Fatalf("got %+v", got)
 			}
-			if tc.from != 0 && (got.From == nil || got.From.LogSeq != tc.from) {
-				t.Fatalf("start lost: %+v", got)
-			}
-			if !tc.first && tc.from == 0 && got.From != nil {
+			if tc.first || tc.from != 0 {
+				if got.From == nil || *got.From != (LogPosition{f.Start.LogID, tc.from}) {
+					t.Fatalf("start lost: %+v", got)
+				}
+			} else if got.From != nil {
 				t.Fatalf("return reused start: %+v", got)
 			}
 			if tc.set && (got.Place.Seq != 9 || got.Place.LogSeq != f.Start.LogSeq || got.Place.LogID != f.Start.LogID) {

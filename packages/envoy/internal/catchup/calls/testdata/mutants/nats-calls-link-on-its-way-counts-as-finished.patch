@@ -1,14 +1,14 @@
 # nats-calls-link-on-its-way-counts-as-finished: a mailbox is finished while its handover still goes back into the log.
 # package: ./internal/catchup/calls/
 # must fail: TestNewestNamesOnlyUnfinishedMailboxesThatLeadHere
---- a/packages/envoy/internal/catchup/calls/inherited.go
-+++ b/packages/envoy/internal/catchup/calls/inherited.go
-@@ -182,7 +182,7 @@
- 		facts.BehindChange = &mark.Change
+--- a/packages/envoy/internal/catchup/calls/replaced.go
++++ b/packages/envoy/internal/catchup/calls/replaced.go
+@@ -163,7 +163,7 @@
  	}
- 	return mailbox{
--		newest: facts.Newest, finished: !from.lost && mailrules.MailboxFinished(facts), gaps: facts.GapsOpen, givenAgain: facts.ReplayOpen,
-+		newest: facts.Newest, finished: mailrules.MailboxFinished(facts), gaps: facts.GapsOpen, givenAgain: facts.ReplayOpen,
- 	}, nil
- }
- 
+ 	r.Here = r.End.End == own.Session
+ 	facts := r.arrival()
+-	if place := r.At.Place; place.LogID == own.Log.Name && !lost && !ofAnotherLog(r.At.State) {
++	if place := r.At.Place; place.LogID == own.Log.Name && !ofAnotherLog(r.At.State) {
+ 		facts.FanoutPassed = place.LogSeq
+ 	}
+ 	facts.Required = r.End.Places

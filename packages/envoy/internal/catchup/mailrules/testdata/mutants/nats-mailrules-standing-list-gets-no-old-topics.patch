@@ -4,7 +4,7 @@
 # must fail: TestWhichListIsTheFirstAfterAMove/list_wins_over_open_record
 --- a/packages/envoy/internal/catchup/mailrules/move.go
 +++ b/packages/envoy/internal/catchup/mailrules/move.go
-@@ -48,6 +48,7 @@
+@@ -51,6 +51,7 @@
  	saved := f.Saved != nil && f.Saved.Move == f.Move
  	out := MoveDecision{GetsOldTopics: !saved}
  	if f.LastMove == f.Move {

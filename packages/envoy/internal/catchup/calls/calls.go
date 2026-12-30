@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	mathrand "math/rand/v2"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -33,7 +34,7 @@ const (
 // MoveUnknown is counted beside the cases of lists.
 const MoveUnknown lists.Case = "move_unknown"
 
-// PlaceWrong is a place above the newest copy of fan-out's row.
+// PlaceWrong is a place of the record above each copy of its mailbox.
 const PlaceWrong lists.Case = "place_wrong"
 
 // The kinds of an entry on a session's list subject, in the words of the rules.
@@ -69,10 +70,13 @@ const (
 type Calls struct {
 	settings Settings
 	moves    func(ctx context.Context, store *stores.Store, session string) moveRecord
+
+	mu    sync.Mutex
+	taken map[takenEntry]int64
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, moves: readMove}
+	return &Calls{settings: s, moves: readMove, taken: map[takenEntry]int64{}}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.

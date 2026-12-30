@@ -6,6 +6,7 @@ go_library(
     name = "lists",
     srcs = [
         "compare.go",
+        "finished.go",
         "groups.go",
         "id.go",
         "last.go",
@@ -15,7 +16,6 @@ go_library(
         "record.go",
         "renew.go",
         "settle.go",
-        "signatures.go",
         "write.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/catchup/lists",
@@ -38,6 +38,7 @@ go_test(
     name = "lists_test",
     size = "small",
     srcs = [
+        "finished_live_test.go",
         "groups_test.go",
         "missing_test.go",
         "record_live_test.go",

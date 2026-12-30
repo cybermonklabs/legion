@@ -3,7 +3,7 @@
 # must fail: TestAHeartbeatThatCannotReadAReplacedSessionHasNoAnswer
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
-@@ -28,7 +28,7 @@
+@@ -30,7 +30,7 @@
  		return native.HeartbeatMail{}, &lists.TryAgain{Why: "the session's record is unread", Err: err}
  	}
  	behind, err := c.inherited(ctx, store, at)
@@ -11,4 +11,4 @@
 +	if ctx.Err() != nil {
  		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
  	}
- 	entry := lastEntry(at, mailrules.ListRights{})
+ 	if len(behind.unfinished) != len(at.Record.Unfinished) {

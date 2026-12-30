@@ -46,13 +46,15 @@ func (r *reading) openLoss() (bool, error) {
 	}), err
 }
 
-// tell writes what edit changes and the gap into the record, in one write. A session without a record gets one with
-// all four identities, so the first list never stands without them. Where nothing changes, nothing is written.
-func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.Gap, edit func(*stores.Session) error) error {
-	record := r.Record
-	if !stands(r.RecordAt) {
-		record = stores.Session{MailboxID: r.Mailboxes.Name, LogID: r.Log.Name, RecordsID: r.RecordAt.StoreID, FanoutID: r.FanoutID}
+func (r *reading) begun() stores.Session {
+	if stands(r.RecordAt) {
+		return r.Record
 	}
+	return stores.Session{MailboxID: r.Mailboxes.Name, LogID: r.Log.Name, RecordsID: r.RecordAt.StoreID, FanoutID: r.FanoutID}
+}
+
+func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.Gap, edit func(*stores.Session) error) error {
+	record := r.begun()
 	if edit != nil {
 		if err := edit(&record); err != nil {
 			return k.failed(r.Session, "the session's record was not changed", err)
@@ -128,15 +130,25 @@ func (k *Keeper) put(ctx context.Context, c *call, session string, at stores.Rec
 	return at, k.failed(session, "the session's "+at.Key+" was not written", got.WriteError)
 }
 
-// identities brings the record under the stores as they are now. A number means nothing in another store, so the gap,
-// what the loss has cut and the new names go into one write. It reports whether it has written.
 func (k *Keeper) identities(ctx context.Context, c *call, r *reading) (bool, error) {
-	old := r.Record
-	mailboxes, records := old.MailboxID != r.Mailboxes.Name, old.RecordsID != r.RecordAt.StoreID
-	log, fanout := old.LogID != r.Log.Name, old.FanoutID != r.FanoutID
-	if !stands(r.RecordAt) || !mailboxes && !records && !log && !fanout {
+	stated := [4]string{r.Record.MailboxID, r.Record.RecordsID, r.Record.LogID, r.Record.FanoutID}
+	if !stands(r.RecordAt) || stated == [4]string{r.Mailboxes.Name, r.RecordAt.StoreID, r.Log.Name, r.FanoutID} {
 		return false, nil
 	}
+	next, gap, err := k.present(c, r, r.Record)
+	if err != nil {
+		return false, err
+	}
+	if err := k.record(ctx, c, r, next); err != nil {
+		return false, err
+	}
+	c.gap = gap
+	return true, nil
+}
+
+func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Session, *mailrules.Gap, error) {
+	mailboxes, records := old.MailboxID != r.Mailboxes.Name, old.RecordsID != r.RecordAt.StoreID
+	log, fanout := old.LogID != r.Log.Name, old.FanoutID != r.FanoutID
 	parts := lostParts(old.MailboxID, r.Mailboxes)
 	var finds []mailrules.Gap
 	if mailboxes {
@@ -152,7 +164,7 @@ func (k *Keeper) identities(ctx context.Context, c *call, r *reading) (bool, err
 	}
 	numbers, err := forms.Numbers(r.Session, old)
 	if err != nil {
-		return false, k.failed(r.Session, "the session's record is not readable", err)
+		return old, nil, k.failed(r.Session, "the session's record is not readable", err)
 	}
 	gap, joined := mailrules.CombineGapDiscoveries(finds, newID()), newID()
 	var full bool
@@ -166,18 +178,14 @@ func (k *Keeper) identities(ctx context.Context, c *call, r *reading) (bool, err
 		numbers.Gaps, full = d.Gaps, d.GapsFull
 	}
 	if full {
-		return false, &TryAgain{Why: "the session's record has no room for a gap", GapsFull: true}
+		return old, nil, &TryAgain{Why: "the session's record has no room for a gap", GapsFull: true}
 	}
 	next := old
 	next.LogID, next.RecordsID, next.FanoutID = r.Log.Name, r.RecordAt.StoreID, r.FanoutID
 	if err := forms.PutNumbers(&next, numbers); err != nil {
-		return false, k.failed(r.Session, "the session's record was not changed", err)
+		return old, nil, k.failed(r.Session, "the session's record was not changed", err)
 	}
-	if err := k.record(ctx, c, r, next); err != nil {
-		return false, err
-	}
-	c.gap = named(numbers.Gaps, gap.ID, joined)
-	return true, nil
+	return next, named(numbers.Gaps, gap.ID, joined), nil
 }
 
 // start is when a loss of a store began. Only the loss right after the identity that the record names has a sure one.

@@ -135,7 +135,7 @@ func TestTheReportNamesNewRecoveryWaits(t *testing.T) {
 		{ReportFacts{LookOpen: true, LookSession: "old", LookSince: 3}, "look_open", "old", 3},
 	} {
 		got := ReportReasons(tc.facts)
-		if len(got) != 1 || got[0].Code != tc.code || got[0].Session != tc.session || (tc.since != 0 && (got[0].Since == nil || *got[0].Since != tc.since)) {
+		if len(got) != 1 || got[0].Code != tc.code || got[0].Session != tc.session || (tc.since != 0) != (got[0].Since != nil) || (got[0].Since != nil && *got[0].Since != tc.since) {
 			t.Fatalf("%s: %+v", tc.code, got)
 		}
 	}

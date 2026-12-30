@@ -3,12 +3,12 @@
 # must fail: TestARowFromBeforeALossOfTheMailboxesNamesNoCopyThatIsGone
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
-@@ -89,7 +89,7 @@
- 		return row.Copy
+@@ -47,7 +47,7 @@
+ 		Gaps: len(numbers.Gaps) != 0 || behind.gaps, GivenAgain: numbers.GivenAgain != nil || behind.givenAgain,
+ 		ReplacesWanted: at.Record.StatedRecordsID != at.RecordAt.StoreID || (entry != nil && entry.Kind == kindHandover),
  	}
- 	if name, through, known := mailboxes.Previous(); known && row.MailboxID == name {
--		return min(row.Copy, through)
-+		return max(row.Copy, through)
- 	}
- 	return min(row.Copy, mailboxes.Info.State.LastSeq)
- }
+-	mail.Newest[session] = chains.Index(at.Row, at.Mailboxes).Newest
++	mail.Newest[session] = chains.Index(at.Row, stores.Identity{Name: at.Row.MailboxID}).Newest
+ 	if mail.ListSeq != nil {
+ 		row, id := forms.Row(at.Row)
+ 		mail.ListRead = at.RowStands && row.LogID == at.Log.Name && row.LogSeq == at.Newest.Number && id == at.Newest.WriteID
