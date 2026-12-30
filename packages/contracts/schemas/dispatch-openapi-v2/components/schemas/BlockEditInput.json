@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block": {
+      "description": "The id of a top-level block of the document.",
+      "type": "string"
+    },
+    "markdown": {
+      "description": "The markdown that replaces the block; empty takes the block out.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "block",
+    "markdown"
+  ],
+  "type": "object"
+}

@@ -16,7 +16,7 @@ import (
 
 type blockEditsInput struct {
 	Version int              `json:"version" required:"true" minimum:"1" description:"The version of the document the caller read: the version GET /api/v2/artifacts/{id}?include=text answers. A document that stands at another version is refused 409 DOCUMENT_VERSION_MOVED."`
-	Edits   []blockEditInput `json:"edits" required:"true" description:"The top-level blocks to replace, each named once, in any order."`
+	Edits   []blockEditInput `json:"edits" required:"true" nullable:"false" minItems:"1" description:"The top-level blocks to replace, each named once, in any order."`
 	Actor   *model.Actor     `json:"actor"`
 }
 
@@ -26,9 +26,9 @@ type blockEditInput struct {
 }
 
 type blockEditsResponse struct {
-	Version model.Version      `json:"version"`
-	Edits   []editedBlock      `json:"edits"`
-	Undo    blockEditsUndoBody `json:"undo"`
+	Version model.Version      `json:"version" required:"true"`
+	Edits   []editedBlock      `json:"edits" required:"true" nullable:"false"`
+	Undo    blockEditsUndoBody `json:"undo" required:"true" description:"The body that, sent to this route, puts each edited block back as it was."`
 }
 
 type editedBlock struct {
@@ -39,7 +39,7 @@ type editedBlock struct {
 
 type blockEditsUndoBody struct {
 	Version int              `json:"version" required:"true"`
-	Edits   []blockEditInput `json:"edits" required:"true"`
+	Edits   []blockEditInput `json:"edits" required:"true" nullable:"false"`
 }
 
 type writtenBlockRun struct {
