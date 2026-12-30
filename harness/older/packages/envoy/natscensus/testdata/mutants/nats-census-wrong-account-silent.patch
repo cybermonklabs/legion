@@ -1,0 +1,14 @@
+# nats-census-wrong-account-silent: an ACCOUNTZ answer that holds another account than the one asked refuses as a silent server.
+# package: ./natscensus/
+# must fail: TestAMalformedAnswerRefusesAsNoSilentServer/another-accounts-graph
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -359,7 +359,7 @@
+ 			return nil, err
+ 		}
+ 		if graph.Account != account {
+-			return nil, fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, account, graph.Account)
++			return nil, silent{fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, account, graph.Account)}
+ 		}
+ 		graphs = append(graphs, graph)
+ 	}

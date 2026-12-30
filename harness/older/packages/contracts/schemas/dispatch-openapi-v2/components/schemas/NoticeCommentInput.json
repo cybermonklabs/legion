@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "anchor": {},
+    "artifact_refusal": {},
+    "ask_id": {},
+    "body": {
+      "type": "string"
+    },
+    "delivery": {},
+    "mentions": {},
+    "occurrence": {},
+    "quote": {},
+    "reply_to": {},
+    "reply_to_block": {},
+    "suggestion": {},
+    "turn": {},
+    "visibility": {}
+  },
+  "required": [
+    "body",
+    "actor"
+  ],
+  "type": "object"
+}

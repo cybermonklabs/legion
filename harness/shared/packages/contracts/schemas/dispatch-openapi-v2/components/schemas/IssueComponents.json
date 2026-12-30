@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "inherited_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "mode": {
+      "type": "string"
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "unknown": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "mode",
+    "ids",
+    "unknown",
+    "reason",
+    "inherited_from"
+  ],
+  "type": "object"
+}

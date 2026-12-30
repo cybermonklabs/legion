@@ -1,0 +1,202 @@
+import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { createContext, useContext, useMemo } from "react";
+
+import { askHandOnRequest, type WriteMethod } from "../../api/client";
+import { inboxQuery, myAsksKey, whoAmIQuery } from "../../api/queries";
+import { useReadBound } from "../../api/read-bound";
+import type { Ask, InboxRow } from "../../api/types";
+import { askWritten } from "../../api/write-events";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import type { KeptNote } from "../writes/KeptWriteNotice";
+import {
+  type KeptSurfaceWrite,
+  type KeyedWriteOptions,
+  keptNote,
+  type SubjectWrites,
+  stoppedNote,
+  useKeyedWrite,
+} from "../writes/useKeyedWrite";
+import {
+  type AskPress,
+  type AskRetryRefusals,
+  NO_INBOX,
+  pressAsk,
+  useAskWrites,
+  useInboxSubject,
+} from "./ask-writes";
+import { invalidateOwnerReads } from "./owner-reads";
+
+export interface AskHandOnWrite {
+  error: string | undefined;
+  failed: boolean;
+  kept: KeptNote | undefined;
+  pending: boolean;
+  retry: () => void;
+  submit: (askedOf: string) => void;
+}
+
+export const HAND_ON_STOPPED_WORDS = {
+  made: "made",
+  what: "the hand-on of this question",
+} as const;
+
+function handOnSubject(askId: string): string {
+  return `hand-on:${askId}`;
+}
+
+function keptHandOn(kept: KeptSurfaceWrite | undefined): AskHandOnWrite["kept"] {
+  return kept === undefined
+    ? undefined
+    : {
+        alert: kept.alert,
+        discard: kept.discard,
+        note: keptNote(kept, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made),
+        retry: kept.retry,
+      };
+}
+
+interface HandOnPress extends AskPress {
+  readonly askedOf: string;
+}
+
+const HAND_ON_METHOD: WriteMethod = "PUT";
+
+function handOnWrite(
+  queryClient: QueryClient,
+  holdThrough: (read: Promise<unknown>, press: WritePress) => Promise<void>
+): KeyedWriteOptions<
+  unknown,
+  HandOnPress,
+  { focusPress: WritePress; previous: [QueryKey, InboxRow[] | undefined][] }
+> {
+  const inboxKey = inboxQuery().queryKey;
+  return {
+    holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
+    inline: true,
+    label: ({ askedOf }) => `Ask handed to ${askedOf}`,
+    made: HAND_ON_STOPPED_WORDS.made,
+    onMutate: async (press) => {
+      const focusPress = pressOfWrite();
+      await queryClient.cancelQueries({ queryKey: inboxKey });
+      const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
+      const by = queryClient.getQueryData(whoAmIQuery().queryKey)?.login ?? null;
+      const at = new Date().toISOString();
+      queryClient.setQueriesData<InboxRow[]>({ queryKey: inboxKey }, (current) =>
+        current?.map((row) =>
+          row.id === press.ask.id
+            ? {
+                ...row,
+                asked_of: press.askedOf === (row.issue?.assignee ?? null) ? null : press.askedOf,
+                asked_of_by: by,
+                asked_of_at: at,
+                waiting_on_person: press.askedOf,
+              }
+            : row
+        )
+      );
+      return { focusPress, previous };
+    },
+    onError: (_error, _press, context) => {
+      for (const [key, data] of context?.previous ?? []) {
+        queryClient.setQueryData(key, data);
+      }
+    },
+    onSettled: (_data, error, press, context) => {
+      const ownerRead = invalidateOwnerReads(queryClient, press.ask);
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+      void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      if (error === null) return holdThrough(ownerRead, context?.focusPress ?? null);
+    },
+    request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
+    subject: (press) => handOnSubject(press.ask.id),
+    target: () => undefined,
+  };
+}
+
+export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {
+  const [, holdThrough] = useReadBound(["asks", ask.issue_key]);
+  const mutation = useKeyedWrite({
+    ...handOnWrite(useQueryClient(), holdThrough),
+    drawnFor: drawn ? handOnSubject(ask.id) : undefined,
+  });
+  return {
+    error:
+      stoppedNote(mutation, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made) ??
+      mutation.error?.message,
+    failed: mutation.isError,
+    kept: keptHandOn(mutation.kept),
+    pending: mutation.isPending || mutation.keptPending,
+    retry: mutation.retry,
+    submit: (askedOf) => mutation.mutate({ ask, askedOf }),
+  };
+}
+
+export type AskHandOnShown = Omit<AskHandOnWrite, "kept">;
+
+export interface AskHandOnWrites {
+  readonly live: ReadonlySet<string>;
+  readonly out: ReadonlySet<string>;
+  readonly pressOf: (askId: string) => WritePress;
+  readonly of: (ask: Ask) => AskHandOnShown;
+  readonly owns: (key: string) => boolean;
+  readonly retries: AskRetryRefusals;
+}
+
+export function useAskHandOnWrites(): AskHandOnWrites {
+  const [, holdThrough] = useReadBound(inboxQuery().queryKey);
+  const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient(), holdThrough));
+  return useMemo(
+    () => ({
+      live: writes.live,
+      of: (ask: Ask): AskHandOnShown => {
+        const entry = writes.newest.get(ask.id);
+        return {
+          error:
+            entry?.state !== "failed"
+              ? undefined
+              : (stoppedNote(
+                  { error: entry.failure, method: HAND_ON_METHOD },
+                  HAND_ON_STOPPED_WORDS.what,
+                  HAND_ON_STOPPED_WORDS.made
+                ) ?? entry.failure.message),
+          failed: entry?.state === "failed",
+          pending: entry?.state === "out",
+          retry: () => writes.retry(ask.id),
+          submit: (askedOf) => writes.press({ ask, askedOf }),
+        };
+      },
+      out: writes.out,
+      owns: writes.owns,
+      pressOf: (askId: string) => writes.newest.get(askId)?.madeUnder ?? null,
+      retries: writes.retries,
+    }),
+    [writes]
+  );
+}
+
+export function useInboxAskHandOn(writes: AskHandOnWrites, ask: Ask): AskHandOnWrite {
+  const subject = useInboxSubject(writes, ask.id, { drawnFor: handOnSubject(ask.id) }, false);
+  return inboxHandOn(writes.of(ask), subject);
+}
+
+function inboxHandOn(write: AskHandOnShown, subject: SubjectWrites): AskHandOnWrite {
+  return {
+    ...write,
+    kept: keptHandOn(subject.kept),
+    pending: write.pending || subject.keptPending,
+  };
+}
+
+export function useCardAskHandOn(ask: Ask, drawn: boolean): AskHandOnWrite {
+  const inbox = useContext(AskHandOnWritesContext);
+  const own = useAskHandOn(ask, drawn && inbox === undefined);
+  const subject = useInboxSubject(
+    inbox ?? NO_INBOX,
+    ask.id,
+    { drawnFor: drawn && inbox !== undefined ? handOnSubject(ask.id) : undefined },
+    false
+  );
+  return inbox === undefined ? own : inboxHandOn(inbox.of(ask), subject);
+}
+
+export const AskHandOnWritesContext = createContext<AskHandOnWrites | undefined>(undefined);

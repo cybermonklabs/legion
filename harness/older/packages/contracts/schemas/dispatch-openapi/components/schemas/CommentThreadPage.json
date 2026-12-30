@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "before": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "remaining": {
+      "type": "integer"
+    },
+    "threads": {
+      "items": {
+        "$ref": "#/components/schemas/CommentThreadRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "threads",
+    "before",
+    "remaining"
+  ],
+  "type": "object"
+}

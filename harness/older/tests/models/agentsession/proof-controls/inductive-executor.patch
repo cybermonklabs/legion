@@ -1,0 +1,12 @@
+# exStart starts the tool but marks its process not_started.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -450,7 +450,7 @@
+   // Run, second step: the executor releases the tool, and toolwrap makes the record running.
+   action exStart: bool = all {
+     busyCall != "",
+-    busyCall' = "", busyEpoch' = 0, records' = records.set(busyCall, "running"),
++    busyCall' = "", busyEpoch' = 0, records' = records.set(busyCall, "not_started"),
+     recordStart(busyCall, busyEpoch),
+     inbox' = inbox, newest' = newest,
+     reconciledAt' = reconciledAt, dupSeen' = dupSeen,

@@ -1,0 +1,17 @@
+kind: Changed
+body: >-
+  `aws:NatsService` requires the corrected AWS provider 7.50.0-infra8591.1, published
+  as the release envoy-infra-aws-v7.50.0-infra8591.1. On the existing explicit
+  `aws` provider registration you pass the component, set that version and the
+  download URL
+  https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION},
+  in the same update that moves the component, and apply it only after a preview
+  that replaces neither the Cloud Map service nor the ECS service. The component
+  refuses a provider whose recorded version is missing, unreadable or another
+  version, before it registers anything. Every other resource on that registration
+  moves to the corrected provider, which is built on Pulumi AWS 7.50.0; nothing
+  proves that move for them. A separate provider instance for the component is for
+  new stacks only.
+time: 2026-12-14T00:00:00Z
+custom:
+  Issue: INFRA-8591

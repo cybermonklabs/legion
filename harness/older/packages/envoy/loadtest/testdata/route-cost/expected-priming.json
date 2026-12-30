@@ -1,0 +1,34 @@
+[
+  {
+    "route": "GET-IF /api/v1/issues/{key}/events",
+    "count": 21,
+    "not_modified": 21,
+    "other_non_2xx": 0,
+    "p95_ms": 7,
+    "ended_after_window": 0,
+    "outside_window": 25,
+    "statuses": {
+      "304": 21
+    },
+    "unvalidated": {
+      "in_window": 3,
+      "outside_window": 0
+    }
+  },
+  {
+    "route": "GET-IF /api/v1/issues/{key}/comments",
+    "count": 21,
+    "not_modified": 21,
+    "other_non_2xx": 0,
+    "p95_ms": 3,
+    "ended_after_window": 0,
+    "outside_window": 25,
+    "statuses": {
+      "304": 21
+    },
+    "unvalidated": {
+      "in_window": 3,
+      "outside_window": 0
+    }
+  }
+]
