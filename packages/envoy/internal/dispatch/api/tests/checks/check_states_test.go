@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -90,20 +88,6 @@ func holdsPublishedSet(t *testing.T, database *store.Store, issue, repo, head st
 		t.Fatalf("read the published set of checks at %s: %v", head, err)
 	}
 	return held
-}
-
-func publishedHeads(t *testing.T, database *store.Store, issue string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(),
-		`select repo || '@' || head_sha from check_state_sets where issue_key = $1 order by 1`, issue)
-	if err != nil {
-		t.Fatalf("read the published heads of %s: %v", issue, err)
-	}
-	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the published heads of %s: %v", issue, err)
-	}
-	return heads
 }
 
 func computedState(t *testing.T, settler *api.CheckStatesSettlerForTest, issue, repo, head, check string) (api.CheckStateAtForTest, bool) {

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -300,7 +301,7 @@ func mixedSearch(mount callerMount, target, project, cut, name string) (string, 
 	if err != nil {
 		return target, "the valid request's query does not parse"
 	}
-	declared := apitest.DeclaredQueryKeys(core.ApiRouteShapeForTest(mount.route).Params)
+	declared := testserver.DeclaredQueryKeys(mount.route)
 	reason := ""
 	set := func(wanted bool, key, value string) {
 		query.Del(key)

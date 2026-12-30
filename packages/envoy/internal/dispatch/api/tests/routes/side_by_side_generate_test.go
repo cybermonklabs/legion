@@ -222,7 +222,10 @@ func sideBySideOptional(mount callerMount) []string {
 	if mount.method != http.MethodGet {
 		headers = append(headers, contracts.GoingRunHeader)
 	}
-	query := []sidebyside.QueryKey{{Name: "session"}}
+	var query []sidebyside.QueryKey
+	if !mount.route.NoSession {
+		query = append(query, sidebyside.QueryKey{Name: "session"})
+	}
 	if params := core.ApiRouteShapeForTest(mount.route).Params; params != nil {
 		query = append(query, sidebyside.QueryKeys(reflect.TypeOf(params))...)
 	}
@@ -592,12 +595,15 @@ func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 	for _, mount := range callerMounts(t) {
 		valid := sidebyside.Template{Method: mount.method, Target: mount.pattern}
 		declared := sideBySideDeclared(mount, callerTarget{}, "2026-12-20T09:00:00Z", valid)
-		keys := []string{"session"}
+		keys := []string{}
+		if !mount.route.NoSession {
+			keys = append(keys, "session")
+		}
 		for _, key := range declared.Query {
 			keys = append(keys, key.Name)
 		}
 		slices.Sort(keys)
-		if want := apitest.DeclaredQueryKeys(core.ApiRouteShapeForTest(mount.route).Params); !slices.Equal(keys, want) {
+		if want := testserver.DeclaredQueryKeys(mount.route); !slices.Equal(keys, want) {
 			t.Errorf("%s: the generator reads the query keys %q, want %q", mount.Name(), keys, want)
 		}
 		if declared.Body == sidebyside.BodyJSON && declared.Members != nil && len(declared.Members.Members) > 0 {
