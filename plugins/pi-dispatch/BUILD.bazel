@@ -48,6 +48,7 @@ bun_test(
     ],
     data = _PACK_DATA,
     script = None,
+    tags = ["x86_64"],
     tools = ["omp"],
 )
 

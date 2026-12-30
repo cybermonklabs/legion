@@ -4,7 +4,7 @@ set -euo pipefail
 me=install-plugin-profile
 refuse() {
   echo "$me: $*" >&2
-  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--tarball <file>]" >&2
+  echo "usage: $0 --package <pi-envoy|pi-legion|pi-dispatch> --profile <name> --home <dir> --dest <dir> [--tarball <file>]" >&2
   exit 2
 }
 
