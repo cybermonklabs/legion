@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -35,12 +36,18 @@ var sessionMoveStatement = sync.OnceValue(func() string {
 	return apitest.NormalizedStatement(sent.sql)
 })
 
-// sessionTieLocks is the lock batch access.TieSession sends before its write, each statement with
-// the arguments it binds, recorded with recordedSession and recordedPerson for the caller's.
 var sessionTieLocks = sync.OnceValue(func() []recordedStatement {
 	var sent statementRecorder
 	_ = access.LockSessionTieForTest(context.Background(), &sent, recordedSession, recordedPerson)
 	return sent.batch
+})
+
+var liftedPrepares = sync.OnceValue(func() []string {
+	statements := make([]string, 0, len(advisorystore.LiftedPrepareStatementsForTest))
+	for _, statement := range advisorystore.LiftedPrepareStatementsForTest {
+		statements = append(statements, apitest.NormalizedStatement(statement))
+	}
+	return statements
 })
 
 const recordedSession, recordedPerson = "recorded session", "recorded person"
@@ -188,18 +195,29 @@ func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceS
 		[]recordedStatement{{apitest.SessionTieWriteStatement, []any{recordedSession, recordedPerson}}, {sql: "commit"}},
 	)
 	i := apitest.CheckBegins(statements)
-	if i < 0 || i+len(expected) > len(statements) {
+	if i < 0 {
 		return
 	}
-	for j, want := range expected {
-		statement := statements[i+j]
+	connection := statements[i].Connection
+	var tie, prepares []int
+	next := i
+	for k, want := range expected {
+		for k == 1 && next < len(statements) && statements[next].Connection == connection && !statements[next].Failed &&
+			slices.Contains(liftedPrepares(), apitest.NormalizedStatement(statements[next].Sql)) {
+			prepares = append(prepares, next)
+			next++
+		}
+		if next >= len(statements) {
+			return
+		}
+		statement := statements[next]
 		before, after := byte('T'), byte('T')
-		if j == 0 {
+		if k == 0 {
 			before = 'I'
-		} else if j == len(expected)-1 {
+		} else if k == len(expected)-1 {
 			after = 'I'
 		}
-		if apitest.NormalizedStatement(statement.Sql) != want.sql || statement.Connection != statements[i].Connection ||
+		if apitest.NormalizedStatement(statement.Sql) != want.sql || statement.Connection != connection ||
 			!statement.Traced || statement.Failed || statement.Before != before || statement.After != after {
 			return
 		}
@@ -213,13 +231,18 @@ func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceS
 			default:
 				continue
 			}
-			if bound, ok := sent[i+j].Text(index); !ok || bound != value {
+			if bound, ok := sent[next].Text(index); !ok || bound != value {
 				return
 			}
 		}
+		tie = append(tie, next)
+		next++
 	}
-	for j := range expected {
-		statements[i+j].CallerResolution = true
-		statements[i+j].CallerTransaction = true
+	for _, index := range slices.Concat(tie, prepares) {
+		statements[index].CallerResolution = true
+		statements[index].CallerTransaction = true
+	}
+	for _, index := range prepares {
+		statements[index].LiftedPrepare = true
 	}
 }
