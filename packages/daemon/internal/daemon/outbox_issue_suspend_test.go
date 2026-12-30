@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -31,9 +34,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -329,11 +334,11 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	}
 
 	confirmOutboxNeverMerged(t, pool, done.Key)
-	applyFact(t, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission)
-	stopController := api.runSuspensionOnly(t)
-	run("the re-entered child's branch and status")
-	run("the re-entered child's architect start")
-	stopController()
+	started := rig.reopenChildAndStartPlanner(t, done)
+	if started.ResumeFile != planner.SessionFile || started.Generation <= planner.Generation {
+		t.Fatalf("the re-entered child's planner started generation %d resuming %q, want a new generation resuming %q",
+			started.Generation, started.ResumeFile, planner.SessionFile)
+	}
 	if !slices.Contains(api.created, doneSandbox) {
 		t.Fatalf("the re-entered child's start created %v, want a new Sandbox %s", api.created, doneSandbox)
 	}
@@ -347,6 +352,177 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	if got := storedClaim(planner.Token); got.Session != "saved-planner" || got.SessionFile != planner.SessionFile {
 		t.Fatalf("re-entered child's planner = %+v, want the session and resume path it recorded kept", got)
 	}
+}
+
+func (r *fenceRig) reopenChildAndStartPlanner(t *testing.T, child fenceIssue) shimwire.LauncherStart {
+	t.Helper()
+	const move = 3
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: child.Key, Project: child.Project, Revision: move, Open: true, Status: "todo",
+		Parent:    &dispatch.WorkflowTaskReference{Issue: r.root.Key, TaskKey: "default/child"},
+		Admission: dispatch.WorkflowAdmission{Eligible: true},
+	}
+	var readWithSlot bool
+	r.admission.UseTaskReader(func(key string) {
+		if key == child.Key {
+			if err := r.pool.QueryRow(r.ctx, `select exists (select 1 from slots where issue = $1)`, key).Scan(&readWithSlot); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	r.admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		if key != child.Key {
+			return dispatch.WorkflowSnapshot{}, fmt.Errorf("unexpected admission read of %s", key)
+		}
+		return snapshot, nil
+	}, func(string) {})
+	applyFact(t, r.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo,
+		Seq: move, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child.Title, Parent: r.root.Key, Rank: child.Rank}, r.engine, r.admission)
+	afterTodo := readIssue(t, r.pool, child.Key)
+	if afterTodo == nil || afterTodo.Generation != child.Generation+1 || afterTodo.Phase != phase.Admitted ||
+		afterTodo.Status != "todo" || afterTodo.Tree != child.Tree || intake.ParentKey(afterTodo.Parent) != r.root.Key {
+		t.Fatalf("child after the proven Todo = %+v, want generation %d awaiting its first phase in tree %s under %s\n%s",
+			afterTodo, child.Generation+1, child.Tree, r.root.Key, r.logs)
+	}
+	pass := func(id string) {
+		t.Helper()
+		ctx := r.admission.ReadTaskAdmission(r.ctx, []string{child.Key})
+		result, err := intake.ApplyFact(ctx, r.pool, "controller", id, intake.ControllerTick{}, r.engine, r.admission)
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("admit the re-entered child: %+v, %v", result, err)
+		}
+	}
+	pass("rank-reentered-child")
+	if err := testrank.DrainAdmission(r.ctx, r.pool, r.admission, r.engine, r.admission); err != nil {
+		t.Fatalf("rank the re-entered child: %v", err)
+	}
+	pass("admit-reentered-child")
+	after := readIssue(t, r.pool, child.Key)
+	if after == nil || after.Generation != afterTodo.Generation || after.Status != "in_progress" || !readWithSlot ||
+		after.Tree != child.Tree || intake.ParentKey(after.Parent) != r.root.Key {
+		t.Fatalf("child after admission = %+v, task read with committed slot = %t\n%s", after, readWithSlot, r.logs)
+	}
+	starts := startRequestsOf(t, r.pool, child.Key)
+	want := record.SuperviseRequest{Op: "start", Tree: child.Tree, Role: claim.RoleArchitect, Generation: after.Generation, Readmission: after.Readmitted()}
+	if want.Readmission == nil || want.Readmission.Seq != move || !reflect.DeepEqual(starts, []record.SuperviseRequest{want}) {
+		t.Fatalf("the re-entered child's queued starts = %+v, want only the architect start for Todo move %d\n%s", starts, move, r.logs)
+	}
+
+	board := newReadmitTaskBoard(child.Project)
+	board.placement = report.Placement{Workspace: "issue", PlaceKey: child.Key, Repository: child.Repo}
+	w := &workflowRuntime{pool: r.pool, bootStore: r.st, dispatch: board, dispatchProject: child.Project,
+		projectID: r.runner.project, outbox: r.runner, records: r.runner.records, engine: r.engine, log: r.runner.log, now: time.Now}
+	planner := dispatch.WorkflowTask{ID: "planner", Role: "planner", Agent: "planner", Type: "planning"}
+	plan := &dispatch.WorkflowPlan{ID: workflow.PlanID(child.Key, after.Generation), Generation: int64(after.Generation),
+		Source: record.PlanSourceDefault, Tasks: []dispatch.WorkflowTask{planner}}
+	slot := dispatch.WorkflowTaskSlot{ID: planner.ID, Key: liveTaskKey(map[string]any{"id": planner.ID}),
+		Role: planner.Role, Ready: true, ReadinessRevision: 1}
+	snapshot.Status, snapshot.Plan, snapshot.Tasks = after.Status, plan, []dispatch.WorkflowTaskSlot{slot}
+	if err := w.launchSelectedTask(r.ctx, snapshot, slot); err != nil {
+		t.Fatalf("take the child's ready planning task: %v", err)
+	}
+	grants := board.granted()
+	if len(grants) != 1 {
+		t.Fatalf("the child's ready planning task took %d attempts, want one", len(grants))
+	}
+	team, err := r.st.TaskTeamRun(r.ctx, child.Key)
+	if err != nil || team == "" {
+		t.Fatalf("the child's task team = %q, %v", team, err)
+	}
+	slot.Attempt, slot.TeamRun = grants[0], team
+	slot.Ready, slot.LaunchReady = false, true
+	slot.ReadinessRevision++
+	snapshot.Tasks[0] = slot
+	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: slot.Attempt, Task: planner.ID, TaskKey: slot.Key, TeamRun: team,
+		TeamProject: child.Project, PlanID: plan.ID, Current: true, Definition: planner}}
+
+	commands, stopController := r.observePlannerStart(t, child.sandbox)
+	err = w.launchSelectedTask(r.ctx, snapshot, slot)
+	stopController()
+	if err != nil {
+		t.Fatalf("launch the child's selected planning task: %v\n%s", err, r.logs)
+	}
+	select {
+	case started := <-commands:
+		token := mustClaimToken(t, child.Key, claim.RolePlanner)
+		bound, found, err := r.st.LatestTaskLaunch(r.ctx, child.Key, slot.Key, slot.Attempt)
+		if err != nil || !found || bound.BindingID == "" || bound.Launch != 1 || bound.Claim != token ||
+			bound.TeamRun != team || bound.ProcessGeneration == 0 || bound.ProcessGeneration != started.Generation || started.Claim != string(token) {
+			t.Fatalf("planner start of %s generation %d has custody %+v (found %t, error %v)",
+				started.Claim, started.Generation, bound, found, err)
+		}
+		worker := r.storedClaim(token)
+		if worker.Locator == nil || worker.Locator.Sandbox == nil || worker.Locator.Sandbox.PodUID != r.api.podUIDOf(child.sandbox) {
+			t.Fatalf("planner's launch left no locator in its new Sandbox: %+v", worker)
+		}
+		return started
+	default:
+		t.Fatalf("the child's selected planning attempt sent no start to its launcher\n%s", r.logs)
+		return shimwire.LauncherStart{}
+	}
+}
+
+func (r *fenceRig) observePlannerStart(t *testing.T, sandboxName string) (<-chan shimwire.LauncherStart, func()) {
+	t.Helper()
+	starts := make(chan shimwire.LauncherStart, 1)
+	r.api.onPodReady = func(pod, uid string, roles map[string]string) {
+		if pod != sandboxName {
+			return
+		}
+		const role = string(claim.RolePlanner)
+		hello := shimwire.LauncherHello{Role: role, Sandbox: pod, PodUID: uid, LauncherID: "returning-planner", Token: roles[role]}
+		handler, _, refusal := r.runtime.LauncherResolver()(hello)
+		if refusal != "" {
+			t.Errorf("the planner's launcher could not connect to its new Sandbox: %s", refusal)
+			return
+		}
+		server, peer := net.Pipe()
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			_ = peer.Close()
+			_ = server.Close()
+			testwait.Receive(t, "the returning planner's launcher to disconnect", done)
+		})
+		go handler.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+		go func() {
+			defer close(done)
+			writer := shimwire.NewWriter(peer)
+			if err := writer.WriteFrame(shimwire.LauncherState{}); err != nil {
+				return
+			}
+			reader := shimwire.NewReader(bufio.NewReader(peer))
+			for {
+				line, err := reader.ReadLine()
+				if err != nil {
+					return
+				}
+				frame, err := shimwire.Decode(line)
+				if err != nil {
+					t.Errorf("read the planner's launcher command: %v", err)
+					return
+				}
+				switch command := frame.(type) {
+				case shimwire.LauncherRefreshGitHub:
+					err = writer.WriteFrame(shimwire.LauncherRefreshGitHubResult{ID: command.ID, OK: true})
+				case shimwire.LauncherStart:
+					select {
+					case starts <- command:
+					default:
+						t.Error("the planner's launcher received a second start")
+						return
+					}
+					err = writer.WriteFrame(shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation})
+				default:
+					t.Errorf("the planner's launcher received %T", frame)
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+	}
+	return starts, r.api.loop(t, r.api.reconcile)
 }
 
 type fenceChild struct {
@@ -376,6 +552,8 @@ type fenceRig struct {
 	pool         *store.Pool
 	st           *store.Store
 	api          *issueSandboxAPI
+	runtime      *sandbox.Runtime
+	runner       *outbox
 	engine       *workflow.Engine
 	admission    *admit.Admission
 	logs         *syncBuffer
@@ -490,7 +668,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 		handlers: []intake.Handler{engine, admission}, log: logger, now: func() time.Time { return clock },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
-	rig := &fenceRig{ctx: ctx, pool: pool, st: st, api: api, engine: engine, admission: admission, logs: logs,
+	rig := &fenceRig{ctx: ctx, pool: pool, st: st, api: api, runtime: rt, runner: runner, engine: engine, admission: admission, logs: logs,
 		root: root, rootSandbox: rootSandbox, architect: architect, children: children, base: base}
 	rig.run = func(what string) {
 		t.Helper()
