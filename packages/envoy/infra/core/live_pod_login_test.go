@@ -204,8 +204,6 @@ func (h *podHub) mark(t *testing.T) {
 func (h *podHub) stored(t *testing.T) map[string]string {
 	t.Helper()
 	wholes := map[string]string{}
-	presence, err := native.PresenceKeySubject(podSession, "")
-	require.NoError(t, err)
 	for _, store := range podStores(t) {
 		stream, err := h.js.Stream(rigContext(t), store.Name())
 		require.NoError(t, err)
@@ -221,8 +219,10 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 		if store.Name() == "KV_"+native.PresenceBucket {
 			info, err := stream.Info(rigContext(t), jetstream.WithSubjectFilter(">"))
 			require.NoError(t, err)
-			delete(info.State.Subjects, presence)
-			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own record of the session, ", info.State.Subjects)
+			key, err := native.PresenceKey(podSession, "")
+			require.NoError(t, err)
+			delete(info.State.Subjects, testnats.KVSubject(native.PresenceBucket, key))
+			wholes[store.Name()] = fmt.Sprintf("%v beside the record that the listener writes of the session, ", info.State.Subjects)
 			continue
 		}
 		state := stream.CachedInfo().State
