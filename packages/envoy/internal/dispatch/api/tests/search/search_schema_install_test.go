@@ -43,18 +43,8 @@ func TestSearchRetriesSnippetsAndFinalDisplayTogether(t *testing.T) {
 			}
 			response := apitest.SchemaPageRequest(t, handler, target)
 			(*api.ServerBeforeSearchAskStatesForTest(served)) = nil
-			wantReads := 1
-			if moves != 0 {
-				wantReads = 2
-			}
-			if reads != wantReads {
-				t.Fatalf("search display prepared %d times, want %d", reads, wantReads)
-			}
-			if moves == 2 {
-				if response.Code != http.StatusServiceUnavailable || bytes.Contains(response.Body.Bytes(), []byte(`"results"`)) {
-					t.Fatalf("two moves: %d %s, want refusal without search results", response.Code, response.Body.Bytes())
-				}
-				return
+			if reads != moves+1 {
+				t.Fatalf("search display prepared %d times, want %d", reads, moves+1)
 			}
 			stable := apitest.SchemaPageRequest(t, handler, target)
 			got := apitest.DecodeBody[displaymodel.SearchResponse](t, response)

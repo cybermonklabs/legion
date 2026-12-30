@@ -61,7 +61,7 @@ func TestIssueTreePagesRetryCompletePreparationAfterSchemaInstalls(t *testing.T)
 	}{
 		{"ordinary", "", "with recent as (", "with recursive chain (ordinality, artifact_id", 3},
 		{"plan", "?view=plan", "with recursive held(key,title,status,parent,path,visible,closed,rank)", "with recursive chain (ordinality, artifact_id", 4},
-		{"conversation", "?view=conversation", "), tree as materialized (", "k(kind, id, above_kind, above_id, position)", 1},
+		{"conversation", "?view=conversation", "with recursive owned as materialized (", "k(kind, id, above_kind, above_id, position)", 1},
 		{"children", "?kind=issue", "select exists(select from ancestors where key=$4)", "select exists(select from ancestors where key=$4)", 1},
 	} {
 		t.Run(view.name, func(t *testing.T) {
@@ -99,18 +99,8 @@ func TestIssueTreePagesRetryCompletePreparationAfterSchemaInstalls(t *testing.T)
 					}
 					response := apitest.SchemaPageRequest(t, handler, target)
 					installs.install = nil
-					wantReads := 1
-					if moves > 0 {
-						wantReads *= 2
-					}
-					if reads != wantReads {
-						t.Fatalf("page preparation ran %d stages, want %d complete attempts", reads, wantReads)
-					}
-					if moves == 2 {
-						if response.Code != http.StatusServiceUnavailable || bytes.Contains(response.Body.Bytes(), []byte(`"nodes"`)) || response.Header().Get("ETag") != "" {
-							t.Fatalf("two moves: %d %s, want refusal without a page or validator", response.Code, response.Body.Bytes())
-						}
-						return
+					if reads != moves+1 {
+						t.Fatalf("page preparation ran %d stages, want %d complete attempts: %d %s", reads, moves+1, response.Code, response.Body.Bytes())
 					}
 					stable := apitest.SchemaPageRequest(t, handler, target)
 					if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), stable.Body.Bytes()) || response.Body.Len() > issuetree.MaxBytes {
