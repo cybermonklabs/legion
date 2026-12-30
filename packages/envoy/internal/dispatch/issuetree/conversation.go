@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -76,7 +77,7 @@ var conversationWalk = `with recursive items as materialized (
 	from messages m where m.issue_key = $1
 	union all
 	select 'ask', a.id::text, null, null, a.created_at, '1', null, false, false, ` + refs.VisibleKind("ask", "a.id::text", "$2") + `
-	from asks a where a.issue_key = $1
+	from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.CreatedAt) + ` a where a.issue_key = $1
 	union all
 	select n.kind, n.id, null, null, n.made_at, '1', null, false, false, ` + conversationNodeShown("n") + `
 	from (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
@@ -157,7 +158,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	coalesce(c.created_at, m.created_at, a.created_at, n.made_at),
 	coalesce(c.author, m.author, a.author, n.made_by), coalesce(c.edited_at, m.edited_at),
 	coalesce(n.attributes, '{}'::jsonb), coalesce(held.stated, '{}'::jsonb),
-	a.state, a.answer, ` + asks.NodeAnswerColumn("a") + `,
+	a.row_state, a.row_answer, a.node_answer,
 	served.addresses,
 	case when k.kind in ('` + kindRequirement + `', '` + kindCheck + `') then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
 	coalesce(above.words, ''), above.author,
@@ -167,7 +168,8 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	left join graph_nodes n on n.kind = k.kind and n.id = k.id
 	left join comments c on c.id = (case when k.kind = 'comment' then k.id end)::uuid
 	left join messages m on m.id = (case when k.kind = 'message' then k.id end)::uuid
-	left join asks a on a.id = (case when k.kind = 'ask' then k.id end)::uuid
+	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt,
+	askrows.RowState, askrows.RowAnswer, askrows.NodeAnswer) + ` a on a.id = (case when k.kind = 'ask' then k.id end)::uuid
 	left join lateral (
 		select d.issue_key, coalesce(d.project_key, '') as project_key, d.session_id, d.slug, d.kind, d.is_primary,
 			` + refs.VisibleKind("artifact", "d.ref_key", "$5") + ` and ` + access.DocumentClause("d", "$6") + ` as seen,
@@ -195,7 +197,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 			when '` + graphstore.KindIssue + `' then (select i.title from issues i where i.key = k.above_id)
 			when 'comment' then (select pc.body from comments pc where pc.id = k.above_id::uuid)
 			when 'message' then (select pm.body from messages pm where pm.id = k.above_id::uuid)
-			when 'ask' then (select pa.question from asks pa where pa.id = k.above_id::uuid)
+			when 'ask' then (select pa.question from ` + askrows.Judged(askrows.ID, askrows.Question) + ` pa where pa.id = k.above_id::uuid)
 			when '` + graphstore.KindConstraint + `' then (select ` + refs.StandingTextSQL("pn", "$5") + `
 				from graph_nodes pn where pn.kind = k.above_kind and pn.id = k.above_id)
 			else (select case when pv.asserted then pv.to_id end from graph_tuples pv

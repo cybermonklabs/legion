@@ -51,7 +51,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Act
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
-	reader := s.ReadDisplayTrees(ctx, core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	for index := range page.Nodes {
 		node := &page.Nodes[index]
 		reader.TextIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
@@ -139,7 +139,7 @@ func (s *server) conversationWriteAdmitted(r *http.Request, q core.Queryer) (boo
 			return s.RequestViewer(core.RequestWithViewer(r, caller.Actor).Context())
 		}, &route, r)
 	}
-	var refused *core.ApiError
+	var refused *apicode.Refused
 	if errors.As(refusal, &refused) {
 		return false, nil
 	}
