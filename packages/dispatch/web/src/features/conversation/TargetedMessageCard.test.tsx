@@ -261,8 +261,6 @@ test("an accepted attempt stored as failed reads out its failure, and promises n
         delivery: "steer",
         envelope_id: null,
         error: "The session refused the turn",
-        message_id: "message-1",
-        reply_id: null,
         session_id: "planner",
         state: "failed",
       },

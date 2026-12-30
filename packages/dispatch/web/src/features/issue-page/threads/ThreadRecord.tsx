@@ -19,7 +19,7 @@ import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
-import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+import { THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { depthStyle, ENTRY_INDENT, EntryActs, ReadMarkFoot, RecordEntry } from "./RecordEntry";
