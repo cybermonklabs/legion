@@ -138,9 +138,11 @@ class RoutingTest(unittest.TestCase):
         root = '//:ci_required_test'
         bus = '//packages/envoy/internal/bus:bus_test'
         command = f'//{listener}:listener_test'
-        self.assert_parts(tools=[root, '//packages/daemon:go_vet_darwin'], other=[command, bus])
-        self.assert_parts(tools=[root, '//packages/contracts:test'],
-                          other=[command, '//packages/envoy/infra/core:test', bus])
+        self.assert_parts(tools=[root, '//packages/daemon:go_vet_darwin'],
+                          programs=['//packages/envoy/cmd/cipherd:test', command],
+                          other=['//packages/envoy/cmdline:test', bus])
+        self.assert_parts(tools=[root, '//packages/contracts:test'], programs=[command],
+                          other=['//packages/envoy/infra/core:test', bus])
         self.assertEqual(ROUTER['plan']({listener}), [])
         self.assertEqual(ROUTER['plan']({'', listener + '-old'}), [])
         self.assertEqual(ROUTER['plan']({'', listener, 'packages/envoy/cmd/dispatch'}),
