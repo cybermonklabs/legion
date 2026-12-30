@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -456,9 +457,9 @@ func TestATokenOfAnotherBuildIntrospects(t *testing.T) {
 	}{
 		{"a later broker's", `jsonb_set(jsonb_set(request, '{session,extra,example_later_claim}', '{"example": true}'), '{session,extra,envoy_path}', '"example-later-path"')`,
 			oauthwire.SessionPath{Path: "example-later-path", Programs: []string{"native"}},
-			oauthwire.TokenRecords{Request: request, Registration: `["pod","pod-uid-1","implementer-g1"]`}},
-		{"an earlier broker's", `request #- '{session,extra,envoy_path}' #- '{session,extra,envoy_paths}' #- '{session,extra,session_registration}'`,
-			oauthwire.SessionPath{}, oauthwire.TokenRecords{Request: request}},
+			oauthwire.TokenRecords{Request: request, Registration: `["pod","pod-uid-1","implementer-g1"]`, Pod: "pod-uid-1"}},
+		{"an earlier broker's", `request #- '{session,origin}' #- '{session,extra,envoy_path}' #- '{session,extra,envoy_paths}' #- '{session,extra,session_registration}'`,
+			oauthwire.SessionPath{}, oauthwire.TokenRecords{Request: request, Pod: "pod-uid-1"}},
 	} {
 		tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set request = `+row.stored+` where signature = $1`, signature)
 		if err != nil || tag.RowsAffected() != 1 {
@@ -483,6 +484,16 @@ func (f *fixture) idOf(t *testing.T, query string, args ...any) string {
 	return id
 }
 
+func (f *fixture) shownIssued(t *testing.T, token string) int64 {
+	t.Helper()
+	_, signature, _ := strings.Cut(token, ".")
+	issued, err := strconv.ParseInt(f.idOf(t, `select request #>> '{session,subject_token,iat}' from oauth_access_tokens where signature = $1`, signature), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return issued
+}
+
 func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 	t.Parallel()
 	exchanged := func(t *testing.T, f *signInFixture, form url.Values, key *ecdsa.PrivateKey) string {
@@ -501,13 +512,13 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			f.registers(t, account, "Pod-UID-1", "implementer-g1")
 			token := exchanged(t, f, f.podPathForm(t, "Pod-UID-1", "implementer-g1", nil), newKey(t))
-			return f, token, oauthwire.TokenRecords{
+			return f, token, oauthwire.TokenRecords{Pod: "Pod-UID-1",
 				Registration: f.idOf(t, `select '["pod","' || pod_uid || '","' || session || '"]' from oauth_pod_sessions where session = 'implementer-g1'`)}
 		}},
 		{"a pod whose entry fixes its session", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			form := exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-daemon"), oauthwire.SubjectTokenTypeKubernetes, "")
-			return f, exchanged(t, f, form, newKey(t)), oauthwire.TokenRecords{}
+			return f, exchanged(t, f, form, newKey(t)), oauthwire.TokenRecords{Pod: "pod-uid-daemon"}
 		}},
 		{"a pane", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -545,14 +556,15 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			key := newKey(t)
 			token := exchanged(t, f, machineForm(t, f, "fleet-1"), key)
-			return f, token, oauthwire.TokenRecords{Credential: credentialOf(t, f, key)}
+			return f, token, oauthwire.TokenRecords{Credential: credentialOf(t, f, key), Account: signInMachine, Issued: f.shownIssued(t, token)}
 		}},
 		{"an actor", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := pilotFixture(t)
 			key := newKey(t)
 			registerPilot(t, f, key, 1)
 			token := exchanged(t, f, machineForm(t, f, pilotSession), key)
-			return f, token, oauthwire.TokenRecords{Binding: f.idOf(t, `select id::text from oauth_actor_bindings where session = $1`, pilotSession)}
+			return f, token, oauthwire.TokenRecords{Binding: f.idOf(t, `select id::text from oauth_actor_bindings where session = $1`, pilotSession),
+				Account: signInMachine, Issued: f.shownIssued(t, token)}
 		}},
 		{"an actor that renewed its token", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := pilotFixture(t)

@@ -1,0 +1,14 @@
+# service-end-hub-session-unread-end-is-an-end: an end that cannot be read refuses a session as one that the operator has ended.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionWhosePodOrAccountHasEndedIsRefused/an_account_while_nothing_answers
+--- a/packages/envoy/internal/cipher/natscallout/session_ended.go
++++ b/packages/envoy/internal/cipher/natscallout/session_ended.go
+@@ -19,7 +19,7 @@
+ 	})
+ 	switch {
+ 	case unread != nil:
+-		return refuse(labelLoginDatabase, "whether the operator has ended the pod or the account of this token cannot be read now, try again").because(unread)
++		return refuse(labelServiceEnded, "whether the operator has ended the pod or the account of this token cannot be read now, try again").because(unread)
+ 	case ended:
+ 		return refuse(labelServiceEnded, "service ended: the operator has ended the pod that this token comes from, or the tokens of its account up to the one that was traded for it")
+ 	}
