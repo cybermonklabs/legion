@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -453,6 +455,7 @@ func (x *copyPrivateIDs) keptWord(word string) bool {
 }
 
 func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects []string, repos []copyRename, seed uint64, checkpoint *copyScrubCheckpoint) (*copyPrivateIDs, error) {
+	phase := phaseTimer()
 	pool := database.Pool
 	byTable, err := keptTextColumns(ctx, pool)
 	if err != nil {
@@ -564,6 +567,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
 		}
 	}
+	phase("private-rows")
 	documents, err := privateVersionDocuments(ctx, pool, privateProjects)
 	if err != nil {
 		return nil, err
@@ -596,6 +600,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 
+	phase("versions-and-json")
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -622,6 +627,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			delete(words, word)
 		}
 	}
+	phase("public-words")
 	maps.DeleteFunc(words, func(word string, _ bool) bool { return publicJSON[word] })
 	private := slices.Sorted(maps.Keys(words))
 	for _, word := range private {
@@ -648,9 +654,11 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		}
 		x.keys[key] = image
 	}
+	phase("draw")
 	if err := x.avoidHeld(ctx, tx, tables); err != nil {
 		return nil, err
 	}
+	phase("avoid-held")
 	keyRenames := make([]copyRename, len(held))
 	for i, key := range held {
 		keyRenames[i] = copyRename{old: key, new: x.keys[key]}
@@ -664,6 +672,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
+	phase("documents")
 	restoreReadiness, err := pauseTriggers(ctx, tx, copyReadinessTriggers, nil)
 	if err != nil {
 		return nil, err
@@ -676,6 +685,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 
+	phase("json")
 	restore, err := pauseKeptByTriggers(ctx, tx, len(keyRenames) > 0)
 	if err != nil {
 		return nil, err
@@ -707,9 +717,11 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("drop the meaning vectors partition of %s, whose rows its new key holds: %w", r.old, err)
 		}
 	}
+	phase("rename-keys")
 	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), private); err != nil {
 		return nil, err
 	}
+	phase("rewrite-rows")
 	if err := x.rewriteEventReferences(ctx, tx, x.renamedKeys(privateProjects)); err != nil {
 		return nil, err
 	}
@@ -732,6 +744,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	phase("events-answers-commit")
 	return x, finishRenamedPrivateIDs(ctx, database, renamed, reseed)
 }
 
@@ -1606,4 +1619,12 @@ func dropOldKeyRows(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRep
 		}
 	}
 	return nil
+}
+
+func phaseTimer() func(string) {
+	last, whole := time.Now(), time.Now()
+	return func(name string) {
+		fmt.Fprintf(os.Stderr, "\nPHASE %s %d of %d ms\n", name, time.Since(last).Milliseconds(), time.Since(whole).Milliseconds())
+		last = time.Now()
+	}
 }
