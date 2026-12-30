@@ -163,7 +163,6 @@ go_test(
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/store",

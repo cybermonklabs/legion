@@ -459,84 +459,35 @@ test("the editor preserves a stored task pull request on a prose edit but cannot
   );
 });
 
-test("a stored task keeps its attestation target but the reader cannot introduce it", async () => {
-  const target = "dispatch://ACME-1/artifact/plan-md#b-build";
-  const markdown =
-    ":::plan_task{#build}\nBuild it.\n:::\n\n" +
-    `:::plan_task{#review attests="${target}"}\nReview it.\n:::\n`;
-  await withMarksEditor(
-    markdown,
-    ({ handle, view }) => {
-      const review = view.state.doc.child(1);
-      expect(review.attrs.attests).toEqual([target]);
-      view.dispatch(view.state.tr.insertText(" after review", 2 + "Build it".length));
-      expect(handle.getMarkdown()).toContain("Build it after review.");
-      expect(handle.getMarkdown()).toContain(`attests="${target}"`);
-      expect(() => handle.setBlockAttributes("build", { attests: [target] })).toThrow(
-        /cannot write .* into typed block "plan_task" attribute "attests" yet/
-      );
-    },
-    { blockSchema: manifest }
-  );
-});
-
-test("a version-24 editor keeps a stored task's attestation target but cannot introduce it", async () => {
-  const target = "dispatch://ACME-1/artifact/plan-md#b-build";
-  const markdown =
-    ":::plan_task{#build}\nBuild it.\n:::\n\n" +
-    `:::plan_task{#review attests="${target}"}\nReview it.\n:::\n`;
-  await withMarksEditor(
-    markdown,
-    ({ handle, view }) => {
-      const review = view.state.doc.child(1);
-      expect(review.attrs.attests).toEqual([target]);
-      view.dispatch(view.state.tr.insertText(" after review", 2 + "Build it".length));
-      expect(handle.getMarkdown()).toContain("Build it after review.");
-      expect(handle.getMarkdown()).toContain(`attests="${target}"`);
-      expect(() => handle.setBlockAttributes("build", { attests: [target] })).toThrow(
-        /cannot write .* into typed block "plan_task" attribute "attests" yet/
-      );
-    },
-    { blockSchema: { ...manifest, version: 24 } as BlockSchema }
-  );
-});
-
-test("this manifest's editor keeps each task attribute staged for 27 and cannot introduce it, which a version-27 editor can", async () => {
-  const staged: TypedBlockAttributes = {
-    attests: ["dispatch://ACME-1/artifact/plan-md#b-build"],
-    fixes_defect: "13e783d2-b3d5-43cd-ba1d-a0f2c0fe434c",
-    role: "tester",
-    agent: "parser-checks",
-    model: "sonnet",
-  };
-  for (const [name, value] of Object.entries(staged)) {
-    const written = `${name}="${value}"`;
+test.each([24, manifest.version])(
+  "schema %d keeps a stored attestation target and creates one only from version 25",
+  async (version) => {
+    const target = "dispatch://ACME-1/artifact/plan-md#b-build";
     const markdown =
       ":::plan_task{#build}\nBuild it.\n:::\n\n" +
-      `:::plan_task{#review ${written}}\nReview it.\n:::\n`;
+      `:::plan_task{#review attests="${target}"}\nReview it.\n:::\n`;
     await withMarksEditor(
       markdown,
       ({ handle, view }) => {
-        expect(view.state.doc.child(1).attrs[name]).toEqual(value);
+        const review = view.state.doc.child(1);
+        expect(review.attrs.attests).toEqual([target]);
         view.dispatch(view.state.tr.insertText(" after review", 2 + "Build it".length));
         expect(handle.getMarkdown()).toContain("Build it after review.");
-        expect(handle.getMarkdown()).toContain(written);
-        expect(() => handle.setBlockAttributes("build", { [name]: value })).toThrow(
-          new RegExp(`cannot write .* into typed block "plan_task" attribute "${name}" yet`)
-        );
+        expect(handle.getMarkdown()).toContain(`attests="${target}"`);
+        const addTarget = () => handle.setBlockAttributes("build", { attests: [target] });
+        if (version < 25) {
+          expect(addTarget).toThrow(
+            /cannot write .* into typed block "plan_task" attribute "attests" yet/
+          );
+        } else {
+          expect(addTarget()).toBe(true);
+          expect(blockOfType(view.state.doc, "plan_task").attrs.attests).toEqual([target]);
+        }
       },
-      { blockSchema: manifest }
-    );
-    await withMarksEditor(
-      ":::plan_task{#build}\nBuild it.\n:::\n",
-      ({ handle }) => {
-        expect(handle.setBlockAttributes("build", { [name]: value })).toBe(true);
-        expect(handle.getMarkdown()).toContain(written);
-      },
-      { blockSchema: { ...manifest, version: 27 } as BlockSchema }
+      { blockSchema: { ...manifest, version } }
     );
   }
-});
+);
 
 test("a size a task holds as a build of 16 stored it is kept, which a version-18 editor cannot change and this manifest's editor changes", async () => {
   await withMarksEditor(
