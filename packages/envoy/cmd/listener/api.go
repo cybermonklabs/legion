@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -2162,7 +2163,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// none of, so the claim records the admission of its own token first, as a registration
 		// does (subscribeHandler): the relay the refresh starts here has it, and the session's
 		// messages keep reaching it before its next registration.
-		d.consumers.admitHeld(r, body.SessionID)
+		defer d.consumers.admitHeld(r, body.SessionID)()
 		_, before := d.sessions.Lookup(body.SessionID)
 		// The registration is rewritten as self-subscribed through this listener from one read of
 		// the stream leader's record, written at that read's revision
@@ -3345,10 +3346,106 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			hold.checkCounters = d.checkCounters
 		}
 		reg := d.registration(ctx, budgetEnds, w, r, logger, body, hold)
+		projects := registeringProjects(r)
+		caller, brokerToken := brokerCaller(r)
+		principal := requestPrincipal(r)
+		keyThumbprint := caller.KeyThumbprint
+		presentedProof := body.RegistrationProof
+		body.RegistrationProof = ""
+		continues := func(held session.Admission) error {
+			if key, _, allowed, _ := held.RegistrationKey(keyThumbprint, presentedProof, caller.ActsForPersonOf(held.KeyPrincipal())); key != "" && !allowed {
+				return errRegistrationContinuity
+			}
+			return nil
+		}
+		var held recordedAccess
+		superseded := false
+		judged := sync.OnceValue(func() error {
+			held = readRecorded(ctx, d, body.SessionID)
+			unnamedSince, err := d.known.JudgeRegistration(ctx, body.SessionID, principal, continues)
+			superseded = !unnamedSince.IsZero() && d.storedUnderWay(held.entry, unnamedSince)
+			return err
+		})
+		refuseUnproven := func(err error) {
+			if errors.Is(err, errRegistrationContinuity) {
+				writeJSONError(w, http.StatusForbidden, err.Error())
+				return
+			}
+			logger.Warn("listener refused a registration whose principal it could not record first",
+				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
+			w.Header().Set("Retry-After", "1")
+			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
+		}
+		narrowOnce := sync.OnceValues(func() (kept []string, err error) {
+			if !superseded {
+				kept, superseded, err = narrowRecorded(ctx, d, body.SessionID, held, projects)
+			}
+			return kept, err
+		})
+		narrow := func() (kept []string, ok bool) {
+			kept, err := narrowOnce()
+			if err != nil {
+				logger.Warn("listener could not hold a session to the projects the token of its registration names; the registration is answered 503 registration_repair_failed",
+					slog.String("session_id", body.SessionID), slog.String("step", "narrow the session's recorded projects"), slog.String("error", err.Error()))
+				registrationRepairRefusal().writeRegistration(w, r, refusals, refusedRegistrationRepairFailed)
+			}
+			return kept, err == nil
+		}
+		refuseTopic := func(refusal *edgeRefusal) {
+			line := "edge listener refused a registration"
+			attrs := []slog.Attr{slog.String("session_id", body.SessionID), slog.String("reason", refusal.body.Reason), slog.Any("refused", refusal.body.Refused)}
+			if hold.private != nil {
+				line = "listener refused a registration following a topic of a private project its token does not name"
+			}
+			err := judged()
+			if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+				refuseUnproven(err)
+				return
+			}
+			if err == nil {
+				kept, ok := narrow()
+				if !ok {
+					return
+				}
+				if kept != nil {
+					attrs = append(attrs, slog.Any("narrowed_projects", kept))
+				}
+				if superseded {
+					attrs = append(attrs, slog.Bool("superseded", true))
+				} else if hold.private != nil {
+					if answer := reg.dropRefusedStored(ctx); answer != nil {
+						answer(w, r, refusals)
+						return
+					}
+				}
+			}
+			logger.Warn(line, attrs...)
+			cause := refusedTopicNotInProject
+			if refusal.body.Reason == edgeRepositoryNotInProject {
+				cause = refusedRepositoryNotInProject
+			}
+			refusal.writeRegistration(w, r, refusals, cause)
+		}
+		if brokerToken && !reg.numbered() && recordsBeyond(ctx, d, body.SessionID, projects) {
+			err := judged()
+			if errors.Is(err, errRegistrationContinuity) {
+				refuseUnproven(err)
+				return
+			}
+			if err == nil {
+				if _, ok := narrow(); !ok {
+					return
+				}
+			}
+		}
 		epochs, statedNames := statedEpochs(body.HolderEpochs)
 		stated := store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID))
 		rolesRenewed := false
 		answerOutage := func(err error) {
+			if superseded {
+				hold.answerRepositoryOutage(w, r, refusals, err)
+				return
+			}
 			var renewHeldRoles func(renewedAt int64)
 			if !rolesRenewed {
 				copied, stored := d.registrationInOutage(ctx, logger, body.SessionID, budgetEnds)
@@ -3369,7 +3466,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 					renewRoles(ctx, body, others, rowNaming(beside), renewedAt, slog.LevelInfo, stated.AdoptingNone().OnRecord(onlyStated))
 				}
 			}
-			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, machineID, renewHeldRoles, err)
+			hold.renewThroughOutage(ctx, d.sessions, machineID, renewHeldRoles)
+			hold.answerRepositoryOutage(w, r, refusals, err)
 		}
 		outage := func(err error) {
 			if reg.supersededAtLeader() {
@@ -3382,7 +3480,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			outage(err)
 			return
 		}
-		if topicRefusal != nil && reg.answersTopicRefusal(topicRefusal) {
+		if topicRefusal != nil && !reg.holdsTopicRefusal(topicRefusal) {
+			refuseTopic(topicRefusal)
 			return
 		}
 		if err := epochs.JudgeableBy(hold.roleRule()); err != nil {
@@ -3398,32 +3497,24 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			defer unlock()
 		}
-		if reg.answersHeldRefusal() {
+		if refusal := reg.heldTopicRefusal(); refusal != nil {
+			if reg.decide(false) {
+				refuseTopic(refusal)
+			}
 			return
 		}
-		principal := requestPrincipal(r)
-		caller, brokerToken := brokerCaller(r)
-		keyThumbprint := caller.KeyThumbprint
-		presentedProof := body.RegistrationProof
-		body.RegistrationProof = ""
 		err = reg.admit(principal, func(held session.Admission) error {
-			if key, _, allowed, _ := held.RegistrationKey(keyThumbprint, presentedProof, caller.ActsForPersonOf(held.KeyPrincipal())); key != "" && !allowed {
-				return errRegistrationContinuity
+			if err := continues(held); err != nil {
+				return err
 			}
 			d.checkCounters.Registrations.Inc([2]string{"path", "full"})
 			return nil
 		})
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
-			if errors.Is(err, errRegistrationContinuity) {
-				writeJSONError(w, http.StatusForbidden, err.Error())
-				return
-			}
-			logger.Warn("listener refused a registration whose principal it could not record first",
-				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
-			w.Header().Set("Retry-After", "1")
-			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
+			refuseUnproven(err)
 			return
 		}
+		superseded = false
 		defer func() {
 			if hold != nil && hold.scanCause != nil {
 				logger.LogEvent(registrationLogLevel(unchanged), "role registry fell back to a scan of the role bucket to release a session's claims of roles it may not hold; its claim view cannot be served",
@@ -3436,7 +3527,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		reg.stage()
 		defer reg.end()
 		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
-		projects := registeringProjects(r)
 		notice := d.consumers.registrationGap(body.SessionID)
 		defer notice.refused(logger)
 		move := d.consumers.registrationMove(body.SessionID)

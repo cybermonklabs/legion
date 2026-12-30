@@ -57,6 +57,7 @@ type registrationLifecycle struct {
 	released      []string
 	registered    *registeredSession
 	step          registrationStep
+	stored        func()
 }
 
 func (d *listenerDeps) registration(ctx context.Context, budgetEnds time.Time, w http.ResponseWriter, r *http.Request, logger *logging.Logger, body listenerwire.SubscribeRequest, hold *edgeTopicHold) *registrationLifecycle {
@@ -92,55 +93,15 @@ func (l *registrationLifecycle) supersededAtLeader() bool {
 	return err == nil && l.superseded(store.SupersededOrder(l.sessionID, row.InterestOrder, l.order))
 }
 
-func (l *registrationLifecycle) answersTopicRefusal(refusal *edgeRefusal) bool {
-	if l.hold.private != nil && l.numbered() {
-		l.heldRefusal = refusal
+func (l *registrationLifecycle) holdsTopicRefusal(refusal *edgeRefusal) bool {
+	if l.hold.private == nil || !l.numbered() {
 		return false
 	}
-	var narrowing refusedNarrowing
-	if l.hold.private != nil {
-		var answer func(http.ResponseWriter, *http.Request, *registrationRefusals)
-		if narrowing, answer = l.dropRefusedStored(l.ctx); answer != nil {
-			answer(l.w, l.r, l.d.registrationRefusals)
-			return true
-		}
-	}
-	l.writeTopicRefusal(refusal, narrowing)
+	l.heldRefusal = refusal
 	return true
 }
 
-func (l *registrationLifecycle) answersHeldRefusal() bool {
-	if l.heldRefusal == nil {
-		return false
-	}
-	if !l.decide(false) {
-		return true
-	}
-	narrowing, answer := l.dropRefusedStored(l.ctx)
-	if answer != nil {
-		answer(l.w, l.r, l.d.registrationRefusals)
-		return true
-	}
-	l.writeTopicRefusal(l.heldRefusal, narrowing)
-	return true
-}
-
-func (l *registrationLifecycle) writeTopicRefusal(refusal *edgeRefusal, narrowing refusedNarrowing) {
-	line := "edge listener refused a registration"
-	attrs := []slog.Attr{slog.String("session_id", l.sessionID), slog.String("reason", refusal.body.Reason), slog.Any("refused", refusal.body.Refused)}
-	if l.hold.private != nil {
-		line = "listener refused a registration following a topic of a private project its token does not name"
-		if narrowing.made {
-			attrs = append(attrs, slog.Any("narrowed_projects", narrowing.projects))
-		}
-	}
-	l.logger.Warn(line, attrs...)
-	cause := refusedTopicNotInProject
-	if refusal.body.Reason == edgeRepositoryNotInProject {
-		cause = refusedRepositoryNotInProject
-	}
-	refusal.writeRegistration(l.w, l.r, l.d.registrationRefusals, cause)
-}
+func (l *registrationLifecycle) heldTopicRefusal() *edgeRefusal { return l.heldRefusal }
 
 func (l *registrationLifecycle) answerRefusal(refusal *deliveryRefusal) {
 	if refusal.status == http.StatusConflict {
@@ -213,7 +174,7 @@ func (l *registrationLifecycle) read(ctx context.Context) (store.InterestDecisio
 
 func (l *registrationLifecycle) stage() {
 	if !l.numbered() {
-		l.d.consumers.admitHeld(l.r, l.sessionID)
+		l.stored = l.d.consumers.admitHeld(l.r, l.sessionID)
 		return
 	}
 	l.step = registrationDecided
@@ -289,6 +250,9 @@ func (l *registrationLifecycle) narrowFound(stood []string) {
 }
 
 func (l *registrationLifecycle) end() {
+	if l.stored != nil {
+		l.stored()
+	}
 	switch l.step {
 	case registrationDecided:
 	case registrationRowWon:
