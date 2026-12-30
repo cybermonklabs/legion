@@ -1,8 +1,12 @@
 package projectaccess
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"unicode"
+
+	"golang.org/x/net/idna"
 
 	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -22,8 +26,10 @@ func ClassifyMember(kind, address string, workspace []string) (rights.Member, er
 			return rights.MemberFull, nil
 		}
 		return rights.MemberLimited, nil
+	case "":
+		return rights.MemberUnknown, fmt.Errorf("projectaccess: no member kind is known for %s", address)
 	default:
-		return rights.MemberUnknown, ErrUnknownMemberKind
+		return rights.MemberUnknown, fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, kind, address)
 	}
 }
 
@@ -34,14 +40,6 @@ func onWorkspace(address string, workspace []string) bool {
 		strings.ContainsFunc(address, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 		return false
 	}
-	domain, valid := oidc.WorkspaceDomainALabel(strings.ToLower(domain))
-	if !valid {
-		return false
-	}
-	for _, configured := range workspace {
-		if domain == configured {
-			return true
-		}
-	}
-	return false
+	ascii, err := idna.Lookup.ToASCII(domain)
+	return err == nil && oidc.IsDomainName(ascii) && slices.Contains(workspace, ascii)
 }
