@@ -32,7 +32,7 @@ import (
 
 func privateExpiryRig(t *testing.T) (*privateRig, *expiryRig) {
 	t.Helper()
-	access := newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()})
+	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
 	access.relays.setOwned(false)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")
@@ -52,12 +52,13 @@ func (r *expiryRig) loseUnseen(t *testing.T) uint64 {
 	return gone
 }
 
-func (r *expiryRig) awaitReport(t *testing.T) {
+func (r *expiryRig) awaitReport(t *testing.T, sessions int) {
 	t.Helper()
 	testwait.Eventually(t, "the relay's run to judge the session's notice", func() bool {
 		record, held := r.deps.known.Get(r.sessionID)
 		return held && record.Expiry != nil && len(record.Expiry.Reports) > 0
 	})
+	r.awaitStartsJudged(t, sessions)
 }
 
 // awaitNoticeFrame stores mail until a frame carries a notice: no frame waits for the judgement at the relay's start.
@@ -206,14 +207,14 @@ func TestAFrontGapFoundByTheConsumersCreateIsNamedByThatRead(t *testing.T) {
 	t.Parallel()
 	var reads atomic.Int64
 	var expire atomic.Pointer[func()]
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	streamReads := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream, func(request []byte) ([]byte, error) {
 		if between := expire.Load(); between != nil && reads.Add(1) == 2 {
 			(*between)()
 		}
 		return request, nil
 	})
-	relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), streamReads.URL(), relayPauseFirst, relayPauseMax)
+	relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), before(t, url, streamReads.URL()), relayPauseFirst, relayPauseMax)
 	relay.url = url
 	rig := expiryRigOn(t, relay)
 	rig.join(t, expirySession)
@@ -381,7 +382,7 @@ func TestAFrameCarriesNoNoticeOfALossItsSessionMayNoLongerRead(t *testing.T) {
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	access.makePrivate(t, "PRIV")
 	rig.storeProjectMail(t, "INFRA")
 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
@@ -407,7 +408,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 		}},
 		{"before a first frame", func(t *testing.T, access *privateRig, rig *expiryRig, _ []session.ExpiryKey) {
 			standIn := rig.attach(t, answerDone)
-			rig.awaitReport(t)
+			rig.awaitReport(t, 1)
 			access.makePrivate(t, "PRIV")
 			rig.storeProjectMail(t, "INFRA")
 			frame := standIn.receive(t, 1)[0]
@@ -417,10 +418,10 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 			rig.relays.setOwned(false)
 		}},
 		{"before a frame that is sent again", func(t *testing.T, access *privateRig, rig *expiryRig, lost []session.ExpiryKey) {
-			fake := clocktest.New(time.Now())
+			fake := clocktest.New(rig.now())
 			rig.relays.clock = fake
 			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
-			rig.awaitReport(t)
+			rig.awaitReport(t, 1)
 			rig.storeProjectMail(t, "INFRA")
 			frame := standIn.receive(t, 1)[0]
 			rig.requireFrameNames(t, frame, lost...)
@@ -476,7 +477,7 @@ func TestAFrameTellsNoFrontGapItsSessionHasConfirmed(t *testing.T) {
 		t.Fatalf("remove the message at %d from the stream's front: %v", gone, err)
 	}
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	told := rig.requireFront(t, "at a registration before the first frame", back, gone)
 	rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
 	rig.store(t, rig.inbox())
@@ -505,13 +506,15 @@ func TestAResentFrameCarriesNoNoticeItsSessionHasConfirmed(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			relay, fake := newRelayRigUnownedOnFakeClock(t)
+			relay, fake := expiryRelay(t), clocktest.New(time.Now().Truncate(time.Millisecond))
+			relay.relays.clock = fake
+			holdRouteBounds(relay.deps)
 			rig := expiryRigOn(t, relay)
 			rig.join(t, expirySession)
 			rig.requireNoLoss(t, "before the loss", expiryReturn{})
 			lost := row.lose(t, rig)
 			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
-			rig.awaitReport(t)
+			rig.awaitReport(t, 1)
 			rig.store(t, rig.inbox())
 			frame := standIn.receive(t, 1)[0]
 			told := rig.requireFrameNames(t, frame, lost)
@@ -611,12 +614,12 @@ func TestANoticeOfExpiredMailWritesOneGapLineOfItsSession(t *testing.T) {
 
 func TestARecordTheWalkCouldNotReadTellsItsSessionOnce(t *testing.T) {
 	t.Parallel()
-	client, url := recordSizeBus(t, 0)
-	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
+	_, url := recordSizeBus(t, 0)
+	rig := expiryRigOn(t, expiryRelayOn(t, timedURL(t, url)))
 	wide := wideTopics(recordTestTopicCount, recordTestLongToken, "legion-controller")
 	wide = wide[:len(wide)-1]
 	rig.join(t, expirySession, wide...)
-	kv, err := client.JS().KeyValue(bus.KnownSessionBucket)
+	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatalf("open the known-session bucket: %v", err)
 	}
@@ -807,7 +810,7 @@ func TestARoleClaimKeepsTheWordOfTheSessionsHost(t *testing.T) {
 		t.Errorf("the claim's rewrite of the entry says that the host does not confirm")
 	}
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	rig.store(t, rig.inbox())
 	rig.requireFrameNames(t, standIn.receive(t, 1)[0], rig.lossKeys(t, lost)...)
 }
@@ -849,7 +852,7 @@ func TestAListenerWhoseCopyOfTheEntryIsOldClearsNoLossOfAHostThatConfirms(t *tes
 	}
 
 	standIn := rig.attach(t, func(relayedFrame) []string { return nil })
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	rig.store(t, rig.inbox())
 	first := standIn.receive(t, 1)[0]
 	if header := first.msg.Header; header.Get(bus.RelayHeaderGap) != "true" || header.Get(bus.RelayHeaderGapStreamSeq) != "" {
@@ -863,7 +866,7 @@ func TestAListenerWhoseCopyOfTheEntryIsOldClearsNoLossOfAHostThatConfirms(t *tes
 
 func TestATellingClearsNothingWhereTheLeaderHasNoAnswer(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	leader := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
 	client := relayRigClient(t, leader.URL(), bus.WithKeepInterval(backgroundReadsHeld))
 	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
@@ -927,7 +930,7 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 	for _, before := range []int32{1, 2} {
 		t.Run(fmt.Sprintf("replaced before read %d of the stream", before), func(t *testing.T) {
 			t.Parallel()
-			url := testnats.URL(t)
+			url := expiryURL(t)
 			js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("open JetStream beside the listener's connections: %v", err)
