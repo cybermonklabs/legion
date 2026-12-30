@@ -1,0 +1,18 @@
+# service-end-route-stops-after-a-failed-write: the end route does not write the login's half once the broker's has failed.
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/one-database/a-side-that-refuses-the-write
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/a-side-that-refuses-the-write
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -253,7 +253,10 @@
+ 	// A caller that goes away after the first half still gets the second one.
+ 	ctx := context.WithoutCancel(r.Context())
+ 	met, atBroker := s.endAtTheBroker(ctx, end)
+-	stored, atLogin := s.endAtTheLogin(ctx, end)
++	stored, atLogin := ends.Ended{}, atBroker
++	if atBroker == nil {
++		stored, atLogin = s.endAtTheLogin(ctx, end)
++	}
+ 	if atBroker != nil || atLogin != nil {
+ 		var meets *natsEndMeets
+ 		if atBroker == nil {

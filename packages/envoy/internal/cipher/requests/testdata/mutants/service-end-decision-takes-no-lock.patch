@@ -1,0 +1,15 @@
+# service-end-decision-takes-no-lock: a decision about a request does not hold the enrollment that asked, so an end does not wait for it.
+# package: ./internal/cipher/requests/
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/a_persons_approval
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/the_judges_grant
+--- a/packages/envoy/internal/cipher/requests/machine_state.go
++++ b/packages/envoy/internal/cipher/requests/machine_state.go
+@@ -3056,7 +3056,7 @@
+ 				and (enrollment_lease_live(e.lease_expires_at) or (`+enrollmentWouldGoDormant+`))),
+ 			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,'')
+ 		from requests req join enrollments e on e.id = req.enrollment_id
+-		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1 for share of e`, recordID).
++		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1`, recordID).
+ 		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID); err != nil {
+ 		return Decision{}, false, err
+ 	}
