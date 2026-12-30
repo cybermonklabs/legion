@@ -22,7 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-const (
+// The two times are variables for the tests of a rollout alone (test_time_unit.go).
+var (
 	replicaBeat    = 5 * time.Second
 	replicaLiveFor = 3 * replicaBeat
 )
@@ -240,6 +241,16 @@ func (r *policyReplica) Ready() error {
 		return errHeadBeyond
 	}
 	return nil
+}
+
+// anotherServes says whether a process of the profile generation in force serves at this address. After a greater one
+// is made current, the processes of the one before still say that they serve, and answer POLICY_STALE.
+func (r *policyReplica) anotherServes(ctx context.Context) (bool, error) {
+	head, err := r.store.PolicyIdentity(ctx)
+	if err != nil || head.Revision == 0 {
+		return false, err
+	}
+	return r.store.ServingSuccessor(ctx, r.row.Serves, head)
 }
 
 func (r *policyReplica) run(ctx context.Context) {

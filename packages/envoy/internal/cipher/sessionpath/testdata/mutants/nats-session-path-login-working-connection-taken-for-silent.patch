@@ -3,12 +3,12 @@
 # must fail: TestAMigrationThatWorksForLongKeepsItsConnection
 --- a/packages/envoy/internal/cipher/store/silence.go
 +++ b/packages/envoy/internal/cipher/store/silence.go
-@@ -85,7 +85,7 @@
+@@ -97,7 +97,7 @@
  		if err == nil {
  			err = apart.QueryRow(asking, `select case
  				when a.pid is null then true
--				when a.state like 'idle%' and a.state_change < clock_timestamp() - $2::interval then pg_terminate_backend(a.pid)
-+				when a.state_change < clock_timestamp() - $2::interval then pg_terminate_backend(a.pid)
+-				when (a.state like 'idle%' or a.wait_event = 'ClientRead') and a.state_change < clock_timestamp() - $3::interval then pg_terminate_backend(a.pid)
++				when a.state_change < clock_timestamp() - $3::interval then pg_terminate_backend(a.pid)
  				else false end
- 			from (select $1::int pid) b left join pg_stat_activity a using (pid)`, int32(backend), silenceLimit).Scan(&over)
+ 			from (select $1::int pid, $2::timestamptz backend_start) b left join pg_stat_activity a using (pid, backend_start)`, idle.process, idle.began, limit).Scan(&gone)
  		}

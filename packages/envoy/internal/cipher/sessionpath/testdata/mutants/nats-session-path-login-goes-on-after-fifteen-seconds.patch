@@ -1,0 +1,15 @@
+# nats-session-path-login-goes-on-after-fifteen-seconds: a copy goes on after 15 seconds in which no answer named another one, and one that serves can need 25 to say so again.
+# package: ./cmd/cipherd/
+# must fail: TestAnOutageOfBothDatabasesLetsNoCopyJoinBeforeItsTurn/they-go-silent-and-the-others-end
+# must fail: TestAnOutageOfBothDatabasesLetsNoCopyJoinBeforeItsTurn/they-close-each-connection-for-thirty-seconds
+--- a/packages/envoy/internal/cipher/logindb/turn.go
++++ b/packages/envoy/internal/cipher/logindb/turn.go
+@@ -25,7 +25,7 @@
+ 	pause, limit := turnUnseen/30, turnUnseen/12
+ 	seen, told := time.Now(), ""
+ 	for {
+-		left := turnUnseen - time.Since(seen)
++		left := turnUnseen/4 - time.Since(seen)
+ 		if left <= 0 {
+ 			slog.Warn("the NATS login's database: this copy goes on before its tables are ready", "reason", told)
+ 			return nil
