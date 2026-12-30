@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { focused, NOTICE_CLASS, PANEL, POPUP_IN_MODAL } from "./layers";
+import { focused, NOTICE_CLASS, openPanels, PANEL, POPUP_IN_MODAL } from "./layers";
 
 const ABOVE_MODAL = `[class~="${NOTICE_CLASS}"],${POPUP_IN_MODAL}`;
 const IN_TAB_ORDER = ':not([tabindex="-1"])';
@@ -19,12 +19,23 @@ const TAB_STOPS = [
 const openModals = new Set<HTMLElement>();
 const modalWatchers = new Set<() => void>();
 
-export function innermostModal(): HTMLElement | null {
+export function innermostOf(modals: Iterable<HTMLElement>): HTMLElement | null {
   let innermost: HTMLElement | null = null;
-  for (const modal of openModals) {
+  for (const modal of modals) {
     if (innermost === null || !modal.contains(innermost)) innermost = modal;
   }
   return innermost;
+}
+
+export function innermostModal(): HTMLElement | null {
+  return innermostOf(openModals);
+}
+
+export function partsOver(modal: HTMLElement): Element[] {
+  const opened = [...openModals];
+  const later = opened.slice(opened.indexOf(modal) + 1);
+  const popups = openPanels().filter((panel) => !opened.some((other) => other === panel));
+  return [...later, ...popups].filter((part) => !part.contains(modal));
 }
 
 export function watchModals(watcher: () => void): () => void {
