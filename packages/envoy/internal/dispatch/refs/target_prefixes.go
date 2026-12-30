@@ -50,6 +50,7 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 		order = append(order, id)
 	}
 	found := make(map[ShortID][]Candidate, len(order))
+	viewer.Documents = false
 	reads, origins := viewer.Projects, viewer.Origins
 	for _, read := range []func() error{
 		func() error { return itemShortIDCandidates(ctx, q, who, reads, "ask", asks, origins, found) },
@@ -133,18 +134,54 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	return rows.Err()
 }
 
+type messagePrefixPage struct {
+	short     ShortID
+	low, high string
+	size      int
+}
+
 func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, ids []ShortID, found map[ShortID][]Candidate) error {
-	if len(ids) == 0 {
-		return nil
+	var pages []messagePrefixPage
+	for _, id := range ids {
+		if low, high, ok := uuidRange(id.Prefix); ok {
+			pages = append(pages, messagePrefixPage{short: id, low: low, high: high})
+		}
 	}
-	lows, highs, issues := shortIDRanges(ids)
+	lowerBound := ">="
+	for len(pages) > 0 {
+		if err := readMessagePrefixPages(ctx, q, who, viewer, pages, lowerBound, found); err != nil {
+			return err
+		}
+		pages = slices.DeleteFunc(pages, func(page messagePrefixPage) bool {
+			return page.size < prefixCandidateLimit || page.low == page.high || len(found[page.short]) == prefixCandidateLimit
+		})
+		lowerBound = ">"
+	}
+	return nil
+}
+
+func readMessagePrefixPages(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, pages []messagePrefixPage, lowerBound string, found map[ShortID][]Candidate) error {
+	lows, highs, issues := make([]string, len(pages)), make([]string, len(pages)), make([]string, len(pages))
+	for index := range pages {
+		page := &pages[index]
+		lows[index], highs[index], issues[index] = page.low, page.high, page.short.Scope.IssueKey
+		page.size = 0
+	}
 	args := queryArgs{values: []any{lows, highs, issues}}
+	documents := ""
+	if viewer.Documents {
+		documents = `, ` + ScopeColumn("message", "c.id", args.reader(who))
+	}
+	scoped := ""
+	if issues[0] != "" {
+		scoped = ` and m.issue_key = p.issue_key`
+	}
 	candidates := `select p.n, m.*
 		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
 			select m.id, m.issue_key, m.body, ` + ItemMessage.postMarkColumns("m") + `
 			from messages m
-			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key` +
+			where m.id ` + lowerBound + ` p.low::uuid and m.id <= p.high::uuid` + scoped +
 		args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string { return access.MessageClause("m", bound) }) + `
 			order by m.id limit ` + prefixLimit + `
 		) m (id, issue_key, body, edited_at, deleted_at, deleted_by)`
@@ -160,12 +197,12 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 	}
 	rows, err := q.Query(ctx, `with recursive candidates as (`+candidates+`)`+threads+`
 		select c.n, c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body,
-		       c.edited_at, c.deleted_at, c.deleted_by`+columns+`
+		       c.edited_at, c.deleted_at, c.deleted_by`+columns+documents+`
 		from candidates c
 		left join issues i on i.key = c.issue_key
 		order by c.n, c.id`, args.values...)
 	if err != nil {
-		return fmt.Errorf("read the messages that %d short ids name: %w", len(ids), err)
+		return fmt.Errorf("read the messages that %d short ids name: %w", len(pages), err)
 	}
 	defer rows.Close()
 	type match struct {
@@ -178,13 +215,19 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 	for rows.Next() {
 		var ordinal int64
 		var id, project, body string
-		var issueKey, rootIssue, rootTarget *string
+		var issueKey, named, rootIssue, rootTarget *string
 		var replied bool
 		var marks postMarks
 		fields := append(append([]any{&ordinal, &id, &issueKey, &project, &body}, marks.targets()...), &rootIssue, &rootTarget, &replied)
-		if err := rows.Scan(fields...); err != nil {
-			return fmt.Errorf("scan the messages that %d short ids name: %w", len(ids), err)
+		if viewer.Documents {
+			fields = append(fields, &named)
 		}
+		if err := rows.Scan(fields...); err != nil {
+			return fmt.Errorf("scan the messages that %d short ids name: %w", len(pages), err)
+		}
+		page := &pages[ordinal-1]
+		page.size++
+		page.low = id
 		recipient, reads := viewer.Conversations.rootAdmission(rootIssue, rootTarget, replied)
 		if !reads {
 			continue
@@ -194,7 +237,10 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 			return err
 		}
 		recipients.add(recipient)
-		matches = append(matches, match{ids[ordinal-1], candidate, recipient})
+		if viewer.Documents {
+			candidate.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(named))
+		}
+		matches = append(matches, match{page.short, candidate, recipient})
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -204,7 +250,9 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 		return slices.DeleteFunc(matches, func(hit match) bool { return !hit.recipient.allowed(allowed) })
 	})
 	for _, hit := range read.Resolve(ctx, viewer.Conversations) {
-		found[hit.id] = append(found[hit.id], hit.candidate)
+		if len(found[hit.id]) < prefixCandidateLimit {
+			found[hit.id] = append(found[hit.id], hit.candidate)
+		}
 	}
 	return nil
 }

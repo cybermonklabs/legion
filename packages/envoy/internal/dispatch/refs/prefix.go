@@ -184,97 +184,21 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 }
 
 func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
-	lower, upper, ok := uuidRange(prefix)
-	if !ok || scope.Version != 0 || scope.Document != "" {
+	if scope.Version != 0 || scope.Document != "" {
 		return nil, nil
 	}
-	var args queryArgs
-	documents := ""
-	if viewer.Documents {
-		args.reader(who)
-		documents = `, ` + candidateScopeColumns()["message"]
-	}
-	candidates := `select m.id, m.issue_key, m.body, ` + ItemMessage.postMarkColumns("m") + `
-			from messages m
-			where m.id >= ` + args.param(lower) + `::uuid and m.id <= ` + args.param(upper) + `::uuid`
-	if scope.IssueKey != "" {
-		candidates += ` and m.issue_key = ` + args.param(scope.IssueKey)
-	}
-	candidates += args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
-		return access.MessageClause("m", bound)
-	}) + ` order by m.id limit ` + prefixLimit
-	threads, conversation := "", `, null::text, null::text, false`
-	if !viewer.Conversations.Every {
-		session := ""
-		if viewer.Conversations.Session != "" {
-			session = args.param(viewer.Conversations.Session)
-		}
-		threads, conversation = conversationSQL(`select c.id, c.issue_key, m.target, m.in_reply_to from candidates c join messages m on m.id = c.id`, "c.id", session)
-		threads = `, ` + threads
-	}
-	rows, err := q.Query(ctx, `with recursive candidates as (`+candidates+`)`+threads+`
-		select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by`+conversation+documents+`
-		from candidates c
-		left join issues i on i.key = c.issue_key
-		order by c.id`, args.values...)
-	if err != nil {
-		return nil, fmt.Errorf("read the messages an id prefix names: %w", err)
-	}
-	defer rows.Close()
-	var found []Candidate
-	var checks []conversationRecipient
-	var recipients recipientSet
-	for rows.Next() {
-		var id, project, body string
-		var issueKey, named, rootIssue, rootTarget *string
-		var marks postMarks
-		var replied bool
-		targets := append(append([]any{&id, &issueKey, &project, &body}, marks.targets()...), &rootIssue, &rootTarget, &replied)
-		if viewer.Documents {
-			targets = append(targets, &named)
-		}
-		if err := rows.Scan(targets...); err != nil {
-			return nil, fmt.Errorf("scan the messages an id prefix names: %w", err)
-		}
-		check, reads := viewer.Conversations.rootAdmission(rootIssue, rootTarget, replied)
-		if !reads {
-			continue
-		}
-		recipients.add(check)
-		candidate, err := itemCandidate("message", id, issueKey, project, "", body, viewer.Origins, marks)
-		if err != nil {
-			return nil, err
-		}
-		if viewer.Documents {
-			candidate.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(named))
-		}
-		found = append(found, candidate)
-		checks = append(checks, check)
-	}
-	if err := rows.Err(); err != nil {
+	short := ShortID{Kind: "message", Scope: scope, Prefix: prefix}
+	found := make(map[ShortID][]Candidate, 1)
+	if err := messageShortIDCandidates(ctx, q, who, viewer, []ShortID{short}, found); err != nil {
 		return nil, err
 	}
-	rows.Close()
-	if len(recipients) == 0 {
-		return found, nil
-	}
-	read := prepared(recipients, func(allowed map[conversationRecipient]bool) []Candidate {
-		result := make([]Candidate, 0, len(found))
-		for index, candidate := range found {
-			if checks[index].allowed(allowed) {
-				result = append(result, candidate)
-			}
-		}
-		return result
-	})
-	return read.Resolve(ctx, viewer.Conversations), nil
+	return found[short], nil
 }
 
 var candidateScopeColumns = sync.OnceValue(func() map[string]string {
 	return map[string]string{
 		"ask":     ScopeColumn("ask", "item.id", "$1"),
 		"comment": ScopeColumn("comment", "item.id", "$1"),
-		"message": ScopeColumn("message", "c.id", "$1"),
 	}
 })
 
