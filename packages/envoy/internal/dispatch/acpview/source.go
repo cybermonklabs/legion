@@ -167,9 +167,7 @@ func (s *Source) History(ctx context.Context, sessionID, before string) (agentst
 	if !ours || at.picture != noPicture {
 		return s.history(ctx, c, sessionID, at, ours)
 	}
-	reading, cancel := s.clock.WithTimeout(s.ctx, readTimeout)
-	defer cancel()
-	return s.oneRead(reading, sessionID, at, func() (agentstream.Frame, error) { return s.history(reading, c, sessionID, at, ours) })
+	return s.oneRead(s.ctx, sessionID, at, func() (agentstream.Frame, error) { return s.history(s.ctx, c, sessionID, at, ours) })
 }
 
 func (s *Source) history(ctx context.Context, c *client, sessionID string, at place, ours bool) (agentstream.Frame, error) {
@@ -226,6 +224,7 @@ type pictureRead struct {
 
 type client struct {
 	conn  *acpclient.Conn
+	clock clock.Clock
 	log   logID
 	first int64
 	last  int64
@@ -242,7 +241,7 @@ func (s *Source) join(ctx context.Context, sessionID string, take func(line)) (*
 	if err != nil {
 		return nil, fmt.Errorf("open a connection to the agent: %w", err)
 	}
-	c := &client{take: take}
+	c := &client{clock: s.clock, take: take}
 	c.conn, err = acpclient.Connect(ctx, rw, acpclient.Options{
 		Client: acp.Implementation{Name: "dispatch", Version: "1"}, Handler: c, Log: slog.Default(),
 	})
@@ -401,8 +400,14 @@ func (v *view) join(ctx context.Context) error {
 }
 
 func (v *view) connect(j *joining) {
-	ctx, cancel := v.source.clock.WithTimeout(v.source.ctx, joinTimeout)
+	ctx, cancel := context.WithCancel(v.source.ctx)
 	defer cancel()
+	v.mu.Lock()
+	v.leave = cancel
+	if v.closed {
+		cancel()
+	}
+	v.mu.Unlock()
 	err := v.start(ctx)
 	v.mu.Lock()
 	v.joining, j.err = nil, err
@@ -413,7 +418,9 @@ func (v *view) connect(j *joining) {
 func (v *view) start(ctx context.Context) error {
 	var early []line
 	size, missed, joined := 0, false, false
-	c, err := v.source.join(ctx, v.sessionID, func(l line) {
+	joining, cancel := v.source.clock.WithTimeout(ctx, joinTimeout)
+	defer cancel()
+	c, err := v.source.join(joining, v.sessionID, func(l line) {
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		if !joined {
@@ -428,59 +435,52 @@ func (v *view) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	reading, cancel := v.source.clock.WithTimeout(v.source.ctx, readTimeout)
-	defer cancel()
-	v.mu.Lock()
-	v.leave = cancel
-	if v.closed {
-		cancel()
-	}
-	v.mu.Unlock()
-	var f *fold
-	_, err = v.source.oneRead(reading, v.sessionID, place{}, func() (agentstream.Frame, error) {
-		var err error
-		f, _, err = v.source.read(reading, c, span{session: c.log.root, to: c.last, live: true}, contracts.AgentStreamHistoryBytes)
-		return nil, err
+	_, err = v.source.oneRead(ctx, v.sessionID, place{}, func() (agentstream.Frame, error) {
+		f, _, err := v.source.read(ctx, c, span{session: c.log.root, to: c.last, live: true}, contracts.AgentStreamHistoryBytes)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range c.state {
+			if l.number >= f.from {
+				f.setState(l)
+			}
+		}
+		if c.turn != f.turnID {
+			f.turn(f.last, c.turn)
+		}
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		for missed {
+			early, size, missed = nil, 0, false
+			v.mu.Unlock()
+			err := v.source.catchUp(ctx, c, f)
+			v.mu.Lock()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if v.closed {
+			return nil, errors.New("the page left")
+		}
+		v.client, v.fold, v.sent, joined = c, f, f.last, true
+		for _, l := range early {
+			if l.number > f.last {
+				v.take(l)
+			}
+		}
+		return nil, nil
 	})
 	if err != nil {
 		_ = c.conn.Close()
 		return err
-	}
-	for _, l := range c.state {
-		if l.number >= f.from {
-			f.setState(l)
-		}
-	}
-	if c.turn != f.turnID {
-		f.turn(f.last, c.turn)
-	}
-	v.mu.Lock()
-	for missed {
-		early, size, missed = nil, 0, false
-		v.mu.Unlock()
-		if err := v.source.catchUp(reading, c, f); err != nil {
-			_ = c.conn.Close()
-			return err
-		}
-		v.mu.Lock()
-	}
-	defer v.mu.Unlock()
-	if v.closed {
-		_ = c.conn.Close()
-		return errors.New("the page left")
-	}
-	v.client, v.fold, v.sent, joined = c, f, f.last, true
-	for _, l := range early {
-		if l.number > f.last {
-			v.take(l)
-		}
 	}
 	go v.waitForLoss(c)
 	return nil
 }
 
 func (v *view) waitForLoss(c *client) {
-	<-c.conn.Done()
+	<-c.conn.Delivered()
+	v.send()
 	v.source.mu.Lock()
 	if v.source.views[v.sessionID] == v {
 		delete(v.source.views, v.sessionID)

@@ -24,7 +24,7 @@ type cut struct {
 
 func (f *fold) page(rows, size int) cut {
 	all := f.records()
-	i := len(all) - min(f.given, len(all))
+	i := f.left(all)
 	var frames []json.RawMessage
 	for ; i > 0 && len(frames) < rows; i-- {
 		frame := f.frame(all[i-1])

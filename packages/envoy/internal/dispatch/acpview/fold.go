@@ -26,6 +26,8 @@ const (
 	reasoningPart  = "reasoning"
 	textPart       = "text"
 	cannotStopText = "Dispatch cannot stop this agent yet."
+	notShown       = "… (the start of this output is not shown)\n"
+	forgottenText  = contracts.AgentStreamHistoryBytes
 )
 
 type fold struct {
@@ -108,6 +110,7 @@ type call struct {
 	shown    int64
 	at       int64
 	failed   bool
+	cut      bool
 }
 
 type stateFrame struct {
@@ -393,7 +396,7 @@ func (f *fold) toolCall(l line, begins bool) {
 	u := l.update
 	c := f.calls[u.ToolCallID]
 	if c == nil {
-		c = &call{id: u.ToolCallID, first: l.number}
+		c = &call{id: u.ToolCallID, first: l.number, cut: !begins}
 		f.calls[u.ToolCallID] = c
 	}
 	c.shown = l.number
@@ -482,11 +485,11 @@ func (c *call) take(l line, ended bool) toolOutput {
 }
 
 func (c *call) result() string {
-	if c.streamed.units == 0 || c.row == nil && c.output != "" {
+	switch {
+	case c.cut && c.output == "":
+		return notShown + c.streamed.String()
+	case c.cut || c.streamed.units == 0:
 		return c.output
-	}
-	if c.row == nil {
-		return "… (the start of this output is not shown)\n" + c.streamed.String()
 	}
 	return c.streamed.String()
 }
@@ -598,7 +601,7 @@ func (f *fold) subagentUpdate(l line) {
 	u := l.update
 	kid := f.addKid(u.SessionID, l.at)
 	kid.own = true
-	kid.title, kid.agent = cmp.Or(u.Title, kid.title), cmp.Or(u.Description, kid.agent)
+	kid.name(u.Title, u.Description)
 	var state struct {
 		State      string `json:"state"`
 		StopReason string `json:"stopReason"`
@@ -614,6 +617,11 @@ func (f *fold) subagentUpdate(l line) {
 		kid.set("pending", l.at)
 	}
 	f.subagents(l.number)
+}
+
+func (s *subagent) name(title, agent string) {
+	s.title = cmp.Or(capText(title, contracts.AgentStreamWorkTextChars), s.title)
+	s.agent = cmp.Or(capText(agent, contracts.AgentStreamWorkTextChars), s.agent)
 }
 
 func (s *subagent) set(state string, at int64) {
@@ -641,7 +649,7 @@ func (f *fold) taskProgress(l line, output toolOutput) {
 			continue
 		}
 		kid = f.addKid(task.ID, l.at)
-		kid.title, kid.agent = cmp.Or(task.Description, kid.title), cmp.Or(task.Agent, kid.agent)
+		kid.name(task.Description, task.Agent)
 		state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
 		if state = cmp.Or(state, "incomplete"); state != kid.state {
 			kid.set(state, l.at)
@@ -654,16 +662,20 @@ func (f *fold) taskProgress(l line, output toolOutput) {
 }
 
 func (f *fold) subagents(number int64) {
-	kept := slices.Clone(f.kids)
-	for len(kept) > contracts.AgentStreamSubagents {
-		oldest := max(slices.IndexFunc(kept, (*subagent).ended), 0)
-		kept = slices.Delete(kept, oldest, oldest+1)
-	}
+	more := len(f.kids) - contracts.AgentStreamSubagents
+	kept := slices.DeleteFunc(slices.Clone(f.kids), func(kid *subagent) bool {
+		if more <= 0 || !kid.ended() {
+			return false
+		}
+		more--
+		return true
+	})
+	kept = kept[max(0, more):]
 	frame := subagentsFrame{head: f.head("subagents", number), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
 	for _, kid := range kept {
 		shown := subagentRow{
-			ID: kid.id, Title: capText(cmp.Or(kid.title, kid.id), contracts.AgentStreamWorkTextChars), State: kid.state,
-			Agent: capText(kid.agent, contracts.AgentStreamWorkTextChars), Activity: kid.activity,
+			ID: kid.id, Title: cmp.Or(kid.title, capText(kid.id, contracts.AgentStreamWorkTextChars)), State: kid.state,
+			Agent: kid.agent, Activity: kid.activity,
 			StartedAt: kid.startedAt, EndedAt: kid.endedAt,
 		}
 		if kid.own {
@@ -674,9 +686,14 @@ func (f *fold) subagents(number int64) {
 	f.state["subagents"] = stateFrame{number, frame}
 }
 
+func (f *fold) left(records []record) int {
+	line, _ := slices.BinarySearchFunc(records, f.before-1, func(r record, line int64) int { return cmp.Compare(r.place, line) })
+	return max(line, len(records)-f.given)
+}
+
 func (f *fold) forget(rows int) {
 	records := f.records()
-	oldest, size := len(records)-min(f.given, len(records)), 0
+	oldest, size := f.left(records), 0
 	for kept := 0; oldest > 0 && kept < 2*rows && size < 2*contracts.AgentStreamHistoryBytes; kept++ {
 		oldest--
 		size += records[oldest].size()
@@ -696,14 +713,19 @@ func (f *fold) forget(rows int) {
 	shown := func(number int64) bool { return number >= place && (f.before == 0 || number < f.before) }
 	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return !shown(r.first) })
 	maps.DeleteFunc(f.replies, func(_ string, r *row) bool { return !f.goesOn(r) })
+	maps.DeleteFunc(f.events, func(_ string, r *row) bool { return !shown(r.first) })
 	f.done = slices.DeleteFunc(f.done, func(c *call) bool { return !shown(c.ended) })
-	for id, c := range f.calls {
+	text := 0
+	for _, c := range slices.SortedFunc(maps.Values(f.calls), func(a, b *call) int { return cmp.Compare(b.first, a.first) }) {
 		switch {
 		case c.ended == 0 || shown(c.ended) || c.row != nil && shown(c.row.first):
 		case c.ended < place:
-			f.calls[id] = &call{id: id, name: c.name, first: c.first, ended: c.ended, at: c.at, failed: c.failed}
+			c.row, c.title, c.args, c.shown = nil, "", "", 0
+			if text += len(c.output) + c.streamed.units; text > forgottenText {
+				c.output, c.streamed, c.cut = "", capped{}, true
+			}
 		default:
-			delete(f.calls, id)
+			delete(f.calls, c.id)
 		}
 	}
 	f.turnEnds = slices.DeleteFunc(f.turnEnds, func(end int64) bool { return end < place })
