@@ -23,8 +23,10 @@ _GO_READS = [
 _GENERATED = [
     "dist/**",
     "schemas/dispatch-openapi.json",
+    "schemas/dispatch-openapi-test-hooks.json",
     "schemas/dispatch-openapi-v2.json",
     "src/dispatch-api.generated.ts",
+    "src/dispatch-api-test-hooks.generated.ts",
     "src/dispatch-api-v2.generated.ts",
 ]
 
@@ -147,6 +149,7 @@ filegroup(
     name = "api_documents",
     srcs = glob([
         "schemas/dispatch-openapi/**",
+        "schemas/dispatch-openapi-test-hooks/**",
         "schemas/dispatch-openapi-v2/**",
     ]) + [
         "scripts/gen-api.ts",
@@ -545,6 +548,7 @@ exports_files(
         "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/role-service.json",
+        "fixtures/envoy-native/session-list.json",
         "fixtures/envoy-native/session-mail.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
@@ -744,6 +748,16 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/text:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/native-session-grant.json",
+    ],
+    visibility = [
+        "//packages/envoy/nativeclient:__pkg__",
     ],
 )
 

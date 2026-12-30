@@ -1045,7 +1045,7 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 //
 // NamedTargets is the route of each agent (`session:<id>`) and each role (`role:<token>`) the
 // answer's text names, each once and in the order the text names them, read by the rules of a
-// comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
+// comment's body (asking.Answer.Named): a reference inside code names nobody, a person is not
 // told, and a reference no route reads names nobody. The outbox sends the event to each of them
 // as it sends it to a follower, and every copy carries the list, the
 // outbox's stand-in for an event the bus refused among them (it keeps this list whole, whatever

@@ -62,7 +62,7 @@ func (s *server) markedDeleteAdmits(ctx context.Context, q core.Queryer, flag de
 	if err != nil {
 		return id, false, err
 	}
-	return id, flag.Allows(project) && core.ViewerReads(viewer.Projects, project), nil
+	return id, flag.Allows(project) && viewer.Projects.Reads(project), nil
 }
 
 func (s *server) deleteArtifact(w http.ResponseWriter, r *http.Request) {

@@ -26,6 +26,7 @@ const (
 	CallerPersonApprove
 	CallerOwnSession
 	CallerLegionDaemon
+	CallerFenceRaiser
 	CallerRoleHolderDaemon
 	CallerNoticeDaemon
 	CallerResultsToken
@@ -79,6 +80,7 @@ type CallerKindFacts struct {
 	refuse             func(s *Server, w http.ResponseWriter, r *http.Request, rule CallerRule)
 	ScopeRefuses       CallerRefusal                                                           `json:"-" dispatch:"private"`
 	Refuses            CallerRefusal                                                           `json:"-" dispatch:"private"`
+	FenceRefuses       CallerRefusal                                                           `json:"-" dispatch:"private"`
 	LateRefuses        CallerRefusal                                                           `json:"-" dispatch:"private"`
 	LateGate           func(s *Server, route ApiRoute, next http.HandlerFunc) http.HandlerFunc `json:"-" dispatch:"private"`
 	SocketGate         func(s *Server, next http.HandlerFunc) http.HandlerFunc                 `json:"-" dispatch:"private"`
@@ -119,6 +121,9 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 	case CallerLegionDaemonForAPI:
 		return CallerKindFacts{Name: "callerLegionDaemon", Auth: "any", code: apicode.StepWriter, Path: "key", Record: true,
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateDaemonWriter}
+	case CallerFenceRaiserForAPI:
+		return CallerKindFacts{Name: "callerFenceRaiser", Auth: "any", code: apicode.FenceWriter, Path: "key",
+			refuse: (*Server).refuseFenceRaiser, FenceRefuses: refusesFenceRaiser}
 	case CallerRoleHolderDaemonForAPI:
 		return CallerKindFacts{Name: "callerRoleHolderDaemon", Auth: "any", code: apicode.RoleHolderForbidden, Path: "key",
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateDaemonWriter}
@@ -322,14 +327,14 @@ func (s *Server) gateTaskCustodyWriter(route ApiRoute, next http.HandlerFunc) ht
 
 func (facts CallerKindFacts) Lacks() string {
 	refusesUnlisted := facts.RefusesUnlisted || facts.LateRefusesUnlisted
-	refuses := refusesUnlisted || facts.ScopeRefuses != nil || facts.Refuses != nil || facts.LateRefuses != nil || facts.LateGate != nil || facts.SocketGate != nil
+	refuses := refusesUnlisted || facts.ScopeRefuses != nil || facts.Refuses != nil || facts.FenceRefuses != nil || facts.LateRefuses != nil || facts.LateGate != nil || facts.SocketGate != nil
 	switch {
 	case facts.Auth == "":
 		return "states no auth, which the route indexes name"
 	case refuses && facts.code.IsZero() && facts.refuse == nil:
 		return "refuses a caller and states no code to refuse it with"
 	case !facts.code.IsZero() && !refuses:
-		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (scopeRefuses, refuses, refusesUnlisted, lateRefuses, lateRefusesUnlisted, lateGate, socketGate)"
+		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (scopeRefuses, refuses, refusesUnlisted, fenceRefuses, lateRefuses, lateRefusesUnlisted, lateGate, socketGate)"
 	case !facts.code.IsZero() && facts.refuse == nil && facts.Message == "":
 		return "states a code, " + facts.code.Name() + ", and no message to write it with"
 	case facts.BrowserLate && facts.LateRefuses == nil && !facts.LateRefusesUnlisted && facts.LateGate == nil:

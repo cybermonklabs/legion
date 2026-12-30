@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	postgresCancelRequestCode = 80877102
+	PostgresCancelRequestCode = 80877102
 	postgresProtocolMajor3    = 3
 )
 
@@ -111,7 +111,7 @@ func (p *PostgresProxy) serve(client net.Conn) {
 		return
 	}
 	code := binary.BigEndian.Uint32(startup[4:8])
-	if code == postgresCancelRequestCode || code>>16 != postgresProtocolMajor3 {
+	if code == PostgresCancelRequestCode || code>>16 != postgresProtocolMajor3 {
 		return
 	}
 	upstream, err := net.Dial(p.network, p.address)

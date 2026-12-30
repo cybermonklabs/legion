@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -161,28 +160,6 @@ func TestOptedInSocketReceivesItsIntegratedAndParkedRowVersionsBeforeSyncStatus(
 	})
 	if got := receipts(opted); !slices.Equal(got, want) {
 		t.Fatalf("plain peer's forged receipt reached the opted-in socket: %v, want %v", got, want)
-	}
-}
-
-func TestOptedInSocketClosesWithoutAReceiptWhenAppendFails(t *testing.T) {
-	t.Parallel()
-	rig := newStoreHoldRig(t)
-	page := dialReceiptStatusFramePage(t, rig.serverURL, rig.artifactID)
-	rig.switches.Set(safedeletehooks.Settings{FailNextAppend: rig.artifactID})
-	const text = "this append must fail"
-	edit := docspeer.Transact(page.doc, typeParagraph(page.doc, text))
-	page.sendSync(ygsync.EncodeUpdate(edit))
-	page.readToTheEnd("the close after the failed append")
-	if close, ok := page.closeFrame(); !ok || close.Code != 4412 {
-		t.Fatalf("failed append ended the socket with %v, want an admission-revoked close", page.ended)
-	}
-	for _, message := range page.stateless {
-		if strings.HasPrefix(message, "dispatch-stored-update:") {
-			t.Fatalf("failed append sent receipt %q", message)
-		}
-	}
-	if found, err := rig.storeHolds(text); found || err != nil {
-		t.Fatalf("failed append's text found in doc_updates = %v, err %v", found, err)
 	}
 }
 

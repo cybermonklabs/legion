@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,7 +16,6 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -37,48 +35,12 @@ func writeIssueClosed(t *testing.T, database *store.Store, issueKey string, clos
 	}
 }
 
-func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
-	t.Helper()
-	return newHeldAppendsServiceWithCloseMargin(t, database, 0)
-}
-
-func newHeldAppendsServiceWithCloseMargin(t *testing.T, database *store.Store, margin time.Duration) (*Service, *httptest.Server) {
-	t.Helper()
-	service := New(Deps{
-		Store:       database,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
-		CloseMargin: margin,
-		TestHooks:   true,
-	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	return service, newTestServer(t, service)
-}
-
 func writeIssueClosedAgo(t *testing.T, database *store.Store, issueKey string, closedAgo time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
 		`update issues set closed_at = now() - make_interval(secs => $2) where key = $1`, issueKey, closedAgo.Seconds()); err != nil {
 		t.Fatalf("close issue %s %v ago: %v", issueKey, closedAgo, err)
 	}
-}
-
-func closeIssueOnItsOwnGoroutine(t *testing.T, service *Service, issueKey string) chan struct{} {
-	t.Helper()
-	writeIssueClosed(t, service.store, issueKey, true)
-	handled := make(chan struct{})
-	go func() {
-		defer close(handled)
-		service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), issueKey)
-	}()
-	return handled
 }
 
 func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {

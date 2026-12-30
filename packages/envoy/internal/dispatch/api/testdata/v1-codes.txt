@@ -435,5 +435,4 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 # SESSION_IN_GROUP 409 # #13826, the Delivery page's session-group routes are gone
 
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
-# SEARCH_COVERAGE_NOT_FILLED 503 # #14158 removed the fill of the coverage counts, so the coverage route reads them without waiting
 # SEARCH_ITEMS_NOT_FILLED 503 # #14158 removed the search_items fill, so no search of the present waits for it

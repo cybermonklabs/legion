@@ -103,8 +103,8 @@ func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (St
 }
 
 // StoredUnchecked reads what Locked reads of an ask, its row's state among it, for a check of whether the
-// ask would refuse a write. It asks for no lock of the owner and knows of no write that a transaction
-// queued. It fails with pgx.ErrNoRows where no ask has the id.
+// ask would refuse a write. Its caller has found that the request may see the ask. It asks for no lock of
+// the owner and knows of no write that a transaction queued. It fails with pgx.ErrNoRows where no ask has the id.
 func StoredUnchecked(ctx context.Context, q store.Queryer, id string) (Stored, error) {
 	var read storedRead
 	if err := read.scan(q.QueryRow(ctx, storedStatement(ctx), canonicalID(id))); err != nil {
