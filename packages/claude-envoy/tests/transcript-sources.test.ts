@@ -38,6 +38,20 @@ const releases = rowReleases()
 const temporary = temporaryDirectories("transcript-sources")
 const SESSION_HOOK = resolve(import.meta.dir, "..", "hooks", "session-hook.ts")
 
+const ASKS = 5
+
+async function askedUntilComplete(
+  served: (transcriptId: string, session: string) => TranscriptSources,
+  transcriptId: string,
+): Promise<TranscriptSources> {
+  let answer = served(transcriptId, transcriptId)
+  for (let asked = 1; answer.kind === "incomplete" && asked < ASKS; asked += 1) {
+    await turn()
+    answer = served(transcriptId, transcriptId)
+  }
+  return answer
+}
+
 interface ClaudeStart {
   readonly session_id: string
   readonly source: string | undefined
@@ -208,7 +222,7 @@ test.each([
     await begin(fork, {
       argv: argv?.(first.session_id) ?? ["--fork-session", "--resume", copy],
     })
-    expect(claudeTranscriptSources(config)(fork.session_id, fork.session_id)).toEqual(
+    expect(await askedUntilComplete(claudeTranscriptSources(config), fork.session_id)).toEqual(
       named
         ? { kind: "sessions", sessions: [first.session_id] }
         : { kind: "incomplete", sessions: [] },
@@ -666,14 +680,14 @@ test("a start that begins a transcript is judged anew, whatever list an earlier 
   const { begin, config, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
   const [first, fork] = starts
   const id = fork.session_id
-  const says = () => claudeTranscriptSources(config)(id, id)
+  const says = () => askedUntilComplete(claudeTranscriptSources(config), id)
   await begin(first, { argv: first.argv.slice(1) })
   await begin({ ...first, session_id: id }, { argv: ["--session-id", id] })
   await rm(transcriptOf(id))
-  expect(says()).toEqual(NONE)
+  expect(await says()).toEqual(NONE)
 
   await begin(fork, { argv: [...fork.argv.slice(1), "--session-id", id] })
-  expect(says()).toEqual({ kind: "sessions", sessions: [first.session_id] })
+  expect(await says()).toEqual({ kind: "sessions", sessions: [first.session_id] })
 })
 
 test("the server searches for a list until the transcript stands beside it, and not after that", async () => {
@@ -786,7 +800,7 @@ test("a transcript that moved to another folder is read beside its new place, an
   const there = transcriptOf(first.session_id)
   const moved = join(config, "projects", "-moved", `${first.session_id}.jsonl`)
   const served = claudeTranscriptSources(config)
-  expect(served(first.session_id, first.session_id)).toEqual(NONE)
+  expect(await askedUntilComplete(served, first.session_id)).toEqual(NONE)
 
   await mkdir(dirname(moved), { recursive: true })
   await rename(there, moved)
@@ -1074,34 +1088,34 @@ test("a list that a pod's launcher marked is not whole, whatever a later start p
     id,
   )
   const sessions = ["3f1d6a52-8c47-4e0b-9d35-71c2b8a4e6f0"]
-  const stated = () => claudeTranscriptSources(config)(id, id)
+  const stated = () => askedUntilComplete(claudeTranscriptSources(config), id)
   const file = transcriptOf(id).replace(/\.jsonl$/, pane.sourcesSuffix)
 
   const whole = marked.split("\n").slice(0, 2)
   await writeFile(file, `${whole.join("\n")}\n`)
-  expect(stated()).toEqual({ kind: "sessions", sessions })
+  expect(await stated()).toEqual({ kind: "sessions", sessions })
 
   await writeFile(file, marked)
-  expect(stated()).toEqual({ kind: "incomplete", sessions })
+  expect(await stated()).toEqual({ kind: "incomplete", sessions })
 
   await begin({ ...first, source: "resume" }, { argv: pane.resumed.slice(1), bridged: id })
-  expect(stated()).toEqual({ kind: "incomplete", sessions })
+  expect(await stated()).toEqual({ kind: "incomplete", sessions })
 })
 
 test("a kept list that is empty or cannot be read is no statement that nothing is missing", async () => {
   const { begin, config, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
   const [{ argv, ...first }] = starts
   await begin({ argv, ...first }, { argv: argv.slice(1) })
-  const stated = () => claudeTranscriptSources(config)(first.session_id, first.session_id)
-  expect(stated()).toEqual({ kind: "none" })
+  const stated = () => askedUntilComplete(claudeTranscriptSources(config), first.session_id)
+  expect(await stated()).toEqual({ kind: "none" })
 
   for (const text of ['{"complete":true,"sess', "", "\n\n\n"]) {
     await writeFile(keptOf(transcriptOf(first.session_id)), text)
-    expect(stated()).toEqual({ kind: "incomplete", sessions: [] })
+    expect(await stated()).toEqual({ kind: "incomplete", sessions: [] })
   }
 
   await begin({ ...first, argv, source: "resume" }, { argv: ["--resume", first.session_id] })
-  expect(stated()).toEqual({ kind: "incomplete", sessions: [] })
+  expect(await stated()).toEqual({ kind: "incomplete", sessions: [] })
 })
 
 test("the hook removes a kept list whose transcript is gone for 30 days, and no other", async () => {
