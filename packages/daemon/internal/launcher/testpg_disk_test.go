@@ -1226,3 +1226,163 @@ func TestPGDiskUnixSocketStartsInAPathWithSpaces(t *testing.T) {
 		t.Errorf("the socket in %s served database %q (%v), want legion_test", r.dir, got, err)
 	}
 }
+
+func TestPGDiskAResetRefusesAnAnsweringServerOfAReplacedDirectory(t *testing.T) {
+	r := newPGDiskRig(t)
+	data, err := filepath.EvalSymlinks(filepath.Join(r.dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(filepath.Dir(data), "data.moved")
+	original, err := os.Stat(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(data, "postmaster.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := strings.Cut(string(raw), "\n")
+	pid, err := strconv.Atoi(first)
+	if err != nil || pid < 2 {
+		t.Fatalf("the original postmaster.pid names %q", first)
+	}
+	proc := fmt.Sprintf("/proc/%d", pid)
+	tick, err := pgDiskReplacedStartTick(proc)
+	if err != nil || tick == "" {
+		t.Fatalf("the original postmaster pid=%d has no live start tick (%v)", pid, err)
+	}
+	cwdPath := filepath.Join(proc, "cwd")
+	if held, err := os.Stat(cwdPath); err != nil || !os.SameFile(original, held) {
+		t.Fatalf("the original postmaster pid=%d does not hold the inode of %s (%v)", pid, data, err)
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		defer process.Release()
+		live, err := pgDiskReplacedStartTick(proc)
+		if err != nil {
+			t.Errorf("read the original postmaster's start tick for cleanup: %v", err)
+			return
+		}
+		if live != tick {
+			return
+		}
+		if err := process.Signal(syscall.SIGQUIT); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Errorf("stop the original postmaster pid=%d start_tick=%s: %v", pid, tick, err)
+			return
+		}
+		testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "the original postmaster to stop", func() bool {
+			live, err := pgDiskReplacedStartTick(proc)
+			return err == nil && live != tick
+		})
+	})
+
+	r.makeDatabases(t, "tpg_replaced")
+	dsn := r.databaseDSN("tpg_replaced")
+	r.setup(t, dsn, "create table lc5_original as select generate_series(1, 40000) as n")
+	const readRows = "select count(*), sum(n) from lc5_original"
+	const wantRows = "40000|800020000"
+	if err := os.Rename(data, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	empty, err := os.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer empty.Close()
+	replacement, err := empty.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(data); err != nil || len(entries) != 0 || os.SameFile(original, replacement) {
+		t.Fatalf("the replacement directory %s must be empty and have a new inode: %v (%v)", data, entries, err)
+	}
+
+	assertOriginal := func(cwd string, cwdErr error, live string, tickErr error) {
+		t.Helper()
+		if cwdErr != nil || cwd != moved || tickErr != nil || live != tick {
+			t.Fatalf("original postmaster pid=%d start_tick=%s now reads start_tick=%q (%v), cwd=%q (%v), want cwd=%q",
+				pid, tick, live, tickErr, cwd, cwdErr, moved)
+		}
+		for _, path := range []string{moved, cwdPath} {
+			if info, err := os.Stat(path); err != nil || !os.SameFile(original, info) {
+				t.Fatalf("%s no longer resolves to the original postmaster's data inode (%v)", path, err)
+			}
+		}
+	}
+	before, err := r.psql(readRows, dsn)
+	if err != nil || before != wantRows {
+		t.Fatalf("the moved server returned %q (%v) before reset, want %s", before, err, wantRows)
+	}
+	cwd, cwdErr := os.Readlink(cwdPath)
+	live, tickErr := pgDiskReplacedStartTick(proc)
+	assertOriginal(cwd, cwdErr, live, tickErr)
+	oldID := original.Sys().(*syscall.Stat_t)
+	newID := replacement.Sys().(*syscall.Stat_t)
+	t.Logf("LC5 REPLACED before pid=%d start_tick=%s cwd=%q old_device=%d old_inode=%d empty_data=%q empty_device=%d empty_inode=%d sql=%q",
+		pid, tick, cwd, oldID.Dev, oldID.Ino, data, newID.Dev, newID.Ino, before)
+
+	resetErr := runTestPG(testwait.Context(t), r.cfg, r.roleLog(), &pidGuard{}, resetRun(pgDiskUnder, pgDiskSize))
+	after, sqlErr := r.psql(readRows, dsn)
+	cwd, cwdErr = os.Readlink(cwdPath)
+	live, tickErr = pgDiskReplacedStartTick(proc)
+	if resetErr == nil {
+		t.Fatalf("LC5 REPLACED: reset returned success with the live data directory replaced (pid=%d start_tick=%s after_tick=%q tick_error=%v cwd=%q cwd_error=%v old_device=%d old_inode=%d sql_before=%q sql_after=%q sql_error=%v)\n%s",
+			pid, tick, live, tickErr, cwd, cwdErr, oldID.Dev, oldID.Ino, before, after, sqlErr, r.log)
+	}
+	socket := filepath.Join(r.dir, "sockets", ".s.PGSQL."+strconv.Itoa(r.port))
+	diagnostic := "reset: cannot establish that " + socket + " is clear, so the cluster is left where it is and nothing is renamed"
+	var exit *exec.ExitError
+	if !errors.As(resetErr, &exit) || exit.ExitCode() != 1 || !strings.Contains(r.log.String(), diagnostic) {
+		t.Fatalf("the reset did not give the occupied endpoint diagnostic: %v\n%s", resetErr, r.log)
+	}
+	if strings.Contains(r.log.String(), "reset of the cluster in ") {
+		t.Fatalf("the refused reset logged a successful reset:\n%s", r.log)
+	}
+	assertOriginal(cwd, cwdErr, live, tickErr)
+	if sqlErr != nil || after != wantRows {
+		t.Fatalf("the original server returned %q (%v) after refusal, want %s", after, sqlErr, wantRows)
+	}
+	if info, err := os.Stat(data); err != nil || !os.SameFile(replacement, info) {
+		t.Fatalf("the refused reset replaced the empty directory %s (%v)", data, err)
+	}
+	if entries, err := os.ReadDir(data); err != nil || len(entries) != 0 {
+		t.Fatalf("the refused reset left %v in the empty directory %s (%v)", entries, data, err)
+	}
+	for _, name := range []string{testPGSetAsideName, pgDiskInitName} {
+		if path := filepath.Join(r.dir, name); pgDiskExists(t, path) {
+			t.Fatalf("the refused reset left %s", path)
+		}
+	}
+	t.Logf("LC5 REPLACED refused pid=%d start_tick=%s cwd=%q old_inode=%d empty_inode=%d sql_before=%q sql_after=%q",
+		pid, tick, cwd, oldID.Ino, newID.Ino, before, after)
+}
+
+func pgDiskReplacedStartTick(proc string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(proc, "stat"))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	stat := string(raw)
+	closing := strings.LastIndex(stat, ") ")
+	if closing < 0 {
+		return "", fmt.Errorf("%s/stat has no process state: %q", proc, stat)
+	}
+	fields := strings.Fields(stat[closing+2:])
+	if len(fields) < 20 {
+		return "", fmt.Errorf("%s/stat has no start tick: %q", proc, stat)
+	}
+	if fields[0] == "Z" || fields[0] == "X" {
+		return "", nil
+	}
+	return fields[19], nil
+}
