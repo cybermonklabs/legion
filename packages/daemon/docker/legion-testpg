@@ -314,6 +314,7 @@ holders() {
 			[ -z "$found" ] || continue
 			entry=${entry%/cwd}
 			[ "${entry#/proc/}" != "$$" ] || continue
+			[ "$(readlink "$entry/cwd" 2> /dev/null)" = "$data" ] || continue # LC5 PLANT bind-spelling
 			found=${entry#/proc/}
 			;;
 		esac
