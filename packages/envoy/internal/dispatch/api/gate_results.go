@@ -432,12 +432,6 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 	return results, unread
 }
 
-// newestResultFailed reports whether the newest result of check that stands, at any commit, is a
-// failure. The INFRA-7964 interim waives a check with no result at the head (NoBranchNoResult);
-// after a merge of main a manual check holds no result at the new head, and Dispatch counts no
-// earlier head's result there by itself (INFRA-4843, R41). A check that failed at an earlier head
-// must not pass by that merge, so the waiver leaves it out. A retracted result and one the read
-// does not count are no result.
 func newestResultFailed(check displaymodel.CheckBlock) bool {
 	var newest *displaymodel.CheckResult
 	for i := range check.Results {
