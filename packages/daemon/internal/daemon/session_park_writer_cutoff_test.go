@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -51,6 +50,9 @@ const (
 	parkWriterNotices       = "notifications.dispatch.issue."
 	parkHeldQuiet           = 10 * time.Second
 	parkTakeWithin          = time.Minute
+	parkPaceBack            = time.Hour
+	parkPaceRate            = 600
+	parkPaceBurst           = 20
 )
 
 type parkWriterRig struct {
@@ -176,6 +178,7 @@ type parkWriterOptions struct {
 	writers bool
 	hooks   func(*overrides)
 	tracer  pgx.QueryTracer
+	pace    supervise.Clock
 }
 
 func newParkWriterRig(t *testing.T, options parkWriterOptions, names ...string) *parkWriterRig {
@@ -184,9 +187,16 @@ func newParkWriterRig(t *testing.T, options parkWriterOptions, names ...string) 
 	wrapper := filepath.Join(p.pids, "legion")
 	var standIn string
 	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
-		configure:   func(cfg *config.Config) { cfg.AdmissionCap = 4 * len(names) },
-		storeTracer: options.tracer,
-		daemonHooks: options.hooks,
+		configure: func(cfg *config.Config) {
+			cfg.AdmissionCap = 4 * len(names)
+			if options.pace != nil {
+				cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = parkPaceRate, parkPaceBurst
+			}
+		},
+		storeTracer:   options.tracer,
+		daemonHooks:   options.hooks,
+		wakePaceClock: options.pace,
+		noWakeJitter:  options.pace != nil,
 		launchTools: func(o *sandbox.Options) {
 			if o.Tools.Legion == standIn {
 				o.Tools.Legion = wrapper
@@ -817,7 +827,8 @@ func (l *dispatchLink) set(cut bool) (carried, refused int) {
 
 // TestASessionsParkLetsNoHeldActionStartOrAssignStoppedWork holds, in separate trees, a queued start,
 // a retry, a wait wake and the first assignment to a reused worker of the root's implementer, each
-// just before the last check that can refuse it, and keeps the stop's cleanup rows from running. An
+// before the last check that can refuse it, and keeps the stop's cleanup rows from running. The wait
+// wake is the relaunch of the killed implementer, held in the wake pacing until after the park. An
 // ordinary authenticated session parks the root while the action is held. When the daemon has taken
 // the park, the action goes on through its final check with the stop's cleanup still held: no held
 // start starts a process or a launch, and no held assignment gives its task to the running worker. After a
@@ -826,7 +837,7 @@ func TestASessionsParkLetsNoHeldActionStartOrAssignStoppedWork(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
 	holds := newParkHolds()
-	p := newParkWriterRig(t, parkWriterOptions{hooks: holds.hook, tracer: holds}, "queued", "retry", "wake", "assign")
+	p := newParkWriterRig(t, parkWriterOptions{hooks: holds.hook, tracer: holds, pace: holds.pace}, "queued", "retry", "wake", "assign")
 	queued, retry, wake, assign := p.trees[0], p.trees[1], p.trees[2], p.trees[3]
 	p.step("a-held-queued-start-reaches-its-final-check-and-starts-nothing", func(t *testing.T) {
 		p.setting(t, false)
@@ -854,6 +865,7 @@ type parkHolds struct {
 	cleanup map[string]bool
 	held    map[int64]string
 	checks  []parkCheck
+	pace    *parkPace
 }
 
 type parkGate struct {
@@ -878,7 +890,8 @@ type parkCheck struct {
 type parkCheckKey struct{}
 
 func newParkHolds() *parkHolds {
-	return &parkHolds{launch: map[claim.Token]*parkGate{}, assign: map[string]*parkGate{}, cleanup: map[string]bool{}, held: map[int64]string{}}
+	return &parkHolds{launch: map[claim.Token]*parkGate{}, assign: map[string]*parkGate{}, cleanup: map[string]bool{}, held: map[int64]string{},
+		pace: &parkPace{}}
 }
 
 func (h *parkHolds) hook(o *overrides) {
@@ -1069,31 +1082,96 @@ func (p *parkWriterRig) heldRetry(t *testing.T, h *parkHolds, tree admittedParkT
 func (p *parkWriterRig) heldWake(t *testing.T, h *parkHolds, tree admittedParkTree) {
 	t.Helper()
 	token := p.implementerOf(t, tree)
-	first := "the first task of " + tree.root + "'s implementer, before it waits"
+	first := "the first task of " + tree.root + "'s implementer, before its relaunch waits for its turn"
 	held := p.workingImplementer(t, tree, token, first)
-	process := p.agents.role(tree.root, string(claim.RoleImplementer))
-	exit := claim.ExitRequest{ClaimToken: token, SessionID: process.Session, Secret: process.Secret,
-		Generation: held.Generation, Reason: "the implementer waits for a message"}
-	if status, answer := p.api.request(http.MethodPost, "/legion/v1/claims/exit", exit, false); status != http.StatusNoContent {
-		t.Fatalf("the exit of %s's implementer answered %d %s, want 204", tree.root, status, answer)
+	worker, err := admittedParkProcess(p.pids, tree.root, string(claim.RoleImplementer))
+	if err != nil {
+		t.Fatalf("read the process of %s's implementer: %v", tree.root, err)
 	}
-	idleRigEventually(t, "the claim of "+tree.root+"'s implementer to wait with its session kept", func() bool {
-		c, ok := p.claimOf(token)
-		return ok && claimHeldIn(c, supervise.StateQueued, nil) && c.Session == held.Session
-	})
 	team := p.liveWorkers(tree.root)
-	gate := h.armLaunch(token, "wait wake")
-	message := "a message that wakes " + tree.root + "'s waiting implementer"
-	status, published := p.listener.publish(map[string]any{"topic": notify.RoleTopicPrefix + string(token), "message": message,
-		"source": "agent", "source_session": idleRigSender, "idempotency_key": "park-held-wake-" + tree.root})
-	if status != http.StatusOK && status != http.StatusAccepted {
-		t.Fatalf("the role message to %s's waiting implementer answered %d %s", tree.root, status, published)
+	waited := len(p.pacedWakes(token))
+	h.pace.hold()
+	t.Cleanup(h.pace.release)
+	if err := syscall.Kill(worker.pid, syscall.SIGKILL); err != nil {
+		t.Fatalf("kill %s's implementer process %d: %v", tree.root, worker.pid, err)
 	}
-	t.Logf("published %q to the role of %s's waiting implementer: %d %s", message, tree.root, status, published)
-	p.entered(t, gate, tree, token)
+	t.Logf("held the wake pacing and killed %s's implementer process %d (launch generation %d, session %s), so that its relaunch waits for its turn",
+		tree.root, worker.pid, held.Generation, held.Session)
+	var waits []string
+	if !testwait.Holds(testwait.Bounded(t, parkTakeWithin, testwait.Margin()), idleRigPoll, func() bool {
+		waits = p.pacedWakes(token)
+		return len(waits) > waited
+	}) {
+		c, _ := p.claimOf(token)
+		t.Fatalf("premise: the relaunch of %s's killed implementer never waited for its turn in the held wake pacing; claim %+v\nthe daemon's log lines naming %s:\n%s",
+			tree.root, c, tree.root, p.logLines(tree.root, 120))
+	}
+	t.Logf("the relaunch of %s's implementer waits in the wake pacing: %s", tree.root, waits[len(waits)-1])
 	p.heldPark(t, h, tree, token)
-	p.heldLaunchStartsNothing(t, h, tree, gate, token, message)
+	gate := h.armLaunch(token, "wait wake")
+	turned := time.Now()
+	h.pace.release()
+	p.entered(t, gate, tree, token)
+	t.Logf("let the wake pacing go at %s, after the park; the wait wake of %s's implementer came to its final check at %s",
+		turned.UTC().Format(time.RFC3339Nano), tree.root, gate.at.UTC().Format(time.RFC3339Nano))
+	p.heldLaunchStartsNothing(t, h, tree, gate, token, first)
 	p.cleanupAfterHold(t, h, tree, team)
+}
+
+func (p *parkWriterRig) pacedWakes(token claim.Token) []string {
+	var waits []string
+	named := `"claim":"` + string(token) + `"`
+	for _, line := range strings.Split(p.logs.String(), "\n") {
+		if strings.Contains(line, "waits for its turn in the wake pacing") && strings.Contains(line, named) {
+			waits = append(waits, line)
+		}
+	}
+	return waits
+}
+
+type parkPace struct {
+	supervise.RealClock
+	mu   sync.Mutex
+	held chan struct{}
+}
+
+func (c *parkPace) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.held != nil {
+		return time.Now().Add(-parkPaceBack)
+	}
+	return time.Now()
+}
+
+func (c *parkPace) At(at time.Time, f func()) supervise.Cancel {
+	c.mu.Lock()
+	held := c.held
+	c.mu.Unlock()
+	if held == nil {
+		return c.RealClock.At(at, f)
+	}
+	return c.RealClock.At(at, func() {
+		<-held
+		f()
+	})
+}
+
+func (c *parkPace) hold() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.held == nil {
+		c.held = make(chan struct{})
+	}
+}
+
+func (c *parkPace) release() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.held != nil {
+		close(c.held)
+		c.held = nil
+	}
 }
 
 func (p *parkWriterRig) heldAssignment(t *testing.T, h *parkHolds, tree admittedParkTree) {
