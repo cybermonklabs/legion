@@ -47,6 +47,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
   Dispatch telemetry runs with the server tests so they share the ClickHouse setup.
   Envoy load tests run with the scenarios that build the listener and Dispatch binaries.
+  The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat the layout tests.
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
   One `main-cache` job builds and tests each nonempty part.
