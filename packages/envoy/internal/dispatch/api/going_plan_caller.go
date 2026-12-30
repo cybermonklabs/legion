@@ -512,10 +512,9 @@ func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, cal
 }
 
 func (s *server) serveGoingReversal(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) (agentwire.CallAnswer, error) {
-	end := s.clock().Now().Add(goingCallTime)
 	for {
 		answer, busy := s.serveGoingWrite(ctx, caller, call, mutation)
-		if busy == 0 || s.clock().Now().Add(busy).After(end) {
+		if busy == 0 {
 			return answer, nil
 		}
 		if err := s.clock().Sleep(ctx, busy); err != nil {

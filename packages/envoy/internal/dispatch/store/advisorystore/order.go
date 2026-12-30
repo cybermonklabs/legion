@@ -288,7 +288,7 @@ var KnownCycles = []KnownCycle{{
 	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
 	Writes: []string{
 		"a create (api.createIssueFrom) takes owner-lock/project, then issue-rank",
-		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue",
+		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue, in the build before this one only",
 		"an /api/v1 read mark (api.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
 	},
 	KeysMeet:  "yes: one project and one issue of it meet all three writes",
@@ -450,9 +450,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // take their lock with no other; the kept backlink counts' worker tries the expansion's key, or the
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
-// connection of its own; a move between equal neighbours tries its issue rank keys after its owner
-// locks (boardrank.TryRankKeys),
-// which a try may do, since it waits for nothing; and the priority members' lock comes after every
+// connection of its own; a create and a board move only try their issue rank keys, after their
+// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; and the priority
+// members' lock comes after every
 // lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
 // it at the commit and each boot fill's batch takes no other. A duty lease and a deploy program's
 // lock come first: a pass holds its duty lease on its lease connection across every lock it takes
