@@ -9,7 +9,9 @@ The job starts after boot and holds the lease `key-fill`, so one process fills a
 On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
 It keeps to a share of the time and a write-ahead log rate, which `duty` and `wal_bytes_per_second` of the same row (`key_fill_control`) set.
 An operator changes them with one SQL statement, `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`, and the job keeps to the new pace from its next batch, with no restart.
-Where `watched_until` of that row holds a time, a program watches the fill and moves the time on. Once the time has passed, the job stops on purpose, and it goes on by itself after that program is repaired or restarted. Empty, the default, asks for no watch.
+Where `watched_until` of that row holds a time, a program watches the fill and moves the time on.
+Once the time has passed, the job stops on purpose, and it goes on by itself after that program is repaired or restarted.
+Empty, the default, asks for no watch.
 Before each commit the job checks that the batch changed nothing but keys.
 A batch that would change anything else is rolled back, and the job pauses itself with the reason in `stopped_because` of that row, until somebody has repaired the cause and cleared the stop with `envoy-dispatch key-fill clear-stop`.
 A step whose statement fails at every try stops the job in the same way.
