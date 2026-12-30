@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "bustest",
@@ -9,6 +9,7 @@ go_library(
         "fixture.go",
         "legacy.go",
         "narrow.go",
+        "no_batches.go",
         "provision.go",
         "unreadable.go",
     ],
@@ -24,5 +25,18 @@ go_library(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "bustest_test",
+    size = "small",
+    srcs = ["fixture_test.go"],
+    embed = [":bustest"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

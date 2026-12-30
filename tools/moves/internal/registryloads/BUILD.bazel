@@ -1,4 +1,4 @@
-"""A package that loads //tools/moves/registry:inputs.bzl and what every package loads, so the files Bazel loads for it hold the ones inputs.bzl loads, directly or through others. //tools/moves/registry:inputs_loads_test leaves out what every package loads."""
+"""A package that loads //tools/moves/registry:inputs.bzl and what every package loads, so the files Bazel loads for it hold the ones inputs.bzl loads, directly or through others. //tools/moves/registry:inputs_loads_test leaves out what every package loads: the files Bazel loads for //tools/moves/internal/refuse, which has no .bzl file and loads only //bazel/go:defs.bzl."""
 
 load("//bazel/go:defs.bzl", "all_files")
 load("//tools/moves/registry:inputs.bzl", "registry_test_files")
