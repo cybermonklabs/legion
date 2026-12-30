@@ -216,25 +216,25 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 			c.without(oldPlace)
 			return template
 		}, []string{namespace + "/" + oldPlace}},
-		"the old place without auth.conf": {func(c *cluster) corev1.PodTemplateSpec {
+		"the old place without auth-conf": {func(c *cluster) corev1.PodTemplateSpec {
 			c.configMap(oldPlace, map[string]string{"nats.conf": oldNatsConf})
 			return flatTemplate()
 		}, []string{"auth.conf", namespace + "/" + oldPlace}},
-		"an empty auth.conf": {func(c *cluster) corev1.PodTemplateSpec {
+		"an empty auth-conf": {func(c *cluster) corev1.PodTemplateSpec {
 			c.configMap(oldPlace, map[string]string{"auth.conf": "", "nats.conf": oldNatsConf})
 			return flatTemplate()
 		}, []string{"auth.conf", namespace + "/" + oldPlace}},
-		"an empty nats.conf": {func(c *cluster) corev1.PodTemplateSpec {
+		"an empty nats-conf": {func(c *cluster) corev1.PodTemplateSpec {
 			template := c.holds(file)
 			template.Annotations[annotation] = ""
 			return template
 		},
 			[]string{"nats.conf", annotation}},
-		"no nats.conf": {func(c *cluster) corev1.PodTemplateSpec {
+		"no nats-conf": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
 			return projected("", fromConfigMap(file.ConfigMap, auth))
 		}, []string{"nats.conf", "config"}},
-		"nats.conf from no annotation": {func(c *cluster) corev1.PodTemplateSpec {
+		"nats-conf from no annotation": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
 			return projected(newNatsConf, fromConfigMap(file.ConfigMap, auth), fromAnnotation("nats.conf", "metadata.name"))
 		}, []string{"nats.conf", "metadata.name"}},
@@ -246,7 +246,7 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 			c.holds(file)
 			return projected(newNatsConf, fromConfigMap(oldPlace), fromConfigMap(file.ConfigMap, auth))
 		}, []string{"auth.conf", "two", oldPlace, file.ConfigMap}},
-		"two of nats.conf": {func(c *cluster) corev1.PodTemplateSpec {
+		"two of nats-conf": {func(c *cluster) corev1.PodTemplateSpec {
 			c.holds(file)
 			return projected(newNatsConf, fromConfigMap(oldPlace), nats)
 		},

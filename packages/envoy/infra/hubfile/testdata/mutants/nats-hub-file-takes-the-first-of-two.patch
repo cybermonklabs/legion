@@ -1,7 +1,7 @@
 # nats-hub-file-takes-the-first-of-two: a volume that names two sources of one path is read from the first.
 # package: ./infra/hubfile/
 # must fail: TestAFileThatIsNotOneWholeFileIsRefused/two_files
-# must fail: TestAFileThatIsNotOneWholeFileIsRefused/two_of_nats.conf
+# must fail: TestAFileThatIsNotOneWholeFileIsRefused/two_of_nats-conf
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
 @@ -150,7 +150,7 @@

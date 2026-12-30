@@ -1,7 +1,7 @@
 # nats-hub-file-passes-an-empty-text: an empty text is given as the hub's file.
 # package: ./infra/hubfile/
-# must fail: TestAFileThatIsNotOneWholeFileIsRefused/an_empty_auth.conf
-# must fail: TestAFileThatIsNotOneWholeFileIsRefused/an_empty_nats.conf
+# must fail: TestAFileThatIsNotOneWholeFileIsRefused/an_empty_auth-conf
+# must fail: TestAFileThatIsNotOneWholeFileIsRefused/an_empty_nats-conf
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
 @@ -152,7 +152,7 @@
