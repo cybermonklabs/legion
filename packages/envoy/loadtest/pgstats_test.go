@@ -827,6 +827,25 @@ func TestPGStatementsCountsTheQueueBesideTheWindow(t *testing.T) {
 	}
 }
 
+// TestPGStatementsSetsTheRecountsStatementsApart: a recount's statement stands in recount_statements with
+// its own increase, though -top keeps it out of statements, and the fold of the same counts does not.
+func TestPGStatementsSetsTheRecountsStatementsApart(t *testing.T) {
+	const drift = "select coalesce(c.key, s.key) as key\n\tfrom search_upkeep_issue_classes($2) c full join search_upkeep_issues s using (key)"
+	db := newFakePGStats()
+	db.startStatements = append(db.startStatements, pgStatementReading{QueryID: 4, Calls: 1, TotalExecTime: 50, Query: drift})
+	db.endStatements = append(db.endStatements, pgStatementReading{QueryID: 4, Calls: 2, TotalExecTime: 80, SharedBlksRead: 7, Query: drift},
+		pgStatementReading{QueryID: 5, Calls: 60, TotalExecTime: 90, Query: "with moved as (delete from search_coverage_deltas returning kind, model, matched, dead, items)"})
+	_, f, _, err := runPGStatementsAgainst(t, db, "-top", "1")
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	want := &recountStatements{Coverage: []rankedStatement{},
+		Upkeep: []rankedStatement{{QueryID: 4, Query: drift, CallsIncrease: 1, TotalExecTimeIncrease: 30, SharedBlksReadIncrease: 7}}}
+	if !reflect.DeepEqual(f.RecountStatements, want) {
+		t.Errorf("recount_statements are %+v, want the drift's one call of 30 ms in the window alone", f.RecountStatements)
+	}
+}
+
 func TestPGStatementsKeepsTheWindowsWritesAndItsSearchRecords(t *testing.T) {
 	db := newFakePGStats()
 	db.writeReadings = []pgWritesReading{{inserted: 10, updated: 20, deleted: 1, walBytes: 1000, statementsWALBytes: 400, checkpointsTimed: 3, checkpointsRequested: 40}, {inserted: 15, updated: 50, deleted: 1, walBytes: 9000, statementsWALBytes: 2400, checkpointsTimed: 4, checkpointsRequested: 640}}
