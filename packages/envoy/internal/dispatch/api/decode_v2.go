@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 const uploadFilePart = "file"
@@ -493,6 +494,9 @@ func decodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	if refusal := core.UnstorableJSON("", fields); refusal != nil {
+		return nil, refusal
+	}
 	value := reflect.New(typ)
 	if err := json.Unmarshal(fields, value.Interface()); err != nil {
 		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)
@@ -505,7 +509,7 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 	for index := range typ.NumField() {
 		field := typ.Field(index)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if !core.PublicWireField(field) || name == "-" {
+		if !apiform.OnWire(field) || name == "-" {
 			continue
 		}
 		if name == "" {

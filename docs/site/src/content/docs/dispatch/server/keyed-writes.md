@@ -7,7 +7,53 @@ A keyed write takes an optional `Idempotency-Key` header that names the intent b
 On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already, except the `DELETE` of a subscriber: each call of it stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2` and a key.
 A repeat that is answered from a stored answer does not run the handler again.
 A refusal that the route's caller gate gives comes before the key is claimed, so Dispatch keeps nothing for it and judges a repeat under the same key again.
-What a repeat answers on most routes, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
+
+A `POST` or `PATCH` route takes the key unless it is declared with `NoRequestKey`, as delivery rank is, and on `/api/v2` most `PUT` and `DELETE` routes take it too.
+A write without a key runs as it always did, with no replay.
+A repeat with the same key and the same request, once the first has finished, gets the first's stored status and body with the header `Idempotency-Replayed` and runs nothing again, but for the cases below.
+The same key with a different request answers `422 KEY_REUSED`.
+The same key while the first request still runs answers `409 KEY_IN_FLIGHT` with `Retry-After: 1`, and a client asks again after that.
+A key belongs to the login that sent it (for a delegated session, a service or a CI job, to that sender), and Dispatch keeps it for 24 hours (`IdempotencyKeyTTL`).
+See the IETF `Idempotency-Key` draft and Google's AIP-155.
+
+A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED` or `KEY_IN_FLIGHT` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
+Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead: the answer was lost, was one of those not stored, or held a secret, as a new agent token's does.
+A repeat of a failed sync of a project's architecture sources, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
+One 5xx answer is stored all the same: `503 CHECK_STATES_UNSETTLED`, a `test` handoff's verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check states.
+A repeat under that key receives the refusal again and never writes the handoff after a later settle.
+
+These routes answer a repeat from the record they made rather than the stored body, and `/api/v2` adds others:
+
+- `POST /api/v1/agents/{session_id}/messages`
+
+- `POST /api/v1/broadcasts`
+
+- `POST /api/v1/issues/{key}/messages`
+
+- `POST /api/v1/issues/{key}/comments`
+
+- `POST /api/v1/artifacts/{id}/comments`
+
+They answer `201` with `Idempotency-Replayed` and the resource read afresh in the first answer's shape (a broadcast with the first answer's `excluded`).
+The outbox sends what a recipient is still owed, so a recipient can still read `pending` in that answer.
+A repeat after a lost answer is that replay too, never `409 KEY_COMMITTED`.
+
+A repeat of a `POST /api/v1/definitions` that stored its definition answers with that definition as it stands now.
+A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
+
+`POST /api/v1/issues/{key}/status-change` keeps a recovery point too.
+A repeat of a finished call answers its `200` from what its steps stored, each issue as its step's write answered it.
+A repeat that takes the key of a call that stopped runs only the steps that the point does not hold.
+
+Where a first answer was a comment or an issue message, these routes of `/api/v1` answer its repeat with that post read afresh, under the first answer's status: a comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a session's reply to a comment or a message.
+`/api/v2` has such routes too.
+
+Any other stored success is not replayed once it holds a deleted comment or issue message (or an object whose own id is that post, such as a related-item hit with its snippet), or a document version that a delete renamed.
+Such a repeat gets the first answer's status with `ANSWER_NOT_KEPT`, and so does the repeat of an answer over 1 MiB, unless the route has a record to answer from.
+A route that answers from its record after such a delete keeps none of the members that only the stored answer held, such as its `advice`.
+A post named only in a text (a citation) holds no part of it and ends nothing.
+A stored refusal is otherwise replayed as it was.
+A replayed issue or status change leaves out a parent or a priority source that the caller may not see, and a replayed parent-and-child status conflict leaves out such issues.
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
