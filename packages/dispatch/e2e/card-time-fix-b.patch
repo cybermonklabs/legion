@@ -1,0 +1,56 @@
+diff --git a/packages/dispatch/web/src/app.tsx b/packages/dispatch/web/src/app.tsx
+index a678813bd73..39706233b86 100644
+--- a/packages/dispatch/web/src/app.tsx
++++ b/packages/dispatch/web/src/app.tsx
+@@ -69,6 +69,7 @@ import {
+   MarginSlotProvider,
+   useMarginDrawerState,
+ } from "./features/issue-page/margin-slot";
++import { useOpenedDocumentAsks } from "./features/issue-page/opened-document-asks";
+ import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
+ import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
+ import { MarginColumn } from "./features/margin/MarginColumn";
+@@ -612,6 +613,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
+   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
+   const [barOpen, setBarOpen] = useState(false);
+   useRecordRecents();
++  useOpenedDocumentAsks();
+   const [sidebarHidden, setSidebarHidden] = useUserPreference(
+     "shell.sidebar",
+     (stored) => stored === "hidden",
+diff --git a/packages/dispatch/web/src/features/issue-page/opened-document-asks.ts b/packages/dispatch/web/src/features/issue-page/opened-document-asks.ts
+new file mode 100644
+index 00000000000..cfd78a018cd
+--- /dev/null
++++ b/packages/dispatch/web/src/features/issue-page/opened-document-asks.ts
+@@ -0,0 +1,30 @@
++import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { useEffect } from "react";
++import { useLocation } from "react-router-dom";
++
++import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
++import { issueDocumentAsksQuery, issueQuery } from "../../api/queries";
++import type { IssueDetails } from "../../api/types";
++import { parseIssuePath } from "../refs/page-routes";
++import { useIssuePageChoice } from "./choice";
++
++export function useOpenedDocumentAsks(): void {
++  const { pathname, search } = useLocation();
++  const outline = useIssuePageChoice()[0] === "outline";
++  const route = outline ? undefined : parseIssuePath(pathname, search);
++  const opensDocument =
++    route?.kind === "issue" || route?.kind === "spec" || route?.kind === "artifact";
++  const key = opensDocument ? route.key : undefined;
++  const slug = route?.kind === "artifact" ? route.slug : undefined;
++  const documentId = useQuery({
++    ...issueQuery(key),
++    enabled: key !== undefined,
++    select: (issue: IssueDetails) =>
++      (slug === undefined ? primarySpec(issue) : artifactAtAddress(issue.artifacts, slug))?.id,
++  }).data;
++  const queryClient = useQueryClient();
++  useEffect(() => {
++    if (key === undefined || documentId === undefined) return;
++    void queryClient.prefetchQuery(issueDocumentAsksQuery(key, documentId));
++  }, [documentId, key, queryClient]);
++}

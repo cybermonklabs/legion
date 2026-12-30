@@ -1,0 +1,321 @@
+diff --git a/packages/dispatch/web/src/app.tsx b/packages/dispatch/web/src/app.tsx
+index 66a8b8d6771..39706233b86 100644
+--- a/packages/dispatch/web/src/app.tsx
++++ b/packages/dispatch/web/src/app.tsx
+@@ -69,6 +69,7 @@ import {
+   MarginSlotProvider,
+   useMarginDrawerState,
+ } from "./features/issue-page/margin-slot";
++import { useOpenedDocumentAsks } from "./features/issue-page/opened-document-asks";
+ import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
+ import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
+ import { MarginColumn } from "./features/margin/MarginColumn";
+@@ -139,6 +140,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
+ import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+ import { addressPath, copyAddress } from "./lib/page-address";
+ import { rumTracking } from "./lib/rum";
++import { rememberSignedIn } from "./page-scripts";
+ import { ROUTES } from "./route-data";
+ import { ROUTE_COMPONENTS, routeAt } from "./route-table";
+ import { pagePaperBg } from "./theme/classes";
+@@ -611,6 +613,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
+   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
+   const [barOpen, setBarOpen] = useState(false);
+   useRecordRecents();
++  useOpenedDocumentAsks();
+   const [sidebarHidden, setSidebarHidden] = useUserPreference(
+     "shell.sidebar",
+     (stored) => stored === "hidden",
+@@ -1299,7 +1302,9 @@ export function AuthGate(): ReactNode {
+   const login = signedOut ? undefined : whoAmI.data?.login;
+   const known = signedOut || whoAmI.data !== undefined;
+   useLayoutEffect(() => {
+-    if (known) identifyBrowserUser(login);
++    if (!known) return;
++    identifyBrowserUser(login);
++    rememberSignedIn(login !== undefined);
+   }, [known, login]);
+   const [shellFor, setShellFor] = useState<string>();
+   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
+diff --git a/packages/dispatch/web/src/features/issue-page/opened-document-asks.ts b/packages/dispatch/web/src/features/issue-page/opened-document-asks.ts
+new file mode 100644
+index 00000000000..cfd78a018cd
+--- /dev/null
++++ b/packages/dispatch/web/src/features/issue-page/opened-document-asks.ts
+@@ -0,0 +1,30 @@
++import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { useEffect } from "react";
++import { useLocation } from "react-router-dom";
++
++import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
++import { issueDocumentAsksQuery, issueQuery } from "../../api/queries";
++import type { IssueDetails } from "../../api/types";
++import { parseIssuePath } from "../refs/page-routes";
++import { useIssuePageChoice } from "./choice";
++
++export function useOpenedDocumentAsks(): void {
++  const { pathname, search } = useLocation();
++  const outline = useIssuePageChoice()[0] === "outline";
++  const route = outline ? undefined : parseIssuePath(pathname, search);
++  const opensDocument =
++    route?.kind === "issue" || route?.kind === "spec" || route?.kind === "artifact";
++  const key = opensDocument ? route.key : undefined;
++  const slug = route?.kind === "artifact" ? route.slug : undefined;
++  const documentId = useQuery({
++    ...issueQuery(key),
++    enabled: key !== undefined,
++    select: (issue: IssueDetails) =>
++      (slug === undefined ? primarySpec(issue) : artifactAtAddress(issue.artifacts, slug))?.id,
++  }).data;
++  const queryClient = useQueryClient();
++  useEffect(() => {
++    if (key === undefined || documentId === undefined) return;
++    void queryClient.prefetchQuery(issueDocumentAsksQuery(key, documentId));
++  }, [documentId, key, queryClient]);
++}
+diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
+index abc875c926e..5d4b2416d24 100644
+--- a/packages/dispatch/web/src/main.tsx
++++ b/packages/dispatch/web/src/main.tsx
+@@ -1,3 +1,5 @@
++import "./page-hints";
++
+ import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
+ import { StrictMode } from "react";
+ import { createRoot } from "react-dom/client";
+diff --git a/packages/dispatch/web/src/page-hints.ts b/packages/dispatch/web/src/page-hints.ts
+new file mode 100644
+index 00000000000..cb20d2512cb
+--- /dev/null
++++ b/packages/dispatch/web/src/page-hints.ts
+@@ -0,0 +1,3 @@
++import { hintPageScripts } from "./page-scripts";
++
++hintPageScripts();
+diff --git a/packages/dispatch/web/src/page-scripts.ts b/packages/dispatch/web/src/page-scripts.ts
+new file mode 100644
+index 00000000000..f9c2fb4cb98
+--- /dev/null
++++ b/packages/dispatch/web/src/page-scripts.ts
+@@ -0,0 +1,124 @@
++import { ROUTES } from "./route-data";
++
++export const SIGNED_IN_KEY = "dispatch.signed-in";
++
++export const PAGE_SCRIPTS_ID = "dispatch-page-scripts";
++
++export interface PageScripts {
++  readonly files: readonly string[];
++  readonly routes: Readonly<Record<string, readonly number[]>>;
++}
++
++export function rememberSignedIn(signedIn: boolean): void {
++  try {
++    if (!signedIn) {
++      window.localStorage.removeItem(SIGNED_IN_KEY);
++    } else if (window.localStorage.getItem(SIGNED_IN_KEY) !== "1") {
++      window.localStorage.setItem(SIGNED_IN_KEY, "1");
++    }
++  } catch {
++    return;
++  }
++}
++
++const isSplat = (segment: string) => segment === "*";
++
++function routerScore(path: string): number {
++  const segments = path.split("/");
++  const initial = segments.length + (segments.some(isSplat) ? -2 : 0);
++  return segments
++    .filter((segment) => !isSplat(segment))
++    .reduce(
++      (score, segment) => score + (/^:[\w-]+$/.test(segment) ? 3 : segment === "" ? 1 : 10),
++      initial
++    );
++}
++
++function routerPattern(path: string): RegExp {
++  const source = `^${path
++    .replace(/\/*\*?$/, "")
++    .replace(/^\/*/, "/")
++    .replace(/[\\.*+^${}|()[\]]/g, "\\$&")
++    .replace(/\/:([\w-]+)/g, "/([^\\/]+)")}`;
++  const end = !path.endsWith("*")
++    ? "\\/*$"
++    : path === "*" || path === "/*"
++      ? "(.*)$"
++      : "(?:\\/(.+)|\\/*)$";
++  return new RegExp(`${source}${end}`, "i");
++}
++
++const RANKED_PATHS = ROUTES.flatMap((route) => route.paths.map((path) => ({ id: route.id, path })))
++  .map((entry, index) => ({ ...entry, index, score: routerScore(entry.path) }))
++  .sort((a, b) => b.score - a.score || a.index - b.index)
++  .map(({ id, path }) => ({ id, pattern: routerPattern(path) }));
++
++function decodedPath(pathname: string): string {
++  try {
++    return pathname
++      .split("/")
++      .map((part) => decodeURIComponent(part).replace(/\//g, "%2F"))
++      .join("/");
++  } catch {
++    return pathname;
++  }
++}
++
++export function routeIdAt(pathname: string): string | undefined {
++  const path = decodedPath(pathname || "/");
++  return RANKED_PATHS.find(({ pattern }) => pattern.test(path))?.id;
++}
++
++function isPageScripts(value: unknown): value is PageScripts {
++  if (typeof value !== "object" || value === null) return false;
++  const { files, routes } = value as Partial<Record<keyof PageScripts, unknown>>;
++  return (
++    Array.isArray(files) &&
++    files.every((file) => typeof file === "string" && file.startsWith("/assets/")) &&
++    typeof routes === "object" &&
++    routes !== null &&
++    Object.values(routes).every(
++      (indexes) =>
++        Array.isArray(indexes) &&
++        indexes.every((index) => Number.isInteger(index) && index >= 0 && index < files.length)
++    )
++  );
++}
++
++function servedPageScripts(): PageScripts | undefined {
++  const text = document.getElementById(PAGE_SCRIPTS_ID)?.textContent;
++  if (text === undefined || text === null) return undefined;
++  try {
++    const parsed: unknown = JSON.parse(text);
++    return isPageScripts(parsed) ? parsed : undefined;
++  } catch {
++    return undefined;
++  }
++}
++
++function signedInHere(): boolean {
++  try {
++    return window.localStorage.getItem(SIGNED_IN_KEY) === "1";
++  } catch {
++    return false;
++  }
++}
++
++export function hintPageScripts(pathname = window.location.pathname): void {
++  if (!signedInHere()) return;
++  const served = servedPageScripts();
++  const id = routeIdAt(pathname);
++  if (served === undefined || id === undefined || !Object.hasOwn(served.routes, id)) return;
++  for (const index of served.routes[id] ?? []) {
++    void fetch(new URL(served.files[index] ?? "", window.location.origin), {
++      credentials: "same-origin",
++    })
++      .then((answer) => answer.arrayBuffer())
++      .catch(() => undefined);
++  }
++}
++
++export function pageScriptsElement(scripts: PageScripts): string {
++  const data = JSON.stringify(scripts).replaceAll("<", "\\u003c");
++  return `<script id="${PAGE_SCRIPTS_ID}" type="application/json">${data}</script>`;
++}
+diff --git a/packages/dispatch/web/vite.config.ts b/packages/dispatch/web/vite.config.ts
+index 052104650b5..1db1815e8d7 100644
+--- a/packages/dispatch/web/vite.config.ts
++++ b/packages/dispatch/web/vite.config.ts
+@@ -12,7 +12,9 @@ import {
+   viteBundleInputs,
+   viteRuntimeGeneratedCode,
+ } from "../../../scripts/third-party-notices";
++import { pageScriptsElement } from "./src/page-scripts";
+ import { precompressAssets } from "./src/precompressed-assets";
++import { ROUTES } from "./src/route-data";
+ 
+ const proofEditor = createRequire(
+   createRequire(import.meta.url).resolve("@legion/proof-editor/headless")
+@@ -129,6 +131,74 @@ const precompressedAssets: Plugin = {
+   },
+ };
+ 
++const webDir = fileURLToPath(new URL(".", import.meta.url));
++
++function pageScripts(): Plugin {
++  let element: string | undefined;
++  return {
++    name: "page-scripts",
++    apply: "build",
++    generateBundle(_options, bundle) {
++      const chunks = Object.values(bundle).filter(
++        (file): file is Rollup.OutputChunk => file.type === "chunk"
++      );
++      const byFile = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
++      const reach = (roots: readonly string[], loaded: ReadonlySet<string>): string[] => {
++        const reached: string[] = [];
++        const queue = [...roots];
++        for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
++          if (loaded.has(file) || reached.includes(file)) continue;
++          const chunk = byFile.get(file);
++          if (chunk === undefined) this.error(`page-scripts: the bundle has no chunk ${file}`);
++          reached.push(file);
++          queue.push(...chunk.imports);
++        }
++        return reached;
++      };
++      const holder = (id: string): string => {
++        const chunk = chunks.find((each) => Object.hasOwn(each.modules, id));
++        if (chunk === undefined) this.error(`page-scripts: no chunk holds ${relative(webDir, id)}`);
++        return chunk.fileName;
++      };
++      const entry = chunks.find(
++        (chunk) => chunk.isEntry && chunk.facadeModuleId === join(webDir, "index.html")
++      );
++      if (entry === undefined) this.error("page-scripts: no chunk starts index.html");
++      const first = new Set(reach([entry.fileName], new Set()));
++      const engine = this.getModuleInfo(join(webDir, "src/features/refs/markdown-engine.ts"));
++      if (engine === null || engine.dynamicallyImportedIds.length === 0) {
++        this.error("page-scripts: the markdown engine imports no module when it warms");
++      }
++      const markdown = reach(engine.dynamicallyImportedIds.map(holder), first);
++      const files: string[] = [];
++      const routes: Record<string, number[]> = {};
++      for (const route of ROUTES) {
++        const own =
++          route.load === "lazy" ? reach([holder(join(webDir, "src", route.module))], first) : [];
++        const scripts = [...new Set([...own, ...("markdown" in route ? markdown : [])])];
++        if (scripts.length === 0) continue;
++        routes[route.id] = scripts.map((file) => {
++          const path = `/${file}`;
++          if (!files.includes(path)) files.push(path);
++          return files.indexOf(path);
++        });
++      }
++      element = pageScriptsElement({ files, routes });
++    },
++    transformIndexHtml: {
++      order: "post",
++      handler(html) {
++        if (element === undefined) {
++          throw new Error("page-scripts: index.html was written before its scripts were known");
++        }
++        const end = html.indexOf("</head>");
++        if (end === -1) throw new Error("page-scripts: index.html has no </head>");
++        return `${html.slice(0, end)}  ${element}\n  ${html.slice(end)}`;
++      },
++    },
++  };
++}
++
+ function nativeImport(loader: string, module: string, name: string, load: string): Plugin {
+   const loaderPath = fileURLToPath(new URL(loader, import.meta.url));
+   const modulePath = fileURLToPath(new URL(module, import.meta.url));
+@@ -184,6 +254,7 @@ export default defineConfig({
+     notices.page,
+     hiddenSourceMaps,
+     precompressedAssets,
++    pageScripts(),
+     nativeImport(
+       "./src/lib/rum-sdk-loader.ts",
+       "./src/lib/dispatch-rum-sdk.ts",

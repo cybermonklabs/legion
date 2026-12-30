@@ -54,6 +54,12 @@ function distOf(cookie: string | undefined): string | undefined {
   return label === undefined ? undefined : DISTS[label];
 }
 
+function cacheOf(path: string): Record<string, string> {
+  return path.startsWith("/assets/")
+    ? { "cache-control": "public, max-age=31536000, immutable", vary: "Accept-Encoding" }
+    : { "cache-control": "no-cache" };
+}
+
 function upstreamPath(path: string): boolean {
   return ["/api/", "/auth/", "/ws/", "/metrics", "/oauth", "/login", "/logout"].some((prefix) =>
     path.startsWith(prefix)
@@ -87,12 +93,12 @@ async function h2Front(): Promise<{ origin: string; close: () => void }> {
         const accepts = String(req.headers["accept-encoding"] ?? "");
         for (const [encoding, suffix] of [["br", ".br"], ["gzip", ".gz"]] as const) {
           if (accepts.includes(encoding) && existsSync(file + suffix)) {
-            res.writeHead(200, { "content-encoding": encoding, "content-type": type });
+            res.writeHead(200, { "content-encoding": encoding, "content-type": type, ...cacheOf(path) });
             res.end(readFileSync(file + suffix));
             return;
           }
         }
-        res.writeHead(200, { "content-type": type });
+        res.writeHead(200, { "content-type": type, ...cacheOf(path) });
         res.end(readFileSync(file));
         return;
       }
@@ -243,7 +249,6 @@ async function sample(
     const tab = await context.newPage();
     const cdp = await context.newCDPSession(tab);
     await cdp.send("Network.enable");
-    await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
     if (profile.latency > 0) {
       await cdp.send("Network.emulateNetworkConditions", {
         downloadThroughput: profile.down,
