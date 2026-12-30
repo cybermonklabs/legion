@@ -80,13 +80,13 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	}
 	retroRecordsOf(t, pool, records).openRetroAfterClose(retro, mustClaimToken(t, retro.Key, claim.RoleImplementer))
 
-	leaves, err := runner.bootLeaves(ctx, stop)
+	forecast, err := runner.bootLeaves(ctx, stop)
 	if err != nil {
 		t.Fatalf("read which claims the next boot leaves: %v", err)
 	}
 	for _, c := range stop {
-		if leaves[c.Token] == starts[c.Token] {
-			t.Errorf("bootLeaves leaves the claim of %s (%s): %t, want %t", c.Token, of[c.Token], leaves[c.Token], !starts[c.Token])
+		if got, unknown := forecast.starts(c.Token); got != starts[c.Token] || unknown != "" {
+			t.Errorf("the forecast starts the claim of %s (%s): %t (%q), want %t", c.Token, of[c.Token], got, unknown, starts[c.Token])
 		}
 	}
 	saysEach := func(t *testing.T, lines []api.ReleasedClaim) {
