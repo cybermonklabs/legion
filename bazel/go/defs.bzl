@@ -403,7 +403,7 @@ def _inherit(attrs, public, build, cacheable):
                 value = [tag for tag in value if not tag.startswith(IMAGE_TAG) and not (service and tag == "block-network") and not (cacheable and tag == "external" and not service)]
             attrs[attr] = value
 
-def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, case_caps = None, fixture_binary = False, **kwargs):
+def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, case_caps = None, fixture_binary = False, shards = None, **kwargs):
     """A part of of's Go test: its sources, dependencies and embedded library with its own args.
 
     Read build attributes, data and the user's env from the inner of a wrapper, and run
@@ -420,7 +420,10 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     under a public test of the part's own with the part's args, check, tools and images
     (_shared_part). A shared part or a part with deadline = 0 runs no memory cap.
     shared_inner, as go_test's, leaves the args off this part's own inner, on its public test
-    alone, so that parts shared with this part run its binary with their own args."""
+    alone, so that parts shared with this part run its binary with their own args.
+    A part with its own test binary can set shards, as in go_test."""
+    if shards != None and (shared or fixture_binary):
+        fail("%s: shared parts and fixture binaries cannot declare shards" % name)
     public, build = _of(name, of)
     if fixture_binary and (deadline != 0 or case_caps != None or shared or shared_inner or check or tools or race_memory_limit_kb != None):
         fail("%s: fixture_binary needs deadline = 0 and no test-run attributes" % name)
@@ -480,6 +483,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         services = given_services,
         images = given_images,
         inherited = inherited,
+        shards = shards,
         attrs = common,
         keep_inner_args = not shared_inner,
         race_memory_limit_kb = race_memory_limit_kb,

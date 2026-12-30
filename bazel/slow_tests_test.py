@@ -1236,6 +1236,40 @@ class Limits(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("go_test_shard_7 names one part of a split target", problems[0])
 
+    def test_an_existing_family_can_move_a_cut_allowance_to_an_added_shard(self):
+        family = "//pkg:go_test\t-\t-\tmoved from //pkg:former_test\n"
+        shard = "//pkg:go_test_shard_3\t-\t-\tmoved from //pkg:donor_test\n"
+        base = [rule("//pkg:go_test"), rule("//pkg:go_test_shard_2"), rule("//pkg:donor_test")]
+        head = [*base[:2], rule("//pkg:go_test_shard_3")]
+        self.assertEqual(self.check(head, base, {ROWS_FILE: family + shard}, {ROWS_FILE: family}), [])
+
+    def test_a_new_slow_test_under_a_shard_name_is_refused(self):
+        family = "//pkg:new_test\t-\t-\tmoved from //pkg:former_test\n"
+        shard = "//pkg:new_test_shard_2\t-\t-\tmoved from //pkg:donor_test\n"
+        base = [rule("//pkg:former_test"), rule("//pkg:donor_test")]
+        head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2")]
+        problems = self.check(head, base, {ROWS_FILE: family + shard})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test_shard_2 has no whole-target allowance at the change base", problems[0])
+
+    def test_a_new_shard_cannot_keep_or_exceed_its_donors_allowance(self):
+        family = "//pkg:go_test\t-\t-\tmoved from //pkg:former_test\n"
+        shard = "//pkg:go_test_shard_2\t-\t-\tmoved from //pkg:donor_test\n"
+        whole, donor = rule("//pkg:go_test"), rule("//pkg:donor_test")
+        for name, head, reason in (
+            ("donor kept", [whole, donor, rule("//pkg:go_test_shard_2")], "removes or cuts"),
+            ("larger allowance", [whole, rule("//pkg:go_test_shard_2", "medium", "long")],
+             "is above //pkg:donor_test"),
+            ("same donor twice", [whole, rule("//pkg:go_test_shard_2"), rule("//pkg:go_test_shard_3")],
+             "once per removed row"),
+        ):
+            with self.subTest(name=name):
+                second = shard.replace("_shard_2", "_shard_3") if name == "same donor twice" else ""
+                problems = self.check(head, [whole, donor], {ROWS_FILE: family + shard + second},
+                                      {ROWS_FILE: family})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(reason, problems[0])
+
     def test_a_target_move_counts_its_timeout_not_a_deadline_tag(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
         problems = self.check([rule("//pkg:new_test", "medium", "long", tags=["deadline:70"])],

@@ -96,6 +96,13 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 			},
 		},
 		{
+			name: "api.callerWriter",
+			flush: func(_ *testing.T, inner *failingFlushWriter) error {
+				w := &api.CallerWriterForTest{ResponseWriter: inner}
+				return http.NewResponseController(w).Flush()
+			},
+		},
+		{
 			name: "api.successorWriter",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := api.NewSuccessorWriterForTest(api.SuccessorWriterFieldsForTest{ResponseWriter: inner, Linked: true})
