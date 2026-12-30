@@ -1065,7 +1065,7 @@ func TestAStopRecordsWhatItWithdrewOnceABusyIssueIsFree(t *testing.T) {
 				awaitWriters(waiting)
 			}
 			stopped := make(chan *httptest.ResponseRecorder, 1)
-			go func() { stopped <- postInterrupt(t, handler, "turn") }()
+			go func() { stopped <- testserver.PostInterrupt(t, handler, "turn") }()
 			awaitWriters(waiting + 1)
 			if refused := comment("One more."); refused.Code != http.StatusTooManyRequests {
 				t.Fatalf("a comment past the limit answered HTTP %d %s, want it refused", refused.Code, refused.Body)
