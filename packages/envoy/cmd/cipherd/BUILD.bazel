@@ -202,17 +202,30 @@ _LOGIN_SILENCE_TESTS = [
     "TestLoginLevelHealthOfABrokerWhoseHubIsSilent",
 ]
 
-_QUIET_MIGRATION_ALONE = "TestAChangeOfTheTablesKeepsNoSessionOutOfALoneOrAnOlderCopy"
-
-_QUIET_MIGRATION_AUTH_SERVICE = "TestAChangeOfTheTablesKeepsNoSessionOutOnTheAuthServicesDatabase"
-
-_QUIET_MIGRATION_LISTS = "TestAChangeOfTheListsKeepsNoSessionOutOnTheAuthServicesDatabase"
-
-_QUIET_MIGRATION_LOGIN = "TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase"
-
-_QUIET_MIGRATION_LOGIN_WAITS = "TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase"
-
-_QUIET_MIGRATION_TOKENS = "TestAChangeOfTheTokensKeepsNoSessionOutOnTheAuthServicesDatabase"
+# Each part's tests, and how many of their cases run beside each other: a case runs three programs.
+_QUIET_MIGRATION_PARTS = {
+    "alone": (["TestAChangeOfTheTablesKeepsNoSessionOutOfALoneOrAnOlderCopy"], 3),
+    "auth_service": (["TestAChangeOfTheTablesKeepsNoSessionOutOnTheAuthServicesDatabase"], 2),
+    "away": ([
+        "TestARefusalAfterTheLoginsDatabaseWasAwayEndsNoCopyThatServes",
+        "TestTheAuthServiceStartsWhileTheLoginsDatabaseIsAway",
+    ], 3),
+    "lists": (["TestAChangeOfTheListsKeepsNoSessionOutOnTheAuthServicesDatabase"], 2),
+    "login": (["TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase"], 2),
+    "login_waits": (["TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase"], 3),
+    "outage": (["TestAnOutageOfBothDatabasesLetsNoCopyJoinBeforeItsTurn"], 2),
+    "refusal": ([
+        "TestANewCopyStaysOutWhileACopyOfTheReleaseBeforeServes",
+        "TestAStartRefusesALoginDatabaseThatRecordsOtherMigrations",
+    ], 3),
+    "release_before": (["TestTheReleaseBeforeLetsEachNewSessionInAtItsFirstTryOnTheChangedTables"], 1),
+    "restart": ([
+        "TestACopyOfAnEarlierGenerationDoesNotCountAsServing",
+        "TestACopyWithoutTheLoginsTablesStaysOutWhileAnotherOneServes",
+    ], 3),
+    "tokens": (["TestAChangeOfTheTokensKeepsNoSessionOutOnTheAuthServicesDatabase"], 2),
+    "without_a_hub": (["TestACopyWithoutAHubIsReadyOnlyOnceItsTablesAreChangedOrNobodyElseServes"], 3),
+}
 
 _BROKER_OUTAGE = "TestABrokerOutageLongerThanALease"
 
@@ -423,6 +436,7 @@ go_test(
         "kms_boot_test.go",
         "login_database_live_test.go",
         "login_reads_live_test.go",
+        "login_turn_live_test.go",
         "logs_test.go",
         "main_test.go",
         "marked_log_helpers_test.go",
@@ -520,13 +534,11 @@ go_test(
             _BROKER_OUTAGE,
             _HOLDER_BOUND,
             _PATHS_OUTAGE,
-            _QUIET_MIGRATION_ALONE,
-            _QUIET_MIGRATION_AUTH_SERVICE,
-            _QUIET_MIGRATION_LISTS,
-            _QUIET_MIGRATION_LOGIN,
-            _QUIET_MIGRATION_LOGIN_WAITS,
-            _QUIET_MIGRATION_TOKENS,
             _WEBSOCKET_BOUND,
+        ] + [
+            test
+            for tests, _ in _QUIET_MIGRATION_PARTS.values()
+            for test in tests
         ] + _DEPENDENCY_OUTAGE_TESTS + _LOGIN_HEALTH_TESTS + _LOGIN_SILENCE_TESTS + _LONG_WAIT_TESTS + _TYPESCRIPT_HOST_TESTS + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -1001,106 +1013,24 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "cipherd_quiet_migration_alone_test",
-    size = "small",
-    of = "cipherd_test",
-    args = [
-        "-test.run",
-        anchored([_QUIET_MIGRATION_ALONE]),
-        "-test.parallel=3",
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 60,
-    services = ["postgres"],
-    shared = True,
-    tags = ["cpu:4"],
-)
-
-# keep
-go_test_part(
-    name = "cipherd_quiet_migration_auth_service_test",
-    size = "small",
-    of = "cipherd_test",
-    args = [
-        "-test.run",
-        anchored([_QUIET_MIGRATION_AUTH_SERVICE]),
-        "-test.parallel=2",
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 60,
-    services = ["postgres"],
-    shared = True,
-    tags = ["cpu:4"],
-)
-
-# keep
-go_test_part(
-    name = "cipherd_quiet_migration_lists_test",
-    size = "small",
-    of = "cipherd_test",
-    args = [
-        "-test.run",
-        anchored([_QUIET_MIGRATION_LISTS]),
-        "-test.parallel=2",
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 60,
-    services = ["postgres"],
-    shared = True,
-    tags = ["cpu:4"],
-)
-
-# keep
-go_test_part(
-    name = "cipherd_quiet_migration_login_test",
-    size = "small",
-    of = "cipherd_test",
-    args = [
-        "-test.run",
-        anchored([_QUIET_MIGRATION_LOGIN]),
-        "-test.parallel=2",
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 60,
-    services = ["postgres"],
-    shared = True,
-    tags = ["cpu:4"],
-)
-
-# keep
-go_test_part(
-    name = "cipherd_quiet_migration_login_waits_test",
-    size = "small",
-    of = "cipherd_test",
-    args = [
-        "-test.run",
-        anchored([_QUIET_MIGRATION_LOGIN_WAITS]),
-        "-test.parallel=3",
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 60,
-    services = ["postgres"],
-    shared = True,
-    tags = ["cpu:4"],
-)
-
-# keep
-go_test_part(
-    name = "cipherd_quiet_migration_tokens_test",
-    size = "small",
-    of = "cipherd_test",
-    args = [
-        "-test.run",
-        anchored([_QUIET_MIGRATION_TOKENS]),
-        "-test.parallel=2",
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 60,
-    services = ["postgres"],
-    shared = True,
-    tags = ["cpu:4"],
-)
+[
+    go_test_part(
+        name = "cipherd_quiet_migration_%s_test" % part,
+        size = "small",
+        of = "cipherd_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+            "-test.parallel=%d" % beside,
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = ["cpu:4"],
+    )
+    for part, (tests, beside) in _QUIET_MIGRATION_PARTS.items()
+]
 
 # keep
 go_test_part(

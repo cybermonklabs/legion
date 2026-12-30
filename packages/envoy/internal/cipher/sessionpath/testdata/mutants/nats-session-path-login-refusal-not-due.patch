@@ -3,12 +3,12 @@
 # must fail: TestAMigrationIsDueWhereTheListAndTheDatabaseDiffer
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -80,7 +80,7 @@
- 		return false, false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
+@@ -76,7 +76,7 @@
+ 		return false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
  	}
  	check := pgmigrate.CheckRecorded(migrations, recorded)
--	due = len(check.Pending)+len(check.Backfills)+len(check.Refusals) > 0
-+	due = len(check.Pending)+len(check.Backfills) > 0
- 	return due, len(check.Refusals) == 0 && !slices.Contains(check.Pending, copiesMigration), nil
- }
- 
+-	if len(check.Refusals) > 0 {
++	if len(check.Refusals) > 1 {
+ 		return false, fmt.Errorf("migrate the tables of the NATS login: %w", pgmigrate.Labelled(versionTable, errors.Join(check.Refusals...)))
+ 	}
+ 	return len(check.Pending)+len(check.Backfills) > 0, nil
