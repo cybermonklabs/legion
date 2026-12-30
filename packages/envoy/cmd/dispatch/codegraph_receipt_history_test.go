@@ -50,12 +50,23 @@ func TestCodegraphReceiptSequenceHistory(t *testing.T) {
 			jobs := &fixedRetryJobs{jobs: make(map[string]batchv1.Job)}
 			var limitCentralReads, newHead atomic.Bool
 			var centralReads, deniedCentralReads, buildPosts atomic.Int32
+			type haltAtDenial struct {
+				reason string
+				err    error
+			}
+			firstDenial := make(chan haltAtDenial, 1)
+			var chain string
 			mux := http.NewServeMux()
 			centralIndex := "/storage/v1/b/" + fixedRetryCentral + "/o/" + indexName
 			mux.HandleFunc("/storage/v1/", func(w http.ResponseWriter, r *http.Request) {
 				if limitCentralReads.Load() && r.Method == http.MethodGet && r.URL.Path == centralIndex && r.URL.Query().Get("alt") == "media" {
 					if centralReads.Add(1) > 1 {
-						deniedCentralReads.Add(1)
+						if deniedCentralReads.Add(1) == 1 {
+							var observed haltAtDenial
+							observed.err = db.QueryRow(r.Context(), `select last_error from codegraph_chains
+								where test and chain_id = $1`, chain).Scan(&observed.reason)
+							firstDenial <- observed
+						}
 						fixedRetryReply(w, http.StatusForbidden, map[string]any{"error": map[string]any{
 							"code": http.StatusForbidden, "message": "fixture refused Central index media",
 						}})
@@ -132,7 +143,6 @@ func TestCodegraphReceiptSequenceHistory(t *testing.T) {
 			_, err = db.Exec(ctx, `insert into codegraph_engines (test, hash, release, archive_sha256, engine_json, settings, state)
 				values (true, $1, $2, $1, $3, '{}', 'active')`, hash, engine.Release, fixedRetryJSON)
 			require.NoError(t, err)
-			var chain string
 			require.NoError(t, db.QueryRow(ctx, `insert into codegraph_chains (test, repository_id, engine_hash, last_run_sequence, next_gc_at)
 				values (true, $1, $2, $3, $4) returning chain_id::text`, fixedRetryRepoID, hash, tc.attemptSequence-1, now.Add(time.Hour)).Scan(&chain))
 			readAttempt := func(sequence int64) codegraphsched.JobRequest {
@@ -169,7 +179,16 @@ func TestCodegraphReceiptSequenceHistory(t *testing.T) {
 			require.EqualValues(t, 1, buildPosts.Load(), "initial manager build POSTs")
 
 			if tc.attemptSequence == 1 {
-				updated, err := db.Exec(ctx, `update codegraph_chains set last_run_sequence = 2 where test and chain_id = $1`, chain)
+				issued := codegraphsched.JobRequest{
+					RunID: receiptRun, RunSequence: 2, Target: nextCommit, Kind: codegraphsched.KindFull,
+					Test: true, ChainID: chain, Source: request.Source, Engine: request.Engine,
+				}
+				updated, err := db.Exec(ctx, `with issued as (
+					insert into codegraph_runs (run_id, test, chain_id, work_key, run_sequence, kind, request,
+						created_at, next_attempt_at, finished_at, state, outcome)
+					values ($2, true, $1, 'build:' || $1::uuid::text, 2, 'full', $3, $4, $4, $4, 'done', 'ok')
+				)
+				update codegraph_chains set last_run_sequence = 2 where test and chain_id = $1`, chain, receiptRun, issued, now)
 				require.NoError(t, err)
 				require.EqualValues(t, 1, updated.RowsAffected())
 			}
@@ -219,6 +238,17 @@ func TestCodegraphReceiptSequenceHistory(t *testing.T) {
 				require.True(t, state[0].Readable, "West should still be readable after the halt")
 				require.False(t, state[1].Readable, "Central should refuse subsequent reads")
 				require.Positive(t, deniedCentralReads.Load())
+			}
+			select {
+			case observed := <-firstDenial:
+				require.NoError(t, observed.err, "read the chain row before returning the first Central denial")
+				reason := ""
+				if tc.wantHalt {
+					reason = "sequence-history-lost"
+				}
+				require.Equal(t, reason, observed.reason, "persisted chain halt at the first denied Central read")
+			default:
+				t.Fatal("fixture never observed the chain row at a denied Central read")
 			}
 			require.NotNil(t, ports.result, "terminal attempt made no verified receipt available to the scheduler: %v", tickErr)
 			centralReceipt := ports.result.Buckets["us-central1"]
