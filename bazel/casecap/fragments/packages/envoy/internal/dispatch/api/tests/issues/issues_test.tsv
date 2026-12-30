@@ -2,7 +2,6 @@
 ["TestACandidatesSnippetKeepsTheParsersOrderWithNoHashJoin"]	300
 ["TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared"]	300
 ["TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress"]	300
-["TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject"]	300
 ["TestAClaimWriteThatWaitedNeverMovesUpdatedAtBackward"]	300
 ["TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle"]	300
 ["TestACloseSweepThatWaitedOutAReopenWritesNothing"]	300
@@ -15,7 +14,6 @@
 ["TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen"]	300
 ["TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft"]	300
 ["TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree"]	300
-["TestAControllersReopenReadsItsBindingOnceAndRechecksIt"]	300
 ["TestACreateNamingNobodyTakesTheDefault"]	300
 ["TestACreateOrMoveUnderAClosedParentIsRefusedWhileAListedClosedIssueAboveWouldGainAnOpenOne"]	300
 ["TestACreateRacingItsParentsCloseIsRefusedEitherWay"]	300
@@ -30,7 +28,6 @@
 ["TestADefaultRepositoryThatIsNoRepositoryIsRefused"]	300
 ["TestADeploymentWriteIsRefusedToAProjectScopedToken"]	300
 ["TestADesignGateRowOfTheDecisionsStepIsIgnored"]	300
-["TestADetachNeverNeedsP0"]	300
 ["TestADryRunWritesNothing"]	300
 ["TestADueDateIsRefusedOnAClosedIssue"]	300
 ["TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked"]	300
@@ -55,24 +52,19 @@
 ["TestAMarkedStatusWriteStoresItsUUIDOnItsEventAndPublishesIt"]	300
 ["TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent"]	300
 ["TestAMarkedStatusWriteWithNoUUIDIsRefusedAndWritesNothing"]	300
-["TestAMoveOrAClearThatMakesWorkP0NeedsP0"]	300
 ["TestAMoveUnderAClosedListedParentRefusesAnOpenUnlistedChild"]	300
 ["TestAMoveUnderAClosedUnlistedParentTakesAnOpenListedChild"]	300
-["TestAMovedControllerBindingRefusesOnlyTheMovesItGranted"]	300
 ["TestANeedsAddKeepsEveryLinkTheIssueHoldsAndNamesOnlyTheKeysItAdded"]	300
 ["TestANeedsChangeThatChangesNoLinkAppendsNoEvent"]	300
 ["TestANeedsRemoveKeepsEveryOtherLinkAndNamesOnlyTheKeysItRemoved"]	300
-["TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt"]	300
 ["TestANewIssueGetsItsDefaultAssignee"]	300
 ["TestANoProjectCredentialNamingAnotherProjectsDaemonWritesNoRecord"]	300
 ["TestANullListBesideANeedsChangeIsAbsentAndAnEmptyListIsRefused"]	300
-["TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows"]	300
 ["TestAParentInAnotherProjectPassesOnNoAssignee"]	300
 ["TestAParentIsDoneOnlyWhenEachChildIsDone"]	300
 ["TestAPatchSetsChangesAndClearsTheDueDate"]	300
 ["TestAPatchThatWaitedNeverMovesUpdatedAtBackward"]	300
 ["TestAPersonCanReopenAClosedChildAndItsParent"]	300
-["TestAPersonsPodTokenHasNoPersonsStatusRights"]	300
 ["TestAPersonsTokenNamingTheDaemonWritesNoRecord"]	300
 ["TestAPlanWriteRecordsEachTasksNeeds"]	300
 ["TestAPlannedJoinIsEachOfItsStepsAtAPlaceOfItsOwn"]	300
@@ -105,7 +97,6 @@
 ["TestARefillOneServerMetIsARefillOnTheOther"]	300
 ["TestARefusalBeforeTheKeyedLayerAnswersChanged"]	300
 ["TestARefusedDueDateChangesNothingAndWritesNoEvent"]	300
-["TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest"]	300
 ["TestARefusedP0WriteWritesNothingElseOfItsRequest"]	300
 ["TestARefusedRoleHoldersPublicationAppendsNoEvent"]	300
 ["TestAReopenBelowAnIssueAndAWriteThatLocksThatIssueEndWithoutADeadlock"]	300
@@ -117,7 +108,6 @@
 ["TestARepeatOfAStatusChangeAnswersTheIssuesItsStepsRead"]	300
 ["TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft"]	300
 ["TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose"]	300
-["TestAReplacedManagersStatusWriteCommitsNothing"]	300
 ["TestAReplacedProjectControllerCannotReopenAClosedChild"]	300
 ["TestAResolvedPriorityEventWakesNoSession"]	300
 ["TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBeforeIt"]	300
@@ -127,7 +117,6 @@
 ["TestARouteStatusPageInTheOneOrderAnswersAsTheListingWhileTheListenerIsDown"]	300
 ["TestARouteStatusPageInTheOneOrderHoldsExactlyTheIssuesInThatState"]	300
 ["TestARouteStatusPageInTheOneOrderShowsTheRosterItWasJudgedBy"]	300
-["TestARouteStatusPageIsStillCutAfterTheRosterFilter"]	300
 ["TestARunsSessionReportAndGenerationComeBackAsWritten"]	300
 ["TestAScopedStatusChangeWritesADescendantOfAnotherProject"]	300
 ["TestASearchHitCarriesTheTreeOfItsSnippet"]	300
@@ -219,7 +208,6 @@
 ["TestBlockedByCrossesAProjectAndStillRefusesACycle"]	300
 ["TestBoardMoveStatusAndDependencyWriteDoNotDeadlock"]	300
 ["TestChildCreateWithoutBlockersDoesNotWaitOnParentRow"]	300
-["TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild"]	300
 ["TestClaimAndReleaseEventsNameTheIssuesAncestors"]	300
 ["TestClaimAndStatusMoveIndependently"]	300
 ["TestClaimAnswersWhoOwnsTheIssuesStatus"]	300
@@ -299,9 +287,7 @@
 ["TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding"]	300
 ["TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens"]	300
 ["TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority"]	300
-["TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows"]	300
 ["TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero"]	300
-["TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority"]	300
 ["TestEveryProjectNamesAPerson"]	300
 ["TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader"]	300
 ["TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose"]	300
@@ -438,9 +424,7 @@
 ["TestNewChildRanksBelowItsParent"]	300
 ["TestNoLinkNamesAMissingIssue"]	300
 ["TestNoListingRequestReadsMoreOnTheGenericPlan"]	300
-["TestNoListingShapeReadsMoreThanMainsText"]	300
 ["TestNoProjectReadOrEventCarriesARankOrder"]	300
-["TestOnlyAPersonOrTheControllerRemovesTheLegionLabel"]	300
 ["TestOnlyTheDaemonChangesAStoredGateVerdict"]	300
 ["TestOnlyTheDaemonsSessionPublishesRoleHolders"]	300
 ["TestParentCrossesAProjectAndStillRefusesACycle"]	300
@@ -532,7 +516,6 @@
 ["TestTheIssueChildrenAnswerWhatMainsStatementDid"]	300
 ["TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem"]	300
 ["TestTheIssueChildrenReadEveryIssueThroughTheParentIndex"]	300
-["TestTheIssueListAnswersWhatMainsStatementDid"]	300
 ["TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered"]	300
 ["TestTheIssueReadForNoCountSendsNoCountStatement"]	300
 ["TestTheIssueReadRefusesAnyCountFormButNone"]	300
@@ -540,12 +523,8 @@
 ["TestTheIssueReferencesRouteListsNoDecidedBy"]	300
 ["TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement"]	300
 ["TestTheIssuesOwnPriorityDecidesTheP0Check"]	300
-["TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole"]	300
-["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
-["TestTheListsPriorityFilterMatchesTheResolvedPriority"]	300
 ["TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured"]	300
 ["TestTheOptionsRideARouteOfTheirOwn"]	300
-["TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid"]	300
 ["TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals"]	300
 ["TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck"]	300
 ["TestTheParentStatusRuleWaitsForItsSetting"]	300
@@ -555,14 +534,11 @@
 ["TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind"]	300
 ["TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost"]	300
 ["TestTheProjectArtifactListKeepsASecondaryDocumentsApproval"]	300
-["TestTheProjectListCountsWhatMainsSubqueryDid"]	300
-["TestTheProjectListRunsNoSubqueryPerProject"]	300
 ["TestTheProjectReadCountsFixes"]	300
 ["TestTheProjectRepositoriesAreWhatItsIssuesResolveToForAListedReader"]	300
 ["TestTheProjectRepositoriesOfAProjectDispatchDoesNotHoldAreNotFound"]	300
 ["TestTheProjectRepositoriesOfAProjectWithAChainTooDeepAreARefusal"]	300
 ["TestTheProjectRepositoriesRefuseEveryCallerButAListedReader"]	300
-["TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove"]	300
 ["TestTheReadListsTasksInTheOrderOfTheirFirstStep"]	300
 ["TestTheRepairMovesEachClosedIssueOverAnOpenOneToInProgress"]	300
 ["TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved"]	300
@@ -584,7 +560,6 @@
 ["TestTheV2IssueListTakesOwnAsTheV1ListDoes"]	300
 ["TestTheV2PriorityRoutesAnswerExactnessAndTakeExpected"]	300
 ["TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep"]	300
-["TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo"]	300
 ["TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet"]	300
 ["TestTwoIssueReadsWithinTheTTLMakeOneListenerCall"]	300
 ["TestTwoPriorityWritesOnOneTreeEndWithRightEvents"]	300

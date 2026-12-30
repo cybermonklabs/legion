@@ -1,0 +1,17 @@
+["TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject"]	300
+["TestAControllersReopenReadsItsBindingOnceAndRechecksIt"]	300
+["TestADetachNeverNeedsP0"]	300
+["TestAMoveOrAClearThatMakesWorkP0NeedsP0"]	300
+["TestAMovedControllerBindingRefusesOnlyTheMovesItGranted"]	300
+["TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt"]	300
+["TestAPersonsPodTokenHasNoPersonsStatusRights"]	300
+["TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest"]	300
+["TestAReplacedManagersStatusWriteCommitsNothing"]	300
+["TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild"]	300
+["TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows"]	300
+["TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority"]	300
+["TestOnlyAPersonOrTheControllerRemovesTheLegionLabel"]	300
+["TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole"]	300
+["TestTheListsPriorityFilterMatchesTheResolvedPriority"]	300
+["TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove"]	300
+["TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo"]	300

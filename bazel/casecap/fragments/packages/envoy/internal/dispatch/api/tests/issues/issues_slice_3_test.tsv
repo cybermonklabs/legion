@@ -1,0 +1,8 @@
+["TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows"]	300
+["TestARouteStatusPageIsStillCutAfterTheRosterFilter"]	300
+["TestNoListingShapeReadsMoreThanMainsText"]	300
+["TestTheIssueListAnswersWhatMainsStatementDid"]	300
+["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
+["TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid"]	300
+["TestTheProjectListCountsWhatMainsSubqueryDid"]	300
+["TestTheProjectListRunsNoSubqueryPerProject"]	300

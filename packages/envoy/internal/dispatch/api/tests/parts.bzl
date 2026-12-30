@@ -210,6 +210,39 @@ _PARTS = {
             "git",
         ],
     ),
+    # Package issues' slices: its issue list continuation, v2 issue list and listing shape tests, with
+    # files that even out the time. On a loaded node its go_test's three shards also ran them for 280
+    # to 300 s of their 300 s deadline, and failed. The tests need the go_test's tools and memory.
+    "issues_slice_1_test": _part(
+        ["issues_slice_1"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    ),
+    "issues_slice_2_test": _part(
+        ["issues_slice_2"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    ),
+    "issues_slice_3_test": _part(
+        ["issues_slice_3"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
