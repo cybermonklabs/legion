@@ -1428,3 +1428,26 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	refresh()
 	requireVerdicts(t, "when #20's commit names the highest issue", windowVerdicts(t, ctx, r.pool), map[string]string{q: windowFree(20), p: "failure Held by #20"})
 }
+
+func awaitParkingRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <-chan error) bool {
+	t.Helper()
+	pid := testwait.Receive(t, "the racing backend", pids)
+	early := false
+	testwait.Until(t, "the racing backend to wait or finish", func() (bool, bool) {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			early = true
+			return true, true
+		default:
+		}
+		var waiting bool
+		if err := pool.QueryRow(t.Context(), `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	return early
+}

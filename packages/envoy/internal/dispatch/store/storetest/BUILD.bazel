@@ -30,6 +30,7 @@ go_library(
         "migration_deadline_nohooks.go",
         "migration_deadline_testhooks.go",
         "pipeline.go",
+        "places.go",
         "plans.go",
         "question_map_revisions.go",
         "race_disabled.go",
