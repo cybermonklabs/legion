@@ -208,6 +208,19 @@ func TestTheReportSaysWhatTheSetupWaitSetApartAndWhetherTheSweepRan(t *testing.T
 			t.Errorf("the section lacks %q:\n%s", c.want, b.String())
 		}
 	}
+
+	start.SearchUpkeep = &backgroundUpkeep{Marking: true, ActivatedAt: new(at.Add(-time.Hour)), Marks: 12, EmbeddingQueue: 340}
+	for end, want := range map[*backgroundFile]string{
+		{Phase: backgroundPhaseEnd, At: at.Add(time.Hour), SearchUpkeep: &backgroundUpkeep{Marks: 7}}: "it does not mark, its first count has not ended, search_upkeep_marks holds 7 rows and embedding_queue 0",
+		{Phase: backgroundPhaseEnd, At: at.Add(time.Hour)}:                                            "not recorded",
+	} {
+		var b strings.Builder
+		renderBackgroundMarkdown(&b, reportBackground{Start: start, End: end})
+		want = "The search upkeep at the window's start: it marks, its first count ended at 2026-12-20T09:30:00Z, search_upkeep_marks holds 12 rows and embedding_queue 340. At its end: " + want + ".\n"
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("the section lacks %q:\n%s", want, b.String())
+		}
+	}
 }
 
 func TestTheReportGivesALoopTheSetupWaitSkippedWithItsReason(t *testing.T) {
