@@ -389,7 +389,9 @@ without `NATS_SERVICE_TOKEN_FILE`, the file with its pod's own token for the aud
 `NATS connection cut state=on`. Without both settings it logs `NATS connection cut state=off`, a
 connection whose right has ended stays until its login ends, and the operator can end no pod and no
 account.
-Do not take the settings away again once a pod has ended: a broker without them does not ask for ended pods at the hub and lets it in there, while its HTTP routes go on refusing it.
+Do not take the settings away again once a pod or an account has ended.
+At the hub, a broker without them does not ask for ended pods or accounts and lets their services in again.
+Its HTTP routes go on refusing them: every broker refuses each pod and account whose end stands in its own database, also without a connection to the hub and with the cut off.
 
 With both, each broker looks every 2 seconds for rights that have ended and has the hub's servers end
 their connections, within 10 seconds of the end. Such an end is a change of a session's mail path, a
@@ -418,43 +420,126 @@ can say too early that the old path has ended.
   `broker: the looks for sessions that ask for another list of projects failed, …`, and one that they
   work again; meanwhile each such session waits for that end.
 
-**To end one pod of a service, or a Google service account's tokens**, the operator's entry of
-`BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
+**To end one pod, or a Google service account's tokens**, the operator's entry of `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
 
-| Body | What ends |
-| --- | --- |
-| `{"pod_uid": "<metadata.uid>", "reason": "<why>"}` | The one pod, for ever. The hub refuses each token of that pod, also a new one. The other pods of the service go on |
-| `{"account": "google:<email>", "reason": "<why>"}` | Each token of the account that was made up to now. A token that is made later is let in, so take the leaked key away first |
+|Body|What ends|
+|---|---|
+|`{"pod_uid": "<metadata.uid>", "reason": "<why>"}`|The one pod, for ever. The hub and the broker's HTTP routes refuse each token of that pod, also a new one. The other pods of its account go on|
+|`{"account": "google:<email>", "reason": "<why>"}`|Each token of the account that was made up to now. A token that is made later is let in, so take the leaked key away first|
 
-The answer has the time from which the end counts (`ended_at`) and the number that the log names under
-`ends` (`cut`). The hub refuses such a token as `service_ended` in
-`broker_nats_callout_decisions_total`, and the routes of the operator and of the move tool answer it
-403 `service_ended`.
-**On the broker's other HTTP routes an ended pod or account gets nothing new, and what it got before the end stops.**
-The token endpoint answers its trade `invalid_grant`.
-Its token login, an enrollment, and its registration of a session, a pane or an actor are answered 403 `service_ended`.
-The access tokens that it traded for before the end are no longer live, and neither are the tokens that a daemon made with them.
-Its machine logins are refused, the pod's own enrollments renew no more, and neither do a machine's own sessions under such a login.
-Other pods that its login enrolled go on, and so does a person's sign-in that was finished on the machine before the end.
-**The broker's other routes take the platform token itself until it runs out**, up to an hour, and a pod that still runs gets new ones: delete the pod as well.
+To stop one agent, end that agent, and not its pod.
+
+The call stores the end twice: in the broker's database, by which the HTTP routes refuse, and with the tables of the NATS login, by which the hub refuses.
+Within 10 seconds of the end:
+
+- **The hub** refuses each token of the pod or account as `service_ended` in `broker_nats_callout_decisions_total`.
+  It refuses the access token of a session that was traded for one as `token_not_live`, or as `service_ended` while only the hub's half of the end is stored.
+  The connections that stand are cut.
+  A session's connection that an older broker let in is not cut, so until 10 minutes after the last older broker has stopped, a session of an ended pod or account can still be connected.
+
+- **Each HTTP route that takes a platform token** answers a token of the pod or account 403 `service_ended`.
+  The token endpoint answers its trade `invalid_grant`.
+  An agent that is enrolled under the ended pod gets what each ended enrollment gets: 401 `PROOF_INVALID`, and 401 `ENROLLMENT_NOT_LIVE` at a renewal.
+  An ended machine login gets 401 `LAUNCHER_INVALID`.
+  An answer that is still open is closed.
+
+- **The access tokens** that were traded for its tokens are no longer live, and neither are the tokens that a daemon made with them.
+
+A write that another service received before the limit may finish there.
+The broker starts no later step or retry for the ended caller.
+A token already given to the caller works there until it expires or is taken back.
+An unknown outcome does not prove cancellation.
+
+**The end of a pod** ends every agent that is enrolled under that pod, also one that renews only with its key.
+A pane that a daemon in that pod registered goes on.
+The answer names it, and another pod of the same account can release it.
+Dormant grants cannot pass to the pod that replaces it, so a person approves again what the next pod needs.
+Other runtimes that its login started continue.
+There is no request that lets an ended pod in again.
+A pod that still runs goes on getting new tokens, so delete it as well: the one that replaces it has another uid.
+
+**The end of a Google account** ends the broker tokens traded from its affected tokens and what was made from them.
+It also ends the affected machine logins and their own tokens.
+The machine logs in again with a newer token.
+Until then its own sessions cannot renew.
+A session whose lease ends first is over.
+A token that was issued within the allowed clock difference after the end (`BROKER_PROOF_SKEW_SECONDS`, 60 seconds unless you set it otherwise) still gets a login, but every route refuses that login with 401 `LAUNCHER_INVALID`.
+Log in again after that.
+A person's sign-in that was finished on the machine before the end goes on.
+
+**The answer** has the time from which the end counts (`ended_at`), the number that the log names under `ends` (`cut`), and what the end met:
+
+|Field|What it holds|
+|---|---|
+|`launcher_logins`|Each machine login that the end takes, also one that an earlier call took: its `id`, and the number of sessions that run under it now (`running_sessions`)|
+|`enrollments_ended`|How many enrollments this pod's end has ended, also after a retry; 0 for an account|
+|`pane_registrations`|Each live pane registration of the account, or for a pod of its Kubernetes account, with `session` and `generation`. It goes on. For a pod of which the broker has no login and no enrollment, the list is empty|
+|`actor_binding`|The live binding of the actor whose account ended, with `session` and `generation`. It goes on. The field is absent where there is none|
+
+An actor's binding and a pane's registration go on.
+The registrar ends a binding.
+The machine releases a pane's registration with a newer token.
+The answer names both, so look at them when a token was stolen.
+
+The broker cannot tell a thief's sessions from healthy ones.
+Look at the sessions that the answer counts.
+In doubt, revoke the login in Dispatch.
+That ends the healthy sessions under it too, and their hosts enroll again.
+If the token of a pod that relays persons' decisions was stolen, as Dispatch's pods do, look for `decision relayed` in the log from that time on.
+Revoke each login that its person does not know.
+
+**A 503 `DATABASE_UNAVAILABLE` says in its text what is stored.**
+Send the call again until it answers 200, from a caller that this end does not name:
+
+|The text begins|What holds now|
+|---|---|
+|`HTTP refusal is stored.`|The broker's routes refuse the pod or account. The hub may still let it in. The body has the fields of the table above|
+|`The end at the hub is stored.`|The hub refuses it. The broker's routes may still take its token|
+|`Neither HTTP refusal nor the end at the hub is confirmed.`|Nothing is certain|
+|`read whether the caller's pod or account has ended failed`|Nothing was stored, since no database could say whether the caller itself has ended|
+
+While the broker's database is down, no pod of the broker is ready, so its Service reaches none.
+Where the login's tables stand in another database, send the call to one pod directly, one that answers the hub with the cut enabled: it stores the end at the hub.
+Where they stand in the same database, no pod can store the end before that database is back, and each call gets the last answer of the table.
+A broker without the cut stores no end: it answers 409 `cut_off`, and 503 while its own database is down.
+
 Before you end the last good pod of the broker, start another one: an ended one cuts nothing.
-A Kubernetes account is refused with `kubernetes_account`: its good pods would stay out with the bad
-one until each has a new token, which takes most of an hour, so end the one pod. While the ends cannot
-be read, every service is refused as `login_database_unread`, but not the operator and not the broker's
-own login that cuts connections. Each login of those two then lasts one minute at most, and the next
-one asks again, so a long command of the operator can lose its connection. The two groups of routes
-answer 503 until the ends can be read. There is no request that lets an ended pod in again. Delete the
-pod, and the one that replaces it has another uid.
+A Kubernetes account is refused with `kubernetes_account`: its good pods would stay out with the bad one until each has a new token, which takes most of an hour, so end the one pod.
 
-**What stays, and what a restore must keep.** The ends of pods and accounts stay for ever, in the
-login's own tables. The end of a path is deleted a day after its connections were cut. A restore of the
-broker's database must not take the login's tables back, or an ended pod is let in again. Where
-`BROKER_NATS_LOGIN_DATABASE_URL` names a database of its own, a restore of the broker's leaves them
-alone. While they stand in the broker's database, restore the backup beside it and copy the broker's
-tables alone from there. Do not roll the shared database back. After a restore of the login's own
-database, send each request again that ended a pod or an account since the backup: the log has them,
-`login: an operator's act was stored` with `act`, `pod_uid` or `account`, and `at`. The end of an account
-then counts from the new request, so each of its machines needs a token from after it.
+**While the ends cannot be read**, nobody is let in on a guess.
+At the hub, every service and every session whose token came from a pod or a service account is refused as `login_database_unread`, but not the operator and not the broker's own login that cuts connections.
+A copy that has not read the login's database since its start admits the operator alone.
+Each login of those two then lasts one minute at most, and the next one asks again, so a long command of the operator can lose its connection.
+The HTTP routes answer 503 `DATABASE_UNAVAILABLE`, and the token endpoint `temporarily_unavailable`, until the broker's own database can be read.
+Where the broker cuts connections, the routes of the operator and of the tool that moves sessions also ask the login's database for an end, and answer the same 503 while it is away.
+`POST /v1/nats/ends` needs only one of the two databases to judge its own caller, so where they are two you can end a pod while one of them is away.
+It then answers 503 and says which half is stored.
+
+If an open stream through the airlock loses contact with its grant store, it can continue for at most ten minutes from its last successful check ([The watch of carried calls](#the-watch-of-carried-calls)).
+A refusal ends it immediately.
+New requests still require a successful check.
+An earlier person-hold deadline still applies.
+
+**What stays, and what a restore must keep.**
+The ends of pods and accounts stay for ever, in the broker's database and in the login's own tables.
+The end of a path is deleted a day after its connections were cut.
+Where `BROKER_NATS_LOGIN_DATABASE_URL` names another database and only one of the two is restored, `envoy-broker reconcile-service-ends` gives the restored one the ends that it lost ([Bring the ends of pods and accounts together](#bring-the-ends-of-pods-and-accounts-together)).
+While both stand in one database, bring back [the broker's tables alone](#the-brokers-tables-alone-from-a-database-that-has-both).
+Do not roll the shared database back: neither side then has the ends since the backup.
+Whichever way the broker's own tables came back, follow [After a restore of the broker's database](#after-a-restore-of-the-brokers-database).
+
+**The program's log has each act of the operator that was stored**, in one line at INFO, `login: an operator's act was stored`, so it can be read when the database is lost:
+
+|`act`|Its fields beside `by`, the operator's account, and `at`, the time by the database's clock|
+|---|---|
+|`pod_ended`, `account_ended`|`pod_uid`, or `account` with the bare address, and what the end met: `launcher_logins`, `enrollments_ended`, `pane_registrations` and `actor_binding`|
+|`hold_changed`|For a change of the writer hold's row: `hold`, the id of the stop, empty where the row names none; `phase`, which is `released`, `prepare` or `held`; and `gen`, the row's number. `restored=true` stands in the line of a lost row that was put back (`POST /v1/nats-hold/restore`)|
+
+An end has its line only where both halves are stored.
+An act that is sent again writes its line again.
+So does a change of the writer hold's row that is refused with 409 `gen_mismatch`, or a restore that is refused with 409 `row_exists`, if the stored row came from the very same signed request.
+One that is signed again writes no line.
+A repeated `PUT /v1/nats-hold` has to come within five minutes of its `signed_at`: after that it is refused with 409 `clock_skew` and writes no line.
 
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
@@ -2519,13 +2604,401 @@ It reads only `BROKER_DATABASE_URL`, binds no listener and applies no migration.
 It exits 0 after printing the counts, 2 for a usage error or a database setting that `config.LoadDatabase` refuses, and 3 for a failure to open or read the database.
 [Running a subcommand](#running-a-subcommand) says where to run it.
 
+### After a restore of the broker's database
+
+A backup gives back each right that was revoked since it was made, and no record in the database says which.
+So end them all, before any copy of the broker starts on the restored database.
+
+**The login's tables** are those that `BROKER_NATS_LOGIN_DATABASE_URL` names, or that stand in the broker's own database where it is not set.
+
+- To bring back both kinds of tables, take every step.
+
+- To bring back the broker's tables alone, leave out each step that begins with "Login's tables".
+
+- To bring back the login's tables alone, take the steps of `packages/envoy/infra/docs/nats-hub.md`, "After a restore of the database that holds the paths", instead of these.
+
+**Since the backup** means from the moment that the restored data shows until the old database was closed or, if you cannot close it, until the last copy with its address has ended.
+That moment is the beginning of the backup, or the point in time that you restored to; with two backups the earlier one counts, and where a part of the log is missing, always take the wider step.
+
+1. Tell people in one message that each of them signs in again once on each machine and approves secrets again.
+
+2. Login's tables: with `BROKER_NATS_HOLD_READ=true`, see before you stop anything that `envoy-infra hold` works, since step 10 needs it:
+
+   ```sh
+   envoy-infra hold status --broker-url <address of the broker> \
+     --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS>
+   ```
+
+   It prints the row.
+   If a database or the broker is away already, it cannot: go on.
+   Correct every other error first.
+
+3. Login's tables: end each run of the tool that moves sessions, and start none before step 12.
+   Then set `BROKER_NATS_SESSION_PROFILES=restore` on every copy: from then on the hub lets no session in.
+   Note the time at which the last copy without that value ended.
+   If this rollout does not end, as when the login's database is already away, go on: step 4 stops every copy, and each copy that you start later gets the value.
+
+4. Stop every copy of the broker, and let no deploy start one before step 11.
+   Go on when no pod of the broker runs.
+
+5. Where one database holds both kinds of tables and only the broker's are to come back, do [The broker's tables alone, from a database that has both](#the-brokers-tables-alone-from-a-database-that-has-both) instead of this step.
+
+   Close each old database that you replace: take the right to connect from the user that the broker signs in as, and end that user's connections, or stop the database.
+   If you cannot close it, see that no copy with its address can start.
+   Then restore the backup into another database, never over the old one.
+   From now on, each command and each copy gets the address of each restored database.
+
+6. Login's tables: delete the row of the writer hold in the restored database, after every restore: `delete from nats_hold`.
+   If the backup has no such table, there is nothing to delete.
+   It is safe to delete it first: without the row, each copy with `BROKER_NATS_HOLD_READ=true` lets nobody in at the hub but the operator and the login that cuts connections.
+   A `released` row that stays counts as genuine, although a stop may stand, and step 10 cannot put the right one in its place.
+   If you forgot this step, stop every copy but the lone one, delete the row, restart the lone copy, and go on with step 10.
+
+7. Take each log line `person sign-in revocation relayed` since the backup, and put them into one file, one JSON object in each line, as the broker wrote them.
+   If your log store wraps the broker's object in an entry of its own, take the object out first.
+   Start a little before the moment of the backup: a line too many does no harm.
+   If a part of the log is missing, use the lines that you have, and do step 13 for everybody.
+
+8. Run `envoy-broker end-restored-rights <file>`, or without any such line `envoy-broker end-restored-rights --no-revoked-signins`.
+   No copy runs that you could exec into, so run it in a pod or a job of its own, with the image that is about to serve, the command `envoy-broker`, and the restored database's `BROKER_DATABASE_URL` with what signs in to it ([Running a subcommand](#running-a-subcommand), its first item).
+   Mount the file into that pod, for example from a Kubernetes Secret, which holds 1 MiB at most, and delete the Secret afterwards: the file names persons.
+
+   **Go on only when it has left with 0.**
+
+   |Exit code|What it means|What to do|
+   |---|---|---|
+   |1, and it names processes|A broker still counts as serving on this database, so nothing was changed. A backup can hold such a sign of life too|Stop the brokers that it names, wait for the time that it prints, and run it again|
+   |1, and it says that the backup is too old|The last migration of the backup is older than `0065` (`envoy-broker versions` shows it, with all the settings that [Running a subcommand](#running-a-subcommand) names), so nothing was changed|Start no copy. Take a younger backup, and begin again with step 5|
+   |1, with another message|The database refused the work, or the connection to it broke. Nothing was changed, unless it broke while the work was being stored|Correct what the message says, and run it again in both cases|
+   |2|The arguments, the file or `BROKER_DATABASE_URL` cannot be used, so nothing was changed. For a line of the file, the message has its number|Correct it, and run it again|
+   |3|The database cannot be opened, so nothing was changed|Correct the address or the sign-in, and run it again|
+
+   It ends all rights or none, and a second run changes nothing.
+
+9. Login's tables: start **the lone copy**, one pod of the broker that gets no other calls.
+   It has the settings of the other copies, those for the cut and `BROKER_NATS_SESSION_PROFILES=restore` among them, but its `BROKER_NATS_URLS` names an address at which nothing listens, such as `nats://127.0.0.1:1`.
+   It reports itself healthy, so give its pod no label by which the broker's Service finds its pods, and reach it by a port-forward.
+
+   Send it each end since the backup again, with `POST /v1/nats/ends` and a `reason`, until each one has its 200.
+   The program's log lines `login: an operator's act was stored` with the act `pod_ended` or `account_ended` have the ends: take `pod_uid` as it is, and write `account` as `google:<email>`.
+   An end that was answered with 503 or got no answer may have no such line, so whoever sent it sends it again.
+   If a part of the log is missing, ask each operator which pods and accounts they ended.
+   Keep back an end of the pod or the account that you call from until step 11: from then on your calls get 403 `service_ended`.
+   An account that you end again ends from that moment on, so each of its machines needs a newer Google token once more.
+
+10. Login's tables: with `BROKER_NATS_HOLD_READ=true`, write the row of the writer hold anew at the lone copy, by [The row of the writer hold after a restore](#the-row-of-the-writer-hold-after-a-restore).
+    No other copy starts before that section sends you on.
+
+11. If step 9 left the end of your own pod or account, send it now.
+    Then run `envoy-broker reconcile-service-ends`, in the lone copy or in a pod of its own as in step 8, there with all the settings that [Running a subcommand](#running-a-subcommand) names.
+
+    **Go on only when it has left with 0.**
+    If it leaves with 3 and says that a database has no table of the ends, the backup is of an older release: start a lone copy as in step 9, whose start makes the table, and run it again.
+    For every other code, do what [its table](#bring-the-ends-of-pods-and-accounts-together) says.
+
+    See that Dispatch answers, where `BROKER_PROJECT_ACCESS_URL` names it: `GET /healthz` there, from where the broker runs.
+    The backup does not know whom Dispatch has held since, and while Dispatch cannot be asked, the broker can serve such a person.
+
+    Then stop the lone copy if you started one, and start the other copies.
+    Where the login's tables came back too, none of them starts without `BROKER_NATS_SESSION_PROFILES=restore`.
+    If `broker_hold_unchecked_total` rises, Dispatch does not answer them: stop them until it does.
+
+    If step 6 of [The row of the writer hold after a restore](#the-row-of-the-writer-hold-after-a-restore) looked at a stop, end that look now, by step 7 or 8 there.
+
+12. Login's tables: once 12 minutes have passed since the time that you noted in step 3, or since step 4 if that rollout did not end, set the paths of the sessions.
+    As long as the hub lets no program in, since the row of the writer hold is not written or says `held`, keep `restore`, go on with steps 13 and 14, and take this step afterwards.
+    Take steps 3 to 5 of `packages/envoy/infra/docs/nats-hub.md`, "After a restore of the database that holds the paths", and come back here.
+    The last of them gives `BROKER_NATS_SESSION_PROFILES` its former value back, and lets the sessions in.
+
+13. If a part of the log was missing in step 7, ask every person to look at their sign-ins and to revoke each machine that they had revoked before.
+    If step 8 printed `log lines without a thumbprint`, ask the persons below that line: an older release wrote those lines, and they do not say which machine was revoked.
+    A machine shows up there only once it signs in again, so ask them to look until it does.
+
+14. Restart each daemon that registers pods or panes.
+    One whose own data came back older first compares it with the pods that run, by its own guide.
+    Let each actor's registrar register the next generation, and start each agent that runs in a pod in a new process.
+
+If you took a stop out by hand, run `envoy-infra topology check` before the next one: it shows what the old stop may have left at the hub, such as a raised limit.
+If the old stop converted a store or took that back, `nats_cutover` does not show it: tell whoever plans the next one.
+
+### The broker's tables alone, from a database that has both
+
+Every copy is stopped, and this database stays open: each command and each copy keeps its address.
+The login's tables in it are newer than the backup, so none of them may come from there.
+They are the 15 names in `LOGIN` below.
+
+1. Restore the backup into a second database beside it.
+   No copy and no command gets that one's address.
+
+2. See what stands beside the login's tables in the open database (`$OPEN`):
+
+   ```sh
+   LOGIN='connection_label_key|nats_cut_looks|nats_cutover|nats_cuts|nats_ended|nats_hold|nats_hold_log|nats_hold_record_deletes|nats_hold_records|nats_login_schema_migrations|session_list_looks|session_lists|session_path_changes|session_path_refusals|session_paths'
+   psql -At "$OPEN" <<SQL
+   select o.type, o.identity
+   from pg_depend d, pg_identify_object(d.classid, d.objid, 0) o
+   where d.refclassid = 'pg_namespace'::regclass and d.refobjid = 'public'::regnamespace and o.type <> 'extension'
+     and o.identity !~ '^public[.]($LOGIN|session_lists_[^(]*)([(]|\$)'
+     and not exists (select from pg_depend e where e.classid = d.classid and e.objid = d.objid and e.deptype = 'e')
+   order by 1, 2;
+   SQL
+   ```
+
+   The broker has only tables, their sequences, and functions.
+   Add the name of everything else in this list to `LOGIN`, also of each table, sequence and function that is not the broker's, until the list has only the broker's: what `LOGIN` names stays as it is.
+   Where the tables stand in another schema than `public`, name that one here and in steps 3 and 4.
+
+3. Take the broker's tables out of the second database (`$BACKUP`), without what `LOGIN` names:
+
+   ```sh
+   pg_dump -Fc -n public --exclude-table="($LOGIN)" -f broker.dump "$BACKUP"
+   pg_restore -l broker.dump | grep -v -E " (SCHEMA|EXTENSION) | ($LOGIN|session_lists_[a-z_]*)[( ]" > broker.list
+   ```
+
+4. Save the open database, then drop the broker's tables and functions in it, also those that the backup does not have:
+
+   ```sh
+   pg_dump -Fc -f open-before.dump "$OPEN"
+   psql -v ON_ERROR_STOP=1 --single-transaction "$OPEN" <<SQL
+   do \$\$
+   begin
+     execute (select 'drop table ' || string_agg(c.oid::regclass::text, ', ') from pg_class c
+       where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relname !~ '^($LOGIN)\$');
+     execute (select 'drop function ' || string_agg(p.oid::regprocedure::text, ', ') from pg_proc p
+       where p.pronamespace = 'public'::regnamespace and p.proname !~ '^($LOGIN|session_lists_.*)\$'
+         and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'));
+   end \$\$;
+   SQL
+   ```
+
+   If it leaves with another code than 0, nothing was dropped.
+   Where it names something of yours that depends on a table of the broker, such as a view, drop that yourself, run it again, and make it anew after step 5.
+
+5. Put the backup's tables in their place:
+
+   ```sh
+   pg_restore -L broker.list --single-transaction --exit-on-error -d "$OPEN" broker.dump
+   ```
+
+   If it leaves with another code than 0, nothing was stored: correct what it says and run it again.
+
+6. Run `envoy-broker versions` with the open database's address and all the settings that [Running a subcommand](#running-a-subcommand) names.
+   `broker_schema_migrations` has the migrations of the backup, and `nats_login_schema_migrations` still those from before.
+   Then go on with step 7 of [After a restore of the broker's database](#after-a-restore-of-the-brokers-database).
+
+### The row of the writer hold after a restore
+
+This is step 10 of [After a restore of the broker's database](#after-a-restore-of-the-brokers-database).
+A restore of the login's tables alone comes here from step 2 of "After a restore of the database that holds the paths" in `packages/envoy/infra/docs/nats-hub.md`.
+
+The row says whether a maintenance stop stands.
+With `BROKER_NATS_HOLD_READ=false`, the default, no copy reads it: go on without it.
+Write it before you set `true`, and keep the log lines since the backup until then.
+
+1. Read the newest entry that came back with the backup, and the time of its journal:
+
+   ```sql
+   select l.gen, l.phase, l.hold_id, r.written_at at time zone 'UTC' as journal_utc
+   from nats_hold_log l left join nats_hold_records r on r.hold_id = l.hold_id and r.kind = 'done'
+   order by l.gen desc limit 1;
+   ```
+
+   If the phase is `held`, note `hold_id` and `journal_utc` for the look at this stop, from step 6 on.
+
+2. Read in the program's log what happened since the backup: the lines `login: an operator's act was stored` with the act `hold_changed`.
+   The line with the highest `gen` is the newest.
+   `phase=held` begins the stop that `hold` names, `phase=released` ends it, and `phase=prepare` alone is no stop.
+   A copy of an older release writes no such line: for its time, the output of each held command counts like one.
+
+   **A held command** is an `envoy-infra` command that works under a stop: `hold set`, `hold prove`, `hold release`, `hold abort`, and the work that the stop was taken for, such as a census of the streams.
+
+   **Count a stop as standing** also if a part of these lines is missing, or if a held command ended in that time with an error: it may have changed the row and got no answer.
+   Nothing is missing if those who run the maintenance name each held command that ran in that time and how it ended.
+
+3. If the newest entry is `held` or `prepare`, and a line shows that this stop was released, take it out by hand ([below](#a-stop-that-was-released-since-the-backup)).
+   Then begin again with step 1.
+
+4. If a stop counts as standing and the newest entry is not `held`, **do not write the row**: a new stop is needed, and this release has no command that sets one without the hub.
+   Without the row, the other copies give out secrets and tokens as usual, but the hub lets in only the operator and the login that cuts connections, so nobody's mail moves.
+   So go on with the restore (step 11, or the next point in `nats-hub.md` if you came from there), and start the other copies like this.
+
+   It ends in one of two ways:
+
+   - Those who run the maintenance name each held command after all, and no stop stands by that.
+     Then write the row by step 5.
+
+   - A release has `envoy-infra hold set --without-hub`.
+     Then stop the other copies, start the lone copy again, write the row by step 5, set the new stop there, and start the others.
+
+5. Write the row by the newest entry.
+   This command finds the number and the phase itself, and opens no connection to the hub.
+   Where the other copies serve already, take their address for `--broker-url`, here and in step 6:
+
+   ```sh
+   envoy-infra hold restore --reason <why> --broker-url <address of the lone copy> \
+     --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS> \
+     --signing-key-secret <Secret Manager name of the signing key>
+   ```
+
+   |Newest entry|Add|The row then says|
+   |---|---|---|
+   |`held`|`--hold <its hold_id>`|`held`. The stop goes on under its own id|
+   |`prepare`|`--hold <its hold_id>`|`released`, since the command sends that first. End the prepared stop at once, as below|
+   |`released`|nothing|`released`|
+   |none|`--bootstrap`|`released`|
+
+   It prints `restored the row: gen <n>, phase <phase>, hold "<id>"`, or with `--bootstrap` `wrote the first row: gen 1, phase released`.
+   If it answers `row_exists`, the row was not deleted after the restore: delete it and run the command again.
+   If it answers `below_floor`, a copy that has read a newer row still runs, or an entry does not verify: restart the lone copy and run it again, and if the answer stays, repair the rows that its message names ("Restoring a lost hold row" in `packages/envoy/infra/README.md`).
+
+   After a `prepare` entry, run `envoy-infra hold abort --hold <its hold_id>` with the same options and `--nats nats://127.0.0.1:1`.
+   It opens no connection to the hub for such a stop, but it needs the Kubernetes and Google credentials of each `hold` command.
+
+   If step 4 sent you here to set a new stop, set it now, before any other copy starts.
+   Else, if the row says `released`, go on with the restore (step 11, or the next point in `nats-hub.md` if you came from there).
+
+6. **If the newest entry is `held`, nobody starts a held command for this stop before a look at its journal:**
+
+   ```sh
+   envoy-infra hold status --hold <its hold_id> --broker-url <address of the lone copy> \
+     --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS>
+   ```
+
+   If it prints `hold set done`, step 7 ends the look, else step 8.
+   Both need the hub, so go on with the restore (step 11, or the next point in `nats-hub.md` if you came from there), and do that step once the other copies serve.
+   The hub lets no program in until then.
+
+7. **The journal shows `hold set done`:** no program was connected any more.
+   Read the newest message at the hub, as the user `service`, or `operator-notifications` where the hub has an `accountLayout`:
+
+   ```sh
+   export TZ=UTC NATS_URL=<address of the hub> NATS_USER=service NATS_PASSWORD="$(cat <file with the operator's platform token>)"
+   nats --inbox-prefix _INBOX_envoy._operator stream info ENVOY_NOTIFICATIONS
+   nats --inbox-prefix _INBOX_envoy._operator stream get ENVOY_NOTIFICATIONS <Last Sequence>
+   ```
+
+   `stream get` prints the time and the subject of the message.
+   Take the next lower sequence as long as it finds no message, since that one was deleted, or prints the subject `notifications.envoy.hold.barrier` or `notifications.envoy.agentinput.cut`, since a held command may have written that one.
+   Stop at `First Sequence`, or at once if the stream holds no message: then the stop goes on.
+
+   - If the message is younger than `journal_utc`, the stop was released: take it out by hand, as below.
+
+   - Else the stop goes on, and ends in the ordinary way.
+
+8. **The journal does not show `hold set done`:** no other held command had begun when the backup was made.
+   See that no maintenance job runs, and that none can start.
+   Then set the stop once more, in a job in the broker's own cluster ("The commands" in `packages/envoy/infra/writerhold/README.md`):
+
+   ```sh
+   envoy-infra hold set --hold <its hold_id> --reason <why> --broker-url <address of the broker> \
+     --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS> \
+     --signing-key-secret <Secret Manager name of the signing key> \
+     --nats <address of the hub> --probe-token-file <file with the hold probe's platform token> \
+     --broker-cluster <the broker's cluster> --broker-namespace <its namespace> \
+     --broker-deployment <its Deployment> --broker-digest sha256:<digest of the image that serves>
+   ```
+
+   **End the stop only if those who run the maintenance say that it may end now.**
+   Else it goes on, and ends in the ordinary way.
+
+   ```sh
+   envoy-infra hold release --hold <its hold_id> --reason <why> --broker-url <address of the broker> \
+     --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS> \
+     --signing-key-secret <Secret Manager name of the signing key> \
+     --nats <address of the hub>
+   ```
+
+   If that `hold set` stopped, this ends it instead:
+
+   ```sh
+   envoy-infra hold abort --hold <its hold_id> --reason <why> --broker-url <address of the broker> \
+     --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS> \
+     --signing-key-secret <Secret Manager name of the signing key> \
+     --nats <address of the hub>
+   ```
+
+   None of them changes a stored message.
+   The servers restart once for it, and programs stay out meanwhile.
+   `envoy-infra topology check` then shows what a later command may have left behind.
+
+#### A stop that was released since the backup
+
+Do not end it with a command: its journal in the backup does not show what came later, so `hold release` can refuse, and `hold abort` could undo work that was finished.
+An admin of the database takes it out by hand.
+
+1. Have one of these proofs.
+   Without one, the stop still stands.
+
+   - A line with the act `hold_changed`, the id of this stop in `hold` and `phase=released`.
+
+   - The output of the command that ended it.
+
+   - A message at the hub that is younger than its journal, by step 7 above.
+
+2. See that no maintenance job runs, and that none can start.
+
+3. Save the rows of this stop from the four tables below, then delete them in this order:
+
+   ```sql
+   delete from nats_hold where hold_id = '<id of the stop>';
+   delete from nats_hold_records where hold_id = '<id of the stop>';
+   delete from nats_hold_record_deletes where hold_id = '<id of the stop>';
+   delete from nats_hold_log where hold_id = '<id of the stop>' and phase in ('prepare', 'held');
+   ```
+
+   The first one finds nothing where the row is deleted already.
+
+4. Restart each copy that runs on this database: one that has read the deleted rows refuses the shortened `nats_hold_log` until then.
+
+5. Begin again with step 1 above.
+   Where a part of the log is missing, a stop still counts as standing: the row is not written yet, and step 4 says what to do.
+   The hub lets no program in until the row is written.
+
+### Bring the ends of pods and accounts together
+
+The ends that an operator gave stand in two tables: one in the broker's own database, and one with the tables of the NATS login (`BROKER_NATS_LOGIN_DATABASE_URL`, or the same database where that is not set).
+`envoy-broker reconcile-service-ends` gives each of them what the other has.
+Of two ends of a pod the earlier one counts, and of two ends of an account the later one.
+The time of the run never counts.
+It then ends again what those ends take: the machine logins, their tokens and the enrollments of each ended pod, and the machine logins of each ended account from before its end.
+Everything else goes on.
+
+Copies may run meanwhile, and you may run it as often as you want.
+A run that finds nothing to do prints four zeros.
+It applies no migration.
+
+**Where a broker of an older release stored ends**, it stored them for the NATS login alone:
+
+1. Once the first copy of this release serves, run `envoy-broker reconcile-service-ends`.
+   From now on the HTTP routes of each copy of this release refuse those pods and accounts too.
+
+2. Once the last older copy has stopped, run it again.
+   This run takes each end that an older copy stored after the first one.
+
+3. One hour later, run it a last time.
+   A machine login that an older copy issued can last that long, so only now is it certain that no machine login that such an end takes is left.
+
+The routes of the operator and of the tool that moves sessions refuse an ended caller at the older copies too.
+From the first private project on, never roll back below this release: an older one does not refuse an ended pod or account at its other HTTP routes.
+
+**After a restore of one of the two databases or of both**, run it as step 11 of [After a restore of the broker's database](#after-a-restore-of-the-brokers-database) says, with the other steps there: where both came back, neither has the ends since the backup.
+
+|Exit code of `reconcile-service-ends`|What it means|What to do|
+|---|---|---|
+|0|Both tables have the same ends, and what they take has ended|Go on|
+|1|It says `not finished: run it again`. Each end that failed has a line of its own. The others are stored, and the four numbers count them|Correct what the lines say, and run it again|
+|2|The arguments or the settings cannot be used, so nothing was changed|Correct them, and run it again|
+|3|One of the two databases cannot be opened or read, so nothing was changed|Correct what the message says, and run it again|
+
 ### Running a subcommand
 
 The broker takes the subcommands `end-sessions`, `versions` ([A migration recorded under
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
 rolling `BROKER_DISPATCH_SIGNIN` back, above), `old-sessions`, which counts the sessions the broker
 knew before it kept what each session's tokens were issued for, by kind of principal and by service
-account, and names none, `issuer-keys` ([Rotating the token-signing
+account, and names none, `end-restored-rights` ([After a restore of the broker's
+database](#after-a-restore-of-the-brokers-database)), `reconcile-service-ends` ([Bring the ends of
+pods and accounts together](#bring-the-ends-of-pods-and-accounts-together)), `issuer-keys` ([Rotating the token-signing
 key](#rotating-the-token-signing-key)), `profiles check`, which reads the
 file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
 log entries, `policy-config`, which reads a settings file and no setting
@@ -2534,19 +3007,17 @@ committed policy head's identity ([The committed policy head](#the-committed-pol
 `policy-addresses`, which lists or retires the addresses the revision fence waits at ([The
 revision fence](#the-revision-fence)); the removed `airlock-check` is refused naming `profiles
 check`, anything else is refused with a usage line, and `envoy-broker` with no argument serves.
-The first five, `policy-head` and `policy-addresses` read the broker's database, sign in to it as
-the server does, and bind no listener. `end-sessions` and `versions` read the broker's settings,
-so either runs in any one-off process of the image that has what the serving broker has, all
-three items below. `revoke-dispatch-signins`, `old-sessions`, `issuer-keys`, `policy-head` and
-`policy-addresses` read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so each
+The first seven, `policy-head` and `policy-addresses` read the broker's database, sign in to it as the server does, and bind no listener.
+`end-sessions`, `versions` and `reconcile-service-ends` read the broker's settings, so each runs in any one-off process of the image that has what the serving broker has, all three items below.
+`revoke-dispatch-signins`, `old-sessions`, `end-restored-rights`, `issuer-keys`, `policy-head` and `policy-addresses` read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so each
 needs the first item alone, signing in by RDS IAM token or by password as that item says:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
   where that URL is an RDS IAM one, the AWS identity the broker mints its tokens from, through the
   AWS SDK's default credential chain; where it signs in by password and the URL holds none, the
-  password from `PGPASSWORD` or a passfile. `versions` needs the same for
-  `BROKER_NATS_LOGIN_DATABASE_URL`, where the serving broker has it;
+  password from `PGPASSWORD` or a passfile.
+  `versions` and `reconcile-service-ends` need the same for `BROKER_NATS_LOGIN_DATABASE_URL`, where the serving broker has it;
 - `BROKER_PUBLIC_URL` and the secret store's settings, as the serving broker has them
   (`BROKER_SECRETS_STORE`, `BROKER_SECRETS_PREFIX` and that store's key setting), which every
   process of the image that reads the broker's settings requires;
@@ -2560,11 +3031,9 @@ needs the first item alone, signing in by RDS IAM token or by password as that i
 Take those from wherever your deployment keeps them, and run the subcommand wherever it lets you
 run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
-one-off pod, job or container of the image with those settings in its environment. `end-sessions`
-writes through that login, and `revoke-dispatch-signins` and `issuer-keys` through the broker
-itself; `versions` and `policy-head` write nothing. Run `end-sessions`, `revoke-dispatch-signins`
-and `issuer-keys` with the image that serves now, `versions` with the image you mean to roll out,
-and `policy-head` with a released image, never a build of a branch.
+one-off pod, job or container of the image with those settings in its environment.
+`end-sessions` writes through that login, and `revoke-dispatch-signins`, `issuer-keys`, `end-restored-rights` and `reconcile-service-ends` through the broker itself; `versions` and `policy-head` write nothing.
+Run `end-sessions`, `revoke-dispatch-signins` and `issuer-keys` with the image that serves now, `end-restored-rights` and `reconcile-service-ends` with the image that is about to serve, `versions` with the image you mean to roll out, and `policy-head` with a released image, never a build of a branch.
 
 ### A broker that signs nobody in
 
@@ -2712,7 +3181,7 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 | Kubernetes (optional) | To enroll pods, and to let a service log in with its token (`BROKER_SERVICE_LOGINS`), `BROKER_K8S_OIDC_ISSUER` names the ServiceAccount token issuer of each cluster whose pods or services present a token, and `BROKER_K8S_OIDC_AUDIENCE` lists the audiences their projected tokens carry, one list that serves every issuer `BROKER_K8S_OIDC_ISSUER` names ([Moving callers to another pod-token audience](#moving-callers-to-another-pod-token-audience)). At its start the broker tries to read each issuer's discovery document once, for at most 10 seconds, then reads in the background each one it could not, and starts whether or not it can; the token exchange reads the issuers `BROKER_EXCHANGE_K8S_ISSUER` names the same way. An issuer whose discovery document or key set cannot be read refuses no token: each route that checks a token of that issuer answers `503` with `Retry-After: 5`, the 5 seconds before the broker reads a discovery document or a key set that failed again, and the code `ISSUER_UNAVAILABLE` (beside OAuth's `temporarily_unavailable` on the token exchange, and as `issuer_unavailable` on the NATS writer hold's routes), and logs `broker: <operation> failed` ([Health and logs](#health-and-logs)). The broker's clients wait that out and ask again. Meanwhile the broker serves every other issuer's tokens, and a token whose key it holds from its last good read of the issuer's key set still verifies. Every route but the token exchange still refuses a token of an issuer it does not take, since it reads the issuer from the token itself, and a token of another audience, or an expired one, the same way. A token exchange of two or more issuers also reads the issuer from the token first, and refuses a token of an issuer it does not take with `400 invalid_request`; a token exchange of one issuer checks every token's signature against that issuer's keys before it compares the token's issuer, so while that issuer cannot be read it answers a token of another issuer `503` too. The token exchange checks the signature of a token of an issuer it takes before its audience and its expiry, so it answers a token of another audience, or an expired one, `503` too. |
 | Google Cloud (optional) | To let machines trade their Google identity tokens, `BROKER_GOOGLE_OIDC_AUDIENCE` names the audience of those tokens, and `BROKER_VM_SERVICES`, `BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`, `BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` describe each fleet. The broker fetches Google's discovery document at startup and refuses to start if it cannot. A key set of Google's that cannot be read once the broker serves is answered as the row above says. |
 | Envoy (optional) | With `BROKER_ENVOY_URL`, the broker tells a waiting agent session, best effort, when its pending request expires, or is denied by a broker with `BROKER_SIGNIN=off`. It calls the listener with its own projected ServiceAccount token, which `BROKER_ENVOY_ACCOUNT_TOKEN_FILE` names and which it reads for each notice, so the listener must admit that account; each notice sent this way writes `broker: a wake went out on its session's agent subject, through the listener event_id=… session=… request=…` at INFO. With `BROKER_ENVOY_WAKE_LANE=brokerwake`, the broker publishes each notice to the hub itself instead, on `notifications.envoy.brokerwake.<session>`: it connects to `BROKER_NATS_URLS` as the user `service` with the token in `BROKER_ENVOY_WAKE_TOKEN_FILE`, and needs the right to publish on that lane and to subscribe under `_INBOX_envoy._broker_wake.>`. Set it only where the hub's notification stream stores the lane, and clear it before the stream stops doing so. A notice stands in the broker's database before it is first sent, and one whose send failed is sent again the same way it was first sent, whatever the setting names by then, for up to 72 hours; so when you clear the lane setting, leave `BROKER_ENVOY_WAKE_TOKEN_FILE` in place for that long. The listener's `401` and `403` judge the broker's token and not the notice, so each is a failed send, as a `429` is. A notice that the listener refused with any other `4xx`, or of which no send was confirmed in that time, writes one WARN naming its session and request. The shared bearer `BROKER_ENVOY_TOKEN` is removed, and a broker started with it refuses to start. |
-| The Envoy hub's NATS auth service (optional) | With `BROKER_NATS_URLS`, the broker answers the authorization of each connection the Envoy hub sends it: a session presenting its broker access token and a proof of its key gets its own delivery channel, and a service presenting a platform token for `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE`, from an account `BROKER_NATS_SERVICES` lists, gets its kind's grant; an `edge-listener` entry's connection gets the edge listener's grant for the projects its entry lists. A session's user expires with its token, or ten minutes after the hub asked where that comes first: the hub then closes the connection, and the session's client connects again and is decided again, so a token the broker no longer holds live keeps an open connection for ten minutes at most. The event store's NATS reader, Redpanda Connect, presents ClickHouse's credential, the CONNECT user `clickhouse` and, as its password, a NATS user JWT that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, with an issue time and an expiry at most 30 days after it and after the broker's clock, and gets ClickHouse's grant (the info, pull and acknowledgements of its two durables, and `_INBOX.>`) until the JWT's expiry or 900 seconds after the hub asked, whichever comes first; the deployment holds that key's seed and the broker only its public key, and a value that is not an account public key, or is the public key of `BROKER_NATS_ISSUER_SEED_FILE`'s seed, refuses the start, naming the setting and never the value. Changing `BROKER_NATS_CLICKHOUSE_ISSUER` ends no connection already admitted, and from then every JWT the old key signed is refused, the reader's included: once the reader connects again or restarts, it is refused until a JWT the new key signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set the new key: give the deployment's job that mints the reader's JWTs the new account key's seed, set `BROKER_NATS_CLICKHOUSE_ISSUER` to its public key and roll out the broker, then have that job write a JWT the new key signed to the reader's Secret at once and restart the reader; where the job is a Kubernetes CronJob, `kubectl -n <namespace> create job --from=cronjob/<minter> <minter>-now` runs it at once. Second, end the old JWT's live connections: each stays open until its user expires, at most 900 seconds after the hub asked and no later than the JWT's expiry, unless the hub's servers restart in turn or the connection is kicked. Restart the hub's servers one at a time (`kubectl -n <namespace> rollout restart statefulset/<n>`), or kick each connection of the user `clickhouse` that started before the broker's rollout (the hub's `/connz?auth=1` lists each with its id, its start and its user `clickhouse/<user key>`) with nats-server's kick request, `$SYS.REQ.SERVER.<server id>.KICK` with `{"cid":<id>}`, sent from a system-account user. A connection ended either way connects again, and is refused unless it presents a JWT the new key signed. `BROKER_NATS_SERVICES` lists whitespace-separated `<kind>/<machine id or ->/<* or ->=<account>[=<issuer name>[,<issuer name>…]]` entries, an `edge-listener` entry's projects in place of `*` or `-`. A Kubernetes account's token is verified against the issuer of `BROKER_K8S_OIDC_ISSUER` that it names, with the keys the broker reads for that issuer in the background, so an issuer it cannot read stops no start and its tokens are refused until it can. The token is taken only from the issuers the account's entry names, an `edge-listener` entry's and the `operator` entry's as any other's, by their names in `BROKER_K8S_OIDC_ISSUER`, and an entry that names none takes the first issuer of that list alone, so an entry written for one cluster keeps its meaning while that cluster stays first in the list. A listed account's token from an issuer its entry does not name is refused as an account no entry lists, and the broker refuses to start on an entry that names an issuer the list does not hold, names one twice, names one on a `google:` account, or names any while `BROKER_K8S_OIDC_ISSUER` is one bare URL or unset. Every user it admits expires at most 900 seconds after the hub's own time of its request, whatever the credential: a service whose platform token lives an hour gets a user that lives 900 seconds. A user expires sooner where its credential does, at a session's `not_held_until`, or at a session's or the operator's ten-minute limit. No setting changes the 900 seconds, a longer `BROKER_ACCESS_TOKEN_SECONDS` included. The hub closes a connection when its user expires, and a client that connects again is decided again. It connects to the hub as the user `BROKER_NATS_SEED_FILE` holds, signs with the account seed in `BROKER_NATS_ISSUER_SEED_FILE` and opens each request with the curve seed in `BROKER_NATS_XKEY_SEED_FILE`; each file is refused at startup unless it holds a seed of its kind. It places every client it admits, the operator and the hold's probe included, in the hub account `BROKER_NATS_ACCOUNT` names, `$G`, the global account, when unset; a hub that keeps JetStream in an account of its own names the account its clients sit in, never the account JetStream sits in (`JETSTREAM`, which refuses the start), and must declare that account before the broker names it, since the hub refuses every client placed in an account it does not have. A value that is neither `$G` nor one subject token of at most 64 letters, digits, `_` and `-`, or one that holds an nkey seed in any spelling (in either case, behind a prefix, or split by `-` or `_`), refuses the start, naming the setting and never the value. A hub server whose render names a layout step writes the server tag `envoy-layout-<step>`, which reaches the broker in each authorization request: the broker then places each client of that server where the step's declaration places it, whatever `BROKER_NATS_ACCOUNT` names, so during a roll each server's connections follow its own step, and it refuses `layout_unknown` a request whose tags name a step this broker does not carry, or two steps. A hub writes the tag only while its `accountLayout` input names a step, and a server with no tag has every client placed as above. No grant the broker answers but the held operator's admits either stream barrier, `notifications.envoy.hold.barrier` or `notifications.envoy.mailbox.hold.barrier`, and each grant whose publish allow overlaps a flow-control form of the context records or one of the three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`, `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, denies it, but the held operator's own held rows on a key. Every replica answers in one queue group, so a stopped replica delays no connection. With none of these set the broker runs no auth service. `BROKER_NATS_SERVICES` may list one `operator` entry, the deployment's one operator identity, whose grant follows the NATS writer hold's phase, and one `probe` entry, the hold's probe. The operator entry's account also connects as two more kinds of CONNECT user, each admitted only while the hold row reads `held` and refused `operator_user_not_held` otherwise: `hold-census`, the hold's census reader, placed in the system account `$SYS` with only the `CONNZ`, `ACCOUNTZ` and `JSZ` requests to every server and a connection's `KICK`, whatever the server's step; and `operator-<account word>`, one for each store account of a layout step, placed in that account with the held rows of its streams, and admitted only from a server whose step declares that account. Under a layout step the operator's user `service` sits in `CLIENTS`, which holds no stream, and gets the `prepare` phase's grant while the row reads `held`. The broker answers no grant in `$SYS` but the hold census's and the `connection-cut` login's. Rolling the broker back reaches a callout connection already open only when it reconnects, since the hub's servers keep the grant each was given: end a rollback with a rollout restart of the hub's pods, which is no proof that a restart occurred. Never roll the broker back below the release that reads the step tag and carries the stream barriers' deny, while any hub's render carries a step tag: an earlier broker reads no tag and places every client in the account `BROKER_NATS_ACCOUNT` names, which has lost JetStream under a layout step. Once a stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, roll neither the broker nor the hub's pin back below that release until the capture is removed, since the deny is what keeps every identity but the held operator off the barriers (`packages/envoy/infra/docs/nats-hub.md`, "The stream barriers' release", has the hub's side). The hold's row, the sessions' mail paths, their lists of projects and the key of the connections' labels live in the Postgres database that `BROKER_NATS_LOGIN_DATABASE_URL` names, or in this broker's own while that is unset (`packages/envoy/infra/docs/nats-hub.md`, "The login's own database"). The broker signs in to it as it does to `BROKER_DATABASE_URL`, and starts also while it is away: until it has read it once, it admits the operator alone, and refuses a service `login_database_unread` and a session `path_try_again`, or `hold_unknown` with `BROKER_NATS_HOLD_READ=true`. It reads the paths, and stores the lists of projects, on a pool of its own (`BROKER_NATS_PATH_POOL_SIZE`, default 8, at most 64). Raise this pool and the hold's (below) where the login's database stands far from the broker, since a connection then carries fewer reads a second. A broker that serves a hub opens this pool whole at its start and keeps its connections, and with `BROKER_NATS_HOLD_READ=true` the hold's too. A statement that such a connection has prepared fails once a migration has changed the type of a column that it reads: start each copy again after a release that says so. A sign-in on a connection that gives no answer is refused, and so is one that has to wait for a connection of a full pool for longer than the read may take (500 ms for the hold, 200 ms for a path and 200 ms more for a list). So while connections are dead, a pool with fewer connections than sign-ins at once refuses more than one for each. One copy decides at most 64 sign-ins at once. Each copy of the broker also opens an ordinary pool to that database, of as many connections as `pool_max_conns` in `BROKER_NATS_LOGIN_DATABASE_URL` says (unset: 4, or the number of processors if that is more). A copy without `BROKER_NATS_URLS` opens this pool alone and reads the paths of its token requests on it, so `pool_max_conns` has to be large enough for them. The database has to allow the sum of the three pools for every copy, and twice that during a rollout. The hold's row is signed by the operator's Ed25519 key, whose public halves are `BROKER_NATS_HOLD_SIGNING_KEYS`, and only the operator writes it, through `/v1/nats-hold`, whose routes take the operator's token, as the auth service does, only from an issuer the `operator` entry names. With `BROKER_NATS_HOLD_READ=true` (default `false`) the auth service reads the row at each decision on a pool of its own (`BROKER_NATS_HOLD_POOL_SIZE`, default 2, at most 64) and, while no row that verifies can be read, refuses every client but the operator and the `connection-cut` login; the broker then needs the `operator` entry and the signing keys to start, and starts with no row, so the operator writes the first row (`POST /v1/nats-hold/restore`) before the setting is turned on. |
+| The Envoy hub's NATS auth service (optional) | With `BROKER_NATS_URLS`, the broker answers the authorization of each connection the Envoy hub sends it: a session presenting its broker access token and a proof of its key gets its own delivery channel, and a service presenting a platform token for `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE`, from an account `BROKER_NATS_SERVICES` lists, gets its kind's grant; an `edge-listener` entry's connection gets the edge listener's grant for the projects its entry lists. A session's user expires with its token, or ten minutes after the hub asked where that comes first: the hub then closes the connection, and the session's client connects again and is decided again, so a token the broker no longer holds live keeps an open connection for ten minutes at most. The event store's NATS reader, Redpanda Connect, presents ClickHouse's credential, the CONNECT user `clickhouse` and, as its password, a NATS user JWT that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, with an issue time and an expiry at most 30 days after it and after the broker's clock, and gets ClickHouse's grant (the info, pull and acknowledgements of its two durables, and `_INBOX.>`) until the JWT's expiry or 900 seconds after the hub asked, whichever comes first; the deployment holds that key's seed and the broker only its public key, and a value that is not an account public key, or is the public key of `BROKER_NATS_ISSUER_SEED_FILE`'s seed, refuses the start, naming the setting and never the value. Changing `BROKER_NATS_CLICKHOUSE_ISSUER` ends no connection already admitted, and from then every JWT the old key signed is refused, the reader's included: once the reader connects again or restarts, it is refused until a JWT the new key signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set the new key: give the deployment's job that mints the reader's JWTs the new account key's seed, set `BROKER_NATS_CLICKHOUSE_ISSUER` to its public key and roll out the broker, then have that job write a JWT the new key signed to the reader's Secret at once and restart the reader; where the job is a Kubernetes CronJob, `kubectl -n <namespace> create job --from=cronjob/<minter> <minter>-now` runs it at once. Second, end the old JWT's live connections: each stays open until its user expires, at most 900 seconds after the hub asked and no later than the JWT's expiry, unless the hub's servers restart in turn or the connection is kicked. Restart the hub's servers one at a time (`kubectl -n <namespace> rollout restart statefulset/<n>`), or kick each connection of the user `clickhouse` that started before the broker's rollout (the hub's `/connz?auth=1` lists each with its id, its start and its user `clickhouse/<user key>`) with nats-server's kick request, `$SYS.REQ.SERVER.<server id>.KICK` with `{"cid":<id>}`, sent from a system-account user. A connection ended either way connects again, and is refused unless it presents a JWT the new key signed. `BROKER_NATS_SERVICES` lists whitespace-separated `<kind>/<machine id or ->/<* or ->=<account>[=<issuer name>[,<issuer name>…]]` entries, an `edge-listener` entry's projects in place of `*` or `-`. A Kubernetes account's token is verified against the issuer of `BROKER_K8S_OIDC_ISSUER` that it names, with the keys the broker reads for that issuer in the background, so an issuer it cannot read stops no start and its tokens are refused until it can. The token is taken only from the issuers the account's entry names, an `edge-listener` entry's and the `operator` entry's as any other's, by their names in `BROKER_K8S_OIDC_ISSUER`, and an entry that names none takes the first issuer of that list alone, so an entry written for one cluster keeps its meaning while that cluster stays first in the list. A listed account's token from an issuer its entry does not name is refused as an account no entry lists, and the broker refuses to start on an entry that names an issuer the list does not hold, names one twice, names one on a `google:` account, or names any while `BROKER_K8S_OIDC_ISSUER` is one bare URL or unset. Every user it admits expires at most 900 seconds after the hub's own time of its request, whatever the credential: a service whose platform token lives an hour gets a user that lives 900 seconds. A user expires sooner where its credential does, at a session's `not_held_until`, or at a session's or the operator's ten-minute limit. No setting changes the 900 seconds, a longer `BROKER_ACCESS_TOKEN_SECONDS` included. The hub closes a connection when its user expires, and a client that connects again is decided again. It connects to the hub as the user `BROKER_NATS_SEED_FILE` holds, signs with the account seed in `BROKER_NATS_ISSUER_SEED_FILE` and opens each request with the curve seed in `BROKER_NATS_XKEY_SEED_FILE`; each file is refused at startup unless it holds a seed of its kind. It places every client it admits, the operator and the hold's probe included, in the hub account `BROKER_NATS_ACCOUNT` names, `$G`, the global account, when unset; a hub that keeps JetStream in an account of its own names the account its clients sit in, never the account JetStream sits in (`JETSTREAM`, which refuses the start), and must declare that account before the broker names it, since the hub refuses every client placed in an account it does not have. A value that is neither `$G` nor one subject token of at most 64 letters, digits, `_` and `-`, or one that holds an nkey seed in any spelling (in either case, behind a prefix, or split by `-` or `_`), refuses the start, naming the setting and never the value. A hub server whose render names a layout step writes the server tag `envoy-layout-<step>`, which reaches the broker in each authorization request: the broker then places each client of that server where the step's declaration places it, whatever `BROKER_NATS_ACCOUNT` names, so during a roll each server's connections follow its own step, and it refuses `layout_unknown` a request whose tags name a step this broker does not carry, or two steps. A hub writes the tag only while its `accountLayout` input names a step, and a server with no tag has every client placed as above. No grant the broker answers but the held operator's admits either stream barrier, `notifications.envoy.hold.barrier` or `notifications.envoy.mailbox.hold.barrier`, and each grant whose publish allow overlaps a flow-control form of the context records or one of the three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`, `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, denies it, but the held operator's own held rows on a key. Every replica answers in one queue group, so a stopped replica delays no connection. With none of these set the broker runs no auth service. `BROKER_NATS_SERVICES` may list one `operator` entry, the deployment's one operator identity, whose grant follows the NATS writer hold's phase, and one `probe` entry, the hold's probe. The operator entry's account also connects as two more kinds of CONNECT user, each admitted only while the hold row reads `held` and refused `operator_user_not_held` otherwise: `hold-census`, the hold's census reader, placed in the system account `$SYS` with only the `CONNZ`, `ACCOUNTZ` and `JSZ` requests to every server and a connection's `KICK`, whatever the server's step; and `operator-<account word>`, one for each store account of a layout step, placed in that account with the held rows of its streams, and admitted only from a server whose step declares that account. Under a layout step the operator's user `service` sits in `CLIENTS`, which holds no stream, and gets the `prepare` phase's grant while the row reads `held`. The broker answers no grant in `$SYS` but the hold census's and the `connection-cut` login's. Rolling the broker back reaches a callout connection already open only when it reconnects, since the hub's servers keep the grant each was given: end a rollback with a rollout restart of the hub's pods, which is no proof that a restart occurred. Never roll the broker back below the release that reads the step tag and carries the stream barriers' deny, while any hub's render carries a step tag: an earlier broker reads no tag and places every client in the account `BROKER_NATS_ACCOUNT` names, which has lost JetStream under a layout step. Once a stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, roll neither the broker nor the hub's pin back below that release until the capture is removed, since the deny is what keeps every identity but the held operator off the barriers (`packages/envoy/infra/docs/nats-hub.md`, "The stream barriers' release", has the hub's side). The hold's row, the sessions' mail paths, their lists of projects and the key of the connections' labels live in the Postgres database that `BROKER_NATS_LOGIN_DATABASE_URL` names, or in this broker's own while that is unset (`packages/envoy/infra/docs/nats-hub.md`, "The login's own database"). The broker signs in to it as it does to `BROKER_DATABASE_URL`, and starts also while it is away: until it has read it once, it admits the operator alone, and refuses a service `login_database_unread` and a session `path_try_again`, or `hold_unknown` with `BROKER_NATS_HOLD_READ=true`; where the broker cuts connections, it refuses a session whose token came from a pod or a service account `login_database_unread` too. It reads the paths, and stores the lists of projects, on a pool of its own (`BROKER_NATS_PATH_POOL_SIZE`, default 8, at most 64). Raise this pool and the hold's (below) where the login's database stands far from the broker, since a connection then carries fewer reads a second. A broker that serves a hub opens this pool whole at its start and keeps its connections, and with `BROKER_NATS_HOLD_READ=true` the hold's too. A statement that such a connection has prepared fails once a migration has changed the type of a column that it reads: start each copy again after a release that says so. A sign-in on a connection that gives no answer is refused, and so is one that has to wait for a connection of a full pool for longer than the read may take (500 ms for the hold, 200 ms for a path and 200 ms more for a list). So while connections are dead, a pool with fewer connections than sign-ins at once refuses more than one for each. One copy decides at most 64 sign-ins at once. Each copy of the broker also opens an ordinary pool to that database, of as many connections as `pool_max_conns` in `BROKER_NATS_LOGIN_DATABASE_URL` says (unset: 4, or the number of processors if that is more). A copy without `BROKER_NATS_URLS` opens this pool alone and reads the paths of its token requests on it, so `pool_max_conns` has to be large enough for them. The database has to allow the sum of the three pools for every copy, and twice that during a rollout. The hold's row is signed by the operator's Ed25519 key, whose public halves are `BROKER_NATS_HOLD_SIGNING_KEYS`, and only the operator writes it, through `/v1/nats-hold`, whose routes take the operator's token, as the auth service does, only from an issuer the `operator` entry names. With `BROKER_NATS_HOLD_READ=true` (default `false`) the auth service reads the row at each decision on a pool of its own (`BROKER_NATS_HOLD_POOL_SIZE`, default 2, at most 64) and, while no row that verifies can be read, refuses every client but the operator and the `connection-cut` login; the broker then needs the `operator` entry and the signing keys to start, and starts with no row, so the operator writes the first row (`POST /v1/nats-hold/restore`) before the setting is turned on. |
 | The model judge (optional) | Set `BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL` and `BROKER_JUDGE_MODEL_AUDIENCE` together. The broker reaches the model over HTTPS with a Google identity token for that audience. With `BROKER_JUDGE_MODEL_ACCOUNT`, it mints the named service account's identity token through `iamcredentials.googleapis.com` on port 443, using the metadata server's access token and `roles/iam.serviceAccountOpenIdTokenCreator` on that account. If that mint fails, the request goes to a person; the broker does not fall back to its own identity token. The judge also requires the Dispatch reader below. |
 | The judge and assignee lookup's Dispatch reader (optional) | Set `BROKER_JUDGE_DISPATCH_URL` to Dispatch's origin and `BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE` to the pod token projected for `BROKER_EXCHANGE_K8S_AUDIENCE`. List this account in `BROKER_EXCHANGE_READ_ACCOUNTS` with both service and session `dispatch-judge`. The broker trades the projection at its own token endpoint and sends Dispatch only the issued token and a proof of the key it holds. Dispatch accepts it only for `GET /api/v1/issues/{key}`, `GET /api/v1/issues/{key}/artifacts/spec/text` and `GET /api/v1/asks/{id}`. Private rows answer as missing. Dispatch logs the caller as `service:dispatch-judge` and the user agent as `envoy-broker-judge/<commit>`. The assignee lookup uses the same client even when no model is configured. |
 | Dispatch's project access (optional) | `BROKER_PROJECT_ACCESS_URL` names the Dispatch the broker asks about projects and people, through Dispatch's `GET /api/v1/projects/{key}/membership` and `GET /api/v1/access/person` routes, and `BROKER_PROJECT_ACCESS_TOKEN_FILE` names the broker's own projected ServiceAccount token for Dispatch's audience, read at call time and never at boot. Dispatch serves those routes from the release that reads `DISPATCH_ACCESS_ACCOUNTS`: leave both unset until the broker can reach such a Dispatch, since against an older one, every trade naming a project, and every trade of a machine login's token, is refused `temporarily_unavailable`, every enrollment under a person's machine login or pod login, and every secret request, release and new airlock call of a person's session, is refused `503 MEMBER_KIND_UNCHECKABLE`, and every approval of one decides nothing (the approval page says it could not decide the request). Dispatch must list that account in `DISPATCH_ACCESS_ACCOUNTS`, as its subject, or as `<subject>=<issuer name>` where Dispatch trusts several clusters' issuers: until it does, Dispatch refuses the account on both routes, `401 UNAUTHORIZED` while Dispatch's `DISPATCH_PROJECT_REPOSITORY_READERS` or `DISPATCH_ACCESS_ACCOUNTS` lists any entry and `403 ACCESS_ACCOUNT_REQUIRED` while neither does, and the broker reads the two alike: every trade that asks it is refused `server_error`, saying Dispatch refused the broker's account, an enrollment under a person's machine login or pod login is refused `503 MEMBER_KIND_UNCHECKABLE` saying the same, a person's session enrollment under a sign-in is refused `503 PROJECTS_UNCHECKED` whether it names projects or not (where an outage enrolls one naming none), and every other question below is answered as Dispatch being unreachable; the trade and the enrollments are refused the same way while the broker cannot read the token file. While Dispatch answers a member kind the broker does not know, a trade naming no project is refused, so is a person's session enrollment under a sign-in naming none, and every enrollment under that person's machine login or pod login and every secret request and release of their sessions is refused `503 MEMBER_KIND_UNCHECKABLE`; a sign-in's enrollment naming projects asks only whether its person may see each. The two are set together or not at all. The same two settings build the hold of refused people: the broker asks Dispatch's person route whether Dispatch holds the person a credential names, and refuses a held person `403 MEMBERSHIP_HELD` on its session and machine-credential routes, its airlock and its approval page, and `membership_held` at its token endpoint, while it still serves a held person's refresh grant, lease renewal and the calls that only end access. It keeps each answer, so while Dispatch cannot be asked a person it last answered held stays held and everyone else is served, with one WARN line a minute per person and `broker_hold_unchecked_total{last_answer}`; a broker that cannot tell is `503 HOLD_UNCHECKABLE`, or `server_error` at its token endpoint. A Dispatch that answers no `held` field is handled as an older Dispatch: the broker serves each person on their last answer, logs one WARN line a minute for the deployment and counts none; a kept held answer stays held, a kept not-held answer is served, and a person of whom no answer is kept is served unless the deadline rule below requires one. `BROKER_HOLD_REQUIRES_DEADLINE` is `true` on the broker of a deployment whose Dispatch runs behind Identity-Aware Proxy (`DISPATCH_IDENTITY=iap`), and unset or `false` everywhere else. With it `true`, the hold serves Dispatch's answer that a person is not held only until the deadline Dispatch put on it (`not_held_until`), refuses an answer naming no deadline as one it cannot tell, refuses a person of whom it keeps no answer while Dispatch cannot be asked, and says in each refusal of a held person that the Workspace Directory, not a sign-in, ends the hold. The broker refuses to start with it `true` and `BROKER_PROJECT_ACCESS_URL` unset, since that broker holds nobody, and with a value strconv.ParseBool does not accept (`BROKER_HOLD_REQUIRES_DEADLINE must be true or false`); it accepts `1` and `t` as true and `0` and `f` as false. The broker asks: at the token exchange, whether a person may see a project a token names and what kind of member a person is; at every enrollment under a person's machine login or pod login, every secret request, every approval and every release of a person's session, and every airlock connection of its grants, what kind of member that person is; at a person's session enrollment, whether its person may see each project its `--projects` list names, and, for a session under a sign-in naming none, what kind of member its person is (a service's pod and a machine's own session ask nothing; a person's pod whose account `BROKER_POD_OPERATORS` no longer maps to that person, or maps to another, is still asked about as the person it was made for); at each release of a secret carrying a `dispatch-project` tag, and at each airlock connection of a grant holding one, whether that project is private and whether the credential's person may still see it; for a `project-channels` secret asked for by a credential that names a private project, which Slack channels that project's owner named; for the approval page, the pending lists and each decision, whether the signed-in person may see the projects a request touches (its secrets' tags, the projects of the credential that asked and of the one the request hangs off now, and the project of each issue key its reason names: at most 16 projects for a new request, which `400 REQUEST_INVALID` enforces when it is made, and every project, at most 80 in a reason of 400 characters, for a request made before that rule or by a broker with neither setting; the broker keeps at most 4,096 answers, and keeps no new one past that); and, for the model judge, what kind of member the session's person is and whether a request is a private project's, which the judge then leaves to a person: before the model, inside the 5 seconds its policy, project and issue reads share, and again, afresh, when its approval is written. A pending list or a grant list gives its questions at most 3 seconds from the moment it reads its rows, inside the 5 seconds Dispatch waits for it, and leaves out, with a log line naming it, a request or grant whose answers have not come by then; it reads up to 64 of the rows waiting on its reader at once and asks Dispatch at most 16 questions at once, a row waiting on another row's question taking none of them, so one project Dispatch does not answer costs the list only the rows that name it, unless they are the first 64 rows waiting on its reader that it reads: a row waiting on such a project keeps its place until the 3 seconds have run out, so the rows after those 64 start only then, and each is listed only where it asks Dispatch nothing or the broker already holds every answer it needs. While the pending list reads the requests that name someone else as responsible, for at most 2 seconds, those reads take one of the 64 places between them, so for that long 63 rows waiting on its reader are read at once, and a row behind 63 such rows starts when those reads end, inside the 3 seconds. Answers are kept 30 seconds, apart from that last question, which is always asked of Dispatch, and every question is asked before a database transaction begins. No decision rests on an answer older than 30 seconds: the questions are asked in turn, a request's projects 16 at a time and each once for a whole list, so when the later ones take long enough for an earlier answer to pass 30 seconds before the decision, the broker asks every question again, and refuses as though Dispatch could not be asked if the answers pass 30 seconds a second time. While Dispatch does not answer, the reads of one person's member kind in flight together share one call, and a read that failed is the answer to that person's next reads for 2 seconds after it came back. What that leaves is one call at a time for each person: a caller in the first 2 seconds of a call waits for it up to its own bound; a later one is answered at once from what the broker kept, as when Dispatch does not answer, so a Dispatch that answers in 2 to 10 seconds is read as down for that person's other reads; and the first caller after the failure's 2 seconds starts the next call. While Dispatch cannot be asked, a token naming no project is minted as before, but for a machine login's: a machine login's trade asks what kind of member the login's approver is, since a restricted member's machine login is held to one project, and it is refused `temporarily_unavailable`, a list naming no project included, unless the broker keeps Dispatch's last answer that the approver is a full member. An operator entry's token naming no project whose entry names a person asks that person's member kind afresh, never answered by a failure the broker kept, and each such mint logs a warning naming the account, the session and the person, so such mints stop as soon as Dispatch answers again; where the broker keeps Dispatch's last answer that the person is a full member, it logs instead, at most once a minute per person, that it serves them as one. Every trade naming a project, an operator entry's included, is refused `temporarily_unavailable`, and each trade naming a person is held to the hold above as well. The same setting holds a restricted member's agents to no secret at all: an enrollment under a machine login or a pod login whose person Dispatch calls a restricted member is refused `403 RESTRICTED_MEMBER_ENROLLS_NOTHING`, and each secret request, each approval, each release and each call the airlock proxy carries asks again of the session's person, so a session such a person already had, enrolled while the setting was unset, is denied every secret `restricted-member`, an approval of a request it left pending is recorded as the policy's denial `restricted-member`, and its grants end at their next use, the airlock proxy refusing its next call `407 GRANT_NOT_LIVE` though it already holds the grant's values. While Dispatch cannot be asked, a person whose kept full member kind is no older than an hour (`projectaccess.KeptAnswerTTL`) is served at these checks, with one WARN line a minute and `broker_member_kind_unchecked_total{kept="full"}`; a restricted, missing, unreadable or stale kept kind refuses. A check with no serving full kind refuses: while the broker cannot learn from Dispatch whether a person is a restricted member, every enrollment under that person's machine login or pod login, every secret request of their sessions, every release of their grants and every new call the airlock proxy would carry for them is refused `503 MEMBER_KIND_UNCHECKABLE` naming the person and why, and every approval of one is refused (the approval page says it could not decide the request), with nothing written and nothing released; the caller asks again. What is logged depends on the path. The API port (enrollments, secret requests, releases) logs an error naming the person and the failure, and writes no line when the caller hung up first, which it counts as an answer the caller cancelled. The airlock proxy logs an error, or an INFO line when the caller hung up. The approval page writes no error, only its usual decision line, whose outcome says the request was unavailable. The model judge logs a warning that the request waits for its person, and hands it to that person. A person's sign-in on a machine is not held to the member-kind check at enrollment, since the broker checked its domain itself; its session is held to the list rule alone. With neither set the broker asks Dispatch nothing: it refuses every secret carrying a `dispatch-project` tag as `project-unchecked` and serves every other secret as before; a token naming no project and an operator entry's token are minted as before; a person's trade naming a project is refused, and so is a session enrollment naming projects (`503 PROJECTS_UNCHECKED`); every other enrollment and request is decided as before, a restricted member's included; and a new request or machine login whose reason names the issue keys of more than 16 projects is taken as before, since only a broker that asks Dispatch about a reason's projects refuses one (`400 REQUEST_INVALID`). The boot log's `project access check state=on` or `state=off` line says which. Each question above is its own call to that Dispatch, and every one of those calls goes through the same code (`internal/cipher/dispatchread`) with the same account token, so a token Dispatch refuses, or a token file the broker cannot read, is the broker's own credential failing for each of them alike: each question above is then answered as its sentence above says, with an error log line saying the broker's own account token was refused or could not be read. Every one of those calls names the broker in its `User-Agent` as `envoy-broker-project-access/<commit>`, the commit its image was built from, and goes to Dispatch's `/api/v1` as the judge's reads do, so a Dispatch whose deployment has ended `/api/v1` answers each of them `410 API_V1_ENDED`. |
@@ -3944,9 +4413,11 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker reread rate above the replica count this sizing supports replicas=<n> every=<interval> store_reads_at_burst=<reads>` | At WARN, beside the line above when a pod counts more than four: the rate is derived the same way, but the burst of 10 is not divided, so a burst at that count reads the secret store `store_reads_at_burst` times at once, which this sizing was not chosen for. A pod logs it once, when its own count first goes above four, and again only if that count changes while it stays above four. A fleet that stays larger has outgrown the budget `limits.go` divides, which is where to change it. |
 | `broker: pod enrollment renewed without its projected token enrollment=… pod_uid=… slot=…` | At WARN: a pod enrollment renewed without its token, and no enrollment naming its pod UID has ever renewed with one, so the broker accepted it; for that pod a token copied out of it still keeps an enrollment alive. It is expected from a pod on a worker image whose `agent-secrets renew` predates `--pod-token-file`. A pod on the current image sends its token from its first renewal, so a line naming such a pod means a holder of an enrollment key for it is renewing outside the cluster before the pod's own first token renewal. List pod images below and replace an older-image pod. If its pod UID is absent or every image is current, end the login that made the line's enrollment, which ends every enrollment it made, once its `subject` shows whether it is a Legion daemon's ([the renew token check](#the-renew-token-check) gives the query and both ways to end it); never pick a machine-login row by its machine name. |
 | `broker: pod enrollment renewal refused: projected token required enrollment=…` | At WARN: a pod enrollment renewed without its token after an enrollment naming the same pod UID, this one or another, had renewed with one, and was refused. One cause is someone holding its key, possibly enrolled under another machine login with a token copied out of the pod, renewing outside the cluster. The other is an old-image pod refused because someone else marked its UID first: whoever holds an unexpired copy of an old-image pod's token and a launcher credential that enrolls pods can enroll a key of their own on that UID and renew it with the copy, which marks the UID, and from then on the real old-image pod, whose renewer sends no token, is refused here until its lease lapses. That is weaker than what the copy already allowed, which was to enroll and renew as the pod. The refused enrollment's pod UID names the pod: list pod images (below). If that pod runs an older image, the copy's rows are the marked rows of that pod UID: end each one's login once its `subject` shows whether it is a Legion daemon's ([the renew token check](#the-renew-token-check)), never picking a machine-login row by its machine name, and replace the pod with a current image. Otherwise the copy is the line's own enrollment, as that section says. A current-image renewer that cannot read its token file sends nothing at all, so the broker logs nothing for it; `agent-secrets renew` prints `ERROR: enrollment <id> cannot read its pod token` instead, which the worker shim relays into the pod's log. Its lease and grants end one `BROKER_LEASE_SECONDS` after its last valid renewal. |
-| `broker: machine session renewal refused: its machine login has ended enrollment=…` | At WARN: a machine's own session asked to renew while the launcher credential its Google identity token minted was no longer live — revoked, past the hour's expiry that token gave it, or its account no longer listed for its service in `BROKER_VM_SERVICES`. The renewal is answered `401 ENROLLMENT_NOT_LIVE` and the session lapses within one `BROKER_LEASE_SECONDS`. It is expected after a fleet is taken out of the settings and after a machine stops trading. A line for a machine that is still running and still listed means something holding that session's key is renewing after its box's login has ended, which is what this refusal is for: see [a copied machine token](#a-copied-machine-token). |
+| `broker: machine session renewal refused: its machine login has ended enrollment=…` | At WARN: a machine's own session asked to renew while the launcher credential its Google identity token minted was no longer live — revoked, past the hour's expiry that token gave it, ended with its account by the operator's `POST /v1/nats/ends`, or its account no longer listed for its service in `BROKER_VM_SERVICES`. The renewal is answered `401 ENROLLMENT_NOT_LIVE` and the session lapses within one `BROKER_LEASE_SECONDS`. It is expected after a fleet is taken out of the settings and after a machine stops trading. A line for a machine that is still running and still listed means something holding that session's key is renewing after its box's login has ended, which is what this refusal is for: see [a copied machine token](#a-copied-machine-token). |
 | `broker: sign-in session renewal refused: its sign-in credential has ended enrollment=…` | At WARN: a session enrolled under a person's sign-in on a machine asked to renew while the launcher credential that sign-in holds there was no longer live — revoked, past the expiry the person's last traded Google identity token gave it, or the machine's account no longer listed for its service in `BROKER_VM_SERVICES`. The renewal is answered `401 ENROLLMENT_NOT_LIVE` ("the sign-in that enrolled this session has ended") and the session lapses within one `BROKER_LEASE_SECONDS`. It is expected for a person who can no longer be traded (a suspended or deleted Google account, a grant revoked at Google), after a fleet is taken out of the settings, and on a machine whose sign-in client is not set. For a person still employed on a machine still listed, it means that machine stopped trading the sign-in. An `agent-secrets-helper` from before this rule trades only when it enrols. A plain `agent-secrets renew` (without `--sign-in` or `--pod-token-file`) renews the enrollment and never trades when the sign-in is the first source of its chain, in every release before the first one that holds its refusal; from that release on, it refuses the sign-in. A client that cannot reach the broker or Google also cannot trade ([Holding a sign-in's sessions to its credential](#holding-a-sign-ins-sessions-to-its-credential)). |
 | `broker: a person's pod acts for nobody now; its calls are refused as not live enrollment=… person=… namespace=… reason=…` | At WARN, at each signed call of a person's pod of a role namespace whose proof key matched and that a fresh read of its namespace's roster group no longer admits: its renewal is answered `401 ENROLLMENT_NOT_LIVE` and any other call `PROOF_INVALID`, both of which say only that the enrollment is not live, and both final: `agent-secrets renew` stops. `reason` names the group, the namespace and the person. The pod's grants are not ended, and the airlock carries none of them. A group with no read two hours old or newer writes no such line: its calls are answered `503 ROSTER_UNAVAILABLE` with `Retry-After`, logged as an unavailable answer, and the renewer retries. |
+| `broker: closed the open answer of a caller that the operator has ended pod=<uid> account=<account>` | At INFO, once for each answer that was still open when the operator's `POST /v1/nats/ends` ended the pod or the account that its call came from: the broker closed its connection. |
+| `broker: could not read which callers with an open answer have ended error=…` | At ERROR, every 3 seconds while a pod with open answers cannot read the ends in the broker's database. It closes no answer for it, and the next reading asks again. |
 | `broker draining drain=<drain>` | SIGTERM or SIGINT: from here on `GET /healthz` answers `503 SHUTTING_DOWN` while every other route is served and the listener stays open, for `BROKER_DRAIN_SECONDS`. A second signal ends the wait at once, logged as `broker: a second signal ended the drain early`. |
 | `broker shutting down` | The drain is over: the broker stops accepting, and the requests still in flight get 60 seconds to finish. That is the server's own `WriteTimeout` — the 45-second request deadline plus the 15 seconds a handler needs to write its answer — because it is the longest exchange the broker allows a request past its headers: one admitted in the drain's last instant still gets its whole deadline. Shutdown closes idle connections at once, and one that has gone five seconds without sending its headers counts as idle, so the budget covers the requests in flight rather than every connection open. |
 | `broker: listening for the other pods' secret rereads channel=…` | The reread fan-out's receiving half has its `LISTEN` connection. The boot waits up to five seconds for this line before it binds, so on a healthy pod it comes just before `broker listening`; after that it reappears on every redial. |
@@ -4816,13 +5287,13 @@ own listing, and a profile's name only from the profiles file.
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret read on its own, by a reread or by a load, which describes each source whose listing differs from the committed head's and each name a reread or an earlier describe changed within the store's listing lag, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: a load, or a reread asked of this pod, whose secrets it serves, writes no line for the read itself; one that adopts a revision this pod did not hold writes `broker: policy revision` ([Health and logs](#health-and-logs)), and one that validates the revision it holds writes nothing. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
 | `broker_policy_revision` | gauge | | The committed policy revision this pod last adopted, an exact integer; each adoption also writes `broker: policy revision` ([Health and logs](#health-and-logs)). Pods at different values serve different policies until the one behind adopts the head. |
 | `broker_policy_age_seconds` | gauge | | The age, read from the database at each scrape with a two-second limit, of the shared full validation of the head, when that validation's revision is this pod's adopted revision; `NaN` when it is not, when no full load validated the head, or when the read fails. At 600 seconds or older, approvals and releases answer `503 POLICY_STALE` at once, with no load; at `NaN` because this pod is behind a head it can reach or no full load validated the head, each takes one catch-up load and refuses only if the head is still unvalidated or moved again after it ([The revision fence](#the-revision-fence)). |
-| `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service`, `clickhouse` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, `service_ended` for a service whose pod or account the operator has ended, `hold_unknown` for a client other than the operator and the `connection-cut` login refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only), or `connection_cut_held` for the `connection-cut` login while that row reads `held`. |
+| `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service`, `clickhouse` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, `service_ended` for a service whose pod or account the operator has ended, and for a session of one while only the hub's half of the end is stored (once both are, its token is `token_not_live`), `hold_unknown` for a client other than the operator and the `connection-cut` login refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only), or `connection_cut_held` for the `connection-cut` login while that row reads `held`. |
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
 | `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits; one dropped while the auth service leaves a queue is not counted), or `too_large` (over 32 KiB as it arrived). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
 | `broker_nats_callout_hold_unknown` | gauge | | 1 while the auth service's last reading of the NATS writer hold's row was unknown: no row, a row no key of `BROKER_NATS_HOLD_SIGNING_KEYS` signed, a gen below the one this replica already read, a phase outside `released`, `prepare` and `held`, or a failed read. Every client but the operator and the `connection-cut` login is then refused `hold_unknown`, so it alerts. 0 otherwise, and 0 on a broker whose `BROKER_NATS_HOLD_READ` is false, which reads no row. |
 | `broker_nats_callout_login_level` | gauge | | The login level at which this pod's NATS auth service answers its hub, or -1 while it answers at none: before the hub's first answer, while it has no connection to the hub, and while the hub refuses it. |
 | `broker_nats_callout_login_refused` | gauge | | 1 from the hub's refusal of each login level the auth service offers, or of its key, until the hub accepts one. The pod answers no NATS client in that time, so it alerts. 0 otherwise. |
-| `broker_nats_callout_reads_total` | counter | `read`, `result` | Each database read that a sign-in at the hub, or the mail path of a session's token, needs. `read` is `token` (the record of a session's token, in the broker's own database) or, in the database of the login's own tables, `stop_record` (the NATS writer hold's row), `path` (the session's mail path), `project_list` (the list of projects that the session's connections hold), `label_key` (the key of the connections' labels) or `end` (whether the operator has ended a service's pod or account, read only where the broker cuts connections). `result` is `ok` (the database answered, whatever follows for the sign-in), `no_answer` (it could not be reached, was not in time or answered with an error), `no_row` (the row that has to be there is missing) or `bad_row` (the row came, and it does not read or does not pass its check). `label_key` is read once, so it has one `ok`, and each sign-in refused because the key is not read yet counts with the result of the last try. A read whose caller left before it was over is not counted. Each pair that can happen stands at 0 from the start, so the first failure is an increase. |
+| `broker_nats_callout_reads_total` | counter | `read`, `result` | Each database read that a sign-in at the hub, or the mail path of a session's token, needs. `read` is `token` (the record of a session's token, in the broker's own database) or, in the database of the login's own tables, `stop_record` (the NATS writer hold's row), `path` (the session's mail path), `project_list` (the list of projects that the session's connections hold), `label_key` (the key of the connections' labels) or `end` (whether the operator has ended the pod or account of a service or a session, read only where the broker cuts connections). `result` is `ok` (the database answered, whatever follows for the sign-in), `no_answer` (it could not be reached, was not in time or answered with an error), `no_row` (the row that has to be there is missing) or `bad_row` (the row came, and it does not read or does not pass its check). `label_key` is read once, so it has one `ok`, and each sign-in refused because the key is not read yet counts with the result of the last try. A read whose caller left before it was over is not counted. Each pair that can happen stands at 0 from the start, so the first failure is an increase. |
 | `broker_nats_cut_overdue_total` | counter | `reason` | Each ended right whose connections were not known to be gone 8 seconds after a look first found it, once in each pod. `reason` is `server_silent` (a server of `BROKER_NATS_SERVER_NAMES` gave no whole list of its connections in time), `server_unnamed` (a server of the hub answered that the setting does not name), `connection_stays` (a server still listed a connection) or `kind_unknown` (a newer release wrote the end, and this one does not know what it ends). |
 | `broker_nats_cut_looks_late_total` | counter | `part` | Each look that began more than 4 seconds after any pod was last done with one. `part` is `hub`: the ended rights are read and the hub's servers are asked. The first look after a time without any broker counts too. |
 | `broker_nats_cut_last_look_timestamp_seconds` | gauge | `part` | When any pod was last done with a look, by the database's clock, as this pod last read it. 0 until it has read one. |
@@ -4948,7 +5419,8 @@ one extra connection per pod against the database's connection limit. A broker w
 `BROKER_NATS_URLS` keeps more open: a pool for the sessions' mail paths and lists of projects
 (`BROKER_NATS_PATH_POOL_SIZE`, default 8), with `BROKER_NATS_HOLD_READ=true` one for the read
 of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`, default 2), and with `BROKER_NATS_SERVER_NAMES` one of
-3 for the ended pods and accounts and for the looks that cut connections. So count nine extra
+3 for the looks that cut connections.
+So count nine extra
 connections per pod for it, two more with the hold and three more with the cut, and more where you raise
 the settings. With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and
 the count here is one again. Give the broker a session-mode path to Postgres:

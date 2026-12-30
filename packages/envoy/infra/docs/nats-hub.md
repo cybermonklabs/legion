@@ -525,7 +525,7 @@ comes.
 
 The hub closes a connection when its login ends, 10 to 15 minutes after it began.
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account ([its rights](nats-permissions.md#connection-cut)).
-A right ends when a session's mail path changes or gets a new link, and when the operator ends a pod of a service or a Google service account's tokens with `POST /v1/nats/ends`.
+A right ends when a session's mail path changes or gets a new link, and when the operator ends a pod or a Google service account's tokens with `POST /v1/nats/ends`: the connections of its services end, and those of the sessions that got their tokens from it.
 The broker's guide says how to send that, what stays stored, and what to alert on: "The cut of a connection whose right has ended" in `docs/site/src/content/docs/broker/operate.md`.
 It needs two settings of the broker, and the broker refuses to start with one of them alone:
 
@@ -552,6 +552,9 @@ accounts and paths whose connections are cut.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they stand in. Unset, they stand
 in the broker's own database, and rows that are there stay.
 
+The broker keeps the ended pods and accounts a second time in its own database, for its HTTP routes.
+So where this setting names another database and only one of the two is restored, no end is lost: `envoy-broker reconcile-service-ends` gives the restored one what the other has ("Bring the ends of pods and accounts together" in `docs/site/src/content/docs/broker/operate.md`).
+
 - **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the
   same way. The tables stand in the one schema that its `search_path` names, or in `public`. Write
   that name with the letters `a` to `z`, digits and `_` alone: a start refuses each other name,
@@ -568,8 +571,10 @@ in the broker's own database, and rows that are there stay.
 - **While that database is away** the broker starts, and hands out secrets and tokens. A login that has
   to be read there is refused. A broker that has not read the database since its start admits the
   operator alone, and tries again every 2 seconds. In `broker_nats_callout_decisions_total` it then
-  refuses a service as `login_database_unread`. A session's path is read before that, so a session is
-  refused as `path_try_again` or, with `BROKER_NATS_HOLD_READ=true`, as `hold_unknown`. A start waits 5
+  refuses a service as `login_database_unread`, and where it cuts connections also a session whose
+  token came from a pod or a service account.
+  Each other session is refused as `path_try_again` or, with `BROKER_NATS_HOLD_READ=true`, as `hold_unknown`.
+  A start waits 5
   seconds for the database, so that a rollout does not take logins from the older pods too soon.
   Each try gives up a connection that does not answer for 5 seconds, and the next one takes a new
   connection. Only where tables have to be made can a try last longer (below).
@@ -762,21 +767,51 @@ Right after the offer to every session, move each actor that is stored on `legac
 hub refuses it.
 
 **After a restore of the database that holds the paths**, the login's own or the broker's, the stored
-paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
+paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind.
+
+Where the broker's own tables came back too, take all steps of "After a restore of the broker's database" in `docs/site/src/content/docs/broker/operate.md` instead.
+Its step 12 sends you back here for steps 3 to 5.
+
+With `BROKER_NATS_HOLD_READ=true`, do step 2 of that section before you begin, also for the login's tables alone.
 
 1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
    broker kept and the new links that it gave. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every
    auth pod before you restore the database, also while the old database still serves. No session is let
    in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
-2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
-   The login's own database is restored into a new instance, once the old one is closed. Each pod that
-   reaches the hub gets the new address together with `restore`, never before it. Then set the row of
-   the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
-   `row_exists`, and that row stands. A stop that was held when the backup was taken is
-   `held` again under its own hold id, and ends in the ordinary way
-   ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). A pod whose `BROKER_NATS_URLS`
-   names an address at which nothing listens takes these requests also while no pod reaches the hub.
+   If this rollout does not end, because the database is already away, do not wait for it: the pods get
+   `restore` together with the new address in step 2.
+
+2. Bring the backup up at one pod first, and only then at the others.
+   "Since the backup" means here from the moment that the restored data shows, so from the beginning of the backup, until the old database was closed or the last pod with its address has ended.
+
+   - Close the old database, and restore the backup into another one, never over the old one.
+     If you cannot close it, give every pod a `BROKER_NATS_LOGIN_DATABASE_URL` at which nothing listens, together with `restore`, and stop the older pods by hand, since the rollout can wait for them.
+     Nobody gets secrets for up to 75 seconds.
+     Go on only once a new pod serves and no older one runs; the others can wait until they get the new address.
+
+   - Delete the row of the writer hold in the restored database, after every restore: `delete from nats_hold`.
+     If the backup has no such table, there is nothing to delete.
+     A `released` row that stays counts as genuine, although a stop may stand.
+
+   - Give one pod the new address, and no other calls.
+     Set it up as the lone copy in step 9 of "After a restore of the broker's database" in the broker's guide: it keeps the settings for the cut and `restore`, and its `BROKER_NATS_URLS` names an address at which nothing listens.
+
+   - With `BROKER_NATS_HOLD_READ=true`, write the row anew at this pod, before any path, by "The row of the writer hold after a restore" in the broker's guide.
+     It also says what to do with a stop that was released since the backup, and when nobody may start a held command.
+
+   - Send to this pod again each end of a pod or an account since the backup that was answered with 503 or got no answer.
+     If a part of the log is missing, ask each operator which ones they ended.
+     Then run `envoy-broker reconcile-service-ends` at this pod, and go on only when it has left with 0.
+
+   - Give the other pods the new address, and stop the first one.
+     No pod gets the address without `restore`.
+     Then run `envoy-broker reconcile-service-ends` once more: an end that another pod got meanwhile is stored in the broker's half alone.
+
+   - If step 6 of "The row of the writer hold after a restore" looked at a stop, end that look now, by step 7 or 8 there.
+
+   - Go on with step 3 once 12 minutes have passed since the last auth pod without `restore` ended.
+     As long as the hub lets no program in, since the row of the writer hold is not written or says `held`, keep `restore`, and take steps 3 to 5 afterwards.
 3. Set the path of each session that the listener knows, that has a record at the move tool or that
    has a list in the log. Take the first line that fits:
 

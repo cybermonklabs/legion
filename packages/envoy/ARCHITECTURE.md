@@ -907,7 +907,27 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
   No two processes share the work out: both look and both cut, so one that stops delays nothing.
 
-- A service's sign-in asks whether the operator has ended its pod or its account, and is refused where that cannot be read.
+- An operator's end of a pod or of a Google account is stored twice, and each half has one owner.
+  `internal/cipher/store/serviceends` owns the broker's half, in the broker's database: each HTTP route that takes a platform token, each read of a broker token and each issue of a right asks it.
+  `internal/cipher/ends` owns the login's half, in the login's database: the hub's sign-in asks it, and its row has the connections cut.
+  Two stores keep the outages apart: with one in the login's database each HTTP request would depend on that database, and with one in the broker's a service's sign-in at the hub would depend on the broker's.
+  `POST /v1/nats/ends` attempts both writes, the broker's first, each with a time limit of its own, and the second one whatever the first one answered.
+  There is no transaction over both and no queue for a missing half: the call answers 503 and says which half is stored, or that nobody could judge its caller and nothing is, and the operator sends it again.
+  `envoy-broker reconcile-service-ends` gives each half what the other has, for ends of an older release and after a restore: of two ends of a pod the earlier one counts, and of two ends of an account the later one.
+
+- The broker's half takes with it, in its own transaction, what the ended pod or account was given: the matching machine logins with their own tokens, and each enrollment of an ended pod, a dormant one too, so that no grant passes to the pod that replaces it.
+  Each writer of a new right takes the lock of its pod or account and asks for the end through its commit, so a right is either there before the end, and ended by it, or refused.
+  A token ends by the origin that its stored request holds: the pod's uid, or the account with the token's issue time.
+  What shows a registered key, such as an actor's renewal or a pane's trade, and what a person's own sign-in gave, has no such origin and goes on.
+
+- An end that cannot be read refuses a new call, and closes no open answer.
+  A caller of an HTTP route gets 503, and an answer that is already open keeps its own limit, since a database that is away would else end every healthy one.
+  A stream through the airlock's proxy, which has no such limit, ends ten minutes after its last good reading at most.
+  An answer that is open is judged again every 3 seconds, and a write to another service or in the login's database directly before it is sent, so that an ended caller has nothing left within ten seconds.
+
+- A service's sign-in at the hub asks whether the operator has ended its pod or its account, and so does a session's, by the origin of its token.
+  Each is refused where that cannot be read.
+  The question runs on the connections of the sign-ins and not on those of the looks that cut, so that a storm of sign-ins holds up no cut.
   The operator and `connection-cut` are let in then: an end that cannot be read would otherwise keep the connections of the ended ones.
   A broker pod that is known to have ended gets no login by `connection-cut` either, and another process cuts the one that it has.
   A pod ends for ever, since Kubernetes goes on giving it new tokens, and a Google account up to a time; a Kubernetes account does not end, since its good pods would stay out with the bad one.

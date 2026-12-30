@@ -1,0 +1,29 @@
+kind: Added
+body: |-
+  An operator's end of a pod or of a Google account (`POST /v1/nats/ends`) now holds at every HTTP route of
+  the broker too, and no longer only at the hub and at the routes of the operator and of the tool that
+  moves sessions. Within 10 seconds the broker refuses the platform tokens of that pod or account with 403
+  `service_ended`, ends the access tokens that were traded for them, and closes answers that are still
+  open. The end of a pod ends each agent that is enrolled under it, and no grant passes to the pod that
+  replaces it. The end of an account ends its machine logins from before the end. The hub refuses a
+  session whose pod or account has ended, and cuts its connections.
+
+  The answer names each machine login that the end takes with its running sessions, the live pane
+  registrations and the actor's binding, which go on, and the number of enrollments that ended. When the
+  end is not confirmed in both places, the call answers 503 and says what is stored: send it again until it
+  answers 200.
+
+  The log line `login: an operator's act was stored` also comes for each change of the writer hold's row,
+  with the act `hold_changed`.
+
+  Two subcommands are new. `envoy-broker reconcile-service-ends` brings the ends of both databases
+  together: run it when this release comes to a stack that has ends already, and after a restore of one of
+  the databases. `envoy-broker end-restored-rights` ends every right that a backup of the broker's database
+  brought back: run it before any copy starts on a restored database.
+
+  A call through the airlock's proxy that loses contact with its grant store now ends ten minutes after its
+  last successful check at the latest. A Google token without an issue time, or one that lives longer than
+  an hour and the allowed clock difference, is refused.
+time: 2026-12-30T10:30:00Z
+custom:
+    Issue: INFRA-9351

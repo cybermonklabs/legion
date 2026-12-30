@@ -10,7 +10,7 @@ body: |-
   count in `broker_airlock_carried_calls` while they run.
 
   Where a call's body names the GitHub App installation that the call is for, the proxy checks the
-  call against its last read of the grant at once, not at the next read up to 13 seconds later.
+  call against its last read of the grant at once, not only at its next read.
 
   A refusal of an argument that a Slack read does not document, and one that names a GitHub account
   or repository, repeats at most the first 256 bytes of each name.
