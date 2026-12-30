@@ -945,7 +945,11 @@ function Check({
             <PaletteScope name="page">
               <Button
                 aria-expanded={earlierShown}
-                count={{ marks: authorText, place: "before", value: check.earlier.length }}
+                count={{
+                  marks: authorText,
+                  place: "before",
+                  value: check.earlier.length.toLocaleString(),
+                }}
                 data-verification-earlier=""
                 onClick={() => setEarlierShown(!earlierShown)}
                 onMouseDown={(event) => event.preventDefault()}

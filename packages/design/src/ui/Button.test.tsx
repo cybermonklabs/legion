@@ -43,8 +43,8 @@ test.each([
         ...colour,
         "text-sm",
         "font-medium",
-        "any-pointer-coarse:before:min-h-11",
-        "any-pointer-coarse:before:min-w-11",
+        "any-pointer-coarse:before:min-h-[min(44px,2.75rem)]",
+        "any-pointer-coarse:before:min-w-[min(44px,2.75rem)]",
         "not-aria-disabled:hover:underline",
         "aria-disabled:opacity-60",
       ])
@@ -147,6 +147,39 @@ test("a press on a held submit button asks for nothing in a form that validates 
   expect(asked).not.toHaveBeenCalled();
   expect(sent).not.toHaveBeenCalled();
 });
+
+test("a press on a held submit button that asks for no check of its form asks for nothing", () => {
+  const asked = mock(() => {});
+  render(
+    <form>
+      <input aria-label="Repository" onInvalid={asked} required />
+      <Button formNoValidate pending type="submit">
+        Save as draft
+      </Button>
+    </form>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Save as draft/ }));
+  expect(asked).not.toHaveBeenCalled();
+});
+
+test.each(["noValidate", "hasAttribute", "reportValidity"])(
+  "a press on a held submit button asks for a missing value in a form with a field named %s",
+  (name) => {
+    const asked = mock(() => {});
+    render(
+      <form>
+        <input aria-label="Repository" name={name} onInvalid={asked} required />
+        <Button pending type="submit">
+          Add source
+        </Button>
+      </form>
+    );
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Repository" });
+    Object.defineProperty(field.form, name, { value: field });
+    fireEvent.click(screen.getByRole("button", { name: /^Add source/ }));
+    expect(asked).toHaveBeenCalledTimes(1);
+  }
+);
 
 test("a refused button shows its reason on hover in place of its own title, and is described by it once", () => {
   render(
@@ -257,14 +290,15 @@ test("a button draws its icon before its label, hidden from assistive technology
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
 });
 
-test("a button draws a count after its label, with the unit and the marks it is given", () => {
+test("a button draws a count after its label in parentheses, with the number's text, the unit and the marks it is given", () => {
   render(
-    <Button count={{ marks: { "data-history-left": "" }, unit: "left", value: 1234 }}>
+    <Button count={{ marks: { "data-history-left": "" }, unit: "left", value: "1234+" }}>
       Show more
     </Button>
   );
-  const button = screen.getByRole("button", { name: "Show more · 1,234 left" });
-  expect(button.querySelector("[data-history-left]")?.textContent).toBe("1,234");
+  const button = screen.getByRole("button");
+  expect(button.textContent).toBe("Show more (1234+ left)");
+  expect(button.querySelector("[data-history-left]")?.textContent).toBe("1234+");
 });
 
 test("a link button takes a second line in a narrow place only where it is told to wrap", () => {
@@ -277,26 +311,21 @@ test("a link button takes a second line in a narrow place only where it is told 
     </Button>
   );
   expect(words()).toEqual(
-    expect.arrayContaining(["min-w-0", "text-left", "any-pointer-coarse:before:min-h-11"])
+    expect.arrayContaining([
+      "min-w-min",
+      "text-left",
+      "any-pointer-coarse:before:min-h-[min(44px,2.75rem)]",
+    ])
   );
   expect(words()).not.toContain("shrink-0");
   expect(words()).not.toContain("whitespace-nowrap");
 });
 
-test("a button that counts what is left of more says so with a plus", () => {
-  render(
-    <Button count={{ atLeast: true, unit: "left", value: 12 }} variant="link">
-      Show more
-    </Button>
-  );
-  expect(screen.getByRole("button", { name: "Show more · 12+ left" })).toBeTruthy();
-});
-
 test("a button draws a count before its label where the words start with it", () => {
   render(
-    <Button count={{ place: "before", value: 12 }} variant="link">
+    <Button count={{ place: "before", value: "1,234" }} variant="link">
       more rows below
     </Button>
   );
-  expect(screen.getByRole("button", { name: "12 more rows below" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "1,234 more rows below" })).toBeTruthy();
 });

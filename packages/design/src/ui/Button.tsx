@@ -4,6 +4,7 @@ import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
+import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type LinkVariant = "link" | "link-danger";
@@ -24,7 +25,7 @@ const LINK_FITS = "inline-flex shrink-0 justify-center whitespace-nowrap";
 
 const WRAPS =
   "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere max-md:px-2! md:min-h-7";
-const LINK_WRAPS = "inline-flex min-w-0 text-left wrap-anywhere";
+const LINK_WRAPS = "inline-flex min-w-min text-left wrap-break-word";
 
 const LINK_TONE: Readonly<Record<LinkVariant, string>> = {
   link: "text-primary dark:text-accent",
@@ -62,7 +63,6 @@ export type PressProps = Omit<
   ComponentPropsWithRef<"button">,
   "children" | "className" | "disabled" | "style" | "type"
 > & {
-  readonly variant?: StandardButtonVariant;
   readonly refused?: string | ShownReason;
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
@@ -81,7 +81,7 @@ export function PressButton({
   title,
   children,
   ...props
-}: Omit<PressProps, "variant"> &
+}: PressProps &
   (
     | { readonly square: true; readonly variant?: IconButtonVariant; readonly wrap?: never }
     | {
@@ -109,16 +109,15 @@ export function PressButton({
         onClick={(event) => {
           if (held) {
             event.preventDefault();
-            const form = type === "submit" ? event.currentTarget.form : null;
-            if (form !== null && !form.noValidate) form.reportValidity();
+            const { form, formNoValidate } = event.currentTarget;
+            if (type !== "submit" || form === null || formNoValidate) return;
+            if (Element.prototype.hasAttribute.call(form, "novalidate")) return;
+            HTMLFormElement.prototype.reportValidity.call(form);
             return;
           }
           onClick?.(event);
         }}
-        onKeyDown={(event) => {
-          onKeyDown?.(event);
-          if (event.repeat && event.key === "Enter") event.preventDefault();
-        }}
+        onKeyDown={pressOnce(onKeyDown)}
         title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}
       >
@@ -134,8 +133,7 @@ export function PressButton({
 }
 
 interface CountFace {
-  readonly value: number;
-  readonly atLeast?: boolean;
+  readonly value: string;
   readonly marks?: Readonly<Record<`data-${string}`, string>>;
 }
 
@@ -144,23 +142,26 @@ type ButtonCount =
   | (CountFace & { readonly place: "before" });
 
 function CountWords({ count, label }: { readonly count: ButtonCount; readonly label: string }) {
-  const number = `${count.value.toLocaleString()}${count.atLeast === true ? "+" : ""}`;
   const [before, after] =
-    count.place === "before" ? ["", ` ${label}`] : [`${label} · `, ` ${count.unit}`];
+    count.place === "before" ? ["", ` ${label}`] : [`${label} (`, ` ${count.unit})`];
   return (
     <span>
       {before}
-      <span {...count.marks}>{number}</span>
+      <span {...count.marks}>{count.value}</span>
       {after}
     </span>
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & {
+export type ButtonProps = PressProps & {
   readonly children: string;
   readonly count?: ButtonCount;
 } & (
-    | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
+    | {
+        readonly variant?: StandardButtonVariant;
+        readonly icon?: IconName;
+        readonly wrap?: boolean;
+      }
     | { readonly variant: Exclude<OwnLookVariant, LinkVariant>; readonly icon?: never }
     | { readonly variant: LinkVariant; readonly icon?: never; readonly wrap?: boolean }
   );

@@ -8,6 +8,9 @@ import {
   pointers,
   SCHEMES,
   seriousAxeFindings,
+  setRootFont,
+  TARGET_AT_ROOT_FONT,
+  targetHeight,
   targetsKeepOff,
 } from "./rows";
 
@@ -271,11 +274,26 @@ test.describe("with a touch screen", () => {
     expect(await targetsKeepOff(page)).toEqual([]);
   });
 
+  for (const [font, target] of TARGET_AT_ROOT_FONT) {
+    test(`with a root font of ${font} px a button is pressed ${target} px high, and no press area lies over a neighbour`, async ({
+      page,
+    }) => {
+      await open(page, 1280);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      await setRootFont(page, font);
+      expect(await targetHeight(page.getByRole("button", { exact: true, name: "Merge" }))).toBe(
+        target
+      );
+      expect(await targetsKeepOff(page)).toEqual([]);
+    });
+  }
+
   test("a text button keeps a 44 px target", async ({ page }) => {
     await open(page, 1440);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    for (const name of [LONG_NAME, SHORT_NAME]) {
+    for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME]) {
       const target = await textButtons(page)
         .getByRole("button", { name, exact: true })
         .evaluate((button) => {
@@ -530,6 +548,32 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   );
 });
 
+const fill = (button: HTMLElement) => getComputedStyle(button).backgroundColor;
+
+for (const scheme of SCHEMES) {
+  test(`a held button takes no fill under the pointer in ${scheme}`, async ({ page }) => {
+    await open(page, 1440, scheme);
+    const acts = page.getByRole("button", { exact: true, name: "Edit" });
+    const resting = await acts.evaluate(fill);
+    await acts.hover();
+    expect(
+      await acts.evaluate(fill),
+      `Edit in ${scheme} lights up, so this reads the fill`
+    ).not.toBe(resting);
+    await expect(page.getByRole("button", { exact: true, name: "Rebuild" })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    for (const name of ["Merge", "Discard", "Publish", "Revert", "Rebuild"]) {
+      const button = page.getByRole("button", { exact: true, name });
+      await expect(button, `${name} is not held`).toHaveAttribute("aria-disabled", "true");
+      const before = await button.evaluate(fill);
+      await button.hover();
+      expect(await button.evaluate(fill), `${name} in ${scheme} under the pointer`).toBe(before);
+    }
+  });
+}
+
 test("Enter held on a button presses it once, and Space once when it goes up", async ({ page }) => {
   await open(page, 1440);
   const presses = page.getByRole("status");
@@ -567,6 +611,39 @@ test("a wrapped text button shows its whole label on more lines, beside its sibl
   expect(line.cut).toBe(false);
   expect(line.height).toBeGreaterThanOrEqual(2 * line.lineHeight - 0.5);
   expect(line.right).toBeLessThanOrEqual(line.siblingLeft + 0.5);
+});
+
+test("a link button that wraps stays as wide as its longest word in a row with no room left", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const link = await page
+    .getByRole("button", { name: "Show references", exact: true })
+    .evaluate((button) => {
+      const words = button.firstChild;
+      const before = button.previousElementSibling;
+      const row = button.parentElement;
+      if (!(words instanceof Text) || before === null || row === null) {
+        throw new Error("A link button needs its words, the text before it and a row");
+      }
+      const [first, last] = [...words.data.matchAll(/\S+/gu)].map((word) => {
+        const range = document.createRange();
+        range.setStart(words, word.index);
+        range.setEnd(words, word.index + word[0].length);
+        return { lines: range.getClientRects().length, width: range.getBoundingClientRect().width };
+      });
+      return {
+        first,
+        last,
+        room: row.getBoundingClientRect().right - before.getBoundingClientRect().right,
+        width: button.getBoundingClientRect().width,
+      };
+    });
+  expect(link.room, "the row has room left").toBeLessThanOrEqual(0);
+  expect([link.first?.lines, link.last?.lines], "a word stands on more than one line").toEqual([
+    1, 1,
+  ]);
+  expect(link.width).toBeGreaterThanOrEqual((link.last?.width ?? Number.POSITIVE_INFINITY) - 0.5);
 });
 
 test("a text button takes the rest of its line and cuts a long label with an ellipsis", async ({
@@ -830,6 +907,30 @@ test("a radio and a switch show their state under forced colours", async ({
   }
   expect(unseen).toEqual([]);
 });
+
+for (const [width, face] of [
+  [1440, 28],
+  [390, 36],
+] as const) {
+  test(`at ${width} px a button that wraps breaks its words inside a narrow line, and the next one goes under it`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    const line = page.locator('[data-case="wrapped-words"]');
+    const [frame, long, short] = await Promise.all(
+      [line, line.getByRole("button").first(), line.getByRole("button").last()].map((part) =>
+        part.evaluate((element) => {
+          const { bottom, height, right, top } = element.getBoundingClientRect();
+          return { bottom, height, right, top };
+        })
+      )
+    );
+    expect(long?.height, "the long words stand on one line").toBeGreaterThan(face);
+    expect(short?.height).toBe(face);
+    expect(long?.right).toBeLessThanOrEqual(frame?.right ?? 0);
+    expect(short?.top).toBeGreaterThanOrEqual(long?.bottom ?? 0);
+  });
+}
 
 test("each control stays inside its row in order on a narrow screen", async ({ page }) => {
   await open(page, 1440);

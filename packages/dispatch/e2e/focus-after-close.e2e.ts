@@ -4,6 +4,8 @@
  */
 import { inboxThreadRow } from "@legion/contracts";
 
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, listMyReplies, userHeaders } from "./api";
 import { tabTo } from "./focus";
@@ -19,6 +21,8 @@ import {
 } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
+import { gotoIssue, marginShell, openDetails } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -37,60 +41,124 @@ async function expectHandoff(page: Page, target: Locator, label: string) {
     .not.toBe("BODY");
 }
 
-for (const editor of ["route", "parent"] as const) {
-  for (const action of ["Save", "Cancel", "Escape"] as const) {
-    const label = `${action} ${editor} editor`;
-    test(`${label} returns focus to its opener`, async ({ page }) => {
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({ project: "CORE", title: "Configure routing" });
-      const parent =
-        editor === "parent" && action === "Save"
-          ? await createIssue({ project: "CORE", title: "Parent issue" })
-          : undefined;
-      await page.goto(`/issues/${issue.key}`);
+const ROUTE = "role:legion-controller-core";
+
+const EDITORS = {
+  parent: {
+    box: PROPERTY_LABELS.parent,
+    oldBox: "Parent",
+    oldOpener: "None, set parent issue",
+    oldReturning: "None, set parent issue",
+    oldSave: "Save parent",
+    save: CONTROL_LABELS.save_parent,
+  },
+  route: {
+    box: PROPERTY_LABELS.route,
+    oldBox: "Message route",
+    oldOpener: "Messages default to no route",
+    oldReturning: `Messages default to ${ROUTE}`,
+    oldSave: "Save route",
+    save: CONTROL_LABELS.save_route,
+  },
+} as const;
+
+type Editor = keyof typeof EDITORS;
+
+const PAGES = [
+  {
+    editorOf: async (page: Page, key: string, editor: Editor) => {
+      await page.goto(`/issues/${key}`);
       await openIssueDetails(page);
-      const opener = page.getByRole("button", {
-        name: editor === "route" ? "Messages default to no route" : "None, set parent issue",
-      });
-      const field = page.getByRole("textbox", {
-        exact: true,
-        name: editor === "route" ? "Message route" : "Parent",
-      });
-      await expect(opener, `${label}: opener is visible`).toBeVisible();
-      await opener.press("Enter");
-      await expect(field, `${label}: opening the editor focuses the field`).toBeFocused();
-      if (action === "Save") {
-        const role = "role:legion-controller-core";
-        await field.fill(parent?.key ?? role);
-        const held = await holdRequests(page, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`));
-        try {
-          await page.getByRole("button", { exact: true, name: `Save ${editor}` }).press("Enter");
-          await expect.poll(held.count, { message: `${label}: Save sends one request` }).toBe(1);
-          await expect(field, `${label}: the editor closes before the response`).toBeHidden();
-          const returning =
-            editor === "route"
-              ? page.getByRole("button", { name: `Messages default to ${role}` })
-              : opener;
-          await expectHandoff(page, returning, label);
-        } finally {
-          await held.release();
-        }
-        if (parent !== undefined) {
-          await expect(
-            page.getByRole("link", { name: parent.key }),
-            `${label}: saved parent link`
-          ).toBeVisible();
-        }
-      } else {
-        if (action === "Cancel") {
-          await page.getByRole("button", { exact: true, name: "Cancel" }).press("Enter");
+      const { oldBox, oldOpener, oldReturning, oldSave } = EDITORS[editor];
+      return {
+        box: page.getByRole("textbox", { exact: true, name: oldBox }),
+        cancel: page.getByRole("button", { exact: true, name: "Cancel" }),
+        opener: page.getByRole("button", { name: oldOpener }),
+        returning: page.getByRole("button", { name: oldReturning }),
+        row: page.locator("body"),
+        save: page.getByRole("button", { exact: true, name: oldSave }),
+      };
+    },
+    issuePages: 0,
+    labelOf: (action: string, editor: Editor) => `${action} ${editor} editor`,
+  },
+  {
+    editorOf: async (page: Page, key: string, editor: Editor) => {
+      await withIssuePage(page.context(), "alice");
+      await gotoIssue(page, `/issues/${key}`);
+      await openDetails(page);
+      const row = marginShell(page).locator(`[data-details-row="${editor}"]`);
+      const opener = row.locator('[data-details-opener="control"]');
+      return {
+        box: row.getByRole("textbox", { exact: true, name: EDITORS[editor].box }),
+        cancel: row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel }),
+        opener,
+        returning: opener,
+        row,
+        save: row.getByRole("button", { exact: true, name: EDITORS[editor].save }),
+      };
+    },
+    issuePages: 1,
+    labelOf: (action: string, editor: Editor) =>
+      `${action} in the ${editor} editor of the new issue page`,
+  },
+] as const;
+
+for (const { editorOf, issuePages, labelOf } of PAGES) {
+  for (const editor of ["route", "parent"] as const) {
+    for (const action of ["Save", "Cancel", "Escape"] as const) {
+      const label = labelOf(action, editor);
+      test(`${label} returns focus to its opener`, async ({ page }) => {
+        await createProject({ key: "CORE", name: "Core" });
+        const issue = await createIssue({ project: "CORE", title: "Configure routing" });
+        const parent =
+          editor === "parent" && action === "Save"
+            ? await createIssue({ project: "CORE", title: "Parent issue" })
+            : undefined;
+        const { box, cancel, opener, returning, row, save } = await editorOf(
+          page,
+          issue.key,
+          editor
+        );
+        await expect(opener, `${label}: opener is visible`).toBeVisible();
+        await expect(
+          page.locator("[data-issue-page]"),
+          `${label}: the other issue page is drawn`
+        ).toHaveCount(issuePages);
+        await opener.press("Enter");
+        await expect(box, `${label}: opening the editor focuses the field`).toBeFocused();
+        if (action === "Save") {
+          await box.fill(parent?.key ?? ROUTE);
+          const held = await holdRequests(
+            page,
+            "PATCH",
+            new RegExp(`/api/v1/issues/${issue.key}$`)
+          );
+          try {
+            await save.press("Enter");
+            await expect.poll(held.count, { message: `${label}: Save sends one request` }).toBe(1);
+            await expect(box, `${label}: the editor closes before the response`).toBeHidden();
+            await expectHandoff(page, returning, label);
+          } finally {
+            await held.release();
+          }
+          if (parent !== undefined) {
+            await expect(
+              row.getByRole("link", { name: parent.key }),
+              `${label}: saved parent link`
+            ).toBeVisible();
+          }
         } else {
-          await page.keyboard.press("Escape");
+          if (action === "Cancel") {
+            await cancel.press("Enter");
+          } else {
+            await page.keyboard.press("Escape");
+          }
+          await expect(box, `${label}: the editor closes`).toBeHidden();
+          await expectHandoff(page, opener, label);
         }
-        await expect(field, `${label}: the editor closes`).toBeHidden();
-        await expectHandoff(page, opener, label);
-      }
-    });
+      });
+    }
   }
 }
 
