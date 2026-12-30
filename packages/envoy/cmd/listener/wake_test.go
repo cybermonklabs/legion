@@ -667,46 +667,74 @@ func TestTheListenerRouteRefusesAPrivateWakeThatTheStreamRetains(t *testing.T) {
 	}
 }
 
-func TestTheListenerDurableDoesNotReceivePrivateProjectWakes(t *testing.T) {
+// TestTheListenerDurableAcknowledgesAPrivateProjectWakeUndelivered holds the listener to the
+// private project wake lane (bus.PrivateLegionWakeSubjects): its durable takes every subject
+// (applyListenerConsumerPolicy), no session may register a topic that reaches the lane
+// (bus.ReachesPrivateStreamSubject), so no session receives a wake on it, and the durable
+// acknowledges each one undelivered (durableNeedsDelivery).
+func TestTheListenerDurableAcknowledgesAPrivateProjectWakeUndelivered(t *testing.T) {
 	t.Parallel()
-	_, client := keptRoleDeps(t)
+	rig := newRelayRigPatient(t)
 	ctx := testwait.Context(t)
-	const private = "private.ACME.notifications.legion.acme.wake"
-	name := bus.ListenerDurable("private-wake-filter")
-	got := make(chan string, 2)
-	sub, err := startListenerSubscription(ctx, client, name, func(msg *nats.Msg) {
-		_ = msg.Ack()
-		got <- msg.Subject
-	}, nil)
+	const (
+		sessionID = "ses_private_wake_follower"
+		private   = "private.ACME.notifications.legion.acme.wake"
+		followed  = "notifications.dispatch.issue.ACME-1.>"
+	)
+	durable := bus.ListenerDurable("private-wake-" + id.New())
+	sub, err := startListenerSubscription(ctx, rig.harness.client, durable, rig.harness.handler, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("start the listener's durable: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := client.Conn.FlushWithContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	info, err := client.JS().ConsumerInfo(bus.Stream, name)
+	info, err := rig.harness.client.JS().ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the listener's durable: %v", err)
 	}
-	for _, filter := range info.Config.FilterSubjects {
-		if bus.SubjectContains(filter, private) {
-			t.Errorf("listener's deployed filter %q includes the private wake", filter)
+	if !bus.SubjectContains(info.Config.FilterSubject, private) || len(info.Config.FilterSubjects) != 0 {
+		t.Fatalf("UNKNOWN: the durable filters on %q %v, which does not take %s, so its ack floor says nothing of the listener's answer to it",
+			info.Config.FilterSubject, info.Config.FilterSubjects, private)
+	}
+
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	refused := []string{private, "private.ACME.>", bus.PrivateLegionWakeSubjects(), bus.LegionWakeTopic, contracts.LegionNoticeTopicPrefix + ">"}
+	answer := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", append([]string{followed}, refused...)...))
+	var notRegistered []string
+	for _, warning := range answer.Warnings {
+		if topic, _, found := strings.Cut(warning, " was not registered: it reaches a private stream subject"); found {
+			notRegistered = append(notRegistered, topic)
 		}
 	}
+	if !slices.Equal(notRegistered, refused) {
+		t.Fatalf("the registration named %v as reaching a private stream subject, want %v; its warnings: %q", notRegistered, refused, answer.Warnings)
+	}
+
 	logger := logging.NewWithWriter("test", &lockedBuffer{})
-	for i, subject := range []string{private, bus.LegionWakeTopic} {
-		key := fmt.Sprintf("filter-proof-%d", i)
-		item, ok := wakeReportEnvelope(logger, wakeReport{Kind: wakeKindAgent, Session: "ses_filter_proof", At: contracts.NowMillis()}, id.Keyed(key), key)
+	var privateSeq uint64
+	for _, subject := range []string{private, bus.LegionWakeTopic} {
+		key := "private-wake-" + id.New()
+		item, ok := wakeReportEnvelope(logger, wakeReport{Kind: wakeKindAgent, Session: "ses_private_wake_gone", At: contracts.NowMillis()}, id.Keyed(key), key)
 		if !ok {
 			t.Fatal("could not build a wake report")
 		}
 		item.Topic = subject
-		if _, err := publishWithinBudget(ctx, clock.Real(), client, subject, item, key); err != nil {
-			t.Fatalf("retain the wake on %q: %v", subject, err)
+		ack, err := publishWithinBudget(ctx, clock.Real(), rig.harness.client, subject, item, key)
+		if err != nil {
+			t.Fatalf("retain the wake on %s: %v", subject, err)
+		}
+		if subject == private {
+			privateSeq = ack.Sequence
 		}
 	}
-	if subject := testwait.Receive(t, "the next wake delivered to the listener", got); subject != bus.LegionWakeTopic {
-		t.Fatalf("listener received %q before the shared wake; want only the shared wake", subject)
-	}
+	marker, _ := rig.storeEvent(t, "notifications.dispatch.issue.ACME-1.comment")
+	standIn.noneBefore(t, marker)
+
+	testwait.Until(t, fmt.Sprintf("the durable %s to acknowledge the private wake at %d with nothing pending", durable, privateSeq), func() (string, bool) {
+		info, err := rig.harness.client.JS().ConsumerInfo(bus.Stream, durable, nats.Context(ctx))
+		if err != nil {
+			t.Fatalf("read the listener's durable: %v", err)
+		}
+		return fmt.Sprintf("ack floor %d, %d pending ack, %d undelivered", info.AckFloor.Stream, info.NumAckPending, info.NumPending),
+			info.AckFloor.Stream >= privateSeq && info.NumAckPending == 0 && info.NumPending == 0
+	})
 }

@@ -372,7 +372,7 @@ GROUPS = [
         "TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo",
         "TestEveryProjectsWakeSubjectIsRetainedByTheStream",
         "TestTheListenerRouteRefusesAPrivateWakeThatTheStreamRetains",
-        "TestTheListenerDurableDoesNotReceivePrivateProjectWakes",
+        "TestTheListenerDurableAcknowledgesAPrivateProjectWakeUndelivered",
         "TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment",
         "TestFullMux_StartingState",
         "TestHealthzAnswersAHookStallPastTheRepairGrace",
