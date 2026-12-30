@@ -50,6 +50,7 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			askedContinue:  expectsContinue(r),
 			readFor:        s.readFor,
 			refuse: func(refusal error) {
+				core.ForgetCaller(r.Context())
 				w.Header().Del(core.TokenExpiresHeader)
 				s.WriteAuthenticationError(w, r, refusal)
 			},

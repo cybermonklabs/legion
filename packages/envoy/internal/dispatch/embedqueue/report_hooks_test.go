@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -44,6 +45,10 @@ func TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts(t *testing.T) {
 			seedComponentsArchitecture(t, database.Pool, "QUILLHID", 905)
 			insertComponent(t, database.Pool, "QUILLHID", "vault", 905)
 			foldCounts(t, database)
+			return database
+		}},
+		{name: "the search upkeep has not filled its counts", says: `cause=` + strconv.Quote(ErrCoverageNotFilled.Error()), broken: func(t *testing.T, database *store.Store) *store.Store {
+			mustExec(t, database.Pool, kepttriggers.DropSQL)
 			return database
 		}},
 		{name: "its database refuses the connection", says: `cause="no connection to the database"`, broken: func(t *testing.T, database *store.Store) *store.Store {

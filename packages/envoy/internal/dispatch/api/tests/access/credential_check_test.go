@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -176,6 +177,74 @@ func TestALiveSocketWhoseUpgradeReadOutlastsACheckStillOpens(t *testing.T) {
 	}
 	client := testserver.NewSocketClient(upgrade.conn).Read()
 	testserver.SocketChecksResolve(t, pair.B.Served, pair.B.Clock, pair.B.Reads, first.Add(check), first.Add(3*check), check, testserver.LiveSocketOpen(client), "the live socket whose upgrade's read outlasted a check")
+}
+
+func TestADelayedLiveUpgradeNamesTheAdmittedScopesNotABackgroundCheck(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	pair := testserver.NewCheckPair(t, check)
+	id, secret := pair.Mint(t, map[string]any{
+		"name": "the delayed upgrade's token", "scopes": []string{model.ScopePerson, model.ScopeApprove},
+	})
+	lock, err := pair.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = lock.Rollback(context.Background()) })
+	if _, err := lock.Exec(t.Context(), `lock table server_processes in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	start := pair.B.Clock.Now()
+	upgrade := dialHeld(t, pair.B.WsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=/assets/index-held.js"), apitest.WithBearer(secret))
+	apitest.WaitUntil(t, "the admitted upgrade to wait on the build-registry gate", func() bool { return apitest.LockWaiters(t, pair.Database) > 0 })
+	if response := pair.A.Serve(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+id,
+		map[string]any{"scopes": []string{model.ScopePerson}}, pair.Cookie); response.Code != http.StatusOK {
+		t.Fatalf("edit the token's scopes: %d %s", response.Code, response.Body.String())
+	}
+	pair.B.Cache.ForgetToken(id)
+	testserver.CheckedThrough(t, pair.B.Served, pair.B.Clock, start.Add(check), 2, check, 1)
+	select {
+	case <-upgrade.answered:
+		t.Fatal("the upgrade answered before the build-registry gate opened")
+	default:
+	}
+	if err := lock.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the delayed upgrade's 101", upgrade.answered)
+	if upgrade.err != nil || upgrade.response == nil || upgrade.response.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("the delayed upgrade answered %v (%v), want 101", upgrade.response, upgrade.err)
+	}
+	testcleanup.Add(t, func() { _ = upgrade.conn.Close() })
+	want := map[string]any{
+		"kind": "agent", "person": apitest.CheckPerson, "scopes": []any{"person", "approve"}, "sign_in_required": false,
+	}
+	if problem := callerheadertest.Difference(upgrade.response.Header.Values(callerheadertest.Header), want); problem != "" {
+		t.Error(problem)
+	}
+	var admitted *core.LiveSocketForTest
+	apitest.WaitUntil(t, "the admitted socket to register", func() bool {
+		all := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(pair.B.Served))
+		if len(all) != 1 {
+			return false
+		}
+		admitted = all[0]
+		return true
+	})
+	if !slices.Equal(admitted.Caller.Credential.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {
+		t.Errorf("the socket was admitted under %v, want person and approve", admitted.Caller.Credential.Scopes)
+	}
+	client := testserver.NewSocketClient(upgrade.conn).Read()
+	if response := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+		t.Fatalf("revoke the admitted token: %d %s", response.Code, response.Body.String())
+	}
+	pair.B.Cache.ForgetToken(id)
+	next := pair.B.Clock.Now().Add(check)
+	apitest.AwaitArmedAt(t, pair.B.Clock, "the revoked socket's next check", next)
+	pair.B.Clock.Set(next)
+	if closed := client.CloseError(t); closed.Code != gws.ClosePolicyViolation {
+		t.Errorf("the later revoked token closed with %d, want 1008", closed.Code)
+	}
 }
 
 // socket (403 READ_ONLY_TOKEN, refuseLimitedToken), so its row is its requests on B.
