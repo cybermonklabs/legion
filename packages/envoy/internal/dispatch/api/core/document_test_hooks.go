@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 )
 
 type DocumentTestHooks interface {
@@ -38,6 +39,8 @@ type DocumentTestHooks interface {
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	SchemaRechecks() (docs.SchemaRecheckCounts, error)
+	SetRoomFaults(settings roombus.FaultSettings) error
+	RoomFaultState() roombus.FaultState
 }
 
 func (s *Server) RequireDocumentTestHooks(w http.ResponseWriter, r *http.Request) (DocumentTestHooks, bool) {
