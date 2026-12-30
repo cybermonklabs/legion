@@ -6,7 +6,7 @@
 //! path that cannot be read is `not readable`.
 
 use crate::own::split;
-use crate::{Ask, Got};
+use crate::{Ask, Got, mem};
 use libc::*;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString, OsStr};
@@ -362,6 +362,10 @@ fn hex(hash: Sha256) -> String {
 pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
     // Which signal says that somebody waits for the lease (`fcntl(2)`); `libc` has no name for it.
     const F_SETSIG: c_int = 10;
+    #[cfg(test)]
+    if tests::NOBODY_TELLS.get() {
+        return Err(EINVAL);
+    }
     let ask = |command, value: c_int| match unsafe { fcntl(file.as_raw_fd(), command, value) } {
         -1 => Err(errno()),
         _ => Ok(()),
@@ -372,6 +376,33 @@ pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
         Err(EAGAIN) => Ok(true),
         Err(error) => Err(error),
     }
+}
+
+/// Whether somebody can be in the middle of a `write` to this file, or write to it through a map, so that it holds other bytes
+/// later and has the same time. Whoever opens it after this question moves its time.
+///
+/// Where nobody can tell who has it open, a write can go on for as long as the one took that gave the file its time: a call
+/// writes 2 GiB at most, and here it gets ten seconds and one more for each 4 MB of the file. The kernel tells only the owner
+/// of a file and who has `CAP_LEASE`, so for a file of somebody else that costs no call.
+pub fn may_be_in_a_write(path: &[u8], there: &stat64) -> bool {
+    let me = unsafe { geteuid() };
+    let told = if me == 0 || there.st_uid == me {
+        let file = File::open(Path::new(OsStr::from_bytes(path))).map_err(|error| error.raw_os_error().unwrap_or(EIO));
+        file.and_then(|file| is_open_for_writing(&file))
+    } else {
+        Err(EACCES)
+    };
+    told.unwrap_or_else(|_| can_go_on(mem::age_ms((there.st_ctime, there.st_ctime_nsec)), there.st_size))
+}
+
+/// Whether the write that changed a file of this size so many milliseconds ago can still go on.
+fn can_go_on(age_ms: i64, size: i64) -> bool {
+    age_ms < 10_000 + size.min(1 << 31) / 4000
+}
+
+/// The digest of a file's bytes as they are, also where somebody has it open for writing.
+pub fn digest_at(path: &[u8]) -> Result<String, i32> {
+    digest_of(File::open(Path::new(OsStr::from_bytes(path))).map_err(|error| error.raw_os_error().unwrap_or(EIO))?)
 }
 
 /// The digest of a file's bytes. Fails with `EBUSY` where somebody has it open for writing ([`is_open_for_writing`]).
@@ -663,8 +694,29 @@ pub fn bytes(path: &CStr) -> &[u8] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// Whether the kernel tells this thread nothing about who writes to a file, as of a file of another user.
+        pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn a_write_that_nobody_can_see_gets_as_long_as_it_can_take() {
+        const GB: i64 = 1 << 30;
+        for (age_ms, size, is_long) in [
+            (9_000, 0, true),
+            (11_000, 100, false),
+            (30_000, 100_000_000, true),
+            (40_000, 100_000_000, false),
+            (500_000, 2 * GB, true),
+            (600_000, 500 * GB, false),
+            (-5_000, 0, true),
+        ] {
+            assert_eq!(can_go_on(age_ms, size), is_long, "{size} bytes, {age_ms} ms ago");
+        }
+    }
 
     #[test]
     fn a_number_that_a_file_gets_between_two_looks_is_a_link_of_proc_all_the_same() {

@@ -71,6 +71,8 @@ struct Answers {
     names_at: Option<Stamp>,
     /// The stamp that the file had at the question, and its mode.
     stamp: Option<(Stamp, u32)>,
+    /// What the file held at the question, where the stamp does not stand for that ([`answer::may_be_in_a_write`]).
+    held: Option<Result<String, i32>>,
     /// The work changed the path after these answers, so they are not asked again.
     closed: bool,
     /// Which span asked last.
@@ -427,7 +429,7 @@ impl World {
     /// The same, where somebody has just looked at the path and found no link.
     fn look_with(&self, tid: i32, path: &[u8], there: Option<stat64>) {
         let is_shut = Cell::new(false);
-        self.ask(tid, path, FILE, &|world, had| {
+        self.ask(tid, path, FILE, &|_, had| {
             if had.file.is_some() || had.stamp.is_some() {
                 return by_way_of_proc(had.is_by_way_of_proc); // for each unit that asks
             }
@@ -436,18 +438,21 @@ impl World {
             match &there {
                 // What the kernel makes up has no stamp that says anything, so it is read at once.
                 Ok(found) if found.st_mode & S_IFMT == S_IFREG && !answer::is_on_made_up(&had.path, found) => {
-                    let stamp = answer::stamp(found);
-                    had.stamp = Some((stamp, found.st_mode));
                     // A write within one tick of the clock would not move the stamp. So where the content has only just
-                    // changed, the work waits here until that tick is over, and from then on the stamp tells of each write.
-                    if !mem::tick_is_over(stamp.ctime) || mem::age_ms(stamp.ctime) < 20 {
-                        match steady(&had.path, *found) {
-                            Some(there) => {
-                                had.stamp = Some((answer::stamp(&there), there.st_mode));
-                                world.settle(had);
+                    // changed, the work waits here until that tick is over, and from then on the stamp tells of each write that
+                    // begins. One that began before goes on behind the stamp, so who writes is asked after that.
+                    let found = match answer::stamp(found).ctime {
+                        changed if mem::tick_is_over(changed) && mem::age_ms(changed) >= 20 => Some(*found),
+                        _ => steady(&had.path, *found),
+                    };
+                    match found {
+                        Some(there) => {
+                            had.stamp = Some((answer::stamp(&there), there.st_mode));
+                            if answer::may_be_in_a_write(&had.path, &there) {
+                                had.held = Some(answer::digest_at(&had.path));
                             }
-                            None => had.file = Some(Got::Unknown),
                         }
+                        None => had.file = Some(Got::Unknown),
                     }
                 }
                 _ => had.file = Some(answer::file(&had.path, &there)),
@@ -640,7 +645,8 @@ impl World {
         let is_known_same =
             || now.map_or_else(is_same, |there| there.as_ref().is_ok_and(|it| answer::stamp(it) == was));
         let content = |sum: &str| if answer::runs(mode) { format!("{sum} x") } else { sum.to_owned() };
-        let known = self.digests().get(&was).map(|sum| content(sum));
+        let held = &had.held;
+        let known = if held.is_none() { self.digests().get(&was).map(|sum| content(sum)) } else { None };
         // A stamp never goes back, so one that is still the stamp of the question says that nothing wrote to the file until
         // now. That is not so of a file that is young when somebody begins to read it: it can change within the same tick of the
         // clock, behind the reader, and no digest of it may stand for the stamp.
@@ -649,8 +655,10 @@ impl World {
             Some(known) if is_known_same() => Got::Found(known),
             Some(_) => Got::Unknown,
             None => match answer::hash(&had.path) {
+                // Somebody wrote to it behind the stamp, and the work read it before that, after it or in the middle.
+                now if held.as_ref().is_some_and(|before| *before != now) => Got::Unknown,
                 Ok(sum) if is_same() => {
-                    if is_steady {
+                    if is_steady && held.is_none() {
                         self.digests().note(was, &sum);
                         let digest = Digest { path: answer::path(&had.path), stamp: was, mode, content: content(&sum) };
                         self.read.lock().unwrap_or_else(|held| held.into_inner()).push(digest);
@@ -2373,12 +2381,13 @@ fn steady(path: &[u8], mut found: stat64) -> Option<stat64> {
     None
 }
 
-/// Whether the file at a path is still the one that the work got. A stamp that did not move says so without a read.
+/// Whether the file at a path is still the one that the work got. A stamp that did not move says so without a read, where it
+/// stands for the content.
 fn is_same_file(had: &Answers, got: &Got, there: &There) -> bool {
     let is_still = |(was, mode): (Stamp, u32)| {
         there.as_ref().is_ok_and(|there| answer::stamp(there) == was && there.st_mode == mode)
     };
-    had.stamp.is_some_and(is_still) || answer::file(&had.path, there) == *got
+    had.held.is_none() && had.stamp.is_some_and(is_still) || answer::file(&had.path, there) == *got
 }
 
 /// What a process reads about itself in `/proc` that says only what it did so far, or that the record holds as a question
@@ -2480,7 +2489,9 @@ fn parse_peer(address: &[u8], tid: i32) -> Option<Peer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::tests::NOBODY_TELLS;
     use crate::span::Target;
+    use std::os::fd::AsRawFd;
 
     /// Where the clock of the stamps is coarse, a file can change right after it was read and keep its stamp. By the end of a long
     /// read it is old, and it was not when that began.
@@ -2555,6 +2566,101 @@ mod tests {
             (0, 0),
             "of 40: the work went on in the tick of the change; it got what no record names"
         );
+    }
+
+    /// A file gets its time as a `write` begins, and the bytes come after that. So the work can read a part of a write that began
+    /// long before the look, and the file has the same stamp at the end and other bytes. The look reads such a file too, and where
+    /// that takes longer than the write, the work gets all of it: then the last line counts none.
+    #[test]
+    fn what_the_work_reads_in_the_middle_of_a_long_write_is_what_the_record_says_or_a_gap() {
+        use std::os::unix::fs::FileExt;
+        const SIZE: usize = 256 << 20;
+        let world = World::new(Settings::default(), &[], String::new());
+        let at = std::env::temp_dir().join(format!("observer-long-{}", std::process::id()));
+        let path = at.as_os_str().as_encoded_bytes();
+        let me = std::process::id().cast_signed();
+        std::fs::write(&at, vec![b'a'; SIZE]).unwrap();
+        let last = |of: &std::fs::File| {
+            let mut byte = [0];
+            of.read_exact_at(&mut byte, SIZE as u64 - 1).unwrap();
+            byte[0]
+        };
+        let (mut in_the_middle, mut wrong) = (0, 0);
+        for (letter, is_told) in (b'b'..=b'g').zip([true, false].into_iter().cycle()) {
+            NOBODY_TELLS.set(!is_told);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let before = answer::stamp(&answer::stat(path, true).unwrap());
+            let all = vec![letter; SIZE];
+            let (reader, writer) =
+                (std::fs::File::open(&at).unwrap(), std::fs::File::options().write(true).open(&at).unwrap());
+            let read = std::thread::scope(|scope| {
+                scope.spawn(move || writer.write_all_at(&all, 0).unwrap());
+                while answer::stamp(&answer::stat(path, true).unwrap()) == before {
+                    std::hint::spin_loop();
+                }
+                // By now the time says that nothing has changed for a while.
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                world.look(me, path);
+                last(&reader)
+            });
+            let mut state = world.state();
+            let place = state.places[path];
+            let stamp = state.answers[place].stamp.expect("a file has a stamp").0;
+            let is_noticed = answer::stamp(&answer::stat(path, true).unwrap()) != stamp;
+            world.close_one(&mut state, place);
+            if read != letter && !is_noticed {
+                in_the_middle += 1;
+                wrong += usize::from(state.answers[place].file != Some(Got::Unknown));
+            }
+        }
+        std::fs::remove_file(&at).unwrap();
+        println!(
+            "the work read what the write had not come to yet, and the stamp said nothing of it, {in_the_middle} times of 6"
+        );
+        assert_eq!(wrong, 0, "of {in_the_middle}: the record says that the work read what came only after that");
+    }
+
+    /// Who has a file mapped for writing changes it with no call, and only the first change of a page moves its time. The kernel
+    /// still says so where the descriptor is closed.
+    #[test]
+    fn what_somebody_writes_through_a_map_from_before_the_look_is_no_answer() {
+        let world = World::new(Settings::default(), &[], String::new());
+        let at = std::env::temp_dir().join(format!("observer-mapped-{}", std::process::id()));
+        let path = at.as_os_str().as_encoded_bytes();
+        let me = std::process::id().cast_signed();
+        // Writes these letters one after the other. The work asks after the first. Gives what the record says of it.
+        let recorded = |letters: &[u8], is_told: bool| {
+            NOBODY_TELLS.set(!is_told);
+            std::fs::write(&at, "a").unwrap();
+            let file = std::fs::File::options().read(true).write(true).open(&at).unwrap();
+            let map = unsafe { mmap(std::ptr::null_mut(), 1, PROT_READ | PROT_WRITE, MAP_SHARED, file.as_raw_fd(), 0) };
+            assert_ne!(map, MAP_FAILED);
+            drop(file);
+            let put = |letter: u8| unsafe { map.cast::<u8>().write_volatile(letter) };
+            put(letters[0]);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            world.look(me, path);
+            letters[1..].iter().copied().for_each(put);
+            assert_eq!(unsafe { munmap(map, 1) }, 0);
+            let mut state = world.state();
+            let place = state.places[path];
+            let stamp = state.answers[place].stamp.expect("a file has a stamp").0;
+            assert_eq!(
+                answer::stamp(&answer::stat(path, true).unwrap()),
+                stamp,
+                "the time moved, so this shows nothing"
+            );
+            world.close_one(&mut state, place);
+            state.answers[place].file.clone()
+        };
+        for is_told in [true, false] {
+            let changed = recorded(b"bc", is_told);
+            let unchanged = recorded(b"b", is_told);
+            let sum = answer::hash(path).unwrap();
+            assert_eq!(changed, Some(Got::Unknown), "told: {is_told}; the work read `b`, and the file holds `c`");
+            assert_eq!(unchanged, Some(Got::Found(sum)), "told: {is_told}; somebody had it open and changed nothing");
+        }
+        std::fs::remove_file(&at).unwrap();
     }
 
     /// What a unit wrote itself is no question of it, whichever of its processes wrote it, so nobody waits for the clock where it

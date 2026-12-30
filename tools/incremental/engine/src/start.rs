@@ -155,6 +155,10 @@ pub trait Started {
 
 /// Whether somebody has this file open for writing, or mapped so. Fails where nobody can tell.
 pub fn is_open_for_writing(file: &std::fs::File) -> std::result::Result<bool, i32> {
+    #[cfg(test)]
+    if tests::NOBODY_TELLS.get() {
+        return Err(libc::EACCES);
+    }
     watched::is_open_for_writing(file)
 }
 
@@ -502,8 +506,13 @@ pub fn never_compared(observed_by: Option<Observer>) -> Vec<&'static str> {
 pub const OUTPUT_EDITED: &str = "an edit of an output while its own unit runs, which is taken as the unit's result";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::accepts;
+
+    thread_local! {
+        /// Whether the system tells this thread nothing about who writes to a file, as of a file of another user.
+        pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 
     #[test]
     fn a_client_accepts_by_kind_or_by_the_start_of_the_text() {
