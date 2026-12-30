@@ -170,7 +170,7 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 		case pr.Mergeable == mergewindow.MergeableConflicting:
 			return Readiness{Reason: LeftOutNotMergeable}
 		case r.Failed != "":
-			return notPassed(r.Failed, r.Copied)
+			return notPassed(r.Failed)
 		}
 		return Readiness{Reason: LeftOutNotApproved}
 	}
@@ -181,7 +181,7 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 		return notRead(LeftOutFactChecks)
 	}
 	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, headChecks, apps); failed {
-		return notPassed(name, true)
+		return notPassed(name)
 	}
 	if r, refused := ownCIReadiness(results.CI, slices.Contains(required, CICheck)); refused {
 		return r
@@ -205,11 +205,11 @@ func issueReadiness(results IssueResults) Readiness {
 	return Readiness{Ready: true}
 }
 
-func notPassed(name string, copied bool) Readiness {
+func notPassed(name string) Readiness {
 	if name == CIOKCheck {
-		return Readiness{Reason: LeftOutCIOKNotPassed, Copied: copied}
+		return Readiness{Reason: LeftOutCIOKNotPassed, Copied: true}
 	}
-	return Readiness{Reason: LeftOutCheckNotPassed, Check: name, Copied: copied}
+	return Readiness{Reason: LeftOutCheckNotPassed, Check: name, Copied: true}
 }
 
 func notRead(fact string) Readiness {

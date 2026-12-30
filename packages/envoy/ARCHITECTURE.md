@@ -663,6 +663,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Write there only what does no harm when it lands late: a claim, a compare-and-set, or a value that the next pass reads again.
   The search items worker takes its lease for one transaction (`duty.TryTransactionLease`), so none of its writes lands late.
 
+- Whoever adds a text that the merge window or the merge bot stores about a pull request says which other pull requests it names, or that this is not known.
+  A text that copies words which others chose, such as the name of a check, a job or a branch, is one whose names are not known.
+  A reader takes a text whose names nothing says for one whose names are not known, and never for one that names none.
+
 - A reader that pulls from JetStream takes only the messages that its own consumer delivered, and answers no other (`natsconn.OwnDeliveries`).
   A server that serves the pull across accounts can, very rarely, put another consumer's message on its inbox, and an acknowledgement would take that message from its right reader.
   The one exception is the daemon's scoped read (`packages/daemon/internal/intake/scoped_read.go`): its probe acknowledges nothing, and it fails that one read on a message of another consumer.

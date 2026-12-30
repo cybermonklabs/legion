@@ -124,6 +124,8 @@ type Member struct {
 // head as judged, its delivery rank, and why the group leaves it out (Reason). A stack_not_proven
 // row also gives the layer's OwnReadiness: OwnReadinessReady, a readiness reason, or empty if
 // unrecorded. Check, Behind and Fact describe the readiness reason when it supplies those details.
+// NamesKnown says that the row's text names no pull request but Behind. It is false where Check copies
+// a name that others chose, and in a row that an older build recorded.
 type LeftOut struct {
 	Number       int
 	Head         string
@@ -133,6 +135,7 @@ type LeftOut struct {
 	Behind       int
 	Fact         string
 	OwnReadiness string
+	NamesKnown   bool
 }
 
 // OwnReadinessReady means Ready found no reason to exclude the layer on its own.

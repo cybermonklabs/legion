@@ -43,7 +43,7 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 	kept := out.Members[:0]
 	for _, m := range out.Members {
 		if m.Lower != 0 && !slices.ContainsFunc(kept, func(lower Member) bool { return lower.Number == m.Lower }) {
-			out.Drops = append(out.Drops, leftOutDrop(m, LeftOut{Reason: LeftOutWaitsForLayer, Behind: m.Lower}))
+			out.Drops = append(out.Drops, leftOutDrop(m, LeftOut{Reason: LeftOutWaitsForLayer, Behind: m.Lower, NamesKnown: true}))
 			continue
 		}
 		kept = append(kept, m)

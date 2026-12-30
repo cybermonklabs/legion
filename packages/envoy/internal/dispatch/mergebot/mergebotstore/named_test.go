@@ -50,13 +50,17 @@ func TestADepartureKeepsThePullRequestsThatItsTestNames(t *testing.T) {
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			t.Parallel()
-			s, _, g := stagingFixture(t)
+			s, p, g := stagingFixture(t)
+			var started time.Time
+			if err := p.QueryRow(t.Context(), `select started_at from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&started); err != nil {
+				t.Fatal(err)
+			}
 			writer.write(t, s, g)
 			untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)
 			if err != nil {
 				t.Fatal(err)
 			}
-			day, err := s.DayStagingLeft(t.Context(), g.Repo, time.Now().UTC())
+			day, err := s.DayStagingLeft(t.Context(), g.Repo, started)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -145,7 +149,10 @@ func TestAGroupKeepsWhatItsVerdictsName(t *testing.T) {
 	for i := range got.Verdicts {
 		got.Verdicts[i].Named = nil
 	}
+	for i := range got.LeftOut {
+		got.LeftOut[i].NamesKnown = false
+	}
 	if !mergebot.SameGroup(got, g) {
-		t.Error("a group recorded without what its verdicts name differs from the same group with it, want no new record")
+		t.Error("a group recorded without what its texts name differs from the same group with it, want no new record")
 	}
 }
