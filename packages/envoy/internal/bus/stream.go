@@ -356,8 +356,10 @@ const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 // filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
 // daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
 // route refuses each to every caller. A topic with a token after the wake
-// (notifications.legion.wake.more) is another subject.
+// (notifications.legion.wake.more) is another subject. A project's private form of a wake subject
+// (contracts.PrivateSubject) is a wake subject too.
 func IsLegionWakeSubject(topic string) bool {
+	topic = contracts.PublicForm(topic)
 	if topic == LegionWakeTopic {
 		return true
 	}
@@ -366,11 +368,12 @@ func IsLegionWakeSubject(topic string) bool {
 	return legion && wake && token != "" && !strings.Contains(token, ".")
 }
 
-// PrivateLegionWakeSubjects are the private wake lane's subjects: private.*. followed by every
-// project's wake subject (contracts.LegionWakeSubject). No program of this module publishes on the
-// lane; the account layout crosses it from fan-out's account (natslayout).
+// PrivateLegionWakeSubjects are the private wake lane's subjects: every private project's own form
+// of LegionWakeTopic (contracts.PrivateSubject), which that project's daemon reads. No program of
+// this module publishes on the lane; the account layout crosses it from fan-out's account
+// (natslayout).
 func PrivateLegionWakeSubjects() string {
-	return "private.*." + contracts.LegionWakeSubject("*")
+	return contracts.PrivateSubject("*", LegionWakeTopic)
 }
 
 // LegionReportSubject is where the listener stores a Legion project's role message reports,
@@ -660,13 +663,6 @@ func KeptFilter() string {
 	return KeptTopicPrefix + ">"
 }
 
-// ListTopicPrefix begins each session's list of topics and rights, which the read service stores and
-// services alone read. A list is no message, so no session may register a topic under it, its own list
-// included (ReachesPrivateStreamSubject), and no consumer filter of the listener's covers it
-// (StreamSubjects). A session consumer can still hold a list that an older filter took in, so each
-// session relay refuses every list by its subject.
-const ListTopicPrefix = NotificationTopicPrefix + "envoy.list."
-
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
 // sweep reads the role back from each default copy's subject after this prefix
 // (ParseKeptRoleSubject).
@@ -778,6 +774,11 @@ const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
+	contracts.PrivateDispatchIssueSubjects,
+	contracts.PrivateDispatchProjectSubjects,
+	contracts.PrivateDispatchDocumentSubjects,
+	contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"),
+	PrivateLegionWakeSubjects(),
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",
@@ -874,7 +875,7 @@ var privateStreamSubjects = []string{
 	SessionResumeSubjectPrefix + ">",
 	TakeoverSubjectPrefix + ">",
 	DirectSendReceiptPrefix + ">",
-	ListTopicPrefix + ">",
+	native.SessionListPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
@@ -948,7 +949,7 @@ func IsTaskSubagentAgentTopic(topic string) bool {
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
 // wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane and a list
-// (ListTopicPrefix), a session's own included, another project's controller notice lane, and
+// (native.SessionListPrefix), a session's own included, another project's controller notice lane, and
 // wildcards reaching any of them (notifications.>, notifications.*.<x>, notifications.envoy.>)
 // count. It permits an exact task-subagent subject that names this session as parent, with no
 // wildcard in either form. It also permits the session's agent subject, in either form
@@ -1002,20 +1003,9 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
-// the topic extends that prefix by at least one token, so no subject is split. A topic is read
-// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
-// publishes it as.
+// StreamCaptures reports whether a compiled stream filter retains a publish to topic.
 func StreamCaptures(topic string) bool {
-	for _, subject := range streamCarriedSubjects {
-		prefix := strings.TrimSuffix(subject, ">")
-		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
-			return true
-		}
-	}
-	return false
+	return subjectsCapture(streamCarriedSubjects, topic)
 }
 
 func subjectsCapture(subjects []string, topic string) bool {
@@ -1043,10 +1033,10 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-// streamConfigGeneration is stamped on the stream by every write of this build. From this
-// generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
-// generation drops, so such a writer leaves the stream alone (newerBuild).
-const streamConfigGeneration = 10
+// streamConfigGeneration is stamped on the stream by every write of this build. From generation 10
+// the writer keeps allow_batched as the stream holds it, which a writer of a lower generation
+// drops. A writer leaves the stream of a higher generation alone (newerBuild).
+const streamConfigGeneration = 11
 
 const streamGenerationKey = "dispatch.stream-generation"
 
@@ -1746,7 +1736,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, err
 		}
 		limit := readLimitOf(ctx)
-		awaitReconnect(ctx, limit.clock, err)
+		awaitReconnect(ctx, limit.clock, nil, err)
 		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, read)
 		eventline.APIError("updateStream", "STREAM.INFO", readErr)
 		switch {

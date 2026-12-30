@@ -168,6 +168,8 @@ go_test(
         "position_test.go",
         "previous_consumers_test.go",
         "priority_decode_test.go",
+        "private_dependency_test.go",
+        "private_lane_test.go",
         "protected_names_test.go",
         "rank_readback_test.go",
         "rank_test.go",

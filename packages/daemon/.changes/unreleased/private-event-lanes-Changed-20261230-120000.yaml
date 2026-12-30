@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A daemon with unscoped intake also reads the issue events, `project.updated` and
+  `project.access_changed` of its own project under `private.<project>.`. An issue event
+  settles that issue's earlier given-up events on either subject. No program publishes on
+  these subjects yet.
+
+  The consumer that a daemon with scoped intake opens for its own project's private events
+  filters on `project.*`. Roll out the Secrets Broker of this release first: an earlier one
+  refuses that filter, and the daemon's intake then does not open.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: private-event-lanes

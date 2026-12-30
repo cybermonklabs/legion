@@ -100,7 +100,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	notice := expiredKeptNotice()
 	noticeSent := publishKeptNotice(t, adminJS, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
 	publishKeptNotice(t, adminJS, notice.subject, "a-stored-notice-of-another-project", []byte(notice.body))
-	foreignSent := publish(t, adminJS, "private.ACME.notifications.dispatch.issue.ACME-5768.issue.updated",
+	foreignSent := publish(t, adminJS, "private.ACME.notifications.dispatch.issue.ACME.ACME-5768.issue.updated",
 		readTestdata(t, "testdata/dispatch/issue-updated-link-own-repository.json"))
 
 	const infoSubject = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
@@ -216,7 +216,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if _, found := intakeRecordOf(t, pool, rankDurable, projectSent.Sequence); found {
 		t.Fatal("successful rank delivery did not clear its migrated failure")
 	}
-	assertAcknowledgedThrough(t, stream, WakeConsumerName(spec.Project), wakeSent)
+	assertAcknowledgedThrough(t, stream, wakeConsumerName(spec.Project), wakeSent)
 	assertAcknowledgedThrough(t, stream, keptConsumerName(spec.Project), noticeSent)
 	privateWake := publish(t, adminJS, "private.CAPTURE.notifications.legion.wake", envelopeJSON(t, "private-scope-wake", "envoy",
 		fmt.Sprintf(`{"kind":%q,"session":"ses_private_scope_wake","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
@@ -241,7 +241,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	consumers.Close()
 	consumers.js.Conn().Close()
 
-	if err := stream.DeleteConsumer(ctx, WakeConsumerName(spec.Project)); err != nil {
+	if err := stream.DeleteConsumer(ctx, wakeConsumerName(spec.Project)); err != nil {
 		t.Fatal(err)
 	}
 	later := publish(t, adminJS, legionWakeSubject, nativeWakeEnvelope(t, "wake-after-recovery"))
@@ -263,8 +263,8 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatal(err)
 	}
 	stopRecovery := runConsumers(t, recovered, handler)
-	assertAcknowledgedThrough(t, stream, WakeConsumerName(spec.Project), later)
-	private := publish(t, adminJS, "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated",
+	assertAcknowledgedThrough(t, stream, wakeConsumerName(spec.Project), later)
+	private := publish(t, adminJS, "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated",
 		envelopeJSON(t, "dispatch-2001", "dispatch", `{"id":2001,"issue_key":"CAPTURE-3","seq":27,"type":"issue.updated","payload":{"status":"todo"}}`))
 	const privateDispatch = "legion-go-CAPTURE-private-dispatch"
 	offered := testwait.Receive(t, "the private Dispatch lane to offer its event to the task receiver", offers)
@@ -476,7 +476,7 @@ func TestScopedDaemonFreshRankStartsAtTheLiveDispatchFloor(t *testing.T) {
 	}
 	cut := &Consumers{spec: spec, pool: testpg.ForProject(pool), js: js, stream: scoped,
 		names: cutScopedNaming{names}, remade: remade, created: scoped.CachedInfo().Created}
-	err = cut.openScoped(ctx)
+	err = cut.openLanes(ctx, dispatchConsumerConfig(spec, nil))
 	cut.Close()
 	if !errors.Is(err, errMigrationInterrupted) {
 		t.Fatalf("fresh split did not reach the interruption before narrowing Dispatch: %v", err)
@@ -601,6 +601,8 @@ func TestScopedDispatchDeliveryUsesTheLegacyInterests(t *testing.T) {
 				{"notifications.dispatch.project.PEER.project.updated", test.wantPeer},
 				{"notifications.dispatch.project.PEER.project.access_changed", test.wantPeer},
 				{"private.ACME.notifications.dispatch.project.ACME.project.updated", true},
+				{"private.ACME.notifications.dispatch.project.ACME.project.access_changed", true},
+				{"private.ACME.notifications.dispatch.project.ACME.project.created", false},
 				{"notifications.dispatch.project.ACME", false},
 				{"notifications.dispatch.project.ACME.project.invalid", false},
 				{"notifications.dispatch.project.PEER.project.updated.extra", false},
@@ -630,19 +632,23 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := stream.CreateConsumer(ctx, dispatchConsumerConfig(spec, []string{spec.Project}))
+	legacy := dispatchConsumerConfig(spec, []string{spec.Project})
+	legacy.FilterSubjects = slices.DeleteFunc(legacy.FilterSubjects, func(subject string) bool {
+		return strings.HasPrefix(subject, "private.")
+	})
+	old, err := stream.CreateConsumer(ctx, legacy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	oldWake, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
-		Durable: WakeConsumerName(spec.Project), FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
+		Durable: wakeConsumerName(spec.Project), FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rows := []struct{ name, subject string }{
-		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated"},
-		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.updated"},
+		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"},
+		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.access_changed"},
 		{"legion-go-CAPTURE-private-wake", "private.CAPTURE.notifications.legion.wake"},
 	}
 	for _, row := range rows {
@@ -662,7 +668,7 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 		}
 	}
 	wake := publish(t, admin, legionWakeSubject, []byte("prior shared wake"))
-	ackFloor(oldWake, WakeConsumerName(spec.Project), wake.Sequence)
+	ackFloor(oldWake, wakeConsumerName(spec.Project), wake.Sequence)
 	privateWake := publish(t, admin, rows[2].subject, []byte("above wake floor but below Dispatch floor"))
 	public := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte("prior public issue"))
 	ackFloor(old, dispatchConsumerName(spec.Project), public.Sequence)

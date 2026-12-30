@@ -64,11 +64,22 @@ func ReduceFilterSubjects(subjects []string) []string {
 }
 
 func reduceFilters(subjects []string, fedBy []int) []filterSubject {
+	size := 0
+	for _, subject := range subjects {
+		size += strings.Count(subject, ".") + 1
+	}
+	tokens := make([]string, 0, size)
 	reduced := make([]filterSubject, 0, len(subjects))
 	for index, subject := range subjects {
-		filter := filterSubject{subject: subject, tokens: strings.Split(subject, ".")}
+		start := len(tokens)
+		for rest, more := subject, true; more; {
+			var token string
+			token, rest, more = strings.Cut(rest, ".")
+			tokens = append(tokens, token)
+		}
+		filter := filterSubject{subject: subject, tokens: tokens[start:len(tokens):len(tokens)]}
 		if fedBy != nil {
-			filter.fed = []int{fedBy[index]}
+			filter.fed = fedBy[index : index+1 : index+1]
 		}
 		reduced = append(reduced, filter)
 	}
@@ -109,13 +120,15 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 			a, b := subjects[i], subjects[j]
 			weighed++
 			switch {
-			case !tokensOverlap(a.tokens, b.tokens):
+			case !TokensOverlap(a.tokens, b.tokens):
 				j++
 			case TokensContain(a.tokens, b.tokens):
 				subjects = slices.Delete(subjects, j, j+1)
 			case TokensContain(b.tokens, a.tokens):
 				subjects = slices.Delete(subjects, i, i+1)
 				j = i + 1
+			case strings.HasPrefix(a.subject, contracts.PrivatePrefix) && strings.HasPrefix(b.subject, contracts.PrivatePrefix):
+				j++
 			default:
 				var fed []int
 				if a.fed != nil || b.fed != nil {
@@ -137,9 +150,9 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 	return subjects, false, weighed
 }
 
-// tokensOverlap is subjectsOverlap on patterns that are split already, for a filter that is compared with
+// TokensOverlap is subjectsOverlap on patterns that are split already, for a filter that is compared with
 // many others.
-func tokensOverlap(aTokens, bTokens []string) bool {
+func TokensOverlap(aTokens, bTokens []string) bool {
 	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
 		aToken, bToken := aTokens[index], bTokens[index]
 		if aToken == ">" || bToken == ">" {
@@ -163,7 +176,7 @@ var namedOnlyTokens = func() [][]string {
 }()
 
 func takesNamedOnly(tokens []string) bool {
-	return slices.ContainsFunc(namedOnlyTokens, func(named []string) bool { return tokensOverlap(tokens, named) })
+	return slices.ContainsFunc(namedOnlyTokens, func(named []string) bool { return TokensOverlap(tokens, named) })
 }
 
 func mergeTokens(a, b filterSubject) [][]string {

@@ -579,20 +579,20 @@ func (s *Postgres) OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project str
 	return IntakeGiveUps{Consumers: consumers, Newest: listed}, nil
 }
 
-func (s *Postgres) OpenGiveUpsUnder(ctx context.Context, tx pgx.Tx, project, consumer string, subjectPrefixes []string) ([]IntakeFailure, error) {
+func (s *Postgres) OpenGiveUpsUnder(ctx context.Context, tx pgx.Tx, project string, consumers, subjectPrefixes []string) ([]IntakeFailure, error) {
 	patterns := make([][]byte, len(subjectPrefixes))
 	for i, prefix := range subjectPrefixes {
 		patterns[i] = []byte(prefix + "%")
 	}
 	rows, err := tx.Query(ctx, `select `+intakeFailureColumns+` from intake_failures
-		where project = $1 and consumer = $2 and `+openGiveUp+` and subject like any($3)
-		order by stream_seq, stored_at, id`, project, consumer, patterns)
+		where project = $1 and consumer = any($2) and `+openGiveUp+` and subject like any($3)
+		order by stream_seq, stored_at, id`, project, consumers, patterns)
 	if err != nil {
-		return nil, fmt.Errorf("list %s's open give-ups of %s under %v: %w", consumer, project, subjectPrefixes, err)
+		return nil, fmt.Errorf("list the open give-ups of %v of %s under %v: %w", consumers, project, subjectPrefixes, err)
 	}
 	given, err := pgx.CollectRows(rows, intakeFailureRow)
 	if err != nil {
-		return nil, fmt.Errorf("list %s's open give-ups of %s under %v: %w", consumer, project, subjectPrefixes, err)
+		return nil, fmt.Errorf("list the open give-ups of %v of %s under %v: %w", consumers, project, subjectPrefixes, err)
 	}
 	return given, nil
 }

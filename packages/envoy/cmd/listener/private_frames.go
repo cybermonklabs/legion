@@ -39,6 +39,9 @@ func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+	if privateSubject(msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin) != "" {
+		return m.privateLaneWithholds(sessionID, messageScope(sessionID, msg))
+	}
 	if m.private == nil {
 		return framePasses()
 	}
@@ -47,6 +50,29 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		return framePasses()
 	}
 	return privateFrameVerdict(held, m.private.current, messageScope(sessionID, msg))
+}
+
+func (m *sessionRelays) privateLaneWithholds(sessionID string, scope copyScope) frameVerdict {
+	project, verdict, _ := privateFrame(scope)
+	if verdict.action != framePass {
+		return verdict
+	}
+	var held sessionScope
+	service := false
+	if m.sessions != nil {
+		held, service = m.privateScope(sessionID)
+	}
+	switch {
+	case service:
+		return framePasses()
+	case !held.known:
+		return frameGivesBack()
+	case !slices.Contains(held.projects, project):
+		return frameDrops(withheldPrivateProject)
+	case m.private == nil:
+		return cutForProjects(scope, held.projects)
+	}
+	return privateFrameVerdict(held, m.private.current, scope)
 }
 
 func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, service bool) {

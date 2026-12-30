@@ -1,0 +1,15 @@
+# nats-proof-reads-once: a hub is not read again, neither where a reading is not complete nor where it differs.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain
+# must fail: TestLiveAccountsThatDifferAreReadOnceMore
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -146,7 +146,7 @@
+ 		if stands.settled && stands.err == nil {
+ 			return declared.digest, nil
+ 		}
+-		if stands.settled || err != nil || clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)) != nil || ctx.Err() != nil {
++		if len(readings) > 0 || err != nil || clock.Real().Sleep(ctx, cmp.Or(hub.pause, defaultPause)) != nil || ctx.Err() != nil {
+ 			return "", stands.err
+ 		}
+ 	}

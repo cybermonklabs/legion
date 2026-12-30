@@ -34,6 +34,7 @@ go_library(
         "plan_rating.go",
         "private_event_subject.go",
         "private_issue_subject.go",
+        "send_target.go",
         "status_answer.go",
         "status_event.go",
         "step_answers.go",

@@ -314,11 +314,16 @@ func (r *readBack) openFailure(seq uint64) (record.IntakeFailure, bool) {
 
 func (r *readBack) givenUp(subject string, data []byte, seq uint64) record.IntakeFailure {
 	r.t.Helper()
+	return r.givenUpOn(readBackConsumer, subject, data, seq)
+}
+
+func (r *readBack) givenUpOn(consumer, subject string, data []byte, seq uint64) record.IntakeFailure {
+	r.t.Helper()
 	decoded, err := decodeMessage(subject, "ACME", data, nil)
 	if err != nil {
 		r.t.Fatalf("decode the message to give up: %v", err)
 	}
-	message := record.IntakeMessage{Project: "ACME", Consumer: readBackConsumer, Subject: subject, StreamSeq: seq,
+	message := record.IntakeMessage{Project: "ACME", Consumer: consumer, Subject: subject, StreamSeq: seq,
 		StoredAt: readBackNow.Add(-2 * time.Hour), Payload: data, EventSource: decoded.Source, EventID: decoded.EventID}
 	ctx := context.Background()
 	var given record.IntakeFailure
