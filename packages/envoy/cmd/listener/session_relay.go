@@ -279,6 +279,7 @@ type sessionRelays struct {
 	listAsked         time.Time
 	gain              *bindEvidence
 	gaining           bool
+	passOwned         bool
 	registering       map[string]struct{}
 	listRefusedLogged bool
 	sweep             *sessionConsumerSweep
@@ -1121,11 +1122,14 @@ func (m *sessionRelays) loop() {
 				ownershipChanged = true
 				m.stopAll(relayCancelTermEnded)
 			}
-			lost, owned, gain = m.takeOwnershipState()
+			var changed bool
+			changed, lost, owned, gain = m.takeOwnershipState()
+			ownershipChanged = ownershipChanged || changed
 			if !lost {
 				break
 			}
 		}
+		m.passOwned = owned
 		if ownershipChanged {
 			if !owned {
 				observeLoopPass(false)
@@ -1159,14 +1163,14 @@ func (m *sessionRelays) loop() {
 			m.apply(sessionID, notice)
 		}
 		m.listed, m.gain, m.gaining = nil, nil, false
-		observeLoopPass(m.owned.Load())
+		observeLoopPass(m.passOwned && m.owned.Load())
 	}
 }
 
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
-	if ours, why, revision := m.wanted(sessionID); !ours {
+	if ours, why, revision := m.wantedInPass(sessionID); !ours {
 		m.framesMu.Lock()
 		var ended relayCancelReason
 		if run != nil {
@@ -1275,12 +1279,19 @@ func (m *sessionRelays) mayMeetOwnRequest(run *relayRun) bool {
 	return m.clk().Now().Before(run.requestLeft)
 }
 
-func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEvidence) {
+func (m *sessionRelays) takeOwnershipState() (changed, lost, owned bool, evidence *bindEvidence) {
 	m.eventsMu.Lock()
 	defer m.eventsMu.Unlock()
-	lost = m.ownershipLost
-	m.ownershipLost = false
-	return lost, m.owned.Load(), m.ownedBind
+	changed, lost = m.ownershipChanged, m.ownershipLost
+	m.ownershipChanged, m.ownershipLost = false, false
+	return changed, lost, m.owned.Load(), m.ownedBind
+}
+
+func (m *sessionRelays) wantedInPass(sessionID string) (bool, relayCancelReason, uint64) {
+	if !m.passOwned {
+		return false, relayCancelTermEnded, 0
+	}
+	return m.wanted(sessionID)
 }
 
 func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint64) {
@@ -2742,16 +2753,29 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if m.repositories == nil {
 		return m.privateWithholds(sessionID, msg)
 	}
-	projects, admitted := m.delivery.admissions.of(sessionID)
-	if !admitted {
-		return frameHolds()
+	projects, verdict := m.edgeProjects(sessionID)
+	if verdict.action != framePass {
+		return verdict
 	}
 	scope := messageScope(sessionID, msg)
-	verdict := edgeFrameVerdict(m.repositories, projects, scope)
+	verdict = edgeFrameVerdict(m.repositories, projects, scope)
 	if verdict.action == framePass && scope.text.Event != nil {
 		verdict.judgedBy = oauthwire.JoinProjects(projects)
 	}
 	return verdict
+}
+
+func (m *sessionRelays) edgeProjects(sessionID string) ([]string, frameVerdict) {
+	projects, admitted := m.delivery.admissions.of(sessionID)
+	if !admitted {
+		return nil, frameHolds()
+	}
+	if m.sessions != nil {
+		if entry, err := m.sessions.Get(sessionID); err != nil || len(projects) == 0 || !sameProjects(projects, entryScope(entry).mail().receives) {
+			return nil, frameGivesBack()
+		}
+	}
+	return projects, framePasses()
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {

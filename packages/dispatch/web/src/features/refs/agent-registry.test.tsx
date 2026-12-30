@@ -8,6 +8,7 @@ import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visib
 import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
@@ -254,7 +255,10 @@ test("the route changes: the first read at the new route names no session a moun
   }
 });
 
-async function openRecordAndGoBack(search: string): Promise<{
+async function openRecordAndGoBack(
+  search: string,
+  parent?: string | null
+): Promise<{
   readonly closed: readonly string[] | undefined;
   readonly opened: readonly string[] | undefined;
   readonly otherIssue: readonly string[] | undefined;
@@ -263,6 +267,11 @@ async function openRecordAndGoBack(search: string): Promise<{
 }> {
   const listed = [session("s-1"), session("s-2"), session("s-3")];
   const view = page(() => listed);
+  act(() => {
+    for (const key of parent === undefined ? [] : ["CORE-1", "CORE-2"]) {
+      view.client.setQueryData(issueQuery(key).queryKey, { closed_at: null, key, parent } as never);
+    }
+  });
   let drawn = 0;
   function CountedCitation(): ReactNode {
     const text = useAgentText("one source on every Threads address");
@@ -312,19 +321,25 @@ async function openRecordAndGoBack(search: string): Promise<{
   }
 }
 
-test("in the Threads tab, opening a thread's record and going back to the list keeps the set and draws no text reader again, while another issue's Threads tab starts the set again", async () => {
-  const seen = await openRecordAndGoBack("?threads=1");
-  expect(seen.opened, "the record's name did not join the set").toEqual(["s-1", "s-2"]);
-  expect(seen.closed, "closing the record dropped its name").toEqual(["s-1", "s-2"]);
-  expect(seen.redrawnOnClose, "a record's address drew the text reader again").toBe(false);
-  expect(seen.redrawnOnOtherIssue, "another issue's Threads tab kept the set").toBe(true);
-  expect(seen.otherIssue).toEqual(["s-1", "s-3"]);
-});
+for (const [where, search, parent] of [
+  ["an issue with no parent, whose tree the rule draws", "", null],
+  ["a child issue behind ?threads=1", "?threads=1", "CORE-0"],
+  ["an issue whose read has not answered", "", undefined],
+] as const) {
+  test(`in the Threads tab of ${where}, opening a thread's record and going back to the list keeps the set and draws no text reader again, while another issue's Threads tab starts the set again`, async () => {
+    const seen = await openRecordAndGoBack(search, parent);
+    expect(seen.opened, "the record's name did not join the set").toEqual(["s-1", "s-2"]);
+    expect(seen.closed, "closing the record dropped its name").toEqual(["s-1", "s-2"]);
+    expect(seen.redrawnOnClose, "a record's address drew the text reader again").toBe(false);
+    expect(seen.redrawnOnOtherIssue, "another issue's Threads tab kept the set").toBe(true);
+    expect(seen.otherIssue).toEqual(["s-1", "s-3"]);
+  });
+}
 
-test("without the Threads tab's flag, a record's address under /threads is its own page: going back to the list starts the set again", async () => {
-  const seen = await openRecordAndGoBack("");
+test("on a child issue with no Threads tab, a record's address under /threads is its own page: going back to the list starts the set again", async () => {
+  const seen = await openRecordAndGoBack("", "CORE-0");
   expect(seen.opened).toEqual(["s-1", "s-2"]);
-  expect(seen.closed, "the outline page's list kept the record's name").toEqual(["s-1"]);
+  expect(seen.closed, "the list kept the record's name").toEqual(["s-1"]);
   expect(seen.otherIssue).toEqual(["s-1", "s-3"]);
 });
 

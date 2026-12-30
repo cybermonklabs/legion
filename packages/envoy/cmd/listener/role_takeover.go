@@ -137,7 +137,7 @@ func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
 
 func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
 	sum := sha256.Sum256([]byte(dedupeKey + keptFrameMark + strconv.FormatUint(seq, 10)))
-	prefix := takenFrameKeyPrefix
+	prefix := contracts.TakeoverKeyPrefix
 	if strings.HasPrefix(dedupeKey, bus.PublishDedupePrefix) {
 		prefix = bus.PublishDedupePrefix
 		if source == "dispatch" {
@@ -146,8 +146,6 @@ func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
 	}
 	return prefix + hex.EncodeToString(sum[:16])
 }
-
-const takenFrameKeyPrefix = contracts.TakeoverKeyPrefix
 
 func takenFrameKeyIs(candidate, frameKey string, seq uint64) bool {
 	return candidate == takenFrameDedupeKey(frameKey, "", seq) || candidate == takenFrameDedupeKey(frameKey, "dispatch", seq)

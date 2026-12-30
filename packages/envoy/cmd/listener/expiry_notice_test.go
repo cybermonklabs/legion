@@ -52,12 +52,13 @@ func (r *expiryRig) loseUnseen(t *testing.T) uint64 {
 	return gone
 }
 
-func (r *expiryRig) awaitReport(t *testing.T) {
+func (r *expiryRig) awaitReport(t *testing.T, sessions int) {
 	t.Helper()
 	testwait.Eventually(t, "the relay's run to judge the session's notice", func() bool {
 		record, held := r.deps.known.Get(r.sessionID)
 		return held && record.Expiry != nil && len(record.Expiry.Reports) > 0
 	})
+	r.awaitStartsJudged(t, sessions)
 }
 
 // awaitNoticeFrame stores mail until a frame carries a notice: no frame waits for the judgement at the relay's start.
@@ -183,7 +184,8 @@ func TestARegistrationThatConfirmsTheFrontsGapIsNotToldItAgain(t *testing.T) {
 		rig := newExpiryRig(t)
 		back := expiryReturn{resume: &rig.resume}
 		rig.attach(t, answerDone)
-		rig.requireNoLoss(t, "before any mail left", back)
+		rig.requireNoLoss(t, "at the first registration under the term, before any mail left", back)
+		rig.requireNoLoss(t, "at the one that the listener keeps, before any mail left", back)
 		_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
 		gone, streamID := rig.loseUnseen(t), rig.streamID(t)
 		told := lossKey{StreamID: "a-frame's-report", Sequence: 1}
@@ -252,7 +254,8 @@ func TestAFrontGapWhoseNoticeCouldNotBeKeptIsToldByTheNextAnswer(t *testing.T) {
 			back := expiryReturn{resume: &rig.resume}
 			if unchanged {
 				rig.attach(t, answerDone)
-				rig.requireNoLoss(t, "before any mail left", back)
+				rig.requireNoLoss(t, "at the first registration under the term, before any mail left", back)
+				rig.requireNoLoss(t, "at the one that the listener keeps, before any mail left", back)
 			}
 			_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
 			gone := rig.loseUnseen(t)
@@ -381,7 +384,7 @@ func TestAFrameCarriesNoNoticeOfALossItsSessionMayNoLongerRead(t *testing.T) {
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	access.makePrivate(t, "PRIV")
 	rig.storeProjectMail(t, "INFRA")
 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
@@ -407,7 +410,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 		}},
 		{"before a first frame", func(t *testing.T, access *privateRig, rig *expiryRig, _ []session.ExpiryKey) {
 			standIn := rig.attach(t, answerDone)
-			rig.awaitReport(t)
+			rig.awaitReport(t, 1)
 			access.makePrivate(t, "PRIV")
 			rig.storeProjectMail(t, "INFRA")
 			frame := standIn.receive(t, 1)[0]
@@ -420,7 +423,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 			fake := clocktest.New(rig.now())
 			rig.relays.clock = fake
 			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
-			rig.awaitReport(t)
+			rig.awaitReport(t, 1)
 			rig.storeProjectMail(t, "INFRA")
 			frame := standIn.receive(t, 1)[0]
 			rig.requireFrameNames(t, frame, lost...)
@@ -476,7 +479,7 @@ func TestAFrameTellsNoFrontGapItsSessionHasConfirmed(t *testing.T) {
 		t.Fatalf("remove the message at %d from the stream's front: %v", gone, err)
 	}
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	told := rig.requireFront(t, "at a registration before the first frame", back, gone)
 	rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
 	rig.store(t, rig.inbox())
@@ -513,7 +516,7 @@ func TestAResentFrameCarriesNoNoticeItsSessionHasConfirmed(t *testing.T) {
 			rig.requireNoLoss(t, "before the loss", expiryReturn{})
 			lost := row.lose(t, rig)
 			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
-			rig.awaitReport(t)
+			rig.awaitReport(t, 1)
 			rig.store(t, rig.inbox())
 			frame := standIn.receive(t, 1)[0]
 			told := rig.requireFrameNames(t, frame, lost)
@@ -810,7 +813,7 @@ func TestARoleClaimKeepsTheWordOfTheSessionsHost(t *testing.T) {
 		t.Errorf("the claim's rewrite of the entry says that the host does not confirm")
 	}
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	rig.store(t, rig.inbox())
 	rig.requireFrameNames(t, standIn.receive(t, 1)[0], rig.lossKeys(t, lost)...)
 }
@@ -852,7 +855,7 @@ func TestAListenerWhoseCopyOfTheEntryIsOldClearsNoLossOfAHostThatConfirms(t *tes
 	}
 
 	standIn := rig.attach(t, func(relayedFrame) []string { return nil })
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	rig.store(t, rig.inbox())
 	first := standIn.receive(t, 1)[0]
 	if header := first.msg.Header; header.Get(bus.RelayHeaderGap) != "true" || header.Get(bus.RelayHeaderGapStreamSeq) != "" {
