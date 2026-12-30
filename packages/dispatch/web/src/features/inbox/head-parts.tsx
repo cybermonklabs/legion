@@ -430,7 +430,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
     <span
       className={
         wrap
-          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${inReadingView ? "min-h-9" : ""} ${below}`
+          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${below}`
           : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 ${below}`
       }
       data-ask-head-controls=""
@@ -481,7 +481,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       <span
         className={
           wrap
-            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 ${ofThread}`
+            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 ${inReadingView ? "min-h-9" : ""} ${ofThread}`
             : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1"
         }
       >
