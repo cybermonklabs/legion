@@ -255,12 +255,13 @@ fn a_unit_whose_order_is_dropped_is_decided_again_where_the_other_wrote_what_it_
 
 /// `maker` needs `reader`, and lists `maker@k` for each word in `keys`; `maker@k` writes its output `seen/maker@k` from
 /// `in/k`, and the list removes `seen/maker@k` of each word that is gone. `reader` reads `seen/maker@b`, and may come after
-/// `maker`: an order that closes a circle with the need, so it is dropped.
-fn made_and_read<'a>(scratch: &'a Scratch, reader: Unit) -> Closures<'a> {
+/// `maker`: an order that closes a circle with the need, so it is dropped. While `listed` holds words, each list takes the
+/// last of them in place of `keys`.
+fn made_and_read<'a>(scratch: &'a Scratch, reader: Unit, listed: &'a RefCell<Vec<&'static str>>) -> Closures<'a> {
     let units = vec![Unit { makes: true, ..needs("maker", &["reader"]) }, reader];
     let answer = |_: Option<&str>, asked: &Question| match asked {
         Question::Units(Some(_)) => {
-            let keys = scratch.read("keys");
+            let keys = listed.borrow_mut().pop().map_or_else(|| scratch.read("keys"), str::to_owned);
             for key in ["a", "b"].into_iter().filter(|key| !keys.split(' ').any(|one| one == *key)) {
                 let _ = fs::remove_file(scratch.path(&format!("seen/maker@{key}")));
             }
@@ -300,7 +301,8 @@ fn a_unit_that_read_what_a_maker_removes_or_makes_anew_later_in_the_run_is_not_k
             for (path, text) in [("keys", "a b"), ("in/a", "a"), ("in/b", "b")] {
                 scratch.write(path, text);
             }
-            let mut plugin = made_and_read(&scratch, reader.clone());
+            let listed = RefCell::new(Vec::new());
+            let mut plugin = made_and_read(&scratch, reader.clone(), &listed);
             let settled = (0..4).map(|_| scratch.drive(&mut plugin)).last().unwrap();
             assert!(settled.values().all(|end| *end == KEPT), "{scene}, {:?}: {settled:?}", reader.after);
             assert_eq!(scratch.read("out/reader"), "b", "{scene}, {:?}", reader.after);
@@ -319,6 +321,62 @@ fn a_unit_that_read_what_a_maker_removes_or_makes_anew_later_in_the_run_is_not_k
             }
             if scene == "b is made the same" && !matches!(ends.get("maker@b"), Some(End::Ran(..))) {
                 wrong.push(format!("shows nothing, maker@b did not run: {what}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The list of `maker` changes more than once in a run: `b` is made anew and then gone, or gone, back and gone again. Each
+/// time `reader` is decided again after it, or the run says that the next run starts it: it is never kept on a state between.
+#[test]
+fn a_unit_that_read_what_a_maker_lists_and_then_removes_in_the_same_run_is_not_kept_on_it() {
+    let mut wrong = Vec::new();
+    // `in/b`, and the words of each list of `maker` in the run, the first first; after them `keys`, which says `a`.
+    let scenes: [(&str, &str, &[&'static str]); 2] = [
+        ("b is made anew and then gone", "b2", &["a b", "a"]),
+        ("b is gone, back and gone again", "b", &["a", "a b", "a"]),
+    ];
+    for (scene, b, lists) in scenes {
+        for reader in [unit("reader"), after("reader", &["maker"])] {
+            let scratch = Scratch::new();
+            for (path, text) in [("keys", "a b"), ("in/a", "a"), ("in/b", "b")] {
+                scratch.write(path, text);
+            }
+            let listed = RefCell::new(Vec::new());
+            let mut plugin = made_and_read(&scratch, reader.clone(), &listed);
+            let settled = (0..4).map(|_| scratch.drive(&mut plugin)).last().unwrap();
+            assert!(settled.values().all(|end| *end == KEPT), "{scene}, {:?}: {settled:?}", reader.after);
+            // `maker` reads `keys`, so it runs, and lists as `lists` says.
+            scratch.write("keys", "a");
+            scratch.write("in/b", b);
+            *listed.borrow_mut() = lists.iter().rev().copied().collect();
+            let result = {
+                let mut engine = scratch.engine(&mut plugin);
+                drive(&mut engine, &[], 4).map(|ends| {
+                    let starts = engine.later().iter().filter(|(_, later)| later.starts);
+                    (ends, starts.map(|(unit, _)| unit.clone()).collect::<Vec<String>>())
+                })
+            };
+            let what = format!("{scene}, after {:?}", reader.after);
+            let (ends, later) = match result {
+                Ok(both) => both,
+                Err(error) => {
+                    wrong.push(format!("the run ended with an error: {what}: {error:?}"));
+                    continue;
+                }
+            };
+            // The control that the scene is what it says: each list was asked for.
+            let left = listed.borrow().len();
+            if left > 0 {
+                wrong.push(format!("{left} of the lists were not asked for: {what}: {ends:?}"));
+            }
+            let now = fs::read_to_string(scratch.path("seen/maker@b")).unwrap_or_default();
+            let read = scratch.read("out/reader");
+            if read != now && !later.iter().any(|unit| unit == "reader") {
+                wrong.push(format!(
+                    "kept on a state between: {what}: reader holds {read:?}, there is {now:?}: {ends:?}"
+                ));
             }
         }
     }
