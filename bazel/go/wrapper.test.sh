@@ -41,7 +41,7 @@ printf "ready\n" >&3
 wait "$!"
 ' &
 child=$!
-trap 'printf "%s\n" after-term; wait "$child"; exit 2' TERM
+trap 'printf "%s\n" after-term; wait "$child"; exit 3' TERM
 printf '%s\n' before-term
 printf 'ready\n' >&3
 wait "$child"
@@ -66,7 +66,7 @@ diff -r "$work/timeout-21/casecap" "$work/timeout-1/casecap"
 TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs setsid "$wrapper" --check "$work/check" "$work/late-inner" > "$work/out" &
 outer=$!
 if ! read -r -t 5 -u 3 || ! read -r -t 5 -u 3; then
-  kill -TERM -- "-$outer" 2>/dev/null || true
+  kill -KILL -- "-$outer" "$outer" 2>/dev/null || true
   wait "$outer" || true
   echo 'inner and its child did not both become ready' >&2
   exit 1
@@ -74,7 +74,7 @@ fi
 kill -TERM -- "-$outer"
 status=0
 wait "$outer" || status=$?
-[ "$status" = 2 ]
+[ "$status" = 3 ]
 printf '%s\n' before-term after-term > "$work/expected"
 cmp "$work/expected" "$work/out"
 cmp "$work/expected" "$work/outputs/inner.log"
