@@ -152,10 +152,9 @@ function noticesOf(
       tellRefusal(refusal);
   const newest = newestChanges(view);
   for (const removal of news.takenOff) {
-    const { topic, reason } = removal;
+    const { topic } = removal;
     const isOwnEnd = newest.get(topic)?.kind === "unfollow";
-    if (!isOwnEnd && (reason === "changed_elsewhere" || !staysFollowed(topic)))
-      tellRefusal(removal);
+    if (!isOwnEnd) tellRefusal(removal);
   }
   for (const left of news.list?.leavesOut ?? [])
     if (native.list?.leavesOut?.some((known) => saysTheSame(known, left)) !== true)
