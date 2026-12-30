@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,6 +85,7 @@ type idleRigPlan struct {
 	PushOnRelease               bool                 `json:"pushOnRelease,omitempty"`
 	StayInTurn                  bool                 `json:"stayInTurn,omitempty"`
 	WithholdRole                bool                 `json:"withholdRole,omitempty"`
+	NATSURL                     string               `json:"natsURL,omitempty"`
 }
 
 type idleRigReadUnpushed struct {
@@ -111,6 +113,7 @@ type idleRigAgents struct {
 	turns     map[string]chan struct{}
 	held      map[string]int
 	plan      idleRigPlan
+	natsURL   string
 	workspace func(pod string) (idleRigWorkspaceAnswer, bool)
 	envoyHeld bool
 }
@@ -152,6 +155,7 @@ func (a *idleRigAgents) planOf(pod, role string) idleRigPlan {
 		plan = a.plan
 	}
 	plan.HoldsBeforeEnvoy = plan.HoldsBeforeEnvoy || a.envoyHeld
+	plan.NATSURL = cmp.Or(plan.NATSURL, a.natsURL)
 	return plan
 }
 
@@ -796,6 +800,11 @@ func (p *idleRigRoleProcess) dial() error {
 }
 
 func (p *idleRigRoleProcess) openDelivery() error {
+	plan, err := p.plan()
+	if err != nil {
+		return fmt.Errorf("read the plan before the session joins the bus: %w", err)
+	}
+	p.natsURLs = cmp.Or(plan.NATSURL, p.natsURLs)
 	bus, err := nats.Connect(p.natsURLs, nats.Name("idle-rig-"+p.session), nats.MaxReconnects(-1))
 	if err != nil {
 		return fmt.Errorf("connect %s: %w", p.natsURLs, err)
