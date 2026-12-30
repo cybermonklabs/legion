@@ -75,7 +75,6 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	if definition.RolePrompt != nil {
 		writeTaskBriefSection(&text, "Role prompt", *definition.RolePrompt)
 	}
-	writeTaskBriefSection(&text, "Task instructions", definition.Text)
 	writeTaskBriefSection(&text, "Skills", definition.Guidance.Skills)
 	writeTaskBriefSection(&text, "Docs", definition.Guidance.Docs)
 	for _, input := range attempt.Inputs {
