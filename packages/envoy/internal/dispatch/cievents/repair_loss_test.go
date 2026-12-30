@@ -825,7 +825,7 @@ func TestAFreshProofRearmsAWaitingRangeWhoseBoundAgedOut(t *testing.T) {
 		values (701,5,6,$1,$2,$2,true,false), (701,7,8,$1,$2,null,false,false)`, fresh, now); err != nil {
 		t.Fatal(err)
 	}
-	judged := freshProofJudgements(t, pool, receiptCoverage{stream: bus.NotificationStreamState{Epoch: now.Add(-100 * time.Hour).UnixMicro(),
+	judged := freshProofJudgements(t, pool, receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: now.Add(-100 * time.Hour).UnixMicro(),
 		FirstSeq: 2, LastSeq: 4, FirstTime: now.Add(-contracts.GitHubCIReceiptTTL + time.Minute), Now: now}, caughtUp: true, coveredAt: now})
 	if want := "from " + fresh.Format(time.RFC3339Nano) + ": ready"; judged[5] != want {
 		t.Errorf("the range 5..6 is judged %q, want %q: ready from the fresh proof's bound", judged[5], want)
@@ -858,7 +858,7 @@ func TestAFreshProofRearmsAReadyRangeWhoseCoverageAgedOut(t *testing.T) {
 		values (701,5,7,$1,$2,$2,true,false), (701,8,9,$1,$2,null,false,false)`, fresh, now); err != nil {
 		t.Fatal(err)
 	}
-	judged := freshProofJudgements(t, pool, receiptCoverage{stream: bus.NotificationStreamState{Epoch: receipts,
+	judged := freshProofJudgements(t, pool, receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: receipts,
 		FirstSeq: 2, LastSeq: 4, FirstTime: now.Add(-contracts.GitHubCIReceiptTTL + time.Minute), Now: now}, caughtUp: true, coveredAt: now})
 	if want := "from " + fresh.Format(time.RFC3339Nano) + ": ready"; judged[5] != want {
 		t.Errorf("the range 5..7 is judged %q, want %q: ready from the fresh proof's bound", judged[5], want)
