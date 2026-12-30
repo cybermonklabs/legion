@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -37,6 +39,30 @@ func (r listedProofRig) starts() int {
 		r.t.Fatalf("count the start rows of %s: %v", writeChild, err)
 	}
 	return n
+}
+
+func (r listedProofRig) diag(t *testing.T, at string, logs *syncBuffer) {
+	t.Helper()
+	got := r.child()
+	var t5, t6, t7 bool
+	var bySeq int64
+	if err := r.w.pool.QueryRow(context.Background(), `select
+		exists (select 1 from processed_events where source = 'dispatch' and event_id = $1),
+		exists (select 1 from processed_events where source = 'dispatch' and event_id = $2),
+		exists (select 1 from processed_events where source = 'dispatch' and event_id = $3),
+		coalesce((select by_seq from issue_stops_seen where issue = $4 and by_key = $5), 0)`,
+		intake.DispatchEventID(1005), intake.DispatchEventID(1006), intake.DispatchEventID(1007), writeChild, listedProofSource).Scan(&t5, &t6, &t7, &bySeq); err != nil {
+		t.Fatalf("diag read: %v", err)
+	}
+	t.Logf("DIAG %s: gen %d readmitted %d/%d cursor %d status %s/%s stoppedBy %q stopSeq %d taken1005 %t taken1006 %t taken1007 %t receipt %d starts %d",
+		at, got.Generation, got.ReadmittedGeneration, got.ReadmittedSeq, got.LastDispatchSeq, got.Status, got.DispatchStatus, got.StoppedBy, got.StopSeq, t5, t6, t7, bySeq, r.starts())
+	if logs != nil {
+		for _, line := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(line, "issue worker") || strings.Contains(line, "stop") || strings.Contains(line, "listing") || strings.Contains(line, "replay") {
+				t.Logf("DIAG %s log: %.600s", at, line)
+			}
+		}
+	}
 }
 
 func listedProofComment(seq int64) json.RawMessage {
@@ -113,6 +139,8 @@ func owedListedReplay(q *taskIssueQueue, issue string) ([]int64, int) {
 
 func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Issue, arm string) {
 	t.Helper()
+	logs := &syncBuffer{}
+	r.w.log = slog.New(slog.NewJSONHandler(logs, nil))
 	barrier := make(chan struct{})
 	apply := r.queue.apply
 	r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
@@ -135,6 +163,7 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 		t.Fatalf("the issue worker read no notice at 6 within 30s of the listing at 7 that proved the move at 5")
 	}
 	moved := r.child()
+	r.diag(t, "barrier", logs)
 	if moved.ReadmittedSeq != 5 || moved.LastDispatchSeq != 5 || moved.StoppedBy != "" || moved.Generation <= child.Generation {
 		t.Fatalf("%s while its notice at 6 is read = generation %d, re-admitted at %d, cursor %d, stopped by %q; want the run the move at 5 opened, at cursor 5",
 			writeChild, moved.Generation, moved.ReadmittedSeq, moved.LastDispatchSeq, moved.StoppedBy)
@@ -199,6 +228,7 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 	}
 	r.queue.retry(t.Context())
 	testwait.Eventually(t, "the issue worker runs the retry", idle)
+	r.diag(t, "after-retry", nil)
 	got := r.child()
 	var bySeq int64
 	var taken bool
@@ -263,10 +293,16 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 				return
 			}
 
+			var logs *syncBuffer
 			if tc.workerFirst {
+				logs = &syncBuffer{}
+				r.w.log = slog.New(slog.NewJSONHandler(logs, nil))
 				r.edit(7)
+				r.diag(t, "after-edit", logs)
+				logs.Reset()
 			}
 			r.listing(7, false)
+			r.diag(t, "after-listing", logs)
 			if tc.notice > 5 {
 				testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, "the issue worker takes the notice at 6 the listing found after the move at 5", func() bool {
 					return r.child().StoppedBy == listedProofSource
