@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,8 +26,13 @@ import (
 
 func holdPollRig(t *testing.T, reader *failingPositionReader) (w *workflowRuntime, hold func(seq, target int64)) {
 	t.Helper()
+	return holdPollRigLogging(t, slog.NewTextHandler(io.Discard, nil))
+}
+
+func holdPollRigLogging(t *testing.T, lines slog.Handler) (w *workflowRuntime, hold func(seq, target int64)) {
+	t.Helper()
 	pool := isolatedOutboxPool(t)
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(lines)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "CAPTURE", log)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -129,4 +136,51 @@ func TestPollHoldReleaseUsesOnlyAcknowledgementsForAReplacementHoldBegunDuringAR
 			testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 		})
 	}
+}
+
+type atLine struct {
+	slog.Handler
+	message string
+	run     func()
+}
+
+func (a atLine) Handle(_ context.Context, line slog.Record) error {
+	if line.Message == a.message {
+		a.run()
+	}
+	return nil
+}
+
+func TestAHeldIssueThatAnEventChangesDuringItsReleaseIsReleasedAtALaterPoll(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-SPARE"
+	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 5, Idle: true, Source: heldSource}}
+	var w *workflowRuntime
+	changed := make(chan error, 1)
+	change := sync.OnceFunc(func() {
+		_, err := intake.ApplyFact(context.Background(), w.pool, "dispatch", "dispatch-9", intake.DispatchIssue{
+			Key: key, Seq: 3, Type: "issue.updated", Status: "backlog", Title: "spare, renamed", Rank: "B", ResolvedRepo: "sjawhar/legion",
+		}, w.handlers...)
+		if err == nil && !w.admission.Held() {
+			err = errors.New("the event left nothing held")
+		}
+		changed <- err
+	})
+	w, _ = holdPollRigLogging(t, atLine{slog.NewTextHandler(io.Discard, nil), "admission: the Dispatch consumer has caught up; releasing held roots", change})
+	reconcileAdmission(t, w.pool, w.admission, []dispatch.IssueSummary{
+		{Key: key, ResolvedRepo: "sjawhar/legion", Title: "spare", Status: "backlog", Rank: "B", LastSeq: 2},
+	}, intake.BarrierAt(heldSource, 5), intake.DispatchConsumerPosition{})
+	if !w.admission.Held() {
+		t.Fatal("the listing of an issue that the daemon has not recorded is not held behind the stream")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { w.pollHoldReleaseWith(ctx, reader); close(done) }()
+	if err := testwait.Receive(t, "the event between the release's commit and the end of its holds", changed); err != nil {
+		t.Fatalf("UNKNOWN: the event did not change the held issue: %v", err)
+	}
+	testwait.Eventually(t, "the changed issue to be released at the same position", func() bool { return !w.admission.Held() })
+	cancel()
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }

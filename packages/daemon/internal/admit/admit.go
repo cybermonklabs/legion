@@ -3258,11 +3258,18 @@ func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[str
 func (a *Admission) clearReleased(releasing map[string]heldSummary) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	changed := false
 	for key, applied := range releasing {
-		if a.pending[key].stamp == applied.stamp {
+		switch hold, held := a.pending[key]; {
+		case held && hold.stamp == applied.stamp:
 			delete(a.pending, key)
 			a.stamps++
+		case held:
+			changed = true
 		}
+	}
+	if changed {
+		a.holds++
 	}
 	if len(a.pending) == 0 {
 		a.barrier = intake.NoBarrier()

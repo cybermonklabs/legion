@@ -92,6 +92,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A target and a position of two sources release nothing.
   What a read infers, that a consumer is idle or covers more than it acknowledged, releases only the hold it was read for, at the target the hold had then.
   An acknowledgement stays true, so one that reaches the target also releases a hold that began, or took its target, after the read.
+  The hold poll applies a position once for each version of the hold, so held work that changed while its release committed stays held under a new version.
   Where the held work's target is not of the consumers that run, the hold poll reads one new target for all of it, which can include events stored since.
   A proof that a quiet consumer has handled everything holds for the one read it was made for: nothing remembers it, because without the stream's metadata no sequence says how far it reached.
   A failure record knows its message by the consumer, the stream sequence and the time the stream stored it, so a message of a stream made again is never taken for an earlier one at the same sequence.
