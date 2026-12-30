@@ -99,6 +99,9 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	}
 	jobs := top.Field("jobs")
 	partitioned := !jobs.Field(ciPrepareJob).Missing() && !jobs.Field(ciPartJob).Missing()
+	if partitioned && (target.CIJob == ciPrepareJob || target.CIJob == ciPartJob) {
+		out.fail("%s job %q cannot be both the CI job and a package helper; the partitioned layout needs a separate CI job with needs: [%s, %s]", target.Workflow, target.CIJob, ciPrepareJob, ciPartJob)
+	}
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
 		if job != target.CIJob && !(partitioned && (job == ciPrepareJob || job == ciPartJob)) {
