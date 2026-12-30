@@ -55,8 +55,8 @@ const snapshotLeftOpenWait = 30 * time.Second
 
 // snapshotFillBound bounds a Snapshot Filled's Fill in BuildSnapshotFilled, which runs in a program
 // that is no test, so no test deadline bounds it: the Fill's context ends then, with a cause that
-// names the Fill and the bound. It is the 300 s deadline of the api_test shards whose cases wrote
-// these corpora themselves before the snapshot did.
+// names the Fill and the bound. It is the 300 s deadline of the issues_test shards whose cases
+// wrote these corpora themselves before the snapshot did.
 const snapshotFillBound = 300 * time.Second
 
 // BuildSnapshotFilled makes filled's template under its Snapshot name (snapshotTemplate) on the

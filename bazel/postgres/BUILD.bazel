@@ -256,8 +256,11 @@ postgres_snapshot(
     check = True,
 )
 
+# The restored archive and the corpora that its tests clone take more than the default 512 MiB: at
+# 512, pg_server_in_memory.sh stopped the server once its files took 1168 MiB.
 postgres_server(
     name = "server_speed_corpus",
+    shm_mib = 1280,
     snapshot = ":speed_corpus_snapshot",
     visibility = ["//visibility:public"],
 )
