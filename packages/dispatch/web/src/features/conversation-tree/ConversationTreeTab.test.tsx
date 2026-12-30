@@ -45,6 +45,8 @@ const R1 = `requirement/${IDS.r1}`;
 const C1 = `check/${IDS.c1}`;
 const R3 = `requirement/${IDS.r3}`;
 const R1_ADDRESS = `dispatch://requirement/${IDS.r1}`;
+const R2 = `requirement/${IDS.r2}`;
+const R2_ADDRESS = `dispatch://requirement/${IDS.r2}`;
 const C1_ADDRESS = `dispatch://check/${IDS.c1}`;
 
 const ANSWER_STATE: Record<NodeOperation["op"], NodeOperationResult["state"]> = {
@@ -186,6 +188,40 @@ test("Accept settles the proposal at its revision, leaves the focus on its row, 
     await user.keyboard("{Control>}z{/Control}");
     await waitFor(() => expect(given.sent).toHaveLength(2));
     expect(given.sent[1]).toEqual([{ node: R1_ADDRESS, op: "unsettle", revision: "1010" }]);
+  });
+});
+
+test("Reopen in the menu of an accepted proposal sends one unsettle at its revision, the row waits again in its place, and Ctrl+Z accepts it again", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const before = drawnRows();
+    expect(stateOf(row(R2))).toBe("settled");
+    await user.click(button(row(R2), TREE_WORDS.menu.label));
+    await waitFor(() => expect(menuActs()).toContain("reopen"));
+    await user.click(screen.getByRole("menuitem", { name: /^Reopen/ }));
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(given.sent[0]).toEqual([{ node: R2_ADDRESS, op: "unsettle", revision: "47" }]);
+    await waitFor(() => expect(stateOf(row(R2))).toBe("proposed"));
+    expect(within(row(R2)).getByRole("button", { name: TREE_WORDS.acts.accept })).toBeTruthy();
+    expect(drawnRows(), "no row moved").toEqual(before);
+    expect(document.activeElement).toBe(row(R2));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]).toEqual([{ node: R2_ADDRESS, op: "settle", revision: "1010" }]);
+    await waitFor(() => expect(stateOf(row(R2))).toBe("settled"));
+
+    await user.click(button(row(R1), TREE_WORDS.menu.label));
+    await waitFor(() => expect(menuActs()).not.toHaveLength(0));
+    expect(menuActs(), "a proposal that waits has nothing to reopen").not.toContain("reopen");
+  });
+});
+
+test("a reader who may not settle gets no Reopen on an accepted proposal", async () => {
+  const given = server(samplePage({ may_settle: false, may_write: false }));
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R2), TREE_WORDS.menu.label));
+    await waitFor(() => expect(menuActs()).not.toHaveLength(0));
+    expect(menuActs()).not.toContain("reopen");
   });
 });
 

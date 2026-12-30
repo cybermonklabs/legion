@@ -893,6 +893,10 @@ export default function ConversationTreeTab({
           deleteRow(id);
           return;
         }
+        if (act === "reopen") {
+          select(id, false);
+          acts.reopen(row);
+        }
       },
       stopAnswer: (id: string) => {
         setAnswering((now) => (now === id ? null : now));
@@ -1237,6 +1241,14 @@ export default function ConversationTreeTab({
         keys: way === "indent" ? "Tab" : "Shift+Tab",
         words: way === "indent" ? TREE_WORDS.menu.indent : TREE_WORDS.menu.outdent,
       });
+    }
+    if (
+      maySettle &&
+      isProposalKind(row.kind) &&
+      row.state === "settled" &&
+      row.address !== undefined
+    ) {
+      items.push({ act: "reopen", words: TREE_WORDS.menu.reopen });
     }
     if (mayDelete(row)) items.push({ act: "delete", words: TREE_WORDS.menu.delete });
     if (row.children.length > 0) {
