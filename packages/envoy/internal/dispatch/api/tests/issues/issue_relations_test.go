@@ -559,7 +559,7 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	}
 }
 
-func TestAnIssueWriteNamesTheFirstMistypedBlockedByAmongRepeatedMembers(t *testing.T) {
+func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	keys := apitest.CreateListedIssues(t, handler, "DUPDEC", 3)
