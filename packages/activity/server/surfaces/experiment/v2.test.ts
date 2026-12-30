@@ -2689,6 +2689,32 @@ test("a label's tie with no published hour in the window keeps its place, with n
   expect((await itemSchema(model)).safeParse(served.body).success).toBe(true);
 });
 
+test("a label's tie with no published hour counts in its role's and the total's unmeasured sessions, and leaves its role's cost unknown with the reason", async () => {
+  using model = measuredDay();
+  withProject(model);
+  const before = await get(model, liveItem, window);
+  // The tie's session has no span, and its work is not measured.
+  labelTies(model, ["box-1", "spanless"], [{ from: day.from, to: null }]);
+  model.db.run("INSERT INTO uncounted_work VALUES ('box-1', 'spanless', 'recovery_unavailable')");
+  const served = await get(model, liveItem, window);
+  expect(
+    [before, served].map(({ status, body }) => [
+      status,
+      ...body.roles.map((role: Record<string, unknown>) => [
+        role.role,
+        role.sessions,
+        role.unmeasured,
+        role.usd === null,
+        role.usd_unknown,
+      ]),
+      [body.total.sessions, body.total.unmeasured],
+    ])
+  ).toEqual([
+    [200, ["prover", 1, 0, false, null], [1, 0]],
+    [200, ["prover", 2, 1, true, noHour], [2, 1]],
+  ]);
+});
+
 test("an item with no tie in the window sends its call counts null with the reason, though the calls were read", async () => {
   using model = measuredDay();
   withProject(model);
