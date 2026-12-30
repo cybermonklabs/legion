@@ -47,10 +47,20 @@ func copiedFrameDrives(t *testing.T) []StoreDrive {
 		Drive: func(t *testing.T) {
 			t.Helper()
 			snapshot := time.Now().UTC().Format(time.RFC3339)
+			publicProjects := filepath.Join(out, "public-projects.json")
+			var reading []byte
+			if err := database.Pool.QueryRow(ctx, `select jsonb_build_object('read_at', $1::text,
+				'public_projects', jsonb_agg(key)) from projects where visibility <> 'private'`,
+				snapshot).Scan(&reading); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(publicProjects, reading, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			process := cmdtest.Start(t, "loadgen copy", exec.Command(binary, "copy",
 				"-dsn-file", dsnFile, "-target", "cloudsql", "-instance", "copy-census",
 				"-instance-prefix", "copy-", "-prod-address", "192.0.2.1",
-				"-multiple", "1", "-private-projects", "none", "-out", out,
+				"-multiple", "1", "-private-projects", "none", "-public-projects", publicProjects, "-out", out,
 				"-recovery-point", snapshot, "-build-start", snapshot))
 			process.WaitExit(t, "the offline copy finishes")
 			if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
