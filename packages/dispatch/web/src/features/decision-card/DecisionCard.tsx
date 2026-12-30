@@ -387,6 +387,7 @@ interface CardButtonProps {
   readonly palette: CardPalette;
   readonly pending?: boolean;
   readonly refused?: string;
+  readonly tabIndex?: number;
   readonly type?: "button" | "submit";
 }
 
@@ -399,6 +400,7 @@ function CardButton({
   palette,
   pending = false,
   refused,
+  tabIndex,
   type = "button",
 }: CardButtonProps): ReactNode {
   if (palette === "main") {
@@ -409,6 +411,7 @@ function CardButton({
         onClick={onClick}
         pending={pending}
         refused={refused}
+        tabIndex={tabIndex}
         type={type}
         {...face}
         {...marks?.pageChrome}
@@ -425,6 +428,7 @@ function CardButton({
       className={PAGE_BUTTONS[look]}
       disabled={!pending && refused !== undefined}
       onClick={pending ? undefined : onClick}
+      tabIndex={tabIndex}
       type={type}
       {...marks?.pageChrome}
     >
@@ -609,9 +613,11 @@ function ChangeForm({
 }): ReactNode {
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
+  const blank = body.trim() === "";
+  const refused = blank && !change.pending;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (body.trim() === "" || change.pending) return;
+    if (blank || change.pending) return;
     onSend();
   };
   return (
@@ -656,9 +662,8 @@ function ChangeForm({
             onClick={armHeldClick}
             palette={palette}
             pending={change.pending}
-            refused={
-              !change.pending && body.trim() === "" ? DECISION_ACT_WORDS.change_blank : undefined
-            }
+            refused={refused ? DECISION_ACT_WORDS.change_blank : undefined}
+            tabIndex={refused ? -1 : undefined}
             type="submit"
           >
             {change.pending ? DECISION_ACT_WORDS.sending_change : DECISION_ACT_WORDS.send_change}
