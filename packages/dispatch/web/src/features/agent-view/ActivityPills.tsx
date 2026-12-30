@@ -138,6 +138,7 @@ function useHeldFrame<Frame>(
 
 const SHEET_SHARE = 0.7;
 const SHEET_STAYS = { align: "none", side: "none" } as const;
+const POPOVER_STAYS_ABOVE = { align: "flip", fallbackAxisSide: "none", side: "none" } as const;
 
 function useHeight(element: HTMLElement | null): number | undefined {
   const [height, setHeight] = useState<number>();
@@ -231,7 +232,7 @@ function ActivityPill<Frame>({
             ? "w-80 p-3 font-normal"
             : "w-(--anchor-width) max-w-none! rounded-b-none p-3 font-normal"
         }
-        collisionAvoidance={sheet === null ? undefined : SHEET_STAYS}
+        collisionAvoidance={sheet === null ? POPOVER_STAYS_ABOVE : SHEET_STAYS}
         data-sheet={sheet === null ? undefined : ""}
         initialFocus={popup}
         ref={popup}
