@@ -28,7 +28,7 @@ import { hourMs } from "./storage";
 import { itemGrades } from "./v2-grades";
 import type { CallFacts, ItemFacts, Notices, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
 import { exactMs, type Known, partNames, windowText } from "./v2-item";
-import { type ExperimentRead, withExperimentSelection } from "./window";
+import { type ExperimentRead, type ExperimentSelection, withExperimentSelection } from "./window";
 
 /*
  * Every read of the read model that the v2 experiment routes make. The item's numbers come from
@@ -62,7 +62,7 @@ export function requireProjects(model: ReadModel, keys: readonly string[]) {
  */
 function withCoveredSelection<T>(
   model: ReadModel,
-  selection: Selection,
+  selection: ExperimentSelection,
   read: (read: ExperimentRead) => T,
   uncovered: (coverage: string) => T
 ): T {

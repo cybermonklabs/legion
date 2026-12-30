@@ -62,14 +62,17 @@ export interface Outcome {
 /**
  * The page's numbers from `readExperiment` in process, over the read model the server reads, with
  * the selection the page asked for: the scope its `experiment` value names and the exact window.
- * The version 2 routes map the same reader's answer, so a difference is the mapping's.
+ * The version 2 routes map the same reader's answer, so a difference is the mapping's. The reader
+ * is configured as the v2 item configures it: a label with its own `<KEY>`, and a bare ID with
+ * `configured`, the server's `ACTIVITY_EXPERIMENT_PROJECT`.
  */
 export function readerOracle(
   model: ReadModel,
   selection: { experiment: string; from: string; to: string },
-  project: string | undefined
+  configured: string | undefined
 ): Oracle {
   const scope = experimentScopeOf([selection.experiment]);
+  const project = scope.kind === "label" ? scope.project : configured;
   const name = `readExperiment in process, experiment ${selection.experiment}, project ${project ?? "none"}`;
   const [from, to] = [utcNanos(selection.from), utcNanos(selection.to)];
   if (typeof from === "string" || typeof to === "string")
@@ -473,8 +476,9 @@ const usage = `Read the Experiment page's numbers and the version 2 route's numb
   --base <url>          the server, such as http://127.0.0.1:8788
   --model <path>        the read model (.sqlite) the server reads; the page's numbers are read from it
                         in process, with readExperiment
-  --project <KEY>       the project of the page's merge and grade facts, as the server's
-                        ACTIVITY_EXPERIMENT_PROJECT names it; that variable by default
+  --project <KEY>       the project of a bare ID's merge and grade facts, as the server's
+                        ACTIVITY_EXPERIMENT_PROJECT names it; that variable by default. A label
+                        reads its own <KEY>'s facts, as the version 2 item does
   --experiment <value>  <KEY>/experiment:<id> for a project's label, or <id> for a top-level experiment
   --from, --to          the window, RFC 3339, half-open, 7 days at most
   --caller <login>      the Tailscale-User-Login header an authenticated preview needs

@@ -1,4 +1,4 @@
-import { type Selection, SelectionError } from "../../../shared/contract";
+import { type Scope, SelectionError, type Window } from "../../../shared/contract";
 import {
   experimentBounds,
   floorMillis,
@@ -13,14 +13,16 @@ export type ExperimentRead = SelectionRead & {
   trims?: { fromTrimNs: number; toTrimNs: number };
 };
 
+/** The Experiment readers read only an exact window: their edge trims and 168-hour limit need one. */
+export type ExperimentSelection = { scope: Scope; window: Window };
+
 /** A whole-millisecond envelope finds the integral stored rows. Edge trims recover the exact window. */
 export function withExperimentSelection<T>(
   model: ReadModel,
-  selection: Selection,
+  selection: ExperimentSelection,
   read: (window: ExperimentRead) => T
 ): T {
   const { window } = selection;
-  if ("hours" in window) return withSelection(model, selection, read);
   const bounds = experimentBounds(window);
   if (bounds === null)
     throw new SelectionError("Use a start time before the end time. Set both times in UTC.");

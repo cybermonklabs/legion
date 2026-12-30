@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { experimentModel, fixtureProject } from "../server/surfaces/experiment/read.fixture";
+import type { Model } from "../server/model";
+import {
+  experimentModel,
+  fixtureProject,
+  mergesRead,
+  proofMerged,
+} from "../server/surfaces/experiment/read.fixture";
 import { readerOracle, run } from "./experiment-api";
 import {
   experiment,
@@ -430,9 +436,8 @@ test("the driver reads the page's numbers from the oracle it is given, once befo
   }
 });
 
-test("the reader oracle reads the page's selection: an ID reads its launch, a project's label only the label's sessions", async () => {
-  using model = experimentModel();
-  const labelled = `${fixtureProject}/experiment:forest-exp-a`;
+/** Gives the label `labelled` the `measured` session of `forest-exp-a`, as a project issue does. */
+function labelMember(model: Model, labelled: string) {
   model.db.run(
     `INSERT INTO experiment_memberships
        (experiment_id, host, session_id, title, role, started_at, ended_at, evidence)
@@ -440,6 +445,12 @@ test("the reader oracle reads the page's selection: an ID reads its launch, a pr
      FROM experiment_memberships WHERE experiment_id = 'forest-exp-a' AND session_id = 'measured'`,
     [labelled]
   );
+}
+
+test("the reader oracle reads the page's selection: an ID reads its launch, a project's label only the label's sessions", async () => {
+  using model = experimentModel();
+  const labelled = `${fixtureProject}/experiment:forest-exp-a`;
+  labelMember(model, labelled);
   const day = { from: "2026-12-26T00:00:00Z", to: "2026-12-27T00:00:00Z" };
   const sessions = async (value: string) => {
     const read = await readerOracle(model, { experiment: value, ...day }, fixtureProject).read();
@@ -453,6 +464,42 @@ test("the reader oracle reads the page's selection: an ID reads its launch, a pr
   const window = { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
   expect(await sessions("forest-exp-a")).toEqual({ sessions: 4, window, projectless: false });
   expect(await sessions(labelled)).toEqual({ sessions: 1, window, projectless: false });
+});
+
+test("the reader oracle reads a label's merges under the label's own project, and a bare ID's under the configured project", async () => {
+  using model = experimentModel();
+  mergesRead(model);
+  proofMerged(model, 1, Date.parse("2026-12-26T01:00:00Z"));
+  labelMember(model, "FIXTURE/experiment:forest-exp-a");
+  const delivered = async (experiment: string, configured: string) => {
+    const oracle = readerOracle(
+      model,
+      { experiment, from: "2026-12-26T00:00:00Z", to: "2026-12-27T00:00:00Z" },
+      configured
+    );
+    const read = await oracle.read();
+    if (!("experiment" in read)) throw new Error(read.fault);
+    const { proofs, pulls, reason } = read.experiment.delivered;
+    return { name: oracle.name, proofs, pulls: pulls.map(({ number }) => number), reason };
+  };
+  expect(await delivered("FIXTURE/experiment:forest-exp-a", "GROVE")).toEqual({
+    name: "readExperiment in process, experiment FIXTURE/experiment:forest-exp-a, project FIXTURE",
+    proofs: 1,
+    pulls: [1],
+    reason: null,
+  });
+  expect(await delivered("forest-exp-a", "GROVE")).toEqual({
+    name: "readExperiment in process, experiment forest-exp-a, project GROVE",
+    proofs: null,
+    pulls: [],
+    reason: "the merge facts were never read",
+  });
+  expect(await delivered("forest-exp-a", "FIXTURE")).toEqual({
+    name: "readExperiment in process, experiment forest-exp-a, project FIXTURE",
+    proofs: 1,
+    pulls: [1],
+    reason: null,
+  });
 });
 
 test("the reader oracle gives the reader's refusal and a time the parser refuses as faults, not as numbers", async () => {
