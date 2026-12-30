@@ -70,7 +70,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...
 		return sendVerdict{outcome: sendReleased}
 	case errors.Is(err, errKeepHeldBack):
 		return sendVerdict{outcome: sendReleased, delay: retry.BaseDelay}
-	case errors.Is(err, errNoRunningController):
+	case errors.Is(err, errNoRunningController), errors.Is(err, errKeptCopiesAhead):
 		return sendVerdict{outcome: sendReleased, delay: mentionPendingDelay}
 	case errors.As(err, new(roleServiceWait)):
 		deps.countPublishFailure("role_service")

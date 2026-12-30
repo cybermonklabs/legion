@@ -553,7 +553,8 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
 			claimed: failing,
 			before:  keepAcknowledged,
-			want:    [][]sendState{{reached}},
+			want:    [][]sendState{{waiting}},
+			sent:    []int64{1},
 		},
 		{
 			name:    "a keep the stream acknowledged whose handover the hold's deadline refused",

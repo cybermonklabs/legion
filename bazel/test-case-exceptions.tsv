@@ -21594,7 +21594,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestACommentOnADocumentReachesTheSessionsThatWroteIt"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNextEvent"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNextEvent"]]
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestACursorOfAnotherStreamIsSetBackToThisStreamsStart"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestADeliveredRoleIsLeftOutPastTheAddressBound"]	300	-
@@ -21674,7 +21673,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent"]	300	-
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch"]	300	-

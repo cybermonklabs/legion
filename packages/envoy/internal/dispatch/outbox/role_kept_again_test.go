@@ -125,6 +125,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 			recv := rig.receiver(t, holder)
 			rig.claim(t, row.role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 			expire(t, rig.client, row.role, lane[2])
+			walkedThrough(t, rig, row.role, lane[2])
 			outbox.passKeptExpiries(ctx, unfenced{})
 			forward := handedNow(t, recv, "the event kept twice")
 			if want := contracts.RoleForwardDedupeKey(first, holder); forward.DedupeKey != want || forward.Payload != first.Payload {
@@ -305,6 +306,7 @@ func TestALargeEventKeptAgainKeepsItsPlace(t *testing.T) {
 			for _, stored := range lane {
 				expire(t, rig.client, row.role, stored)
 			}
+			walkedThrough(t, rig, row.role, lane[len(lane)-1])
 
 			outbox.passKeptExpiries(ctx, unfenced{})
 

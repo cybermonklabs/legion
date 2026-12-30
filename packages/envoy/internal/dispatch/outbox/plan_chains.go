@@ -59,7 +59,9 @@ package outbox
 // A copy that waits on a mention still being sent (sendState waiting) is on its session's chain
 // and holds the rest of it back, as a failed send does: nothing else may deliver the comment to
 // that session, so a later event let past it would overtake the comment there. Its event settles
-// blocked for mentionPendingDelay, so the held events are read again beside it.
+// blocked for mentionPendingDelay, so the held events are read again beside it. A role route whose
+// copy is on the role's kept lane while the role's live holder was not given it (errKeptCopiesAhead)
+// waits the same way on that holder's chain, a direct copy of its own event behind it included.
 //
 // A role route that counts as reached with nothing to send (roleForward.skip) goes on no chain: a
 // due event's is reached at once, and a not-due event's holds nothing back, since nothing of it is

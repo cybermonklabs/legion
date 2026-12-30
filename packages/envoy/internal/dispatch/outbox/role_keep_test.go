@@ -570,20 +570,16 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	}
 }
 
-// A copy kept for a role whose lane already holds older copies is not handed over: the holder
-// that claimed the role under the keep takes a lane strictly in order from its cursor, and only
-// the role's own drain hands it over (cmd/listener/role_keep.go, walkKeptRole). A handover of the
-// copy just kept would overtake the copies before it - it is made a few round trips after the
-// claim, while that claim's drain is still on its first reads - and since a role token names one
-// tree role of one issue, those are this issue's own earlier events: the holder would see its
-// later event first. The copies waiting there are also why nothing is lost by leaving this one:
-// the claim's drain finds them and this one behind them and sends the lot, without waiting for
-// the listener's sweep.
+// A copy kept for a role whose lane already holds an older copy is handed over behind it: the
+// handover behind the keep gives the holder each copy the outbox kept past the lane's cursor, in the
+// lane's order (handOverKept), since a role token names one tree role of one issue and those are
+// this issue's own earlier events. The copy alone would overtake them, being made a few round trips
+// after the claim, while that claim's drain is still on its first reads.
 //
-// Nothing drains the lane here - no listener runs in this test - so what the handover left is
-// read on the lane itself: both copies in the order a drain hands them over, the earlier first,
-// and nothing taken by the holder or stored on its agent subject.
-func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *testing.T) {
+// Nothing drains the lane here - no listener runs in this test - so the keep's handover is the only
+// way either copy can reach the holder. Both go under the ids the drain's own forwards of them would
+// carry, and both stay on the lane, whose cursor is the listener's.
+func TestACopyKeptForARoleClaimedUnderTheKeepFollowsTheCopiesOnItsLaneToTheHolder(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "kept-behind-older-copies", "ses_claimed_behind_older_copies"
@@ -619,16 +615,20 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane(t *te
 		t.Fatalf("the later event was not kept: attempt_count %d, publish_error %v", attempts, failure)
 	}
 	earlierKey, laterKey := fmt.Sprintf("dispatch-%d", earlier.ID), fmt.Sprintf("dispatch-%d", later.ID)
-	if taken := recv.receivedNow(t, rig.client); len(taken) != 0 {
-		t.Fatalf("the holder was handed %v in the scan that kept %s, want nothing: %s reaches it first, and only the drain of the role's lane hands either over",
-			eventIDs(taken), laterKey, earlierKey)
+	if taken := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(taken, []string{earlierKey, laterKey}) {
+		t.Fatalf("the holder was handed %v in the scan that kept %s, want %s and then %s", taken, laterKey, earlierKey, laterKey)
 	}
-	if copies := storedCopies(t, rig.client, contracts.LegacyAgentSubject(holder)); copies != 0 {
-		t.Fatalf("the stream holds %d copies on %s, want none: nothing was forwarded to the holder", copies, contracts.LegacyAgentSubject(holder))
+	subject := contracts.LegacyAgentSubject(holder)
+	forwards := []string{
+		envoybustest.ForwardMsgID(contracts.RoleForwardDedupePrefix+earlierKey, subject),
+		envoybustest.ForwardMsgID(contracts.RoleForwardDedupePrefix+laterKey, subject),
+	}
+	if stored := storedMsgIDs(t, rig.conn, subject); !slices.Equal(stored, forwards) {
+		t.Fatalf("the stream holds %v on %s, want both copies under the ids the drain's own forwards of them would carry: %v", stored, subject, forwards)
 	}
 	kept := keptCopies(t, rig.client, role)
 	if len(kept) != 2 || kept[0].EventID != earlierKey || kept[1].EventID != laterKey {
-		t.Fatalf("role %s's kept lane holds %v, want %s before %s: the order the role's drain hands the issue's events to the holder in",
+		t.Fatalf("role %s's kept lane holds %v, want %s before %s, both left where the drain would read them",
 			role, eventIDs(kept), earlierKey, laterKey)
 	}
 }
@@ -653,21 +653,34 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindACallersCopyUnderItsKey(
 	publisher := claimedUnderTheKeep(rig.client, func() {
 		claimed <- rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
-	holding(t, rig.publisherOn(publisher)).scan(context.Background(), unfenced{})
+	outbox := holding(t, rig.publisherOn(publisher))
+	outbox.scan(context.Background(), unfenced{})
 
 	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
 	}
-	if publishedAt(t, rig.database, kept.ID) == nil {
-		attempts, failure, _ := eventState(t, rig.database, kept.ID)
-		t.Fatalf("the kept event was not published: attempt_count %d, publish_error %v", attempts, failure)
+	attempts, failure, _ := eventState(t, rig.database, kept.ID)
+	if publishedAt(t, rig.database, kept.ID) != nil || attempts != 0 || failure != nil {
+		t.Fatalf("the kept event is published %t with attempt_count %d and publish_error %s, want it pending with no attempt counted: the live holder does not have it",
+			publishedAt(t, rig.database, kept.ID) != nil, attempts, publishFailure(failure))
 	}
 	if taken := recv.receivedNow(t, rig.client); len(taken) != 0 {
-		t.Fatalf("the holder was handed %v, want nothing: the caller's copy under %s leads the lane, and only the role's drain hands either over", eventIDs(taken), keptKey)
+		t.Fatalf("the holder was handed %v, want nothing: the caller's copy under %s leads the lane, and only the role's drain hands that over", eventIDs(taken), keptKey)
 	}
-	copies := keptCopies(t, rig.client, role)
-	if len(copies) != 2 || copies[0].EventID != caller.EventID || copies[1].EventID != keptKey {
-		t.Fatalf("role %s's kept lane holds %v, want the caller's copy before Dispatch's %s", role, eventIDs(copies), keptKey)
+	copies := keptLane(t, rig.client, role)
+	if len(copies) != 2 || envelopeOf(t, copies[0]).EventID != caller.EventID || envelopeOf(t, copies[1]).EventID != keptKey {
+		t.Fatalf("role %s's kept lane holds %d copies, want the caller's copy before Dispatch's %s", role, len(copies), keptKey)
+	}
+
+	walkedThrough(t, rig, role, copies[0])
+	dueNow(t, rig.database, kept.ID)
+	outbox.scan(context.Background(), unfenced{})
+	rig.requirePublished(t, "the kept event", kept.ID)
+	if taken := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(taken, []string{keptKey}) {
+		t.Fatalf("the holder was handed %v once the role's drain had passed the caller's copy, want %s", taken, keptKey)
+	}
+	if left := keptLane(t, rig.client, role); len(left) != len(copies) {
+		t.Fatalf("role %s's kept lane holds %d copies after the event was sent again, want the same %d", role, len(left), len(copies))
 	}
 }
 
@@ -681,9 +694,7 @@ func TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindACallersCopyUnderItsKey(
 // listener's - so that copy is still the first on the lane past the cursor when the second keep
 // lands. What tells the second handover that the copy in front of it is one the outbox has
 // already delivered is the outbox's own record of its handovers (keptOrder), read beside the
-// cursor: without it the second copy declines, no drain follows (the claimant's own drain read
-// the lane before either copy was on it and ended), and this copy waits for the listener's sweep
-// with the issue's later events behind it.
+// cursor: without it the second handover gives the first copy again before its own.
 //
 // Nothing sweeps and nothing drains here - no listener runs in this test - so the two handovers
 // are the only way either copy can reach the holder.
@@ -721,12 +732,12 @@ func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t 
 	}
 	received := recv.receivedNow(t, rig.client)
 	if len(received) != 2 || received[0].EventID != firstKey || received[1].EventID != secondKey {
-		t.Fatalf("the holder received %d forwards (%v) in the scan that kept both copies, want %s and then %s: the second copy is the one the batch's own handover record frees",
+		t.Fatalf("the holder received %d forwards (%v) in the scan that kept both copies, want %s and then %s, each once",
 			len(received), eventIDs(received), firstKey, secondKey)
 	}
 	// Both copies stay on the lane, each with no kept_at of its own: the cursor and the drain
-	// remain the authority for a holder that claims later, which is why the record of what this
-	// batch handed over is the batch's and not the lane's.
+	// remain the authority for a holder that claims later, which is why the record of what the
+	// outbox handed over is its own and not the lane's.
 	if copies := keptCopies(t, rig.client, role); len(copies) != 2 || copies[0].EventID != firstKey || copies[1].EventID != secondKey {
 		t.Fatalf("role %s's kept lane holds %v, want %s before %s, both left where the drain would read them",
 			role, eventIDs(copies), firstKey, secondKey)
@@ -744,22 +755,19 @@ func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t 
 }
 
 // Two events of one issue kept in one batch, with the role claimed by one session under the
-// first keep and by another under the second: the second copy is left where it is, because the
-// holder that claims the role now was handed none of the copies in front of it. The outbox's
-// record of its own handovers is what the second handover would otherwise read the lane from
-// past (keptOrder), and it stands for "this holder already has everything up to here", which
-// the session that claimed the role meanwhile does not. Forwarding the second copy to it would
-// hand it the issue's later event while the earlier one is still on the lane for its own drain
-// to send.
+// first keep and by another under the second: the second handover gives the second holder the first
+// copy as well, and before its own. The outbox's record of its own handovers names the holder it
+// gave them to (keptOrder), and the session that claimed the role meanwhile was given none of them.
+// The second copy alone would hand it the issue's later event while the earlier one is still on the
+// lane for its own drain to send.
 //
 // The claims land where the batch leaves room for them: the keeps of one role sit on one chain
 // and are sent in turn, each after the handover behind the one before it, so a claim made under
 // the second keep is one that landed after the first copy had reached the first holder.
 //
-// Nothing drains the lane here - no listener runs in this test - so what the second handover
-// left is read on the lane itself: both copies in the order a drain hands them over, and nothing
-// taken by the holder that claimed the role second.
-func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testing.T) {
+// Nothing drains the lane here - no listener runs in this test - so the handovers are the only way
+// any copy can reach either holder.
+func TestASecondCopyKeptForARoleFollowsTheFirstToAHolderTheFirstDidNotReach(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role = "kept-twice-across-two-claims"
@@ -803,16 +811,12 @@ func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testi
 		t.Fatalf("the session that claimed the role under the first keep received %v, want %s alone: the handover behind that keep is the one that reached it",
 			eventIDs(taken), firstKey)
 	}
-	if taken := toSecondHolder.receivedNow(t, rig.client); len(taken) != 0 {
-		t.Fatalf("the session that claimed the role under the second keep received %v, want nothing: %s is still on the lane in front of %s for its own drain to send",
-			eventIDs(taken), firstKey, secondKey)
-	}
-	if copies := storedCopies(t, rig.client, contracts.LegacyAgentSubject(secondHolder)); copies != 0 {
-		t.Fatalf("the stream holds %d copies on %s, want none: nothing was forwarded to the holder that claimed the role second",
-			copies, contracts.LegacyAgentSubject(secondHolder))
+	if taken := eventIDs(toSecondHolder.receivedNow(t, rig.client)); !slices.Equal(taken, []string{firstKey, secondKey}) {
+		t.Fatalf("the session that claimed the role under the second keep received %v, want %s and then %s: it was given neither copy before",
+			taken, firstKey, secondKey)
 	}
 	if copies := keptCopies(t, rig.client, role); len(copies) != 2 || copies[0].EventID != firstKey || copies[1].EventID != secondKey {
-		t.Fatalf("role %s's kept lane holds %v, want %s before %s: the order the role's own drain hands the issue's events to the holder that claimed it last",
+		t.Fatalf("role %s's kept lane holds %v, want %s before %s, both left where the drain would read them",
 			role, eventIDs(copies), firstKey, secondKey)
 	}
 }

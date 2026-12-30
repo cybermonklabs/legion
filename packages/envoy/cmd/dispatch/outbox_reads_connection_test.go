@@ -233,6 +233,9 @@ func TestAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder(t *testing.T) {
 			pair.requireHolderSent(t, "after the stop", kept, next)
 
 			held.Release()
+			if err := pair.first.replyPath.WindowUntil(nil).Probe(testwait.UntilGiveUp(t)); err != nil {
+				t.Fatalf("flush the message let through on the stopped process's connection: %v", err)
+			}
 			last := pair.write(t, "last")
 			pair.awaitPublished(t, last)
 			pair.requireHolderSent(t, "after the stopped handover's own message was let through", kept, next, last)

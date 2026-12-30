@@ -2482,8 +2482,8 @@ nats-server answers a search by subject with the stream locked, and every publis
 read of a lane's next copy searches by its subject. A copy that a sweep's walk saw is read at its own
 sequence. Every other goes through `bus.Client.NextKeptMessage`, whose doc comment gives its rules and
 their reasons: in a claim's, a registration's and a newly kept message's handover, in the handover
-behind a keep of Dispatch's outbox, in the outbox's check of a role's lane before it forwards to a live
-holder, and in the outbox's read of the next expiry notice. It reads the
+behind a keep of Dispatch's outbox, in the outbox's check of a role's lane before a batch or the expiry
+pass forwards to a live holder, and in the outbox's read of the next expiry notice. It reads the
 lane's newest message, which is the next one where the stream counts it alone on the lane. Else it reads
 each message under `notifications.envoy.kept.>` in turn until one is of the lane.
 
@@ -2511,11 +2511,14 @@ then fails with its cursor before the damaged notice, until that notice can be r
 A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass goes
 on from there, or from the end of a sweep's walk that lies further on and still stands.
 `roleKeepDrainWindow` ends a drain's search, and two seconds end
-each slice of the outbox's. The handover behind a keep goes on, slice after slice, for as long as each
+each slice of the outbox's. The outbox's check before a forward ends after one second
+(`keptLookBound`), since a whole batch waits for it, and a check that ran out sends the event through the
+lane. The handover behind a keep goes on, slice after slice, for as long as each
 crosses a message: a lane whose last ended copy is days old can have thousands of other roles'
 messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
-slice, since the role can change hands meanwhile. The holder's later events wait behind it, so it ends
-at `keptHandoverBound`, 5 seconds, and the listener's sweep hands the copy over. The search for an
+slice and each copy, since the role can change hands meanwhile. The holder's later events wait behind it,
+so the handovers of one role in a batch end at `keptHandoverBound`, 5 seconds in all. The event whose copy
+they did not reach stays pending, and its next try goes on from there. The search for an
 expiry notice goes on in the outbox's next pass.
 
 A stored-message read whose request goes unanswered is sent again while its caller waits, since a
@@ -3035,7 +3038,8 @@ Dispatch's events no longer cross `notifications.role.*`. That resolution writes
 role bucket here either. A role with no claim, and one whose holder is `gone`, is kept on that
 role's kept lane for one hour for the holder that claims it next, as the listener's own copies
 are, and the `gone` holder's claim is left where it is for the role claim reaper. An event for a live
-holder is kept there too while an earlier copy waits on that lane (`ARCHITECTURE.md`). When an outbox
+holder is kept there too while an earlier copy waits on that lane, and the outbox then hands both to the
+holder in the lane's order (`ARCHITECTURE.md`). When an outbox
 copy's hour ends with no session taking it, or the role's live holder does not take its delivery
 mode inside that hour, the walk that drops it sends no dead letter: it stores
 an expiry notice on `notifications.envoy.kept.expired.<role>` instead (`bus.KeptCopyExpiry`: the

@@ -131,6 +131,7 @@ func TestARefusedCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 			recv := rig.receiver(t, holder)
 			if held {
 				rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+				walkedThrough(t, rig, role, lane[0])
 			}
 			const refusedKey = "agent.takeover.00112233445566778899aabbccddeeff"
 			owedExpiry(t, rig.database, event.ID, role, 1, 999994, nil)
@@ -207,6 +208,7 @@ func TestALostKeepsCopyEndsNothingOnceTheRoleIsOwedTheEventNoMore(t *testing.T) 
 				seedDelivery(t, rig.database, mentioning, "role:"+role, holder, "sent")
 			} else {
 				rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+				walkedThrough(t, rig, role, lane[keep-1])
 			}
 			if _, err := rig.database.Pool.Exec(ctx, `
 				update outbox_role_copy_expiries set next_attempt_at = now() where event_id = $1 and role = $2 and settled_at is null
@@ -243,6 +245,7 @@ func TestATakeoversCopyIsRecordedThoughTheFormerHolderHadTheEvent(t *testing.T) 
 	event := expiredOnce(t, rig, outbox, role)
 	recv := rig.receiver(t, holder)
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	walkedThrough(t, rig, role, keptLane(t, rig.client, role)[0])
 	outbox.passKeptExpiries(ctx, unfenced{})
 	handedNow(t, recv, "the expired copy with the role claimed")
 
@@ -251,7 +254,9 @@ func TestATakeoversCopyIsRecordedThoughTheFormerHolderHadTheEvent(t *testing.T) 
 	if err := rig.client.PublishStoredAs(ctx, envoybustest.KeptRoleSubject(role), taken, "takeover-after-forward"); err != nil {
 		t.Fatalf("store the takeover's copy: %v", err)
 	}
-	expire(t, rig.client, role, keptLane(t, rig.client, role)[1])
+	takeover := keptLane(t, rig.client, role)[1]
+	expire(t, rig.client, role, takeover)
+	walkedThrough(t, rig, role, takeover)
 	outbox.passKeptExpiries(ctx, unfenced{})
 
 	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 2 || rows[0].outcome == nil || *rows[0].outcome != expiryForwarded || rows[1].attempt != 2 {

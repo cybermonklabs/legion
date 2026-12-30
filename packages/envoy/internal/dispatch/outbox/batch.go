@@ -138,7 +138,7 @@ func (e *batchEvent) skippedSubject(subject string) bool {
 // had that destination unreached, or, on any key, the owner's topic family neither reached nor
 // refused for good; or whose list is incomplete and neither names nor reached it. It is either an
 // event of the batch, whose outcome then says when the held one is tried again - its send to the
-// destination failed or waits on a mention, or its topic send that this one waited for
+// destination failed or waits (sendState waiting), or its topic send that this one waited for
 // (chainSend.after) failed, or its recipient read failed - or one that is not due, until its
 // nextAttempt. It is never the held event itself: the copies of one event have no order among
 // themselves, so the batch reads a blocker only for the owner's later events, and the outcome read
@@ -266,7 +266,7 @@ func (s *chainSend) sent() bool {
 	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil {
 		return false
 	}
-	if errors.Is(s.err, errIntentLeftToLaterRelease) {
+	if errors.Is(s.err, errIntentLeftToLaterRelease) || errors.Is(s.err, errKeptCopiesAhead) {
 		return true
 	}
 	switch s.state {
@@ -378,8 +378,10 @@ type chain struct {
 // A chain held back may leave relays it launched ahead still running, their answers unread: the
 // batch then settles that owner at its end instead, after the read above (settleOwner).
 //
-// The keeps this batch makes share one bound on the time their handovers read a role's lane
-// (keptHandovers, handOverKept), made here because it is this batch's.
+// The keeps this batch makes share one bound on the time their handovers of a role's lane take
+// (keptHandovers, handOverKept), made here because it is this batch's. A keep whose handover did not
+// give the role's live holder the copy (errKeptCopiesAhead) settles waiting and holds back the rest
+// of its chain, as a copy that waits for a mention does.
 func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owner string)) {
 	if hold != nil {
 		deps.holdDeadline = hold.Deadline
@@ -651,7 +653,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.state = lost
 			send.connection = errors.Is(err, bus.ErrUnavailable)
 			stopped = true
-		case errors.Is(err, errNoRunningController):
+		case errors.Is(err, errNoRunningController), errors.Is(err, errKeptCopiesAhead):
 			send.state = waiting
 		default:
 			// Counted under the reason the send came to (countPublishFailure): a send the server

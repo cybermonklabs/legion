@@ -51,3 +51,13 @@ func TestAPublishWhoseMessageIDIsStillInProcessIsNamedErrDuplicateInProcess(t *t
 		})
 	}
 }
+
+func TestARequestWhoseMessageIDIsStillInProcessIsNamedErrDuplicateInProcess(t *testing.T) {
+	t.Parallel()
+	reply := &nats.Msg{Data: fmt.Appendf(nil,
+		`{"stream":%q,"seq":0,"error":{"code":409,"err_code":10158,"description":"duplicate message id is in process"}}`, Stream)}
+	settled, err := requestOutcome("notifications.agent.ses_in_process", reply)
+	if !settled || !errors.Is(err, ErrDuplicateInProcess) {
+		t.Fatalf("the request is settled %t with %v, want it settled with ErrDuplicateInProcess", settled, err)
+	}
+}

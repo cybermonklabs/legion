@@ -73,6 +73,15 @@ func expire(t *testing.T, client *envoybustest.Client, role string, stored envoy
 	return notice
 }
 
+func walkedThrough(t *testing.T, rig *roleRig, role string, last envoybustest.StoredMessage) {
+	t.Helper()
+	cursor, err := rig.client.ReadKeptRoleCursor(testwait.Context(t), role)
+	if err != nil {
+		t.Fatalf("read role %s's drain cursor: %v", role, err)
+	}
+	keptLanes{client: rig.client}.end(t, role, last.Sequence, cursor.Sequence)
+}
+
 type expiryRow struct {
 	attempt  int
 	sequence uint64
@@ -146,6 +155,7 @@ func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(
 	recv := rig.receiver(t, holder)
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	expire(t, rig.client, role, lane[1])
+	walkedThrough(t, rig, role, lane[1])
 	outbox.passKeptExpiries(ctx, unfenced{})
 
 	forward := handedNow(t, recv, "the second copy's expiry with the role claimed")

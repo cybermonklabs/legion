@@ -141,6 +141,7 @@ go_test(
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",
         "issue_subject_test.go",
+        "kept_handover_test.go",
         "kept_order_test.go",
         "kept_role_mention_order_test.go",
         "lane_batch_state_test.go",

@@ -9,7 +9,6 @@
 ["TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce"]	300
 ["TestACommentOnADocumentReachesTheSessionsThatWroteIt"]	300
 ["TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNextEvent"]	300
-["TestACopyKeptForARoleClaimedUnderTheKeepWaitsBehindTheCopiesOnItsLane"]	300
 ["TestACursorOfAnotherStreamIsSetBackToThisStreamsStart"]	300
 ["TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords"]	300
 ["TestADeliveredRoleIsLeftOutPastTheAddressBound"]	300
@@ -89,7 +88,6 @@
 ["TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept"]	300
 ["TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention"]	300
 ["TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent"]	300
-["TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach"]	300
 ["TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch"]	300
 ["TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch"]	300
 ["TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch"]	300

@@ -208,7 +208,7 @@ func (endlessWalk) NextKeptMessage(ctx context.Context, _ string, _ uint64, sear
 	return envoybustest.StoredMessage{}, searched, ctx.Err()
 }
 
-func TestAHandoverStillWalkingAtItsBoundIsLeftToTheSweep(t *testing.T) {
+func TestAHandoverStillWalkingAtItsBoundEndsThere(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		const role = "kept-endless"
@@ -273,8 +273,8 @@ func TestTheKeepsOfARoleInOneBatchShareOneWalkAndItsBound(t *testing.T) {
 			t.Errorf("both keeps' handovers took %s, want %s together", took, keptHandoverBound)
 		}
 		walked := len(walk.from)
-		if err := keep("3"); err != nil || len(walk.from) != walked {
-			t.Errorf("with no time left the third keep's handover read %d slices and ended with %v, want none and nil", len(walk.from)-walked, err)
+		if err := keep("3"); !errors.Is(err, errKeptCopiesAhead) || len(walk.from) != walked {
+			t.Errorf("with no time left the third keep's handover read %d slices and ended with %v, want none and errKeptCopiesAhead", len(walk.from)-walked, err)
 		}
 		if len(sender.sent) != 0 {
 			t.Errorf("the handovers that reached no copy sent %v, want nothing", sender.sent)

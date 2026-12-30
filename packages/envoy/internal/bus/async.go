@@ -785,7 +785,7 @@ func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
 		if errors.Is(ack.Error, expectedStreamMismatch) {
 			return true, fmt.Errorf("bus: request to %q: expected stream %q: %w", subject, Stream, ack.Error)
 		}
-		return true, fmt.Errorf("bus: request to %q: the stream refused the copy: %w", subject, streamFull(ack.Error))
+		return true, fmt.Errorf("bus: request to %q: the stream refused the copy: %w", subject, storedRefusal(ack.Error))
 	}
 	if ack.Stream != Stream {
 		return true, fmt.Errorf("bus: request to %q: expected stream %q, acknowledged by %q", subject, Stream, ack.Stream)

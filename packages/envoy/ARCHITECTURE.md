@@ -367,14 +367,18 @@ The three share one module, which pins their dependency versions, and one image;
   A plan, step or role-holder change can change whether an absent-job result counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
-- Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
+- Dispatch's outbox writes a role's kept lane and hands its own copies to a live holder, but it writes no cursor and no walk claim there: those stay the listener's, because two owners of them would drift apart.
   The outbox forwards a role's event straight to the live holder only when that lane holds no copy the holder was not given.
-  Otherwise it keeps the event on the lane behind that copy, so a later event does not reach the holder first.
+  Otherwise it keeps the event on the lane behind that copy and then gives the holder each copy up to that one in the lane's order, so a later event does not reach the holder first.
+  It gives only unexpired copies that an outbox kept, each under the message ID the listener's own forward of it carries, so the stream stores one of the two.
+  It leaves the lane to the listener while a walk holds a claim there, or where another sender's unexpired copy comes next, because that copy's receipt and its end are the listener's to write.
+  While a live holder does not have the event's copy, the event stays pending with no attempt counted, and the owner's later copies for that holder wait behind it.
   A copy counts as given once the drain's cursor has passed it, or once one of the outbox's own handovers gave it to that same holder: a session that claims the role later has not had it.
   The outbox's record of its handovers starts again with each publisher turn, because another process can keep copies between two turns.
-  An event whose lane cannot be read stays pending, because an earlier copy may wait there.
+  An event whose lane was not read within a second goes through the lane, because an earlier copy may wait there, and the outbox does not look again until a handover has read that lane.
+  An event goes straight to the holder where the stream lists a drain cursor and does not return it, because the listener cannot walk that lane either and the event would wait there for nothing.
   A handover forwards the copy as the lane stores it, so a second forward of one event carries the first one's message ID, whatever its comment's mentions came to since, and the stream stores it once.
-  The expiry pass forwards an expired copy to a live holder without this check.
+  The expiry pass makes the same check before it forwards an expired copy to a live holder.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.

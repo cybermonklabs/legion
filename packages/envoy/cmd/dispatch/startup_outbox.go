@@ -47,7 +47,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	)
 	outboxRoleForwardsHeld := met.NewCounter(
 		"envoy_dispatch_outbox_role_forwards_held_total",
-		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim, the holder's session or the role's kept lane could not be read)",
+		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
 	outboxWindows := met.NewCounter(
 		"envoy_dispatch_outbox_windows_total",

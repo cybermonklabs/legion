@@ -251,6 +251,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	}
 	var sent []sentKeep
 	turns := map[string]<-chan bool{}
+	kept := map[string]bool{}
 	for _, held := range claimed {
 		if ctx.Err() != nil {
 			release(held, 0)
@@ -294,6 +295,18 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			keep.answer, turns[held.role] = forward.keepAgainInTurn(ctx, deps, keep.item, turns[held.role], attrsOf(held))
 			sent = append(sent, keep)
 		default:
+			if forward.straight() && !held.controllerFeed {
+				ahead := kept[held.role]
+				if !ahead {
+					ahead, _ = handed.order.look(ctx, deps.KeptLanes, held.role, forward.holder)
+				}
+				if ahead {
+					forward.keptFor = held.role
+				}
+			}
+			if forward.keptFor != "" {
+				kept[held.role] = true
+			}
 			keep := sentKeep{held: held, item: event.item, forward: forward}
 			var refusal error
 			if refusal, keep.answer = refusedAtOnce(forward.send(ctx, deps, sender, keep.item, handed)); refusal != nil {

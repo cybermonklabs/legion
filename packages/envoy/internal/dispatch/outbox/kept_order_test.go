@@ -18,13 +18,13 @@ import (
 
 type watchedLanes struct {
 	KeptLaneReader
-	failsNext atomic.Bool
-	cursors   atomic.Int32
+	fails   atomic.Int32
+	cursors atomic.Int32
 }
 
 func (l *watchedLanes) ReadKeptRoleCursor(ctx context.Context, role string) (envoybustest.StoredKeptRoleCursor, error) {
 	l.cursors.Add(1)
-	if l.failsNext.CompareAndSwap(true, false) {
+	if l.fails.Add(-1) >= 0 {
 		return envoybustest.StoredKeptRoleCursor{}, errors.New("the lane's cursor was not read")
 	}
 	return l.KeptLaneReader.ReadKeptRoleCursor(ctx, role)
@@ -68,18 +68,18 @@ func (r *roleRig) requirePublished(t *testing.T, what string, id int64) {
 	}
 }
 
-func TestARolesLaterEventsWaitBehindTheKeptCopyItsHolderWasNotGiven(t *testing.T) {
+func TestARolesLaterEventsFollowTheKeptCopyItsHolderWasNotGiven(t *testing.T) {
 	t.Parallel()
 	const underTheOlderKeep, betweenTheScans, underTheLaterKeep = 0, 1, 2
 	for _, row := range []struct {
 		name             string
 		role             string
 		claimed          int
-		handoverFails    bool
+		handoverFails    int32
 		stopsUnderTheAck bool
 	}{
 		{name: "the role was claimed after the older event was kept", role: "kept-order-claimed-later", claimed: betweenTheScans},
-		{name: "the older event's handover failed", role: "kept-order-handover-failed", claimed: underTheOlderKeep, handoverFails: true},
+		{name: "the older event's handover failed", role: "kept-order-handover-failed", claimed: underTheOlderKeep, handoverFails: 1},
 		{name: "the pass stopped in the later event's handover", role: "kept-order-stopped", claimed: underTheLaterKeep, stopsUnderTheAck: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -113,14 +113,22 @@ func TestARolesLaterEventsWaitBehindTheKeptCopyItsHolderWasNotGiven(t *testing.T
 				},
 			}}
 			lanes := &watchedLanes{KeptLaneReader: rig.client}
-			lanes.failsNext.Store(row.handoverFails)
+			lanes.fails.Store(row.handoverFails)
 			deps := rig.publisherOn(publisher)
 			deps.KeptLanes = lanes
 			outbox := holding(t, deps)
 
 			older := rig.routedEvent(t, key, row.role, alice)
 			outbox.scan(ctx, unfenced{})
-			rig.requirePublished(t, "the older event", older.ID)
+			if held := row.handoverFails > 0; (publishedAt(t, rig.database, older.ID) == nil) != held {
+				t.Fatalf("after its keep the older event is published %t, want %t: it stays pending only while a live holder does not have it", held, !held)
+			}
+			if taken := recv.receivedNow(t, rig.client); len(taken) != 0 {
+				t.Fatalf("setup: the holder was given %v before the later event was written, want nothing", eventIDs(taken))
+			}
+			if row.handoverFails > 0 {
+				dueNow(t, rig.database, older.ID)
+			}
 			claimAt(betweenTheScans)
 			later := rig.laterEvent(t, key, alice)
 			outbox.scan(ctx, unfenced{})
@@ -135,13 +143,14 @@ func TestARolesLaterEventsWaitBehindTheKeptCopyItsHolderWasNotGiven(t *testing.T
 				outbox.scan(context.Background(), unfenced{})
 			}
 
+			rig.requirePublished(t, "the older event", older.ID)
 			rig.requirePublished(t, "the later event", later.ID)
-			if taken := recv.receivedNow(t, rig.client); len(taken) != 0 {
-				t.Fatalf("the holder was given %v while dispatch-%d waits on its role's kept lane, want nothing before that copy", eventIDs(taken), older.ID)
+			inOrder := []string{fmt.Sprintf("dispatch-%d", older.ID), fmt.Sprintf("dispatch-%d", later.ID)}
+			if taken := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(taken, inOrder) {
+				t.Fatalf("the holder was given %v, want %v: the copy that waited on its role's kept lane, then the later event", taken, inOrder)
 			}
-			waiting := []string{fmt.Sprintf("dispatch-%d", older.ID), fmt.Sprintf("dispatch-%d", later.ID)}
-			if copies := eventIDs(keptCopies(t, rig.client, row.role)); !slices.Equal(copies, waiting) {
-				t.Fatalf("role %s's kept lane holds %v, want %v for the listener's drain", row.role, copies, waiting)
+			if copies := eventIDs(keptCopies(t, rig.client, row.role)); !slices.Equal(copies, inOrder) {
+				t.Fatalf("role %s's kept lane holds %v, want %v, each once", row.role, copies, inOrder)
 			}
 
 			lane := keptLane(t, rig.client, row.role)
@@ -149,11 +158,11 @@ func TestARolesLaterEventsWaitBehindTheKeptCopyItsHolderWasNotGiven(t *testing.T
 			last := rig.laterEvent(t, key, alice)
 			outbox.scan(context.Background(), unfenced{})
 			rig.requirePublished(t, "the event written after the drain", last.ID)
-			if taken := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(taken, []string{fmt.Sprintf("dispatch-%d", last.ID)}) {
-				t.Fatalf("the holder was given %v once a drain had passed the lane, want dispatch-%d straight", taken, last.ID)
+			if taken, want := eventIDs(recv.receivedNow(t, rig.client)), append(inOrder, fmt.Sprintf("dispatch-%d", last.ID)); !slices.Equal(taken, want) {
+				t.Fatalf("the holder was given %v once a drain had passed the lane, want %v", taken, want)
 			}
-			if copies := keptCopies(t, rig.client, row.role); len(copies) != len(waiting) {
-				t.Fatalf("role %s's kept lane holds %v, want no copy of the event that went straight to the holder", row.role, eventIDs(copies))
+			if copies := eventIDs(keptCopies(t, rig.client, row.role)); !slices.Equal(copies, inOrder) {
+				t.Fatalf("role %s's kept lane holds %v, want no copy of the event that went straight to the holder", row.role, copies)
 			}
 		})
 	}
@@ -210,34 +219,66 @@ func TestACommentHandedOverAgainKeepsItsFirstMessageID(t *testing.T) {
 	}
 }
 
-func TestAForwardWaitsForTheReadOfItsRolesKeptLane(t *testing.T) {
+func TestAnEventWhoseRolesKeptLaneWasNotReadGoesThroughThatLane(t *testing.T) {
 	t.Parallel()
-	rig := newRoleRig(t)
-	const role, holder = "kept-order-unread", "ses_kept_order_unread"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	recv := rig.receiver(t, holder)
-	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	lanes := &watchedLanes{KeptLaneReader: rig.client}
-	lanes.failsNext.Store(true)
-	deps := rig.deps()
-	deps.KeptLanes = lanes
-	outbox := holding(t, deps)
+	for _, row := range []struct {
+		name    string
+		role    string
+		fails   int32
+		retried bool
+		cursors int32
+	}{
+		{name: "the look failed", role: "kept-order-look-failed", fails: 1, cursors: 2},
+		{name: "the look and the handover's read failed", role: "kept-order-reads-failed", fails: 2, retried: true, cursors: 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleRig(t)
+			const holder = "ses_kept_order_unread"
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			rig.silent(t, contracts.RoleTopicPrefix+row.role)
+			recv := rig.receiver(t, holder)
+			rig.claim(t, row.role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+			event := rig.routedEvent(t, "T-1", row.role, alice)
+			lanes := &watchedLanes{KeptLaneReader: rig.client}
+			lanes.fails.Store(row.fails)
+			deps := rig.deps()
+			deps.KeptLanes = lanes
+			outbox := holding(t, deps)
 
-	outbox.scan(context.Background(), unfenced{})
+			outbox.scan(context.Background(), unfenced{})
+			if row.retried {
+				attempts, failure, _ := eventState(t, rig.database, event.ID)
+				if taken := recv.receivedNow(t, rig.client); len(taken) != 0 || publishedAt(t, rig.database, event.ID) != nil || attempts != 0 || failure != nil {
+					t.Fatalf("with no read of the lane the holder was given %v and the event is published %t with attempt_count %d and publish_error %s, want it kept, pending and no attempt counted",
+						eventIDs(taken), publishedAt(t, rig.database, event.ID) != nil, attempts, publishFailure(failure))
+				}
+				dueNow(t, rig.database, event.ID)
+				outbox.scan(context.Background(), unfenced{})
+			}
 
-	if taken := recv.receivedNow(t, rig.client); len(taken) != 0 || publishedAt(t, rig.database, event.ID) != nil {
-		t.Fatalf("the holder was given %v, and the event is published %t, though the role's kept lane was not read; want neither",
-			eventIDs(taken), publishedAt(t, rig.database, event.ID) != nil)
-	}
-	dueNow(t, rig.database, event.ID)
-	outbox.scan(context.Background(), unfenced{})
-	rig.requirePublished(t, "the event", event.ID)
-	if taken := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(taken, []string{fmt.Sprintf("dispatch-%d", event.ID)}) {
-		t.Fatalf("the holder was given %v once the role's kept lane was read, want dispatch-%d", taken, event.ID)
-	}
-	if copies := keptCopies(t, rig.client, role); len(copies) != 0 {
-		t.Fatalf("role %s's kept lane holds %v, want none: a live holder takes the event and nothing waits there", role, eventIDs(copies))
+			rig.requirePublished(t, "the event", event.ID)
+			sent := []string{fmt.Sprintf("dispatch-%d", event.ID)}
+			if taken := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(taken, sent) {
+				t.Fatalf("the holder was given %v, want %v", taken, sent)
+			}
+			if copies := eventIDs(keptCopies(t, rig.client, row.role)); !slices.Equal(copies, sent) {
+				t.Fatalf("role %s's kept lane holds %v, want %v once", row.role, copies, sent)
+			}
+			if made := lanes.cursors.Load(); made != row.cursors {
+				t.Fatalf("the outbox read the lane's cursor %d times, want %d: one look, however often the event was sent, and one read for each handover", made, row.cursors)
+			}
+
+			next := rig.laterEvent(t, "T-1", alice)
+			outbox.scan(context.Background(), unfenced{})
+			rig.requirePublished(t, "the next event", next.ID)
+			if taken, want := eventIDs(recv.receivedNow(t, rig.client)), append(sent, fmt.Sprintf("dispatch-%d", next.ID)); !slices.Equal(taken, want) {
+				t.Fatalf("the holder was given %v, want %v", taken, want)
+			}
+			if copies := eventIDs(keptCopies(t, rig.client, row.role)); !slices.Equal(copies, sent) {
+				t.Fatalf("role %s's kept lane holds %v, want no copy of the event written once the lane was read", row.role, copies)
+			}
+		})
 	}
 }
 

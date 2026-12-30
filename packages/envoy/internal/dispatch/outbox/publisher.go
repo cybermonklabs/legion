@@ -45,7 +45,8 @@ const (
 	documentTopicPrefix = dispatchTopicPrefix + "document."
 	// mentionPendingDelay is how long an event waits when a copy of it was held back for a
 	// mention still being sent to that session (sendState waiting): long enough for the relay that
-	// holds the send to settle it, short enough that the copy follows a failed send promptly.
+	// holds the send to settle it, short enough that the copy follows a failed send promptly. A copy
+	// that waits for a running controller, or behind a role's kept copies, waits as long.
 	mentionPendingDelay = 2 * time.Second
 	// recordTimeout bounds the write of a batch's or a pass's outcome (recordBatch,
 	// recordExpiredCopies), which a stopping process still makes after its context has ended: one
@@ -114,10 +115,10 @@ type Deps struct {
 	// holder with RoleClaims set then logs that no watch is wired.
 	WatchControllerClaims func(ctx context.Context, wake func(project string)) error
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
-	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
-	// next (handOverKept), where a batch reads them before it forwards straight to a role's live
-	// holder, to tell whether an earlier copy waits there (keepBehindKeptCopies), and where the
-	// expiry pass reads the listeners' expiry notices, the
+	// cursor, for the copies up to the one just kept that the role's holder was not given
+	// (handOverKept), where a batch and the expiry pass read them before they forward straight to a
+	// role's live holder, to tell whether an earlier copy waits there (keepBehindKeptCopies,
+	// keepExpiredCopiesAgain), and where the expiry pass reads the listeners' expiry notices, the
 	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatch passes the
 	// bus.ReplyPath it publishes through (Publisher), whose grant covers those reads, so the
 	// publisher hold's test of that connection covers them too. A nil reader makes no handover at
@@ -783,11 +784,11 @@ const (
 	published outcomeState = "published"
 	backedOff outcomeState = "backed_off"
 	// blocked: the event reached what it could, and a destination of it waits on an earlier event
-	// of its owner that has not reached it, or a copy of it waits on a mention still being sent
-	// (sendState waiting), or both. It falls due when the earliest of its blockers does, and
-	// mentionPendingDelay after the record at the latest when a copy waits on a mention, with no
-	// attempt counted, and its sends then follow its blockers'. Nothing failed, so waiting on a
-	// mention cannot run the event to its dead-letter count.
+	// of its owner that has not reached it, or a copy of it waits (sendState waiting): on a mention
+	// still being sent, a running controller or a role's earlier kept copies; or both. It falls due
+	// when the earliest of its blockers does, and mentionPendingDelay after the record at the latest
+	// when a copy waits, with no attempt counted, and its sends then follow its blockers'. Nothing
+	// failed, so a wait cannot run the event to its dead-letter count.
 	blocked outcomeState = "blocked"
 	// released: the event was not tried to the end, because NATS was unreachable, the
 	// connection was replaced or the process is stopping, so it is due again at once, with no
@@ -908,9 +909,9 @@ type refusedDestination struct {
 // could not all be resolved otherwise, or a send of which NATS answered with a failure, is backed
 // off - below ERROR when every failure behind it is a role forward its holder's resolution held
 // pending (waitForHolders), since such an event is waiting for a session, not failing. Otherwise
-// one with a destination held back, or a copy held back for a mention still being sent (sendState
-// waiting), is blocked: on its blockers (holdBack), and for mentionPendingDelay at most when a copy
-// of it waits on a mention; and one with neither is published. A destination NATS refused for good
+// one with a destination held back, or a copy that waits (sendState waiting), is blocked: on its
+// blockers (holdBack), and for mentionPendingDelay at most when a copy of it waits; and one with
+// neither is published. A destination NATS refused for good
 // (sendState refused) is neither a failure nor a hold: the outcome carries it, with its error, for
 // refused_destinations, so an event whose sends all reached their destinations or were refused is
 // published and never sent again. A copy the batch made no send to at all is neither of the two
@@ -940,8 +941,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 	release := event.resolveLost
 	// awaitService counts the failures that are a wait for the role service.
 	awaitService := 0
-	// waits is a copy of this event that waits for a mention of its comment still being sent, or for a
-	// running controller (sendState waiting): it blocks the event and costs it no attempt.
+	// waits is a copy of this event that waits for a mention of its comment still being sent, for a
+	// running controller, or for its role's earlier kept copies to reach the role's holder (sendState
+	// waiting): it blocks the event and costs it no attempt.
 	waits, waitsOn := false, "a mention's delivery"
 	blockers := slices.Clone(event.held)
 	for _, send := range event.sends {
@@ -977,13 +979,17 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			// session was sent the event (sessionanswers, deliveryaudit, deliveredGraph) - and the
 			// event is published all the same, this copy being nothing it still owes (owedKeys).
 		case waiting:
-			// Sent to nobody yet: a mention of this comment is still being sent to that session,
-			// so the copy behind it is decided again on the next try (decidePostIntentCopy). It
-			// is no failure of the bus and no destination reached, so the event is blocked on it
-			// and the subject stays owed (owedKeys).
+			// Given to nobody yet: a mention of this comment is still being sent to that session,
+			// so the copy behind it is decided again on the next try (decidePostIntentCopy), or the
+			// copy is on its role's kept lane and the role's live holder was not given it
+			// (errKeptCopiesAhead). It is no failure of the bus and no destination reached, so the
+			// event is blocked on it and the subject stays owed (owedKeys).
 			waits = true
-			if errors.Is(send.err, errNoRunningController) {
+			switch {
+			case errors.Is(send.err, errNoRunningController):
 				waitsOn = "a running controller"
+			case errors.Is(send.err, errKeptCopiesAhead):
+				waitsOn = "its role's earlier kept copies"
 			}
 		default:
 			release = true

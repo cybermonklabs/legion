@@ -39,7 +39,8 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 //   - if, of the attempts it read that are of this event (ofEventSQL), the newest for one of those
 //     mentions failed - one naming sessionID, one of a session:<sessionID> target, or one of a role
 //     that names no session - returns the key under which sessionID got that mention
-//     (mentionAttempt.heldKey) as dedupeKey, so a host that already holds the mention drops the copy;
+//     (failedMentionOf, mentionAttempt.heldKey) as dedupeKey, so a host that already holds the
+//     mention drops the copy;
 //   - otherwise returns skip = false, dedupeKey = "" (the copy goes under the event's own key).
 //
 // A copy no mention of the event can name reads nothing at all (intentCopyTargets): the read
@@ -59,9 +60,7 @@ func decidePostIntentCopy(
 	if err != nil {
 		return false, "", err
 	}
-	seenOfEvent := map[string]bool{}
 	taken, pending := false, false
-	var failed mentionAttempt
 	for _, read := range attempts {
 		if model.DeliveryTaken(read.state) {
 			taken = true
@@ -69,22 +68,31 @@ func decidePostIntentCopy(
 		if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
 			pending = true
 		}
-		if read.ofEvent && !seenOfEvent[read.target] {
-			seenOfEvent[read.target] = true
-			if read.state == model.DeliveryStateFailed && (failed.target == "" || read.target < failed.target) {
-				failed = read.mentionAttempt
-			}
-		}
 	}
+	failed, found := failedMentionOf(attempts, sessionID)
 	switch {
 	case taken:
 		return true, "", nil
 	case pending:
 		return false, "", errIntentCopyWaits
-	case failed.target != "":
+	case found:
 		return false, failed.heldKey(deps, commentID, sessionID), nil
 	}
 	return false, "", nil
+}
+
+func failedMentionOf(attempts []intentCopyAttempt, sessionID string) (failed mentionAttempt, found bool) {
+	seen := map[string]bool{}
+	for _, read := range attempts {
+		if !read.ofEvent || seen[read.target] || !read.mayNameSession(sessionID) {
+			continue
+		}
+		seen[read.target] = true
+		if read.state == model.DeliveryStateFailed && (!found || read.target < failed.target) {
+			failed, found = read.mentionAttempt, true
+		}
+	}
+	return failed, found
 }
 
 type mentionAttempt struct {
@@ -175,6 +183,13 @@ type intentCopyAttempt struct {
 	abandoned bool
 	ofEvent   bool
 	stands    bool
+}
+
+func (a intentCopyAttempt) mayNameSession(sessionID string) bool {
+	if a.sessionID != nil {
+		return *a.sessionID == sessionID
+	}
+	return strings.HasPrefix(a.target, "role:") && !model.DeliveryTaken(a.state)
 }
 
 func (a intentCopyAttempt) goesBeforeTheCopy() bool {
@@ -283,8 +298,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	return unsent, nil
 }
 
-// decideRoleIntentCopy decides the copy of a comment that goes to role's next holder: one that a role
-// route keeps, or any that goes through the role service. holder is the session that holds role now,
+// decideRoleIntentCopy decides the copy of a comment that a role route keeps, or that goes through the
+// role service, which role's next holder can take. holder is the session that holds role now,
 // and empty for a role that no session holds. It reads the attempts of targets, the targets of the
 // event's own intents, a pending one that a later attempt delivered as failed (intentAttemptStateSQL),
 // and leaves out each one that waits for the later release (model.MentionLeftToLaterReleaseSQL):
@@ -298,8 +313,9 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 //     key of that session's settled mention (mentionAttempt.heldKey,
 //     contracts.Envelope.MentionDedupeKeys), a failed one only where it is of the copy's own event
 //     (ofEventSQL): a delivered mention beats a failed one, and of two of one kind the lowest target
-//     wins (settledMention.beats). The session that claims the role next drops the copy when its
-//     host already holds that mention.
+//     wins (settledMention.beats). holder's key is the one a copy sent straight to it goes under
+//     (failedMentionOf), because the stream stores two copies as one only under one key. The session
+//     that takes the copy drops it when its host already holds that mention.
 func decideRoleIntentCopy(
 	ctx context.Context, deps Deps, commentID string, eventID int64, role, holder string, targets []string,
 ) (skip bool, settledKeys map[string]string, err error) {
@@ -315,11 +331,8 @@ func decideRoleIntentCopy(
 		if taken && (read.target == "role:"+role || holder != "" && read.sessionID != nil && *read.sessionID == holder) {
 			return true, nil, nil
 		}
-		if read.sessionID == nil && holder != "" && read.target == "role:"+role && read.state == model.DeliveryStateFailed {
-			read.sessionID = &holder
-		}
 		pending = pending || read.state == model.DeliveryStatePending && read.goesBeforeTheCopy() && !read.abandoned
-		if read.sessionID == nil || (!taken && (read.state != model.DeliveryStateFailed || !read.ofEvent)) {
+		if read.sessionID == nil || *read.sessionID == holder || !taken && (read.state != model.DeliveryStateFailed || !read.ofEvent) {
 			continue
 		}
 		settled := settledMention{target: read.target, delivered: taken}
@@ -331,6 +344,11 @@ func decideRoleIntentCopy(
 	}
 	if pending {
 		return false, nil, errIntentCopyWaits
+	}
+	if holder != "" {
+		if failed, found := failedMentionOf(attempts, holder); found {
+			settledKeys[holder] = failed.heldKey(deps, commentID, holder)
+		}
 	}
 	return false, settledKeys, nil
 }
