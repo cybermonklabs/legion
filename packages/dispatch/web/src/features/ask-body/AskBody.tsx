@@ -674,13 +674,7 @@ export function AskBody({
           ) : approvalFoot !== undefined ? (
             <>
               <RefusableButton
-                busy={
-                  questionBackOut
-                    ? replyFace(ASK_APPROVAL_WORDS.replying)
-                    : uploading
-                      ? replyFace(ASK_APPROVAL_WORDS.reply)
-                      : undefined
-                }
+                busy={questionBackOut || uploading ? true : undefined}
                 held={refusing}
                 look="card-secondary"
                 onPress={() => sendClarification()}
@@ -689,7 +683,9 @@ export function AskBody({
                 refusalShownBy={reasonId.askBack}
                 wordsMark={marks?.pageChrome}
               >
-                {replyFace(ASK_APPROVAL_WORDS.reply)}
+                {replyFace(
+                  questionBackOut ? ASK_APPROVAL_WORDS.replying : ASK_APPROVAL_WORDS.reply
+                )}
               </RefusableButton>
               {menu.splitButton({ look: "card", menuOnly: true })}
               {approvalFoot({ held: questionBackOut || uploading, note: words.read })}

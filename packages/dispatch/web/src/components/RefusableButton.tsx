@@ -58,7 +58,7 @@ export function RefusableButton({
   type = "button",
   wordsMark,
 }: {
-  readonly busy?: ReactNode;
+  readonly busy?: string | true;
   readonly children: ReactNode;
   readonly className?: string;
   readonly describedBy?: string;
@@ -104,7 +104,7 @@ export function RefusableButton({
         type={type}
         {...wordsMark}
       >
-        {busy ?? children}
+        {typeof busy === "string" ? busy : children}
       </button>
       {refusal === null || refusalShownBy !== undefined ? null : (
         <span className="sr-only" id={ownReasonId}>
