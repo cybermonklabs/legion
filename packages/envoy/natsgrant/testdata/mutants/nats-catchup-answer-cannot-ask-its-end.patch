@@ -1,0 +1,14 @@
+# nats-catchup-answer-cannot-ask-its-end: the answering login may not ask when its own connection ends, so the read service never knows it and gives no session its mail.
+# package: ./natsgrant/
+# must fail: TestTheReadServicesGrantsAreExactly
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -51,7 +51,7 @@
+ // run it. Last its own inbox, for the server's answer about its end.
+ func CatchupAnswer() Permissions {
+ 	return built(Permissions{
+-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
++		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
+ 		Subscribe: []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue, CatchupAnswerInbox + ".>"},
+ 	})
+ }

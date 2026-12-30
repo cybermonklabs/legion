@@ -18,6 +18,9 @@ const (
 	// CatchupStoreInbox is the inbox prefix (nats.CustomInboxPrefix) of the read service's storage
 	// login, under which the server confirms its writes.
 	CatchupStoreInbox = ReplyRoot + "._catchup_store"
+	// CatchupAnswerInbox is the inbox prefix (nats.CustomInboxPrefix) of the read service's answering
+	// login, under which the server says when that login ends (LoginSubject).
+	CatchupAnswerInbox = ReplyRoot + "._catchup_answer"
 )
 
 // CatchupStore is the grant of the read service's storage login, the catchup-store kind. Publish: the
@@ -40,14 +43,15 @@ func CatchupStore() Permissions {
 // the read service's replies to each session's contexts and no other reply, since a program can take a
 // message on its inbox for a stream's confirmation. No store keeps a subject of them. The service works
 // out the address of each answer, since a request that crosses a service import names an address of the
-// server's own in place of the session's. Subscribe: the heartbeats, in CatchupQueue and with no queue.
+// server's own in place of the session's. And LoginSubject, since a session's mail goes out only while
+// the service knows when this login ends. Subscribe: the heartbeats, in CatchupQueue and with no queue.
 // The server refuses every other queue only because of the entry that names one. The entry with no queue
 // is for the heartbeat alone, because a second copy of one writes the same key on no condition. Another
 // call of the service has its entry with CatchupQueue alone, until its own text shows that two replicas may
-// run it. The login makes no request, so it has no inbox.
+// run it. Last its own inbox, for the server's answer about its end.
 func CatchupAnswer() Permissions {
 	return built(Permissions{
-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
-		Subscribe: []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue},
+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
+		Subscribe: []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue, CatchupAnswerInbox + ".>"},
 	})
 }

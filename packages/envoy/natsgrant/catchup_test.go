@@ -22,8 +22,8 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 		Subscribe: []string{"_INBOX_envoy._catchup_store.>"},
 	}, natsgrant.CatchupStore(), "CatchupStore()")
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_INBOX_envoy.session.*.*.catchup.>"},
-		Subscribe: []string{"envoy.catchup.v1.heartbeat.session.*.*", "envoy.catchup.v1.heartbeat.session.*.* envoy-catchup"},
+		Publish:   []string{"_INBOX_envoy.session.*.*.catchup.>", "$SYS.REQ.USER.INFO"},
+		Subscribe: []string{"envoy.catchup.v1.heartbeat.session.*.*", "envoy.catchup.v1.heartbeat.session.*.* envoy-catchup", "_INBOX_envoy._catchup_answer.>"},
 	}, natsgrant.CatchupAnswer(), "CatchupAnswer()")
 }
 

@@ -6,12 +6,12 @@
 # must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -47,7 +47,7 @@
- // run it. The login makes no request, so it has no inbox.
+@@ -51,7 +51,7 @@
+ // run it. Last its own inbox, for the server's answer about its end.
  func CatchupAnswer() Permissions {
  	return built(Permissions{
--		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
-+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", kvSubjects + native.PresenceBucket + ".>"},
- 		Subscribe: []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue},
+-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
++		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject, kvSubjects + native.PresenceBucket + ".>"},
+ 		Subscribe: []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue, CatchupAnswerInbox + ".>"},
  	})
  }
