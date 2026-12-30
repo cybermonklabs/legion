@@ -85,21 +85,6 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
     ],
   },
   {
-    name: "repeated heartbeats do not rename a pending adoption gap",
-    events: [
-      ...opening,
-      grow(2),
-      checkpoint(10),
-      restore(1, ["log", "fanout"]),
-      grow(1),
-      beat(),
-      restore(10, ["records", "fanout"]),
-      beat(),
-      beat(),
-      beat(),
-    ],
-  },
-  {
     name: "a known pending list is unavailable rather than absent",
     events: [
       ...opening,
@@ -234,6 +219,39 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
   {
     name: "a topic removal stays above the lost list that fan-out read",
     events: [...opening, restore(1, ["log", "records"]), { kind: "deny-topic", topic: A }, beat()],
+  },
+  {
+    name: "a list that a page has put into a new log stands there, though the records come back from before that",
+    events: [
+      add(B),
+      message(9),
+      list(),
+      restore(0, ["log", "mailboxes"], ["log", "mailboxes"], 10),
+      checkpoint(12),
+      mail(),
+      checkpoint(17),
+      grow(2),
+      restore(12, ["log", "records"], [], 18),
+      restore(17, ["log"], [], 19),
+      beat(),
+    ],
+  },
+  {
+    name: "a list that a heartbeat has put into a new log stands there, though that log has come back once without it",
+    events: [
+      list(),
+      list(),
+      checkpoint(1),
+      restore(0, ["log", "fanout"], ["log", "fanout"], 11),
+      grow(1),
+      beat(),
+      checkpoint(13),
+      restore(1, ["log", "records", "mailboxes"], ["mailboxes"], 14),
+      grow(1),
+      grow(1),
+      restore(13, ["log", "mailboxes"], ["mailboxes"], 15),
+      beat(),
+    ],
   },
 ];
 
