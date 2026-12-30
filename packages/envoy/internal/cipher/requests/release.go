@@ -824,13 +824,7 @@ var errPolicyHeadBusy = errors.New("a policy writer holds the policy head")
 var errPoolBusy = errors.New("the pool has no free connection")
 
 func (m *Machine) beginUnwaited(ctx context.Context) (pgx.Tx, error) {
-	acquire, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
-	defer cancel()
-	tx, err := m.Store.Pool.BeginTx(acquire, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil && ctx.Err() == nil && acquire.Err() != nil {
-		return nil, errPoolBusy
-	}
-	return tx, err
+	return m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 }
 
 func (m *Machine) awaitPoolConn(ctx context.Context) error {
