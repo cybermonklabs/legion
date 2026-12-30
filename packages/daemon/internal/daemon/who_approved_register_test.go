@@ -104,6 +104,8 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 	var roots []string
 	root := func(key, parent string) string {
 		r.seedRoot(r.rootAt(key, phase.Admitted))
+		// The first architect of an admitted issue starts only while the issue holds its slot.
+		holdSlot(r.t, r.st.Pool(), key)
 		r.board.place(key, "in_progress", parent, true)
 		r.architectClaim(key)
 		roots = append(roots, key)
