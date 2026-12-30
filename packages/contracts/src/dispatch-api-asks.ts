@@ -268,6 +268,7 @@ export const askEventPayloadFields = /* @__PURE__ */ lazySchema("askEventPayload
   restored: z.boolean().optional(),
   quiet: z.boolean().optional(),
   ...askScopeFields,
+  under: z.string().optional(),
 }));
 
 export const WrittenAskEventPayloadSchema = /* @__PURE__ */ lazySchema(
@@ -416,6 +417,7 @@ const inboundAskEventPayloadFields = /* @__PURE__ */ lazySchema(
     asked_of_at: askFields.asked_of_at.optional(),
     thread_logins: threadLoginsFields.thread_logins,
     scope_artifact_id: askScopeFields.scope_artifact_id,
+    under: askEventPayloadFields.under,
   })
 );
 
