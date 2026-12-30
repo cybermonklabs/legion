@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -845,5 +846,212 @@ func TestStepFUnusableObjectAnswersRemainUnread(t *testing.T) {
 				t.Errorf("unusable %s must stay explicitly unread: held=%d answered=%d", tc.name, held, answered)
 			}
 		})
+	}
+}
+
+func TestStepFRepairRateWindowRequestTrace(t *testing.T) {
+	t.Parallel()
+	const id = 75001
+	const noReading = -1
+	const noRedirect = -2
+	const lookup = "GET /repos/" + repairRepo + "/installation"
+	const mint = "POST /app/installations/1/access_tokens"
+	const graphQL = "POST /graphql"
+	const destination = "/repositories/1/check-runs/75001"
+	object, redirected := runRead(id), "GET "+destination
+	for _, tc := range []struct {
+		name          string
+		warm          bool
+		core, graphql int
+		redirectUsed  int
+		statusContext bool
+		sent429       bool
+		want          []string
+		answered      int
+	}{
+		{"warm_below", true, 1, 9000, noRedirect, false, false, []string{object}, 1},
+		{"warm_at", true, 9000, noReading, noRedirect, false, false, nil, 0},
+		{"cold_at", false, 9000, noReading, noRedirect, false, false, []string{lookup}, 0},
+		{"warm_no_reading", true, noReading, noReading, noRedirect, false, false, []string{object}, 1},
+		{"cold_no_reading", false, noReading, noReading, noRedirect, false, false, []string{lookup, mint, object}, 1},
+		{"sent_429_two_passes", false, noReading, noReading, noRedirect, false, true, []string{lookup, mint, object}, 0},
+		{"redirect_below", true, 7000, noReading, 7001, false, false, []string{object, redirected}, 1},
+		{"redirect_reaches_ceiling", true, 8999, noReading, 9000, false, false, []string{object}, 0},
+		{"redirect_unchanged_count", true, 8999, noReading, 8999, false, false, []string{object}, 0},
+		{"redirect_missing_count", true, 8999, noReading, noReading, false, false, []string{object}, 0},
+		{"graphql_ignores_core_ceiling", true, 9000, 1, noRedirect, true, false, []string{graphQL}, 1},
+		{"graphql_at", true, 1, 9000, noRedirect, true, false, nil, 0},
+		{"graphql_cold_at", false, 1, 9000, noRedirect, true, false, []string{lookup}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStepFRig(t, stepFExpiredTTL)
+			guid := "step-f-rate-" + tc.name
+			var receipt contracts.Envelope
+			if tc.statusContext {
+				const name = "ci/rate"
+				r.set("graphql "+name, http.StatusOK, fmt.Sprintf(`{"data":{"repository":{"object":{"status":{"context":{"context":%q,"state":"SUCCESS","createdAt":%q}}}}}}`, name, githubTime(r.origin)))
+				receipt = r.miss(contracts.GithubStatusKind, guid, receiptStatusBody(r.sha, name, "success", r.origin))
+			} else {
+				receipt = r.missedRun(id, guid)
+			}
+			if tc.sent429 {
+				r.set(object, http.StatusTooManyRequests, `{"message":"rate limit exceeded"}`)
+			}
+			tail := r.receipt(receipt)
+			r.expire(true)
+			_, stop := r.start()
+			defer stop()
+			r.awaitAckFloor(tail)
+			client := r.publisher.GitHub
+			if tc.warm {
+				if _, err := client.RepositoryToken(t.Context(), "octo-org", "octo-repo"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+			for resource, used := range map[string]int{githubrate.Core: tc.core, githubrate.GraphQL: tc.graphql} {
+				if used != noReading {
+					if _, err := client.RateBucket(1, resource, githubrate.Bucket{Limit: 15000, Used: used, Reset: reset}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tc.redirectUsed != noRedirect {
+				location := strings.TrimRight(r.gh.URL(), "/") + destination
+				headers := http.Header{"Location": {location}}
+				if tc.redirectUsed != noReading {
+					headers.Set("X-RateLimit-Resource", "core")
+					headers.Set("X-RateLimit-Limit", "15000")
+					headers.Set("X-RateLimit-Used", fmt.Sprint(tc.redirectUsed))
+					headers.Set("X-RateLimit-Remaining", fmt.Sprint(15000-tc.redirectUsed))
+					headers.Set("X-RateLimit-Reset", fmt.Sprint(reset.Unix()))
+				}
+				r.mu.Lock()
+				r.answers[redirected] = r.answers[object]
+				r.answers[object] = gitHubAnswer{status: http.StatusMovedPermanently, headers: headers}
+				r.mu.Unlock()
+			}
+			before := len(r.gh.Requests())
+			r.mu.Lock()
+			beforeRecorded := len(r.calls)
+			r.mu.Unlock()
+			r.pass(r.stream().Now)
+			if tc.sent429 {
+				r.step = r.newStep()
+				r.pass(r.stream().Now)
+			}
+			var paths []string
+			for _, request := range r.gh.Requests()[before:] {
+				paths = append(paths, request.Method+" "+request.Path)
+			}
+			r.mu.Lock()
+			recorded := slices.Clone(r.calls[beforeRecorded:])
+			r.mu.Unlock()
+			debts, answered := r.debts()
+			t.Logf("total=%d requests=%v counter_records=%v receipts=%d answered=%d", len(paths), paths, recorded, debts, answered)
+			if !slices.Equal(paths, tc.want) || debts != 1 || answered != tc.answered {
+				t.Errorf("want total=%d requests=%v receipts=1 answered=%d", len(tc.want), tc.want, tc.answered)
+			}
+		})
+	}
+}
+
+func TestStepFGraphQLPostRedirectKeepsItsRateResource(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		used         int
+		passLimit    int
+		wantPaths    []string
+		wantAnswered int
+	}{
+		{"below ceiling", 8999, 0, []string{"POST /graphql", "POST /redirected-query"}, 1},
+		{"at ceiling", 9000, 0, []string{"POST /graphql"}, 0},
+		{"no reading at last pass slot", 0, 1, []string{"POST /graphql", "POST /redirected-query"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const contextName = "ci/redirect"
+			r := newStepFRig(t, stepFExpiredTTL)
+			tail := r.receipt(r.miss(contracts.GithubStatusKind, "step-f-graphql-redirect",
+				receiptStatusBody(r.sha, contextName, "success", r.origin)))
+			r.expire(true)
+			_, stop := r.start()
+			defer stop()
+			r.awaitAckFloor(tail)
+			client := r.publisher.GitHub
+			if _, err := client.RepositoryToken(t.Context(), "octo-org", "octo-repo"); err != nil {
+				t.Fatal(err)
+			}
+			reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+			if tc.used > 0 {
+				for resource, used := range map[string]int{githubrate.Core: 1, githubrate.GraphQL: tc.used - 1} {
+					if _, err := client.RateBucket(1, resource, githubrate.Bucket{Limit: 15000, Used: used, Reset: reset}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			headers := http.Header{"Location": {strings.TrimRight(r.gh.URL(), "/") + "/redirected-query"}}
+			if tc.used > 0 {
+				headers.Set("X-RateLimit-Resource", githubrate.GraphQL)
+				headers.Set("X-RateLimit-Limit", "15000")
+				headers.Set("X-RateLimit-Used", fmt.Sprint(tc.used))
+				headers.Set("X-RateLimit-Remaining", fmt.Sprint(15000-tc.used))
+				headers.Set("X-RateLimit-Reset", fmt.Sprint(reset.Unix()))
+			}
+			body := fmt.Sprintf(`{"data":{"repository":{"object":{"status":{"context":{"context":%q,"state":"SUCCESS","createdAt":%q}}}}}}`,
+				contextName, githubTime(r.origin))
+			r.set("POST /redirected-query", http.StatusOK, body)
+			r.mu.Lock()
+			r.answers["graphql "+contextName] = gitHubAnswer{status: http.StatusTemporaryRedirect, headers: headers}
+			r.mu.Unlock()
+			r.step.ReadsPerPass = tc.passLimit
+			before := len(r.gh.Requests())
+			r.pass(r.stream().Now)
+			var paths []string
+			for _, request := range r.gh.Requests()[before:] {
+				paths = append(paths, request.Method+" "+request.Path)
+			}
+			debts, answered := r.debts()
+			t.Logf("requests=%v receipts=%d answered=%d", paths, debts, answered)
+			if !slices.Equal(paths, tc.wantPaths) || debts != 1 || answered != tc.wantAnswered {
+				t.Fatalf("want requests=%v receipts=1 answered=%d", tc.wantPaths, tc.wantAnswered)
+			}
+		})
+	}
+}
+
+func TestStepFRepairCeilingLeavesLastPassSlotForOtherResource(t *testing.T) {
+	t.Parallel()
+	r := newStepFRig(t, stepFExpiredTTL)
+	const contextName = "ci/eligible"
+	r.receipt(r.missedRun(75031, "step-f-held-core"))
+	tail := r.receipt(r.miss(contracts.GithubStatusKind, "step-f-eligible-graphql",
+		receiptStatusBody(r.sha, contextName, "success", r.origin)))
+	r.set("graphql "+contextName, http.StatusOK, fmt.Sprintf(`{"data":{"rateLimit":{"cost":1},"repository":{"object":{"status":{"context":{"context":%q,"state":"SUCCESS","createdAt":%q}}}}}}`,
+		contextName, githubTime(r.origin)))
+	r.expire(true)
+	_, stop := r.start()
+	defer stop()
+	r.awaitAckFloor(tail)
+	client := r.publisher.GitHub
+	if _, err := client.RepositoryToken(t.Context(), "octo-org", "octo-repo"); err != nil {
+		t.Fatal(err)
+	}
+	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	if _, err := client.RateBucket(1, githubrate.Core, githubrate.Bucket{Limit: 15000, Used: 9000, Reset: reset}); err != nil {
+		t.Fatal(err)
+	}
+	r.step.ReadsPerPass = 1
+	before := len(r.gh.Requests())
+	r.pass(r.stream().Now)
+	var paths []string
+	for _, request := range r.gh.Requests()[before:] {
+		paths = append(paths, request.Method+" "+request.Path)
+	}
+	debts, answered := r.debts()
+	if !slices.Equal(paths, []string{"POST /graphql"}) || debts != 2 || answered != 1 {
+		t.Fatalf("requests=%v receipts=%d answered=%d, want one GraphQL POST and one of two receipts covered", paths, debts, answered)
 	}
 }
