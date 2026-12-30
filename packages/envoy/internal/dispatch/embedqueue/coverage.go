@@ -564,7 +564,7 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	var filtered bool
 	if err := store.AsOwner(ctx, tx, OwnerReadsSearchCoverage, func(tx pgx.Tx) error {
 		var err error
-		report, filtered, err = readKeptCoverage(ctx, tx, identity, checkKept)
+		report, filtered, err = readKeptCoverage(ctx, tx, identity, database.Pool.IsRequest(), checkKept)
 		return err
 	}); err != nil {
 		return model.SearchCoverage{}, err
@@ -578,7 +578,7 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	return queryCoverage(ctx, tx, filteredCoverageStatement, identity)
 }
 
-func readKeptCoverage(ctx context.Context, tx pgx.Tx, identity string, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, bool, error) {
+func readKeptCoverage(ctx context.Context, tx pgx.Tx, identity string, request bool, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, bool, error) {
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {
 		return model.SearchCoverage{}, false, coverageFailed(ctx, err)
@@ -586,9 +586,11 @@ func readKeptCoverage(ctx context.Context, tx pgx.Tx, identity string, checkKept
 	if !gate.On && !gate.KeptTriggers {
 		return model.SearchCoverage{}, false, ErrCoverageNotFilled
 	}
-	var whole bool
-	if err := tx.QueryRow(ctx, callerReadsEveryRow).Scan(&whole); err != nil {
-		return model.SearchCoverage{}, false, coverageFailed(ctx, fmt.Errorf("ask whether the caller reads every row: %w", err))
+	whole := !request
+	if request {
+		if err := tx.QueryRow(ctx, callerReadsEveryRow).Scan(&whole); err != nil {
+			return model.SearchCoverage{}, false, coverageFailed(ctx, fmt.Errorf("ask whether the caller reads every row: %w", err))
+		}
 	}
 	if !whole {
 		if !gate.KeptTriggers {
