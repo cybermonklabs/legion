@@ -47,6 +47,7 @@ type layoutFootnotes struct {
 }
 
 // FootnoteLabels returns the node labels recorded for the document, in block order.
+// The returned labels belong to the immutable layout.
 func (l *Layout) FootnoteLabels() []string {
 	if l == nil {
 		return nil

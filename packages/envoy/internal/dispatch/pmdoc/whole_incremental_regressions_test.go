@@ -125,6 +125,7 @@ func parityRegressionRows(t *testing.T) []parityCase {
 		doing(parityRow("a deleted paragraph that holds a line break alone", document(&Node{Type: "paragraph"}, breakOnly(), paragraph("One."), paragraph("Two.")), deleteTop(1)), spliced),
 		doing(parityRow("two edits after a deleted line break alone", document(paragraph("Intro."), breakOnly(), paragraph("One."), paragraph("Two.")), deleteTop(1), replace("Two.", "Deux."), replace("One.", "Un.")), parityWork{written: 3, spliced: 3, fromBlocks: 3}),
 		doing(parityRow("a move that uncovers a line break alone after a text that carries strike_through twice", document(twice(Mark{Type: "strike_through"}), breakOnly(), paragraph("One.")), moveTop(2, "marked", false)), whole),
+		parityRow("a table moved between two texts that carry a mark twice, one before a line break alone", document(twice(Mark{Type: "strong"}), parse("| head | col |\n| --- | --- |\n| x | y |\n").Children[0], twice(Mark{Type: "strike_through"}), breakOnly(), paritySpannedTable(2, 1, 2, "spans")), moveTop(4, "col", true)),
 	}
 	for _, mark := range []Mark{{Type: "strike_through"}, {Type: "strong"}, {Type: "emphasis"}, {Type: "inlineCode"}, link} {
 		rows = append(rows,
