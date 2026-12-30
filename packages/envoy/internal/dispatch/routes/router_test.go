@@ -705,6 +705,23 @@ func TestSignInCallbackPrintsNoCredentialOfTheIssuersRefusal(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a token endpoint that holds a credential", func(t *testing.T) {
+		const key = "DemoSecret"
+		rig := newSignInRig(t, "")
+		var logged logtest.Buffer
+		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+		rig.issuer.QueryTokenEndpoint("?key=" + key)
+		rig.issuer.RefuseToken(http.StatusBadRequest, map[string]string{"error": "invalid_client", "error_description": "rejected key " + key})
+		response := rig.signIn(t, personClaims(rigGroup))
+		if response.Code != http.StatusBadGateway || !strings.Contains(logged.String(), "code="+apicode.SigninFailed.ServerName()) {
+			t.Fatalf("the callback answered %d and logged %s, want 502 and its code", response.Code, logged.String())
+		}
+		for what, text := range map[string]string{"the log": logged.String(), "the answer": response.Body.String()} {
+			if strings.Contains(text, key) || strings.Contains(text, "oauth_") {
+				t.Errorf("%s = %s, want neither the endpoint's key nor a field of the refusal that repeats it", what, text)
+			}
+		}
+	})
 	const refused = "sign-in callback was refused by the sign-in issuer"
 	for _, c := range []struct{ name, code, description, uri, logged string }{
 		{"a refusal in the callback's address", "access_denied", leaky, "", `oauth_error=access_denied oauth_description="` + withheld + `"`},
