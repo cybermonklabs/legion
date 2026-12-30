@@ -1,0 +1,552 @@
+package daemon
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const (
+	admittedParkSession = "ses-other"
+	admittedParkExit    = 60 * time.Second
+	admittedParkQuiet   = 10 * time.Second
+	admittedParkRule    = "DISPATCH_PARENT_STATUS_RULE_PROJECTS="
+)
+
+var admittedParkRoles = []string{string(claim.RoleArchitect), string(claim.RoleImplementer)}
+
+type admittedParkRig struct {
+	*idleWakeRig
+	board *scratchDispatch
+	pids  string
+	trees []admittedParkTree
+}
+
+type admittedParkTree struct {
+	name, root, child string
+}
+
+type admittedParkWorker struct {
+	issue, role string
+	pid         int
+	started     string
+}
+
+type admittedParkEvent struct {
+	ID    int64  `json:"id"`
+	Seq   int64  `json:"seq"`
+	Type  string `json:"type"`
+	Actor struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"actor"`
+	Payload struct {
+		Status     string   `json:"status"`
+		Changed    []string `json:"changed"`
+		StatusRole string   `json:"status_role"`
+	} `json:"payload"`
+}
+
+func (e admittedParkEvent) actor() string { return e.Actor.Kind + ":" + e.Actor.ID }
+
+type admittedParkRow struct {
+	stoppedBy, stopActor string
+	stopSeq              int64
+}
+
+func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t *testing.T) {
+	t.Parallel()
+	began := time.Now()
+	p := newAdmittedParkRig(t, "session", "person", "title", "protected")
+	session, person, title, protected := p.trees[0], p.trees[1], p.trees[2], p.trees[3]
+	sessionActor := map[string]string{"kind": "session", "id": admittedParkSession}
+	p.step("session-park-in-compatibility-mode", func(t *testing.T) {
+		p.setting(t, false)
+		p.park(t, session, map[string]any{"status": "backlog", "actor": sessionActor}, bearing(scratchAgentToken), "session:"+admittedParkSession, true)
+	})
+	p.step("person-park", func(t *testing.T) {
+		p.park(t, person, map[string]any{"status": "backlog"}, signedInAsThePerson, "", false)
+	})
+	p.step("session-title-edit-stops-nothing", func(t *testing.T) {
+		p.titleEdit(t, title, map[string]any{"title": "A renamed admitted root", "actor": sessionActor})
+	})
+	p.step("session-park-refused-with-proven-sessions", func(t *testing.T) {
+		dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+p.cfg.Project+"/proven-sessions", nil, nil)
+		p.setting(t, true)
+		p.refusedPark(t, protected, map[string]any{"status": "backlog", "actor": sessionActor})
+	})
+	t.Logf("wall time %s", time.Since(began))
+}
+
+func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
+	t.Helper()
+	p := &admittedParkRig{pids: t.TempDir()}
+	wrapper := filepath.Join(p.pids, "legion")
+	var standIn string
+	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
+		configure: func(cfg *config.Config) { cfg.AdmissionCap = 4 * len(names) },
+		launchTools: func(o *sandbox.Options) {
+			if o.Tools.Legion == standIn {
+				o.Tools.Legion = wrapper
+			}
+		},
+		BeforeBoot: func(r *idleWakeRig) {
+			standIn = filepath.Join(r.toolsDir(), "legion")
+			script := "#!/bin/sh\nprintf '%s\\n' \"$$\" >>" + shellQuote(p.pids) + "/\"$LEGION_ISSUE.$LEGION_ROLE\"\nexec " +
+				shellQuote(standIn) + " \"$@\"\n"
+			if err := execfile.Write(wrapper, []byte(script), 0o755); err != nil {
+				t.Fatalf("write the legion wrapper that records each role process's pid: %v", err)
+			}
+			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
+			r.cfg.DispatchURL = p.board.base
+			if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(p.board.token+"\n"), 0o600); err != nil {
+				t.Fatalf("write the scratch Dispatch bearer: %v", err)
+			}
+			dispatchCall(t, p.board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Admitted park"}, nil)
+			dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
+			for i, name := range names {
+				tree := admittedParkTree{name: name, root: r.cfg.Project + "-" + strconv.Itoa(i+1),
+					child: r.cfg.Project + "-" + strconv.Itoa(len(names)+i+1)}
+				p.trees = append(p.trees, tree)
+				for _, key := range []string{tree.root, tree.child} {
+					token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
+					if err != nil {
+						t.Fatal(err)
+					}
+					r.issues = append(r.issues, idleRigIssue{name: key, key: key, tree: tree.root, pod: sandbox.SandboxName(token),
+						role: claim.RoleArchitect, roles: []claim.Role{claim.RoleArchitect, claim.RoleImplementer}})
+				}
+			}
+		},
+	})
+	for _, tree := range p.trees {
+		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
+			"project": p.cfg.Project, "title": "Admitted root " + tree.name, "labels": []string{"legion"},
+		}, asPerson); key != tree.root {
+			t.Fatalf("Dispatch made %s, want the root %s", key, tree.root)
+		}
+		setDispatchStatus(t, p.board.base, tree.root, "todo")
+	}
+	settled(t, p.api, "admit each labelled root", func(s api.State) bool {
+		for _, tree := range p.trees {
+			if !slices.Contains(s.Admission.Active, tree.root) {
+				return false
+			}
+		}
+		return true
+	})
+	for _, tree := range p.trees {
+		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
+			"project": p.cfg.Project, "title": "Open child " + tree.name, "parent": tree.root,
+		}, asPerson); key != tree.child {
+			t.Fatalf("Dispatch made %s, want the child %s", key, tree.child)
+		}
+		setDispatchStatus(t, p.board.base, tree.child, "todo")
+	}
+	for _, tree := range p.trees {
+		worker := p.worker(t, tree.child)
+		state := p.api.state()
+		t.Logf("admitted tree %s: root %s active %t; child %s in tree %q at %s; its %s worker is pid %d",
+			tree.name, tree.root, slices.Contains(state.Admission.Active, tree.root), tree.child,
+			state.Issues[tree.child].Tree, state.Issues[tree.child].Phase, worker.role, worker.pid)
+	}
+	return p
+}
+
+func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, body map[string]any, credential func(*http.Request), want string, replay bool) {
+	t.Helper()
+	child := p.worker(t, tree.child)
+	roots := p.liveWorkers(tree.root)
+	starts, prompts := p.starts(tree.child), p.prompts(tree.child)
+	if seen := p.stopsSeen(t, tree.child); len(seen) != 0 {
+		t.Fatalf("premise: %s holds stop receipts %v before the move", tree.child, seen)
+	}
+	t.Logf("before the move: %s's %s worker is pid %d; %s has %d live worker processes", tree.child, child.role, child.pid, tree.root, len(roots))
+	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root, body, credential)
+	if status != http.StatusOK {
+		t.Fatalf("PATCH %s %v = %d %s, want 200", tree.root, body, status, answerNote(answer))
+	}
+	event := p.committed(t, tree.root, "status")
+	if want == "" {
+		want = event.actor()
+	}
+	t.Logf("Dispatch committed event %d, %s at sequence %d of %s: actor %s, changed %v, status %s, status_role %q",
+		event.ID, event.Type, event.Seq, tree.root, event.actor(), event.Payload.Changed, event.Payload.Status, event.Payload.StatusRole)
+	if event.actor() != want || event.Payload.Status != "backlog" || event.Payload.StatusRole != "" {
+		t.Fatalf("premise: the committed move is %s to %s with status_role %q, want %s to backlog with none", event.actor(), event.Payload.Status, event.Payload.StatusRole, want)
+	}
+	p.taken(t, tree.root, event.Seq)
+	exited := func() bool {
+		for _, worker := range append([]admittedParkWorker{child}, roots...) {
+			if runs, _ := worker.runs(); runs {
+				return false
+			}
+		}
+		return true
+	}
+	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, exited) {
+		_, how := child.runs()
+		t.Fatalf("(a) %s's %s worker process %d still runs %s after Dispatch committed %s's move to backlog at sequence %d by %s (%s); "+
+			"receipts of %s %v; %s %+v; %s %+v\n%s",
+			tree.child, child.role, child.pid, admittedParkExit, tree.root, event.Seq, event.actor(), how, tree.child, p.stopsSeen(t, tree.child),
+			tree.root, p.row(t, tree.root), tree.child, p.row(t, tree.child), p.diagnose())
+	}
+	read := readIssue(t, p.pool, tree.child)
+	if read.StoppedBy != tree.root || record.InWorkflow(*read) {
+		t.Fatalf("(b) %s stands %s at %s stopped by %q, want out of the workflow and stopped by %s", tree.child, read.Status, read.Phase, read.StoppedBy, tree.root)
+	}
+	childSeen, rootSeen, row := p.stopsSeen(t, tree.child), p.stopsSeen(t, tree.root), p.row(t, tree.root)
+	t.Logf("receipts: issue_stops_seen %s by %s = %+v; %s by %s = %+v; %s stop_seq %d, stop_actor %q; %s stop_actor %q",
+		tree.child, tree.root, childSeen[tree.root], tree.root, tree.root, rootSeen[tree.root], tree.root, row.stopSeq, row.stopActor,
+		tree.child, p.row(t, tree.child).stopActor)
+	if childSeen[tree.root].BySeq != event.Seq || rootSeen[tree.root].BySeq != event.Seq || row.stopSeq != event.Seq {
+		t.Fatalf("(c) the stop is recorded at %s's receipt %d, %s's receipt %d and stop_seq %d, want each at sequence %d",
+			tree.child, childSeen[tree.root].BySeq, tree.root, rootSeen[tree.root].BySeq, row.stopSeq, event.Seq)
+	}
+	if row.stopActor != want {
+		t.Fatalf("(d) %s's stop_actor is %q, want %q", tree.root, row.stopActor, want)
+	}
+	idleRigEventually(t, "no start owed to "+tree.child, func() bool { return len(startRowsOf(t, p.pool, tree.child)) == 0 })
+	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool { return p.starts(tree.child) > starts || p.prompts(tree.child) > prompts }) {
+		t.Fatalf("(e) after the stop %s started %d role processes (was %d) and took %d prompts (was %d)",
+			tree.child, p.starts(tree.child), starts, p.prompts(tree.child), prompts)
+	}
+	if replay {
+		p.replay(t, tree, event.Seq)
+	}
+}
+
+func (p *admittedParkRig) titleEdit(t *testing.T, tree admittedParkTree, body map[string]any) {
+	t.Helper()
+	child := p.worker(t, tree.child)
+	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root, body, bearing(scratchAgentToken))
+	if status != http.StatusOK {
+		t.Fatalf("PATCH %s %v = %d %s, want 200", tree.root, body, status, answerNote(answer))
+	}
+	event := p.committed(t, tree.root, "title")
+	t.Logf("Dispatch committed event %d, %s at sequence %d of %s: actor %s, changed %v, status %s",
+		event.ID, event.Type, event.Seq, tree.root, event.actor(), event.Payload.Changed, event.Payload.Status)
+	p.taken(t, tree.root, event.Seq)
+	p.unstopped(t, tree, child)
+}
+
+func (p *admittedParkRig) refusedPark(t *testing.T, tree admittedParkTree, body map[string]any) {
+	t.Helper()
+	child := p.worker(t, tree.child)
+	before := len(p.events(t, tree.root))
+	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root, body, bearing(scratchAgentToken))
+	var read struct {
+		Status string `json:"status"`
+	}
+	dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/issues/"+tree.root, nil, &read)
+	after := len(p.events(t, tree.root))
+	t.Logf("with proven_sessions on, PATCH %s %v = %d %s; %s stands %s with %d events, %d before", tree.root, body, status, answerNote(answer), tree.root, read.Status, after, before)
+	if status != http.StatusForbidden || refusalCode(answer) != "STATUS_WRITE_NOT_PERMITTED" || read.Status == "backlog" || after != before {
+		t.Fatalf("Dispatch answered %d %s and %s stands %s with %d events, %d before; want 403 STATUS_WRITE_NOT_PERMITTED and nothing committed",
+			status, answerNote(answer), tree.root, read.Status, after, before)
+	}
+	p.unstopped(t, tree, child)
+}
+
+func (p *admittedParkRig) unstopped(t *testing.T, tree admittedParkTree, child admittedParkWorker) {
+	t.Helper()
+	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool {
+		runs, _ := child.runs()
+		return !runs || p.row(t, tree.child).stoppedBy != "" || p.row(t, tree.root).stoppedBy != ""
+	}) {
+		_, how := child.runs()
+		t.Fatalf("%s's worker process %d (%s) or a stop mark changed: %s %+v, %s %+v\n%s", tree.child, child.pid, how,
+			tree.root, p.row(t, tree.root), tree.child, p.row(t, tree.child), p.diagnose())
+	}
+	if seen := p.stopsSeen(t, tree.child); len(seen) != 0 || !record.InWorkflow(*readIssue(t, p.pool, tree.child)) {
+		t.Fatalf("%s holds stop receipts %v or left the workflow", tree.child, seen)
+	}
+}
+
+func (p *admittedParkRig) setting(t *testing.T, want bool) {
+	t.Helper()
+	var projects []struct {
+		Key            string `json:"key"`
+		ProvenSessions bool   `json:"proven_sessions"`
+	}
+	dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/projects", nil, &projects)
+	rule := "unset"
+	for _, entry := range p.board.command.Env {
+		if value, ok := strings.CutPrefix(entry, admittedParkRule); ok {
+			rule = strconv.Quote(value)
+		}
+	}
+	for _, project := range projects {
+		if project.Key != p.cfg.Project {
+			continue
+		}
+		t.Logf("GET /api/v1/projects lists %s with proven_sessions %t; scratch Dispatch runs with %s%s", project.Key, project.ProvenSessions, admittedParkRule, rule)
+		if project.ProvenSessions != want || slices.Contains(strings.Split(strings.Trim(rule, `"`), ","), p.cfg.Project) {
+			t.Fatalf("%s has proven_sessions %t and the parent status rule lists %s, want proven_sessions %t and %s not listed", project.Key, project.ProvenSessions, rule, want, project.Key)
+		}
+		return
+	}
+	t.Fatalf("GET /api/v1/projects lists no project %s", p.cfg.Project)
+}
+
+func (p *admittedParkRig) replay(t *testing.T, tree admittedParkTree, seq int64) {
+	t.Helper()
+	ctx := t.Context()
+	stream, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	var stored *jetstream.RawStreamMsg
+	for _, subject := range []string{
+		"notifications.dispatch.issue." + p.cfg.Project + "." + tree.root + ".issue.updated",
+		"notifications.dispatch.issue." + tree.root + ".issue.updated",
+	} {
+		for next := uint64(1); stored == nil; {
+			msg, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(subject))
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("read %s from stream message %d: %v", subject, next, err)
+			}
+			if admittedParkEnvelopeSeq(msg.Data, tree.root) == seq {
+				stored = msg
+			}
+			next = msg.Sequence + 1
+		}
+	}
+	if stored == nil {
+		t.Fatalf("the notification stream holds no envelope of %s's event at sequence %d", tree.root, seq)
+	}
+	before := map[string]record.StopSeen{tree.root: p.stopsSeen(t, tree.root)[tree.root], tree.child: p.stopsSeen(t, tree.child)[tree.root]}
+	applied := p.loggedWhere("workflow: a stop reached an issue", func(entry map[string]any) bool { return entry["issue"] == tree.root })
+	starts := p.starts(tree.child)
+	ack, err := p.js.Publish(ctx, stored.Subject, stored.Data)
+	if err != nil {
+		t.Fatalf("republish stream message %d on %s: %v", stored.Sequence, stored.Subject, err)
+	}
+	dispatchHandled(t, p.js, p.cfg.Project, ack.Sequence)
+	after := map[string]record.StopSeen{tree.root: p.stopsSeen(t, tree.root)[tree.root], tree.child: p.stopsSeen(t, tree.child)[tree.root]}
+	again := p.loggedWhere("workflow: a stop reached an issue", func(entry map[string]any) bool { return entry["issue"] == tree.root })
+	t.Logf("replayed stream message %d as %d: receipts %v then %v; applied %d then %d; role processes of %s %d then %d",
+		stored.Sequence, ack.Sequence, before, after, applied, again, tree.child, starts, p.starts(tree.child))
+	for key, seen := range before {
+		if !after[key].At.Equal(seen.At) || after[key].BySeq != seen.BySeq {
+			t.Fatalf("the replay moved %s's receipt from %+v to %+v", key, seen, after[key])
+		}
+	}
+	if again != applied || p.starts(tree.child) != starts {
+		t.Fatalf("the replay applied the stop again (%d, was %d) or started %s (%d role processes, was %d)", again, applied, tree.child, p.starts(tree.child), starts)
+	}
+}
+
+func admittedParkEnvelopeSeq(data []byte, key string) int64 {
+	var envelope struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	if json.Unmarshal(data, &envelope) != nil {
+		return 0
+	}
+	raw := []byte(envelope.Payload)
+	var text string
+	if json.Unmarshal(envelope.Payload, &text) == nil {
+		raw = []byte(text)
+	}
+	var event struct {
+		IssueKey string `json:"issue_key"`
+		Seq      int64  `json:"seq"`
+	}
+	if json.Unmarshal(raw, &event) != nil || event.IssueKey != key {
+		return 0
+	}
+	return event.Seq
+}
+
+func (p *admittedParkRig) events(t *testing.T, key string) []admittedParkEvent {
+	t.Helper()
+	var events []admittedParkEvent
+	dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, &events)
+	return events
+}
+
+func (p *admittedParkRig) committed(t *testing.T, key, field string) admittedParkEvent {
+	t.Helper()
+	events := p.events(t, key)
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type == "issue.updated" && slices.Contains(events[i].Payload.Changed, field) {
+			return events[i]
+		}
+	}
+	t.Fatalf("%s's event log holds no issue.updated that changed %s: %+v", key, field, events)
+	return admittedParkEvent{}
+}
+
+func (p *admittedParkRig) taken(t *testing.T, key string, seq int64) {
+	t.Helper()
+	idleRigEventually(t, fmt.Sprintf("the daemon to take %s's event at sequence %d", key, seq), func() bool {
+		read := readIssue(t, p.pool, key)
+		return read != nil && int64(read.LastDispatchSeq) >= seq
+	})
+}
+
+func (p *admittedParkRig) worker(t *testing.T, key string) admittedParkWorker {
+	t.Helper()
+	var found admittedParkWorker
+	last := "no working claim"
+	if !testwait.Holds(testwait.Remaining(t), idleRigPoll, func() bool {
+		for _, c := range p.api.claims() {
+			if c.Issue != key || !idleRigWorking(c) || p.agents.role(key, string(c.Role)).Registered == 0 {
+				continue
+			}
+			worker, err := admittedParkProcess(p.pids, key, string(c.Role))
+			if err != nil {
+				last = err.Error()
+				continue
+			}
+			found = worker
+			return true
+		}
+		return false
+	}) {
+		t.Fatalf("no worker process of %s is registered and working: %s\n%s", key, last, p.diagnose())
+	}
+	return found
+}
+
+func (p *admittedParkRig) liveWorkers(key string) []admittedParkWorker {
+	var live []admittedParkWorker
+	for _, role := range admittedParkRoles {
+		if worker, err := admittedParkProcess(p.pids, key, role); err == nil {
+			live = append(live, worker)
+		}
+	}
+	return live
+}
+
+func admittedParkProcess(dir, key, role string) (admittedParkWorker, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, key+"."+role))
+	if err != nil {
+		return admittedParkWorker{}, err
+	}
+	lines := strings.Fields(string(raw))
+	if len(lines) == 0 {
+		return admittedParkWorker{}, fmt.Errorf("no pid recorded for %s/%s", key, role)
+	}
+	pid, err := strconv.Atoi(lines[len(lines)-1])
+	if err != nil {
+		return admittedParkWorker{}, err
+	}
+	proc := "/proc/" + strconv.Itoa(pid)
+	cmdline, err := os.ReadFile(proc + "/cmdline")
+	if err != nil || !strings.Contains(string(cmdline), "TestIdleRigRoleProcess") {
+		return admittedParkWorker{}, fmt.Errorf("pid %d of %s/%s runs %q (%v), not the role process", pid, key, role, cmdline, err)
+	}
+	environ, err := os.ReadFile(proc + "/environ")
+	vars := strings.Split(string(environ), "\x00")
+	if err != nil || !slices.Contains(vars, "LEGION_ISSUE="+key) || !slices.Contains(vars, "LEGION_ROLE="+role) {
+		return admittedParkWorker{}, fmt.Errorf("pid %d carries no LEGION_ISSUE=%s and LEGION_ROLE=%s (%v)", pid, key, role, err)
+	}
+	state, started, err := admittedParkStat(pid)
+	if err != nil || state == "Z" || state == "X" {
+		return admittedParkWorker{}, fmt.Errorf("pid %d of %s/%s stands %q (%v)", pid, key, role, state, err)
+	}
+	return admittedParkWorker{issue: key, role: role, pid: pid, started: started}, nil
+}
+
+func admittedParkStat(pid int) (state, started string, err error) {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return "", "", err
+	}
+	at := strings.LastIndexByte(string(raw), ')')
+	if at < 0 {
+		return "", "", fmt.Errorf("unreadable stat of pid %d: %q", pid, raw)
+	}
+	fields := strings.Fields(string(raw)[at+1:])
+	if len(fields) < 20 {
+		return "", "", fmt.Errorf("unreadable stat of pid %d: %q", pid, raw)
+	}
+	return fields[0], fields[19], nil
+}
+
+func (w admittedParkWorker) runs() (bool, string) {
+	state, started, err := admittedParkStat(w.pid)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, "gone"
+	case err != nil:
+		return true, err.Error()
+	case started != w.started:
+		return false, "gone, its pid reused"
+	case state == "Z" || state == "X":
+		return false, "exited, state " + state
+	}
+	return true, "running, state " + state
+}
+
+func (p *admittedParkRig) starts(key string) int {
+	count := 0
+	for _, role := range admittedParkRoles {
+		raw, _ := os.ReadFile(filepath.Join(p.pids, key+"."+role))
+		count += len(strings.Fields(string(raw)))
+	}
+	return count
+}
+
+func (p *admittedParkRig) prompts(key string) int {
+	count := 0
+	for _, role := range admittedParkRoles {
+		count += len(p.agents.prompts(key, role))
+	}
+	return count
+}
+
+func (p *admittedParkRig) stopsSeen(t *testing.T, key string) map[string]record.StopSeen {
+	t.Helper()
+	rows, err := p.pool.Query(t.Context(), "select by_key, by_seq, seen_at from issue_stops_seen where issue = $1", key)
+	if err != nil {
+		t.Fatalf("read the stop receipts of %s: %v", key, err)
+	}
+	defer rows.Close()
+	seen := map[string]record.StopSeen{}
+	for rows.Next() {
+		var by string
+		var one record.StopSeen
+		if err := rows.Scan(&by, &one.BySeq, &one.At); err != nil {
+			t.Fatalf("read a stop receipt of %s: %v", key, err)
+		}
+		seen[by] = one
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the stop receipts of %s: %v", key, err)
+	}
+	return seen
+}
+
+func (p *admittedParkRig) row(t *testing.T, key string) admittedParkRow {
+	t.Helper()
+	var row admittedParkRow
+	if err := p.pool.QueryRow(t.Context(), "select stopped_by, stop_actor, stop_seq from issues where key = $1", key).
+		Scan(&row.stoppedBy, &row.stopActor, &row.stopSeq); err != nil {
+		t.Fatalf("read the stop mark of %s: %v", key, err)
+	}
+	return row
+}
