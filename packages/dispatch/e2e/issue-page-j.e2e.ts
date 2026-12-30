@@ -1176,6 +1176,56 @@ test("a spec node shows the decisions that shaped it at every version", async ({
   });
 });
 
+// SLOW(>=2s): a seeded issue and three loads of the Spec view, one at each width.
+// If this test fails because it is brittle, delete it.
+test("a group of statements stands under its heading, at the same left edge, beside the cells and under them", async ({
+  browser,
+}) => {
+  await phase(browser, seedNoChildren, async (page, seeded) => {
+    const from = await createComment(seeded.key, {
+      body: "Where two of the statements come from.",
+    });
+    const grouped = seeded.requirements.slice(0, 2);
+    await page.route(`**/api/v1/artifacts/${seeded.specArtifactId}/blocks`, async (route) => {
+      const answer = await route.fetch();
+      const blocks: { attributes?: object[]; id: string }[] = await answer.json();
+      for (const block of blocks) {
+        if (!grouped.includes(block.id)) continue;
+        const value = `dispatch://${seeded.key}/comment/${from.id}`;
+        block.attributes = [{ kind: "block[]", name: "from", value }];
+      }
+      await route.fulfill({ json: blocks, response: answer });
+    });
+    for (const width of [1280, 901, 900]) {
+      await page.setViewportSize(viewportAt(width));
+      await openPreset(page, seeded.key, "spec");
+      const group = issuePage(page).locator(`[data-spec-group][data-parent-id="${from.id}"]`);
+      await expect(
+        group.locator("[data-spec-statement]"),
+        `the comment's two statements do not stand in a group of their own at ${width} px`
+      ).toHaveCount(grouped.length);
+      const edges = await group.evaluate((section) => {
+        const left = (part: Element | null | undefined) =>
+          Math.round(part?.getBoundingClientRect().left ?? Number.NaN);
+        const heading = section.querySelector("[data-spec-group-heading]");
+        const legend = document.querySelector("[data-spec-legend]");
+        return {
+          heading: left(heading),
+          legend: left(legend),
+          statements: [...section.querySelectorAll("[data-spec-statement]")].map(left),
+        };
+      });
+      expect(
+        edges.statements,
+        `the heading stands at ${edges.heading} px and the statements under it do not, at ${width} px`
+      ).toEqual(grouped.map(() => edges.heading));
+      expect(edges.legend, `the legend does not stand over the statements at ${width} px`).toBe(
+        edges.heading
+      );
+    }
+  });
+});
+
 const PRESSED_WORD = "Pressword";
 const LOOSE_CHECK_ID = "c-serves-nothing";
 

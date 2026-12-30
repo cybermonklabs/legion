@@ -85,7 +85,7 @@ import { spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { settledState, settledValue } from "./settled";
-import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -3321,6 +3321,55 @@ test("a pointer press of Copy issue key, as Safari makes it, whose clipboard ref
   });
 });
 
+interface HeaderWrite {
+  readonly address: string;
+  readonly line: string;
+  readonly method: string;
+  readonly write: () => Promise<void>;
+}
+
+function headerWrites(page: Page, key: string): readonly HeaderWrite[] {
+  const header = issueHeader(page);
+  return [
+    {
+      address: `**/api/v1/me/issues/${key}/state`,
+      line: "the pin's",
+      method: "PUT",
+      write: async () => {
+        const trigger = header.getByRole("button", {
+          exact: true,
+          name: CONTROL_LABELS.issue_actions,
+        });
+        await trigger.focus();
+        await page.keyboard.press("Enter");
+        await header.getByRole("button", { name: "Pin issue" }).focus();
+        await page.keyboard.press("Enter");
+      },
+    },
+    {
+      address: `**/api/v1/issues/${key}`,
+      line: "the issue's",
+      method: "PATCH",
+      write: async () => {
+        await editTitleButton(page).focus();
+        await page.keyboard.press("e");
+        await expect(header.getByRole("textbox", { name: "Issue title" })).toBeFocused();
+        await page.keyboard.press("End");
+        await page.keyboard.type(" again");
+        await page.keyboard.press("Enter");
+      },
+    },
+  ];
+}
+
+function refuseWrite(route: Route): Promise<void> {
+  return route.fulfill({
+    body: JSON.stringify({ code: "INVALID_INPUT", error: "Dispatch refused the write" }),
+    contentType: "application/json",
+    status: 400,
+  });
+}
+
 // SLOW(>=2s): 3,035 ms (one worker, Job e2e-rows-rdf2g at 43949bc0): two loads, each with a
 // If this test fails because it is brittle, delete it.
 test("a keyboard Retry of a refused write keeps the focus in the header", async ({ browser }) => {
@@ -3328,36 +3377,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
     const header = issueHeader(page);
-    for (const [line, address, method, refuse] of [
-      [
-        "the pin's",
-        `**/api/v1/me/issues/${key}/state`,
-        "PUT",
-        async () => {
-          const trigger = header.getByRole("button", {
-            exact: true,
-            name: CONTROL_LABELS.issue_actions,
-          });
-          await trigger.focus();
-          await page.keyboard.press("Enter");
-          await header.getByRole("button", { name: "Pin issue" }).focus();
-          await page.keyboard.press("Enter");
-        },
-      ],
-      [
-        "the issue's",
-        `**/api/v1/issues/${key}`,
-        "PATCH",
-        async () => {
-          await editTitleButton(page).focus();
-          await page.keyboard.press("e");
-          await expect(header.getByRole("textbox", { name: "Issue title" })).toBeFocused();
-          await page.keyboard.press("End");
-          await page.keyboard.type(" again");
-          await page.keyboard.press("Enter");
-        },
-      ],
-    ] as const) {
+    for (const { address, line, method, write } of headerWrites(page, key)) {
       await gotoIssue(page, `/issues/${key}/conversation`);
       await expectOpeningLanded(page);
       await expectHeaderDrawn(page);
@@ -3370,18 +3390,14 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
           return;
         }
         if (refusing) {
-          await route.fulfill({
-            body: JSON.stringify({ code: "INVALID_INPUT", error: "Dispatch refused the write" }),
-            contentType: "application/json",
-            status: 400,
-          });
+          await refuseWrite(route);
           return;
         }
         retried.resolve();
         await held.promise;
         await route.continue();
       });
-      await refuse();
+      await write();
       const retry = header.getByRole("button", { name: "Retry" });
       await expect(retry, `${line} refused write drew no Retry`).toBeVisible();
       await retry.focus();
@@ -3409,6 +3425,61 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
       await page.unroute(address);
     }
   });
+});
+
+// SLOW(>=2s): the header's issue and two loads, each with a refused write and its retry.
+// If this test fails because it is brittle, delete it.
+test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends the write again", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const { key } = await seedHeader();
+  const context = await asUser(browser, "alice", { hasTouch: true, viewport: viewportAt(1280) });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    const covered: string[] = [];
+    for (const { address, line, method, write } of headerWrites(page, key)) {
+      await gotoIssue(page, `/issues/${key}/conversation`);
+      await expectOpeningLanded(page);
+      await expectHeaderDrawn(page);
+      let sent = 0;
+      await page.route(address, async (route) => {
+        if (route.request().method() === method) sent += 1;
+        if (route.request().method() === method && sent === 1) await refuseWrite(route);
+        else await route.continue();
+      });
+      await write();
+      const retry = issueHeader(page).getByRole("button", { name: "Retry" });
+      await expect(retry, `${line} refused write drew no Retry`).toBeVisible();
+      const over = await retry.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        const found = new Map<string, number>();
+        for (let y = box.top + 0.5; y < box.bottom; y += 1) {
+          for (let x = box.left + 0.5; x < box.right; x += 1) {
+            const hit = document.elementFromPoint(x, y);
+            if (hit === null || button.contains(hit)) continue;
+            const words = hit.closest("button, a, label")?.textContent ?? hit.tagName;
+            found.set(words, Math.max(found.get(words) ?? 0, Math.round(box.bottom - y + 0.5)));
+          }
+        }
+        return [...found].map(([words, height]) => `${words} covers its lowest ${height} px`);
+      });
+      covered.push(...over.map((fault) => `${line} Retry: ${fault}`));
+      const box = await retry.boundingBox();
+      if (box === null) throw new Error(`${line} Retry draws no box`);
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 1);
+      await expect
+        .soft(retry, `a tap 1 px over the foot of ${line} Retry did not send the write again`)
+        .toHaveCount(0);
+      await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
+      expect.soft(sent, `${line} write was not sent twice`).toBe(2);
+      await page.unroute(address);
+    }
+    expect(covered, "a neighbour's press area lies over the header's Retry").toEqual([]);
+  } finally {
+    await context.close();
+  }
 });
 
 // SLOW(>=2s): 2,489 ms with four workers (CI run 44646643988), 1,572 ms on one worker (Job
