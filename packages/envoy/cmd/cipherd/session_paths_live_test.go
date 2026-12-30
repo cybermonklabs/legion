@@ -204,11 +204,11 @@ func (s *pathStand) stored(t *testing.T, session string) string {
 
 type storedPathAnswer struct{ path, problem, install, differs string }
 
-func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string) storedPathAnswer {
+func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string, serves ...string) storedPathAnswer {
 	t.Helper()
 	live := newPlainBroker(broker.Addr)
 	status, answer := live.post(t, live.plain, "/v1/oauth/introspect",
-		url.Values{"token": {token}, oauthwire.FormPath: {oauthwire.FormPathStored}}, accountToken(t, s.cluster, s.key, listenerAccount))
+		url.Values{"token": {token}, oauthwire.FormPath: {oauthwire.FormPathStored}, oauthwire.FormServes: serves}, accountToken(t, s.cluster, s.key, listenerAccount))
 	if status != http.StatusOK || answer["active"] != true {
 		t.Fatalf("the listener's introspection = %d %v, want 200 with a live token", status, answer)
 	}
