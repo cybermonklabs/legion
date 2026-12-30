@@ -11,7 +11,7 @@
 +		}
 +	}
 +	if admission.Path == sessionpath.Native && !admission.TwoSubscribes {
-+		if _, _, err := holdList(ctx, deps, valid, admission.Access, decision.Expires); err != nil {
++		if _, _, _, err := holdList(ctx, deps, valid, admission.Access, decision.Expires); err != nil {
  			return Decision{}, err
  		}
  	}

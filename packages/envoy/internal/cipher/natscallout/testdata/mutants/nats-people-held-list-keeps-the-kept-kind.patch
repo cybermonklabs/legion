@@ -1,0 +1,14 @@
+# nats-people-held-list-keeps-the-kept-kind: the held list of a person whom the list limits says full while the kept kind does.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALoginIsRecordedWithTheKindByWhichItWasLetIn/the_list_limits_a_full_member/native
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -127,7 +127,7 @@
+ 	defer cancel()
+ 	list := sessionlist.Of(answer)
+ 	for {
+-		list.Member = memberBy(valid.right, state)
++		list.Member = memberBy(valid.right, nil)
+ 		if state != nil {
+ 			list.Judged = state.Hash
+ 		}

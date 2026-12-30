@@ -96,9 +96,14 @@ func newFollowerSource(t *testing.T) *followerSource {
 
 func (s *followerSource) set(t *testing.T, number int64, state accesswire.ProjectState) {
 	t.Helper()
-	body, err := accesswire.Encode(accesswire.List{Projects: []accesswire.Project{
+	s.setList(t, number, accesswire.List{Projects: []accesswire.Project{
 		{Key: "PP", State: state, Named: []string{keepsP}}, {Key: "QQ", State: accesswire.Public},
 	}})
+}
+
+func (s *followerSource) setList(t *testing.T, number int64, list accesswire.List) {
+	t.Helper()
+	body, err := accesswire.Encode(list)
 	if err != nil {
 		t.Fatal(err)
 	}

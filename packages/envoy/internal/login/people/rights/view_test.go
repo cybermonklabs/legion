@@ -68,7 +68,8 @@ func TestEffectiveRightsMatchTheSourceRule(t *testing.T) {
 	}{
 		{"no project", colleague(max, rights.MemberFull), nil},
 		{"one of two projects is not theirs", colleague(ana, rights.MemberFull, "KITE", "NONE"), rights.ErrRenew},
-		{"a limited person whose token says full", colleague(kim, rights.MemberFull, "KITE"), rights.ErrRenew},
+		{"a limited person whose token says full", colleague(kim, rights.MemberFull, "KITE", "LARK"), nil},
+		{"a limited person whose token says full, in an open project without them", colleague(kim, rights.MemberFull, "MOTH"), rights.ErrRenew},
 		{"a limited person whose token says limited", colleague(kim, rights.MemberLimited, "KITE", "LARK"), nil},
 		{"a full person whose token still says limited", colleague(ana, rights.MemberLimited, "KITE"), nil},
 		{"on hold without a project", colleague(linus, rights.MemberFull), rights.ErrHeld},
