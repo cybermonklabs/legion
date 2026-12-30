@@ -1036,6 +1036,119 @@ fn a_file_in_the_directory_of_another_unit_stays_or_goes_with_that() {
     }
 }
 
+/// Where nothing of a unit comes back, a file that nobody can tell the owner of is no reason to run it. Somebody has a text of his at
+/// the place of its output, and the plug-in refuses to put anything over it, or leaves it. A run would write over it.
+#[test]
+fn a_doubt_runs_no_unit_of_which_the_plug_in_lets_nothing_come_back() {
+    for left in ["way/b", "out/b"] {
+        for (answer, does) in
+            [(PutAnswer::Refuse("his".to_owned()), "failed"), (PutAnswer::Leave("his".to_owned()), "kept")]
+        {
+            let scratch = Scratch::new();
+            fs::create_dir_all(scratch.path("out")).unwrap();
+            symlink("out", scratch.path("way")).unwrap();
+            let mut says = Says::new(&scratch);
+            says.drive(&[("one", left)], &[]);
+            says.drive(&[("one", "out/a")], &[]);
+            scratch.write("out/a", "somebody's");
+            says.says = Some(("one", answer));
+            let foreseen = says.status(&[("one", "out/a")]);
+            let ends = says.drive(&[("one", "out/a")], &[]);
+            assert_eq!(
+                (there(&scratch).join(" "), scratch.read("out/a")),
+                ("a b".to_owned(), "somebody's".to_owned()),
+                "{left}: {ends:?}"
+            );
+            assert_eq!(words(&ends), format!("one {does}"), "{left}");
+            assert!(
+                matches!((&foreseen["one"], does), (Now::Unplaced(_), "failed") | (Now::Holds(_), "kept")),
+                "{left}: {foreseen:?}"
+            );
+        }
+    }
+}
+
+/// The same where the system does not let the engine read what is at the place of an output, or put anything there.
+#[test]
+fn a_doubt_runs_no_unit_whose_outputs_can_not_be_put_back() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root may do all of this
+    }
+    for left in ["way/b", "out/b"] {
+        // Somebody's directory in the one that would come back, which nobody may read, or a directory in which nobody may write.
+        for (now, shut, mode, own) in
+            [("out/d/: x", "out/d/shut", 0o000, "out/d/x"), ("out/d/sub/x", "out/d/sub", 0o555, "out/d/sub/x/own")]
+        {
+            let scratch = Scratch::new();
+            fs::create_dir_all(scratch.path("out")).unwrap();
+            symlink("out", scratch.path("way")).unwrap();
+            let says = Says::new(&scratch);
+            says.drive(&[("one", left)], &[]);
+            says.drive(&[("one", now)], &[]);
+            fs::remove_file(scratch.path(if own.ends_with("own") { "out/d/sub/x" } else { own })).unwrap();
+            scratch.write(own, "somebody's");
+            fs::create_dir_all(scratch.path(shut)).unwrap();
+            let set = |mode| fs::set_permissions(scratch.path(shut), fs::Permissions::from_mode(mode)).unwrap();
+            set(mode);
+            let foreseen = says.status(&[("one", now)]);
+            let ends = says.drive(&[("one", now)], &[]);
+            set(0o755);
+            assert_eq!(
+                (scratch.read(own), scratch.read("out/b")),
+                ("somebody's".to_owned(), "the same".to_owned()),
+                "{left}, {now}: {ends:?}"
+            );
+            assert_eq!(words(&ends), "one failed", "{left}, {now}");
+            assert!(matches!(foreseen["one"], Now::Unplaced(_)), "{left}, {now}: {foreseen:?}");
+        }
+    }
+}
+
+/// A unit has a directory as its output, and in it is a file that its result does not have: another result left it there, of this
+/// unit or of another one, or somebody put it there. The directory is as the result has it after the run, also where the unit runs for
+/// a file of which nobody can tell whose it is, or for another reason. Else the file would be in its next result.
+#[test]
+fn nothing_else_is_in_the_directory_of_a_unit_that_runs_for_a_doubt() {
+    let two = "out/d/: x y";
+    // What the units make first, and what makes the unit `two` run in the end where it is not the doubt.
+    for (case, first, again) in [
+        ("another unit left it", [("one", "out/d/z"), ("two", "DOUBT")], two),
+        ("another unit left it, and it runs for its own input", [("one", "out/d/z"), ("two", "far/c")], "out/d/: y x"),
+        ("the unit left it", [("one", "far/1"), ("two", "out/d/z, DOUBT")], two),
+        ("the unit left it by another path", [("one", "far/1"), ("two", "way/d/z")], two),
+        ("somebody put it there", [("one", "far/1"), ("two", "DOUBT")], two),
+    ] {
+        for doubt in ["way/c", "out/c"] {
+            let scratch = Scratch::new();
+            fs::create_dir_all(scratch.path("out")).unwrap();
+            symlink("out", scratch.path("way")).unwrap();
+            let says = Says::new(&scratch);
+            let now = [("one", "far/1"), ("two", two)];
+            says.drive(&now, &[]);
+            says.drive(
+                &first
+                    .map(|(unit, what)| (unit, what.replace("DOUBT", doubt)))
+                    .each_ref()
+                    .map(|(unit, what)| (*unit, what.as_str())),
+                &[],
+            );
+            scratch.write("out/d/z", "the same");
+            let _ = fs::remove_file(scratch.path("far/1"));
+            let now = [("one", "far/1"), ("two", again)];
+            let foreseen = says.status(&now);
+            let ends = says.drive(&now, &[]);
+            let what = format!("{case}, {doubt}: {ends:?}");
+            assert_eq!(tree(&scratch.path("out/d")), ["x", "y"], "{what}");
+            let is_doubt = doubt == "way/c" && first[1].1.contains("DOUBT");
+            let does = if is_doubt || again != two { "ran" } else { "restored" };
+            assert_eq!(words(&ends), format!("one restored, two {does}"), "{what}");
+            assert_eq!(matches!(foreseen["two"], Now::Runs(_)), does == "ran", "{what}, {foreseen:?}");
+            assert_eq!(words(&says.drive(&now, &[])), "one kept, two kept", "{what}");
+            assert_eq!(tree(&scratch.path("out/d")), ["x", "y"], "{what}");
+        }
+    }
+}
+
 /// Two units had the same file at different times. It goes with the one that is put back, also where the other one is not.
 #[test]
 fn a_file_that_two_units_left_goes_with_either() {

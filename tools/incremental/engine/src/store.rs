@@ -1331,7 +1331,7 @@ fn make_dirs(dir: &Path) -> std::result::Result<(), Refused> {
 }
 
 /// Removes what is at a path, if something is there, naming where the system refused.
-fn remove_refused(path: &Path) -> std::result::Result<(), Refused> {
+pub fn remove_refused(path: &Path) -> std::result::Result<(), Refused> {
     let there = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         there => there.map_err(|error| Refused::of(path, error))?,

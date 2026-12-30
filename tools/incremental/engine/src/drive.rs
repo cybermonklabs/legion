@@ -207,7 +207,9 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
             return Ok(now);
         }
         let verdicts = engine.hold(&ready)?;
-        let left = engine.what_is_left(ready.iter().map(|unit| unit.unit.as_str()), engine.store().withdrawn()?.number);
+        let names: Vec<&str> = ready.iter().map(|unit| unit.unit.as_str()).collect();
+        let number = engine.store().withdrawn()?.number;
+        let mut round = engine.what_is_left(&names, number)?;
         for (unit, verdict) in ready.iter().zip(verdicts) {
             let mut settles = false;
             // It rests on what an output that is put back holds, and nothing can say that before it is back.
@@ -219,7 +221,7 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
                     settles = true;
                     Now::Holds(observed_by)
                 }
-                Verdict::Restore { observed_by, outputs } => match engine.foresee(&unit.unit, &outputs, &left)? {
+                Verdict::Restore { observed_by, outputs } => match engine.foresee(&unit.unit, &outputs, &mut round)? {
                     Foresight::Runs(why) => Now::Runs(why),
                     Foresight::Unplaced(unplaced) => Now::Unplaced(unplaced),
                     // A unit that makes others lists them from the disk, where its outputs are not back yet: those wait.

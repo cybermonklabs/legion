@@ -37,6 +37,8 @@ struct Old {
     dir: Number,
     /// The units whose results left it, each with the name of the output.
     of: Vec<(String, String)>,
+    /// The directories in which it lies, by its own path, that units have as their outputs now, and not with this file.
+    within: Vec<(String, PathBuf)>,
     is: Whose,
 }
 
@@ -57,6 +59,8 @@ pub struct Goes {
     pub path: Below,
     /// The content that it had there.
     pub content: String,
+    /// The directories in which it lies that units have as their outputs now, and not with this file.
+    pub within: Vec<(String, PathBuf)>,
 }
 
 /// What was found of the files that results left.
@@ -66,6 +70,8 @@ pub struct Leftovers {
     pub goes: BTreeMap<String, Vec<Goes>>,
     /// The same files.
     gone: HashSet<PathBuf>,
+    /// Each unit that has to do with one of these files.
+    concerned: HashSet<String>,
     /// Each unit of which a file may be somebody's: the name of the output, the file, and why.
     pub unsure: BTreeMap<String, (String, PathBuf, String)>,
     /// The outputs with one of these contents, and those that are links, which were there.
@@ -76,6 +82,26 @@ impl Leftovers {
     /// Whether this path is free, or below one that is, once these files are gone.
     pub fn takes(&self, at: &Path) -> bool {
         !self.gone.is_empty() && at.ancestors().any(|above| self.gone.contains(above))
+    }
+
+    /// Whether this unit left one of these files, or has one in a directory of its own.
+    pub fn concerns(&self, unit: &str) -> bool {
+        self.concerned.contains(unit)
+    }
+
+    /// Forgets the units of which nothing comes back, and the files that do not go.
+    pub fn keep(&mut self, comes_back: impl Fn(&str) -> bool, goes: impl Fn(&Goes) -> bool) {
+        self.unsure.retain(|unit, _| comes_back(unit));
+        self.goes.retain(|unit, files| {
+            files.retain(&goes);
+            comes_back(unit) && !files.is_empty()
+        });
+        self.gone = self.goes.values().flatten().map(|one| one.at.clone()).collect();
+    }
+
+    /// The files were taken away. One that is still there is in the way like any other.
+    pub fn went(&mut self) {
+        self.gone.clear();
     }
 }
 
@@ -136,7 +162,7 @@ impl<'l> Left<'l> {
         self.by_path.insert(at.clone(), no);
         self.contents.insert(content.to_owned());
         let (place, path, content) = (place.to_owned(), path.clone(), content.to_owned());
-        self.files.push(Old { at, place, path, content, dir, of: vec![of], is: Whose::Nobodys });
+        self.files.push(Old { at, place, path, content, dir, of: vec![of], within: Vec::new(), is: Whose::Nobodys });
     }
 
     /// Whether nothing is left.
@@ -179,7 +205,13 @@ impl<'l> Left<'l> {
     pub fn has_left(&mut self, unit: &str, at: &Path) {
         let has = Has { unit, content: None, is_now: true };
         self.compare(at, &has);
-        self.below(at).into_iter().for_each(|no| self.is_unsure(no, at, &has));
+        for no in self.below(at) {
+            if self.files[no].at.starts_with(at) {
+                self.files[no].is = Whose::Somebodys;
+            } else {
+                self.is_unsure(no, at, &has);
+            }
+        }
     }
 
     /// Whether an output with this content can be one of the files, or lead to one.
@@ -235,12 +267,14 @@ impl<'l> Left<'l> {
         }
         let entries = self.store.entries(content).ok().flatten();
         for no in files {
-            // By another path, or with a list that can't be read, it can be any of them.
-            if entries.is_none() || !self.files[no].at.starts_with(at) {
+            if has.is_now && self.files[no].of.iter().all(|(unit, _)| unit == has.unit) {
+                // It is in the unit's own directory, by whichever path, and that is put back as a whole or left as it is.
+                self.files[no].is = Whose::Somebodys;
+            } else if entries.is_none() || !self.files[no].at.starts_with(at) {
+                // By another path, or with a list that can't be read, it can be any of them.
                 self.is_unsure(no, at, has);
             } else if has.is_now {
-                // It goes or stays with the directory, which is put back as a whole or left as it is.
-                self.files[no].is = Whose::Somebodys;
+                self.files[no].within.push((has.unit.to_owned(), at.to_owned()));
             }
         }
         for (below, entry) in entries.into_iter().flatten() {
@@ -278,14 +312,17 @@ impl<'l> Left<'l> {
             if why.is_none() {
                 found.gone.insert(file.at.clone());
             }
+            found.concerned.extend(file.within.iter().map(|(unit, _)| unit.clone()));
             for (unit, output) in &file.of {
+                found.concerned.insert(unit.clone());
                 match &why {
                     Some(why) => {
                         drop(found.unsure.insert(unit.clone(), (output.clone(), file.at.clone(), why.clone())))
                     }
                     None => {
                         let (at, path, content) = (file.at.clone(), file.path.clone(), file.content.clone());
-                        found.goes.entry(unit.clone()).or_default().push(Goes { at, path, content });
+                        let within = file.within.clone();
+                        found.goes.entry(unit.clone()).or_default().push(Goes { at, path, content, within });
                     }
                 }
             }
