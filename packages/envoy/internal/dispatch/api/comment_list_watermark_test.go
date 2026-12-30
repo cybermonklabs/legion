@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -266,6 +267,130 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 			requireReplyBlockText(t, listRead(t, handler, target, listReadOptions{trees: true}), reply.ID, post.text, "after the block index")
 		})
 	}
+}
+
+// The first index of a comment's blocks moves no watermark, in this build and in the one before it,
+// and each list holding a reply to one of those blocks answers a new validator and the reply's
+// quote all the same: the validator names the comments owed that index. A quote whose block is
+// written by nothing keeps the list's validator.
+func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *testing.T) {
+	t.Parallel()
+	for _, list := range []struct {
+		name, project, target string
+		document              bool
+	}{
+		{name: "an issue's list", project: "LATEA", target: "/api/v1/issues/%s/comments"},
+		{name: "an issue's thread page", project: "LATEB", target: "/api/v1/issues/%s/comments?order=activity"},
+		{name: "an issue's v2 page", project: "LATEC", target: "/api/v2/issues/%s/comments"},
+		{name: "a document's list", project: "LATED", target: "/api/v1/artifacts/%s/comments", document: true},
+		{name: "a document's thread page", project: "LATEE", target: "/api/v1/artifacts/%s/comments?order=activity", document: true},
+		{name: "a document's v2 page", project: "LATEF", target: "/api/v2/artifacts/%s/comments", document: true},
+	} {
+		t.Run(list.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := newTestHandlerWithStore(t)
+			ctx := context.Background()
+			issue := createInteractionIssue(t, handler, list.project, "A late quote", "A spec")
+			owner, posts := issue.Key, commentListOf(issue.Key)
+			if list.document {
+				owner = createProjectDocument(t, handler, list.project, "Design notes", "# Design notes\n").ID
+				posts = "/api/v1/artifacts/" + owner + "/comments"
+			}
+			target := fmt.Sprintf(list.target, owner)
+			write := func(input map[string]any) string {
+				t.Helper()
+				response := dispatchRequest(t, handler, http.MethodPost, posts, input, "alice")
+				if response.Code != http.StatusCreated {
+					t.Fatalf("POST %s: status=%d body=%s", posts, response.Code, response.Body.String())
+				}
+				return decodeBody[model.Comment](t, response).ID
+			}
+			post := write(map[string]any{"body": "Alpha.\n\nBeta."})
+			reply := write(map[string]any{"body": "On beta.", "reply_to": post, "reply_to_block": "b2"})
+			unindex := func(owed string) {
+				t.Helper()
+				if tag, err := database.Pool.Exec(ctx, `delete from comment_blocks where comment_id = $1::uuid`, post); err != nil || tag.RowsAffected() != 2 {
+					t.Fatalf("delete the block rows of comment %s: %s, %v", post, tag, err)
+				}
+				if tag, err := database.Pool.Exec(ctx, `update comment_block_state set revision = 0, next_block = 1, body_sha256 = null, owed_at = `+owed+` where comment_id = $1::uuid`,
+					post); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("leave comment %s without its index: %s, %v", post, tag, err)
+				}
+			}
+			watermark := func() (seq int64) {
+				t.Helper()
+				if err := database.Pool.QueryRow(ctx, `select seq from comment_watermarks where coalesce(issue_key, artifact_id::text) = $1`, owner).Scan(&seq); err != nil {
+					t.Fatalf("read the watermark of %s: %v", owner, err)
+				}
+				return seq
+			}
+
+			unindex("now()")
+			first := listRead(t, handler, target, listReadOptions{trees: true})
+			before := listETagOf(t, first, "GET "+target+" before the index")
+			if quote := listedQuote(t, first, reply); quote != nil {
+				t.Fatalf("before the index, GET %s quotes %q, want no quote", target, *quote)
+			}
+			seq := watermark()
+			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, testOrigins); err != nil || !indexed {
+				t.Fatalf("the block index indexed comment %s = %v (%v), want it indexed", post, indexed, err)
+			}
+			if after := watermark(); after != seq {
+				t.Fatalf("the first index moved the watermark from %d to %d; this case needs an index that moves none", seq, after)
+			}
+			requireMovedValidator(t, handler, target, before, "the first index wrote the block the reply names")
+			quoted := listRead(t, handler, target, listReadOptions{trees: true})
+			if quote := listedQuote(t, quoted, reply); quote == nil || *quote != "Beta." {
+				t.Fatalf("after the index, GET %s quotes %v, want %q: %s", target, quote, "Beta.", quoted.Body.String())
+			}
+
+			unindex("null")
+			if err := database.Pool.QueryRow(ctx, `update comments set edited_at = now() where id = $1::uuid returning 1`, post).Scan(new(int)); err != nil {
+				t.Fatalf("write comment %s again: %v", post, err)
+			}
+			never := listRead(t, handler, target, listReadOptions{trees: true})
+			etag := listETagOf(t, never, "GET "+target+" with a block no index is owed")
+			if quote := listedQuote(t, never, reply); quote != nil {
+				t.Fatalf("with no block row, GET %s quotes %q, want no quote", target, *quote)
+			}
+			requireNotModified(t, listRead(t, handler, target, listReadOptions{trees: true, etag: etag}), etag,
+				"GET "+target+" while a reply names a block no index is owed")
+		})
+	}
+}
+
+func listedQuote(t *testing.T, response *httptest.ResponseRecorder, reply string) *string {
+	t.Helper()
+	var read func(any) (*string, bool)
+	read = func(value any) (*string, bool) {
+		switch value := value.(type) {
+		case []any:
+			for _, entry := range value {
+				if quote, found := read(entry); found {
+					return quote, true
+				}
+			}
+		case map[string]any:
+			if value["id"] == reply {
+				if block, ok := value["reply_block"].(map[string]any); ok {
+					text, _ := block["text"].(string)
+					return &text, true
+				}
+				return nil, true
+			}
+			for _, entry := range value {
+				if quote, found := read(entry); found {
+					return quote, true
+				}
+			}
+		}
+		return nil, false
+	}
+	quote, found := read(decodeBody[any](t, response))
+	if !found {
+		t.Fatalf("the list omits the reply %s: %s", reply, response.Body.String())
+	}
+	return quote
 }
 
 // The boot's restoration of a decided ask's wording writes the ask's parts again with no event and
