@@ -266,6 +266,8 @@ test("the issue page on a phone opens the bar with one tap of its own header", a
     const row = search.parentElement;
     expect(row?.className).toContain("flex-wrap");
     expect(row?.className).not.toContain("flex-nowrap");
+    expect(row?.className).toContain("[&>[data-details]]:ml-auto");
+    expect(row?.querySelector(":scope > .flex-1")).toBeNull();
     expect(row?.className).toContain("gap-y-3");
     const crumb = [...(row?.querySelectorAll("span") ?? [])].find(
       (one) => one.textContent === "CORE"
