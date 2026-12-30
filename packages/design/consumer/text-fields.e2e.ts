@@ -115,7 +115,7 @@ for (const width of [1440, 390]) {
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
 
-  test("words stay in place under an app's 44 px floor on every text area", async ({ page }) => {
+  async function openUnderTheFloor(page: Page): Promise<void> {
     await open(page, 390);
     expect((await pointers(page)).anyCoarse, "UNKNOWN: no coarse pointer").toBe(true);
     const floor = await page.evaluate(() => {
@@ -130,7 +130,23 @@ test.describe("with a touch screen", () => {
       fontSize: "16px",
       minHeight: "44px",
     });
+  }
+
+  test("words stay in place under an app's 44 px floor on every text area", async ({ page }) => {
+    await openUnderTheFloor(page);
     await editInPlace(page);
+  });
+
+  test("a growing text area is 44 px high under an app's 44 px floor, and as high as its words from two lines", async ({
+    page,
+  }) => {
+    await openUnderTheFloor(page);
+    const report = area(page, "Notes on the report");
+    expect(await size(report)).toMatchObject({ height: 44, hidden: 0 });
+    await report.fill("Ship it\ntoday");
+    const { height, hidden } = await size(report);
+    expect(height).toBeCloseTo(18 + (2 * 16 * 1.25) / 0.875, 1);
+    expect(hidden).toBe(0);
   });
 });
 
